@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{instances::read, workspace::Session};
 
-fn failure(template: &str, level: &Level, author: bool) -> String {
+pub(super) fn failure(template: &str, level: &Level, author: bool) -> String {
     let expected = match level.level.as_str() {
         "definition" => "the rules, map and items to fit together",
         "build" => "the saved game files to load",

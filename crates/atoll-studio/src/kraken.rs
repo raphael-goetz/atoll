@@ -14,7 +14,10 @@ mod review;
 mod tests;
 
 use atoll_types::NetworkId;
-use atoll_ui::{Button, EmptyKind, EmptyState, page::BackLink};
+use atoll_ui::{
+    Button, EmptyKind, EmptyState,
+    page::{BackLink, PageHead, Waiting},
+};
 use dioxus::{prelude::*, router::Navigator};
 use serde_json::json;
 
@@ -34,6 +37,11 @@ pub(super) fn counted_kind(schema: &str, count: usize) -> String {
     } else {
         names::plural(schema).to_lowercase()
     }
+}
+
+/// The name of an entry in sentences outside the editor.
+pub(super) fn entry_title(key: &str, payload: &serde_json::Value) -> String {
+    title(key, payload)
 }
 
 /// Extra information belongs to the selected version, comparison or
@@ -344,7 +352,7 @@ pub(super) fn Kraken(
                     action:rsx! { Button { label:"Try again", on_press:move |_|listing.restart() } } }
             };
         }
-        None => return rsx! { p { role: "status", "Loading environments…" } },
+        None => return rsx! { PageHead { title: "Content" } Waiting { what: "content" } },
     };
     let Some(env) = envs.iter().copied().find(|&e| e == wanted) else {
         return invalid();
@@ -461,7 +469,7 @@ fn Screen(
     rsx! {
         section { class: "kraken", aria_label: "Content",
             match scope.read().as_ref() {
-                None => rsx! { p { role: "status", "Opening Content…" } },
+                None => rsx! { PageHead { title: "Content" } Waiting { what: "content" } },
                 Some(Ok(())) => view.render(),
                 Some(Err(error)) => rsx! {
                     EmptyState { kind: EmptyKind::Unavailable, title: "Can’t open these changes", guidance: error.message.clone(),

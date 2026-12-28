@@ -97,6 +97,15 @@ pub(crate) fn reading(value: String, comparison: &str) -> Reading {
     }
 }
 
+/// A build that was never released has no version anybody can compare.
+fn version(value: &str) -> &str {
+    if value == "0.0.0" {
+        "Development build"
+    } else {
+        value
+    }
+}
+
 #[component]
 fn InstallationMetrics(info: Info, operations: Option<String>) -> Element {
     let operations = operations.as_deref().unwrap_or("Visible in this scope");
@@ -105,12 +114,12 @@ fn InstallationMetrics(info: Info, operations: Option<String>) -> Element {
     });
     rsx! {
         dl { class:"settings-facts",
-            dt { "Version" } dd { "{info.version}" }
+            dt { "Version" } dd { {version(&info.version)} }
             if let Some(at) = started {
                 dt { "Running since" } dd { Ago { at:at.to_string() } }
             }
             dt { "Updates" }
-            dd { "Back up local and remote worlds, then follow “Upgrades and backups” on the host." }
+            dd { "Make a backup first. The steps are in the guide “Upgrades”." }
             dt { "Data folder" }
             dd { code { "~/.atoll/control" } " unless the startup command sets " code { "--data-dir" } "." }
         }
@@ -172,5 +181,6 @@ mod tests {
             assert!(html.contains(label));
         }
         assert!(!html.contains("Authorized operations") && !html.contains("<details"));
+        assert_eq!(version("0.0.0"), "Development build");
     }
 }

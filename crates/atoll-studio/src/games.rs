@@ -1,18 +1,23 @@
 //! Games in one network. The gallery, three-step creation flow and each
 //! game's linked tabs share no edit buffers or plans across network changes.
 mod actions;
+mod bots;
+mod chain;
+mod changes;
 mod detail;
 mod duration;
 mod form;
 mod model;
 mod new;
 mod picture;
+mod play;
 mod population;
 mod publication;
 mod refresh;
 mod rounds;
 mod rules;
 mod story;
+mod update;
 mod versions;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -28,10 +33,19 @@ use serde_json::json;
 
 use crate::{Route, actions::Action, instances::read, live, workspace::Session};
 use actions::{Confirmation, use_changes};
+pub(super) use chain::provide as provide_updates;
 use form::Template;
 use model::{Counts, Game, Row};
 use picture::{Picture, use_map};
 use population::{Population, use_population};
+
+/// Set by the first steps on Home. The Games page opens its dialog once.
+#[derive(Clone, Copy)]
+pub(crate) struct StartGame(pub Signal<bool>);
+
+pub(crate) fn provide_start() {
+    use_context_provider(|| StartGame(Signal::new(false)));
+}
 
 pub(super) fn available(catalog: &[OperationDescriptor]) -> bool {
     ["game.list", "game.get", "game.template.list"]
@@ -241,6 +255,13 @@ fn Gallery() -> Element {
     let choices = templates.read();
     let ready =
         matches!(&*visible, Some(Ok(_))) && matches!(&*choices, Some(Ok(list)) if !list.is_empty());
+    let StartGame(mut asked) = use_context();
+    use_effect(use_reactive((&ready,), move |(ready,)| {
+        if ready && asked() {
+            asked.set(false);
+            start.call(());
+        }
+    }));
     let button = can_make.then(|| {
         rsx! {
             Button { id:"game-new", label:"New game", variant:ButtonVariant::Game,
@@ -332,7 +353,7 @@ fn GameCard(
             .as_ref()
             .and_then(|r| r.as_ref().ok())
             .map_or(Counts::default(), |p| p.counts(game));
-        game.state(counts, servers())
+        game.state(counts, servers(), None)
     } else {
         match (row.tested, row.published) {
             (Some(false), _) => (Mood::Attention, "Last test failed".into()),

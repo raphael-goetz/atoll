@@ -334,6 +334,6 @@ async fn offline_search_keeps_the_tab_and_reopens_without_a_name_in_the_address(
     );
     let direct = crate::player::permalink(network, reference);
     assert!(html.contains("class=\"players-profile\"") && !direct.contains("Windward"));
-    open(&owner, &direct, &["Windward", "Last here", "First here"]).await;
+    open(&owner, &direct, &["Windward", "Last here", "First seen"]).await;
     server.abort();
 }

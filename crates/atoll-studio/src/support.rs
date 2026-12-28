@@ -18,8 +18,8 @@ use serde_json::json;
 use crate::{
     Route,
     instances::read,
-    live::{Kept, RefreshNotice, use_kept},
-    staff::{Desk, Tab, offers, refresh::Delay},
+    live::{Kept, RefreshNotice, reads::Delay, use_kept},
+    staff::{Desk, Tab, offers},
     workspace::Session,
 };
 
@@ -74,6 +74,10 @@ impl Summary {
 #[derive(Clone, Copy)]
 pub(crate) struct Workload {
     pub changes: Signal<u64>,
+    /// Counts what somebody did in this window. `changes` counts the regular
+    /// refreshes and the messages of players too.
+    pub own: Memo<u64>,
+    quiet: Signal<u64>,
     pub tickets_delay: Delay,
     pub tickets: Resource<Result<Vec<inbox::Ticket>, ApiError>>,
     summary: Signal<Kept<Summary>>,
@@ -81,6 +85,12 @@ pub(crate) struct Workload {
 }
 
 impl Workload {
+    /// Read the open work again. What is closed stays as it was read.
+    pub(crate) fn refresh(mut self) {
+        self.quiet += 1;
+        self.changes += 1;
+    }
+
     pub(crate) fn summary_notice(self) -> Element {
         rsx! {
             if let Some(at) = self.summary.read().stale_since() {
@@ -144,25 +154,25 @@ pub(crate) fn use_waiting(session: Session, heartbeat: Signal<crate::live::Heart
     }
 }
 
+/// Changes after each reply, decision or new message Studio knows about.
+pub(crate) fn use_inbox_version() -> Memo<(u64, Option<Summary>)> {
+    let shared = use_context::<SharedSummary>();
+    use_memo(move || ((shared.changes)(), shared.summary.read().value.clone()))
+}
+
 pub(crate) fn use_workload() -> Workload {
     let session = use_context::<Session>();
     let client = session.client;
     let SharedSummary {
-        mut changes,
+        changes,
         summary,
         retry_summary,
     } = use_context();
-    // Live Inbox events and staff actions still update immediately. Poll
-    // the open desk independently for changes with no event subscription.
-    use_future(move || async move {
-        loop {
-            crate::live::wait(60_000).await;
-            crate::live::wait_until_visible().await;
-            changes += 1;
-        }
-    });
+    let start = use_hook(|| *changes.peek());
+    let quiet = use_signal(move || start);
+    let own = use_memo(move || changes().saturating_sub(quiet()));
     let allowed = use_memo(move || offers(&session.catalog.read(), inbox::LIST));
-    let (tickets, tickets_delay) = crate::staff::refresh::use_kept(move || async move {
+    let (tickets, tickets_delay) = crate::live::reads::use_kept(move || async move {
         changes();
         if !allowed() {
             return Ok(vec![]);
@@ -170,13 +180,25 @@ pub(crate) fn use_workload() -> Workload {
         crate::live::wait_until_visible().await;
         inbox::tickets(&client(), "open").await
     });
-    use_context_provider(|| Workload {
+    let workload = use_context_provider(|| Workload {
         changes,
+        own,
+        quiet,
         tickets,
         tickets_delay,
         summary,
         retry_summary,
-    })
+    });
+    // Live Inbox events and staff actions still update immediately. Poll
+    // the open desk independently for changes with no event subscription.
+    use_future(move || async move {
+        loop {
+            crate::live::wait(60_000).await;
+            crate::live::wait_until_visible().await;
+            workload.refresh();
+        }
+    });
+    workload
 }
 
 // The router owns the tab. Only opaque, URL-safe selections live here.

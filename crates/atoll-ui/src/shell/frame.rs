@@ -132,21 +132,9 @@ pub fn StudioFrame(
                 palette.set(false);
                 spawn(async {
                     gloo_timers::future::TimeoutFuture::new(0).await;
-                    let heading = web_sys::window()
-                        .and_then(|w| w.document())
-                        .and_then(|doc| {
-                            doc.query_selector("#ui-page-title h1[tabindex]")
-                                .ok()
-                                .flatten()
-                        });
-                    use wasm_bindgen::JsCast;
-                    if let Some(heading) =
-                        heading.and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
-                    {
-                        let _ = heading.focus();
-                    } else {
-                        crate::focus_id("ui-page-title");
-                    }
+                    // Not the heading: a page replaces it when its data
+                    // arrives, and the focus would fall back to the document.
+                    crate::focus_id("ui-page-title");
                 });
             }
         }));
@@ -217,6 +205,9 @@ pub(crate) const CSS: &str = r#"
 .ui-places .ui-nav-count .ui-badge { background:var(--tag-yellow); color:var(--on-tag-yellow); border:0 }
 .ui-places .ui-settings { border:0; display:grid; gap:var(--space-3); grid-template-columns:minmax(0,1fr) }
 .ui-studio .ui-main { margin-inline:0 auto; padding-block-start:var(--space-8) }
+/* The page scrolls, so its parts keep their full height. Without this a
+   part with its own horizontal scrolling collapses to its scrollbar. */
+:where(.ui-studio .ui-main) > :where(*) { flex-shrink:0 }
 /* A grid or column must not turn a single action into a full-width bar. */
 :where(.ui-studio .ui-main) .ui-btn:where(:not([data-full],[data-square])) {
   justify-self:start; inline-size:fit-content }
@@ -287,6 +278,51 @@ mod tests {
             assert!(controls.contains(id), "Missing reserved space for {id}");
         }
         assert!(phone.contains("#studio-account-trigger { inline-size:100% }"));
+    }
+
+    /// A scrolling table inside a full-height column would otherwise give up
+    /// its height first and leave one unreadable strip.
+    #[test]
+    fn parts_of_a_page_never_shrink_to_fit_the_window() {
+        assert!(CSS.contains(":where(.ui-studio .ui-main) > :where(*) { flex-shrink:0 }"));
+    }
+
+    /// The focus after a click on a link rests on this element, so a page
+    /// that finishes loading must not take it away.
+    #[test]
+    fn the_focused_landmark_outlives_the_heading_of_a_loading_page() {
+        use dioxus::core::Mutation;
+        #[component]
+        fn Frame() -> Element {
+            let loaded = dioxus::core::generation() > 0;
+            rsx! {
+                StudioFrame { title: "Games", home: "/overview", location: "/games/hill", current: "/games",
+                    network: rsx! {}, tools: rsx! {}, links: vec![], commands: vec![],
+                    settings: Destination { name: "Settings".into(), href: "/settings".into(), count: None, icon: Glyph::Settings },
+                    on_command: |_| {},
+                    if loaded { PageHead { title: "Hill" } p { "Open to players" } }
+                    else { p { "Loading the game" } PageHead { title: "Game" } }
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(Frame);
+        dom.rebuild_in_place();
+        assert!(dioxus::ssr::render(&dom).contains("Loading the game"));
+        dom.mark_dirty(ScopeId::APP);
+        let edits = dom.render_immediate_to_vec().edits;
+        let html = dioxus::ssr::render(&dom);
+        assert!(html.contains("Open to players") && !html.contains("Loading the game"));
+        let main = html
+            .split_once("<main")
+            .unwrap()
+            .1
+            .split_once('>')
+            .unwrap()
+            .0;
+        assert!(main.contains("id=\"ui-page-title\"") && main.contains("tabindex=\"-1\""));
+        // A new landmark would get its name again. Only its content is new.
+        assert!(!edits.iter().any(|edit| matches!(edit,
+            Mutation::SetAttribute { name: "aria-label", value: dioxus::core::AttributeValue::Text(name), .. } if name == "Games")));
     }
 
     #[test]

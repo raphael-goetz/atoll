@@ -9,6 +9,7 @@ mod definition;
 mod deploy;
 mod launch;
 mod lobby;
+mod open;
 mod operations;
 mod reload;
 mod scenario;
@@ -29,6 +30,7 @@ use serde::{Deserialize, Serialize};
 
 pub use definition::{BuildManifest, Candidate, ManifestEntry, TrialItems};
 pub(crate) use definition::{gate, note_publication};
+pub use open::{LaunchedGame, launched};
 pub use operations::starter;
 pub use scenario::{
     Act, Check, Expect, Finding, GuestManifest, Moment, MomentKind, Part, Place, SUITE_VERSION,

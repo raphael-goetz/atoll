@@ -68,7 +68,7 @@ async fn click_a_name_then_escape_on_every_players_address() {
         let html = settle(&mut dom, &format!("the player panel on {tab}"), |html| {
             html.contains("class=\"players-profile\"")
                 && html.contains("Diver")
-                && html.contains("First here")
+                && html.contains("First seen")
         })
         .await;
         assert!(html.contains(text), "{tab} should stay mounted");
@@ -138,7 +138,7 @@ async fn players_paginates_offline_visits_and_starts_a_prefix_on_the_first_page(
     })
     .await;
     assert!(!first.contains("Sailor01"));
-    assert!(!first.contains("First here"));
+    assert!(!first.contains("First seen"));
     for label in ["Last here", "just now", "player-directory"] {
         assert!(first.contains(label), "{label}");
     }
@@ -162,7 +162,7 @@ async fn players_paginates_offline_visits_and_starts_a_prefix_on_the_first_page(
     }
     interact(&mut dom, &first_id(&filtered, "open-player-"), None);
     let profile = settle(&mut dom, "the offline player from the list", |html| {
-        html.contains("Last here") && html.contains("First here")
+        html.contains("Last here") && html.contains("First seen")
     })
     .await;
     assert!(!profile.contains("for 0 seconds"));

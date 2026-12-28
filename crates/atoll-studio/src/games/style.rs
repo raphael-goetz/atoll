@@ -28,11 +28,13 @@ r#"
 .games-stations { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); list-style:none; margin:0 0 var(--space-6); padding:0 }
 .games-stations li { border-block-start:3px solid var(--border); padding:var(--space-4) var(--space-3) 0 0 }
 .games-stations li[data-done=true] { border-color:var(--success) }
+.games-stations li[data-now=true] { border-color:var(--accent) }
+.games-changes { margin:0; padding-inline-start:1.25rem }
 .games-stations strong { font-weight:500 }
 .games-stations p,.games-note { font-size:.8125rem; color:var(--muted); line-height:1.46 }
 .games-stations .ui-btn { margin-block-start:var(--space-3) }
 .games-stations .ui-page-details { border:0; padding:0 }
-.games-results,.games-timeline { position:relative; overflow:auto; font-variant-numeric:tabular-nums }
+.games-results,.games-timeline { position:relative; flex:none; overflow:auto; font-variant-numeric:tabular-nums }
 .games-results table { inline-size:100%; border-collapse:collapse; text-align:start }
 .games-results th { font-size:.8125rem; color:var(--muted); font-weight:400; text-align:start; height:2.5rem; border-block-end:1px solid var(--border) }
 .games-results td { height:3.25rem; border-block-end:1px solid var(--card-edge) }

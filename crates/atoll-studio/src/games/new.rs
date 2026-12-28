@@ -113,6 +113,10 @@ pub(super) fn Wizard(
     on_cancel: EventHandler<()>,
 ) -> Element {
     let mut actions = use_context::<Actions>();
+    let tests = super::allowed(
+        use_context::<crate::workspace::Session>(),
+        super::bots::TEST,
+    );
     let mut setup = use_signal(|| Setup::new(&templates[0], &taken));
     let mut step = use_signal(|| 1usize);
     // Autofocus alone leaves the caret after the suggested name. Select it
@@ -130,7 +134,8 @@ pub(super) fn Wizard(
             input.select();
         }
     });
-    if actions.reviewing() {
+    // Making a game asks only if its plan holds a surprise.
+    if actions.asking() {
         return rsx! {};
     }
     let current = setup();
@@ -140,7 +145,7 @@ pub(super) fn Wizard(
     let next = match step() {
         1 => "Next: name it",
         2 => "Next: who plays",
-        _ => "What will happen",
+        _ => "Make the game",
     };
     let advance = {
         let taken = taken.clone();
@@ -169,12 +174,12 @@ pub(super) fn Wizard(
     let least = form::minimum(&current.form.values);
     rsx! {
         Steps { title:"New game", step:step(), of:3, next,
-            pending:(actions.pending)().map(str::to_string),
+            pending:actions.working(),
             on_cancel:move |_| { actions.clear(); on_cancel.call(()); },
             on_back:move |_| { actions.clear(); step.set(step().saturating_sub(1).max(1)); },
             on_next:advance,
             div { class:"games-wizard",
-                Feedback {}
+                Feedback { fields:true }
                 if step() == 1 {
                     p { "What should it be like? You can change the rules later." }
                     div { class:"games-choices",
@@ -228,7 +233,10 @@ pub(super) fn Wizard(
                             " The places are split between the two teams."
                         }
                     }
-                    p { class:"games-note", "Places are saved with the game. Check the starting number again when you open it to players." }
+                    p { class:"games-note", "Atoll makes the game and its map. "
+                        if tests { "Then bots play it privately, which can take a few minutes. " }
+                        "Players can’t join until you open it."
+                    }
                     for issue in &problems {
                         if !matches!(issue.path.as_str(),"/needed"|"/places") {
                             p { role:"alert", "{issue.message}" }
