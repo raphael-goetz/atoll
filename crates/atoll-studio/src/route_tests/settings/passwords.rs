@@ -1,0 +1,228 @@
+//! Changing, choosing and replacing passwords against the real host.
+use super::backups::{Fault, mount};
+use super::invite::{account, copied, team};
+use super::*;
+
+/// Send the open password form the way Enter does.
+fn submit(dom: &mut VirtualDom) {
+    use dioxus_html::{
+        PlatformEventData, SerializedFormData, SerializedHtmlEventConverter, set_event_converter,
+    };
+    set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let form = control(dom, dom.base_scope().root_node(), "password-form").expect("a form");
+    let data = PlatformEventData::new(Box::new(SerializedFormData::new(String::new(), vec![])));
+    dom.runtime().handle_event(
+        "submit",
+        Event::new(Rc::new(data) as Rc<dyn Any>, true),
+        form,
+    );
+    dom.render_immediate(&mut NoOpMutations);
+}
+
+fn secret() -> String {
+    OperationId::generate().to_string()
+}
+
+/// Invite `handle` and sign in with the password from the invitation.
+async fn invited(owner: &Client, store: &Store, base: &str, handle: &str) -> (Client, String) {
+    let password = secret();
+    let input = json!({"handle":handle,"display_name":handle,"password":password});
+    let id = change(owner, "account.create", input).await;
+    let role = json!({"account_id":id,"role":"viewer"});
+    change(owner, "role.assign", role).await;
+    (session(store, base, handle, &password), password)
+}
+
+fn session(store: &Store, base: &str, handle: &str, password: &str) -> Client {
+    let token = Authenticator::new(store.clone())
+        .login(handle, password, "fixture")
+        .unwrap()
+        .token;
+    Client::new(base).unwrap().cookie(token)
+}
+
+#[tokio::test]
+async fn an_invited_person_chooses_a_password_before_anything_else_opens() {
+    let (_tmp, store, owner, server, base, wire, network) = team().await;
+    let (lena, first) = invited(&owner, &store, &base, "lena").await;
+    let mut dom = mount(&lena, &format!("/groups?network={network}"));
+    let html = settle(&mut dom, "the choice", |html| {
+        html.contains("Choose your own password")
+    })
+    .await;
+    assert!(!html.contains("studio-account-trigger") && !html.contains("aria-label=\"Primary\""));
+
+    // Studio was reloaded, so it no longer knows the first password.
+    let own = secret();
+    interact(&mut dom, "password-old", Some(&first));
+    interact(&mut dom, "password-new", Some("short"));
+    submit(&mut dom);
+    assert!(dioxus::ssr::render(&dom).contains("Use at least 12 characters"));
+    interact(&mut dom, "password-new", Some(&first));
+    submit(&mut dom);
+    assert!(dioxus::ssr::render(&dom).contains("is the same as the old one"));
+    interact(&mut dom, "password-new", Some(&own));
+    // The answer gets lost after the host carried the change out.
+    wire.fail_next("account.password.change", Fault::LoseAnswer);
+    submit(&mut dom);
+    settle(&mut dom, "the open outcome", |html| {
+        html.contains("your password may have changed already")
+    })
+    .await;
+    submit(&mut dom);
+    settle(&mut dom, "the page from the address", |html| {
+        html.contains("studio-account-trigger") && html.contains("harbor")
+    })
+    .await;
+    assert!(!dioxus::ssr::render(&dom).contains("Choose your own password"));
+    assert!(!wire.address_contains(&own));
+    session(&store, &base, "lena", &own);
+    let old = Authenticator::new(store.clone()).login("lena", &first, "fixture");
+    assert!(old.is_err());
+    server.abort();
+}
+
+#[tokio::test]
+async fn the_account_menu_changes_the_password_and_keeps_this_session() {
+    let (_tmp, store, owner, server, base, _, network) = team().await;
+    let first = {
+        let (_, password) = invited(&owner, &store, &base, "lena").await;
+        Authenticator::new(store.clone())
+            .reset_password("lena", &password)
+            .unwrap();
+        password
+    };
+    let here = session(&store, &base, "lena", &first);
+    let elsewhere = session(&store, &base, "lena", &first);
+    let mut dom = mount(&here, &format!("/groups?network={network}"));
+    settle(&mut dom, "the account menu", |html| {
+        html.contains("studio-account-trigger") && html.contains("harbor")
+    })
+    .await;
+    interact(&mut dom, "studio-account-trigger", None);
+    settle(&mut dom, "the menu", |html| {
+        html.contains("Signed in as <strong>lena</strong>")
+    })
+    .await;
+    interact(&mut dom, "studio-change-password", None);
+    let html = settle(&mut dom, "the dialog", |html| html.contains("password-old")).await;
+    assert!(html.contains("This signs you out everywhere else. You stay signed in here."));
+
+    let own = secret();
+    interact(&mut dom, "password-old", Some(&secret()));
+    interact(&mut dom, "password-new", Some(&own));
+    submit(&mut dom);
+    settle(&mut dom, "the refusal", |html| {
+        html.contains("The old password is not right.")
+    })
+    .await;
+    interact(&mut dom, "password-old", Some(&first));
+    submit(&mut dom);
+    settle(&mut dom, "the confirmation", |html| {
+        html.contains("Your password has changed.") && !html.contains("password-old")
+    })
+    .await;
+    assert!(here.discover_session().await.is_ok());
+    assert!(elsewhere.discover_session().await.is_err());
+    session(&store, &base, "lena", &own);
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_new_password_is_made_reviewed_and_handed_over() {
+    let (_tmp, store, owner, server, base, wire, network) = team().await;
+    let (lena, first) = invited(&owner, &store, &base, "lena").await;
+    let id = account(&owner, "lena").await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut dom = mount(&owner, &format!("/settings/team?network={network}"));
+    settle(&mut dom, "the waiting person", |html| {
+        html.contains("that works until")
+    })
+    .await;
+    interact(&mut dom, &format!("access-{id}-trigger"), None);
+    let html = settle(&mut dom, "the actions", |html| {
+        html.contains("aria-label=\"New password\"")
+    })
+    .await;
+    let item = html
+        .split("<button")
+        .find(|button| button.contains("aria-label=\"New password\""))
+        .and_then(|button| button.split_once("id=\"")?.1.split_once('"'))
+        .unwrap()
+        .0;
+    interact(&mut dom, item, None);
+    let html = settle(&mut dom, "the review", |html| {
+        html.contains("Make a new password")
+    })
+    .await;
+    assert!(html.contains("lena is signed out everywhere."));
+    assert!(!html.contains("made for programs"));
+    wire.fail_next("account.password.reset", Fault::LoseAnswer);
+    interact(&mut dom, "new-password-make", None);
+    settle(&mut dom, "the open outcome", |html| {
+        html.contains("The new password may work already.")
+    })
+    .await;
+    interact(&mut dom, "new-password-make", None);
+    settle(&mut dom, "the text to hand over", |html| {
+        html.contains("Give them this")
+    })
+    .await;
+    // The first attempt to leave warns that the password would be gone.
+    press(&mut dom, "Cancel");
+    assert!(dioxus::ssr::render(&dom).contains("You haven’t copied the text."));
+    interact(&mut dom, "invite-copy", None);
+    settle(&mut dom, "the copied text", |html| html.contains("Copied.")).await;
+    let (text, password) = copied();
+    assert!(text.contains("Sign-in name: lena") && text.contains("This one works until "));
+    assert!(lena.discover_session().await.is_err(), "signed out");
+    let auth = Authenticator::new(store.clone());
+    assert!(auth.login("lena", &first, "fixture").is_err());
+    assert!(auth.login("lena", &password, "fixture").is_ok());
+    interact(&mut dom, "new-password-done", None);
+    assert!(!dioxus::ssr::render(&dom).contains(&password));
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_disabled_sign_in_comes_back_with_its_rights_and_a_new_password() {
+    let (_tmp, store, owner, server, base, _, network) = team().await;
+    let (_, first) = invited(&owner, &store, &base, "lena").await;
+    let id = account(&owner, "lena").await.unwrap()["id"].clone();
+    change(&owner, "account.disable", json!({"account_id":id})).await;
+    let mut dom = mount(&owner, &format!("/settings/team?network={network}"));
+    settle(&mut dom, "the disabled sign-in", |html| {
+        html.contains("Disabled sign-ins") && html.contains("Enable sign-in")
+    })
+    .await;
+    settle(&mut dom, "a connection", |html| {
+        html.split("<button")
+            .filter_map(|b| b.split_once('>'))
+            .any(|(tag, rest)| rest.contains("Enable sign-in") && !tag.contains("disabled"))
+    })
+    .await;
+    interact(&mut dom, &format!("enable-{}", id.as_str().unwrap()), None);
+    settle(&mut dom, "the rights", |html| {
+        html.contains("lena gets these rights back:")
+            && html.contains("Viewer · checks network and server status in all networks.")
+    })
+    .await;
+    interact(&mut dom, "new-password-make", None);
+    settle(&mut dom, "the text to hand over", |html| {
+        html.contains("lena can sign in again.")
+    })
+    .await;
+    interact(&mut dom, "invite-copy", None);
+    settle(&mut dom, "the copied text", |html| html.contains("Copied.")).await;
+    let password = copied().1;
+    let auth = Authenticator::new(store.clone());
+    assert!(auth.login("lena", &first, "fixture").is_err());
+    assert!(auth.login("lena", &password, "fixture").is_ok());
+    assert_eq!(
+        account(&owner, "lena").await.unwrap()["state"],
+        json!("active")
+    );
+    server.abort();
+}

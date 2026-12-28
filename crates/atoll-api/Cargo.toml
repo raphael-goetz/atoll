@@ -26,7 +26,7 @@ schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 subtle.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "time", "sync"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "time", "sync"] }
 
 [dev-dependencies]
 atoll-client.workspace = true

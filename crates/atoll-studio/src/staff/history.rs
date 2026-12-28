@@ -58,6 +58,23 @@ pub(crate) fn day(at: Timestamp) -> String {
     at.into_jiff().strftime("%Y-%m-%d").to_string()
 }
 
+/// The time on the visitor's clock. A chat is read line by line, and six
+/// lines from "just now" say nothing about their order.
+#[component]
+pub(crate) fn TimeOfDay(at: Timestamp) -> Element {
+    #[cfg(target_arch = "wasm32")]
+    let (text, full) = {
+        let local = js_sys::Date::new(&js_sys::JsString::from(at.to_string()).into());
+        (
+            format!("{:02}:{:02}", local.get_hours(), local.get_minutes()),
+            String::from(local.to_string()),
+        )
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let (text, full) = (at.into_jiff().strftime("%H:%M").to_string(), at.to_string());
+    rsx! { time { class: "ui-caption", datetime: at.to_string(), title: full, "{text}" } }
+}
+
 pub(crate) fn label(day: &str, today: &str) -> String {
     if day == today {
         return "Today".into();
@@ -211,7 +228,7 @@ pub(crate) fn History(
     let client = workspace.client;
     let mut all = use_signal(|| false);
     let allowed = super::use_allowed("game.results.list");
-    let (mut results, delay) = super::refresh::use_kept(use_reactive!(|player| async move {
+    let (mut results, delay) = crate::live::reads::use_kept(use_reactive!(|player| async move {
         if player.is_none() || !allowed() {
             return Ok(vec![]);
         }
@@ -248,7 +265,7 @@ pub(crate) fn History(
         }
     }
     rsx! {
-        {super::refresh::warning(delay, "rounds")}
+        {crate::live::reads::warning(delay, "rounds")}
         if !days.is_empty() {
             section { class: "players-history",
                 h3 { "History" }

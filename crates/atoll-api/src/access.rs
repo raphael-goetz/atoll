@@ -2,14 +2,14 @@
 
 use std::{
     collections::HashMap,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use atoll_ops::{
     Context, Principal, PrincipalKind,
-    auth::{Contract, Login},
+    auth::{ChangePassword, Contract, Login, Logout},
     control::{NODE_ARTIFACT, NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT},
 };
 use atoll_types::{ApiError, ErrorCode, OperationId, Scope, TokenId};
@@ -48,24 +48,85 @@ struct Bucket {
 
 struct Subject {
     rates: HashMap<Option<TokenId>, Bucket>,
+    places: usize,
     slots: Arc<Semaphore>,
 }
 
 #[derive(Default)]
 pub(super) struct Quotas(Mutex<HashMap<String, Subject>>);
 
+/// Everybody without a credential together may send this many times what one
+/// address may, so one address cannot keep the others from signing in.
+const ANONYMOUS_SHARE: u32 = 10;
+/// Addresses counted at a time. Above it, a new one waits for a free place.
+const MAX_SUBJECTS: usize = 4096;
+const ANONYMOUS: &str = "anonymous";
+
+/// Places among the requests at work, held until the answer is out.
+pub(super) struct Permit {
+    _places: [Option<OwnedSemaphorePermit>; 2],
+}
+
+/// Callers without a credential are told apart by their address. One person
+/// has a whole /64 network of version 6 addresses.
+fn network_of(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V6(address) => IpAddr::V6((u128::from(address) & !u128::from(u64::MAX)).into()),
+        address => address,
+    }
+}
+
+pub(super) fn peer(request: &Request) -> Option<IpAddr> {
+    let peer = request.extensions().get::<ConnectInfo<SocketAddr>>()?;
+    Some(peer.0.ip())
+}
+
 impl Quotas {
     pub(super) fn enter(
         &self,
         principal: &Principal,
+        peer: Option<IpAddr>,
         api: &Api,
-    ) -> Result<OwnedSemaphorePermit, ApiError> {
+    ) -> Result<Permit, ApiError> {
+        let now = Instant::now();
+        if principal.kind() == PrincipalKind::Anonymous {
+            return self.anonymous(peer, api.limits, now);
+        }
         // Only the authenticator can grant the interactive budget. Scope
         // changes, tabs and event tickets all retain the same credential.
         let session = principal
             .credential()
             .filter(|_| principal.kind() == PrincipalKind::Staff);
-        self.take(&principal.id, session, api.limits, Instant::now())
+        let place = self.take(&principal.id, session, api.limits, now)?;
+        Ok(Permit {
+            _places: [Some(place), None],
+        })
+    }
+
+    // Charge the address first. What it is refused costs the others nothing.
+    fn anonymous(
+        &self,
+        peer: Option<IpAddr>,
+        limits: crate::Limits,
+        now: Instant,
+    ) -> Result<Permit, ApiError> {
+        let own = match peer {
+            Some(peer) => {
+                let id = format!("{ANONYMOUS}/{}", network_of(peer));
+                Some(self.take(&id, None, limits, now)?)
+            }
+            None => None,
+        };
+        let share = usize::try_from(ANONYMOUS_SHARE).unwrap_or(usize::MAX);
+        let all = crate::Limits {
+            requests_per_minute: limits.requests_per_minute.saturating_mul(ANONYMOUS_SHARE),
+            concurrent: limits.concurrent.saturating_mul(share),
+            ..limits
+        };
+        let common = self.take(ANONYMOUS, None, all, now)?;
+        Ok(Permit {
+            _places: [own, Some(common)],
+        })
     }
 
     fn take(
@@ -86,12 +147,17 @@ impl Quotas {
             |bucket: &Bucket| now.saturating_duration_since(bucket.last) < Duration::from_secs(60);
         if !subjects.contains_key(id) {
             subjects.retain(|_, subject| {
-                subject.slots.available_permits() != concurrency
+                subject.slots.available_permits() != subject.places
                     || subject.rates.values().any(recent)
             });
+            // Nobody can invent credentials, but addresses are easy to have.
+            if subjects.len() >= MAX_SUBJECTS && id.starts_with(ANONYMOUS) && id != ANONYMOUS {
+                return Err(limited());
+            }
         }
         let subject = subjects.entry(id.into()).or_insert_with(|| Subject {
             rates: HashMap::new(),
+            places: concurrency,
             slots: Arc::new(Semaphore::new(concurrency)),
         });
         if !subject.rates.contains_key(&session) {
@@ -249,6 +315,25 @@ impl Attempt {
     }
 }
 
+/// A session that began with a temporary password reaches nothing else. The
+/// registry refuses every other operation as well. This also covers routes
+/// that ask for no capability of their own, and says what to do.
+fn may_choose_password(method: &Method, path: &str) -> bool {
+    if method == Method::GET {
+        return matches!(path, "/v1/session/csrf" | "/v1/operations");
+    }
+    method == Method::POST
+        && path
+            .strip_prefix("/v1/operations/")
+            .is_some_and(|name| [ChangePassword::NAME, Logout::NAME].contains(&name))
+}
+
+fn choose_password() -> ApiError {
+    ApiError::new(ErrorCode::Forbidden, "Choose your own password first").with_guidance(
+        "Somebody else made the password you signed in with. Open Studio and choose your own, or use account.password.change.",
+    )
+}
+
 async fn authenticate(
     api: &Api,
     request: &mut Request,
@@ -267,10 +352,7 @@ async fn authenticate(
     // anonymous context. Authenticator also limits previews and login attempts.
     if operation == Some(Login::NAME) && bearer.is_none() {
         origin(api, headers, false)?;
-        let peer = request
-            .extensions()
-            .get::<ConnectInfo<SocketAddr>>()
-            .map_or_else(|| "local".into(), |addr| addr.0.ip().to_string());
+        let peer = peer(request).map_or_else(|| "local".into(), |address| address.to_string());
         return Ok(api.auth.anonymous(&peer));
     }
     let (secret, kind) = match (bearer, session(headers)?) {
@@ -303,7 +385,10 @@ async fn authenticate(
                     })
                     .await
                     .map_err(|_| internal())??;
-                    *attempt = Attempt::Identified(principal);
+                    *attempt = Attempt::Identified(principal.clone());
+                    // Each refusal of a known person is on record, so these
+                    // count against the limit like any other request.
+                    api.quotas.enter(&principal, None, api)?;
                     return Err(denied(
                         "Read a proof from GET /v1/session/csrf with the same session cookie and send it in the X-Atoll-CSRF header.",
                     ));
@@ -319,17 +404,35 @@ async fn authenticate(
         .map_err(|_| invalid("Invalid scope"))?;
     let secret = secret.to_owned();
     let auth = api.auth.clone();
-    // The staff client obtains a stateless CSRF proof before every POST,
-    // including a write-free scan. Leave activity tracking to the operation.
-    let snapshot = operation.is_some_and(|name| api.registry.write_free_scan(name))
-        || (request.method() == Method::GET && request.uri().path() == "/v1/session/csrf");
     *attempt = Attempt::Credential;
     tokio::task::spawn_blocking(move || {
-        let principal = auth.authenticate_request(&secret, kind, scope, trace, snapshot)?;
+        let principal = auth.authenticate_request(&secret, kind, scope, trace, true)?;
         Ok::<_, ApiError>(auth.context(principal))
     })
     .await
     .map_err(|_| internal())?
+}
+
+/// The staff client obtains a stateless CSRF proof before every POST, including
+/// a write-free scan. Leave activity tracking to the operation.
+fn passive(api: &Api, request: &Request) -> bool {
+    let path = request.uri().path();
+    match *request.method() {
+        Method::POST => path
+            .strip_prefix("/v1/operations/")
+            .is_some_and(|name| api.registry.write_free_scan(name)),
+        Method::GET => path == "/v1/session/csrf",
+        _ => false,
+    }
+}
+
+/// Note the use of a credential once its request passed the limits. A refused
+/// request must not keep the writer from everybody else.
+pub(super) async fn note_use(api: &Api, principal: &Principal) -> Result<(), ApiError> {
+    let (auth, principal) = (api.auth.clone(), principal.clone());
+    tokio::task::spawn_blocking(move || auth.note_use(&principal))
+        .await
+        .map_err(|_| internal())?
 }
 
 pub(super) async fn guard(
@@ -372,7 +475,21 @@ pub(super) async fn guard(
         let mut ctx = authenticate(&api, &mut request, trace, &mut attempt).await?;
         ctx.request_id = trace;
         attempt = Attempt::Identified(ctx.principal.clone());
-        let _permit = api.quotas.enter(&ctx.principal, &api)?;
+        // The limits come first, so that a refused session cannot read on and on.
+        let _permit = api.quotas.enter(&ctx.principal, peer(&request), &api)?;
+        if !may_choose_password(request.method(), request.uri().path()) {
+            let (auth, principal) = (api.auth.clone(), ctx.principal.clone());
+            let choosing =
+                tokio::task::spawn_blocking(move || auth.must_choose_password(&principal))
+                    .await
+                    .map_err(|_| internal())?;
+            if choosing {
+                return Err(choose_password());
+            }
+        }
+        if !passive(&api, &request) {
+            note_use(&api, &ctx.principal).await?;
+        }
         request.extensions_mut().insert(ctx);
         let response = next.run(request).await;
         // Registered operations, tiles and assets already audit in dispatch.
@@ -407,6 +524,8 @@ pub(super) async fn guard(
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
     use super::*;
 
     #[test]
@@ -436,5 +555,38 @@ mod tests {
         assert!(quotas.take("owner", None, limits, later).is_err());
         drop(slots);
         drop(quotas.take("owner", second, limits, later).unwrap());
+    }
+    #[test]
+    fn one_address_cannot_keep_the_others_from_signing_in() {
+        let quotas = Quotas::default();
+        let limits = crate::Limits::default();
+        let now = Instant::now();
+        let enter = |address: &str| {
+            let peer = Some(address.parse().unwrap());
+            quotas.anonymous(peer, limits, now).map(drop)
+        };
+        for _ in 0..limits.requests_per_minute {
+            enter("203.0.113.7").unwrap();
+        }
+        // The same machine, also as a version 6 address.
+        for address in ["203.0.113.7", "::ffff:203.0.113.7"] {
+            assert_eq!(enter(address).unwrap_err().code, ErrorCode::RateLimited);
+        }
+        enter("203.0.113.8").unwrap();
+        // One person has a /64 of version 6 addresses, not a limit for each.
+        for host in 0..limits.requests_per_minute {
+            enter(&format!("2001:db8::{host:x}")).unwrap();
+        }
+        assert!(enter("2001:db8::ffff").is_err());
+        enter("2001:db8:0:1::1").unwrap();
+        // All of them together have a bound too.
+        let mut passed = 2 * limits.requests_per_minute + 2;
+        for host in 0..4 * limits.requests_per_minute * ANONYMOUS_SHARE {
+            passed += u32::from(enter(&Ipv4Addr::from(0x0a00_0000 + host).to_string()).is_ok());
+        }
+        assert_eq!(passed, limits.requests_per_minute * ANONYMOUS_SHARE);
+        assert!(quotas.0.lock().unwrap().len() <= MAX_SUBJECTS + 1);
+        // Staff and tokens have limits of their own.
+        assert!(quotas.take("owner", None, limits, now).is_ok());
     }
 }

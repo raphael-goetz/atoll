@@ -34,6 +34,18 @@ enum Auth {
     Cookie(String),
 }
 
+/// What the current session may call, and whose session it is.
+#[derive(Clone, Debug)]
+pub struct DiscoveredSession {
+    /// Every visible operation.
+    pub operations: Vec<OperationDescriptor>,
+    /// The sign-in name, for a staff session only.
+    pub handle: Option<String>,
+    /// The session began with a temporary password. The host refuses
+    /// everything except choosing another one and signing out.
+    pub choose_password: bool,
+}
+
 /// A connection pool with one authentication method and optional target scope.
 /// The default is same-origin browser cookies on WASM and anonymous on native.
 /// Credentials are never included in a URL or transport error.
@@ -170,11 +182,13 @@ impl Client {
 
     /// Restore the staff name alongside the catalog, without a second request.
     /// Older hosts and non-session credentials return no handle.
-    pub async fn discover_session(
-        &self,
-    ) -> Result<(Vec<OperationDescriptor>, Option<String>), ApiError> {
+    pub async fn discover_session(&self) -> Result<DiscoveredSession, ApiError> {
         if !self.uses_cookie() {
-            return Ok((self.discover().await?, None));
+            return Ok(DiscoveredSession {
+                operations: self.discover().await?,
+                handle: None,
+                choose_password: false,
+            });
         }
         self.wait_for_reads().await;
         let request = self
@@ -187,9 +201,14 @@ impl Client {
             .get("x-atoll-handle")
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
+        let choose_password = response.headers().contains_key("x-atoll-choose-password");
         let bytes = response.bytes().await.map_err(|_| unavailable())?;
         let page = serde_json::from_slice(&bytes).map_err(|_| protocol())?;
-        Ok((self.finish_discovery(page).await?, handle))
+        Ok(DiscoveredSession {
+            operations: self.finish_discovery(page).await?,
+            handle,
+            choose_password,
+        })
     }
 
     async fn finish_discovery(

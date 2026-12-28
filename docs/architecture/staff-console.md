@@ -29,6 +29,11 @@ between. The event names only the network. The page subscribes to
 `player.directory` on the event socket and reloads on each event, so a join, a
 move or a leave appears without a manual reload. Pausing keeps the list and counts missed changes.
 
+A host started with `atoll up` writes down regularly that its proxy is alive.
+After a crash or a power cut, the open sessions end at that moment and not at the
+next start. An installation with separate proxies does not have this: a session
+of a lost proxy ends when that proxy is retired.
+
 Each row action is bound to the exact session it showed: the player, the
 session epoch and the destination. Studio reviews that scope before
 confirming. If the player moved or logged in again, the epoch no longer
@@ -45,8 +50,29 @@ and the time connected.
 A person hidden with `social.hide` appears in no list, and the counts of
 connections stay true. Only staff who may act on people
 (`moderation.sanction`, `players.identity`, `players.links` or
-`social.moderate`) can still look up the exact name. Everybody else gets
-“Unknown player”, as for a name that does not exist.
+`social.moderate`), and those who answer privacy requests (`privacy.export` or
+`privacy.erase`), can still look up the exact name. Everybody else gets
+“Unknown player”, as for a name that does not exist, also from
+`player.sessions` and `observe.start`.
+
+Readers who may not act on people do not see a hidden person in game results
+either. `concealed` says how many entries are missing, and a hidden winner is
+called “Hidden player”. The recipients of a public message leave hidden people
+out in the same way. `chat.stream` does include what a hidden person writes,
+because the players on the server read it too.
+
+To kick a hidden person who is online, pass `session: true` to `player.lookup`.
+It adds the live session that the kick needs, for staff who may act on people.
+
+### Names that change hands
+
+The new owner of a Minecraft name gets it at their next login. The earlier
+holder keeps everything else: sanctions, reports, links, friends and support
+conversations belong to the person and never to the name. Until they return
+under their new name, lists show the old one with `former_name: true`, and the
+search finds both people. In the game it reads “(former name)”. A network
+started with `--offline-dev` cannot tell who owns a name, so there a name stays
+with the first player who used it.
 
 ## Support inbox
 

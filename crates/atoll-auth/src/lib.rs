@@ -23,6 +23,7 @@ use atoll_ops::{
     Registry, Risk, WriteServices,
     audit::{AuditExport, AuditMetadata, AuditQuery, AuditRow, Outcome},
     auth::{self, Contract, Login, Query},
+    migrations,
 };
 use atoll_store::{Storage, Store, StoreMigration, WriteTransaction, WriteTx};
 use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, Page, Timestamp};
@@ -33,21 +34,21 @@ pub use atoll_ops::auth::{
 };
 pub use credentials::looks_like_agent_token;
 
-const OPERATIONS: usize = atoll_ops::STORE_MIGRATIONS.len();
-const PLAN: [StoreMigration; OPERATIONS + 1] = {
-    let mut plan = [players::visits::FILL; OPERATIONS + 1];
-    let mut index = 0;
-    while index < OPERATIONS {
-        plan[index] = atoll_ops::STORE_MIGRATIONS[index];
-        index += 1;
-    }
-    plan
-};
-
-/// Every store-wide migration of this release, in order: those of the
-/// operations, then those of the identity tables. Hosts run them when they
-/// open the store.
-pub const STORE_MIGRATIONS: &[StoreMigration] = &PLAN;
+/// Every store-wide migration of this release, in order. Hosts run them when
+/// they open the store. An interrupted run resumes on the next start.
+///
+/// New steps go to the end, whichever crate they come from. A store records
+/// which steps it finished and refuses to open when one before them is missing,
+/// so an entry that is moved or put in between locks every upgraded store.
+pub const STORE_MIGRATIONS: &[StoreMigration] = &[
+    migrations::UNVERIFIED_DISCORD,
+    migrations::WORLD_RECOVERY,
+    migrations::PRIVATE_AUDIENCES,
+    migrations::ERASURE_REPLAY,
+    migrations::UNRESOLVED_CASES,
+    players::visits::FILL,
+    accounts::passwords::FENCE,
+];
 
 /// The installation catalog with control-plane and identity operations.
 pub fn registry() -> Result<Registry, RegistrationError> {
@@ -350,4 +351,28 @@ fn record_exchange(
     )?;
     tx.append("operation.applied", (operation, request_id))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // An upgraded store has recorded these in this order and refuses any
+    // other. Only ever add a line at the end.
+    #[test]
+    fn upgrades_keep_their_order_and_new_ones_go_to_the_end() {
+        let ids: Vec<_> = STORE_MIGRATIONS.iter().map(|step| step.id).collect();
+        assert_eq!(
+            ids,
+            [
+                "discord.drop-unverified-links",
+                "control.world-recovery-v1",
+                "privacy.private-event-audiences",
+                "privacy.erasure-replay",
+                "moderation.unresolved-cases-v1",
+                "players.recent-visits-v1",
+                "auth.temporary-passwords-v1",
+            ]
+        );
+    }
 }

@@ -27,14 +27,36 @@ const PRUNED: Table<u64, ()> = Table::new("auth.audit_pruned", 1);
 const CHANGES: Table<((), String), u64> = Table::new("auth.audit_changes", 1);
 const CHANGES_FROM: Table<(), u64> = Table::new("auth.audit_changes_from", 1);
 
-/// Changes that running nodes and the scheduler commit without anybody asking.
+/// Events that nobody decided about: running nodes and the scheduler commit
+/// them, and the proxy reports what players do. A name that is missing here is
+/// shown as a change, so somebody notices it.
 const ROUTINE: &[&str] = &[
     "group.reconcile",
     "group.rollout.advance",
+    // The operation that started the job has its own row.
+    "job.publish",
+    "node.access",
     "node.heartbeat",
     "node.live",
     "node.report",
     "node.results",
+    // How an observation ended. Its start is on record as a change.
+    "observe.cancelled",
+    "observe.interrupted",
+    "observe.restored",
+    "observe.unrestored",
+    "player.activity",
+    "player.disconnect",
+    "player.linked_session",
+    "player.login",
+    "player.presence",
+    "player.profile",
+    "player.scene.arrival",
+    // What players do among themselves, such as a friend request.
+    "player.social",
+    "player.social_peer",
+    "player.transfer",
+    "privacy.retention.enforce",
 ];
 
 // Bound work even for a sparse filter over a long history.
@@ -119,8 +141,8 @@ fn change_key(sequence: u64) -> ((), String) {
     ((), format!("{:016x}", !sequence))
 }
 
-// An agent surface also records its plans, which change nothing. What the
-// proxy reports about players and nodes about servers is no decision of theirs.
+// An agent surface also records its plans, which change nothing. Atoll draws
+// the picture of a saved map by itself, staff can also ask for one.
 fn committed(row: &AuditRow) -> bool {
     row.outcome == Outcome::Success
         && row.metadata.risk.is_some_and(|risk| risk != Risk::Read)
@@ -129,8 +151,8 @@ fn committed(row: &AuditRow) -> bool {
             .request
             .as_ref()
             .is_none_or(|request| request.mode == Mode::Apply)
-        && !matches!(row.kind, PrincipalKind::Node | PrincipalKind::Server)
         && !ROUTINE.contains(&row.operation.as_str())
+        && !(row.kind == PrincipalKind::Local && row.operation == "map.render")
 }
 
 fn floor(tx: &impl ReadTransaction) -> Result<u64, ApiError> {
@@ -447,6 +469,59 @@ mod tests {
             })
             .unwrap();
         assert_eq!(page(None, 2).0, ["third", "first"]);
+    }
+
+    #[test]
+    fn a_staff_link_is_a_change_and_a_finished_job_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let shown = [
+            (PrincipalKind::Server, "player.link.staff"),
+            (PrincipalKind::Server, "player.unlink.staff"),
+            (PrincipalKind::Server, "player.link.discord"),
+            (PrincipalKind::Server, "player.unlink.discord"),
+            (PrincipalKind::Server, "privacy.replayed.self"),
+            (PrincipalKind::Server, "moderation.case.report"),
+            (PrincipalKind::Server, "moderation.appeal.file"),
+            (PrincipalKind::Server, "support.send"),
+            (PrincipalKind::Server, "something.new"),
+            (PrincipalKind::Node, "node.enroll"),
+            (PrincipalKind::Staff, "map.render"),
+        ];
+        let hidden = [
+            (PrincipalKind::Server, "player.login"),
+            (PrincipalKind::Server, "player.transfer"),
+            (PrincipalKind::Server, "player.disconnect"),
+            (PrincipalKind::Server, "player.activity"),
+            (PrincipalKind::Server, "player.presence"),
+            (PrincipalKind::Server, "player.social_peer"),
+            (PrincipalKind::Server, "privacy.retention.enforce"),
+            (PrincipalKind::Node, "node.heartbeat"),
+            (PrincipalKind::Local, "map.render"),
+            (PrincipalKind::Local, "job.publish"),
+            (PrincipalKind::Staff, "job.publish"),
+        ];
+        store
+            .write(|tx| {
+                for (kind, name) in shown.into_iter().chain(hidden) {
+                    let mut row = event(Outcome::Success);
+                    row.kind = kind;
+                    row.operation = name.into();
+                    row.metadata.risk = Some(Risk::Write);
+                    append(tx, row)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let input = AuditQuery {
+            changes: Some(true),
+            limit: Some(50),
+            ..Default::default()
+        };
+        let page = store.read(|tx| Ok(query(tx, input)?)).unwrap();
+        let mut names: Vec<_> = page.items.into_iter().map(|row| row.operation).collect();
+        names.reverse();
+        assert_eq!(names, shown.map(|(_, name)| name));
     }
 
     #[test]

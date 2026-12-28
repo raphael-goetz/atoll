@@ -105,7 +105,7 @@ async fn appeals_work_while_confined_and_lifted_sanctions_end_without_reconnecti
         let (_, muted) = control.issue(mute).await?;
         edge.synced(3).await?;
         bot.chat("hidden").await?;
-        reply(&mut bot, "Chat suspended").await?;
+        reply(&mut bot, "You can’t write in public chat: Chat suspended").await?;
         bot.command(&format!("/appeal {} I was quoting someone", muted.id))
             .await?;
         reply(

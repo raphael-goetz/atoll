@@ -28,7 +28,7 @@ use crate::{
     Backend, Profile, ProxyError,
     sanctions::social::{Notification, Recipient},
 };
-use atoll_auth::players::game::Follow;
+use atoll_auth::players::{game::Follow, play::OpenGames};
 
 mod drain;
 
@@ -236,6 +236,8 @@ pub(crate) enum Mail {
     },
     /// The player may have missed a staff reply.
     Unread,
+    /// Games to name to a player who reached a lobby.
+    Games(OpenGames),
 }
 
 struct Entry {
@@ -394,6 +396,49 @@ impl SwitchHandle {
             // A full inbox drops the hint. The next login repeats it.
             let _ = entry.mail.try_send(Mail::Unread);
         }
+    }
+
+    /// Name the open games to a player who reached a lobby.
+    pub(crate) fn games(&self, player: PlayerId, open: OpenGames) {
+        if let Some(entry) = self.sessions().active.get(&player.0) {
+            // Not worth a retry. The player still has `/play`.
+            let _ = entry.mail.try_send(Mail::Games(open));
+        }
+    }
+
+    /// Move a player into the waiting room of a group, as a menu does. The
+    /// caller is the relay that carries it out, so it must not await this.
+    pub(crate) fn enter_room(
+        &self,
+        player: Uuid,
+        group: GroupId,
+    ) -> Result<oneshot::Receiver<Result<(), SwitchError>>, SwitchError> {
+        let (reference, epoch) = self.identity(player).ok_or(SwitchError::Offline)?;
+        let request = MoveRequest {
+            player: reference,
+            epoch,
+            target: MoveTarget::Group(group),
+        };
+        let players = ResolvedPlayers {
+            player,
+            leader: None,
+        };
+        let guard = Guard {
+            request,
+            players,
+            // The relay compares the epoch with the live connection again.
+            resolve: Arc::new(move |asked| (asked == request).then_some(players)),
+            destination: None,
+            room: Some(group),
+        };
+        self.enqueue(
+            RequestId::generate(),
+            player,
+            None,
+            Some(group.to_string()),
+            Check::QuickJoin,
+            Some(guard),
+        )
     }
 
     /// Request a directed runtime move after authorization. Hidden and absent

@@ -83,6 +83,17 @@ impl From<Error> for ApiError {
                 ErrorCode::Unavailable,
                 "The store was written by a newer Atoll version. Run that version or restore a backup",
             ),
+            Error::Database(cause)
+                if matches!(
+                    cause.downcast_ref::<redb::DatabaseError>(),
+                    Some(redb::DatabaseError::DatabaseAlreadyOpen)
+                ) =>
+            {
+                ApiError::new(
+                    ErrorCode::Unavailable,
+                    "Atoll is running with this data directory. Stop it first",
+                )
+            }
             _ => ApiError::new(ErrorCode::Internal, "storage operation failed"),
         }
     }

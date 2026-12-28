@@ -194,7 +194,7 @@ pub(super) fn activate(store: &Store) -> Result<(), ApiError> {
             Ok(repo)
         }),
     }
-    .map_err(|e| backup_error(&e))?;
+    .map_err(|e| refused(&e))?;
     let _lease = active.read_lock().map_err(|e| backup_error(&e))?;
     store.write(|tx| {
         binding.target.check_result(tx)?;
@@ -207,6 +207,15 @@ pub(super) fn activate(store: &Store) -> Result<(), ApiError> {
             },
             None,
         )?;
+        // What stood in the way of a new folder is over.
+        if matches!(setup, Setup::Create)
+            && let Some(row) = tx.get(STATUS, &())?
+            && row.value.last_failure.is_some()
+        {
+            let mut state = row.value;
+            state.last_failure = None;
+            tx.put(STATUS, &(), &state, None)?;
+        }
         Ok(())
     })?;
     Ok(())

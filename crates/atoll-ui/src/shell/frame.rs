@@ -29,6 +29,14 @@ fn with_recent(mut commands: Vec<Command>, recent: &[CommandIntent]) -> Vec<Comm
     commands
 }
 
+/// What a person at the address would run into. The ordinary state is silence.
+/// `door` is the sentence of a network that does not let everyone in.
+fn join_hint(local_only: bool, door: Option<String>) -> Option<String> {
+    let place = local_only.then(|| "Only from this computer.".to_owned());
+    let hints: Vec<_> = door.into_iter().chain(place).collect();
+    (!hints.is_empty()).then(|| hints.join(" "))
+}
+
 #[component]
 fn Places(
     links: Vec<Destination>,
@@ -36,8 +44,11 @@ fn Places(
     settings: Destination,
     address: Option<String>,
     local_only: bool,
+    door: Option<String>,
+    share: Option<String>,
     on_follow: EventHandler<()>,
 ) -> Element {
+    let navigate = try_consume_context::<ShellNavigation>();
     rsx! {
         nav { class: "ui-sidebar ui-places", aria_label: "Primary", onkeydown: keyboard::travel,
             div { class: "ui-nav-scroll",
@@ -48,7 +59,14 @@ fn Places(
             div { class: "ui-settings",
                 if let Some(value) = address.filter(|s| !s.trim().is_empty()) {
                     CopyField { label: "Players join at", value, compact: true,
-                        hint: local_only.then(|| "Only from this computer.".to_string()) }
+                        hint: join_hint(local_only, door) }
+                    if let Some(href) = share.filter(|_| local_only) {
+                        a { class: "ui-share", href: href.clone(),
+                            onclick: move |event| {
+                                if follow(event, &href, navigate) { on_follow.call(()); }
+                            },
+                            "Let friends join" }
+                    }
                 }
                 NavLink { link: settings, current, on_follow }
             }
@@ -109,6 +127,9 @@ pub fn StudioFrame(
     settings: Destination,
     address: Option<String>,
     #[props(default)] local_only: bool,
+    door: Option<String>,
+    /// Page that explains how to let other computers in, for people who may.
+    share: Option<String>,
     commands: Vec<Command>,
     palette_open: Option<Signal<bool>>,
     #[props(default)] on_shortcuts: EventHandler<()>,
@@ -132,21 +153,9 @@ pub fn StudioFrame(
                 palette.set(false);
                 spawn(async {
                     gloo_timers::future::TimeoutFuture::new(0).await;
-                    let heading = web_sys::window()
-                        .and_then(|w| w.document())
-                        .and_then(|doc| {
-                            doc.query_selector("#ui-page-title h1[tabindex]")
-                                .ok()
-                                .flatten()
-                        });
-                    use wasm_bindgen::JsCast;
-                    if let Some(heading) =
-                        heading.and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
-                    {
-                        let _ = heading.focus();
-                    } else {
-                        crate::focus_id("ui-page-title");
-                    }
+                    // Not the heading: a page replaces it when its data
+                    // arrives, and the focus would fall back to the document.
+                    crate::focus_id("ui-page-title");
                 });
             }
         }));
@@ -158,7 +167,7 @@ pub fn StudioFrame(
                 on_menu: move |_| menu.set(true), on_search: move |_| palette.set(true) }
             div { class: "ui-permanent",
                 Places { links: links.clone(), current: current.clone(), settings: settings.clone(),
-                    address: address.clone(), local_only, on_follow: |_| {} }
+                    address: address.clone(), local_only, door: door.clone(), share: share.clone(), on_follow: |_| {} }
             }
             div { class: "ui-workspace",
                 main { class: "ui-main", id: "ui-page-title", tabindex: "-1", aria_label: title,
@@ -167,7 +176,7 @@ pub fn StudioFrame(
             if menu() {
                 Drawer { id: "ui-places-drawer", kind: DrawerKind::Navigation, title: "Navigation",
                     on_dismiss: move |_| menu.set(false),
-                    Places { links, current, settings, address, local_only, on_follow: move |_| menu.set(false) }
+                    Places { links, current, settings, address, local_only, door, share, on_follow: move |_| menu.set(false) }
                 }
             }
             if palette() {
@@ -216,7 +225,11 @@ pub(crate) const CSS: &str = r#"
 .ui-places .ui-nav-link[aria-current] { border-inline-start-color:var(--series-1); color:var(--text); background:var(--raised); font-weight:600 }
 .ui-places .ui-nav-count .ui-badge { background:var(--tag-yellow); color:var(--on-tag-yellow); border:0 }
 .ui-places .ui-settings { border:0; display:grid; gap:var(--space-3); grid-template-columns:minmax(0,1fr) }
+.ui-places .ui-share { padding-inline-start:.75rem; font:400 .8125rem/1.46 var(--font-body) }
 .ui-studio .ui-main { margin-inline:0 auto; padding-block-start:var(--space-8) }
+/* The page scrolls, so its parts keep their full height. Without this a
+   part with its own horizontal scrolling collapses to its scrollbar. */
+:where(.ui-studio .ui-main) > :where(*) { flex-shrink:0 }
 /* A grid or column must not turn a single action into a full-width bar. */
 :where(.ui-studio .ui-main) .ui-btn:where(:not([data-full],[data-square])) {
   justify-self:start; inline-size:fit-content }
@@ -229,7 +242,7 @@ pub(crate) const CSS: &str = r#"
 .ui-studio .ui-main:has(.ui-side-panel) { max-inline-size:none }
 .ui-studio-notice { padding:.375rem var(--space-4); background:var(--warning-soft); color:var(--warning); text-align:center }
 @container rail (width <= 64px) {
-  .ui-places .ui-copy-field { display:none }
+  .ui-places :is(.ui-copy-field,.ui-share) { display:none }
   .ui-places .ui-nav-link:is(:hover,:focus-visible) .ui-nav-name { inset-inline-start:var(--layout-rail); z-index:var(--layer-popover) }
 }
 @media (width >= 1200px) { .ui-studio { --ui-gutter:var(--space-10) } }
@@ -260,7 +273,7 @@ pub(crate) const CSS: &str = r#"
   .ui-studio .ui-main { padding-block-start:var(--space-5) }
 }
 @media (width < 340px) { .ui-studio-brand > a { display:none } }
-@media (height < 440px) { .ui-places .ui-copy-field { display:none } }
+@media (height < 440px) { .ui-places :is(.ui-copy-field,.ui-share) { display:none } }
 "#;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -287,6 +300,51 @@ mod tests {
             assert!(controls.contains(id), "Missing reserved space for {id}");
         }
         assert!(phone.contains("#studio-account-trigger { inline-size:100% }"));
+    }
+
+    /// A scrolling table inside a full-height column would otherwise give up
+    /// its height first and leave one unreadable strip.
+    #[test]
+    fn parts_of_a_page_never_shrink_to_fit_the_window() {
+        assert!(CSS.contains(":where(.ui-studio .ui-main) > :where(*) { flex-shrink:0 }"));
+    }
+
+    /// The focus after a click on a link rests on this element, so a page
+    /// that finishes loading must not take it away.
+    #[test]
+    fn the_focused_landmark_outlives_the_heading_of_a_loading_page() {
+        use dioxus::core::Mutation;
+        #[component]
+        fn Frame() -> Element {
+            let loaded = dioxus::core::generation() > 0;
+            rsx! {
+                StudioFrame { title: "Games", home: "/overview", location: "/games/hill", current: "/games",
+                    network: rsx! {}, tools: rsx! {}, links: vec![], commands: vec![],
+                    settings: Destination { name: "Settings".into(), href: "/settings".into(), count: None, icon: Glyph::Settings },
+                    on_command: |_| {},
+                    if loaded { PageHead { title: "Hill" } p { "Open to players" } }
+                    else { p { "Loading the game" } PageHead { title: "Game" } }
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(Frame);
+        dom.rebuild_in_place();
+        assert!(dioxus::ssr::render(&dom).contains("Loading the game"));
+        dom.mark_dirty(ScopeId::APP);
+        let edits = dom.render_immediate_to_vec().edits;
+        let html = dioxus::ssr::render(&dom);
+        assert!(html.contains("Open to players") && !html.contains("Loading the game"));
+        let main = html
+            .split_once("<main")
+            .unwrap()
+            .1
+            .split_once('>')
+            .unwrap()
+            .0;
+        assert!(main.contains("id=\"ui-page-title\"") && main.contains("tabindex=\"-1\""));
+        // A new landmark would get its name again. Only its content is new.
+        assert!(!edits.iter().any(|edit| matches!(edit,
+            Mutation::SetAttribute { name: "aria-label", value: dioxus::core::AttributeValue::Text(name), .. } if name == "Games")));
     }
 
     #[test]
@@ -336,6 +394,17 @@ mod tests {
     }
 
     #[test]
+    fn a_door_that_is_not_open_to_everyone_stands_under_the_address() {
+        assert_eq!(join_hint(false, None), None);
+        let door = || Some("Closed for players.".to_owned());
+        assert_eq!(join_hint(false, door()), door());
+        assert_eq!(
+            join_hint(true, door()).as_deref(),
+            Some("Closed for players. Only from this computer.")
+        );
+    }
+
+    #[test]
     fn the_local_join_warning_belongs_to_the_address_and_never_to_the_clipboard_value() {
         let mut dom = VirtualDom::new(|| {
             rsx! {
@@ -350,5 +419,26 @@ mod tests {
         let warning = html.find("Only from this computer.").unwrap();
         assert!(html.find("</code>").unwrap() < warning);
         assert!(warning < html.find("href=\"/settings\"").unwrap());
+        assert!(!html.contains("Let friends join"));
+    }
+
+    #[test]
+    fn only_a_local_address_offers_the_way_to_let_friends_join() {
+        #[component]
+        fn Sample(local_only: bool) -> Element {
+            rsx! {
+                Places { links: vec![], current: "/overview",
+                    settings: Destination { name: "Settings".into(), href: "/settings".into(), count: None, icon: Glyph::Settings },
+                    address: "127.0.0.1", local_only, share: "/settings/joining", on_follow: |_| {} }
+            }
+        }
+        let render = |local_only| {
+            let mut dom = VirtualDom::new_with_props(Sample, SampleProps { local_only });
+            dom.rebuild_in_place();
+            dioxus::ssr::render(&dom)
+        };
+        let html = render(true);
+        assert!(html.contains("href=\"/settings/joining\"") && html.contains("Let friends join"));
+        assert!(!render(false).contains("Let friends join"));
     }
 }

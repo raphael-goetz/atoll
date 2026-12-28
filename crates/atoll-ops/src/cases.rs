@@ -27,6 +27,7 @@ use crate::{
     context::needs_network,
     encode,
     moderation_staff::{MANAGE, StaffAccounts},
+    scan::{self, scan},
 };
 
 const EVIDENCE: &str = "moderation.evidence";
@@ -378,19 +379,12 @@ impl ReadOperation for List {
             ));
         }
         let limit = usize::from(input.limit);
-        blocking(ctx, move |tx| select(tx, network, actor, &input, limit)).await
-    }
-}
-
-// Reading closed cases can take long. Never do it on an async worker.
-async fn blocking<T: Send + 'static>(
-    ctx: &Context,
-    query: impl FnOnce(&Snapshot) -> Result<T, ApiError> + Send + 'static,
-) -> Result<T, ApiError> {
-    let store = ctx.service::<WriteServices>()?.store.clone();
-    tokio::task::spawn_blocking(move || store.read(|tx| Ok(query(tx)?)).map_err(ApiError::from))
+        let store = ctx.service::<WriteServices>()?.store.clone();
+        scan(store, move |tx, open| {
+            select(tx, network, actor, &input, limit, open)
+        })
         .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal, "Case worker stopped"))?
+    }
 }
 
 fn select(
@@ -399,6 +393,7 @@ fn select(
     actor: AccountId,
     input: &ListCases,
     limit: usize,
+    open: &scan::Open,
 ) -> Result<Vec<CaseView>, ApiError> {
     // Select before limiting. A busy network must not crowd the oldest
     // report or the reader's own cases out of the result. Keep only the
@@ -435,7 +430,11 @@ fn select(
         Some(Status::Open | Status::Claimed) => {
             cases::visit_unresolved(tx, network, &mut consider)?;
         }
-        Some(Status::Resolved) | None => cases::visit(tx, network, &mut consider)?,
+        Some(Status::Resolved) | None => cases::visit(tx, network, |case| {
+            open.check()?;
+            consider(case);
+            Ok(())
+        })?,
     }
     let mut rows = Vec::with_capacity(selected.len());
     for (_, id) in selected {
@@ -790,8 +789,21 @@ struct SummaryInput {}
 
 // Every open Studio page asks for the summary several times a minute. Requests
 // share no service that outlives them, so keep the closed figures here.
-type Summaries = Mutex<HashMap<(PathBuf, NetworkId), Arc<stats::Cache>>>;
-static SUMMARIES: LazyLock<Summaries> = LazyLock::new(Mutex::default);
+type Summaries = HashMap<(PathBuf, NetworkId), Arc<stats::Cache>>;
+static SUMMARIES: LazyLock<Mutex<Summaries>> = LazyLock::new(Mutex::default);
+
+/// The network comes from the caller, who may name one that does not exist.
+const MAX_SUMMARIES: usize = 256;
+
+fn kept(summaries: &mut Summaries, key: (PathBuf, NetworkId)) -> Arc<stats::Cache> {
+    if summaries.len() >= MAX_SUMMARIES
+        && !summaries.contains_key(&key)
+        && let Some(other) = summaries.keys().next().cloned()
+    {
+        summaries.remove(&other);
+    }
+    summaries.entry(key).or_default().clone()
+}
 
 struct Summary;
 
@@ -814,13 +826,12 @@ impl ReadOperation for Summary {
     ) -> Result<stats::SupportSummary, ApiError> {
         let (network, _) = staff(ctx)?;
         let data = ctx.service::<WriteServices>()?.store.data_dir().to_owned();
-        let cache = SUMMARIES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry((data, network))
-            .or_default()
-            .clone();
-        blocking(ctx, move |tx| {
+        let cache = kept(
+            &mut SUMMARIES.lock().unwrap_or_else(PoisonError::into_inner),
+            (data, network),
+        );
+        let store = ctx.service::<WriteServices>()?.store.clone();
+        scan(store, move |tx, _| {
             stats::support(tx, network, Timestamp::now(), &cache)
         })
         .await
@@ -837,4 +848,56 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_mutation(CaseEdit::<1>)?;
     registry.register_mutation(CaseEdit::<2>)?;
     registry.register_mutation(Reassign)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_with_closed_cases_stops_when_nobody_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = atoll_store::Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let filing = Filing {
+            statement: CaseId::generate(),
+            reporter: Reporter::Player(PlayerRef::generate()),
+            subject: PlayerRef::generate(),
+            reason: "Synthetic".into(),
+            evidence: vec![],
+            at: Timestamp::now(),
+        };
+        store
+            .write(|tx| Ok(cases::report(tx, network, filing)?))
+            .unwrap();
+        let input = ListCases {
+            status: None,
+            mine: false,
+            subject: None,
+            oldest_first: false,
+            limit: 5,
+        };
+        let list = |open| {
+            let open = scan::Open::new(open);
+            let actor = AccountId::generate();
+            store
+                .read(|tx| Ok(select(tx, network, actor, &input, 5, &open)?.len()))
+                .map_err(ApiError::from)
+        };
+        assert_eq!(list(true).unwrap(), 1);
+        assert_eq!(list(false).unwrap_err().code, ErrorCode::Unavailable);
+    }
+
+    #[test]
+    fn invented_networks_take_no_room_for_ever() {
+        let mut summaries = Summaries::default();
+        let key = (PathBuf::from("data"), NetworkId::generate());
+        for _ in 0..MAX_SUMMARIES * 2 {
+            kept(&mut summaries, (key.0.clone(), NetworkId::generate()));
+        }
+        assert_eq!(summaries.len(), MAX_SUMMARIES);
+        let first = kept(&mut summaries, key.clone());
+        assert!(Arc::ptr_eq(&first, &kept(&mut summaries, key)));
+        assert_eq!(summaries.len(), MAX_SUMMARIES);
+    }
 }

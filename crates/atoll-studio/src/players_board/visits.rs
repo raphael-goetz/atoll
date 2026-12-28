@@ -86,10 +86,10 @@ pub(crate) fn VisitInfo(reference: PlayerRef, row: Option<KnownPlayer>) -> Eleme
         }
         if let Some((first, visits, seconds)) = summary {
             p { class: "ui-caption",
-                "First here " When { at: first.to_string() } " in retained history. "
-                "{format_number(visits)}"
+                "First seen " When { at: first.to_string() }
+                " · {format_number(visits)}"
                 if visits == 1 { " visit" } else { " visits" }
-                if let Some(seconds) = seconds.filter(|n| *n > 0) { ", {duration(seconds)} connected" }
+                if let Some(seconds) = seconds.filter(|n| *n > 0) { " · {duration(seconds)} in total" }
             }
         }
     }

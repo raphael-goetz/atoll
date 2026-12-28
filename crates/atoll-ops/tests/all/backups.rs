@@ -71,6 +71,38 @@ impl Host {
 }
 
 #[tokio::test]
+async fn only_people_who_run_the_installation_learn_its_folders() {
+    let host = Host::new();
+    let data = host.store.data_dir().to_owned();
+    let folder = json!({"path": data.to_string_lossy(), "default": false});
+    for (grants, shown) in [
+        (&["system.read"][..], &Value::Null),
+        (&["system.read", "network.write"], &folder),
+        (&["system.read", "backups.manage"], &folder),
+    ] {
+        let info = host
+            .read(&host.client(grants), "system.info", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(&info["data_folder"], shown, "{grants:?}");
+    }
+    let status = async |grants: &[&str]| {
+        host.read(&host.client(grants), "backup.status", json!({}))
+            .await
+            .unwrap()
+    };
+    let reader = status(&["backups.read"]).await;
+    assert!(reader["suggested_folder"].is_null());
+    let owner = status(&["backups.read", "backups.manage"]).await;
+    // A machine without a place for backups has none to suggest.
+    if let Some(path) = owner["suggested_folder"]["path"].as_str() {
+        let path = std::path::Path::new(path);
+        assert!(path.is_absolute() && !path.starts_with(&data) && !data.starts_with(path));
+        assert!(owner["suggested_folder"]["free_bytes"].is_u64());
+    }
+}
+
+#[tokio::test]
 async fn admins_run_backups_and_only_owners_change_where_they_go() {
     let host = Host::new();
     let repo_dir = tempfile::tempdir().unwrap();

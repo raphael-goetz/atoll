@@ -163,10 +163,9 @@ async fn the_header_offers_tern_only_to_sessions_that_may_use_it() {
         json!({"account_id":account,"scope":{"network":id},"role":"viewer"}),
     )
     .await;
-    let token = Authenticator::new(store.clone())
-        .login("viewer", &password, "fixture")
-        .unwrap()
-        .token;
+    let auth = Authenticator::new(store.clone());
+    auth.reset_password("viewer", &password).unwrap();
+    let token = auth.login("viewer", &password, "fixture").unwrap().token;
     let viewer = Client::new(&base).unwrap().cookie(token);
     open(
         &viewer,
@@ -293,6 +292,56 @@ async fn the_frame_keeps_account_controls_in_one_menu_and_names_the_current_plac
         html.contains("Choose a result")
     })
     .await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn the_account_menu_opens_with_a_press_and_closes_with_escape() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&client, &store).await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/groups?network={network}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client);
+    dom.rebuild_in_place();
+    let trigger = |html: &str| {
+        let (before, after) = html.split_once("id=\"studio-account-trigger\"").unwrap();
+        let tag = before.rsplit_once('<').unwrap().1.to_owned();
+        let (rest, content) = after.split_once('>').unwrap();
+        let content = content.split_once("</button>").unwrap().0;
+        (format!("{tag}{rest}"), content.to_owned())
+    };
+    // Nobody is called "A" while the name is on its way.
+    let named = settle(&mut dom, "the initial of the owner", |html| {
+        if !html.contains("studio-account-trigger") {
+            return false;
+        }
+        let shown = trigger(html).1;
+        let named = shown.contains(">O<");
+        assert!(named || shown.contains("<svg"), "{shown}");
+        named
+    })
+    .await;
+    // A browser turns Enter and Space on this element into a click.
+    let (tag, _) = trigger(&named);
+    assert!(tag.starts_with("button") && tag.contains("type=\"button\""));
+    assert!(!tag.contains("disabled") && tag.contains("aria-expanded=\"false\""));
+    for key in [Key::Escape, Key::Character("x".into())] {
+        interact(&mut dom, "studio-account-trigger", None);
+        let html = dioxus::ssr::render(&dom);
+        assert!(html.contains("studio-account-panel"));
+        assert!(trigger(&html).0.contains("aria-expanded=\"true\""));
+        press_key(&mut dom, "studio-account", key.clone());
+        let open = dioxus::ssr::render(&dom).contains("studio-account-panel");
+        assert_eq!(open, key != Key::Escape);
+    }
+    // The button is a switch: a second press closes the menu.
+    interact(&mut dom, "studio-account-trigger", None);
+    assert!(!dioxus::ssr::render(&dom).contains("studio-account-panel"));
     server.abort();
 }
 

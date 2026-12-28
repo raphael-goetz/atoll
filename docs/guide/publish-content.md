@@ -92,6 +92,8 @@ These parts have moved.
 - <a id="what-players-see-during-a-live-update"></a>[What players see during a
   live
   update](../architecture/content-delivery.md#what-players-see-during-a-live-update)
+- <a id="name-and-picture-in-the-server-list"></a>[Name and picture in the
+  server list](server-list.md)
 - <a id="roll-back"></a><a id="pin-or-follow"></a>[Go back to an earlier
   version](content-versions.md)
 - <a id="more-servers-on-one-machine"></a>[Run more servers on one

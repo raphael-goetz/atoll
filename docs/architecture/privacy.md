@@ -23,7 +23,7 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Routes, connection times and epochs | `players.live`, `players.sessions`, proxy and server memory | Delivery, transfer and reconnect | Current route until disconnect or revocation, previous epoch for the current move on the same proxy, closed sessions for `history` | `players`, connection teardown |
 | Order of the player list: start of the last visit and its end | `players.recent`, `players.visits` | Show a page of players without reading everybody's sessions | As long as a session is kept, replaced at the next visit | `players` |
 | Verified external identities, including Discord and staff | `players.links`, `external`, `accounts`, `pending`, `linked_sessions`, `staff_codes`, `discord_codes` | Ownership and login | Links until unlink, offers, staff codes and assertions 5 minutes, Discord codes 10 minutes | `players`, legacy unverified links removed by migration |
-| Staff handles, names, roles, password hashes, session fingerprints and indexes | `auth.accounts`, `handles`, `passwords`, `bootstrap`, `directory`, `credentials`, `by_hash`, `inventory` | Sign-in, authorization and recovery | Account lifetime, interactive sessions expire after 30 minutes idle or 12 hours total | `accounts`, `delegations` |
+| Staff handles, names, roles, password hashes and the end of a temporary password, session fingerprints and indexes | `auth.accounts`, `handles`, `passwords`, `bootstrap`, `directory`, `credentials`, `by_hash`, `inventory` | Sign-in, authorization and recovery | Account lifetime, a password that somebody else made works for 7 days, interactive sessions expire after 30 minutes idle or 12 hours total | `accounts`, `delegations` |
 | Scoped automation credentials and last use | `auth.credentials`, `auth.inventory`, `auth.by_hash` | Act with an account's delegated authority | Credential deadline, revocation or account erasure | `delegations`, `accounts` |
 | Staff observation target, return position and state | `moderation.observations` | Return the observer safely after a switch or restart | Until restoration, finished records follow `history`. Erasing a target initiates restoration | `players` |
 | Blocks, requests, friendships, parties, preferences, presence, session address selectors | `social.players`, `parties`, `deadlines`, `session_selectors` | Visibility, invitations and reconnect | Relationships until changed, invitations 60 seconds, reconnect grace 120 seconds, selectors for the session | `social` |
@@ -565,9 +565,13 @@ decision or an attempt to revive a released hold fails.
 Audit readers cannot change holds. Expired rows are hidden from ordinary
 audit inspection and export even while physical pruning is pending.
 The operation registry audits authorization failures and sensitive reads.
-When the same credential repeats a read of the same subject within five
-minutes, Atoll checks the rights again but adds no second row.
-Refusals and changes always get a row, and so does each call of an agent.
+When the same credential repeats a read with the same input within five
+minutes, Atoll checks the rights again but adds no second row. Another page,
+another search text, another file or another filter is another read and gets
+its own row. A chat stream or a server log that goes on, and the tiles of one
+map, count as one read. Refusals and changes always get a row, and so does each
+call of an agent, each downloaded privacy archive and each audit export.
+A page of the player list that shows exactly one person records that person.
 REST and MCP record refusals before dispatch with the request ID and a
 trusted operation or endpoint name. To bound anonymous writes, each
 authenticator limits anonymous and rate-limit refusal events to bursts of

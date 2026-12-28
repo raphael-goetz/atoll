@@ -124,6 +124,7 @@ impl Host {
             .await;
         let assignment = json!({"account_id":account,"role":role,"scope":{"network":self.network}});
         self.approved("role.assign", assignment.clone()).await;
+        self.auth.reset_password(handle, &password).unwrap();
         let token = self.auth.login(handle, &password, "fixture").unwrap().token;
         let client = Client::new(&self.url)
             .unwrap()

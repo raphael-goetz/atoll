@@ -46,6 +46,9 @@ pub struct QueuePolicy {
     pub lobby: Option<GroupId>,
     /// Exact Java virtual hosts mapped to independent rooms.
     pub rooms: Vec<RoomPolicy>,
+    /// Tell players who arrive in a lobby which games are open, unless the
+    /// lobby's own content leads to a game. `/play` works either way.
+    pub announce_games: bool,
 }
 
 impl Default for QueuePolicy {
@@ -58,6 +61,7 @@ impl Default for QueuePolicy {
             priorities: BTreeMap::new(),
             lobby: None,
             rooms: Vec::new(),
+            announce_games: true,
         }
     }
 }

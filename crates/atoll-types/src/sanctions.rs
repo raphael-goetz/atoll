@@ -13,8 +13,9 @@ use crate::{
     players::PlayerRef,
 };
 
-/// Propose a sanction in the authenticated network. Times are absolute so a
-/// delayed confirmation cannot silently extend the reviewed terms.
+/// The terms of a sanction in the authenticated network, with both times
+/// fixed. `sanction.issue` also takes a length. It fixes the times at the
+/// confirmation then, so the end moves with a delayed confirmation.
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Issue {

@@ -271,6 +271,11 @@ room host is used for placement. Reconnecting at the lobby address during
 grace reattaches to the same ticket. A late renewal during grace keeps the
 original ticket and its place when the same visit still owns it.
 
+`/play <key>` on the proxy takes the same way as a `transfer` to a waiting
+room, without a menu. The proxy asks the control plane for the games open to
+that session (`Request::Games` on the `/sanctions` exchange), so a proxy on
+another machine needs nothing else.
+
 `/cancel`, a full or locked room, a lost ticket or a refused game sends a
 menu entrant back through normal lobby admission with a reason. Cancellation
 still counts during a switch until the destination seat is confirmed. The proxy

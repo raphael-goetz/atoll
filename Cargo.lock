@@ -820,6 +820,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1048,6 +1049,7 @@ dependencies = [
  "dioxus-html",
  "futures-channel",
  "futures-util",
+ "getrandom 0.4.4",
  "gloo-timers 0.4.0",
  "js-sys",
  "png",
@@ -1058,6 +1060,8 @@ dependencies = [
  "tokio",
  "wasm-bindgen-futures",
  "web-sys",
+ "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]
@@ -2265,6 +2269,7 @@ dependencies = [
  "fiat-crypto",
  "rustc_version",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -9010,6 +9015,7 @@ checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
 dependencies = [
  "curve25519-dalek",
  "rand_core 0.10.1",
+ "zeroize",
 ]
 
 [[package]]

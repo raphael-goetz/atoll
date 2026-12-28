@@ -121,7 +121,7 @@ pub(super) fn Status(
             if let Some(data) = &report {
                 if !data.diagnostics.is_empty() {
                     details { class:"ui-disclosure",
-                        summary { "{format_number(data.diagnostics.len())} render notices" }
+                        summary { {format_quantity(data.diagnostics.len(), "note", "notes")} " about the picture" }
                         ul { for diagnostic in &data.diagnostics { li { "{diagnostic.message}" } } }
                     }
                 }

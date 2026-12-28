@@ -180,11 +180,11 @@ async fn load(client: &atoll_client::Client, subject: PlayerRef) -> Result<Recor
     }
 }
 
-pub(crate) fn use_record(subject: PlayerRef) -> super::refresh::Read<Option<Record>> {
+pub(crate) fn use_record(subject: PlayerRef) -> crate::live::reads::Read<Option<Record>> {
     let workspace = use_context::<Workspace>();
     let changes = use_context::<Workload>().changes;
     let allowed = super::use_allowed("sanction.list");
-    super::refresh::use_kept(move || async move {
+    crate::live::reads::use_kept(move || async move {
         changes();
         if !allowed() {
             return Ok(None);
@@ -202,6 +202,20 @@ fn kind(action: &str, epoch: Option<SessionEpoch>) -> Option<SanctionKind> {
         "ban" => Some(SanctionKind::Ban),
         "warn" => Some(SanctionKind::Warn),
         _ => None,
+    }
+}
+
+/// Who has a name now, with their live session.
+#[derive(Clone, serde::Deserialize)]
+struct Found {
+    reference: PlayerRef,
+    session: Option<SessionEpoch>,
+}
+
+impl Found {
+    // The name may belong to somebody else by now.
+    fn epoch(&self, subject: PlayerRef) -> Option<SessionEpoch> {
+        self.session.filter(|_| self.reference == subject)
     }
 }
 
@@ -226,10 +240,24 @@ pub(crate) fn SanctionForm(
     let mut draft = use_signal(|| None::<(Proposal, String, Option<Decision>)>);
     let mut saved = use_signal(|| None::<String>);
     let id = opened().or(case);
-    let epoch = roster
+    let listed = roster
         .entry(subject)
         .and_then(|p| p.session)
         .map(|s| s.epoch);
+    // The directory leaves a hidden person out, also for those who may act.
+    let unlisted = use_resource(use_reactive(
+        (&name, &listed.is_none()),
+        move |(name, away)| async move {
+            if !away {
+                return None;
+            }
+            let input = json!({"name":name, "session":true});
+            read::<Found>(&(workspace.client)(), "player.lookup", &input)
+                .await
+                .ok()
+        },
+    ));
+    let epoch = listed.or_else(|| unlisted.read().as_ref()?.as_ref()?.epoch(subject));
     let selected = kind(&action(), epoch);
     let timed = matches!(action().as_str(), "mute" | "ban");
     let mut options = vec![
@@ -371,6 +399,19 @@ mod tests {
         }
         assert!(seconds("forever").is_none());
         assert!(seconds("30").is_none());
+    }
+
+    #[test]
+    fn a_kick_reaches_a_hidden_person_but_never_the_next_owner_of_the_name() {
+        let subject = PlayerRef::generate();
+        let epoch = SessionEpoch::generate();
+        let found: Found =
+            serde_json::from_value(json!({"reference":subject, "session":epoch})).unwrap();
+        assert_eq!(found.epoch(subject), Some(epoch));
+        assert_eq!(found.epoch(PlayerRef::generate()), None);
+        let away: Found =
+            serde_json::from_value(json!({"reference":subject, "session":null})).unwrap();
+        assert_eq!(away.epoch(subject), None);
     }
 
     #[test]

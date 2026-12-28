@@ -2,6 +2,7 @@
 //! alongside play, but only this owner commits a change of packet tables.
 
 mod chat;
+mod games;
 mod rooms;
 mod social;
 
@@ -13,6 +14,7 @@ use std::{
 };
 
 use atoll_control::queues::Entrance;
+use atoll_pack::host::PublicBaseUrl;
 use atoll_routing::{
     Purpose,
     seats::{Member, RequestId, SeatError},
@@ -51,6 +53,16 @@ pub(super) const VERIFY_PATIENCE: Duration = Duration::from_secs(20);
 /// the authority does not answer.
 const AUTHORITY_PATIENCE: Duration = Duration::from_secs(60);
 
+/// How a connection reached this proxy.
+pub(super) struct Arrival {
+    /// Where the client connects from.
+    pub ip: IpAddr,
+    /// Virtual host for routing.
+    pub host: String,
+    /// Where this client downloads packs, if not at the shared address.
+    pub packs: Option<PublicBaseUrl>,
+}
+
 pub(super) struct Session<'a> {
     migrating: bool,
     profile: Profile,
@@ -76,6 +88,7 @@ struct Play<'a> {
     warnings: Option<mpsc::Receiver<String>>,
     messages: Option<mpsc::Receiver<crate::control::Mail>>,
     support: crate::sanctions::support::Desk,
+    games: games::Desk,
     proxy: &'a Proxy,
     id: Uuid,
     client: Client,
@@ -164,14 +177,14 @@ impl<'a> Session<'a> {
         proxy: &'a Proxy,
         link: Peer,
         profile: Profile,
-        ip: IpAddr,
+        arrival: Arrival,
         mut registration: Registration,
         target: Target<'a>,
-        host: String,
     ) -> Result<Self, ProxyError> {
+        let Arrival { ip, host, packs } = arrival;
         let client = Client {
             kicked: None,
-            packs: Viewer::new(proxy, profile.id),
+            packs: Viewer::new(proxy, profile.id, packs),
             pending_notice: None,
             link,
             state: ClientState::default(),
@@ -188,6 +201,7 @@ impl<'a> Session<'a> {
                 warnings: None,
                 messages: registration.messages.take(),
                 support: crate::sanctions::support::Desk::default(),
+                games: games::Desk::default(),
                 proxy,
                 id: profile.id,
                 client,
@@ -837,6 +851,7 @@ impl<'a> Session<'a> {
             .located_in(server.is_some_and(|server| server.assignment.backend.hosted));
         self.registration.confirm(destination);
         self.play.located();
+        self.play.greet();
     }
 
     fn remember(&mut self, key: (String, u64)) {
@@ -1532,7 +1547,10 @@ impl Play<'_> {
                     self.client.link.send_batch(ready).await?;
                     return Err(ProxyError::Backend);
                 }
-                Ok(_) => ready.push(frame),
+                Ok(_) => ready.push(match self.with_play(frame.packet()) {
+                    Some(tree) => tree.into(),
+                    None => frame,
+                }),
             }
         }
         self.client.link.send_batch(ready).await
@@ -1571,6 +1589,7 @@ impl Play<'_> {
                 let line = limbo::status(support::unread(german))?;
                 return self.client.link.send(line).await;
             }
+            Mail::Games(open) => return self.name_games(open).await,
             Mail::Reply {
                 ticket,
                 message,
@@ -1645,6 +1664,12 @@ impl Play<'_> {
             .await?
         {
             return self.client.link.send(limbo::status(&reason)?).await;
+        }
+        if self
+            .play_command(kind, input.is_some(), *mode, &packet)
+            .await?
+        {
+            return Ok(());
         }
         if let Some(reply) = self.local_command(kind, input.is_some(), *mode).await {
             if !reply.is_empty() {
@@ -1791,10 +1816,13 @@ mod tests {
                 &proxy,
                 peer,
                 profile,
-                addr.ip(),
+                Arrival {
+                    ip: addr.ip(),
+                    host: String::new(),
+                    packs: None,
+                },
                 registration,
                 limbo,
-                String::new(),
             )
             .await?;
             session.play.waiting = Some(Waiting::new(&proxy, true));
@@ -1925,10 +1953,13 @@ mod tests {
             &proxy,
             peer,
             profile,
-            addr.ip(),
+            Arrival {
+                ip: addr.ip(),
+                host: String::new(),
+                packs: None,
+            },
             registration,
             target,
-            String::new(),
         )
         .await?;
         let play = &mut session.play;

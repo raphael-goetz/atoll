@@ -37,6 +37,30 @@ fn lists_and_details_keep_real_links_and_only_announce_outstanding_work() {
 }
 
 #[test]
+fn a_wrapped_card_name_keeps_the_dot_on_the_line_it_ends() {
+    let html = render(|| rsx! { ThingCard { title: "Blue key · Diamond", href: "/content" } });
+    assert!(html.contains("Blue key\u{a0}· Diamond"));
+}
+
+#[test]
+fn on_a_phone_the_menu_shares_the_line_of_the_title() {
+    let phone = CSS.split_once("@media (width < 768px)").unwrap().1;
+    assert!(phone.contains(
+        ".ui-page-head:has(> .ui-page-actions > .ui-menu-root > .ui-menu-target > .ui-menu-trigger[data-square])"
+    ));
+    let html = render(|| {
+        rsx! {
+            PageHead { title: "Hill", actions: rsx! {
+                Button { label: "Open to players" }
+                crate::DropdownMenu { id: "more", label: "⋯", subject: "Hill", items: vec![], on_select: |_| {} }
+            } }
+        }
+    });
+    let menu = html.split_once("ui-page-actions").unwrap().1;
+    assert!(menu.contains("ui-menu-root") && menu.contains("data-square=\"true\""));
+}
+
+#[test]
 fn first_step_guards_pending_actions_and_marks_the_selected_choice() {
     let html = render(|| {
         rsx! {
@@ -49,6 +73,19 @@ fn first_step_guards_pending_actions_and_marks_the_selected_choice() {
     assert!(html.contains("Step 1 of 2") && !html.contains("Back"));
     assert!(html.contains("aria-pressed=\"true\""));
     assert!(html.contains("aria-busy=\"true\"") && html.contains("Creating"));
+}
+
+#[test]
+fn a_step_names_its_problem_beside_the_buttons_and_drops_ways_that_lead_nowhere() {
+    let html = render(|| {
+        rsx! {
+            Steps { title: "New game", step: 3, of: 3, next: "Done", can_go_back: false, can_cancel: false,
+                problem: "Copy it first.", on_next: |_| {}, on_cancel: |_| {}, on_back: |_| {}, p { "Long text" } }
+        }
+    });
+    let (body, footer) = html.split_once("Copy it first.").unwrap();
+    assert!(body.contains("Long text") && footer.contains("Done"));
+    assert!(!html.contains("Cancel") && !html.contains(">Back<"));
 }
 
 #[test]

@@ -41,7 +41,11 @@ impl StaffSession {
         {
             return Err(denied());
         }
-        session.grants(tx, None, Timestamp::now(), false)?;
+        let (grants, _) = session.grants(tx, None, Timestamp::now(), false)?;
+        // Whoever made a temporary password could also have signed in with it.
+        if grants.contains(super::CHOOSE_PASSWORD) {
+            return Err(denied());
+        }
         Ok(())
     }
 }

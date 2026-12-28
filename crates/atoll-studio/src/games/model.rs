@@ -5,7 +5,10 @@ use atoll_ui::page::Mood;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::form::{Form, Problem, Template};
+use super::{
+    form::{Form, Problem, Template},
+    versions::History,
+};
 
 #[derive(Clone, Deserialize, PartialEq)]
 pub(super) struct Row {
@@ -206,61 +209,141 @@ impl Game {
                     != self.release_id.as_ref())
     }
 
-    pub(super) fn state(&self, counts: Counts, can_see_servers: bool) -> (Mood, String) {
-        let mut state = if !self.problems.is_empty() || self.candidate.is_none() {
-            (Mood::Bad, "Game files need repair".into())
-        } else if let Some(report) = self.current_report().filter(|r| !r.passed()) {
-            let prefix = if self.host().is_some() && self.draft_id.is_none() {
-                "Open"
-            } else if self.host().is_some() {
-                "Changes on hold"
-            } else {
-                "Not open yet"
-            };
-            (Mood::Attention, format!("{prefix}: {}", report.result()))
-        } else if self.draft_id.is_some() && self.release_id.is_some() {
-            (Mood::Attention, "Changed, not published".into())
-        } else if let Some(live) = &self.live {
-            match live.state.as_str() {
-                "rolling_out" => (Mood::Attention, "Opening a new version".into()),
-                "rolling_back" => (Mood::Attention, "Returning to the earlier version".into()),
-                "halted" => (Mood::Bad, "Update stopped".into()),
-                _ if live.host.is_none() => (Mood::Idle, "Closed for players".into()),
-                "ready" | "playing" => (Mood::Good, "Open".into()),
-                "waiting" => (Mood::Good, "Open, starts with the first player".into()),
-                "starting" => (Mood::Idle, "Starting".into()),
-                "failed" => (Mood::Bad, "Server failed to start".into()),
-                "draining" => (Mood::Attention, "Players are finishing".into()),
-                _ => (Mood::Idle, "Server stopped".into()),
-            }
-        } else if self.release_id.is_some() {
-            (
-                Mood::Idle,
-                if can_see_servers {
-                    "Published, not open yet"
+    /// Whether new rounds use this release now.
+    pub(super) fn serves(&self, release: &str) -> bool {
+        self.live.as_ref().is_some_and(|live| {
+            live.host.is_some()
+                && live.release_id.as_deref() == Some(release)
+                && !matches!(
+                    live.state.as_str(),
+                    "rolling_out" | "rolling_back" | "halted" | "starting" | "failed"
+                )
+        })
+    }
+
+    /// Whether a server of this release may still be on its way.
+    pub(super) fn starting(&self, release: &str) -> bool {
+        self.live.as_ref().is_some_and(|live| {
+            live.state == "rolling_out"
+                || (live.state == "starting" && live.release_id.as_deref() == Some(release))
+        })
+    }
+
+    /// Versions are only known on the page of the game. The gallery says the
+    /// same without numbers.
+    pub(super) fn state(
+        &self,
+        counts: Counts,
+        can_see_servers: bool,
+        versions: Option<&History>,
+    ) -> (Mood, String) {
+        let failed = self.current_report().is_some_and(|report| !report.passed());
+        let broken = !self.problems.is_empty() || self.candidate.is_none();
+        let review = versions.is_some_and(|versions| versions.in_review);
+        let Some(live) = self.live.as_ref().filter(|live| live.host.is_some()) else {
+            return if broken {
+                (Mood::Bad, "Game files need repair".into())
+            } else if let Some(report) = self.current_report().filter(|report| !report.passed()) {
+                (
+                    Mood::Attention,
+                    format!("Not open yet: {}", report.result()),
+                )
+            } else if review {
+                (Mood::Attention, "Not open yet, waiting for approval".into())
+            } else if self.draft_id.is_some() || self.release_id.is_none() {
+                if self.releasable {
+                    (Mood::Good, "Tests passed, ready to open".into())
                 } else {
-                    "Published"
+                    (Mood::Idle, "Not open yet, needs a test".into())
                 }
-                .into(),
-            )
-        } else if self.releasable {
-            (Mood::Good, "Tests passed, ready to publish".into())
-        } else {
-            (Mood::Idle, "Not open yet, needs a test".into())
+            } else if self.live.is_some() {
+                (Mood::Idle, "Closed for players".into())
+            } else if can_see_servers {
+                (Mood::Idle, "Published, not open yet".into())
+            } else {
+                (Mood::Idle, "Published".into())
+            };
         };
-        if self.host().is_some() {
-            if let Some(n) = counts.playing {
-                match n {
-                    0 => state.1.push_str(", nobody playing"),
-                    1 => state.1.push_str(", 1 is playing"),
-                    n => state.1.push_str(&format!(", {n} are playing")),
-                }
+        let playing = match counts.playing {
+            Some(1) => ", 1 is playing".to_owned(),
+            Some(n) if n > 1 => format!(", {n} are playing"),
+            _ => String::new(),
+        };
+        let waiting = counts
+            .waiting
+            .filter(|n| *n > 0)
+            .map(|n| format!(", {n} waiting"))
+            .unwrap_or_default();
+        let open = format!("Open{playing}{waiting}");
+        let number = |id: Option<&String>| {
+            versions
+                .and_then(|versions| versions.version(id))
+                .map(|version| version.number)
+        };
+        let before = number(live.release_id.as_ref()).map_or_else(
+            || "players still have the one before".to_owned(),
+            |n| format!("players still have version {n}"),
+        );
+        match live.state.as_str() {
+            "rolling_out" => {
+                return (
+                    Mood::Attention,
+                    format!("{open} · A new version is starting"),
+                );
             }
-            if let Some(n) = counts.waiting.filter(|n| *n > 0) {
-                state.1.push_str(&format!(", {n} waiting"));
+            "rolling_back" => {
+                return (
+                    Mood::Attention,
+                    format!("{open} · Going back to the earlier version"),
+                );
             }
+            "halted" => return (Mood::Bad, format!("{open} · The update stopped, {before}")),
+            _ => {}
         }
-        state
+        if broken {
+            return (Mood::Bad, format!("{open} · Your changes need repair"));
+        }
+        if self.draft_id.is_some() {
+            return (
+                Mood::Attention,
+                if failed {
+                    format!("{open} · The bots found a problem in your changes")
+                } else if review {
+                    format!("{open} · Your changes are waiting for approval")
+                } else {
+                    format!("{open} · You have changes players don’t see yet")
+                },
+            );
+        }
+        if self.needs_opening() {
+            let ready = number(self.release_id.as_ref())
+                .map_or_else(|| "A newer version".to_owned(), |n| format!("Version {n}"));
+            return (
+                Mood::Attention,
+                format!("{open} · {ready} is ready, {before}"),
+            );
+        }
+        if let Some(report) = self.current_report().filter(|report| !report.passed()) {
+            return (Mood::Attention, format!("{open} · {}", report.result()));
+        }
+        match live.state.as_str() {
+            "ready" | "playing" => {
+                let nobody = if counts.playing == Some(0) {
+                    ", nobody playing"
+                } else {
+                    ""
+                };
+                (Mood::Good, format!("Open{nobody}{playing}{waiting}"))
+            }
+            "waiting" => (
+                Mood::Good,
+                format!("Open, starts with the first player{waiting}"),
+            ),
+            "starting" => (Mood::Idle, "Starting".into()),
+            "failed" => (Mood::Bad, "Server failed to start".into()),
+            "draining" => (Mood::Attention, "Players are finishing".into()),
+            _ => (Mood::Idle, "Server stopped".into()),
+        }
     }
 }
 
@@ -285,6 +368,21 @@ pub(super) mod tests {
         .unwrap()
     }
 
+    /// The game with these published and live versions, open to players.
+    pub(in crate::games) fn open(published: &str, live: &str) -> Game {
+        let mut game = game();
+        game.draft_id = None;
+        game.release_id = Some(published.into());
+        game.live = Some(
+            serde_json::from_value(json!({
+                "group_id":GroupId::generate(), "environment":"prod","revision":3,
+                "release_id":live,"state":"ready","host":"hill.localhost"
+            }))
+            .unwrap(),
+        );
+        game
+    }
+
     #[test]
     fn an_open_game_only_says_nobody_is_playing_when_that_is_known() {
         let mut game = game();
@@ -294,17 +392,17 @@ pub(super) mod tests {
         "group_id":GroupId::generate(), "environment":"prod","revision":3,"release_id":"serving",
         "state":"playing","host":"hill.localhost"
     })).unwrap());
-        assert_eq!(game.state(Counts::default(), true).1, "Open");
+        assert_eq!(game.state(Counts::default(), true, None).1, "Open");
         let counts = |playing| Counts {
             playing: Some(playing),
             ..Counts::default()
         };
-        assert_eq!(game.state(counts(0), true).1, "Open, nobody playing");
-        assert_eq!(game.state(counts(1), true).1, "Open, 1 is playing");
-        assert_eq!(game.state(counts(8), true).1, "Open, 8 are playing");
+        assert_eq!(game.state(counts(0), true, None).1, "Open, nobody playing");
+        assert_eq!(game.state(counts(1), true, None).1, "Open, 1 is playing");
+        assert_eq!(game.state(counts(8), true, None).1, "Open, 8 are playing");
         assert!(!game.needs_opening());
         game.live.as_mut().unwrap().host = None;
-        assert_eq!(game.state(counts(0), true).1, "Closed for players");
+        assert_eq!(game.state(counts(0), true, None).1, "Closed for players");
         assert!(game.needs_opening());
     }
 
@@ -320,18 +418,18 @@ pub(super) mod tests {
         .unwrap(),
     );
         assert_eq!(
-            game.state(Counts::default(), true).1,
+            game.state(Counts::default(), true, None).1,
             "Not open yet: 1 test failed"
         );
         game.candidate = Some(json!({"world":"second"}));
         assert!(game.current_report().is_none());
         assert_eq!(
-            game.state(Counts::default(), true).1,
+            game.state(Counts::default(), true, None).1,
             "Not open yet, needs a test"
         );
         game.candidate = None;
         assert_eq!(
-            game.state(Counts::default(), true).1,
+            game.state(Counts::default(), true, None).1,
             "Game files need repair"
         );
     }

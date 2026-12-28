@@ -577,3 +577,60 @@ fn hidden_reply_targets_have_the_same_feedback_as_absent_ones_even_on_repeats() 
     }
     Ok(())
 }
+
+#[test]
+fn a_player_learns_about_their_own_mutes_and_never_about_a_neighbours() -> Result {
+    use atoll_moderation::{
+        edge::EdgeCache,
+        feed::{Projection, Snapshot},
+        policy,
+    };
+    let mut w = World::new();
+    let address = "192.0.2.7".parse()?;
+    w.facts.addresses = policy::address_tokens(&[7; 32], w.network, address);
+    let dir = tempfile::tempdir()?;
+    let mut edge = EdgeCache::open(
+        atoll_store::Store::open(dir.path())?,
+        w.network,
+        Duration::from_secs(30),
+    )?;
+    let end = w.now.checked_add(Duration::from_secs(600)).ok_or("time")?;
+    let own = Restriction {
+        expires_at: Some(end),
+        ..w.mute("public")
+    };
+    let neighbour = PlayerRef::generate();
+    let shared = Restriction {
+        subject: neighbour,
+        address: Some(policy::address_range(&[7; 32], w.network, address, 32)?),
+        ..w.mute("party")
+    };
+    let projection = |term: &Restriction| Projection {
+        revision: 1,
+        restrictions: vec![term.clone()],
+    };
+    edge.install(Snapshot {
+        network: w.network,
+        head: 2,
+        retired: 0,
+        as_of: w.now,
+        policies: [
+            (w.facts.subject, projection(&own)),
+            (neighbour, projection(&shared)),
+        ]
+        .into(),
+    })?;
+
+    let known = edge.mutes(&w.facts, w.now);
+    assert_eq!(known.len(), 1);
+    assert_eq!((known[0].id, known[0].until), (own.id, Some(end)));
+    assert_eq!(known[0].message, "Muted");
+    // The neighbour's mute is enforced all the same.
+    let mut party = w.facts.clone();
+    party.check = Check::Chat {
+        channel: "party".into(),
+    };
+    assert!(!edge.check(&party, w.now)?.policy.allowed);
+    assert!(edge.mutes(&w.facts, end).is_empty());
+    Ok(())
+}

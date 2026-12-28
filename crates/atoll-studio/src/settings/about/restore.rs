@@ -1,7 +1,7 @@
 //! Offline recovery commands are copy-only. A repository is a host path,
 //! so quote it as a single shell argument even when it contains spaces.
 use super::super::kept::{RefreshNotice, use_kept};
-use super::{Client, when};
+use super::{Client, key, when};
 use crate::instances::{failure, read};
 use atoll_ui::{
     Button,
@@ -18,32 +18,35 @@ struct Generation {
     unreadable: Option<String>,
 }
 
-fn command(repository: &str, id: &str) -> String {
+fn command(repository: &str, id: &str, recipient: &str) -> String {
     let quote = |arg: &str| format!("'{}'", arg.replace('\'', "'\\''"));
     format!(
-        "atoll restore --repository {} --generation {} --recovery-key /media/offline/atoll-recovery.key",
+        "atoll restore --repository {} --generation {} --recovery-key /media/offline/{}",
         quote(repository),
-        quote(id)
+        quote(id),
+        key::file_name(recipient)
     )
 }
 
 #[component]
-fn Instructions(repository: String, generation: String) -> Element {
-    let base = command(&repository, &generation);
+fn Instructions(repository: String, generation: String, recipient: String) -> Element {
+    let base = command(&repository, &generation, &recipient);
+    let name = key::file_name(&recipient);
+    let mark = key::mark(&recipient);
     rsx! {
         div { class:"ui-stack",
-            p { "On the host, connect the recovery key and stop Atoll. Check the key path before running these commands." }
+            p { "Only the recovery key {mark} opens this backup. Put its file {name} where the host can read it and stop Atoll. If you kept the key in a password manager, paste it into a file with that name. If your file has another name or place, change the path in the commands." }
             CopyField { label:"Check the backup", value:format!("{base} --verify-only") }
             p { "If the check passes, restore into a new folder. Keep the original data until you’ve checked the restored worlds." }
             CopyField { label:"Restore to a new folder", value:format!("{base} --target \"$HOME/.atoll/control-restored\"") }
-            p { "Disconnect the recovery key. For a service installation, follow “Restore” in the guide before restarting the service." }
+            p { "Take the key file away from the host again. For a service installation, follow “Restore” in the guide before restarting the service." }
             CopyField { label:"Start a standalone host", value:"atoll up --data-dir \"$HOME/.atoll/control-restored\"" }
         }
     }
 }
 
 #[component]
-pub(super) fn Copies(client: Signal<Client>, repository: String) -> Element {
+pub(super) fn Copies(client: Signal<Client>, repository: String, recipient: String) -> Element {
     let (mut copies, since) = use_kept(move || async move {
         let mut rows = read::<Vec<Generation>>(&client(), "backup.list", &json!({})).await?;
         rows.sort_by_key(|row| std::cmp::Reverse(row.created_at));
@@ -78,7 +81,7 @@ pub(super) fn Copies(client: Signal<Client>, repository: String) -> Element {
                                     }
                                 }
                                 if show && row.unreadable.is_none() {
-                                    Instructions { repository:repository.clone(), generation:row.id.clone() }
+                                    Instructions { repository:repository.clone(), generation:row.id.clone(), recipient:recipient.clone() }
                                 }
                             }
                         }
@@ -94,10 +97,14 @@ mod tests {
     use super::*;
     #[test]
     fn offline_restore_uses_the_selected_copy_and_quotes_the_folder() {
-        let command = command("/mnt/owners' copies", "123-ab");
+        let command = command(
+            "/mnt/owners' copies",
+            "123-ab",
+            &format!("atoll-recipient-v1-{}", "3fa2c1d0".repeat(8)),
+        );
         assert_eq!(
             command,
-            "atoll restore --repository '/mnt/owners'\\'' copies' --generation '123-ab' --recovery-key /media/offline/atoll-recovery.key"
+            "atoll restore --repository '/mnt/owners'\\'' copies' --generation '123-ab' --recovery-key /media/offline/atoll-recovery-3fa2c1d0.key"
         );
     }
 }

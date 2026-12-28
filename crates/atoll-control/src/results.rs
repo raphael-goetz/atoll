@@ -8,7 +8,7 @@
 
 pub(crate) mod starts;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, GroupId, Impact, InstanceId, NetworkId, NodeId, Timestamp};
@@ -135,6 +135,54 @@ impl GameRecord {
         format!("{instance}/{generation}/{game}/{digest}/{match_id}/{round}")
     }
 
+    /// Everybody whom the record names: identities, and the label of a winner
+    /// without one, which can be a player's name or a team.
+    pub fn people(&self) -> impl Iterator<Item = String> + '_ {
+        let ids = self.placements.iter().map(|p| p.player.clone());
+        let ids = ids.chain(self.stats.iter().map(|s| s.player.clone()));
+        let winner = match self.winner_player {
+            Some(id) => Some(id.to_string()),
+            None => self.winner.clone(),
+        };
+        ids.chain(winner)
+    }
+
+    /// Leave hidden people out of a copy for a reader. `hidden` has an entry
+    /// for each of [Self::people] who is hidden. Returns how many left.
+    pub fn conceal(&mut self, hidden: &BTreeMap<String, ConcealedPlayer>) -> u32 {
+        let found: BTreeMap<_, _> = self
+            .people()
+            .filter_map(|label| hidden.get(&label))
+            .map(|person| (person.player, person))
+            .collect();
+        let won = match self.winner_player {
+            Some(id) => found.contains_key(&id),
+            None => self
+                .winner
+                .as_ref()
+                .is_some_and(|label| hidden.contains_key(label)),
+        };
+        let summary = self.summary.to_ascii_lowercase();
+        let mentioned = |person: &&ConcealedPlayer| {
+            summary.contains(&person.player.to_string())
+                || person
+                    .names
+                    .iter()
+                    .any(|name| !name.is_empty() && summary.contains(&name.to_ascii_lowercase()))
+        };
+        if found.values().any(mentioned) {
+            self.summary.clear();
+        }
+        if won {
+            // Not a draw, so say that somebody won.
+            self.winner = Some("Hidden player".into());
+            self.winner_player = None;
+        }
+        self.placements.retain(|p| !hidden.contains_key(&p.player));
+        self.stats.retain(|s| !hidden.contains_key(&s.player));
+        u32::try_from(found.len()).unwrap_or(u32::MAX)
+    }
+
     /// Instance and generation that sealed the record, if the key names them
     /// and agrees with the record's other fields.
     fn origin(&self) -> Option<(InstanceId, u64)> {
@@ -221,6 +269,24 @@ pub struct StoredResult {
     pub recorded_at: Timestamp,
     /// The sealed record.
     pub record: GameRecord,
+    /// People of this round whom the reader may not see. Only in an answer,
+    /// never in the store.
+    #[serde(default, skip_serializing_if = "no_one")]
+    pub concealed: u32,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // The signature serde calls.
+fn no_one(count: &u32) -> bool {
+    *count == 0
+}
+
+/// Somebody whom staff have hidden from ordinary lists.
+#[derive(Clone, Debug)]
+pub struct ConcealedPlayer {
+    /// Game identity in places and statistics.
+    pub player: atoll_types::PlayerId,
+    /// Known names, because a game may name a player as the winner.
+    pub names: Vec<String>,
 }
 
 /// Submit sealed round records from an assignment of this node.
@@ -419,6 +485,7 @@ impl Change for ReportResults {
                 generation,
                 recorded_at: now,
                 record,
+                concealed: 0,
             });
         }
         let receipt = ResultsReceipt {
@@ -527,6 +594,22 @@ impl Query for ListGameBests {
     type Output = Vec<GameBest>;
 
     fn query(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<Self::Output, ApiError> {
+        let mut rows = self.ranking(tx, scope)?;
+        rows.truncate(Self::LIMIT);
+        Ok(rows)
+    }
+}
+
+impl ListGameBests {
+    /// Most players in one answer.
+    pub const LIMIT: usize = LISTED;
+
+    /// Every player with a total, best first.
+    pub fn ranking(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: Boundary,
+    ) -> Result<Vec<GameBest>, ApiError> {
         scope.network(self.network_id)?;
         let better = |value: i64, than: i64| match self.order {
             BestOrder::Lowest => value < than,
@@ -576,7 +659,6 @@ impl Query for ListGameBests {
             .then_with(|| a.recorded_at.cmp(&b.recorded_at))
             .then_with(|| a.player.cmp(&b.player))
         });
-        rows.truncate(LISTED);
         Ok(rows)
     }
 }
@@ -951,6 +1033,7 @@ mod tests {
                     delta: 9,
                 }],
             },
+            concealed: 0,
         }
     }
 

@@ -1,5 +1,9 @@
 //! A local sign-in and a role assignment are two independent, reviewed
-//! actions. A partial setup leaves an account with no rights.
+//! actions. The invitation runs both. Somebody who was left without a role
+//! stands in the list with the button that gives one.
+mod invite;
+mod password;
+mod roles;
 mod tokens;
 
 use super::change::{Change, Save};
@@ -11,12 +15,12 @@ use crate::{
 use atoll_client::Client;
 use atoll_types::{AccountId, NetworkId, Scope, Timestamp};
 use atoll_ui::{
-    Button, ButtonVariant, Choice, DropdownMenu, MenuItem, ReadState, Select, TextField, TextKind,
+    Button, ButtonVariant, Choice, DropdownMenu, MenuItem, ReadState, Select,
     page::{Ago, Details, Waiting},
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 #[derive(Deserialize, Clone, PartialEq)]
 struct Account {
@@ -26,6 +30,9 @@ struct Account {
     state: String,
     last_login: Option<Timestamp>,
     assignments: Vec<Assignment>,
+    /// Set while somebody else's choice of a password is in place.
+    #[serde(default)]
+    password_expires_at: Option<Timestamp>,
 }
 
 #[derive(Deserialize, Clone, PartialEq)]
@@ -56,7 +63,7 @@ fn role_words(role: &str) -> String {
         "duty.privacy" => "Privacy · exports and erases player data",
         "duty.identity" => "Identity reviewer · checks player identities",
         "duty.links" => "Account reviewer · checks linked players",
-        "duty.social" => "Social moderator · reviews social interactions",
+        "duty.social" => "Social moderator · sees who is online and can hide players",
         "integration.discord" => "Retired Discord integration",
         other => return other.replace(['_', '.'], " "),
     }
@@ -190,6 +197,7 @@ fn People(client: Signal<Client>) -> Element {
         );
     let mut invite = use_signal(|| false);
     let request = use_signal(|| None::<Change>);
+    let mut renew = use_signal(|| None::<Account>);
     let mut message = use_signal(String::new);
     let rows = people.read();
     let role_list = roles.read();
@@ -211,10 +219,6 @@ fn People(client: Signal<Client>) -> Element {
         .unwrap_or_default();
     let owners = active.iter().filter(|a| owner(a)).count();
     let stale = people_since().is_some() || roles_since().is_some();
-    let inviting = request
-        .read()
-        .as_ref()
-        .is_some_and(|c| c.op == "account.create");
     rsx! {
         RefreshNotice { since:if people_since().is_some() {people_since} else {roles_since} }
         if stale {
@@ -224,35 +228,49 @@ fn People(client: Signal<Client>) -> Element {
             } }
         }
         if !message.read().is_empty() { p { role:"status", "{message}" } }
-        if invite() {
-            Invite { request, on_back:move |_|invite.set(false) }
-        } else {
-            div { class:"ui-row settings-heading",
-                h2 { "People who can sign in" }
-                Button { id:"team-invite", label:"Invite somebody", variant:ButtonVariant::Game,
-                    disabled:!session.connected(), on_press:move |_| {message.set(String::new());invite.set(true);} }
-            }
-            if let Some(Err(e)) = role_list.as_ref() {
-                p {role:"alert","Couldn’t load roles. " {failure(e)}}
-                Button {label:"Try again", on_press:move |_|roles.restart()}
-            }
-            if active.is_empty() { p { "Invite somebody to give them a local sign-in." } }
-            for account in active.iter() {
-                Person { key:"{account.id}", person:(*account).clone(), roles:options.clone(), request,
-                    may_remove:!stale && may_remove(account,signed_in.as_deref(),owners,&options) }
-            }
-            if items.len() > active.len() {
-                Details { label:"Disabled sign-ins",
-                    for account in items.iter().filter(|a|a.state=="disabled") {
-                        p { "{account.display_name} · {account.handle}" }
+        div { class:"ui-row settings-heading",
+            h2 { "People who can sign in" }
+            Button { id:"team-invite", label:"Invite somebody", variant:ButtonVariant::Game,
+                disabled:!session.connected() || invite(), on_press:move |_| {message.set(String::new());invite.set(true);} }
+        }
+        if let Some(Err(e)) = role_list.as_ref() {
+            p {role:"alert","Couldn’t load roles. " {failure(e)}}
+            Button {label:"Try again", on_press:move |_|roles.restart()}
+        }
+        if active.is_empty() { p { "Invite somebody to give them a local sign-in." } }
+        for account in active.iter() {
+            Person { key:"{account.id}", person:(*account).clone(), roles:options.clone(), request, renew,
+                may_remove:!stale && may_remove(account,signed_in.as_deref(),owners,&options) }
+        }
+        if items.len() > active.len() {
+            Details { label:"Disabled sign-ins",
+                for account in items.iter().filter(|a|a.state=="disabled") {
+                    div { key:"{account.id}", class:"ui-row settings-heading",
+                        span { "{account.display_name} · {account.handle}" }
+                        Button { id:"enable-{account.id}", label:"Enable sign-in", disabled:!session.connected() || renew.read().is_some(),
+                            on_press:{
+                                let person = account.clone();
+                                move |_| renew.set(Some(person.clone()))
+                            } }
                     }
                 }
             }
         }
+        if invite() {
+            invite::Invite { client, people:items.clone(), roles:options.clone(), on_close:move |changed| {
+                invite.set(false);
+                if changed { people.restart(); }
+            } }
+        }
+        if let Some(person) = renew() {
+            password::NewPassword { client, person, on_close:move |changed| {
+                renew.set(None);
+                if changed { people.restart(); }
+            } }
+        }
         if request.read().is_some() {
             Save { client, request, on_saved:move |_| {
-                message.set(if inviting { "Sign-in created. Give this person a role below to grant access." } else { "Access updated." }.into());
-                invite.set(false);
+                message.set("Access updated.".into());
                 people.restart();
             } }
         }
@@ -265,6 +283,7 @@ fn Person(
     roles: Vec<Role>,
     may_remove: bool,
     mut request: Signal<Option<Change>>,
+    mut renew: Signal<Option<Account>>,
 ) -> Element {
     let session = use_context::<Session>();
     let mut selected = use_signal(String::new);
@@ -273,12 +292,15 @@ fn Person(
     options.extend(
         roles
             .iter()
-            .filter(|role| role.name != "integration.discord")
+            .filter(|role| !roles::hidden(&role.name))
             .map(|r| Choice::new(&r.name, role_words(&r.name))),
     );
     let id = person.id;
     let label = person.display_name.clone();
-    let ready = session.connected() && request.read().is_none();
+    let ready = session.connected() && request.read().is_none() && renew.read().is_none();
+    let waiting = password::waiting(&person, Timestamp::now());
+    let forgotten = person.clone();
+    let ended = person.clone();
     let mut managing = use_signal(|| false);
     let mut actions = vec![MenuItem::new(
         "manage",
@@ -305,6 +327,7 @@ fn Person(
             );
             removals.push(assign(&person, item, location, true));
         }
+        actions.push(MenuItem::new("password", "New password").disabled(!ready));
         if !owner(&person) {
             actions.push(MenuItem::new("disable", "Disable sign-in").disabled(!ready));
         }
@@ -333,7 +356,9 @@ fn Person(
                         if action=="manage" {
                             managing.toggle();
                         } else if ready && may_remove {
-                            if action=="disable" {
+                            if action=="password" {
+                                renew.set(Some(forgotten.clone()));
+                            } else if action=="disable" {
                                 request.set(Some(Change { op:"account.disable", action:"Disable sign-in".into(),
                                     summary:format!("{label} will lose access. Existing sessions and credentials will stop working."),
                                     input:json!({"account_id":id}), destructive:true }));
@@ -343,7 +368,21 @@ fn Person(
                         }
                     } }
             }
-            if person.assignments.is_empty() { p { "No rights yet." } }
+            if let Some((text, over)) = waiting {
+                p { "{text}" }
+                if over && may_remove {
+                    Button { id:"new-password-{id}", label:"New password", disabled:!ready,
+                        on_press:move |_|renew.set(Some(ended.clone())) }
+                }
+            } else if person.last_login.is_none() {
+                p { class:"ui-caption", "Never signed in." }
+            }
+            if person.assignments.is_empty() {
+                p { "No rights yet." }
+                if !managing() {
+                    Button { id:"choose-role-{id}", label:"Choose a role", on_press:move |_|managing.set(true) }
+                }
+            }
             for item in &person.assignments {
                 p { {rights(item,&scope_name(&item.scope,session))} }
             }
@@ -374,57 +413,6 @@ fn Person(
     }
 }
 
-fn invitation(handle: &str, name: &str, password: &str) -> Option<Value> {
-    let handle = handle.trim();
-    let name = name.trim();
-    if handle.is_empty()
-        || handle.len() > 64
-        || !handle
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-        || name.is_empty()
-        || name.len() > 128
-        || name.contains(char::is_control)
-        || password.chars().count() < 12
-        || password.len() > 1024
-    {
-        return None;
-    }
-    Some(json!({"handle":handle,"display_name":name,"password":password}))
-}
-
-#[component]
-fn Invite(mut request: Signal<Option<Change>>, on_back: EventHandler<()>) -> Element {
-    let mut name = use_signal(String::new);
-    let mut handle = use_signal(String::new);
-    let mut password = use_signal(String::new);
-    let mut error = use_signal(|| false);
-    let dirty = !name.read().is_empty() || !handle.read().is_empty() || !password.read().is_empty();
-    rsx! {
-        section { class:"ui-stack", h2 { "Invite somebody" }
-            p { "Create a local sign-in, then give it a role. Share the password privately. Atoll doesn’t send an email." }
-            TextField { id:"invite-name", label:"Display name", value:name(), required:true, on_edit:move |v|name.set(v) }
-            TextField { id:"invite-handle", label:"Sign-in name", value:handle(), required:true, autocomplete:"off".to_owned(),
-                hint:"Use up to 64 letters, numbers, dots, dashes or underscores.".to_owned(), on_edit:move |v|handle.set(v) }
-            TextField { id:"invite-password", kind:TextKind::Password, label:"Password", value:password(), required:true,
-                autocomplete:"new-password".to_owned(), hint:"Use at least 12 characters.".to_owned(), on_edit:move |v|password.set(v) }
-            if error() { p { role:"alert", "Check both names and enter a password of at least 12 characters." } }
-            if dirty { p { role:"status", "This sign-in hasn’t been created." } }
-            div { class:"ui-row",
-                Button { id:"invite-save", label:"Create sign-in", variant:ButtonVariant::Game, disabled:request.read().is_some(),
-                    on_press:move |_| {
-                        let Some(input) = invitation(&handle(),&name(),&password.read()) else {error.set(true);return;};
-                        password.set(String::new());
-                        error.set(false);
-                        request.set(Some(Change { op:"account.create", action:"Create local sign-in".into(),
-                            summary:format!("{} can sign in as {}. They will have no rights until you give them a role.",name().trim(),handle().trim()), input,destructive:false }));
-                    } }
-                Button { label:"Cancel", on_press:on_back }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,6 +424,7 @@ mod tests {
             display_name: "Operator".into(),
             state: "active".into(),
             last_login: None,
+            password_expires_at: None,
             assignments: vec![Assignment {
                 role: "owner".into(),
                 scope: None,
@@ -496,6 +485,7 @@ mod tests {
             display_name: "Builder".into(),
             state: "active".into(),
             last_login: None,
+            password_expires_at: None,
             assignments: vec![grant.clone()],
         };
         let change = assign(&person, &grant, "Content in reef".into(), true);

@@ -263,7 +263,7 @@ spawn. The first in map key order sets the spawn and border centre. Arrivals
 rotate through the starts, including their facing. Keep them inside the
 border. Set the integer map field `lobby_time` to a tick from 0 to 23999
 to override the group clock. For example, the
-[Ghost House forecourt](../guide/lobby.md) uses 18000 for midnight.
+[Ghost House forecourt](../guide/lobby.md#open-the-ghost-house-gate) uses 18000 for midnight.
 
 Generated maps get sky and block light during staging. The plan shows the
 reviewed and delivered digests. If the light is incomplete or stale, the

@@ -86,10 +86,7 @@ pub fn case(
         return Ok(());
     }
     if was_open != unresolved {
-        // RFC3339 with variable precision does not sort within one second.
-        let nanos = opened.into_jiff().as_nanosecond();
-        let ordered = (nanos ^ i128::MIN) as u128;
-        let key = (network, (format!("{ordered:032x}"), id));
+        let key = open_key(network, id, opened);
         let count = tx.get(COUNTS, &network)?.map_or(0, |row| row.value);
         let count = if unresolved {
             tx.put(OPEN, &key, &opened, Some(0))?;
@@ -111,9 +108,29 @@ pub fn case(
     Ok(())
 }
 
-/// Drop the revision guard when the authoritative resolved case is deleted.
-/// An appeal can later open a new timeline under the same case ID.
-pub fn forget_case(tx: &mut impl WriteTransaction, network: NetworkId, id: CaseId) -> Result<()> {
+fn open_key(network: NetworkId, id: CaseId, opened: Timestamp) -> OpenKey {
+    // RFC3339 with variable precision does not sort within one second.
+    let nanos = opened.into_jiff().as_nanosecond();
+    let ordered = (nanos ^ i128::MIN) as u128;
+    (network, (format!("{ordered:032x}"), id))
+}
+
+/// Drop everything kept about a case when the authoritative one is deleted.
+/// It is resolved, except when an erasure is repeated in an older copy of the
+/// store. An appeal can later open a new timeline under the same case ID.
+pub fn forget_case(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    id: CaseId,
+    opened: Timestamp,
+) -> Result<()> {
+    if tx.delete(OPEN, &open_key(network, id, opened), None)? {
+        let count = tx
+            .get(COUNTS, &network)?
+            .and_then(|row| row.value.checked_sub(1))
+            .ok_or(Error::Corrupt("invalid unresolved case count"))?;
+        tx.put(COUNTS, &network, &count, None)?;
+    }
     let identity = BlobId::digest(&serde_json::to_vec(&(network, id))?);
     if let Some(state) = tx.get(CASES, &identity)? {
         schedule(tx, Entry::Case(identity), state.value.closed, None)?;

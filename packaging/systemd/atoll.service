@@ -11,7 +11,7 @@ Conflicts=atoll-control.service atoll-node.service
 Type=exec
 User=atoll
 Group=atoll
-# Optional. Set ATOLL_UP_ARGS, for example --listen-public 0.0.0.0:25565.
+# Optional. Set ATOLL_UP_ARGS, for example --friends.
 EnvironmentFile=-/etc/atoll/atoll.env
 ExecStart=/usr/local/bin/atoll up --data-dir /var/lib/atoll/control $ATOLL_UP_ARGS
 # The main process drains the lobby and reaps its monitors. Only processes left

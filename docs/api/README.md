@@ -168,6 +168,13 @@ Origin must match. The server removes the session secret from JSON and sets
 an HttpOnly, SameSite=Strict cookie scoped to `/v1`, with Secure on HTTPS.
 Applying `auth.logout` revokes the session and expires the browser cookie.
 
+A session that began with a password somebody else made reaches only
+`GET /v1/operations`, `GET /v1/session/csrf`, `account.password.change` and
+`auth.logout`. Everything else answers 403 with `Choose your own password
+first`. Discovery with `X-Atoll-Include-Handle` then also returns the header
+`X-Atoll-Choose-Password: 1`. The same session has all of its rights as soon
+as the change is applied.
+
 For cookie-authenticated POSTs, send the configured Origin and the `csrf`
 value from `GET /v1/session/csrf` in `X-Atoll-CSRF`. This proof changes with
 the session secret. The client handles it automatically. Responses use
@@ -223,7 +230,10 @@ changed result requires a fresh query. A reference grants no read access.
 The default JSON limit is 256 KiB. Signed-in browser sessions share 1,200
 requests per minute across their tabs. Tokens and other callers retain 240
 per subject. Both budgets refill continuously and share the limit of 16
-concurrent requests or streams per subject. Use `session_requests_per_minute`
+concurrent requests or streams per subject. A caller without a credential is
+counted by address, an IPv6 network of 64 bits as one, and all of them together
+have ten times the budget of one. A refused request does not count as a use of
+its token. Use `session_requests_per_minute`
 for browser sessions and `requests_per_minute` for the other callers.
 Discovery and top-level lists default to 100 items per page. A discovery
 page also ends before the next descriptor would take it over 512 KiB of

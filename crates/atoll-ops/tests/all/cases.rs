@@ -631,6 +631,11 @@ async fn a_repeated_read_is_checked_each_time_and_recorded_once() {
     assert_eq!(rows.lock().unwrap().len(), 2);
     read(&reader(), any.clone()).await.unwrap();
     assert_eq!(rows.lock().unwrap().len(), 3);
+    // So is every other filter, also without a subject to name.
+    let closed = json!({"limit":5, "status":"resolved"});
+    read(&first, closed.clone()).await.unwrap();
+    read(&first, closed).await.unwrap();
+    assert_eq!(rows.lock().unwrap().len(), 4);
 
     // A lost right refuses the next read, and each refusal is on record.
     revoked.store(true, Ordering::SeqCst);
@@ -639,6 +644,6 @@ async fn a_repeated_read_is_checked_each_time_and_recorded_once() {
         assert_eq!(error.code, ErrorCode::Forbidden);
     }
     let seen = rows.lock().unwrap();
-    assert_eq!(seen.len(), 5);
-    assert!(seen[3..].iter().all(|row| row.outcome == Outcome::Denied));
+    assert_eq!(seen.len(), 6);
+    assert!(seen[4..].iter().all(|row| row.outcome == Outcome::Denied));
 }

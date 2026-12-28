@@ -12,6 +12,8 @@ or connect programs to it.
 | I want to | Read |
 |---|---|
 | Try Atoll on my computer | [Quickstart](guide/quickstart.md) |
+| Choose who gets in | [Who can join](guide/who-can-join.md) |
+| Give my network a name and a picture | [Name and picture in the server list](guide/server-list.md) |
 | Put it on a server | [Install Atoll on a server](guide/installation.md) or [in containers](guide/containers.md) |
 | Make a game | [Make a game](guide/make-a-game.md) and [Ghost House](guide/ghost-house.md) |
 | Send players from the lobby to a game | [Make a lobby menu](guide/menu-actions.md) |

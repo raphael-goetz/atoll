@@ -5,6 +5,7 @@
 //!
 #![doc = include_str!("../../../docs/architecture/operations.md")]
 
+pub mod access;
 pub mod actors;
 mod appeals;
 pub mod assets;
@@ -46,6 +47,7 @@ mod player_console;
 mod previews;
 pub mod privacy;
 mod sanctions;
+pub mod scan;
 pub mod scene_live;
 mod sealing;
 pub mod secrets;
@@ -72,23 +74,24 @@ pub use system::{SystemInfoInput, SystemInfoOutput};
 
 pub use atoll_types::{Impact, Mode, Plan, PlanId, Risk};
 
-/// Store-wide migrations of this release, in order. Hosts run them when they
-/// open the store; an interrupted run resumes on the next start. Each entry
-/// declares whether the previous release can still read the result.
-pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[
-    discord::DROP_UNVERIFIED,
-    // Existing networks need no rewrite. Before storing a restored slot or
-    // incompatible reader history, fence binaries that could drop either.
-    atoll_store::StoreMigration {
+/// Steps of the store-wide upgrade that belong to the operations. They are no
+/// plan: `atoll_auth::STORE_MIGRATIONS` lists every step in its order.
+pub mod migrations {
+    use atoll_store::{Reversibility, StoreMigration};
+
+    pub use crate::{discord::DROP_UNVERIFIED as UNVERIFIED_DISCORD, mutation::PRIVATE_AUDIENCES};
+    pub use atoll_moderation::cases::INDEX_UNRESOLVED as UNRESOLVED_CASES;
+    pub use atoll_store::backup::REPLAY_MIGRATION as ERASURE_REPLAY;
+
+    /// Existing networks need no rewrite. Before storing a restored slot or
+    /// incompatible reader history, fence binaries that could drop either.
+    pub const WORLD_RECOVERY: StoreMigration = StoreMigration {
         id: "control.world-recovery-v1",
         summary: "Record world recovery states and incompatible server revisions",
-        reversibility: atoll_store::Reversibility::RequiresRestore,
+        reversibility: Reversibility::RequiresRestore,
         batch: |_, _| Ok(None),
-    },
-    mutation::PRIVATE_AUDIENCES,
-    atoll_store::backup::REPLAY_MIGRATION,
-    atoll_moderation::cases::INDEX_UNRESOLVED,
-];
+    };
+}
 
 /// Registry invocation after a transport resolves request metadata.
 /// Omitting the mode can never commit a mutation.
@@ -169,7 +172,12 @@ pub trait ReadOperation: Operation {
         None
     }
 
-    /// Recheck each entry of the output's `items` by itself.
+    /// Set this together with [Self::read_rows]. Registration then checks that
+    /// the output has `items` to take a row from.
+    const CHECKS_ROWS: bool = false;
+
+    /// Recheck each entry of the output's `items` by itself. The answer goes
+    /// out without the entries at the returned positions.
     fn read_rows(_: &Self::Output) -> Option<RowCheck> {
         None
     }
@@ -213,6 +221,9 @@ pub enum RegistrationError {
     /// The name or required metadata is invalid.
     #[error("invalid operation metadata for {0:?}")]
     InvalidMetadata(&'static str),
+    /// A read checks single rows, but its output has no list named `items`.
+    #[error("{0} checks its rows but returns no list named items")]
+    NoRows(&'static str),
     /// A read was registered as a mutation or vice versa.
     #[error("operation risk does not match handler kind for {0}")]
     WrongRisk(&'static str),
@@ -227,6 +238,8 @@ struct ReadAccess {
     grants: &'static [&'static str],
     check: Option<ReadCheck>,
     rows: Option<RowCheck>,
+    /// What makes the read the same as an earlier one.
+    repeat: Option<blake3::Hash>,
 }
 
 type HandlerResult = Result<(Value, ReadAccess), ApiError>;
@@ -241,7 +254,14 @@ fn read<O: ReadOperation>(op: Arc<O>, ctx: Context, _: Call, input: O::Input) ->
             grants: O::read_grants(&output),
             check: O::read_check(&output),
             rows: O::read_rows(&output),
+            repeat: None,
         };
+        if access.rows.is_some() && !O::CHECKS_ROWS {
+            return Err(ApiError::new(
+                ErrorCode::Internal,
+                "This operation checks its rows without declaring it",
+            ));
+        }
         if access.check.is_some() || access.rows.is_some() {
             ctx.service::<WriteServices>()?;
         }
@@ -348,6 +368,7 @@ impl Registry {
         &mut self,
         operation: O,
     ) -> Result<(), RegistrationError> {
+        checks_rows::<O>()?;
         self.insert(operation, false, true, read::<O>)
     }
 
@@ -360,6 +381,7 @@ impl Registry {
         operation: O,
         budget: Option<std::time::Duration>,
     ) -> Result<(), RegistrationError> {
+        checks_rows::<O>()?;
         self.insert(operation, false, false, read::<O>)?;
         if let Some(entry) = self.entries.get_mut(O::NAME) {
             entry.budget = budget;
@@ -541,6 +563,7 @@ impl Registry {
             .or_else(|| mutation::player_target(name, &call.input));
         let idle_exchange = instances::idle_exchange(name, &call.input);
         let mode = call.mode;
+        let mut repeat = None;
         // Agent surfaces audit every call with redacted arguments. Redact the
         // caller's own input before any transport reference is resolved.
         let audited;
@@ -568,6 +591,7 @@ impl Registry {
                 .map_err(|error| scope_advice(error, &ctx.principal, &entry.descriptor))?;
             ctx.check_deadline()?;
             resolve(&entry.descriptor, &mut call.input)?;
+            repeat = mutation::repeated_input(name, &call.input);
             let mut request = ctx.clone();
             if let Some(budget) = entry.budget {
                 request.deadline = request.deadline.max(Instant::now() + budget);
@@ -648,7 +672,7 @@ impl Registry {
                     target.or_else(|| mutation::resolved_target(name, result.as_ref().ok()?)),
                     result.as_ref().err().map(|e| e.code),
                     plan,
-                    access,
+                    ReadAccess { repeat, ..access },
                 )
                 .await
                 .map_err(|error| ctx.annotate(error))?;
@@ -664,6 +688,14 @@ impl Registry {
         }
         result.map_err(|error| ctx.annotate(error))
     }
+}
+
+fn checks_rows<O: ReadOperation>() -> Result<(), RegistrationError> {
+    let listed = |schema: &Value| schema["properties"]["items"]["type"] == "array";
+    if O::CHECKS_ROWS && !listed(&descriptor::<O>().output_schema) {
+        return Err(RegistrationError::NoRows(O::NAME));
+    }
+    Ok(())
 }
 
 fn valid_name(name: &str) -> bool {

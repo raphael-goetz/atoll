@@ -130,7 +130,12 @@ pub(crate) fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
                     "ce-appearance",
                     "ce-mob",
                     "insights-group",
+                    "joining-who-option-everyone",
+                    "joining-who-option-invited",
+                    "joining-who-option-team",
                     "studio-show-technical",
+                    "recovery-found",
+                    "invite-where",
                 ]
                 .contains(&id)
             {
@@ -144,6 +149,31 @@ pub(crate) fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
     };
     let event = Event::new(Rc::new(PlatformEventData::new(data)) as Rc<dyn Any>, true);
     dom.runtime().handle_event(name, event, target);
+    dom.render_immediate(&mut NoOpMutations);
+}
+
+/// Press a key on a mounted element.
+pub(crate) fn press_key(dom: &mut VirtualDom, id: &str, key: dioxus::prelude::Key) {
+    use dioxus_html::{
+        PlatformEventData, SerializedHtmlEventConverter, SerializedKeyboardData,
+        set_event_converter,
+    };
+    set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let target = control(dom, dom.base_scope().root_node(), id)
+        .unwrap_or_else(|| panic!("missing control {id}"));
+    let data = SerializedKeyboardData::new(
+        key,
+        Default::default(),
+        Default::default(),
+        false,
+        Default::default(),
+        false,
+    );
+    let event = Event::new(
+        Rc::new(PlatformEventData::new(Box::new(data))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime().handle_event("keydown", event, target);
     dom.render_immediate(&mut NoOpMutations);
 }
 
@@ -306,7 +336,7 @@ pub(crate) async fn serve_raw(
     open(
         &client,
         "/operations/player.lookup",
-        &["Sign in", "auth bootstrap"],
+        &["Sign in", "First time here?"],
     )
     .await;
     (client.cookie(token.clone()), server, base, token)
@@ -333,10 +363,9 @@ pub(crate) async fn member(
         json!({"account_id":account,"scope":{"network":network},"role":role}),
     )
     .await;
-    let token = Authenticator::new(store.clone())
-        .login(role, &password, "fixture")
-        .unwrap()
-        .token;
+    let auth = Authenticator::new(store.clone());
+    auth.reset_password(role, &password).unwrap();
+    let token = auth.login(role, &password, "fixture").unwrap().token;
     Client::new(base).unwrap().cookie(token)
 }
 
@@ -346,17 +375,41 @@ pub(crate) async fn settle(
     what: &str,
     done: impl Fn(&str) -> bool,
 ) -> String {
-    timeout(Duration::from_secs(8), async {
+    settle_within(8, dom, what, done).await
+}
+
+/// For work that is slow in an unoptimized build, such as making a world.
+pub(crate) async fn settle_within(
+    seconds: u64,
+    dom: &mut VirtualDom,
+    what: &str,
+    done: impl Fn(&str) -> bool,
+) -> String {
+    let mut last = String::new();
+    let shown = timeout(Duration::from_secs(seconds), async {
         loop {
             let html = dioxus::ssr::render(dom);
             if done(&html) {
                 assert_control_references(&html);
                 return html;
             }
+            last = html;
             dom.wait_for_work().await;
             dom.render_immediate(&mut NoOpMutations);
         }
     })
-    .await
-    .unwrap_or_else(|_| panic!("the page never showed {what}"))
+    .await;
+    shown.unwrap_or_else(|_| {
+        let page = last.rsplit_once("<main").map_or(&*last, |(_, page)| page);
+        let words = page
+            .split('<')
+            .filter_map(|part| part.split_once('>').map(|(_, text)| text.trim()))
+            .filter(|text| !text.is_empty())
+            .take(120)
+            .collect::<Vec<_>>();
+        panic!(
+            "the page never showed {what}. It showed {}",
+            words.join(" | ")
+        )
+    })
 }

@@ -103,5 +103,10 @@ By default Atoll contacts one external service: Mojang's HTTPS session
 service, during online login. It sends no telemetry and checks for no updates.
 Integrations that you switch on, such as Tern and webhooks,
 contact the services you name. Studio, the API and MCP stay on loopback unless
-`atoll api serve` is configured with TLS. Only the Java listener can be exposed
-with `--listen-public`.
+`atoll api serve` is configured with TLS.
+
+| Port | Open to other computers | What it answers |
+|---|---|---|
+| 25565 | with `--friends` or `--listen-public` | Minecraft Java players |
+| 8081 | with `--friends` or `--listen-packs` | `GET` and `HEAD` for published resource packs, and nothing else |
+| 8080 | never under `atoll up` | Studio, the API and MCP |

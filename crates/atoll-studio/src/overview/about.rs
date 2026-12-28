@@ -11,7 +11,10 @@ use serde::Deserialize;
 use crate::{
     console,
     instances::read,
-    integrations::settings::kept::{RefreshNotice, use_kept},
+    integrations::settings::{
+        host::DataFolder,
+        kept::{RefreshNotice, use_kept},
+    },
     workspace::Session,
 };
 
@@ -21,6 +24,8 @@ struct Info {
     build: String,
     uptime_seconds: u64,
     operation_count: usize,
+    #[serde(default)]
+    data_folder: Option<DataFolder>,
 }
 
 #[component]
@@ -97,6 +102,15 @@ pub(crate) fn reading(value: String, comparison: &str) -> Reading {
     }
 }
 
+/// A build that was never released has no version anybody can compare.
+fn version(value: &str) -> &str {
+    if value == "0.0.0" {
+        "Development build"
+    } else {
+        value
+    }
+}
+
 #[component]
 fn InstallationMetrics(info: Info, operations: Option<String>) -> Element {
     let operations = operations.as_deref().unwrap_or("Visible in this scope");
@@ -105,14 +119,20 @@ fn InstallationMetrics(info: Info, operations: Option<String>) -> Element {
     });
     rsx! {
         dl { class:"settings-facts",
-            dt { "Version" } dd { "{info.version}" }
+            dt { "Version" } dd { {version(&info.version)} }
             if let Some(at) = started {
                 dt { "Running since" } dd { Ago { at:at.to_string() } }
             }
             dt { "Updates" }
-            dd { "Back up local and remote worlds, then follow “Upgrades and backups” on the host." }
+            dd { "Make a backup first. The steps are in the guide “Upgrades”." }
             dt { "Data folder" }
-            dd { code { "~/.atoll/control" } " unless the startup command sets " code { "--data-dir" } "." }
+            dd {
+                if let Some(folder) = &info.data_folder {
+                    code { "{folder.path}" }
+                } else {
+                    code { "~/.atoll/control" } " unless the startup command sets " code { "--data-dir" } "."
+                }
+            }
         }
         Details {label:"Technical details",
             p { "Build " code { "{info.build}" } }
@@ -159,6 +179,7 @@ mod tests {
             build: "test".into(),
             uptime_seconds: 1,
             operation_count: 3,
+            data_folder: None,
         };
         let html =
             dioxus::ssr::render_element(rsx! { InstallationMetrics { info, operations: note } });
@@ -172,5 +193,6 @@ mod tests {
             assert!(html.contains(label));
         }
         assert!(!html.contains("Authorized operations") && !html.contains("<details"));
+        assert_eq!(version("0.0.0"), "Development build");
     }
 }

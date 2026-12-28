@@ -1,5 +1,6 @@
 //! Store the directory separately from passwords so reads can never serialize a hash.
 
+pub(crate) mod passwords;
 pub(crate) mod privacy;
 
 use atoll_ops::{
@@ -63,6 +64,7 @@ fn create(
     display_name: &str,
     hash: &str,
     assignments: Vec<Assignment>,
+    password_expires_at: Option<Timestamp>,
 ) -> Result<AccountId, ApiError> {
     let id = AccountId::generate();
     let account = Account {
@@ -73,6 +75,7 @@ fn create(
         created_at: Timestamp::now(),
         last_login: None,
         assignments,
+        password_expires_at,
     };
     tx.put(HANDLES, &account.handle, &id, Some(0))?;
     tx.put(ACCOUNTS, &id, &account, Some(0))?;
@@ -136,7 +139,7 @@ impl Authenticator {
                     role: "owner".into(),
                     scope: None,
                 }];
-                let id = create(tx, handle, display_name, &hash, assignments)?;
+                let id = create(tx, handle, display_name, &hash, assignments, None)?;
                 tx.put(OWNER, &(), &id, Some(0))?;
                 record_exchange(
                     tx,
@@ -194,6 +197,8 @@ impl Change<CreateAccount> for Service {
             &input.display_name,
             &ctx.service::<PreparedPassword>()?.0,
             Vec::new(),
+            // Whoever creates the account knows this password.
+            Some(passwords::works_until(Timestamp::now())?),
         )
     }
 

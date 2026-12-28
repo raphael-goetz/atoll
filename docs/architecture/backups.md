@@ -54,7 +54,7 @@ cannot discharge them.
 | State | What to do |
 | --- | --- |
 | Backups are not configured or are disabled | Configure or enable them |
-| The latest run failed, or no backup has completed yet | Read the message. Atoll tries again at the next interval |
+| The latest run or the setup failed, or no backup has completed yet | Read the message. Atoll tries again at the next interval |
 | The newest backup is older than twice the interval | Look for a failed run or a stopped host |
 | Retained generations exceed the storage limit | Keep fewer generations or raise `max_bytes` |
 | Atoll could not check one or more generations | Preserve the manifests. Check the mount, permissions and referenced objects. Verify a separate recovery copy with its key. Cleanup and privacy erasure may be delayed |
@@ -293,6 +293,12 @@ with `privacy.retention.change`. The first privacy sweep can run at the
 deadline. Restarting Atoll does not extend it.
 
 ### Credentials after a restore
+
+The first start after a restore signs everybody out of Studio. Passwords are
+those of the backup: one that was changed or replaced since then works again
+as it was. If somebody else may know such an old password, choose a new one
+before you open the network, and disable sign-ins that were disabled since
+the backup. A password from an invitation ends on its original day.
 
 A backup from before a credential rotation restores the old bearer. It
 works again if the delegation is still valid. A later revocation can also

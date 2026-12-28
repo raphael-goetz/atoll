@@ -19,6 +19,32 @@ commit checks the password revision and account state again. Install a
 `SecondFactor` implementation before sharing the authenticator to require
 additional proof.
 
+### Passwords that somebody else made
+
+`account.create`, `account.password.reset` and `account.enable` set a password
+that its maker knows. It carries `password_expires_at` and signs its owner in
+for seven days. Such a session holds only `auth.choose_password`,
+`auth.password` and `auth.logout`, whatever the roles of the account are. No
+role can carry these grants. The host refuses every other route to it as well,
+and `Authenticator::must_choose_password` tells it why. A choice with
+`account.password.change` lifts this for the same session.
+
+- `account.password.change` needs the session itself and the old password.
+  Tokens and agents cannot call it. It shares the login quota of the handle
+  and ends every other session of the account.
+- `account.password.reset` needs `auth.admin` and every right that the other
+  person holds, like `role.assign`. Nobody can reset their own password with
+  it. It ends all sessions of the account at once. Tokens keep working, and
+  the plan names them in `active_tokens`.
+- `account.enable` has the same rule for a disabled account. Sessions and
+  tokens from before stay ended.
+- `atoll auth reset-password <name>` replaces a password on the machine, while
+  the control process is stopped. This password is not temporary.
+
+The plan and the receipt never hold the password. When an answer is lost,
+apply the same plan again to get the first receipt. After a restart of the
+control process, make a new plan.
+
 ## Control host
 
 1. Open one `atoll_store::Store` and share one `Authenticator::new(store)`

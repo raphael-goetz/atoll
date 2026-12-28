@@ -7,7 +7,7 @@ mod search;
 mod status;
 
 use atoll_client::Client;
-use atoll_types::{ErrorCode, NetworkId, OperationDescriptor};
+use atoll_types::{ErrorCode, NetworkId, OperationDescriptor, access::Access};
 use atoll_ui::{
     ASSISTANT_NAME, AlertTone, Banner, Button, ButtonVariant, Command, CommandIntent, Destination,
     Glyph, Modal, Popover, ReadState, Scope, Sheet, ShellNavigation, StudioFrame, WriteState,
@@ -21,38 +21,16 @@ use crate::{
     networks,
 };
 
-/// The join address and its local-only restriction are one network-scoped
-/// answer. Either can change while the other stays the same.
+/// One network-scoped answer about the way in. Any part can change while the
+/// others stay the same.
 #[derive(Clone, Default, PartialEq)]
-pub(crate) struct JoinAddress(pub Option<String>, pub bool);
-
-#[derive(Clone, Copy, PartialEq)]
-struct HomeCount {
-    total: u64,
-    outside_inbox: u64,
-}
-
-impl HomeCount {
-    fn badge(self, home: bool, inbox: u64) -> u64 {
-        if home {
-            self.total
-        } else {
-            self.outside_inbox.saturating_add(inbox)
-        }
-    }
-}
-
-/// Keep only counts when leaving Home. Elsewhere the Inbox can change
-/// without running all of Home's health and backup reads in the background.
-pub(crate) fn use_home_count(total: usize, outside_inbox: usize) {
-    let mut count = use_context::<Signal<Option<HomeCount>>>();
-    let current = HomeCount {
-        total: total as u64,
-        outside_inbox: outside_inbox as u64,
-    };
-    use_effect(use_reactive((&current,), move |(current,)| {
-        count.set(Some(current));
-    }));
+pub(crate) struct JoinAddress {
+    pub address: Option<String>,
+    /// The address works only on the machine that runs Atoll.
+    pub local_only: bool,
+    pub access: Access,
+    /// This person may let other computers in.
+    pub shares: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -201,7 +179,8 @@ fn ScopedWorkspace(
     on_expired: EventHandler<()>,
 ) -> Element {
     let address = use_context_provider(|| Signal::new(JoinAddress::default()));
-    let home_count = use_context_provider(|| Signal::new(None::<HomeCount>));
+    let readings = crate::overview::Readings::provide();
+    crate::games::provide_start();
     let mut switcher = use_signal(|| false);
     let mut assistant = use_signal(|| false);
     let mut signing_out = use_signal(WriteState::default);
@@ -255,6 +234,7 @@ fn ScopedWorkspace(
         Route::Machines { .. } => "Machines",
         Route::Settings { .. } => "Settings",
         Route::AppearanceSettings { .. } => "Appearance",
+        Route::JoiningSettings { .. } => "Joining",
         Route::TeamSettings { .. } => "Team and rights",
         Route::NetworkSettings { .. } => "Networks",
         Route::Players { .. } => "Online players",
@@ -302,11 +282,14 @@ fn ScopedWorkspace(
         ),
     ]);
     crate::actions::provide_feedback();
+    let feedback = try_consume_context::<crate::actions::Feedback>();
+    crate::games::provide_updates();
+    crate::integrations::settings::joining::provide();
     let palette_open = use_signal(|| false);
     let index = search::use_index(session, palette_open);
     let mut player = use_signal(|| None::<search::Player>);
     let waiting = crate::support::use_waiting(session, heartbeat);
-    let attention = home_count().map_or(waiting, |count| count.badge(overview, waiting));
+    let attention = readings.needs();
     let selected = network.or_else(|| networks::sole(&networks.read()));
     let navigation::Navigation {
         links,
@@ -328,12 +311,15 @@ fn ScopedWorkspace(
             | Route::Instance { .. }
     );
     let mut shortcuts = use_signal(|| false);
+    let mut changing_password = use_signal(|| false);
+    let crate::integrations::settings::InstallationClient(own) = use_context();
     let account = use_context::<Signal<auth::SignedIn>>();
     let handle = account().0;
-    let initial = handle
+    // Never guess a letter. Until the name is known, show a person.
+    let initial: String = handle
         .as_deref()
         .and_then(|s| s.chars().next())
-        .map_or_else(|| "A".to_owned(), |c| c.to_uppercase().collect());
+        .map_or_else(String::new, |c| c.to_uppercase().collect());
     let busy = matches!(signing_out(), WriteState::Pending { .. });
     let sign_out = move |_| {
         if matches!(*signing_out.peek(), WriteState::Pending { .. }) {
@@ -370,7 +356,9 @@ fn ScopedWorkspace(
         }
         StudioFrame {
             title, current, location: route.to_string(), links, settings, commands, editor, palette_open,
-            home: Route::overview(selected).to_string(), address: address().0, local_only: address.read().1,
+            home: Route::overview(selected).to_string(), address: address.read().address.clone(), local_only: address.read().local_only,
+            door: crate::integrations::settings::door(address.read().access),
+            share: address.read().shares.then(|| Route::JoiningSettings { network: selected.map(|id| id.to_string()) }.to_string()),
             network: rsx! { networks::Menu { disabled: busy, expanded: switcher } },
             notice: rsx! { status::ConnectionLine { connection, throttled, heartbeat } },
             on_shortcuts: move |_| shortcuts.set(true),
@@ -387,8 +375,13 @@ fn ScopedWorkspace(
                     Button { id: "studio-assistant-open", label: ASSISTANT_NAME, variant: ButtonVariant::Quiet,
                         icon: Glyph::Assistant, on_press: move |_| assistant.toggle() }
                 }
-                Popover { id: "studio-account", label: "Account", compact_label: initial, title: "Account",
-                    if let Some(handle) = handle { p { "Signed in as " strong { "{handle}" } } }
+                Popover { id: "studio-account", label: "Account", title: "Account",
+                    icon: initial.is_empty().then_some(Glyph::Person), compact_label: initial,
+                    if let Some(handle) = &handle {
+                        p { "Signed in as " strong { "{handle}" } }
+                        Button { label: "Change password", id: "studio-change-password", variant: ButtonVariant::Quiet,
+                            on_press: move |_| changing_password.set(true) }
+                    }
                     div { class: "ui-row", "Theme" Palette {} }
                     atoll_ui::Switch { id: "studio-show-technical", label: "Show technical details",
                         checked: show_details, on_toggle: move |value| details.set(value) }
@@ -403,15 +396,26 @@ fn ScopedWorkspace(
             }
             Outlet::<Route> {}
         }
+        crate::overview::HomeReadings { on_home: overview }
         crate::actions::Receipts {}
         if changes_open() {
             RecentChanges { read, on_dismiss: move |_| changes_open.set(false) }
         }
-        if let Some(value) = address().0.filter(|s| !s.trim().is_empty()) {
+        if let Some(value) = address.read().address.clone().filter(|s| !s.trim().is_empty()) {
             search::CopyAddress { value }
         }
         if let Some(person) = player() && crate::staff::directory_available(&catalog.read()) {
             search::OnlinePlayer { player: person, on_close: move |_| player.set(None) }
+        }
+        if changing_password() {
+            crate::passwords::ChangeOwn { client: own, handle: handle.clone(), on_expired,
+                on_close: move |_| changing_password.set(false),
+                on_done: move |_| {
+                    changing_password.set(false);
+                    if let Some(feedback) = feedback {
+                        feedback.here("Your password has changed. You are signed out everywhere else.");
+                    }
+                } }
         }
         if shortcuts() {
             Modal { id: "studio-keys", title: "Keyboard shortcuts", on_dismiss: move |_| shortcuts.set(false),
@@ -475,17 +479,6 @@ mod tests {
         assert!(assistant_available(network, &[op("assistant.status")]));
         assert!(!assistant_available(None, &[op("assistant.status")]));
         assert!(!assistant_available(network, &[op("group.list")]));
-    }
-
-    #[test]
-    fn the_home_number_counts_inbox_work_once_and_follows_replies_elsewhere() {
-        let count = HomeCount {
-            total: 4,
-            outside_inbox: 1,
-        };
-        assert_eq!(count.badge(true, 3), 4);
-        assert_eq!(count.badge(false, 2), 3);
-        assert_eq!(count.badge(false, 0), 1);
     }
 
     #[test]

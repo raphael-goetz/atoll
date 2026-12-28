@@ -38,6 +38,7 @@ afterwards.
 | `privacy.erasure-replay` | `requires_restore` | Prevents older hosts from opening a store that needs erasure replay and review. Restore records this marker before publishing the directory, also for a backup from before the upgrade. |
 | `moderation.unresolved-cases-v1` | `rollback` | Adds open and claimed cases that have not changed for a long time to the index that the case list reads. |
 | `players.recent-visits-v1` | `requires_restore` | Records the last visit of each player once, in batches, for the player list. The previous version would not keep these records up to date. |
+| `auth.temporary-passwords-v1` | `requires_restore` | Records which passwords somebody else made, and when they end. The previous version would treat them as permanent. Existing passwords stay as they are. |
 
 Upgrade game nodes before they submit delayed results. A node now stamps
 each round when it ends. After the controller retires its first set of

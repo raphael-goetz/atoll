@@ -132,7 +132,13 @@ fn display(
     network: NetworkId,
     id: PlayerRef,
 ) -> Result<String, ApiError> {
-    Ok(profile(tx, resolve(tx, network, id)?)?.profile.name)
+    let record = profile(tx, resolve(tx, network, id)?)?;
+    Ok(if record.former_name {
+        // Otherwise two people in one list would have the same name.
+        format!("{} (former name)", record.profile.name)
+    } else {
+        record.profile.name
+    })
 }
 
 fn list(

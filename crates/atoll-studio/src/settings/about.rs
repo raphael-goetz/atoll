@@ -1,4 +1,5 @@
 //! Installation facts come from the control process, never the Studio bundle.
+pub(crate) mod key;
 mod restore;
 mod setup;
 use super::change::{Change, Save};
@@ -11,7 +12,7 @@ use atoll_client::Client;
 use atoll_types::Timestamp;
 use atoll_ui::{
     Button, ButtonVariant,
-    page::{Ago, Waiting},
+    page::{Ago, CopyField, Details, Waiting},
 };
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,16 @@ struct Report {
     pending: bool,
     suspended: bool,
     unsatisfied: Vec<String>,
+    /// A folder that would do, from hosts that look for one.
+    #[serde(default)]
+    suggested_folder: Option<Suggested>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct Suggested {
+    path: String,
+    #[serde(default)]
+    other_disk: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -80,6 +91,10 @@ fn when(seconds: u64) -> Option<String> {
 }
 
 impl Report {
+    fn enabled(&self) -> bool {
+        !self.suspended && self.config.as_ref().is_some_and(|c| c.enabled)
+    }
+
     fn unresolved_failure(&self) -> Option<&Failure> {
         self.last_failure.as_ref().filter(|failure| {
             self.last_success
@@ -109,6 +124,7 @@ pub(super) fn Installation(
     system: bool,
     backups: bool,
     create: bool,
+    set_up: bool,
 ) -> Element {
     let parent = use_context::<Session>();
     use_context_provider(|| Session {
@@ -118,13 +134,13 @@ pub(super) fn Installation(
         ..parent
     });
     rsx! {
-        if backups { Backups { client, create } }
+        if backups { Backups { client, create, set_up } }
         if system { crate::overview::AboutInstallation {} }
     }
 }
 
 #[component]
-fn Backups(client: Signal<Client>, create: bool) -> Element {
+fn Backups(client: Signal<Client>, create: bool, set_up: bool) -> Element {
     let session = use_context::<Session>();
     let can_configure = super::offers(&session.catalog.read(), "backup.configure");
     let can_list = super::offers(&session.catalog.read(), "backup.list");
@@ -135,6 +151,38 @@ fn Backups(client: Signal<Client>, create: bool) -> Element {
     let mut request = use_signal(|| None::<Change>);
     let mut setup = use_signal(|| false);
     let mut copies = use_signal(|| false);
+    // An address may ask for the dialog. Wait until it is known that somebody
+    // may set backups up and that nobody has. Closing it drops the request, so
+    // that a reload or a later refresh doesn't open it again.
+    use_effect(use_reactive(
+        (&set_up, &can_configure),
+        move |(wanted, allowed)| {
+            if wanted
+                && allowed
+                && matches!(&*data.read(), Some(Ok(report)) if !report.enabled() && !report.suspended)
+            {
+                setup.set(true);
+            }
+        },
+    ));
+    let nav = use_navigator();
+    let route = use_route::<crate::Route>();
+    let close = use_callback(move |()| {
+        setup.set(false);
+        // An answer may have been lost on the way, or somebody else was
+        // faster. Only the host knows what is in force now.
+        data.restart();
+        if let crate::Route::NetworkSettings {
+            network,
+            open: Some(_),
+        } = &route
+        {
+            nav.replace(crate::Route::NetworkSettings {
+                network: network.clone(),
+                open: None,
+            });
+        }
+    });
     let check = use_callback(move |()| data.restart());
     crate::actions::use_actions(vec![crate::actions::Action::callback(
         "Refresh backup status",
@@ -153,7 +201,7 @@ fn Backups(client: Signal<Client>, create: bool) -> Element {
         }
         None => return rsx! { Waiting { what:"Backups" } },
     };
-    let enabled = !report.suspended && report.config.as_ref().is_some_and(|c| c.enabled);
+    let enabled = report.enabled();
     let ready =
         session.connected() && !report.pending && request.read().is_none() && since().is_none();
     let waiting = enabled
@@ -177,6 +225,15 @@ fn Backups(client: Signal<Client>, create: bool) -> Element {
             } else if let Some(config) = &report.config {
                 if enabled {
                     p { "Every " {atoll_ui::format_quantity(config.interval_minutes as usize,"minute","minutes")} " to " code { "{config.repository}" } }
+                }
+                if key::is_recipient(&config.recipient) {
+                    p { "Only the recovery key {key::mark(&config.recipient)} opens these backups." }
+                    Details { label:"Recovery key",
+                        p { "Choose your key file to see whether it is the right one. The file stays in this browser." }
+                        key::CheckFile { id:"backup-key-file", expected:config.recipient.clone() }
+                        CopyField { label:"Public recipient", value:config.recipient.clone(), compact:false }
+                        p { "Anybody may see the recipient. To go on with this folder on a new installation, choose “I already have a key” there." }
+                    }
                 }
             }
             if let Some(issue) = report.unresolved_failure() {
@@ -210,16 +267,15 @@ fn Backups(client: Signal<Client>, create: bool) -> Element {
                 if let Some(config) = &report.config {
                     {
                         let head = report.last_success.as_ref().map_or("",|s|&s.id);
-                        rsx! { restore::Copies { key:"{config.repository}/{head}", client, repository:config.repository.clone() } }
+                        rsx! { restore::Copies { key:"{config.repository}/{head}", client, repository:config.repository.clone(), recipient:config.recipient.clone() } }
                     }
                 }
             }
             if can_configure && setup() {
-                setup::Setup { client, current:report.config.clone(), suspended:report.suspended,
-                    on_close:move |_|setup.set(false), on_saved:move |_| {
-                        setup.set(false);
+                setup::Setup { client, current:report.config.clone(), suggested:report.suggested_folder.clone(), suspended:report.suspended,
+                    on_close:close, on_saved:move |_| {
+                        close(());
                         copies.set(false);
-                        data.restart();
                     } }
             }
             if request.read().is_some() {

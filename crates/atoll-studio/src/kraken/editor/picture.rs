@@ -63,7 +63,9 @@ fn parent(material: &str) -> &'static str {
     }
 }
 
-async fn register(
+/// Store a file under a path of the asset library, once. The same file under
+/// the same path is found again and not sent twice.
+pub(crate) async fn register(
     client: &Client,
     path: &str,
     name: &str,
@@ -164,7 +166,7 @@ pub(super) fn use_picker(mut body: Signal<Body>, writable: bool) -> Picker {
             error.set("Choose one PNG picture.".into());
             return;
         };
-        if file.size() > crate::content::MAX_MODEL_BYTES as u64 {
+        if file.size() > crate::content::MAX_MODEL_BYTES {
             error.set("Choose a PNG smaller than 16 MiB.".into());
             return;
         }
@@ -260,7 +262,8 @@ pub(super) fn Choices(mut body: Signal<Body>) -> Element {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use super::*;
     use crate::route_tests::{change as apply, sample_network, serve_raw};

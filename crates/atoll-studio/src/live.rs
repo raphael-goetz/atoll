@@ -10,6 +10,8 @@ use dioxus::prelude::*;
 use serde::Deserialize;
 
 mod kept;
+/// Reads that a form or list keeps while a refresh fails.
+pub(crate) mod reads;
 pub(crate) use kept::{Kept, RefreshNotice, use_kept};
 
 const HISTORY: usize = 50;
@@ -45,7 +47,23 @@ fn publish_catalog(
 pub(super) struct JoinAddress {
     pub address: Option<String>,
     pub local_only: bool,
+    #[serde(default)]
+    pub access: atoll_types::access::Access,
+    #[serde(default)]
+    pub open: bool,
+    #[serde(default)]
+    pub friends: Option<Friends>,
     pub hosts: Vec<Host>,
+}
+
+/// How other computers get in. Only people who may change the network
+/// receive it.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub(super) struct Friends {
+    pub addresses: Vec<String>,
+    pub ports: Vec<u16>,
+    pub open_command: String,
+    pub close_command: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -274,7 +292,12 @@ pub(super) fn use_refresh(
             .read()
             .join
             .as_ref()
-            .map(|join| crate::workspace::JoinAddress(join.address.clone(), join.local_only))
+            .map(|join| crate::workspace::JoinAddress {
+                address: join.address.clone(),
+                local_only: join.local_only,
+                access: join.access,
+                shares: join.friends.is_some(),
+            })
             .unwrap_or_default();
         if *address.peek() != value {
             address.set(value);
