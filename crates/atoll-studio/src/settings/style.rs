@@ -30,9 +30,6 @@ html[data-motion=reduce] .ui *,html[data-motion=reduce] .ui *::before,html[data-
 .settings-body :where(.ui-stack,.ui-page-details) > .ui-btn { align-self:start; justify-self:start; max-inline-size:100% }
 .settings-body .ui-page-details[open] > :is(p,div,button,pre) { margin-block-start:.75rem }
 .invite-roles { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:var(--space-3) }
-/* Once the sign-in exists nothing is left to go back to, and with its role nothing to cancel. */
-.settings-body .ui-steps:has(.invite-written) .ui-panel-actions > button:nth-last-child(2),
-.settings-body .ui-steps:has(.invite-done) .ui-panel-actions > button:first-child { display:none }
 .settings-credential { user-select:all; overflow-wrap:anywhere }
 .settings-body :is(pre,code) { white-space:pre-wrap; overflow-wrap:anywhere }
 .settings-body :is(.ui-theme-picker,.ui-segmented) { flex-wrap:wrap; max-inline-size:100% }

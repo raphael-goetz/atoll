@@ -23,8 +23,8 @@ use zeroize::Zeroizing;
 
 const HANDLE: usize = 64;
 
-/// Serialized straight into the request. Never keep it as a JSON value, which
-/// could not be wiped.
+/// Borrows the password, so that the dialog keeps no second copy. The client
+/// still turns it into a JSON value for the request, which nobody can wipe.
 #[derive(Serialize)]
 struct NewAccount<'a> {
     handle: &'a str,
@@ -55,7 +55,26 @@ enum Stage {
     Unsure(String),
     /// The sign-in exists without its role.
     NoRights(String),
+    /// An answer was lost and the host forgot the request. The name is in
+    /// use, and nobody can tell whether this dialog made it.
+    Unknown,
     Done,
+}
+
+/// Which field a message is about.
+#[derive(Clone, Copy, PartialEq)]
+enum Field {
+    None,
+    Name,
+    Handle,
+    Password,
+    Where,
+}
+
+type Problem = (Field, String);
+
+fn general(text: &str) -> Problem {
+    (Field::None, text.into())
 }
 
 fn plain(c: char) -> &'static str {
@@ -120,9 +139,9 @@ fn check(
     handle: &str,
     own: Option<&str>,
     taken: &[String],
-) -> Result<(), &'static str> {
+) -> Result<(), (Field, &'static str)> {
     if name.is_empty() || name.len() > 128 || name.contains(char::is_control) {
-        return Err("Enter a name of up to 128 characters.");
+        return Err((Field::Name, "Enter a name of up to 128 characters."));
     }
     if handle.is_empty()
         || handle.len() > HANDLE
@@ -130,15 +149,22 @@ fn check(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
     {
-        return Err("Use up to 64 letters, numbers, dots, dashes or underscores as sign-in name.");
+        return Err((
+            Field::Handle,
+            "Use up to 64 letters, numbers, dots, dashes or underscores as sign-in name.",
+        ));
     }
     if !free(handle, taken) {
-        return Err("Somebody already uses this sign-in name. Choose another one.");
+        return Err((
+            Field::Handle,
+            "Somebody already uses this sign-in name. Choose another one.",
+        ));
     }
     if own.is_some_and(|p| p.chars().count() < 12 || p.len() > 1024) {
-        return Err(
+        return Err((
+            Field::Password,
             "Use at least 12 characters for the password, or leave it empty and Atoll makes one.",
-        );
+        ));
     }
     Ok(())
 }
@@ -164,6 +190,15 @@ fn uncertain(error: &ApiError) -> bool {
     error.retryable && error.code != ErrorCode::Conflict
 }
 
+/// Reloading would lose the password, so never advise it here.
+fn role_failure(error: &ApiError) -> String {
+    if error.code == ErrorCode::Conflict {
+        "Something changed at the same moment. Press “Try again”. Don’t reload this page.".into()
+    } else {
+        failure(error)
+    }
+}
+
 #[component]
 pub(super) fn Invite(
     client: Signal<Client>,
@@ -183,9 +218,11 @@ pub(super) fn Invite(
     let mut own = use_signal(|| Zeroizing::new(String::new()));
     let role = use_signal(String::new);
     let target = use_signal(|| first_target(session.network, &networks));
-    let mut problem = use_signal(|| None::<String>);
+    let mut problem = use_signal(|| None::<Problem>);
     let mut busy = use_signal(|| None::<&'static str>);
     let mut stage = use_signal(|| Stage::Asking);
+    // From the first lost answer on, only the host knows what exists.
+    let mut doubt = use_signal(|| false);
     let mut person = use_signal(|| None::<Person>);
     // The password exists only while the third step is open.
     let mut password = use_signal(|| Zeroizing::new(String::new()));
@@ -236,10 +273,9 @@ pub(super) fn Invite(
             Some(typed)
         };
         let Some(secret) = secret else {
-            problem.set(Some(
-                "This browser couldn’t make a safe password. Go back and choose one under “More options”."
-                    .into(),
-            ));
+            problem.set(Some(general(
+                "This browser couldn’t make a safe password. Go back and choose one under “More options”.",
+            )));
             return;
         };
         problem.set(None);
@@ -252,15 +288,14 @@ pub(super) fn Invite(
                         Err(error) if error.code == ErrorCode::Forbidden => {
                             return Err((
                                 2,
-                                "You can’t give this role, because you don’t have all of its rights yourself. Choose another one."
-                                    .to_owned(),
+                                general("You can’t give this role, because you don’t have all of its rights yourself. Choose another one."),
                             ));
                         }
                         // The account may hold the role already. That is no
                         // obstacle for the person being invited.
                         Err(error) if error.code != ErrorCode::Conflict => {
                             failed(&error);
-                            return Err((2, failure(&error)));
+                            return Err((2, general(&failure(&error))));
                         }
                         _ => {}
                     }
@@ -280,12 +315,15 @@ pub(super) fn Invite(
                         match error.code {
                             ErrorCode::Conflict => (
                                 1,
-                                format!(
-                                    "“{}” is taken. Choose another sign-in name.",
-                                    next.handle
+                                (
+                                    Field::Handle,
+                                    format!(
+                                        "“{}” is taken. Choose another sign-in name.",
+                                        next.handle
+                                    ),
                                 ),
                             ),
-                            _ => (2, failure(&error)),
+                            _ => (2, general(&failure(&error))),
                         }
                     })
             }
@@ -343,23 +381,39 @@ pub(super) fn Invite(
                             receipt.output
                         }
                         Err(error) => {
-                            busy.set(None);
                             failed(&error);
                             if uncertain(&error) {
+                                doubt.set(true);
+                                busy.set(None);
                                 stage.set(Stage::Unsure(failure(&error)));
-                            } else {
-                                // This plan is spent and created nothing: the
-                                // host would have returned its receipt. Plan
-                                // again, which also names a taken sign-in name.
-                                stage.set(Stage::Asking);
-                                forget();
-                                step.set(2);
-                                problem.set(Some(if error.code == ErrorCode::Conflict {
-                                    "Nothing was created, because something changed or the review waited too long. Press “Next” to check it again.".into()
-                                } else {
-                                    failure(&error)
-                                }));
+                                return;
                             }
+                            // This plan is spent. The host would have returned
+                            // its receipt, unless it restarted after a lost
+                            // answer. Look before saying that nothing exists.
+                            let exists = doubt()
+                                && read::<Vec<Account>>(&client, "account.list", &json!({}))
+                                    .await
+                                    .map_or(true, |people| {
+                                        people
+                                            .iter()
+                                            .any(|p| p.handle.eq_ignore_ascii_case(&next.handle))
+                                    });
+                            busy.set(None);
+                            forget();
+                            if exists {
+                                stage.set(Stage::Unknown);
+                                return;
+                            }
+                            // Plan again, which also names a taken sign-in name.
+                            doubt.set(false);
+                            stage.set(Stage::Asking);
+                            step.set(2);
+                            problem.set(Some(if error.code == ErrorCode::Conflict {
+                                general("Nothing was created, because something changed or the review waited too long. Press “Next” to check it again.")
+                            } else {
+                                general(&failure(&error))
+                            }));
                             return;
                         }
                     }
@@ -371,7 +425,7 @@ pub(super) fn Invite(
                 Ok(()) => stage.set(Stage::Done),
                 Err(error) => {
                     failed(&error);
-                    stage.set(Stage::NoRights(failure(&error)));
+                    stage.set(Stage::NoRights(role_failure(&error)));
                 }
             }
         });
@@ -379,19 +433,20 @@ pub(super) fn Invite(
 
     let written = account().is_some();
     let done = stage() == Stage::Done;
-    // The style sheet hides the buttons that no longer do anything.
-    let progress = match stage() {
-        Stage::Asking => "ui-stack",
-        Stage::Unsure(_) | Stage::NoRights(_) => "ui-stack invite-written",
-        Stage::Done => "ui-stack invite-written invite-done",
-    };
+    let unknown = stage() == Stage::Unknown;
+    let unsure = matches!(stage(), Stage::Unsure(_));
+    // A reload or a closed tab would lose the password as well.
+    crate::kraken::use_edits(
+        (written || unsure || busy() == Some("Creating")) && copied() != Some(true),
+    );
     let close = move |()| {
-        // Escape or a click beside the dialog must not lose the password.
-        if account.peek().is_some() && copied.peek().is_none() && !*warned.peek() {
+        // No way out may lose the password without a word.
+        let at_stake = account.peek().is_some() || matches!(&*stage.peek(), Stage::Unsure(_));
+        if at_stake && *copied.peek() != Some(true) && !*warned.peek() {
             warned.set(true);
             return;
         }
-        let changed = account.peek().is_some() || matches!(&*stage.peek(), Stage::Unsure(_));
+        let changed = at_stake || *stage.peek() == Stage::Unknown;
         password.set(Zeroizing::new(String::new()));
         own.set(Zeroizing::new(String::new()));
         on_close.call(changed);
@@ -405,23 +460,20 @@ pub(super) fn Invite(
                 let password = (!password.is_empty()).then_some(password.as_str());
                 match check(name.peek().trim(), handle.peek().trim(), password, &taken) {
                     Ok(()) => step.set(2),
-                    Err(message) => problem.set(Some(message.into())),
+                    Err((field, message)) => problem.set(Some((field, message.into()))),
                 }
             }
             2 => {
                 let Some(chosen) = chosen.clone() else {
-                    problem.set(Some(
-                        if several {
-                            "Choose where the role applies."
-                        } else {
-                            "Couldn’t load the networks. Close this and try again."
-                        }
-                        .into(),
-                    ));
+                    problem.set(Some(if several {
+                        (Field::Where, "Choose where the role applies.".into())
+                    } else {
+                        general("Couldn’t load the networks. Close this and try again.")
+                    }));
                     return;
                 };
                 if role.peek().is_empty() {
-                    problem.set(Some("Choose what this person may do.".into()));
+                    problem.set(Some(general("Choose what this person may do.")));
                     return;
                 }
                 let scope = roles::place(&role.peek(), &chosen, several);
@@ -432,13 +484,21 @@ pub(super) fn Invite(
                     scope,
                 });
             }
-            _ if done => {
-                warned.set(true);
-                finish(());
-            }
+            _ if done || unknown => finish(()),
             _ => apply.call(()),
         }
     };
+    let at = |field: Field| problem().filter(|(f, _)| *f == field).map(|(_, text)| text);
+    let leaving = (warned() && copied() != Some(true)).then(|| {
+        if written {
+            "You haven’t copied the invitation. The password is gone once this closes. Do it again to leave without it."
+        } else {
+            "The sign-in may exist already, and its password is gone once this closes. “Try again” finds out. Do it again to leave."
+        }
+        .to_owned()
+    });
+    let offline = step() > 1 && !done && !session.connected();
+    let address = private::address();
     let used = people.iter().map(|p| p.handle.clone()).collect::<Vec<_>>();
     rsx! {
         Steps { title:"Invite somebody", step:step(), of:3,
@@ -446,14 +506,18 @@ pub(super) fn Invite(
                 (1 | 2, _) => "Next",
                 (_, Stage::Asking) => "Create the invitation",
                 (_, Stage::Done) => "Done",
+                (_, Stage::Unknown) => "Close",
                 _ => "Try again",
             },
             pending:busy().map(str::to_owned),
-            disabled:step()>1 && !done && !session.connected(),
+            disabled:offline && !unknown,
+            problem:at(Field::None).or(leaving)
+                .or(offline.then(||"Not connected to Atoll. You can go on when the connection is back.".to_owned())),
+            // Once the sign-in exists, or may exist, only finishing is left.
+            can_go_back:!written && !unsure && !unknown,
+            can_cancel:!done && !unknown,
             on_cancel:close,
             on_back:move |_| {
-                // Once the sign-in exists, or may exist, only finishing is left.
-                if written || matches!(&*stage.peek(), Stage::Unsure(_)) { return; }
                 problem.set(None);
                 forget();
                 step.set(step().saturating_sub(1).max(1));
@@ -461,23 +525,26 @@ pub(super) fn Invite(
             on_next:advance,
             if step()==1 {
                 h3 { "Who?" }
-                TextField { id:"invite-name", label:"Name", value:name(), required:true, autocomplete:"off",
+                TextField { id:"invite-name", label:"Name", value:name(), error:at(Field::Name), required:true, autocomplete:"off",
                     on_edit:move |v:String| {
                         if !edited() { handle.set(suggest(&v, &used)); }
                         name.set(v);
                         problem.set(None);
                     } }
-                TextField { id:"invite-handle", label:"Sign-in name", value:handle(), required:true, autocomplete:"off",
+                TextField { id:"invite-handle", label:"Sign-in name", value:handle(), error:at(Field::Handle), required:true, autocomplete:"off",
                     on_edit:move |v:String| { edited.set(!v.is_empty()); handle.set(v); problem.set(None); } }
-                Details { label:"More options",
-                    TextField { id:"invite-password", kind:TextKind::Password, label:"Password", value:own.read().to_string(),
+                if private::only_here(&address) {
+                    p { "Studio opens only on the computer that runs Atoll, at {address}. Somebody else needs an SSH tunnel to it or a host with TLS. The guide names both under “Troubleshooting”." }
+                }
+                Details { label:"More options", open:at(Field::Password).is_some() || !own.read().is_empty(),
+                    TextField { id:"invite-password", kind:TextKind::Password, label:"Password", error:at(Field::Password), value:own.read().to_string(),
                         autocomplete:"new-password", hint:"Leave this empty and Atoll makes a safe one. Your own needs at least 12 characters.",
                         on_edit:move |v|{ own.set(Zeroizing::new(v)); problem.set(None); } }
                 }
             } else if step()==2 {
                 h3 { "What may they do?" }
                 if several {
-                    Where { networks:networks.clone(), value:target }
+                    Where { networks:networks.clone(), value:target, problem, error:at(Field::Where) }
                 }
                 if roles.is_empty() {
                     p { role:"alert", "Couldn’t load the roles. Close this and try again." }
@@ -491,8 +558,11 @@ pub(super) fn Invite(
                 if let Some(rights) = roles.iter().find(|r|r.name==role()) {
                     Details { label:"Every right in this role", p { {rights.capabilities.join(", ")} } }
                 }
-            } else if let Some(person) = person() { div { class:progress,
-                if !written {
+            } else if let Some(person) = person() { div { class:"ui-stack",
+                if unknown {
+                    h3 { "What happened?" }
+                    p { role:"alert", "Atoll can’t tell whether “{person.handle}” comes from this invitation. Close this and look in the team. If the sign-in is there without rights, disable it and invite {person.name} again with another sign-in name." }
+                } else if !written {
                     h3 { "What will happen" }
                     p { "{person.name} can sign in as {person.handle}." }
                     if let Some(card) = &card {
@@ -525,18 +595,30 @@ pub(super) fn Invite(
                         _ => rsx! {},
                     }
                     Handover { handle:person.handle.clone(), password, copied }
-                    if warned() && copied().is_none() {
-                        p { role:"alert", "You haven’t copied the invitation. The password is gone once this closes. Close it again to leave without it." }
-                    }
                 }
             } }
-            if let Some(message) = problem() { p { role:"alert", "{message}" } }
         }
     }
 }
 
 /// Give the role under its own plan. Keep that plan while the outcome is open.
+/// A kept plan can grow too old or stale: then ask once more at once.
 async fn give(
+    client: &Client,
+    person: &Person,
+    id: AccountId,
+    kept: Signal<Option<Plan>>,
+) -> Result<(), ApiError> {
+    let again = kept.peek().is_some();
+    match attempt(client, person, id, kept).await {
+        Err(error) if again && error.code == ErrorCode::Conflict => {
+            attempt(client, person, id, kept).await
+        }
+        result => result,
+    }
+}
+
+async fn attempt(
     client: &Client,
     person: &Person,
     id: AccountId,
@@ -598,7 +680,12 @@ fn place_name(scope: &Option<Scope>, session: Session) -> String {
 }
 
 #[component]
-fn Where(networks: Vec<Network>, mut value: Signal<String>) -> Element {
+fn Where(
+    networks: Vec<Network>,
+    mut value: Signal<String>,
+    mut problem: Signal<Option<Problem>>,
+    error: Option<String>,
+) -> Element {
     let mut options = vec![Choice::new("", "Choose where")];
     options.extend(
         networks
@@ -607,7 +694,8 @@ fn Where(networks: Vec<Network>, mut value: Signal<String>) -> Element {
     );
     options.push(Choice::new("all", "All networks"));
     rsx! {
-        Select { id:"invite-where", label:"Where", value:value(), options, required:true, on_select:move |v|value.set(v) }
+        Select { id:"invite-where", label:"Where", value:value(), options, required:true, error,
+            on_select:move |v| { value.set(v); problem.set(None); } }
     }
 }
 
@@ -615,7 +703,7 @@ fn Where(networks: Vec<Network>, mut value: Signal<String>) -> Element {
 fn Cards(
     cards: Vec<roles::Card>,
     mut role: Signal<String>,
-    mut problem: Signal<Option<String>>,
+    mut problem: Signal<Option<Problem>>,
 ) -> Element {
     rsx! {
         div { class:"invite-roles",
@@ -641,7 +729,8 @@ fn Handover(
     let address = private::address();
     let text = invitation(&address, &handle, &password.read());
     rsx! {
-        pre { id:"invitation", class:"settings-credential", {text.as_str()} }
+        // Page translation may send the text to a service.
+        pre { id:"invitation", class:"settings-credential", "translate":"no", {text.as_str()} }
         Button { id:"invite-copy", label:"Copy the invitation",
             variant:if copied()==Some(true) {ButtonVariant::Secondary} else {ButtonVariant::Game},
             on_press:move |_| {
@@ -653,7 +742,7 @@ fn Handover(
             else if copied()==Some(false) { "This browser didn’t allow copying. Select the text and copy it yourself. " }
             "The password is shown only now, so send it privately."
         }
-        if private::only_here(&address) { p { "They can only sign in on this computer." } }
+        if private::only_here(&address) { p { "This address works only on the computer that runs Atoll, or through a tunnel to it." } }
     }
 }
 
@@ -686,26 +775,15 @@ mod tests {
     fn the_first_step_says_what_is_wrong() {
         let taken = ["lena".to_owned()];
         assert!(check("Lena", "lena.b", None, &taken).is_ok());
-        assert!(
-            check("", "mika", None, &taken)
-                .unwrap_err()
-                .contains("name")
-        );
-        assert!(
-            check("Lena", "LENA", None, &taken)
-                .unwrap_err()
-                .contains("already uses")
-        );
-        assert!(
-            check("Lena", "le na", None, &taken)
-                .unwrap_err()
-                .contains("letters")
-        );
-        assert!(
-            check("Lena", "mika", Some("too short"), &taken)
-                .unwrap_err()
-                .contains("12")
-        );
+        for (name, handle, own, field, word) in [
+            ("", "mika", None, Field::Name, "name"),
+            ("Lena", "LENA", None, Field::Handle, "already uses"),
+            ("Lena", "le na", None, Field::Handle, "letters"),
+            ("Lena", "mika", Some("too short"), Field::Password, "12"),
+        ] {
+            let (found, text) = check(name, handle, own, &taken).unwrap_err();
+            assert!(found == field && text.contains(word), "{text}");
+        }
         assert!(check("Lena", "mika", Some("long enough for it"), &taken).is_ok());
     }
 
