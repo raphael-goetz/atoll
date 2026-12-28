@@ -520,7 +520,7 @@ pub(super) fn Setup(
                     Source::New if same_folder(()) => rsx! {
                         p { "A new key needs a new, empty folder. Go back to choose one." }
                     },
-                    Source::New => rsx! { MakeKey { fresh } },
+                    Source::New => rsx! { MakeKey { fresh, on_retry:make_new } },
                     Source::Kept => rsx! {
                         p { "It stays the same. The key {mark(&value.recipient)} opens the new backups too." }
                         CheckFile { id:"recovery-file", expected:value.recipient.clone() }
@@ -584,12 +584,12 @@ pub(super) fn Setup(
 
 /// Shows that there is a key and its mark, never the key.
 #[component]
-fn MakeKey(fresh: Fresh) -> Element {
+fn MakeKey(fresh: Fresh, on_retry: EventHandler<()>) -> Element {
     let taken = (fresh.taken)();
     if (fresh.failed)() {
         return rsx! {
             p { role:"alert", "This browser couldn’t make a safe key, so there is none. Try another browser, or use a key you already have under “More options”." }
-            Button { label:"Try again", on_press:move |_|fresh.make() }
+            Button { label:"Try again", on_press:move |_|on_retry.call(()) }
         };
     }
     let Some(recipient) = (fresh.recipient)() else {

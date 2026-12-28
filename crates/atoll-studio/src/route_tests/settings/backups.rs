@@ -610,3 +610,19 @@ async fn no_secure_randomness_means_no_key_and_closing_asks_once_and_wipes_one()
     assert_eq!(ALIVE.get(), 0);
     server.abort();
 }
+
+// Fails without the fix: the folder was never asked about, and the person
+// saved a key for a folder that the review then refused.
+#[tokio::test]
+async fn a_key_made_at_the_second_try_still_asks_about_the_folder() {
+    let mut host = Host::new().await;
+    let full = host.folder("full");
+    std::fs::create_dir_all(full.join("lost+found")).unwrap();
+    fixture::BROKEN.set(true);
+    host.enter(&full);
+    host.sees("couldn’t make a safe key").await;
+    fixture::BROKEN.set(false);
+    press(&mut host.dom, "Try again");
+    host.sees("This folder is not empty.").await;
+    host.server.abort();
+}
