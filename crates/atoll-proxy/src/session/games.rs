@@ -10,6 +10,7 @@ use atoll_auth::players::play::{OpenGame, OpenGames};
 use atoll_routing::{Purpose, seats::Role};
 use atoll_types::GroupId;
 use atoll_wire::{
+    commands,
     limbo::{self, Piece},
     switch::ClientPacket,
 };
@@ -25,6 +26,9 @@ const MINUTE: Duration = Duration::from_secs(60);
 const LISTED: usize = 10;
 /// Most characters of a name that people chose.
 const NAME: usize = 32;
+/// How long completions use the same answer, and wait after none came.
+const FRESH: Duration = Duration::from_secs(3);
+const PAUSE: Duration = Duration::from_secs(30);
 /// When a second click leaves a round. A double click is not one.
 const AGAIN: std::ops::Range<Duration> = Duration::from_millis(700)..Duration::from_secs(30);
 
@@ -34,6 +38,8 @@ pub(super) struct Desk {
     recent: VecDeque<Instant>,
     /// Names this player has read, by key. Only these may be called closed.
     seen: BTreeMap<String, String>,
+    /// The last answer for completions.
+    known: Option<(Instant, Option<OpenGames>)>,
     /// A game the player was asked to choose again, because of their round.
     leave: Option<(GroupId, Instant)>,
 }
@@ -281,6 +287,28 @@ fn missing(
     lines
 }
 
+/// Where the game's name starts in a line that a client wants completed.
+fn completes(line: &str) -> Option<usize> {
+    let (verb, rest) = line.split_once(' ')?;
+    verb.strip_prefix('/')
+        .unwrap_or(verb)
+        .eq_ignore_ascii_case(VERB)
+        .then_some(line.len() - rest.len())
+}
+
+/// Keys of the open games whose key or name starts like this.
+fn offers(open: &OpenGames, start: &str) -> Vec<(String, String)> {
+    let start = start.trim_start().to_lowercase();
+    open.games
+        .iter()
+        .map(|game| (game.key.clone(), label(&game.name, &game.key)))
+        .filter(|(key, name)| {
+            key.to_lowercase().starts_with(&start) || name.to_lowercase().starts_with(&start)
+        })
+        .take(LISTED * 2)
+        .collect()
+}
+
 impl Play<'_> {
     /// The games that this player's address could also reach. A routing rule
     /// can close an address to them while its room is open.
@@ -312,13 +340,22 @@ impl Play<'_> {
         }
     }
 
-    /// Consume `/play`. A signed command counts
+    /// The server's command tree with `/play` in it.
+    pub(super) fn with_play(&self, packet: &[u8]) -> Option<Vec<u8>> {
+        // Without the control plane nobody knows the games.
+        self.proxy.sanctions.as_ref()?;
+        // The tree is not worth a connection.
+        commands::with_command(packet, VERB, "game").ok().flatten()
+    }
+
+    /// Consume `/play` and the completions for it. A signed command counts
     /// only where the listener owns the chat history, as for its others.
     pub(super) async fn play_command(
         &mut self,
         kind: ClientPacket<'_>,
         owned: bool,
         mode: Relay,
+        packet: &[u8],
     ) -> Result<bool, ProxyError> {
         if self.proxy.sanctions.is_none() || mode != Relay::Playing {
             return Ok(false);
@@ -326,6 +363,7 @@ impl Play<'_> {
         let command = match kind {
             ClientPacket::Command(command) => command,
             ClientPacket::ChatCommand(command) if owned => command,
+            ClientPacket::Other => return self.complete(packet).await,
             _ => return Ok(false),
         };
         let Some(asked) = parse(command) else {
@@ -399,6 +437,37 @@ impl Play<'_> {
             })],
             Err(error) => refused(error, &name, german).map(say).into_iter().collect(),
         }
+    }
+
+    async fn complete(&mut self, packet: &[u8]) -> Result<bool, ProxyError> {
+        let Some(request) = commands::completion(packet)? else {
+            return Ok(false);
+        };
+        let Some(start) = completes(request.line) else {
+            return Ok(false);
+        };
+        let now = Instant::now();
+        let stale = self.games.known.as_ref().is_none_or(|(at, open)| {
+            now.duration_since(*at) >= if open.is_some() { FRESH } else { PAUSE }
+        });
+        if stale {
+            // A client asks again for every letter.
+            let open = self.target.gate.games().await;
+            let open = open.map(|open| self.reachable(open));
+            self.games.known = Some((Instant::now(), open));
+        }
+        let Some((_, Some(open))) = &self.games.known else {
+            return Ok(true);
+        };
+        let offers = offers(open, &request.line[start..]);
+        let pairs: Vec<_> = offers
+            .iter()
+            .map(|(key, name)| (key.as_str(), name.as_str()))
+            .collect();
+        let answer = request.answer(start, &pairs)?;
+        self.games.seen.extend(offers);
+        self.client.link.send(answer).await?;
+        Ok(true)
     }
 }
 
@@ -572,6 +641,7 @@ mod tests {
         let barred = said(ask(&banned, "hill", &mut desk, false));
         assert_eq!(text(&barred), "You cannot join Hill at the moment.");
         assert!(clicks(&barred).is_empty());
+        assert!(offers(&banned, "").is_empty());
     }
 
     #[test]
@@ -630,5 +700,26 @@ mod tests {
         }
         assert!(!desk.allow(start + Duration::from_secs(59)));
         assert!(desk.allow(start + MINUTE));
+    }
+
+    #[test]
+    fn completions_offer_the_keys_of_open_games() {
+        assert_eq!(completes("/play "), Some(6));
+        assert_eq!(completes("/PLAY sk"), Some(6));
+        assert_eq!(completes("/play"), None);
+        assert_eq!(completes("/players x"), None);
+        let games = open(vec![
+            game("sky-steps", "§lSky Steps", 0),
+            game("hill", "King", 0),
+        ]);
+        let keys = |start| -> Vec<_> {
+            let offers = offers(&games, start);
+            offers.into_iter().map(|(key, _)| key).collect()
+        };
+        assert_eq!(keys(""), ["sky-steps", "hill"]);
+        assert_eq!(keys("Sky s"), ["sky-steps"]);
+        assert_eq!(keys("ki"), ["hill"]);
+        assert!(keys("ghost").is_empty());
+        assert_eq!(offers(&games, "s")[0].1, "Sky Steps");
     }
 }

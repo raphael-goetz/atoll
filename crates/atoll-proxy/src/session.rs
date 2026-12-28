@@ -1535,7 +1535,10 @@ impl Play<'_> {
                     self.client.link.send_batch(ready).await?;
                     return Err(ProxyError::Backend);
                 }
-                Ok(_) => ready.push(frame),
+                Ok(_) => ready.push(match self.with_play(frame.packet()) {
+                    Some(tree) => tree.into(),
+                    None => frame,
+                }),
             }
         }
         self.client.link.send_batch(ready).await
@@ -1649,7 +1652,10 @@ impl Play<'_> {
         {
             return self.client.link.send(limbo::status(&reason)?).await;
         }
-        if self.play_command(kind, input.is_some(), *mode).await? {
+        if self
+            .play_command(kind, input.is_some(), *mode, &packet)
+            .await?
+        {
             return Ok(());
         }
         if let Some(reply) = self.local_command(kind, input.is_some(), *mode).await {
