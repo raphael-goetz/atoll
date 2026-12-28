@@ -4,14 +4,14 @@
 //! repeated apply of the same plan returns the first receipt, which is why a
 //! second try cannot create a second account.
 use super::super::private;
-use super::{Account, Role, directory, roles, scope_name};
+use super::{Account, Role, directory, password as handed, roles, scope_name};
 use crate::{
     instances::{failure, read},
     networks::Network,
     workspace::Session,
 };
 use atoll_client::Client;
-use atoll_types::{AccountId, ApiError, ErrorCode, Plan, Scope};
+use atoll_types::{AccountId, ApiError, ErrorCode, Plan, Scope, Timestamp};
 use atoll_ui::{
     Button, ButtonVariant, Choice, ReadState, Select, TextField, TextKind,
     page::{self, Details, Steps},
@@ -143,9 +143,9 @@ fn check(
     Ok(())
 }
 
-fn invitation(address: &str, handle: &str, password: &str) -> Zeroizing<String> {
+fn invitation(address: &str, handle: &str, password: &str, until: &str) -> Zeroizing<String> {
     let mut text = Zeroizing::new(String::with_capacity(
-        address.len() + handle.len() + password.len() + 64,
+        address.len() + handle.len() + password.len() + until.len() + 160,
     ));
     for part in [
         "Studio: ",
@@ -154,6 +154,9 @@ fn invitation(address: &str, handle: &str, password: &str) -> Zeroizing<String> 
         handle,
         "\nPassword: ",
         password,
+        "\nYou choose your own password when you first sign in. This one works until ",
+        until,
+        ".",
     ] {
         text.push_str(part);
     }
@@ -191,6 +194,7 @@ pub(super) fn Invite(
     let mut password = use_signal(|| Zeroizing::new(String::new()));
     let mut create = use_signal(|| None::<Plan>);
     let mut account = use_signal(|| None::<AccountId>);
+    let mut until = use_signal(handed::in_a_week);
     let grant = use_signal(|| None::<Plan>);
     let copied = use_signal(|| None::<bool>);
     let mut warned = use_signal(|| false);
@@ -340,6 +344,7 @@ pub(super) fn Invite(
                     match created {
                         Ok(receipt) => {
                             account.set(Some(receipt.output));
+                            until.set(handed::works_until(&client, receipt.output).await);
                             receipt.output
                         }
                         Err(error) => {
@@ -501,7 +506,7 @@ pub(super) fn Invite(
                     if own.read().is_empty() {
                         p { "Atoll makes the password and shows it to you once." }
                     } else {
-                        p { "They sign in with the password you chose." }
+                        p { "They sign in with the password you chose, and then choose their own." }
                     }
                     if let Some(plan) = create() {
                         Details { label:"Technical details",
@@ -524,7 +529,7 @@ pub(super) fn Invite(
                         Stage::Done => rsx! { p { role:"status", "{person.name} is on the team." } },
                         _ => rsx! {},
                     }
-                    Handover { handle:person.handle.clone(), password, copied }
+                    Handover { handle:person.handle.clone(), password, copied, until }
                     if warned() && copied().is_none() {
                         p { role:"alert", "You haven’t copied the invitation. The password is gone once this closes. Close it again to leave without it." }
                     }
@@ -633,19 +638,20 @@ fn Cards(
 
 /// The only place that shows the password.
 #[component]
-fn Handover(
+pub(super) fn Handover(
     handle: String,
     password: Signal<Zeroizing<String>>,
     mut copied: Signal<Option<bool>>,
+    until: Signal<Timestamp>,
 ) -> Element {
     let address = private::address();
-    let text = invitation(&address, &handle, &password.read());
+    let text = invitation(&address, &handle, &password.read(), &handed::day(until()));
     rsx! {
         pre { id:"invitation", class:"settings-credential", {text.as_str()} }
         Button { id:"invite-copy", label:"Copy the invitation",
             variant:if copied()==Some(true) {ButtonVariant::Secondary} else {ButtonVariant::Game},
             on_press:move |_| {
-                let text = invitation(&private::address(), &handle, &password.peek());
+                let text = invitation(&private::address(), &handle, &password.peek(), &handed::day(*until.peek()));
                 spawn(async move { copied.set(Some(private::copy(text).await)); });
             } }
         p { role:"status",

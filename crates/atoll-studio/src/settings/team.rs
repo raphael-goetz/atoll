@@ -2,6 +2,7 @@
 //! actions. The invitation runs both. Somebody who was left without a role
 //! stands in the list with the button that gives one.
 mod invite;
+mod password;
 mod roles;
 mod tokens;
 
@@ -29,6 +30,9 @@ struct Account {
     state: String,
     last_login: Option<Timestamp>,
     assignments: Vec<Assignment>,
+    /// Set while somebody else's choice of a password is in place.
+    #[serde(default)]
+    password_expires_at: Option<Timestamp>,
 }
 
 #[derive(Deserialize, Clone, PartialEq)]
@@ -193,6 +197,7 @@ fn People(client: Signal<Client>) -> Element {
         );
     let mut invite = use_signal(|| false);
     let request = use_signal(|| None::<Change>);
+    let mut renew = use_signal(|| None::<Account>);
     let mut message = use_signal(String::new);
     let rows = people.read();
     let role_list = roles.read();
@@ -234,19 +239,32 @@ fn People(client: Signal<Client>) -> Element {
         }
         if active.is_empty() { p { "Invite somebody to give them a local sign-in." } }
         for account in active.iter() {
-            Person { key:"{account.id}", person:(*account).clone(), roles:options.clone(), request,
+            Person { key:"{account.id}", person:(*account).clone(), roles:options.clone(), request, renew,
                 may_remove:!stale && may_remove(account,signed_in.as_deref(),owners,&options) }
         }
         if items.len() > active.len() {
             Details { label:"Disabled sign-ins",
                 for account in items.iter().filter(|a|a.state=="disabled") {
-                    p { "{account.display_name} · {account.handle}" }
+                    div { key:"{account.id}", class:"ui-row settings-heading",
+                        span { "{account.display_name} · {account.handle}" }
+                        Button { id:"enable-{account.id}", label:"Enable sign-in", disabled:!session.connected() || renew.read().is_some(),
+                            on_press:{
+                                let person = account.clone();
+                                move |_| renew.set(Some(person.clone()))
+                            } }
+                    }
                 }
             }
         }
         if invite() {
             invite::Invite { client, people:items.clone(), roles:options.clone(), on_close:move |changed| {
                 invite.set(false);
+                if changed { people.restart(); }
+            } }
+        }
+        if let Some(person) = renew() {
+            password::NewPassword { client, person, on_close:move |changed| {
+                renew.set(None);
                 if changed { people.restart(); }
             } }
         }
@@ -265,6 +283,7 @@ fn Person(
     roles: Vec<Role>,
     may_remove: bool,
     mut request: Signal<Option<Change>>,
+    mut renew: Signal<Option<Account>>,
 ) -> Element {
     let session = use_context::<Session>();
     let mut selected = use_signal(String::new);
@@ -278,7 +297,10 @@ fn Person(
     );
     let id = person.id;
     let label = person.display_name.clone();
-    let ready = session.connected() && request.read().is_none();
+    let ready = session.connected() && request.read().is_none() && renew.read().is_none();
+    let waiting = password::waiting(&person, Timestamp::now());
+    let forgotten = person.clone();
+    let ended = person.clone();
     let mut managing = use_signal(|| false);
     let mut actions = vec![MenuItem::new(
         "manage",
@@ -305,6 +327,7 @@ fn Person(
             );
             removals.push(assign(&person, item, location, true));
         }
+        actions.push(MenuItem::new("password", "New password").disabled(!ready));
         if !owner(&person) {
             actions.push(MenuItem::new("disable", "Disable sign-in").disabled(!ready));
         }
@@ -333,7 +356,9 @@ fn Person(
                         if action=="manage" {
                             managing.toggle();
                         } else if ready && may_remove {
-                            if action=="disable" {
+                            if action=="password" {
+                                renew.set(Some(forgotten.clone()));
+                            } else if action=="disable" {
                                 request.set(Some(Change { op:"account.disable", action:"Disable sign-in".into(),
                                     summary:format!("{label} will lose access. Existing sessions and credentials will stop working."),
                                     input:json!({"account_id":id}), destructive:true }));
@@ -342,6 +367,13 @@ fn Person(
                             }
                         }
                     } }
+            }
+            if let Some((text, over)) = waiting {
+                p { "{text}" }
+                if over && may_remove {
+                    Button { id:"new-password-{id}", label:"New password", disabled:!ready,
+                        on_press:move |_|renew.set(Some(ended.clone())) }
+                }
             }
             if person.assignments.is_empty() {
                 p { "No rights yet." }
@@ -390,6 +422,7 @@ mod tests {
             display_name: "Operator".into(),
             state: "active".into(),
             last_login: None,
+            password_expires_at: None,
             assignments: vec![Assignment {
                 role: "owner".into(),
                 scope: None,
@@ -450,6 +483,7 @@ mod tests {
             display_name: "Builder".into(),
             state: "active".into(),
             last_login: None,
+            password_expires_at: None,
             assignments: vec![grant.clone()],
         };
         let change = assign(&person, &grant, "Content in reef".into(), true);
