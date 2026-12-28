@@ -164,7 +164,7 @@ Next, [set up backups](backups.md).
 
 Atoll plans its servers with all processor threads and 70 percent of the
 memory of the machine. You need to set nothing. To give it more or less, see
-[More servers on one machine](publish-content.md#more-servers-on-one-machine).
+[Run more servers on one machine](machine-limits.md).
 How Atoll works out the numbers is in
 [Limits of the machine](../architecture/service-units.md#limits-of-the-machine).
 

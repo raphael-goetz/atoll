@@ -17,7 +17,7 @@ the role **Administrator**. New content needs no restart:
 | A world that players change | Atoll saves the world and restarts the server. Players may have to reconnect. |
 
 A new server needs room next to the old one. If there is none, see
-[More servers on one machine](publish-content.md#more-servers-on-one-machine).
+[Run more servers on one machine](machine-limits.md).
 
 ## Restart all of Atoll
 

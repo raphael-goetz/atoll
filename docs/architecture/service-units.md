@@ -57,7 +57,32 @@ If a decrease would displace a server, startup keeps the previous values
 and logs a warning. Changing either total or either reserve puts both
 limits under your control. Inspect them with `network.list` and `node.list`.
 Use `network.resources.set` and `node.resources.set` to
-[change them while the host runs](../guide/publish-content.md#more-servers-on-one-machine).
+[change them while the host runs](../guide/machine-limits.md).
+
+Leave room for the replacement to start while the old lobby still serves
+players. The minimum limits fit a lobby, two games and one replacement with the
+bundled profiles. Both the network and the node must have room for these
+reservations.
+
+| What the planner counts | Thousandths of a CPU | Memory (MiB) |
+|---|---:|---:|
+| Three running servers (half a CPU and 512 MiB each) | 1,500 | 1,536 |
+| One server starting | 1,000 | 1,024 |
+| Headroom for other work | 500 | 256 |
+| Total | 3,000 | 2,816 |
+
+These are planning reservations. Actual memory use can be higher. A server
+keeps its reservation until the node confirms it has exited.
+
+Each server also needs a port. On first start `atoll up` asks the system for
+one loopback port per 512 MiB after headroom, with a minimum of four and a
+maximum of 32. The next start expands an old pair of individual ports and
+keeps any ranges you added. If a port is already in use before launch,
+the node looks for a free one in its pool.
+
+To add ports now, pass the complete list of ranges to `node.ports.set`.
+Keep every port still assigned to a server. To add a range at the next
+start, use `atoll up --game-ports 25600-25631`.
 
 Reservations help the planner decide what fits. They cannot guarantee
 physical memory or cap actual use. The node limits worker pools to the
