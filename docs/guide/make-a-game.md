@@ -111,8 +111,13 @@ lobby's environment. With several lobbies, choose one in `queue.settings.set`.
 Launch uses the configured lobby or the group named `lobby`, then falls back
 to the one environment shared by all lobbies.
 
-The answer gives you a **group ID** and a waiting room host. Put the ID in
-the network settings entry behind a [transfer action](menu-actions.md#set-it-up).
+As soon as the game is open, players reach it with `/play hill` from
+[any lobby or game](lobby.md). They read the `name` of the game, without
+formatting codes and cut after 32 characters.
+
+The answer gives you a **group ID** and a waiting room host. To lead players
+there from a menu as well, put the ID in the network settings entry behind a
+[transfer action](menu-actions.md#set-it-up).
 Players can click in the lobby, wait, play and click again after the round.
 For a direct connection, point a host at the proxy and set that host in
 `queue.settings.set`. The default `play-hill.localhost` is for local play.
