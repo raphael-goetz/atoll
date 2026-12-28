@@ -82,9 +82,9 @@ add one or more of these:
 | **Enter**, with the name of a region of the map | When a player walks into the region |
 | **Interval** | Again and again, for players who do nothing, after a random time between two limits |
 
-A scene that starts by itself must be **Skippable** and can last 20 seconds at
-most. Players sneak to end it. `/pictures off` switches such scenes off for a
-player on this server, `/pictures on` switches them on again.
+A scene that starts by itself needs `skippable` under **Cancellation** and can
+last 20 seconds at most. Players sneak to end it. `/pictures off` switches such
+scenes off for a player on this server, `/pictures on` switches them on again.
 
 ## Publish and watch it
 
