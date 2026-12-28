@@ -7740,6 +7740,31 @@
               "max_bytes"
             ],
             "type": "object"
+          },
+          "Suggestion": {
+            "description": "A folder that does not exist yet, or is empty.",
+            "properties": {
+              "free_bytes": {
+                "description": "Free space there in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "other_disk": {
+                "description": "The folder survives a broken data disk.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "Full path on the host, outside the data folder.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "free_bytes",
+              "other_disk"
+            ],
+            "type": "object"
           }
         },
         "description": "Settings, the latest results and every unmet backup policy.",
@@ -7820,6 +7845,17 @@
               "null"
             ]
           },
+          "suggested_folder": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/backup.status.Output/$defs/Suggestion"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A place for the first backups, or for new ones after a restore. Needs\nbackups.manage."
+          },
           "suspended": {
             "description": "Writing, pruning and erasure expiry wait for reattachment after restore.",
             "type": "boolean"
@@ -7843,7 +7879,8 @@
           "last_prune",
           "pending",
           "suspended",
-          "unsatisfied"
+          "unsatisfied",
+          "suggested_folder"
         ],
         "title": "StatusOutput",
         "type": "object"
@@ -72067,6 +72104,42 @@
             "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "JoinFriends": {
+            "properties": {
+              "addresses": {
+                "description": "Addresses of this machine in its home network, ready to type.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "close_command": {
+                "description": "Command that keeps it to this computer.",
+                "type": "string"
+              },
+              "open_command": {
+                "description": "Command that starts this installation open to other computers.",
+                "type": "string"
+              },
+              "ports": {
+                "description": "TCP ports that a router has to forward for players from elsewhere:\nJava first, then the resource packs.",
+                "items": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "addresses",
+              "ports",
+              "open_command",
+              "close_command"
+            ],
+            "type": "object"
+          },
           "JoinHost": {
             "properties": {
               "address": {
@@ -72156,6 +72229,17 @@
               "null"
             ]
           },
+          "friends": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/network.join.Output/$defs/JoinFriends"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How players on other computers get in. Needs network.write."
+          },
           "hosts": {
             "description": "Exact virtual hosts, including the games' waiting rooms.",
             "items": {
@@ -72165,6 +72249,10 @@
           },
           "local_only": {
             "description": "The displayed address works only on the machine running Atoll.",
+            "type": "boolean"
+          },
+          "open": {
+            "description": "The listener accepts players from other computers.",
             "type": "boolean"
           },
           "port": {
@@ -72182,6 +72270,8 @@
           "address",
           "port",
           "local_only",
+          "open",
+          "friends",
           "hosts"
         ],
         "title": "JoinAddresses",
@@ -93154,11 +93244,42 @@
         "type": "object"
       },
       "system.info.Output": {
+        "$defs": {
+          "DataFolder": {
+            "description": "The data folder this installation really uses.",
+            "properties": {
+              "default": {
+                "description": "Commands find this folder without `--data-dir`.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "Full path on the host.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "default"
+            ],
+            "type": "object"
+          }
+        },
         "description": "Build and runtime information for this control process.",
         "properties": {
           "build": {
             "description": "Build target and assertion profile, without host-specific identifiers.",
             "type": "string"
+          },
+          "data_folder": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/system.info.Output/$defs/DataFolder"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where this installation keeps its data. Needs network.write or\nbackups.manage."
           },
           "operation_count": {
             "description": "Number of operation definitions visible to this caller.",
@@ -93181,7 +93302,8 @@
           "version",
           "build",
           "uptime_seconds",
-          "operation_count"
+          "operation_count",
+          "data_folder"
         ],
         "title": "SystemInfoOutput",
         "type": "object"
@@ -101116,7 +101238,7 @@
     },
     "/v1/operations/backup.status": {
       "post": {
-        "description": "Lists every unmet policy, such as a failed latest run, an overdue backup or a repository over its storage limit.",
+        "description": "Lists every unmet policy, such as a failed latest run, an overdue backup or a repository over its storage limit. While no repository is in use, backups.manage also shows a folder on this machine that would do, preferably on another disk. Nothing is created.",
         "operationId": "backup.status",
         "parameters": [
           {
@@ -123725,7 +123847,7 @@
     },
     "/v1/operations/network.join": {
       "post": {
-        "description": "Show the local Java proxy address, port and exact host names for games and other routes. Addresses are absent when this host runs no proxy for the selected network. A listener on a private address of this machine shows it only with network.write, everybody else gets the port. DNS and free places are not checked.",
+        "description": "Show the local Java proxy address, port and exact host names for games and other routes. Addresses are absent when this host runs no proxy for the selected network. With network.write it also shows the addresses of this machine in its home network, and the commands that let other computers join or keep them out. Everybody else gets only the port of a listener on a private address. DNS and free places are not checked.",
         "operationId": "network.join",
         "parameters": [
           {
@@ -134349,7 +134471,7 @@
     },
     "/v1/operations/system.info": {
       "post": {
-        "description": "Return the version, build target, uptime and number of registered operations.",
+        "description": "Return the version, build target, uptime and number of registered operations. With network.write or backups.manage it also names the data folder on the host.",
         "operationId": "system.info",
         "parameters": [
           {
