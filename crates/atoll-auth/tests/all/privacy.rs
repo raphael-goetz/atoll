@@ -1335,6 +1335,62 @@ impl Authority for Granted {
 }
 
 #[tokio::test]
+async fn a_public_message_names_no_hidden_recipient_to_readers_who_may_not_act() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::seed(&host).await;
+    let network = f.game.subject().network;
+    let mut pipeline = Pipeline::new(network, Configuration::default()).unwrap();
+    let message = Message {
+        sender: f.other,
+        route: Route::Public,
+        raw: "synthetic".into(),
+        origin: Origin::Unsigned,
+        client_timestamp: None,
+    };
+    let check = Check::Chat {
+        channel: message.route.channel().into(),
+    };
+    let sent = pipeline.dispatch(
+        &message,
+        &CheckContext::new(f.other, check),
+        Enforcement::Snapshot(&[]),
+        &Room([f.reference, f.other]),
+        Timestamp::now(),
+        |_| true,
+    );
+    let input = json!({"id":sent.record.id});
+    let staff = host
+        .staff(&f.owner, Some(network))
+        .with_service(pipeline.history());
+    let reader = Principal::new(
+        atoll_types::AccountId::generate().to_string(),
+        ["moderation.evidence"],
+    );
+    let mut reader = reader.authenticated(
+        PrincipalKind::Staff,
+        atoll_types::TokenId::generate(),
+        Granted,
+    );
+    reader.scope = format!("network:{network}");
+    let reader = host.auth.context(reader).with_service(pipeline.history());
+    let read = async |ctx| {
+        host.read(ctx, "chat.evidence.public", input.clone())
+            .await
+            .unwrap()
+    };
+    let shown = read(&reader).await;
+    assert!(shown.to_string().contains(&f.reference.to_string()));
+    let hide = json!({"target":f.reference, "hidden":true});
+    host.change(&staff, "social.hide", hide).await;
+    let hidden = read(&reader).await;
+    assert!(!hidden.to_string().contains(&f.reference.to_string()));
+    assert!(hidden.to_string().contains(&f.other.to_string()));
+    assert_eq!(hidden["dispatch"]["record"], shown["dispatch"]["record"]);
+    assert_eq!(read(&staff).await, shown);
+}
+
+#[tokio::test]
 async fn game_results_leave_hidden_people_out_for_readers_who_may_not_act() {
     const OWN: &str = "00000000-0000-4000-8000-000000000001";
     const OTHER: &str = "00000000-0000-4000-8000-000000000002";
