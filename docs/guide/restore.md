@@ -99,19 +99,23 @@ The service account `atoll` must be able to read the key and own the result.
 
 ## After the restore
 
-1. Sign in to Studio with your old password. Open **Servers**. The lobby starts
+1. Sign in to Studio. Everybody was signed out, and the passwords are those of
+   the backup. If somebody else may know an old password, [choose a new
+   one](invite-helpers.md#change-your-own-password) first, and disable again the
+   sign-ins that you disabled after the backup.
+2. Open **Servers**. The lobby starts
    first, then the other servers that ran at the time of the backup.
-2. Join and look at your worlds.
-3. Look at the access tokens of your programs. A token that you withdrew or
+3. Join and look at your worlds.
+4. Look at the access tokens of your programs. A token that you withdrew or
    replaced after the backup is valid in its old form again.
    [Replace it](../architecture/backups.md#credentials-after-a-restore).
-4. If you deleted data of a player after the backup, Atoll deletes it again
+5. If you deleted data of a player after the backup, Atoll deletes it again
    before anybody can sign in. You need to do nothing.
-5. If you keep data of a player longer than usual for a reason, check that
+6. If you keep data of a player longer than usual for a reason, check that
    [within 24 hours](../architecture/backups.md#backups-after-a-restore).
-6. **Backups are paused.** Open **Settings**, **This installation** and choose
+7. **Backups are paused.** Open **Settings**, **This installation** and choose
    **Reconnect backups**. Choose a new, empty folder.
-7. Let players in again.
+8. Let players in again.
 
 ## If something does not work
 
