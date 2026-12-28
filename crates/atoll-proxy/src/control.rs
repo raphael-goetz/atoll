@@ -396,6 +396,41 @@ impl SwitchHandle {
         }
     }
 
+    /// Move a player into the waiting room of a group, as a menu does. The
+    /// caller is the relay that carries it out, so it must not await this.
+    pub(crate) fn enter_room(
+        &self,
+        player: Uuid,
+        group: GroupId,
+    ) -> Result<oneshot::Receiver<Result<(), SwitchError>>, SwitchError> {
+        let (reference, epoch) = self.identity(player).ok_or(SwitchError::Offline)?;
+        let request = MoveRequest {
+            player: reference,
+            epoch,
+            target: MoveTarget::Group(group),
+        };
+        let players = ResolvedPlayers {
+            player,
+            leader: None,
+        };
+        let guard = Guard {
+            request,
+            players,
+            // The relay compares the epoch with the live connection again.
+            resolve: Arc::new(move |asked| (asked == request).then_some(players)),
+            destination: None,
+            room: Some(group),
+        };
+        self.enqueue(
+            RequestId::generate(),
+            player,
+            None,
+            Some(group.to_string()),
+            Check::QuickJoin,
+            Some(guard),
+        )
+    }
+
     /// Request a directed runtime move after authorization. Hidden and absent
     /// leaders are indistinguishable. A leader in transit has no confirmed
     /// destination. The same guard runs again before dialing and cutover.
