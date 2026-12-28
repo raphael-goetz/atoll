@@ -15,15 +15,20 @@ or connect programs to it.
 | Put it on a server | [Install Atoll on a server](guide/installation.md) or [in containers](guide/containers.md) |
 | Make a game | [Make a game](guide/make-a-game.md) and [Ghost House](guide/ghost-house.md) |
 | Send players from the lobby to a game | [Make a lobby menu](guide/menu-actions.md) |
+| Give kits or start servers from a menu | [Give a kit or run an operation](guide/menu-buttons.md) |
 | Add a map and build in it | [Add a map](guide/maps.md) and [Build in the game](guide/building.md) |
-| Use my own models and sounds | [Upload models, textures and sounds](guide/assets.md) and [Publish content](guide/publish-content.md) |
+| Use my own models and sounds | [Upload models, textures and sounds](guide/assets.md) and [Publish an item](guide/publish-content.md) |
+| Make a mob or a scene | [Publish a mob](guide/publish-creature.md) and [Publish a scene](guide/publish-scene.md) |
+| Undo a change of my content | [Go back to an earlier version](guide/content-versions.md) |
 | Moderate the network | [Moderate chat and players](guide/moderation.md) |
 | Answer players | [Answer players who need help](guide/support.md) |
 | Connect Discord | [Get notifications](guide/notifications.md) and [link accounts](guide/discord.md) |
 | Give a player their data or erase it | [Answer a privacy request](guide/privacy-requests.md) |
 | See when people play | [See when people play](guide/trends.md) |
 | Keep a copy of my network | [Set up backups](guide/backups.md) and [restore one](guide/restore.md) |
+| Run more servers | [Run more servers on one machine](guide/machine-limits.md) |
 | Update or restart Atoll | [Update Atoll](guide/upgrades.md) and [restart](guide/restart.md) |
+| Try changes in private | [Try changes on a development server](guide/dev-server.md) |
 | Find out why something fails | [Troubleshooting](guide/troubleshooting.md) |
 
 | To work on Atoll or with its API | Read |
