@@ -319,8 +319,14 @@ impl NetworkPolicy {
             _ => None,
         });
         if let Some(end) = expiry {
+            // What a reduction decides about is the time that is left. A ban
+            // may be older than any length this role could set.
+            let start = match change {
+                Change::Reduce(_) => now.max(terms.starts_at),
+                _ => terms.starts_at,
+            };
             let duration = end
-                .duration_since(terms.starts_at)
+                .duration_since(start)
                 .ok_or_else(|| invalid("Invalid duration"))?;
             if duration > Duration::from_secs(limits.max_duration_secs) {
                 return Err(outside(
