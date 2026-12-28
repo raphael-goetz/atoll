@@ -335,7 +335,7 @@ Social outbox events contain no player references.
 
 ## First-visit scenes
 
-For [scenes set to play once](../guide/publish-content.md#start-a-scene-automatically),
+For [scenes set to play once](../development/scenes.md#start-a-scene-automatically),
 the network records the scene ID before playback. The ID can appear even if
 the player skipped the scene or lost the connection. The `players` export
 lists up to 1,024 IDs in `players.profiles` under `arrival_scenes`. It omits
