@@ -11,21 +11,25 @@ command can be undone.
 
 1. Get the right to build. Somebody who manages the team opens **Settings**,
    **Team**, then **Manage access** in the menu of your row. They give you the
-   role **Builder** for the network.
+   role **Builder** and choose the network, or **All networks** if there is only
+   one.
 2. Create a code for your character. In Studio, open **Settings**, **Developer
    console**, search for `build.link` and open it. Choose **Review change** and
-   confirm. The result shows a command.
+   confirm. The result shows a command. If Studio asks for a network, see
+   [Your role is for one network](moderation.md#your-role-is-for-one-network).
 3. Join the network and type that command in the chat. It works once and for
    five minutes.
 4. Type `/link confirm`.
 5. Type `/build list` to see the maps you may open.
 6. Type `/build open Castle`, with the name of your map. A name with spaces
-   needs quotes: `/build open "Old Town"`.
+   needs quotes: `/build open "Old Town"`. `/build open Castle halloween` opens
+   the branch `halloween`. Without a branch you get `main`.
 
 The first visit starts the world and takes a few seconds.
 
 **Link only a character that nobody else uses.** Whoever plays it builds with
-your rights.
+your rights, and your account can move the character to another server and
+change its game mode. `/link remove` ends the link.
 
 If you see `Link your staff account first` although you linked it before, the
 link is from an older version of Atoll. Repeat steps 2 to 4.
@@ -42,7 +46,8 @@ link is from an older version of Atoll. Repeat steps 2 to 4.
 and columns, mixed blocks, and items such as furniture.
 
 An edit of more than 32,768 blocks (a cube of 32) asks first. Read the numbers,
-then type `/build confirm` within a minute, or `/build cancel`.
+then type `/build confirm` within a minute, or `/build cancel`. If you start
+another edit instead, the waiting one is dropped.
 
 ## Leave
 
@@ -64,8 +69,8 @@ If the server crashes, you lose what was built since the last save. Type
 `/build save` after work that you do not want to do twice. The world stands
 still for a moment while it is saved.
 
-A [backup](../architecture/backups.md#what-a-generation-holds) holds every saved state. It does
-not hold what you built after the last save.
+A [backup](../architecture/backups.md#what-a-generation-holds) holds every saved
+state. It does not hold what you built after the last save.
 
 ## If something does not work
 
