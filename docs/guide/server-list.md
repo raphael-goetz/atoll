@@ -23,7 +23,8 @@ approval**, and the result leads to the review.
 
 You can set colours, more languages, the text while the network is closed and
 live values such as `<online:int>` in **Content**, in the entry of the type
-`atoll.server_list`. After that, this page changes only the picture.
+`atoll.server_list`. If the lines have colours or languages, this page changes
+only the picture and links to the entry for the rest.
 
 If your network has only an older entry of the type `atoll.motd`, the first
 change here makes a new one with the same lines. The old one stays published,
