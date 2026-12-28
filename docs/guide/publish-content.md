@@ -1,8 +1,8 @@
 # Publish an item
 
 At the end, your own item is on your servers and in your hand. You need the role
-**Administrator** or **Owner**. A **Developer** can do all steps except the last
-approval.
+**Administrator** or **Owner**. A **Developer** can prepare everything, but not
+publish it.
 
 ## Make the item
 
