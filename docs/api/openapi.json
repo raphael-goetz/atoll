@@ -6268,6 +6268,10 @@
                   "null"
                 ]
               },
+              "own_decision": {
+                "description": "They took back a decision that they had made themselves. Absent\notherwise.",
+                "type": "boolean"
+              },
               "plan_id": {
                 "anyOf": [
                   {
@@ -6829,6 +6833,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "own_decision": {
+                "description": "They took back a decision that they had made themselves. Absent\notherwise.",
+                "type": "boolean"
               },
               "plan_id": {
                 "anyOf": [
@@ -64845,7 +64853,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "channels": {
-                        "description": "Canonical channel names, including registered custom channels.",
+                        "description": "Canonical channel names, including registered custom channels.\n`atoll:all` stands for every chat of the network.",
                         "items": {
                           "type": "string"
                         },
@@ -87010,6 +87018,10 @@
                   }
                 ],
                 "description": "A strictly shorter expiry, or null for a full revocation."
+              },
+              "own_decision": {
+                "description": "The person who confirmed this change had also made the original\ndecision. Absent when somebody else confirmed it.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -87254,7 +87266,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "channels": {
-                        "description": "Canonical channel names, including registered custom channels.",
+                        "description": "Canonical channel names, including registered custom channels.\n`atoll:all` stands for every chat of the network.",
                         "items": {
                           "type": "string"
                         },
@@ -87513,7 +87525,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "channels": {
-                        "description": "Canonical channel names, including registered custom channels.",
+                        "description": "Canonical channel names, including registered custom channels.\n`atoll:all` stands for every chat of the network.",
                         "items": {
                           "type": "string"
                         },
@@ -87818,6 +87830,10 @@
                   }
                 ],
                 "description": "A strictly shorter expiry, or null for a full revocation."
+              },
+              "own_decision": {
+                "description": "The person who confirmed this change had also made the original\ndecision. Absent when somebody else confirmed it.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -87907,6 +87923,44 @@
           "InstanceId": {
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "OwnLimits": {
+            "description": "How far one account may go with decisions for the whole network, so that a\nclient offers nothing that the server refuses. Every decision is checked\nagain when it is made.",
+            "properties": {
+              "account": {
+                "$ref": "#/components/schemas/sanction.list.Output/$defs/AccountId",
+                "description": "The account that these limits belong to."
+              },
+              "actions": {
+                "description": "Actions it may take: `warn`, `kick`, `mute`, `ban`, `confine`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "max_duration_seconds": {
+                "description": "Longest restriction with an end, in seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "own_decisions": {
+                "description": "Whether it may take back its own decisions, as an owner may.",
+                "type": "boolean"
+              },
+              "permanent": {
+                "description": "Whether it may decide restrictions without an end.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "account",
+              "actions",
+              "max_duration_seconds",
+              "permanent",
+              "own_decisions"
+            ],
+            "type": "object"
           },
           "PlayerRef": {
             "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -88062,7 +88116,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "channels": {
-                        "description": "Canonical channel names, including registered custom channels.",
+                        "description": "Canonical channel names, including registered custom channels.\n`atoll:all` stands for every chat of the network.",
                         "items": {
                           "type": "string"
                         },
@@ -88173,6 +88227,17 @@
               "$ref": "#/components/schemas/sanction.list.Output/$defs/Sanction"
             },
             "type": "array"
+          },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sanction.list.Output/$defs/OwnLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the reader may decide themselves. Absent when they decide nothing."
           },
           "next_after": {
             "description": "Pass as `after` to scan the next window.",
@@ -88558,7 +88623,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "channels": {
-                        "description": "Canonical channel names, including registered custom channels.",
+                        "description": "Canonical channel names, including registered custom channels.\n`atoll:all` stands for every chat of the network.",
                         "items": {
                           "type": "string"
                         },
@@ -88985,6 +89050,10 @@
                   }
                 ],
                 "description": "A strictly shorter expiry, or null for a full revocation."
+              },
+              "own_decision": {
+                "description": "The person who confirmed this change had also made the original\ndecision. Absent when somebody else confirmed it.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -89074,6 +89143,44 @@
           "InstanceId": {
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "OwnLimits": {
+            "description": "How far one account may go with decisions for the whole network, so that a\nclient offers nothing that the server refuses. Every decision is checked\nagain when it is made.",
+            "properties": {
+              "account": {
+                "$ref": "#/components/schemas/sanction.search.Output/$defs/AccountId",
+                "description": "The account that these limits belong to."
+              },
+              "actions": {
+                "description": "Actions it may take: `warn`, `kick`, `mute`, `ban`, `confine`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "max_duration_seconds": {
+                "description": "Longest restriction with an end, in seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "own_decisions": {
+                "description": "Whether it may take back its own decisions, as an owner may.",
+                "type": "boolean"
+              },
+              "permanent": {
+                "description": "Whether it may decide restrictions without an end.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "account",
+              "actions",
+              "max_duration_seconds",
+              "permanent",
+              "own_decisions"
+            ],
+            "type": "object"
           },
           "PlayerRef": {
             "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -89229,7 +89336,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "channels": {
-                        "description": "Canonical channel names, including registered custom channels.",
+                        "description": "Canonical channel names, including registered custom channels.\n`atoll:all` stands for every chat of the network.",
                         "items": {
                           "type": "string"
                         },
@@ -89340,6 +89447,17 @@
               "$ref": "#/components/schemas/sanction.search.Output/$defs/Sanction"
             },
             "type": "array"
+          },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sanction.search.Output/$defs/OwnLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the reader may decide themselves. Absent when they decide nothing."
           },
           "next_after": {
             "description": "Pass as `after` to scan the next window.",
@@ -130509,7 +130627,7 @@
     },
     "/v1/operations/sanction.issue": {
       "post": {
-        "description": "Supply the current subject revision and exact effects in network scope. A length in duration_seconds counts from the confirmation, not from the plan. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation.",
+        "description": "Supply the current subject revision and exact effects in network scope. A length in duration_seconds counts from the confirmation, not from the plan. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation. One exception: a person with moderation.staff and moderation.permanent, such as an owner, may take back a decision of their own while no appeal against it waits. The history and the audit log mark it.",
         "operationId": "sanction.issue",
         "parameters": [
           {
@@ -130814,7 +130932,7 @@
     },
     "/v1/operations/sanction.reduce": {
       "post": {
-        "description": "Supply the current subject revision and exact effects in network scope. A length in duration_seconds counts from the confirmation, not from the plan. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation.",
+        "description": "Supply the current subject revision and exact effects in network scope. A length in duration_seconds counts from the confirmation, not from the plan. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation. One exception: a person with moderation.staff and moderation.permanent, such as an owner, may take back a decision of their own while no appeal against it waits. The history and the audit log mark it.",
         "operationId": "sanction.reduce",
         "parameters": [
           {
@@ -130937,7 +131055,7 @@
             "session": []
           }
         ],
-        "summary": "Shorten a restriction after independent staff review",
+        "summary": "Shorten a restriction after staff review",
         "x-capability": "moderation.sanction",
         "x-idempotent": true,
         "x-risk": "write",
@@ -130947,7 +131065,7 @@
     },
     "/v1/operations/sanction.revoke": {
       "post": {
-        "description": "Supply the current subject revision and exact effects in network scope. A length in duration_seconds counts from the confirmation, not from the plan. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation.",
+        "description": "Supply the current subject revision and exact effects in network scope. A length in duration_seconds counts from the confirmation, not from the plan. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation. One exception: a person with moderation.staff and moderation.permanent, such as an owner, may take back a decision of their own while no appeal against it waits. The history and the audit log mark it.",
         "operationId": "sanction.revoke",
         "parameters": [
           {
@@ -131070,7 +131188,7 @@
             "session": []
           }
         ],
-        "summary": "Withdraw a sanction after independent staff review",
+        "summary": "Withdraw a sanction after staff review",
         "x-capability": "moderation.sanction",
         "x-idempotent": true,
         "x-risk": "write",

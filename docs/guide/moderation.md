@@ -41,12 +41,22 @@ can still look up the exact name. Everybody else gets “Unknown player”, as f
 name that does not exist.
 
 **Players → Inbox** shows reports and appeals alongside support conversations.
-Choose **Nothing wrong** or **Kick, mute or ban** to review and take a report
-in one step. If a sanction succeeds but the report stays open, choose
-**Close with an existing sanction**. For the same filters in
+Choose **Kick, mute or ban** or **Close report**. Either answer takes the
+report by itself. Closing asks for a reason that only the team sees and fills in
+"Nothing wrong". If a decision succeeded but the report stayed open, **Close
+report** offers that decision. In a team, **More actions → I’ll take it** shows
+the others that you work on a report. For the same filters in
 `moderation.case.list`, use `mine: true` for your assignments and
 `oldest_first: true` to see the longest waits first. `subject` limits the list
 to the cases about one player reference.
+
+Without a report, **Kick, mute or ban** in the panel of a player asks one
+question. Studio then writes the report with the same reason and closes it. A
+mute there closes every chat. While somebody is banned or muted, the line under
+their name and the list on **Players** say so and have **Unban** or **Unmute**.
+Choose a later time there to shorten the decision instead.
+
+The same steps through the API:
 
 1. Find the player reference: `player.lookup {name}`.
 2. Open a case: `moderation.case.open {subject, reason, evidence: [...]}`.
@@ -121,6 +131,12 @@ assignee}`; without `assignee` the case goes back to the open cases.
 Whoever took part in a decision cannot revoke or reduce it. A second
 moderator runs `sanction.revoke` or `sanction.reduce`, or confirms the first
 moderator's plan with `plan.approve`.
+
+An owner can also take back or shorten a decision of their own, so that a
+network with one person on its team can correct a mistake. The history and the
+audit log mark it with `own_decision`. This needs `moderation.staff` and
+`moderation.permanent` together, so administrators and moderators cannot do it.
+After an appeal, somebody else always decides.
 
 ## Narrow or widen a moderator
 

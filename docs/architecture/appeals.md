@@ -68,6 +68,10 @@ automation, so those parties are excluded the same way. A future
 automation that issues without a human confirmer would record its own
 service account, which is excluded and can never decide.
 
+An owner may take back a decision of their own
+([Staff directory](cases.md#staff-directory)), but not while an appeal against
+it is pending. The appeal then needs another moderator.
+
 A reduction or lift is an ordinary `sanction.reduce` or `sanction.revoke`
 decision in the same transaction. It appends to the sanction history and
 the network journal, so every proxy applies it from its edge cache: a

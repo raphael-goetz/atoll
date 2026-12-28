@@ -261,6 +261,8 @@ against live membership, blocks, preferences and visibility. Missing, blocked,
 hidden and unavailable destinations have identical sender feedback. Registered
 custom channels cannot impersonate built-in routes. Group administration belongs
 to the social authority. Removing a local mute cannot clear a network restriction.
+A mute that names `atoll:all` covers every key in this table, also of routes that
+are registered after it was issued. Help, `/support` and `/appeal` stay open.
 
 ### Provenance for adapters that verify signatures
 
