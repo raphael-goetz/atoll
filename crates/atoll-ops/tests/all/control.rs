@@ -832,11 +832,18 @@ async fn join_addresses_use_the_scoped_java_listener_and_the_current_host_rules(
         reader.scope = format!("network:{}", f.network);
         host.client(reader)
     };
+    let friends = std::sync::Arc::new(control::Friends {
+        home: || vec!["192.168.1.20".parse().unwrap(), "fd00::20".parse().unwrap()],
+        pack_port: Some(8081),
+        open: "atoll up --friends".into(),
+        close: "atoll up".into(),
+    });
     let with_proxy = |network, address: &str| {
         let mut client = scoped("network.read");
         client.ctx = client.ctx.with_service(control::JavaListener {
             network,
             address: address.parse().unwrap(),
+            friends: Some(friends.clone()),
         });
         client
     };
@@ -872,10 +879,61 @@ async fn join_addresses_use_the_scoped_java_listener_and_the_current_host_rules(
             .with_service(control::JavaListener {
                 network: f.network,
                 address: bind.parse().unwrap(),
+                friends: None,
             });
         let registry = &host.registry;
         let result = Client { registry, ctx }.read(join, json!({})).await;
         assert_eq!(result["address"], bind);
+        assert!(result["friends"].is_null());
+    }
+    // How friends get in: before the network is open to them, and after.
+    for (bind, open, address, addresses) in [
+        (
+            "127.0.0.1:25565",
+            false,
+            "127.0.0.1",
+            json!(["192.168.1.20"]),
+        ),
+        (
+            "0.0.0.0:25570",
+            true,
+            "192.168.1.20:25570",
+            json!(["192.168.1.20:25570"]),
+        ),
+        (
+            "[::]:25570",
+            true,
+            "192.168.1.20:25570",
+            json!(["192.168.1.20:25570", "[fd00::20]:25570"]),
+        ),
+        (
+            "192.168.1.9:25565",
+            true,
+            "192.168.1.9",
+            json!(["192.168.1.9"]),
+        ),
+    ] {
+        let reader = with_proxy(f.network, bind);
+        let seen = reader.read(join, json!({})).await;
+        assert_eq!(seen["open"], open, "{bind}");
+        assert!(seen["friends"].is_null());
+        let text = seen.to_string();
+        assert!(!text.contains("192.168.1") && !text.contains("atoll up"));
+
+        let mut manager = Principal::new("manager", ["network.read", "network.write"]);
+        manager.scope = format!("network:{}", f.network);
+        let mut client = host.client(manager);
+        client.ctx = client.ctx.with_service(control::JavaListener {
+            network: f.network,
+            address: bind.parse().unwrap(),
+            friends: Some(friends.clone()),
+        });
+        let seen = client.read(join, json!({})).await;
+        assert_eq!(seen["address"], address, "{bind}");
+        assert_eq!(seen["local_only"], !open);
+        assert_eq!(seen["friends"]["addresses"], addresses);
+        assert_eq!(seen["friends"]["ports"], json!([seen["port"], 8081]));
+        assert_eq!(seen["friends"]["open_command"], "atoll up --friends");
     }
     let public = with_proxy(f.network, "203.0.113.7:25565");
     assert_eq!(public.read(join, json!({})).await["address"], "203.0.113.7");

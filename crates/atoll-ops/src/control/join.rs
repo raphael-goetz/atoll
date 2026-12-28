@@ -5,6 +5,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    sync::Arc,
 };
 
 use atoll_control::{
@@ -21,12 +22,48 @@ use crate::{Context, Operation, ReadOperation, Risk, WriteServices, context::nee
 
 /// The host supplies the bound Java socket after binding, including any port
 /// chosen by the OS. An API without a local proxy has no such service.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct JavaListener {
     /// Network served by this proxy.
     pub network: NetworkId,
     /// The public Java listener, independent of the management listener.
     pub address: SocketAddr,
+    /// How other computers get in, if this host can say so.
+    pub friends: Option<Arc<Friends>>,
+}
+
+/// What the host knows about letting other computers join.
+pub struct Friends {
+    /// The private addresses of this machine now, IPv4 first. They can change
+    /// while Atoll runs, so ask for every answer.
+    pub home: fn() -> Vec<IpAddr>,
+    /// Port where players on other computers load resource packs, unless
+    /// another host has them.
+    pub pack_port: Option<u16>,
+    /// Command that starts this installation open to other computers.
+    pub open: String,
+    /// Command that keeps it to this computer.
+    pub close: String,
+}
+
+impl Friends {
+    /// What players in the home network type to join, now or once the
+    /// listener is open to them.
+    pub fn addresses(&self, java: SocketAddr) -> Vec<String> {
+        self.reachable(java.ip())
+            .into_iter()
+            .map(|ip| shown((ip, java.port()).into()))
+            .collect()
+    }
+
+    fn reachable(&self, bound: IpAddr) -> Vec<IpAddr> {
+        if !bound.is_loopback() && !bound.is_unspecified() {
+            return vec![bound];
+        }
+        let mut found = (self.home)();
+        found.retain(|ip| ip.is_ipv4() || bound.is_ipv6());
+        found
+    }
 }
 
 pub(super) struct Join;
@@ -43,11 +80,28 @@ pub(super) struct JoinAddresses {
     port: Option<u16>,
     /// The displayed address works only on the machine running Atoll.
     local_only: bool,
+    /// The listener accepts players from other computers.
+    open: bool,
+    /// How players on other computers get in. Needs network.write.
+    friends: Option<JoinFriends>,
     /// Exact virtual hosts, including the games' waiting rooms.
     hosts: Vec<JoinHost>,
     // The address says where this machine is in its own network.
     #[serde(skip)]
     internal: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct JoinFriends {
+    /// Addresses of this machine in its home network, ready to type.
+    addresses: Vec<String>,
+    /// TCP ports that a router has to forward for players from elsewhere:
+    /// Java first, then the resource packs.
+    ports: Vec<u16>,
+    /// Command that starts this installation open to other computers.
+    open_command: String,
+    /// Command that keeps it to this computer.
+    close_command: String,
 }
 
 /// Lets its holder choose the listener, so also see where it is.
@@ -76,7 +130,7 @@ impl Operation for Join {
     type Output = JoinAddresses;
     const NAME: &'static str = "network.join";
     const SUMMARY: &'static str = "Show the address players use to join this network";
-    const DESCRIPTION: &'static str = "Show the local Java proxy address, port and exact host names for games and other routes. Addresses are absent when this host runs no proxy for the selected network. A listener on a private address of this machine shows it only with network.write, everybody else gets the port. DNS and free places are not checked.";
+    const DESCRIPTION: &'static str = "Show the local Java proxy address, port and exact host names for games and other routes. Addresses are absent when this host runs no proxy for the selected network. With network.write it also shows the addresses of this machine in its home network, and the commands that let other computers join or keep them out. Everybody else gets only the port of a listener on a private address. DNS and free places are not checked.";
     const CAPABILITY: &'static str = "network.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
@@ -102,7 +156,7 @@ impl ReadOperation for Join {
             .service::<JavaListener>()
             .ok()
             .filter(|proxy| proxy.network == network_id)
-            .map(|proxy| proxy.address);
+            .cloned();
         let store = ctx.service::<WriteServices>()?.store.clone();
         let manages = ctx.principal.allows(MANAGE);
         tokio::task::spawn_blocking(move || {
@@ -112,10 +166,17 @@ impl ReadOperation for Join {
                     GetQueueSettings { network_id }.query(tx, scope)?,
                 ))
             })?;
-            addresses(listener, routes, queues.policy, manages)
+            addresses(listener.as_ref(), routes, queues.policy, manages)
         })
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal, "Could not read join addresses"))?
+    }
+}
+
+fn shown(address: SocketAddr) -> String {
+    match address {
+        SocketAddr::V4(v4) => display(&v4.ip().to_string(), v4.port()),
+        SocketAddr::V6(_) => address.to_string(),
     }
 }
 
@@ -141,11 +202,15 @@ fn internal(address: IpAddr) -> bool {
 }
 
 fn addresses(
-    listener: Option<SocketAddr>,
+    proxy: Option<&JavaListener>,
     routes: RoutingPublication,
     queues: QueuePolicy,
     manages: bool,
 ) -> Result<JoinAddresses, ApiError> {
+    let listener = proxy.map(|proxy| proxy.address);
+    let friends = proxy
+        .filter(|_| manages)
+        .and_then(|proxy| proxy.friends.as_deref());
     let policy = routes.compile()?;
     let rules = routes.policy.rules;
     let matched_rule = |request: &RouteRequest| {
@@ -218,8 +283,20 @@ fn addresses(
         address: None,
         port: listener.map(|addr| addr.port()),
         local_only: false,
+        open: listener.is_some_and(|addr| !addr.ip().is_loopback()),
+        friends: listener.zip(friends).map(|(java, friends)| JoinFriends {
+            addresses: friends.addresses(java),
+            ports: [Some(java.port()), friends.pack_port]
+                .into_iter()
+                .flatten()
+                .collect(),
+            open_command: friends.open.clone(),
+            close_command: friends.close.clone(),
+        }),
         hosts,
-        internal: false,
+        // The commands and addresses tell where this machine keeps its data
+        // and where it is.
+        internal: friends.is_some(),
     };
     if let Some(mut addr) = listener {
         // The owner put the rules in order, so their first public name counts.
@@ -246,10 +323,14 @@ fn addresses(
         {
             result.address = Some(lobby);
         } else {
-            // As in 'atoll up', a wildcard bind tells us no public DNS name.
-            // Provide a working local address instead of advertising 0.0.0.0.
+            // A wildcard bind tells us no public DNS name. People who manage
+            // the network see where it is at home. Everybody else gets a
+            // working local address instead of 0.0.0.0.
             if addr.ip().is_unspecified() {
-                addr.set_ip(if addr.is_ipv4() {
+                let home = friends.and_then(|f| f.reachable(addr.ip()).into_iter().next());
+                addr.set_ip(if let Some(home) = home {
+                    home
+                } else if addr.is_ipv4() {
                     Ipv4Addr::LOCALHOST.into()
                 } else {
                     Ipv6Addr::LOCALHOST.into()
@@ -262,16 +343,14 @@ fn addresses(
                 ..Default::default()
             };
             if matched_rule(&request).is_some_and(|rule| rule.selection != Selection::Deny) {
-                result.internal = internal(addr.ip());
-                if result.internal && !manages {
-                    result.internal = false;
-                    return Ok(result);
+                if internal(addr.ip()) {
+                    if !manages {
+                        return Ok(result);
+                    }
+                    result.internal = true;
                 }
                 result.local_only = addr.ip().is_loopback();
-                result.address = Some(match addr {
-                    SocketAddr::V4(v4) => display(&v4.ip().to_string(), v4.port()),
-                    SocketAddr::V6(_) => addr.to_string(),
-                });
+                result.address = Some(shown(addr));
             }
         }
     }

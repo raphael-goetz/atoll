@@ -194,8 +194,8 @@ impl Api {
         if let Some(history) = &self.chat_history {
             ctx = ctx.with_service(history.clone());
         }
-        if let Some(java) = self.java {
-            ctx = ctx.with_service(java);
+        if let Some(java) = &self.java {
+            ctx = ctx.with_service(java.clone());
         }
         if let Some(builds) = &self.builds {
             ctx = ctx.with_service(builds.clone());
