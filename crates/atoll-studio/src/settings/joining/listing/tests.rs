@@ -3,6 +3,7 @@
 
 mod chain;
 mod drawing;
+mod servers;
 
 use std::rc::Rc;
 
@@ -14,7 +15,10 @@ use dioxus::prelude::*;
 use dioxus_history::{History, MemoryHistory};
 use serde_json::{Value, json};
 
-use super::{entry::Published, publish};
+use super::{
+    entry::Published,
+    publish::{self, Done, Order},
+};
 use crate::{
     App,
     route_tests::{change, interact, member, sample_network, serve_raw, settle},
@@ -58,6 +62,16 @@ impl Bench {
         }
     }
 
+    /// A network with the content types, and with room for servers.
+    async fn room() -> Self {
+        let mut bench = Self::empty().await;
+        let input = json!({"name":"give","budget":{"cpu_millis":8000,"memory_mib":8192}});
+        let network = change(&bench.owner, "network.create", input).await;
+        bench.network = serde_json::from_value(network["id"].clone()).unwrap();
+        change(&bench.client(), "kraken.schema.install_builtins", json!({})).await;
+        bench
+    }
+
     async fn new() -> Self {
         let bench = Self::empty().await;
         let client = bench.client();
@@ -86,6 +100,15 @@ impl Bench {
         let input = json!({"environment":"dev","name":name});
         let draft = change(&self.client(), "kraken.draft.create", input).await;
         draft["draft_id"].as_str().unwrap().into()
+    }
+
+    /// Save another colour the way the content editor does.
+    async fn recolour(&self, name: &str, id: &str) -> String {
+        let draft = self.draft(name).await;
+        let input = json!({"draft_id":draft,"expected":0,"id":id,"edits":[
+            {"path":"/normal/lines/0/packaged","value":"<color:red>Harbor</color>"}]});
+        change(&self.client(), "kraken.draft.patch", input).await;
+        draft
     }
 
     async fn release(&self, draft: &str, version: &Value) {
@@ -148,23 +171,24 @@ async fn a_new_network_gets_a_name_and_a_second_line_with_one_button() {
     .await;
     assert!(html.contains("In the server list") && html.contains("Atoll"));
     assert!(html.contains("0/20"), "{html}");
-    assert!(!html.contains("joining-publish"));
-    interact(&mut dom, "joining-change", None);
-    interact(&mut dom, "joining-name", Some("Harbor <3"));
-    interact(&mut dom, "joining-second", Some("Come in"));
+    assert!(!html.contains("listing-publish"));
+    interact(&mut dom, "listing-change", None);
+    interact(&mut dom, "listing-name", Some("Harbor <3"));
+    interact(&mut dom, "listing-second", Some("Come in"));
     let html = dioxus::ssr::render(&dom);
     let figure = html.split("<figure").nth(1).unwrap();
     let figure = figure.split("</figure>").next().unwrap();
     assert!(figure.contains("Harbor &#60;3") || figure.contains("Harbor &lt;3"));
     assert!(figure.contains("Come in"));
     assert!(html.contains("Show it to players"));
-    interact(&mut dom, "joining-publish", None);
-    settle(&mut dom, "the published entry", |html| {
+    assert!(html.contains("The list then always shows 20 places."));
+    interact(&mut dom, "listing-publish", None);
+    // The new lines stay from the first moment on.
+    let html = settle(&mut dom, "the end of the publication", |html| {
         html.contains("Published. Players see it as soon as the network runs.")
-            && html.contains("joining-change")
-            && html.contains("Come in")
     })
     .await;
+    assert!(html.contains("listing-change") && html.contains("Come in"));
     let now = bench.now().await;
     assert_eq!(now.generation, 1);
     let entry = now.list.clone().unwrap();
@@ -184,18 +208,19 @@ async fn lines_with_colours_and_languages_lead_to_the_content_editor() {
         .await;
     let mut dom = bench.page(&bench.owner);
     let html = settle(&mut dom, "the published entry", |html| {
-        html.contains("joining-change")
+        html.contains("listing-change")
     })
     .await;
     // The default language of the entry, with its colour and its places.
     assert!(html.contains("Hafen") && html.contains("--chat-gold"));
     assert!(html.contains("0/300") && html.contains(" da"));
-    interact(&mut dom, "joining-change", None);
+    interact(&mut dom, "listing-change", None);
     let html = dioxus::ssr::render(&dom);
-    assert!(html.contains("These lines use colours or languages."));
+    assert!(html.contains("These lines use colours, languages or live values."));
+    assert!(!html.contains("The list then always shows"));
     assert!(html.contains("Change them in Content") && html.contains("screen=entry"));
-    assert!(html.contains("joining-picture"));
-    assert!(!html.contains("joining-name") && !html.contains("joining-second"));
+    assert!(html.contains("listing-picture"));
+    assert!(!html.contains("listing-name") && !html.contains("listing-second"));
 }
 
 #[tokio::test]
@@ -210,7 +235,7 @@ async fn people_without_rights_see_the_entry_and_no_button() {
         html.contains("Hafen")
     })
     .await;
-    assert!(!html.contains("joining-change") && !html.contains("Change</"));
+    assert!(!html.contains("listing-change") && !html.contains("Change name"));
 }
 
 #[tokio::test]
@@ -219,16 +244,16 @@ async fn somebody_who_may_not_publish_asks_for_approval() {
     let developer = bench.role("developer").await;
     let mut dom = bench.page(&developer);
     settle(&mut dom, "the button of a new network", |html| {
-        html.contains("joining-change")
+        html.contains("listing-change")
     })
     .await;
-    interact(&mut dom, "joining-change", None);
-    interact(&mut dom, "joining-name", Some("Harbor"));
+    interact(&mut dom, "listing-change", None);
+    interact(&mut dom, "listing-name", Some("Harbor"));
     let html = dioxus::ssr::render(&dom);
     assert!(html.contains("Ask for approval") && !html.contains("Show it to players"));
-    interact(&mut dom, "joining-publish", None);
+    interact(&mut dom, "listing-publish", None);
     let html = settle(&mut dom, "the way to the review", |html| {
-        html.contains("Sent for approval.") && html.contains("joining-review")
+        html.contains("Sent for approval.") && html.contains("listing-review")
     })
     .await;
     let drafts = bench.open_drafts().await;
@@ -236,6 +261,107 @@ async fn somebody_who_may_not_publish_asks_for_approval() {
     let review = format!("draft={}", drafts[0]["draft_id"].as_str().unwrap());
     assert!(html.contains("screen=review") && html.contains(&review));
     assert_eq!(bench.now().await.generation, 0);
+    // The next visit says how it stands, to both sides.
+    for (client, words) in [
+        (&developer, "Your change waits to be published."),
+        (
+            &bench.owner,
+            "Somebody else’s change waits to be published.",
+        ),
+    ] {
+        let mut dom = bench.page(client);
+        let html = settle(&mut dom, words, |html| html.contains(words)).await;
+        assert!(html.contains(&review) && !html.contains("not finished"));
+    }
+}
+
+#[tokio::test]
+async fn a_second_request_starts_from_the_one_that_waits() {
+    let bench = Bench::new().await;
+    let developer = bench.role("developer").await;
+    let client = developer.clone().with_scope(Scope::Network(bench.network));
+    let asked = Order {
+        lines: Some(["Harbor".into(), "Come in".into()]),
+        picture: Some(chain::png()),
+        seats: 20,
+        ..Order::default()
+    };
+    let done = publish::run(&client, &asked, |_| {}).await;
+    assert!(matches!(done, Ok(Done::Sent { .. })), "{done:?}");
+    let mut dom = bench.page(&developer);
+    settle(&mut dom, "the change that waits", |html| {
+        html.contains("Your change waits to be published.")
+    })
+    .await;
+    interact(&mut dom, "listing-change", None);
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("This starts from your last change"));
+    assert!(html.contains("Harbor") && html.contains("Come in"));
+    interact(&mut dom, "listing-second", Some("Open"));
+    interact(&mut dom, "listing-publish", None);
+    settle(&mut dom, "the new request", |html| {
+        html.contains("Sent for approval.")
+    })
+    .await;
+    // One request is left, and it holds the name, the picture and the line.
+    let open = bench.open_drafts().await;
+    assert_eq!(open.len(), 1);
+    let change = publish::proposed(&client, &open[0], &bench.now().await).await;
+    let change = change.unwrap().unwrap();
+    assert_eq!(change.lines, Some(["Harbor".into(), "Open".into()]));
+    assert!(change.icon.is_some());
+
+    // Without the person knowing, a request that waits is not replaced.
+    let blind = Order {
+        lines: Some(["Pier".into(), String::new()]),
+        ..asked
+    };
+    let done = publish::run(&client, &blind, |_| {}).await;
+    assert!(matches!(done, Ok(Done::Sent { .. })), "{done:?}");
+    assert_eq!(bench.open_drafts().await.len(), 2);
+}
+
+#[tokio::test]
+async fn an_open_form_follows_what_was_published_elsewhere() {
+    let bench = Bench::new().await;
+    let entry = |name: &str| {
+        json!({"locales":{"network_default":"en","required":[]},"refresh_ticks":20,
+            "normal":{"lines":[line(name),line("Come in")],"version":line(""),
+                "players":{"online_binding":"online","display_max":50}}})
+    };
+    bench
+        .publish("hub:list", "atoll.server_list", &entry("Harbor"))
+        .await;
+    let id = bench.now().await.list.unwrap().id;
+    let again = async |name: &str| {
+        let draft = bench.draft("Setup").await;
+        let input = json!({"draft_id":draft,"expected":0,"id":id,
+            "edits":[{"path":"","value":entry(name)}]});
+        let saved = change(&bench.client(), "kraken.draft.patch", input).await;
+        bench.release(&draft, &saved["edit_version"]).await;
+    };
+    let mut dom = bench.page(&bench.owner);
+    settle(&mut dom, "the entry", |html| {
+        html.contains("listing-change")
+    })
+    .await;
+    interact(&mut dom, "listing-change", None);
+    interact(&mut dom, "listing-second", Some("Open"));
+    again("Pier").await;
+    interact(&mut dom, "listing-publish", None);
+    let html = settle(&mut dom, "the new name beside the typed line", |html| {
+        html.contains("This was changed in the meantime.") && html.contains("Pier")
+    })
+    .await;
+    assert!(html.contains("Open") && !html.contains("Somebody else"));
+    // The next press starts from there.
+    interact(&mut dom, "listing-publish", None);
+    settle(&mut dom, "the publication", |html| {
+        html.contains("Published. Players see it")
+    })
+    .await;
+    let text = bench.now().await.text();
+    assert_eq!(text, Ok(["Pier".into(), "Open".into()]));
 }
 
 #[tokio::test]
@@ -247,16 +373,16 @@ async fn a_network_without_the_content_types_says_who_can_help() {
         html.contains("This network can’t store a name and a picture yet.")
     })
     .await;
-    assert!(html.contains("Atoll") && !html.contains("joining-change"));
+    assert!(html.contains("Atoll") && !html.contains("listing-change"));
     // The owner may install them, and the button does it on the way.
     let mut dom = bench.page(&bench.owner);
     settle(&mut dom, "the button of the owner", |html| {
-        html.contains("joining-change")
+        html.contains("listing-change")
     })
     .await;
-    interact(&mut dom, "joining-change", None);
-    interact(&mut dom, "joining-name", Some("Harbor"));
-    interact(&mut dom, "joining-publish", None);
+    interact(&mut dom, "listing-change", None);
+    interact(&mut dom, "listing-name", Some("Harbor"));
+    interact(&mut dom, "listing-publish", None);
     settle(&mut dom, "the published name", |html| {
         html.contains("Published. Players see it")
     })
@@ -265,19 +391,16 @@ async fn a_network_without_the_content_types_says_who_can_help() {
 }
 
 #[tokio::test]
-async fn an_open_draft_of_somebody_else_is_named_and_stays() {
+async fn unpublished_work_in_content_is_named_and_stays() {
     let bench = Bench::new().await;
     bench
         .publish("hub:list", "atoll.server_list", &rich())
         .await;
     let id = bench.now().await.list.unwrap().id;
-    let draft = bench.draft("Autumn").await;
-    let input = json!({"draft_id":draft,"expected":0,"id":id,
-        "edits":[{"path":"/refresh_ticks","value":200}]});
-    change(&bench.client(), "kraken.draft.patch", input).await;
+    let draft = bench.recolour("Autumn", &id).await;
     let mut dom = bench.page(&bench.owner);
     let html = settle(&mut dom, "the open draft", |html| {
-        html.contains("An open draft also changes this entry.")
+        html.contains("There are unpublished changes to this in Content. They stay there.")
     })
     .await;
     assert!(html.contains(&format!("draft={draft}")));

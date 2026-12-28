@@ -21,7 +21,7 @@ use self::{
     around::Around,
     entry::{Change, Drawing, Published},
     picture::Picture,
-    publish::{Done, ENVIRONMENT, Order, Step, Stop},
+    publish::{DOOR, Done, ENVIRONMENT, Order, Step, Stop},
 };
 use super::super::kept;
 use crate::{
@@ -79,45 +79,111 @@ struct Form {
     /// The lines hold more than two plain texts.
     rich: bool,
     picture: Option<Picture>,
+    /// The own change that players do not see yet, where the form began.
+    mine: Option<Change>,
+    /// The own drafts that this form takes the place of.
+    replaces: Vec<String>,
+    /// The lines when the form opened.
+    start: Option<[String; 2]>,
+    /// Something else was published while the form was open.
+    moved: bool,
 }
 
 impl Form {
-    fn new(now: &Published) -> Self {
-        let text = now.text();
+    fn new(state: &State) -> Self {
+        let mine = state.around.mine.clone();
+        let text = state.now.text();
         let rich = text.is_err();
-        let [name, second] = text.unwrap_or_default();
-        Self {
-            from: now.clone(),
+        let lines = mine.as_ref().and_then(|change| change.lines.clone());
+        let [name, second] = match text {
+            Ok(text) => lines.unwrap_or(text),
+            Err(()) => Default::default(),
+        };
+        let mut form = Self {
+            from: state.now.clone(),
             name,
             second,
             rich,
             picture: None,
+            mine,
+            replaces: state.around.replaces.clone(),
+            start: None,
+            moved: false,
+        };
+        form.start = form.lines();
+        form
+    }
+
+    /// The form on what is published now, or `None` if that is where it
+    /// began. A chosen picture and typed lines go along.
+    fn follow(&self, state: &State) -> Option<Self> {
+        if self.from.pins() == state.now.pins() {
+            return None;
         }
+        let mut next = Self::new(state);
+        // Our own publication, whose answer came late, is no surprise.
+        let picture = self
+            .picture
+            .as_ref()
+            .map(|picture| blake3::hash(&picture.png).to_hex().to_string());
+        let same_picture = picture.is_none()
+            || picture.as_deref() == state.now.icon().and_then(|icon| icon["hash"].as_str());
+        let same_lines =
+            self.lines() == self.start || self.lines().as_ref() == state.now.text().as_ref().ok();
+        if same_picture && same_lines {
+            return Some(next);
+        }
+        if !same_picture {
+            next.picture.clone_from(&self.picture);
+        }
+        if let (Some([name, second]), false) = (&self.start, next.rich) {
+            if self.name.trim_end() != name {
+                next.name.clone_from(&self.name);
+            }
+            if self.second.trim_end() != second {
+                next.second.clone_from(&self.second);
+            }
+        }
+        next.moved = true;
+        Some(next)
+    }
+
+    fn icon(&self) -> Option<Value> {
+        self.mine.as_ref()?.icon.clone()
+    }
+
+    /// Whether the person typed or chose something.
+    fn touched(&self) -> bool {
+        self.picture.is_some() || self.lines() != self.start
     }
 
     fn lines(&self) -> Option<[String; 2]> {
         (!self.rich).then(|| [&self.name, &self.second].map(|line| line.trim_end().to_owned()))
     }
 
-    fn ready(&self) -> bool {
+    /// `resend` lets an own change that waits go to the players as it is.
+    fn ready(&self, resend: bool) -> bool {
         self.lines().is_none_or(|lines| {
             !lines[0].trim().is_empty() && lines.iter().all(|line| entry::problem(line).is_none())
-        }) && (self.picture.is_some() || self.lines() != self.from.text().ok())
+        }) && (self.touched() || resend && self.mine.is_some())
     }
 
-    fn order(&self, seats: u32) -> Order {
+    fn order(&self, seats: u32, door: bool) -> Order {
         Order {
             seen: self.from.pins(),
             lines: self.lines(),
+            icon: self.icon(),
             picture: self.picture.as_ref().map(|picture| picture.png.clone()),
+            replaces: self.replaces.clone(),
             seats,
+            door,
         }
     }
 
     fn preview(&self, seats: u32) -> Published {
         let change = Change {
             lines: self.lines(),
-            icon: None,
+            icon: self.icon(),
         };
         self.from.preview(&change, seats)
     }
@@ -136,6 +202,8 @@ struct Work {
     form: Signal<Option<Form>>,
     run: Signal<Option<Run>>,
     viewing: Signal<bool>,
+    /// What was published last from here, until the page has read it again.
+    last: Signal<Option<Form>>,
     start: Callback<Order>,
 }
 
@@ -145,6 +213,7 @@ pub(super) fn provide() {
     let mut form = use_signal(|| None::<Form>);
     let mut run = use_signal(|| None::<Run>);
     let viewing = use_signal(|| false);
+    let mut last = use_signal(|| None::<Form>);
     let start = use_callback(move |order: Order| {
         if matches!(*run.peek(), Some(Run::Active(_))) {
             return;
@@ -159,16 +228,17 @@ pub(super) fn provide() {
             {
                 session.expired.call(());
             }
-            if result.is_ok() {
-                form.set(None);
+            if let Ok(done) = &result {
+                let sent = form.take();
+                last.set(sent.filter(|_| done.review().is_none()));
             }
             if !*viewing.peek() {
                 let page = Route::JoiningSettings {
                     network: session.network.map(|id| id.to_string()),
                 };
                 match &result {
-                    Ok(done) => feedback.saved(done.words(), page),
-                    Err(stop) => feedback.attention(stop.words(), page),
+                    Ok(done) => feedback.saved(format!("Server list: {}", done.words()), page),
+                    Err(stop) => feedback.attention(format!("Server list: {}", stop.words()), page),
                 }
             }
             run.set(Some(Run::Ended(result)));
@@ -178,17 +248,55 @@ pub(super) fn provide() {
         form,
         run,
         viewing,
+        last,
         start,
     });
 }
 
 impl Done {
+    /// The draft that somebody still has to look at.
+    fn review(&self) -> Option<&str> {
+        match self {
+            Self::Sent { draft } | Self::Confirm { draft } => Some(draft),
+            _ => None,
+        }
+    }
+
     fn words(&self) -> &'static str {
         match self {
             Self::Seen => "Players see this now.",
             Self::Published => "Published. Players see it within a few seconds.",
             Self::Offline => "Published. Players see it as soon as the network runs.",
+            Self::Closed => "Players see this when the network is open again.",
+            Self::Confirm { .. } => "Checked. Players see it once it is confirmed in the review.",
             Self::Sent { .. } => "Sent for approval. Players see it once it is published.",
+        }
+    }
+}
+
+/// What the button leads to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    Publish,
+    /// The network is live, and the review asks for the last word.
+    Confirm,
+    Ask,
+}
+
+impl Way {
+    fn new(now: &Published, may_publish: bool) -> Self {
+        match (now.approvals == 0 && may_publish, now.live) {
+            (true, false) => Self::Publish,
+            (true, true) => Self::Confirm,
+            (false, _) => Self::Ask,
+        }
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Self::Publish => "Show it to players",
+            Self::Confirm => "Check it and open the review",
+            Self::Ask => "Ask for approval",
         }
     }
 }
@@ -197,19 +305,24 @@ impl Stop {
     fn words(&self) -> String {
         match self {
             Self::Changed => {
-                "Somebody else changed this in the meantime. Your change was not published.".into()
+                "This was changed in the meantime. Your change was not published.".into()
             }
             Self::Busy(_) => {
-                "Something else is being published. Your change was not published. Try again in a moment.".into()
+                "Something else is being published. Your change was not published. Try again when that is finished.".into()
             }
             Self::Refused(error) => format!("This can’t be published: {}", error.message),
             Self::Lost(_) => {
-                "The connection was lost. Try again. Studio first looks what players already see.".into()
+                "The connection was lost. Try again. Studio checks first what players already see.".into()
             }
             Self::Rejected(_) => "Published, but the network could not show it.".into(),
             Self::Slow => "Published, but the network does not show it yet. Try again to look once more.".into(),
             Self::Failed(error) => failure(error),
         }
+    }
+
+    /// Whether the same press again finds out how it ended.
+    fn unclear(&self) -> bool {
+        matches!(self, Self::Lost(_) | Self::Slow | Self::Rejected(_))
     }
 
     fn details(&self) -> Option<&str> {
@@ -255,7 +368,7 @@ fn pixels(node: &Value) -> Element {
 
 #[component]
 fn Icon(frame: Shared<Frame>) -> Element {
-    let id = "joining-picture-drawn";
+    let id = "listing-picture-drawn";
     #[cfg(target_arch = "wasm32")]
     use_effect(use_reactive((&frame,), move |(frame,)| {
         content::viewport::paint(id, &frame.0);
@@ -266,16 +379,19 @@ fn Icon(frame: Shared<Frame>) -> Element {
 }
 
 #[component]
-fn Entry(drawing: Drawing, hash: Option<String>, picture: Option<Vec<u8>>) -> Element {
+fn Entry(drawing: Drawing, hash: Option<String>, picture: Option<Vec<u8>>, room: usize) -> Element {
     let session = use_context::<Session>();
     let stored = use_resource(use_reactive((&hash,), move |(hash,)| async move {
         let bytes = (session.client)().asset_bytes(&hash?).await.ok()?;
-        picture::frame(&bytes).map(Shared::new)
+        Some((picture::frame(&bytes).map(Shared::new)?, bytes.len()))
     }));
     let chosen = use_memo(use_reactive((&picture,), |(picture,)| {
-        picture::frame(&picture?).map(Shared::new)
+        let bytes = picture?;
+        Some((picture::frame(&bytes).map(Shared::new)?, bytes.len()))
     }));
-    let frame = chosen().or_else(|| stored.read().clone().flatten());
+    let found = chosen().or_else(|| stored.read().clone().flatten());
+    let large = found.as_ref().is_some_and(|(_, size)| *size > room);
+    let frame = found.filter(|_| !large).map(|(frame, _)| frame);
     let empty = frame.is_none();
     let [first, second] = &drawing.lines;
     rsx! {
@@ -289,6 +405,9 @@ fn Entry(drawing: Drawing, hash: Option<String>, picture: Option<Vec<u8>>) -> El
             }
             if let Some(players) = &drawing.players { div { "{players}" } }
         }
+        if large {
+            p { "Players don’t see the picture, because it is too large beside these texts. Choose one with fewer details." }
+        }
     }
 }
 
@@ -299,6 +418,7 @@ pub(super) fn Listing() -> Element {
         mut form,
         mut run,
         mut viewing,
+        last,
         ..
     } = use_context::<Work>();
     use_hook(|| viewing.set(true));
@@ -338,10 +458,32 @@ pub(super) fn Listing() -> Element {
             state.restart();
         }
     });
+    // Content is a click away, and other people publish as well.
+    use_effect(move || {
+        let Some(Ok(state)) = state.read().clone() else {
+            return;
+        };
+        if matches!(*run.peek(), Some(Run::Active(_))) {
+            return;
+        }
+        // A failed press can leave its own draft. The next one replaces it.
+        let failed = matches!(*run.peek(), Some(Run::Ended(Err(_))));
+        let next = form.peek().as_ref().and_then(|form| {
+            form.follow(&state).or_else(|| {
+                (failed && form.replaces != state.around.replaces).then(|| Form {
+                    replaces: state.around.replaces.clone(),
+                    ..form.clone()
+                })
+            })
+        });
+        if let Some(next) = next {
+            form.set(Some(next));
+        }
+    });
     let body = match state.read().clone() {
-        None => rsx! { Waiting { what: "the server list entry" } },
+        None => rsx! { Waiting { what: "the server list" } },
         Some(Err(error)) => rsx! {
-            Trouble { title: "Couldn’t read the server list entry", body: failure(&error),
+            Trouble { title: "Couldn’t read what the server list shows", body: failure(&error),
                 on_retry: move |()| state.restart() }
         },
         Some(Ok(state)) => {
@@ -349,35 +491,46 @@ pub(super) fn Listing() -> Element {
             let can = |names: &[&str]| names.iter().all(|name| rights.contains(*name));
             let may_change = can(&WRITES);
             let opened = form.read().clone();
-            let shown = match &opened {
+            // A publication raises the generation, so an older answer is the
+            // state before it.
+            let drawn = opened.clone().or_else(|| {
+                last.read()
+                    .clone()
+                    .filter(|form| form.from.generation >= state.now.generation)
+            });
+            let shown = match &drawn {
                 Some(form) => form.preview(state.around.seats),
                 None => state.now.clone(),
             };
             let label = if state.now.shown().is_some() {
-                "Change"
+                "Change name and picture"
             } else {
                 "Add a name and a picture"
             };
-            let now = state.now.clone();
+            let opens = Form::new(&state);
             let idle = !matches!(*run.read(), Some(Run::Active(_)));
             rsx! {
                 Entry {
+                    room: shown.room(),
                     drawing: shown.drawing(state.around.online, state.around.seats),
                     hash: shown.icon().and_then(|icon| icon["hash"].as_str()).map(str::to_owned),
-                    picture: opened.as_ref().and_then(|form| form.picture.as_ref()).map(|p| p.png.clone()),
+                    picture: drawn.as_ref().and_then(|form| form.picture.as_ref()).map(|p| p.png.clone()),
+                }
+                if state.around.closed && !matches!(*run.read(), Some(Run::Ended(Ok(Done::Closed)))) {
+                    p { "The network is closed. Players see this when it is open again." }
                 }
                 Outcome {}
                 if may_change && !state.installed && !can(&[INSTALL]) {
-                    p { "This network can’t store a name and a picture yet. Ask someone who may approve content to open Content and install the built-in types." }
+                    p { "This network can’t store a name and a picture yet. Somebody who may approve content can open Content and press “Install built-in types”." }
                 } else if may_change {
                     OpenDrafts { around: state.around.clone() }
                     if opened.is_some() {
-                        Editor { state: state.clone(), pictures: can(&PICTURES), direct: state.now.approvals == 0 && can(&[PUBLISH]) }
+                        Editor { state: state.clone(), pictures: can(&PICTURES), way: Way::new(&state.now, can(&[PUBLISH])), door: can(&[DOOR]) }
                     } else if idle {
                         div {
-                            Button { id: "joining-change", label, on_press: move |()| {
+                            Button { id: "listing-change", label, on_press: move |()| {
                                 run.set(None);
-                                form.set(Some(Form::new(&now)));
+                                form.set(Some(opens.clone()));
                             } }
                         }
                     }
@@ -398,9 +551,7 @@ pub(super) fn Listing() -> Element {
 #[component]
 fn Outcome() -> Element {
     let session = use_context::<Session>();
-    let Work {
-        mut form, mut run, ..
-    } = use_context::<Work>();
+    let Work { run, .. } = use_context::<Work>();
     let current = run.read().clone();
     match current {
         None => rsx! {},
@@ -408,14 +559,11 @@ fn Outcome() -> Element {
             p { role: "status", aria_busy: "true", "{step.words()}…" }
         },
         Some(Run::Ended(Ok(done))) => {
-            let review = match &done {
-                Done::Sent { draft } => Some(review(session, draft)),
-                _ => None,
-            };
+            let review = done.review().map(|draft| review(session, draft));
             rsx! {
                 div { role: "status", StateText { mood: Mood::Good, text: done.words() } }
                 if let Some(href) = review {
-                    div { Button { id: "joining-review", label: "Open the review", href } }
+                    div { Button { id: "listing-review", label: "Open the review", href } }
                 }
             }
         }
@@ -423,14 +571,6 @@ fn Outcome() -> Element {
             p { role: "alert", "{stop.words()}" }
             if let Some(reason) = stop.details() {
                 Details { label: "Technical details", error: true, p { "{reason}" } }
-            }
-            if stop == Stop::Changed {
-                div {
-                    Button { id: "joining-reload", label: "Show the new entry", on_press: move |()| {
-                        form.set(None);
-                        run.set(None);
-                    } }
-                }
             }
         },
     }
@@ -448,19 +588,13 @@ fn OpenDrafts(around: Around) -> Element {
     let sent = match &*run.read() {
         // The chain closes its own draft, or its result already names it.
         Some(Run::Active(_)) => return rsx! {},
-        Some(Run::Ended(Ok(Done::Sent { draft }))) => Some(draft.clone()),
+        Some(Run::Ended(Ok(done))) => done.review().map(str::to_owned),
         _ => None,
     };
     rsx! {
         for draft in around.waiting.into_iter().filter(|row| Some(&row.draft) != sent.as_ref()).take(3) {
             p { key: "{draft.draft}",
-                if draft.ours && draft.in_review {
-                    "A change from this page waits for approval. "
-                } else if draft.ours {
-                    "A change from this page was not finished. "
-                } else {
-                    "An open draft also changes this entry. "
-                }
+                "{draft.words()} "
                 Link { to: Route::content_review(session.network, ENVIRONMENT, &draft.draft), "Look at it" }
             }
         }
@@ -468,7 +602,7 @@ fn OpenDrafts(around: Around) -> Element {
 }
 
 #[component]
-fn Editor(state: State, pictures: bool, direct: bool) -> Element {
+fn Editor(state: State, pictures: bool, way: Way, door: bool) -> Element {
     let session = use_context::<Session>();
     let Work {
         mut form,
@@ -507,32 +641,37 @@ fn Editor(state: State, pictures: bool, direct: bool) -> Element {
     } else {
         entry::problem(&now.name).map(str::to_owned)
     };
-    let order = now.order(state.around.seats);
+    let order = now.order(state.around.seats, door);
     let note = now.picture.as_ref().and_then(|p| p.note.clone());
-    let action = if direct {
-        "Show it to players"
-    } else {
-        "Ask for approval"
+    let (unclear, refused) = match &*run.read() {
+        Some(Run::Ended(Err(stop))) => (stop.unclear(), *stop == Stop::Changed),
+        _ => (false, false),
     };
-    let ready = now.ready() && session.connected() && !reading();
+    let ready = (now.ready(way != Way::Ask) || unclear) && session.connected() && !reading();
     rsx! {
+        if now.moved && !refused && !busy {
+            p { "This was changed while the form was open. The drawing shows it with your change." }
+        }
+        if now.mine.is_some() {
+            p { "This starts from your last change, which players don’t see yet, and takes its place." }
+        }
         if now.rich {
-            p { "These lines use colours or languages. "
+            p { "These lines use colours, languages or live values. "
                 if let Some(to) = content_page { Link { to, "Change them in Content" } }
             }
         } else {
-            TextField { id: "joining-name", label: "Name", value: now.name.clone(), required: true, disabled: busy,
+            TextField { id: "listing-name", label: "Name", value: now.name.clone(), required: true, disabled: busy,
                 error: name_error, on_edit: move |value: String| edit(&|form| form.name.clone_from(&value)) }
-            TextField { id: "joining-second", label: "Second line", value: now.second.clone(), disabled: busy,
+            TextField { id: "listing-second", label: "Second line", value: now.second.clone(), disabled: busy,
                 error: entry::problem(&now.second).map(str::to_owned),
                 on_edit: move |value: String| edit(&|form| form.second.clone_from(&value)) }
         }
         if pictures {
             div {
                 span { class: "ui-file-pick",
-                    if reading() { "Reading the picture…" } else { "Choose a picture" }
-                    input { key: "{selection}", id: "joining-picture", r#type: "file", accept: ".png",
-                        aria_label: "Choose a picture", disabled: busy || reading(),
+                    if reading() { "Reading the picture…" } else { "Choose a PNG picture" }
+                    input { key: "{selection}", id: "listing-picture", r#type: "file", accept: ".png",
+                        aria_label: "Choose a PNG picture", disabled: busy || reading(),
                         onchange: move |event| {
                             let files = event.files();
                             selection += 1;
@@ -563,13 +702,16 @@ fn Editor(state: State, pictures: bool, direct: bool) -> Element {
             p { role: "alert", class: "ui-field-error", "{picture_error}" }
         }
         if let Some(note) = note { p { "{note}" } }
+        if now.from.list.is_none() {
+            p { "The list then always shows {state.around.seats} places. You can change that number in Content." }
+        }
         for line in state.around.notice() { p { key: "{line}", "{line}" } }
         div { class: "ui-row",
-            Button { id: "joining-publish", variant: ButtonVariant::Game, disabled: !ready, loading: busy,
-                label: action,
+            Button { id: "listing-publish", variant: ButtonVariant::Game, disabled: !ready, loading: busy,
+                label: way.words(),
                 on_press: move |()| start.call(order.clone()) }
             if !busy {
-                Button { id: "joining-cancel", label: "Cancel", variant: ButtonVariant::Quiet, on_press: move |()| {
+                Button { id: "listing-cancel", label: "Cancel", variant: ButtonVariant::Quiet, on_press: move |()| {
                     form.set(None);
                     run.set(None);
                 } }

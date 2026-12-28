@@ -20,6 +20,10 @@ const UNSET: &str = "Atoll";
 /// The limits that the content types set for one line.
 const UNITS: usize = 64;
 const PIXELS: usize = 270;
+/// The proxy leaves the picture out if its whole answer is longer.
+const ANSWER: usize = 32_767;
+/// Names, counts and brackets around the texts in that answer.
+const FRAME: usize = 400;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Entry {
@@ -37,6 +41,8 @@ pub(super) struct Published {
     pub release: Option<String>,
     /// People who have to approve before a publication.
     pub approvals: u64,
+    /// The environment is marked as live, so a person confirms each release.
+    pub live: bool,
     pub list: Option<Entry>,
     pub motd: Option<Entry>,
 }
@@ -231,6 +237,23 @@ impl Published {
         Drawing { lines, players }
     }
 
+    /// The largest picture file, in bytes, that fits beside these texts. The
+    /// answer carries it as base64, four letters for three bytes.
+    pub(super) fn room(&self) -> usize {
+        let Some((locales, lines)) = self.lines() else {
+            return (ANSWER - FRAME) / 4 * 3;
+        };
+        let version = self
+            .list
+            .as_ref()
+            .map_or(&Value::Null, |entry| &entry.payload["normal"]["version"]);
+        let texts: usize = [&lines[0], &lines[1], version]
+            .iter()
+            .map(|text| draw(text, locales, Some(u32::MAX)).to_string().len())
+            .sum();
+        ANSWER.saturating_sub(FRAME + texts) / 4 * 3
+    }
+
     /// The complete entry after the change. Everything that the form does
     /// not show stays as it is: languages, colours, the maintenance text,
     /// the refresh time and the number of places.
@@ -256,6 +279,20 @@ impl Published {
         self.list
             .as_ref()
             .is_some_and(|entry| entry.payload == self.with(change, seats))
+    }
+
+    /// What somebody changed on the way from here to `after`.
+    pub(super) fn difference(&self, after: &Self) -> Change {
+        Change {
+            lines: after
+                .text()
+                .ok()
+                .filter(|lines| self.text().as_ref() != Ok(lines)),
+            icon: after
+                .icon()
+                .filter(|icon| self.icon() != Some(*icon))
+                .cloned(),
+        }
     }
 
     /// The same release with the change, to draw it before it exists.

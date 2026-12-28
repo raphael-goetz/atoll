@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::{
     super::{
+        Form, State,
         around::Around,
         entry::{Change, Entry, LIST, MOTD, Published, problem},
         picture::{SIDE, cut, frame},
@@ -162,6 +163,43 @@ fn a_first_entry_takes_over_the_older_text() {
 }
 
 #[test]
+fn a_form_keeps_typed_work_and_knows_its_own_publication() {
+    let state = |name: &str, revision: u64| {
+        let payload = Published::default().with(
+            &Change {
+                lines: Some([name.into(), "Come in".into()]),
+                icon: None,
+            },
+            20,
+        );
+        let mut now = list(payload);
+        now.list.as_mut().unwrap().revision = revision;
+        State {
+            now,
+            around: Around::default(),
+            installed: true,
+        }
+    };
+    let form = Form::new(&state("Harbor", 1));
+    assert_eq!(form.follow(&state("Harbor", 1)), None);
+    // Nothing typed: simply the new state.
+    let next = state("Pier", 2);
+    assert_eq!(form.follow(&next), Some(Form::new(&next)));
+    // The answer to our own change got lost, and it is published.
+    let mut typed = form.clone();
+    typed.name = "Pier".into();
+    assert_eq!(typed.follow(&next), Some(Form::new(&next)));
+    // Somebody else changed the name. The typed line and the picture stay.
+    let mut typed = form.clone();
+    typed.second = "Open".into();
+    typed.picture = Some(cut(&png(64, 64, |_, _| [1, 2, 3, 255])).unwrap());
+    let kept = typed.follow(&next).unwrap();
+    assert_eq!((&*kept.name, &*kept.second), ("Pier", "Open"));
+    assert!(kept.moved && kept.picture == typed.picture);
+    assert_eq!(kept.order(20, false).seen, next.now.pins());
+}
+
+#[test]
 fn a_line_that_the_check_would_refuse_is_named_while_typing() {
     assert_eq!(problem("Harbor – come in <3"), None);
     assert!(problem(&"i".repeat(65)).unwrap().contains("64"));
@@ -224,6 +262,23 @@ fn any_picture_becomes_the_square_that_the_list_shows() {
 }
 
 #[test]
+fn a_picture_beside_very_colourful_lines_may_not_fit() {
+    // Every picture that this page makes fits beside plain texts.
+    let plain = Published::default().with(&Change::default(), 20);
+    let most = SIDE as usize * SIDE as usize * 4 + 1024;
+    assert!(list(plain.clone()).room() > most);
+    // A picture of 24 KiB, which the library takes, never does.
+    assert!(Published::default().room() < 24 * 1024);
+    let mut payload = plain;
+    let letters: String = (0..64)
+        .map(|n| format!("<bold><italic><underlined><strikethrough><color:#aa{n:02}cc>i</color></strikethrough></underlined></italic></bold>"))
+        .collect();
+    payload["normal"]["lines"] = json!([line(&letters), line(&letters)]);
+    compile(&payload);
+    assert!(list(payload).room() < most);
+}
+
+#[test]
 fn the_notice_names_the_servers_whose_players_notice_something() {
     let quiet = Around::default();
     assert!(quiet.notice().is_empty());
@@ -233,6 +288,6 @@ fn the_notice_names_the_servers_whose_players_notice_something() {
         ..Around::default()
     };
     let lines = loud.notice();
-    assert!(lines[0].starts_with("lobby starts again"));
-    assert!(lines[1].starts_with("Islands and Race start on new servers."));
+    assert!(lines[0].starts_with("The server lobby starts again"));
+    assert!(lines[1].starts_with("New servers start for Islands and Race."));
 }
