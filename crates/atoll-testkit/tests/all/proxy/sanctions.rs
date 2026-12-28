@@ -597,7 +597,8 @@ async fn warnings_and_kicks_follow_the_session_epoch() -> Result {
         let error = control
             .issue(old)
             .await
-            .expect_err("a kick for an old session was accepted");
+            .err()
+            .ok_or("a kick for an old session was accepted")?;
         assert!(
             error.to_string().contains("has a new connection"),
             "{error}"
