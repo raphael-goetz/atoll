@@ -198,9 +198,9 @@ async fn a_disabled_sign_in_comes_back_with_its_rights_and_a_new_password() {
     })
     .await;
     settle(&mut dom, "a connection", |html| {
-        !html
-            .split("<button")
-            .any(|b| b.contains("Enable sign-in") && b.contains("disabled"))
+        html.split("<button")
+            .filter_map(|b| b.split_once('>'))
+            .any(|(tag, rest)| rest.contains("Enable sign-in") && !tag.contains("disabled"))
     })
     .await;
     interact(&mut dom, &format!("enable-{}", id.as_str().unwrap()), None);
