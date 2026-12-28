@@ -9,7 +9,7 @@ it may do and how Atoll works out the limits of the machine.
 
 | Unit | Role | Command | Configuration |
 |---|---|---|---|
-| `atoll.service` | All-in-one host | `atoll up` | `/etc/atoll/atoll.env`; set `ATOLL_UP_ARGS=--listen-public 0.0.0.0:25565` to accept remote players |
+| `atoll.service` | All-in-one host | `atoll up` | `/etc/atoll/atoll.env`; set `ATOLL_UP_ARGS=--friends` to accept players from other computers |
 | `atoll-control.service` | Control plane, API, Studio and MCP | `atoll api serve` | `/etc/atoll/control.env`; a remote listener needs `--tls-cert`, `--tls-key` and `--origin` |
 | `atoll-node.service` | Node agent | `atoll node run` | `/etc/atoll/node.env` with the control URL and node tokens, and `/var/lib/atoll/node/node.toml` as in [Provision a host](../../crates/atoll-node/README.md#provision-a-host) |
 | `atoll-proxy.service` | Standalone proxy | `atoll-proxy` | `/etc/atoll/proxy.toml` as in the [proxy guide](../../crates/atoll-proxy/README.md#configuration) |

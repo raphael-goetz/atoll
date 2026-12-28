@@ -57,8 +57,8 @@ cargo xtask dist
 
 The archive and its `.sha256` file are then in `target/dist`. The archive runs
 on the same kind of computer as the one that built it. For a Linux server, build
-on Linux. Developers find
-the details in [Build a release archive](../development/ci.md#build-a-release-archive).
+on Linux. Developers find the details in [Build a release
+archive](../development/ci.md#build-a-release-archive).
 
 ## Install as a systemd service
 
@@ -100,17 +100,18 @@ the details in [Build a release archive](../development/ci.md#build-a-release-ar
    editor and change the last line to this:
 
    ```ini
-   ATOLL_UP_ARGS=--listen-public 0.0.0.0:25565
+   ATOLL_UP_ARGS=--friends
    ```
 
-7. Open TCP port 25565 in the firewall of the server and of your provider.
+7. Open two ports in the firewall of the server and of your provider: TCP 25565
+   for the game and TCP 8081 for your resource packs. Nothing else answers on
+   them. Leave port 8080, the port of Studio, closed.
 
-   If you use your own items, models or sounds, players also need a public
-   address for the resource pack. Set `--pack-base-url` in the same line, as in
-   [Remote clients](../architecture/pack-hosting.md#remote-clients). Without it,
-   players get no pack, and items with a model cannot be used.
-8. Create the owner account. The command asks for a password with at least 12
-   characters.
+   Packs can also come [from another
+   address](../architecture/pack-hosting.md#remote-clients). Then 8081 stays
+   closed.
+8. Create the owner account. The command asks twice for a password with at least
+   12 characters and does not show it.
 
    ```sh
    sudo -u atoll atoll auth bootstrap --data-dir /var/lib/atoll/control
@@ -155,10 +156,13 @@ internet. Open a tunnel to it.
    with `localhost` or another port you cannot sign in. If port 8080 on your
    computer is taken, stop the Atoll that runs there first.
 3. Sign in as `owner`.
-4. Connect Minecraft Java 26.4.1 to the address of your server. Other versions
+4. Open **Settings**, **Joining** and decide [who can join](who-can-join.md).
+   Strangers find an open server within hours, and at first everyone can join.
+5. Connect Minecraft Java 26.4.1 to the address of your server. Other versions
    cannot join.
 
-Next, [set up backups](backups.md).
+Next, [set up backups](backups.md). If you forget the password, [choose a new
+one on the server](invite-helpers.md#i-forgot-my-password).
 
 ## Size an all-in-one host
 
