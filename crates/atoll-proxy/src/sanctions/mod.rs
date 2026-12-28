@@ -3,6 +3,7 @@
 //! on each trusted proxy. Management decisions remain registry operations.
 
 mod authority;
+pub(crate) mod games;
 mod gate;
 pub(crate) mod menus;
 pub(crate) mod observe;

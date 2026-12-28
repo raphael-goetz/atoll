@@ -199,8 +199,11 @@ struct Runs {
 /// The players of one network, read once for all of its nodes.
 pub(super) struct Players {
     read: Instant,
-    /// Everyone online and their server.
+    /// Everyone online and their server, as every count shows it.
     pub(super) online: Vec<(PlayerId, InstanceId)>,
+    /// Online too, but staff hid them, or they observe somebody. No count may
+    /// give them away.
+    concealed: Vec<(PlayerId, InstanceId)>,
     queue: BTreeMap<PlayerId, u32>,
 }
 
@@ -628,8 +631,10 @@ impl Authenticator {
                 online: u32::try_from(live.len()).unwrap_or(u32::MAX),
                 group_online: online.get(&server.group_id).copied().unwrap_or_default(),
                 destination_online: self.clicks.signs.counts(&cms, network, &server, &online),
+                // Each player reads only their own place.
                 queue: live
                     .iter()
+                    .chain(&players.concealed)
                     .filter(|(_, at)| *at == server.id)
                     .filter_map(|(player, _)| players.queue.get(player).map(|n| (*player, *n)))
                     .collect(),
@@ -663,23 +668,55 @@ impl Authenticator {
             return Ok(players.clone());
         }
         let read = Instant::now();
-        let (online, queue) = self.store.read(|tx| {
-            let mut online = Vec::new();
+        let (online, concealed, queue) = self.store.read(|tx| {
+            let mut everyone = Vec::new();
             tx.visit(LIVE, |subject: Subject, row| {
                 if subject.network == network {
-                    online.push((subject.player, row.value.session.destination.backend));
+                    everyone.push((subject.player, row.value.session.destination.backend));
                 }
                 Ok(())
             })?;
-            Ok((online, atoll_control::queue_ranks(tx, network, now)?))
+            let observers: BTreeSet<PlayerRef> = atoll_moderation::observe::running(tx, network)?
+                .into_iter()
+                .map(|(staff, _)| staff)
+                .collect();
+            let (mut online, mut concealed) = (Vec::new(), Vec::new());
+            for entry in everyone {
+                let subject = Subject {
+                    network,
+                    player: entry.0,
+                };
+                let hidden = match tx.get(PROFILES, &subject)? {
+                    Some(row) => {
+                        observers.contains(&row.value.reference)
+                            || !row.value.visible(tx, network)?
+                    }
+                    None => false,
+                };
+                if hidden {
+                    concealed.push(entry);
+                } else {
+                    online.push(entry);
+                }
+            }
+            let queue = atoll_control::queue_ranks(tx, network, now)?;
+            Ok((online, concealed, queue))
         })?;
         let players = Arc::new(Players {
             read,
             online,
+            concealed,
             queue,
         });
         shared.insert(network, players.clone());
         Ok(players)
+    }
+
+    /// How many people online no count may include, because staff hid them or
+    /// they observe somebody.
+    pub fn concealed_players(&self, network: NetworkId) -> Result<u32, ApiError> {
+        let players = self.network_players(network, Timestamp::now())?;
+        Ok(u32::try_from(players.concealed.len()).unwrap_or(u32::MAX))
     }
 
     /// Wait up to two seconds for a click that may need work.

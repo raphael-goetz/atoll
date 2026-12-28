@@ -737,6 +737,7 @@ impl Play {
             PlayPacket::BossbarAdded(id) => self.emit(BotEvent::BossbarAdded(id)),
             PlayPacket::BossbarRemoved(id) => self.emit(BotEvent::BossbarRemoved(id)),
             PlayPacket::SystemMessage(text) => self.emit(BotEvent::SystemMessage(text)),
+            PlayPacket::Commands(tree) => self.emit(BotEvent::Commands(tree)),
             PlayPacket::Completions(offers) => self.emit(BotEvent::Completions(offers)),
             PlayPacket::Disconnect(reason) => return Err(BotError::Disconnected(reason)),
             PlayPacket::Health(health) if health <= 0.0 && self.auto_respawn => {

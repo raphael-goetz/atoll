@@ -1,10 +1,13 @@
 //! Cross-server eligibility against committed sessions, parties and sanctions.
 #![cfg(test)]
 
-use std::time::Duration;
+use std::{collections::BTreeSet, net::Ipv4Addr, time::Duration};
 
-use atoll_moderation::decisions::{self, Confirmation, NetworkPolicy, RoleLimits};
-use atoll_social::{Change, admission_allowed, audience, follow};
+use atoll_moderation::{
+    decisions::{self, Confirmation, NetworkPolicy, RoleLimits},
+    policy::{address_range, address_tokens},
+};
+use atoll_social::{Change, admission_allowed, audience, follow, waiting_groups};
 use atoll_store::Storage;
 use atoll_types::{
     AccountId, CaseId, GroupId, InstanceId, Timestamp,
@@ -32,6 +35,11 @@ impl Network {
         address: Option<AddressRange>,
     ) -> Timestamp {
         let issuer = AccountId::generate();
+        let known = self
+            .store
+            .read(|tx| Ok(decisions::configuration(tx, self.id)?))
+            .unwrap();
+        let revision = known.map_or(0, |row| row.version);
         let mut policy = NetworkPolicy::default();
         let mut limits = RoleLimits::network(1, 60);
         limits.address_ranges = address.is_some();
@@ -56,7 +64,7 @@ impl Network {
         };
         self.store
             .write(|tx| {
-                decisions::configure(tx, self.id, &policy, 0)?;
+                decisions::configure(tx, self.id, &policy, revision)?;
                 decisions::commit(
                     tx,
                     self.id,
@@ -308,8 +316,6 @@ fn contact_checks_use_the_final_channel() {
 
 #[test]
 fn live_peer_selectors_distinguish_an_unrelated_session_and_expire_on_transfer() {
-    use atoll_moderation::policy::{address_range, address_tokens};
-    use std::net::Ipv4Addr;
     let net = Network::new();
     let [subject, viewer, target] = std::array::from_fn(|_| PlayerRef::generate());
     let (epoch, _) = net.connect(viewer, Activity::Lobby);
@@ -373,4 +379,50 @@ fn live_peer_selectors_distinguish_an_unrelated_session_and_expire_on_transfer()
     bind(next, restricted).unwrap();
     assert!(!check());
     assert!(!admit(next));
+}
+
+#[test]
+fn one_reading_answers_for_every_group_a_player_could_wait_for() {
+    let net = Network::new();
+    let player = PlayerRef::generate();
+    let (epoch, server) = net.connect(player, Activity::Lobby);
+    let proxy = InstanceId::generate();
+    let groups: [GroupId; 3] = std::array::from_fn(|_| GroupId::generate());
+    let allowed = |epoch| {
+        net.store
+            .read(|tx| {
+                let groups = groups.iter().copied();
+                Ok(waiting_groups(
+                    tx, net.id, player, epoch, proxy, groups, net.now,
+                )?)
+            })
+            .unwrap()
+    };
+    assert_eq!(allowed(epoch), BTreeSet::from(groups));
+    assert!(allowed(SessionEpoch::generate()).is_empty());
+
+    // Many people whose address is banned from one game each.
+    let key = [1; 32];
+    for host in 1..=100_u8 {
+        let peer = Ipv4Addr::new(192, 0, 2, host).into();
+        let range = address_range(&key, net.id, peer, 32).unwrap();
+        let scope = SanctionScope::Group(groups[usize::from(host) % 2]);
+        let stranger = PlayerRef::generate();
+        net.restrict_range(stranger, SanctionKind::Ban, scope, Some(range));
+    }
+    // Without the player's own address nobody can tell, so both stay shut.
+    assert_eq!(allowed(epoch), BTreeSet::from([groups[2]]));
+    let peer = Ipv4Addr::new(192, 0, 2, 7).into();
+    let tokens = address_tokens(&key, net.id, peer);
+    net.store
+        .write(|tx| Ok(atoll_social::bind_peer(tx, net.id, player, epoch, tokens)?))
+        .unwrap();
+    assert_eq!(allowed(epoch), BTreeSet::from([groups[0], groups[2]]));
+
+    // Confined to the server they are on, they may not wait anywhere.
+    let kind = SanctionKind::Confine {
+        destination: server,
+    };
+    net.restrict(player, kind, SanctionScope::Network);
+    assert!(allowed(epoch).is_empty());
 }

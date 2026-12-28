@@ -2,13 +2,12 @@
 
 use std::collections::BTreeSet;
 
-use atoll_moderation::decisions;
+use atoll_moderation::{decisions, policy::evaluate};
 use atoll_store::ReadTransaction;
 use atoll_types::{
     ApiError, GroupId, InstanceId, NetworkId, Timestamp,
-    moderation::{Check, CheckContext},
+    moderation::{AddressRange, Check, CheckContext, Restriction},
     players::{PlayerRef, SessionEpoch},
-    sanctions::PreviewPolicy,
     social::{
         AudienceAction, FollowOutcome, FollowRequest, InviteOutcome, MoveRequest, MoveTarget,
         PartyId, PartyInvite, PartyRoster, Presence, SocialView,
@@ -23,6 +22,58 @@ use crate::{
     unavailable,
 };
 
+/// The restrictions that can concern one player, read once for any number of
+/// checks in the same transaction.
+struct Terms {
+    restrictions: Vec<Restriction>,
+    /// Selectors of the player's own connection, once a check needs them.
+    addresses: Option<BTreeSet<AddressRange>>,
+}
+
+impl Terms {
+    fn read(
+        tx: &impl ReadTransaction,
+        network: NetworkId,
+        subject: PlayerRef,
+    ) -> Result<Self, ApiError> {
+        Ok(Self {
+            restrictions: decisions::restrictions(tx, network, subject)?,
+            addresses: None,
+        })
+    }
+
+    fn allow(
+        &mut self,
+        tx: &impl ReadTransaction,
+        network: NetworkId,
+        subject: PlayerRef,
+        check: Check,
+        route: Option<&Online>,
+        now: Timestamp,
+    ) -> Result<bool, ApiError> {
+        let mut context = CheckContext::new(subject, check);
+        if let Some(route) = route {
+            context.server = Some(route.server);
+            context.group = route.group;
+        }
+        // Missing route or peer facts fail closed when a restriction requires them.
+        let decision = evaluate(&self.restrictions, &context, now);
+        if !decision.incomplete {
+            return Ok(decision.allowed);
+        }
+        if self.addresses.is_none() {
+            self.addresses = tx.get(PEERS, &(network, subject))?.map(|row| row.value);
+        }
+        let Some(addresses) = &self.addresses else {
+            return Ok(decision.allowed);
+        };
+        // For following, the destination belongs to the leader but peer
+        // selectors always belong to the moving player.
+        context.addresses.clone_from(addresses);
+        Ok(evaluate(&self.restrictions, &context, now).allowed)
+    }
+}
+
 fn moderation(
     tx: &impl ReadTransaction,
     network: NetworkId,
@@ -31,32 +82,7 @@ fn moderation(
     route: Option<&Online>,
     now: Timestamp,
 ) -> Result<bool, ApiError> {
-    let mut context = CheckContext::new(subject, check);
-    if let Some(route) = route {
-        context.server = Some(route.server);
-        context.group = route.group;
-    }
-    // Missing route or peer facts fail closed when a restriction requires them.
-    let evaluate = |context| {
-        decisions::preview(
-            tx,
-            network,
-            PreviewPolicy {
-                context,
-                at: Some(now),
-            },
-        )
-    };
-    let decision = evaluate(context.clone())?;
-    if decision.incomplete
-        && let Some(row) = tx.get(PEERS, &(network, subject))?
-    {
-        // For following, the destination belongs to the leader but peer
-        // selectors always belong to the moving player.
-        context.addresses = row.value;
-        return Ok(evaluate(context)?.allowed);
-    }
-    Ok(decision.allowed)
+    Terms::read(tx, network, subject)?.allow(tx, network, subject, check, route, now)
 }
 
 pub(super) fn permitted(
@@ -117,6 +143,36 @@ pub fn waiting_allowed(
     };
     route.group = group.or_else(|| Some(GroupId::from_ulid(route.server.into_ulid())));
     moderation(tx, network, player, Check::Login, Some(&route), now)
+}
+
+/// Which of these groups the player could wait for from the proxy itself, with
+/// the checks of [waiting_allowed]. Nothing is allowed under another epoch.
+pub fn waiting_groups(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerRef,
+    epoch: SessionEpoch,
+    proxy: InstanceId,
+    groups: impl IntoIterator<Item = GroupId>,
+    now: Timestamp,
+) -> Result<BTreeSet<GroupId>, ApiError> {
+    let mut allowed = BTreeSet::new();
+    let Some(mut route) = person(tx, network, player)?
+        .online
+        .filter(|s| s.epoch == epoch)
+    else {
+        return Ok(allowed);
+    };
+    // Whoever is confined to a server may stay there, but not wait elsewhere.
+    route.server = proxy;
+    let mut terms = Terms::read(tx, network, player)?;
+    for group in groups {
+        route.group = Some(group);
+        if terms.allow(tx, network, player, Check::Login, Some(&route), now)? {
+            allowed.insert(group);
+        }
+    }
+    Ok(allowed)
 }
 
 /// Recheck a verified owner's epoch and destination sanctions inside the seat

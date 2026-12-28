@@ -350,9 +350,21 @@ async fn play_leads_from_a_plain_lobby_through_the_waiting_room_to_the_match() -
         let mut first = lobby.connect("First").await?;
         let mut second = lobby.connect("Second").await?;
         for bot in [&mut first, &mut second] {
-            until(bot, |events| told(events, "Open now: [Hill]"))
+            // The proxy puts its commands into the tree of every server. A
+            // client completes and colours only what stands there.
+            let seen = until(bot, |events| told(events, "Open now: [Hill]"))
                 .await
                 .context("waiting for the hint in the lobby")?;
+            for name in ["\u{5}lobby", "\u{4}play"] {
+                let listed = seen.iter().any(|event| {
+                    matches!(event, BotEvent::Commands(tree)
+                        if tree.windows(name.len()).any(|part| part == name.as_bytes()))
+                });
+                ensure!(listed, "{name:?} is missing in the command tree");
+            }
+        }
+        for command in ["/lobby", "/hub"] {
+            says(&mut first, command, "You are already in the lobby.").await?;
         }
         says(&mut first, "/play", "[Hill]  nobody yet").await?;
         let unknown = "There is no open game called moon.\n[Hill]";
@@ -405,6 +417,69 @@ async fn play_leads_from_a_plain_lobby_through_the_waiting_room_to_the_match() -
         change(&lobby.staff, "queue.settings.set", input).await?;
         says(&mut first, "/play hill", "Hill is closed right now.").await?;
         says(&mut second, "/play", "No game is open right now.").await?;
+        first.disconnect().await?;
+        second.disconnect().await?;
+        Ok(())
+    })
+    .await
+}
+
+/// Whoever leaves a round reaches the lobby, and no other game until it ends.
+#[tokio::test]
+async fn lobby_leaves_a_round_after_a_second_choice() -> Result<()> {
+    with_open_game(24_630..24_640, false, async |lobby| {
+        let says = async |bot: &mut Bot, command: &str, answer: &str| {
+            bot.command(command).await?;
+            until(bot, |events| told(events, answer))
+                .await
+                .with_context(|| format!("waiting for {answer:?} after {command}"))
+        };
+        let mut first = lobby.connect("First").await?;
+        let mut second = lobby.connect("Second").await?;
+        // Both know the way, and one of them changes their mind first.
+        first.command("/play hill").await?;
+        lobby.ticket(&mut first).await?;
+        says(&mut first, "/lobby", "Returning to a lobby.").await?;
+        lobby.both_in_lobby().await?;
+
+        first.command("/play hill").await?;
+        second.command("/play hill").await?;
+        let (one, two) = tokio::try_join!(is_red(&mut first), is_red(&mut second))?;
+        ensure!(one != two, "both players were on the same team");
+        lobby
+            .wait_for("queue.inspect", "the running match", |q| {
+                q["matches"][0]["players"] == 2 && q["matches"][0]["phase"] == "running"
+            })
+            .await?;
+        let question = "You are in a round. If you leave, it is over for you";
+        says(&mut first, "/lobby", question).await?;
+        // A double click is not a second choice.
+        sleep(Duration::from_secs(1)).await;
+        first.command("/lobby").await?;
+        lobby
+            .wait_for(
+                "reservation.inspect",
+                "a lobby seat beside the round",
+                |view| {
+                    view["reservations"].as_array().is_some_and(|seats| {
+                        seats.iter().any(|seat| {
+                            seat["target"]["replica"] == lobby.menu["instance_id"]
+                                && seat["status"] == "occupied"
+                        })
+                    })
+                },
+            )
+            .await?;
+        let running = "Your last round is still running.";
+        says(&mut first, "/play hill", running).await?;
+
+        // The other one wins alone, and the lobby names the game by itself.
+        let winner = if two { "red wins" } else { "blue wins" };
+        second.move_to(9.5, 64.0, 0.5).await?;
+        until(&mut second, |events| told(events, winner)).await?;
+        until(&mut first, |events| told(events, "Open now: [Hill]"))
+            .await
+            .context("waiting for the open games after the round")?;
         first.disconnect().await?;
         second.disconnect().await?;
         Ok(())

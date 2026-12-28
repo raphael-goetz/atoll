@@ -136,7 +136,7 @@ impl Book {
         true
     }
 
-    pub(super) fn matched(&self, player: atoll_types::PlayerId) -> bool {
+    pub(crate) fn matched(&self, player: atoll_types::PlayerId) -> bool {
         self.leases.values().any(|lease| {
             matches!(
                 lease.view.phase,

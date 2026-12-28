@@ -498,7 +498,7 @@ impl Mutation for Launch {
                     id.to_string(),
                 ],
                 changes: json!({
-                    "game": input.key, "group": name, "group_id": id, "environment": lobby.environment,
+                    "game": input.key, "name": known.name, "group": name, "group_id": id, "environment": lobby.environment,
                     "release_id": release, "on_trial": on_trial, "previous_release": previous_release,
                     "component": game.candidate.component, "world": game.candidate.world,
                     "dynamic_light": game.dynamic_light, "room": room, "previous_room": old_room,
@@ -631,6 +631,7 @@ impl Mutation for Launch {
             template_id,
             group_id: group.id,
         });
+        known.live_name = Some(known.name.clone());
         save(tx, network_id, &input.key, known)?;
         Ok(LaunchOutput {
             group_id: group.id,

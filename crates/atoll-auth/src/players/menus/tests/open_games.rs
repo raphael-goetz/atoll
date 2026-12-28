@@ -122,11 +122,9 @@ async fn a_player_sees_the_games_they_may_enter_from_here() {
     ]);
     let limbo: InstanceId = PROXY.parse().unwrap();
     let (_, first) = host.login(1, limbo);
-    // Without rooms no game is open.
-    assert_eq!(
-        host.auth.open_games(&first, true).unwrap(),
-        OpenGames::default()
-    );
+    // Without rooms no game is open. The next lobby may ask again.
+    let open = host.auth.open_games(&first, true).unwrap();
+    assert!(open.games.is_empty() && open.barred.is_empty() && open.announce);
     // A room that nobody made with `game.launch` has no name to show.
     let all = [
         ("hill.example", hill),
@@ -136,9 +134,10 @@ async fn a_player_sees_the_games_they_may_enter_from_here() {
     ];
     host.rooms(0, true, &all).await;
     let open = host.auth.open_games(&first, true).unwrap();
+    assert_eq!(open, OpenGames::default(), "this player is in no lobby");
+    let open = host.auth.open_games(&first, false).unwrap();
     assert_eq!(keys(&open), ["hill", "sky"]);
-    assert!(open.barred.is_empty());
-    assert!(!open.announce, "this player is not in a lobby yet");
+    assert!(open.barred.is_empty() && open.busy == Some(false));
     assert_eq!(open.games[1].name, "Sky Steps");
     assert_eq!(open.games[1].host, "sky.example");
     assert_eq!((open.games[1].group, open.games[1].playing), (sky, 0));
@@ -187,7 +186,8 @@ async fn a_lobby_names_games_unless_it_leads_to_one_or_the_network_says_no() {
     // One switch turns it off. `/play` goes on.
     host.rooms(1, false, &[("hill.example", hill)]).await;
     let open = host.auth.open_games(&player, true).unwrap();
-    assert!(!open.announce);
+    assert_eq!(open, OpenGames::default());
+    let open = host.auth.open_games(&player, false).unwrap();
     assert_eq!(keys(&open), ["hill"]);
 }
 
@@ -202,6 +202,55 @@ async fn a_lobby_with_its_own_way_to_a_game_stays_silent() {
     let server = host.server(gate).await;
     let (_, player) = host.login(1, server);
     let open = host.auth.open_games(&player, true).unwrap();
-    assert!(!open.announce);
+    assert_eq!(open, OpenGames::default());
+    let open = host.auth.open_games(&player, false).unwrap();
     assert_eq!(keys(&open), ["hill"]);
+}
+
+#[tokio::test]
+async fn staff_who_watch_or_are_hidden_count_nowhere() {
+    let host = Host::new().await;
+    let hill = host.group_of("hill", "hub", "game").await;
+    host.launched(&[("hill", "Hill", hill)]);
+    host.rooms(0, true, &[("hill.example", hill)]).await;
+    let arena = host.server(hill).await;
+    let (_, player) = host.login(1, arena);
+    let (_, watching) = host.login(2, arena);
+    let (_, hidden) = host.login(3, arena);
+    let playing = async || {
+        tokio::time::sleep(SHARED).await;
+        host.auth.open_games(&player, false).unwrap().games[0].playing
+    };
+    assert_eq!(playing().await, 3);
+    let reference = |session| -> PlayerRef {
+        let id = host.auth.player_context(session).unwrap().principal.id;
+        id.parse().unwrap()
+    };
+    let target = reference(&hidden);
+    let hide = atoll_social::Change::Hide(atoll_types::social::Hide {
+        target,
+        hidden: true,
+    });
+    let now = Timestamp::now();
+    host.store
+        .write(|tx| Ok(atoll_social::commit(tx, host.network, target, &hide, now)?))
+        .unwrap();
+    assert_eq!(playing().await, 2);
+    host.store
+        .write(|tx| {
+            let (observation, _) = atoll_moderation::observe::Observation::start(
+                atoll_moderation::observe::Mode::Spectate,
+                reference(&player),
+                arena,
+                player.session().epoch,
+                arena,
+                Timestamp::now(),
+            );
+            let staff = reference(&watching);
+            atoll_moderation::observe::save(tx, host.network, staff, &observation)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(playing().await, 1);
+    assert_eq!(host.auth.concealed_players(host.network).unwrap(), 2);
 }

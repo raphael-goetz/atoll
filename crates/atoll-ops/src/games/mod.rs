@@ -226,11 +226,20 @@ struct Record {
     servers: Option<Servers>,
     #[serde(default)]
     live: Option<Servers>,
+    /// Name that players read since the last launch. Absent until the first
+    /// launch or change of a game that an earlier version opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    live_name: Option<String>,
     /// Newest first.
     published: Vec<Published>,
 }
 
 impl Record {
+    /// The name of an open game. A draft can already have another one.
+    fn opened_name(&self) -> &str {
+        self.live_name.as_deref().unwrap_or(&self.name)
+    }
+
     /// Old publications kept their seed only in the corresponding test report.
     fn published_seed(&self, published: &Published) -> Option<u64> {
         published.seed.or_else(|| {

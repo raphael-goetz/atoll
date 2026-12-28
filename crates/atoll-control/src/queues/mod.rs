@@ -28,6 +28,10 @@ pub struct QueueSettings {
     pub policy: QueuePolicy,
 }
 
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 /// Admission policy for a single network.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -47,8 +51,14 @@ pub struct QueuePolicy {
     /// Exact Java virtual hosts mapped to independent rooms.
     pub rooms: Vec<RoomPolicy>,
     /// Tell players who arrive in a lobby which games are open, unless the
-    /// lobby's own content leads to a game. `/play` works either way.
+    /// lobby's own content leads to a game. `/play` works either way. Stored
+    /// only when off, so that an earlier version can still read the settings.
+    #[serde(skip_serializing_if = "is_true")]
     pub announce_games: bool,
+    /// Let the proxy answer `/play`, `/lobby` and `/hub` on every server. When
+    /// off, these commands reach the servers. Stored only when off.
+    #[serde(skip_serializing_if = "is_true")]
+    pub player_commands: bool,
 }
 
 impl Default for QueuePolicy {
@@ -62,6 +72,7 @@ impl Default for QueuePolicy {
             lobby: None,
             rooms: Vec::new(),
             announce_games: true,
+            player_commands: true,
         }
     }
 }

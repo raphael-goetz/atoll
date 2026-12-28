@@ -1,10 +1,10 @@
 //! Waiting rooms that a player can enter from the server they are on, without
 //! a menu or an address. `/play` on the proxy shows them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use atoll_store::ReadTransaction;
-use atoll_types::{ApiError, ErrorCode, GroupId, InstanceId, NetworkId, ReleaseId};
+use atoll_types::{ApiError, ErrorCode, GroupId, InstanceId, NetworkId, PlayerId, ReleaseId};
 
 use crate::{GroupKind, queues::RoomPolicy, repository::Snapshot, takes_menu_transfers};
 
@@ -15,14 +15,38 @@ pub struct OpenRooms {
     pub from: Option<GroupId>,
     /// Release that a lobby shows. Absent on every other server.
     pub lobby: Option<Option<ReleaseId>>,
-    /// Whether a lobby without a way to a game may name the open ones.
-    pub announce: bool,
     /// Rooms a menu on this server could lead to at this moment.
     pub rooms: Vec<RoomPolicy>,
-    /// Groups of the environment where people play, open or not.
-    pub games: BTreeSet<GroupId>,
     /// Group of every server of the network.
     pub servers: BTreeMap<InstanceId, GroupId>,
+}
+
+/// What the proxies and lobbies of a network do by themselves.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LobbyHelp {
+    /// Whether a lobby without a way to a game may name the open ones.
+    pub announce: bool,
+    /// Whether the proxy answers `/play` and `/lobby`.
+    pub commands: bool,
+}
+
+/// Read the switches alone, without the rooms.
+pub fn lobby_help(tx: &impl ReadTransaction, network: NetworkId) -> Result<LobbyHelp, ApiError> {
+    let policy = crate::queues::settings(tx, network)?.policy;
+    Ok(LobbyHelp {
+        announce: policy.announce_games,
+        commands: policy.player_commands,
+    })
+}
+
+/// Whether a round that has not ended still counts on this player. Until then
+/// no waiting room takes them, whether or not they left its server.
+pub fn in_round(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerId,
+) -> Result<bool, ApiError> {
+    Ok(crate::queues::load(tx, network)?.matched(player))
 }
 
 /// Read the rooms with the checks of a menu transfer: the same environment, a
@@ -34,10 +58,7 @@ pub fn open_rooms(
     server: InstanceId,
 ) -> Result<OpenRooms, ApiError> {
     let policy = crate::queues::settings(tx, network)?.policy;
-    let mut open = OpenRooms {
-        announce: policy.announce_games,
-        ..OpenRooms::default()
-    };
+    let mut open = OpenRooms::default();
     // A network without games pays nothing more for each arrival.
     if policy.rooms.is_empty() {
         return Ok(open);
@@ -67,20 +88,13 @@ pub fn open_rooms(
         .iter()
         .map(|(id, a)| (*id, a.group_id))
         .collect();
-    open.games = desired
-        .groups
-        .iter()
-        .filter(|(_, group)| {
+    for room in policy.rooms {
+        let plays = desired.groups.get(&room.group).is_some_and(|group| {
             group.environment == source.environment
                 && takes_menu_transfers(group.kind)
                 && group.kind != GroupKind::Lobby
-        })
-        .map(|(id, _)| *id)
-        .collect();
-    for room in policy.rooms {
-        if open.games.contains(&room.group)
-            && crate::live::menu_entry_open(tx, desired, room.group, Some(&room))?
-        {
+        });
+        if plays && crate::live::menu_entry_open(tx, desired, room.group, Some(&room))? {
             open.rooms.push(room);
         }
     }
@@ -92,10 +106,19 @@ mod tests {
     use crate::queues::QueuePolicy;
 
     #[test]
-    fn settings_from_before_the_switch_name_the_open_games() {
-        let before: QueuePolicy = serde_json::from_str(r#"{"capacity":64}"#).unwrap();
-        assert!(before.announce_games);
-        let off: QueuePolicy = serde_json::from_str(r#"{"announce_games":false}"#).unwrap();
-        assert!(!off.announce_games);
+    fn the_switches_are_on_and_stored_only_when_off() {
+        let before = r#"{"capacity":64}"#;
+        let policy: QueuePolicy = serde_json::from_str(before).unwrap();
+        assert!(policy.announce_games && policy.player_commands);
+        // The version before reads this row and refuses fields it cannot know.
+        let stored = serde_json::to_value(&policy).unwrap();
+        assert!(stored.get("announce_games").is_none());
+        assert!(stored.get("player_commands").is_none());
+        let off = r#"{"announce_games":false,"player_commands":false}"#;
+        let off: QueuePolicy = serde_json::from_str(off).unwrap();
+        assert!(!off.announce_games && !off.player_commands);
+        let stored = serde_json::to_value(&off).unwrap();
+        assert_eq!(stored["announce_games"], false);
+        assert_eq!(stored["player_commands"], false);
     }
 }

@@ -16,13 +16,14 @@ use pumpkin_util::text::TextComponent;
 
 use crate::{WireError, decode, encode, read_varint, write_varint};
 
-/// Add `/name <argument>` to a command tree. The argument is optional, takes
-/// the rest of the line and gets its completions from the server's side. Any
-/// other packet, and a tree in an unknown form, gives `None`.
+/// Add `/name`, or `/name <argument>`, to a command tree. The argument is
+/// optional, takes the rest of the line and gets its completions from the
+/// server's side. Any other packet, and a tree in an unknown form, gives
+/// `None`.
 pub fn with_command(
     packet: &[u8],
     name: &str,
-    argument: &str,
+    argument: Option<&str>,
 ) -> Result<Option<Vec<u8>>, WireError> {
     let mut rest = packet;
     if read_varint(&mut rest)? != clientbound::play::COMMANDS {
@@ -42,7 +43,7 @@ pub fn with_command(
     let (Some(next), Some(argument_at), Some(total)) = (
         children.checked_add(1),
         count.checked_add(1),
-        count.checked_add(2),
+        count.checked_add(if argument.is_some() { 2 } else { 1 }),
     ) else {
         return Ok(None);
     };
@@ -54,28 +55,27 @@ pub fn with_command(
     tree.extend_from_slice(&start[..start.len() - rest.len()]);
     write_varint(&mut tree, count)?;
     tree.extend_from_slice(rest);
-    for node in [
-        ProtoNode {
-            children: Box::new([VarInt(argument_at)]),
-            node_type: ProtoNodeType::Literal {
-                name,
-                is_executable: true,
-                redirect_target: None,
-                restricted: false,
-            },
+    let command = ProtoNode {
+        children: argument.map(|_| VarInt(argument_at)).into_iter().collect(),
+        node_type: ProtoNodeType::Literal {
+            name,
+            is_executable: true,
+            redirect_target: None,
+            restricted: false,
         },
-        ProtoNode {
-            children: Box::new([]),
-            node_type: ProtoNodeType::Argument {
-                name: argument,
-                is_executable: true,
-                redirect_target: None,
-                parser: ArgumentType::String(StringProtoArgBehavior::GreedyPhrase),
-                override_suggestion_type: Some(SuggestionProviders::AskServer),
-                restricted: false,
-            },
+    };
+    let argument = argument.map(|name| ProtoNode {
+        children: Box::new([]),
+        node_type: ProtoNodeType::Argument {
+            name,
+            is_executable: true,
+            redirect_target: None,
+            parser: ArgumentType::String(StringProtoArgBehavior::GreedyPhrase),
+            override_suggestion_type: Some(SuggestionProviders::AskServer),
+            restricted: false,
         },
-    ] {
+    });
+    for node in [Some(command), argument].into_iter().flatten() {
         node.write_to(&mut tree, &CURRENT_MC_VERSION)
             .map_err(WireError::codec)?;
     }
@@ -180,15 +180,23 @@ mod tests {
         let many: Vec<String> = (0..200).map(|i| format!("command{i}")).collect();
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
         for commands in [&[][..], &["help", "me"], &many] {
-            let changed = with_command(&tree(commands, false), "play", "game").unwrap();
+            let changed = with_command(&tree(commands, false), "play", Some("game")).unwrap();
             assert_eq!(changed, Some(tree(commands, true)));
         }
     }
 
     #[test]
+    fn a_command_without_an_argument_is_one_node() {
+        let changed = with_command(&tree(&["help"], false), "lobby", None).unwrap();
+        assert_eq!(changed, Some(tree(&["help", "lobby"], false)));
+        let both = with_command(&changed.unwrap(), "play", Some("game")).unwrap();
+        assert_eq!(both, Some(tree(&["help", "lobby"], true)));
+    }
+
+    #[test]
     fn other_packets_and_unknown_trees_stay_as_they_are() {
         let chat = crate::limbo::status("Hello").unwrap();
-        assert_eq!(with_command(&chat, "play", "game").unwrap(), None);
+        assert_eq!(with_command(&chat, "play", Some("game")).unwrap(), None);
         // The root is the second node here.
         let nodes = vec![
             literal("help", vec![]),
@@ -198,10 +206,13 @@ mod tests {
             },
         ];
         let turned = encode(&CCommands::new(nodes.into(), VarInt(1))).unwrap();
-        assert_eq!(with_command(&turned, "play", "game").unwrap(), None);
+        assert_eq!(with_command(&turned, "play", Some("game")).unwrap(), None);
         let mut cut = tree(&["help"], false);
         cut.truncate(3);
-        assert!(!matches!(with_command(&cut, "play", "game"), Ok(Some(_))));
+        assert!(!matches!(
+            with_command(&cut, "play", Some("game")),
+            Ok(Some(_))
+        ));
     }
 
     #[test]

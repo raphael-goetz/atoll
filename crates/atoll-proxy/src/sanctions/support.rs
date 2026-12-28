@@ -8,7 +8,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use atoll_auth::players::play::OpenGames;
 use atoll_moderation::support::{PlayerState, PlayerTicket, Start};
 use atoll_types::{ErrorCode, PlayerId, TicketId, players::SessionEpoch};
 use tokio::{
@@ -122,26 +121,6 @@ pub(crate) fn remind(edge: &Edge, switches: SwitchHandle, player: PlayerId, epoc
         let ask = || remote.request::<bool>(Request::SupportUnread { player, epoch });
         if insist(ask).await == Some(true) {
             switches.unread(player);
-        }
-    });
-}
-
-/// Ask which games are open for a player who just reached a lobby. The
-/// session shows them if the lobby itself leads to none.
-pub(crate) fn games(edge: &Edge, switches: SwitchHandle, player: PlayerId, epoch: SessionEpoch) {
-    let remote = edge.shared.remote.clone();
-    tokio::spawn(async move {
-        let ask = || {
-            remote.request::<OpenGames>(Request::Games {
-                player,
-                epoch,
-                arrived: true,
-            })
-        };
-        if let Some(open) = insist(ask).await
-            && open.announce
-        {
-            switches.games(player, open);
         }
     });
 }
