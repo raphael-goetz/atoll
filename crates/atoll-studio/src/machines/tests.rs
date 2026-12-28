@@ -228,7 +228,7 @@ async fn choosing_a_machine_on_servers_opens_only_its_controls() {
 }
 
 #[tokio::test]
-async fn the_machine_page_reviews_the_selected_hosts_limit_and_keeps_viewers_read_only() {
+async fn the_only_machine_is_a_panel_of_servers_and_keeps_viewers_read_only() {
     use crate::{
         App,
         route_tests::{interact, member, sample_network, serve_raw, settle},
@@ -253,10 +253,12 @@ async fn the_machine_page_reviews_the_selected_hosts_limit_and_keeps_viewers_rea
     };
     let viewer = member(&owner, &store, &base, network, "viewer").await;
     let mut read_only = page(viewer);
-    let shown = settle(&mut read_only, "the assigned servers", |html| {
-        html.contains("Servers here") && html.contains("harbor")
+    // The only machine stands beside the servers, at its old address.
+    let shown = settle(&mut read_only, "the machine beside its servers", |html| {
+        html.contains("harbor") && html.contains("ui-side-panel") && html.contains("Atoll may use")
     })
     .await;
+    assert!(!shown.contains("Servers here"));
     for action in [
         "Add a machine",
         "Network limits",
@@ -282,6 +284,7 @@ async fn the_machine_page_reviews_the_selected_hosts_limit_and_keeps_viewers_rea
     })
     .await;
     assert!(!shown.contains("Network limits") && !shown.contains("Atoll can reserve up to"));
+    assert!(shown.contains("harbor"));
     assert!(!shown.contains("Change ports") && !shown.contains("Put no new servers here"));
     interact(&mut dom, &more, None);
     let menu = dioxus::ssr::render(&dom);
@@ -330,5 +333,77 @@ async fn the_machine_page_reviews_the_selected_hosts_limit_and_keeps_viewers_rea
     interact(&mut dom, add_id, None);
     let setup = dioxus::ssr::render(&dom);
     assert!(setup.contains("atoll node run") && setup.contains("Register machine"));
+    service.abort();
+}
+
+#[tokio::test]
+async fn the_line_of_the_only_machine_opens_its_panel_without_leaving_servers() {
+    use crate::{
+        App,
+        route_tests::{interact, press_key, sample_network, serve_raw, settle},
+    };
+    use atoll_api::Limits;
+    use atoll_store::Store;
+    use dioxus_history::{History, MemoryHistory};
+    use std::rc::Rc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (owner, service, _, _) = serve_raw(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let saved = directory(&owner, network).await.unwrap();
+    let id = saved.machines[0].id;
+    let here = Route::groups(Some(network)).to_string();
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&here));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history.clone())
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    let line = format!("machine-link-{id}");
+    let list = settle(&mut dom, "the line of the machine", |s| s.contains(&line)).await;
+    // A new tab still gets the address.
+    assert!(list.contains(&machine_link(network, id).replace('&', "&#38;")));
+    assert!(!list.contains("ui-side-panel"));
+    interact(&mut dom, &line, None);
+    let limits = format!("machine-limits-{id}");
+    settle(&mut dom, "the panel", |s| s.contains(&limits)).await;
+    assert_eq!(history.current_route(), here);
+
+    // Closing an open machine to new servers and back, from the panel.
+    let more = format!("machine-more-{id}");
+    for (item, done) in [
+        ("Put no new servers on local", "Takes no new servers."),
+        ("Allow new servers on local", "Atoll may use"),
+    ] {
+        interact(&mut dom, &format!("{more}-trigger"), None);
+        // Ports come first in this menu, then the machine itself.
+        let row = format!("{more}-menu-item-1");
+        assert!(dioxus::ssr::render(&dom).contains(&row));
+        interact(&mut dom, &row, None);
+        settle(&mut dom, item, |s| {
+            s.contains(item) && !s.contains("Reconnect before confirming")
+        })
+        .await;
+        press(&mut dom, item);
+        settle(&mut dom, done, |s| {
+            s.contains(done) && s.contains(&limits) && !s.contains(&format!(">{item}<"))
+        })
+        .await;
+    }
+    assert!(!directory(&owner, network).await.unwrap().machines[0].cordoned);
+    let open = dioxus::ssr::render(&dom);
+    let panel = open
+        .split("id=\"ui-side-")
+        .nth(1)
+        .and_then(|rest| rest.split_once('"'))
+        .unwrap()
+        .0;
+    press_key(
+        &mut dom,
+        &format!("ui-side-{panel}"),
+        dioxus::prelude::Key::Escape,
+    );
+    let closed = dioxus::ssr::render(&dom);
+    assert!(!closed.contains(&limits) && closed.contains("harbor"));
     service.abort();
 }

@@ -278,6 +278,7 @@ fn host_line(
     reservations: &[Reservation],
     now: Timestamp,
     editable: bool,
+    on_machine: EventHandler<()>,
 ) -> Element {
     let survey = &inventory.survey;
     let network = survey.directory.network.id;
@@ -286,12 +287,9 @@ fn host_line(
         .get(&machine.id)
         .is_some_and(|at| recent(*at, now));
     let usage = inventory.usage.get(&machine.id).filter(|_| fresh);
+    let only = survey.directory.machines.len() == 1;
     // On multiple machines the shared budget can be consumed elsewhere.
-    let count = if survey.directory.machines.len() == 1 {
-        reservations.len()
-    } else {
-        0
-    };
+    let count = if only { reservations.len() } else { 0 };
     let (summary, action) = if machine.pending {
         ("Waiting for setup".into(), None)
     } else if machine.cordoned {
@@ -310,6 +308,8 @@ fn host_line(
     };
     rsx! {
         Link { key:"{machine.id}", id:"machine-link-{machine.id}", class:"machine-line", to:machine_link(network, machine.id),
+            // The only machine opens beside the list. The address stays for a new tab.
+            onclick_only:only, onclick:move |_| if only { on_machine.call(()) },
             strong { "{machine.name}" }
             if let Some(usage) = usage {
                 Meter { label:"Processor", value:usage.percentages().0, unit:"%" }
@@ -329,7 +329,12 @@ fn host_line(
 }
 
 #[component]
-pub(crate) fn Room(network: NetworkId, reservations: Vec<Reservation>, upgrading: bool) -> Element {
+pub(crate) fn Room(
+    network: NetworkId,
+    reservations: Vec<Reservation>,
+    upgrading: bool,
+    on_machine: EventHandler<()>,
+) -> Element {
     let session = use_context::<Session>();
     let (sizes, health) = use_memo(move || {
         (
@@ -337,7 +342,7 @@ pub(crate) fn Room(network: NetworkId, reservations: Vec<Reservation>, upgrading
             allowed(session, "node.health"),
         )
     })();
-    rsx! { MachineLines { key:"{network}/{sizes}/{health}", network, reservations, upgrading, sizes,health } }
+    rsx! { MachineLines { key:"{network}/{sizes}/{health}", network, reservations, upgrading, sizes,health, on_machine } }
 }
 
 #[component]
@@ -347,6 +352,7 @@ fn MachineLines(
     upgrading: bool,
     sizes: bool,
     health: bool,
+    on_machine: EventHandler<()>,
 ) -> Element {
     let session = use_context::<Session>();
     let (survey, mut refresh) =
@@ -380,7 +386,7 @@ fn MachineLines(
                                     Some(Space::NoHost) => true,
                                     _ => edit_limits,
                                 };
-                                host_line(data, machine, space, &reservations, at, edit)
+                                host_line(data, machine, space, &reservations, at, edit, on_machine)
                             }
                         }
                         if machines.len() > 1 && let Some((total, _)) = estimates {

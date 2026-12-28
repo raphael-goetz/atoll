@@ -67,6 +67,7 @@ r#"
   .servers-work > .ui-side-panel { order:0; position:sticky; top:1rem; max-height:calc(100dvh - 5rem); overflow:auto }
 }
 .servers-main { min-width:0 }
+.servers-list { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-6) }
 .servers-main > .ui-page-details { margin-top:1.5rem }
 .servers-policy { margin-top:.75rem }
 .servers-joined { color:var(--muted); font-size:.8125rem }

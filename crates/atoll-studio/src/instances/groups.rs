@@ -112,6 +112,14 @@ pub(crate) fn GroupsScreen() -> Element {
     rsx! { Directory { key: "{network}-{games}", network, games } }
 }
 
+/// The address of the only machine: the servers with its panel open.
+#[component]
+pub(crate) fn ServersBeside(network: NetworkId) -> Element {
+    let session = use_context::<Session>();
+    let games = use_memo(move || allowed(&session, "game.get"))();
+    rsx! { Directory { key: "{network}-{games}", network, games, address: true } }
+}
+
 #[component]
 fn OnlyWaiting(network: NetworkId) -> Element {
     let rules = use_signal(|| false);
@@ -122,7 +130,7 @@ fn OnlyWaiting(network: NetworkId) -> Element {
 }
 
 #[component]
-fn Directory(network: NetworkId, games: bool) -> Element {
+fn Directory(network: NetworkId, games: bool, #[props(default)] address: bool) -> Element {
     let session = use_context::<Session>();
     let client = session.client;
     let expired = session.expired;
@@ -141,7 +149,9 @@ fn Directory(network: NetworkId, games: bool) -> Element {
             live::interval().await;
         }
     });
-    let rules = use_signal(|| false);
+    let mut rules = use_signal(|| false);
+    let mut computer = use_signal(|| address);
+    let navigator = use_navigator();
     let mut adding = use_signal(|| false);
     let mut restart = use_signal(|| None::<GroupId>);
     let create = allowed(&session, "group.create")
@@ -197,15 +207,26 @@ fn Directory(network: NetworkId, games: bool) -> Element {
         if let Some(at) = snapshot.stale_since() {
             live::RefreshNotice {last_success:at,on_retry:move |_|refresh.restart()}
         }
-        if estimate && let Some(data) = data {
-            machines::Room { network,
-                reservations: data.iter().flat_map(|row| row.replicas.iter().filter_map(|copy| machines::Reservation::new(copy, row.group.template_id))).collect::<Vec<_>>(),
-                upgrading: data.iter().any(|row| row.group.rollout.as_ref().is_some_and(|r| r.strategy == "in_place" && r.pending())) }
-        }
-        GroupsPanel { network, rows: state.clone(), on_retry: move |_| refresh.restart() }
-        if !matches!(state, ReadState::Loading) && queues::available(&session.catalog.read()) {
-            queues::WaitingPlayers { network, rules,
-                names:data.unwrap_or_default().iter().map(|row|(row.group.id,row.group.name.clone())).collect::<std::collections::BTreeMap<_,_>>() }
+        div { class: "servers-work",
+            div { class: "servers-main servers-list",
+                if estimate && let Some(data) = data {
+                    machines::Room { network, on_machine: move |()| { rules.set(false); computer.set(true); },
+                        reservations: data.iter().flat_map(|row| row.replicas.iter().filter_map(|copy| machines::Reservation::new(copy, row.group.template_id))).collect::<Vec<_>>(),
+                        upgrading: data.iter().any(|row| row.group.rollout.as_ref().is_some_and(|r| r.strategy == "in_place" && r.pending())) }
+                }
+                GroupsPanel { network, rows: state.clone(), on_retry: move |_| refresh.restart() }
+                if !matches!(state, ReadState::Loading) && queues::available(&session.catalog.read()) {
+                    queues::WaitingPlayers { network, rules,
+                        names:data.unwrap_or_default().iter().map(|row|(row.group.id,row.group.name.clone())).collect::<std::collections::BTreeMap<_,_>>() }
+                }
+            }
+            // One panel at a time. The rules for waiting open from the menu.
+            if estimate && computer() && !rules() {
+                machines::ComputerPanel { network, on_close: move |()| {
+                    computer.set(false);
+                    if address { navigator.replace(Route::groups(Some(network))); }
+                } }
+            }
         }
         if adding() && create && !matches!(state, ReadState::Failed { .. }) {
             AddServers { network, fresh, names: data.unwrap_or_default().iter().map(|row| row.key.clone()).collect::<Vec<_>>(),
