@@ -4,7 +4,7 @@
 //! the missing step. A block travels as the item that places it.
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 

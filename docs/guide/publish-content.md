@@ -30,9 +30,7 @@ emitters and [scenes](#publish-a-scene). Menus, NPCs and holograms use
 `in_review` until that person calls `kraken.review.approve`. A draft made
 with an agent or API token, for example by an AI client, needs a person's
 approval in every environment. This policy is part of the environment's settings, which
-`kraken.environment.get` shows. No operation changes it yet, only Rust code
-with
-[`Kraken::configure_environment`](../../crates/atoll-kraken/src/release.rs).
+`kraken.environment.get` shows and `kraken.environment.configure` changes.
 
 The controller builds and publishes the Java pack when needed. It then
 publishes a template revision and rolls it out to the group. The first
@@ -44,11 +42,12 @@ contents are not kept.
 ## Name and picture in the server list
 
 In Studio, open **Settings**, then **Joining**. The page draws your network
-the way the server list of the game shows it now. Choose **Change** (or **Add
-a name and a picture** the first time), type a name and a second line, and
+the way the server list of the game shows it now. Choose **Change name and
+picture** (or **Add a name and a picture** the first time), type a name and a second line, and
 choose any PNG. Studio cuts it to a square and scales it to 64 × 64 pixels.
 **Show it to players** checks the change, publishes it to `dev` and waits
-until the proxy shows it. Unpublished work in other drafts stays where it is.
+until the proxy shows it. Unpublished work in Content stays where it is. The
+page tells you if some of it changes the same texts.
 
 - Languages, colours, the maintenance text, the refresh time and the shown
   number of places stay as they are. Lines with colours, languages or live
@@ -56,9 +55,12 @@ until the proxy shows it. Unpublished work in other drafts stays where it is.
   change the picture.
 - If the network has only an `atoll.motd` entry, the first change here creates
   an `atoll.server_list` entry with its lines. The old entry stays published,
-  but the proxy no longer shows it.
+  but the proxy no longer shows it. From then on the list shows the number of
+  places that is written in the new entry.
 - Without the right to publish, or if `dev` requires approvals, the button
-  says **Ask for approval** and the result links to the review.
+  says **Ask for approval** and the result links to the review. If you change
+  something else while your request waits, the form starts from that request
+  and takes its place.
 - Lobbies take the change in play. The very first publication of a network
   starts its lobby again, and servers with a map or a match are replaced as
   for any other release. The page says so before you press the button.

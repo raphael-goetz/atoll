@@ -110,7 +110,12 @@ pub(crate) async fn register(
     }
     match result {
         Ok(entry) => Ok(json!({"path":entry["path"],"hash":entry["hash"]})),
-        Err(error) if error.code == ErrorCode::Conflict => existing().await,
+        // Somebody else may have stored the same file in the meantime. If
+        // not, the first reason counts, such as a full library.
+        Err(error) if error.code == ErrorCode::Conflict => match existing().await {
+            Err(other) if other.code == ErrorCode::NotFound => Err(error),
+            result => result,
+        },
         Err(error) => Err(error),
     }
 }

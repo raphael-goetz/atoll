@@ -6,22 +6,49 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    entry::{LIST, MOTD, Published},
-    publish::{self, ENVIRONMENT, NAME},
+    entry::{Change, LIST, MOTD, Published},
+    publish::{self, DOOR, ENVIRONMENT},
 };
 use crate::{control, instances::read, words::ServerNames};
 
 /// The places that `atoll up` gives its first lobby.
 const SEATS: u32 = 20;
 const LIVE_UPDATES: &str = "content.reload";
+const MAPS: &str = "map.template.get";
+
+/// Where unpublished work on the same texts comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Origin {
+    /// This account made it on this page.
+    Own,
+    /// Another account made it on this page.
+    Other,
+    Content,
+}
 
 /// An open draft that changes what this page changes.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Waiting {
     pub draft: String,
-    /// It was made here.
-    pub ours: bool,
-    pub in_review: bool,
+    pub origin: Origin,
+    pub status: String,
+}
+
+impl Waiting {
+    pub(super) fn words(&self) -> &'static str {
+        match (self.origin, self.status.as_str()) {
+            (Origin::Content, _) => {
+                "There are unpublished changes to this in Content. They stay there. When you save them again, Content combines them with what is published here."
+            }
+            (Origin::Own, "in_review") => "Your change waits for approval.",
+            (Origin::Own, "approved") => "Your change waits to be published.",
+            (Origin::Own, "changes_requested") => "Somebody asked you to rework your change.",
+            (Origin::Own, _) => "Your last change was not finished.",
+            (Origin::Other, "in_review") => "Somebody else’s change waits for approval.",
+            (Origin::Other, "approved") => "Somebody else’s change waits to be published.",
+            (Origin::Other, _) => "Somebody else’s change is not finished.",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -33,9 +60,15 @@ pub(super) struct Around {
     pub restarts: Vec<String>,
     /// Games that start new servers and finish their rounds first.
     pub rounds: Vec<String>,
-    /// This account may not see which servers follow.
+    /// This account may not see everything that decides about a restart.
     pub unknown: bool,
+    /// Only the team can join, and the list says so instead of this entry.
+    pub closed: bool,
     pub waiting: Vec<Waiting>,
+    /// What the newest own change that players do not see yet changes.
+    pub mine: Option<Change>,
+    /// The own drafts that a form which starts from there takes the place of.
+    pub replaces: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -88,51 +121,71 @@ impl Server {
     }
 }
 
-/// A group with a map of the library is replaced for each release.
+/// A group with a map of the library is replaced for each release. `None` if
+/// this account may not read the maps. The catalog lists the operation for
+/// everybody who reads the network, and only the call tells.
 async fn has_map(
     client: &Client,
     network: NetworkId,
     group: &Group,
     can: &impl Fn(&str) -> bool,
-) -> Result<bool, ApiError> {
-    if !can("template.get") {
-        return Ok(true);
+) -> Result<Option<bool>, ApiError> {
+    if !can(MAPS) {
+        return Ok(None);
     }
     let input = json!({
         "network_id":network,"template_id":group.template_id,"revision":group.revision
     });
-    match read::<Value>(client, "template.get", &input).await {
-        Ok(_) => Ok(true),
-        Err(error) if error.code == ErrorCode::NotFound => Ok(false),
-        Err(error) if error.code == ErrorCode::Forbidden => Ok(true),
+    match read::<Value>(client, MAPS, &input).await {
+        Ok(_) => Ok(Some(true)),
+        Err(error) if error.code == ErrorCode::NotFound => Ok(Some(false)),
+        Err(error) if error.code == ErrorCode::Forbidden => Ok(None),
         Err(error) => Err(error),
     }
 }
 
-fn waiting(rows: &[Value], now: &Published) -> Vec<Waiting> {
+async fn waiting(
+    client: &Client,
+    rows: &[Value],
+    now: &Published,
+) -> Result<Vec<Waiting>, ApiError> {
     let ids: Vec<_> = [&now.list, &now.motd]
         .into_iter()
         .flatten()
         .map(|entry| entry.id.as_str())
         .collect();
-    rows.iter()
-        .filter_map(|row| {
-            let ours = row["name"] == NAME;
-            let touches = row["changes"].as_array().is_some_and(|changes| {
-                changes.iter().any(|change| {
-                    [LIST, MOTD]
-                        .iter()
-                        .any(|schema| change["schema"] == *schema)
-                        || ids.iter().any(|id| change["id"] == *id)
-                })
-            });
-            (ours || touches).then(|| Waiting {
-                draft: row["draft_id"].as_str().unwrap_or_default().into(),
-                ours,
-                in_review: row["status"] == "in_review",
+    // Another entry of the same type changes nothing while one is published.
+    let first: &[&str] = match (&now.list, &now.motd) {
+        (Some(_), _) => &[],
+        (None, Some(_)) => &[LIST],
+        (None, None) => &[LIST, MOTD],
+    };
+    let mut found = Vec::new();
+    for row in rows {
+        let touches = row["changes"].as_array().is_some_and(|changes| {
+            changes.iter().any(|change| {
+                first.iter().any(|schema| change["schema"] == *schema)
+                    || ids.iter().any(|id| change["id"] == *id)
             })
-        })
-        .collect()
+        });
+        let origin = if publish::ours(row) {
+            if publish::may_close(client, row).await? {
+                Origin::Own
+            } else {
+                Origin::Other
+            }
+        } else if touches {
+            Origin::Content
+        } else {
+            continue;
+        };
+        found.push(Waiting {
+            draft: row["draft_id"].as_str().unwrap_or_default().into(),
+            origin,
+            status: row["status"].as_str().unwrap_or_default().into(),
+        });
+    }
+    Ok(found)
 }
 
 pub(super) async fn load(
@@ -146,8 +199,24 @@ pub(super) async fn load(
         unknown: true,
         ..Around::default()
     };
+    if can(DOOR) {
+        around.closed = publish::closed(client).await?;
+    }
     if can("kraken.draft.list") {
-        around.waiting = waiting(&publish::drafts(client).await?, now);
+        let rows = publish::drafts(client).await?;
+        around.waiting = waiting(client, &rows, now).await?;
+        for waiting in around.waiting.iter().filter(|w| w.origin == Origin::Own) {
+            let row = rows.iter().find(|row| row["draft_id"] == waiting.draft);
+            let change = match row {
+                Some(row) => publish::proposed(client, row, now).await?,
+                None => None,
+            };
+            // An older one with other words stays where it is.
+            if change.is_none() || around.mine.is_none() {
+                around.replaces.push(waiting.draft.clone());
+                around.mine = around.mine.take().or(change);
+            }
+        }
     }
     if !can("group.list") || !can("instance.list") {
         return Ok(around);
@@ -199,8 +268,15 @@ pub(super) async fn load(
             .release
             .as_deref()
             .is_some_and(|release| running.all(|server| server.updates_live(release)));
-        if !live || has_map(client, network, group, &can).await? {
-            around.restarts.push(name);
+        let map = if live {
+            has_map(client, network, group, &can).await?
+        } else {
+            Some(true)
+        };
+        match map {
+            Some(true) => around.restarts.push(name),
+            Some(false) => {}
+            None => around.unknown = true,
         }
     }
     Ok(around)
@@ -218,19 +294,20 @@ impl Around {
     /// What players on the servers notice. Nothing if every server goes on.
     pub(super) fn notice(&self) -> Vec<String> {
         let mut lines = Vec::new();
-        let verb = |names: &[String]| if names.len() == 1 { "starts" } else { "start" };
+        let servers = |names: &[String]| match names {
+            [one] => format!("The server {one} starts"),
+            many => format!("The servers {} start", listed(many)),
+        };
         if !self.restarts.is_empty() {
             lines.push(format!(
-                "{} {} again for this. Players there move to another lobby or have to join again.",
-                listed(&self.restarts),
-                verb(&self.restarts)
+                "{} again for this. Players there move to another lobby or have to join again.",
+                servers(&self.restarts)
             ));
         }
         if !self.rounds.is_empty() {
             lines.push(format!(
-                "{} {} on new servers. Running rounds finish first.",
-                listed(&self.rounds),
-                verb(&self.rounds)
+                "New servers start for {}. Running rounds finish first.",
+                listed(&self.rounds)
             ));
         }
         if self.unknown {

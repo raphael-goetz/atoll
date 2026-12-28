@@ -199,7 +199,7 @@ impl AuditSink for Trusted {
 
 /// The parts of an installation that Studio does not play: the content
 /// controller and one node with a running server.
-struct Machine {
+pub(crate) struct Machine {
     registry: Registry,
     store: Store,
     network: NetworkId,
@@ -208,6 +208,59 @@ struct Machine {
 }
 
 impl Machine {
+    /// A machine with one empty lobby group, and the ID of that group.
+    pub(crate) async fn new(base: &Client, store: &Store, n: NetworkId) -> (Self, Value) {
+        let small = json!({"cpu_millis":200,"memory_mib":256});
+        let credential = TokenId::generate();
+        change(
+            base,
+            "environment.create",
+            json!({"network_id":n,"name":"dev"}),
+        )
+        .await;
+        let node = change(
+            base,
+            "node.register",
+            json!({"network_id":n,"name":"local","credential_id":credential,
+                "capacity":{"cpu_millis":4000,"memory_mib":4096},"ports":[{"first":27000,"last":27009}]}),
+        )
+        .await;
+        let template = change(
+            base,
+            "template.create",
+            json!({"network_id":n,"name":"hub"}),
+        )
+        .await;
+        change(
+            base,
+            "template.publish",
+            json!({"network_id":n,"template_id":template["id"],"manifest":{
+                "runtime_digest":store.blobs().put(b"runtime").unwrap(),
+                "configuration":store.blobs().put(b"config").unwrap(),
+                "protocol":779,"distro":"lobby","capacity":{"players":20},
+                "resources":{"steady":small,"startup":small}
+            }}),
+        )
+        .await;
+        let group = change(
+            base,
+            "group.create",
+            json!({"network_id":n,"name":"hub","environment":"dev","kind":"lobby",
+                "template_id":template["id"],"revision":1,"policy":{"fixed":{"replicas":0}}}),
+        )
+        .await;
+        let mut registry = Registry::standard().unwrap();
+        nodes::register(&mut registry).unwrap();
+        let machine = Self {
+            registry,
+            store: store.clone(),
+            network: n,
+            credential,
+            node: node["id"].clone(),
+        };
+        (machine, group["id"].clone())
+    }
+
     fn context(&self, principal: Principal) -> Context {
         Context::new(principal).with_service(WriteServices::new(self.store.clone(), Trusted))
     }
@@ -244,7 +297,7 @@ impl Machine {
 
     /// One pass of the controller that moves groups to a new release.
     /// Returns how many groups could not follow.
-    async fn follow(&self) -> usize {
+    pub(crate) async fn follow(&self) -> usize {
         let ctx = self.context(Principal::new("rollout-controller", ["network.write"]));
         follow_content(&self.registry, &ctx).await.unwrap().len()
     }
@@ -254,7 +307,7 @@ impl Machine {
             .await
     }
 
-    async fn heartbeat(&self, instances: Value) {
+    pub(crate) async fn heartbeat(&self, instances: Value) {
         let mut sample = self.reference();
         for (field, value) in [
             ("generation", self.poll().await["generation"].clone()),
@@ -273,7 +326,7 @@ impl Machine {
         self.call(nodes::NODE_HEARTBEAT, sample, true).await;
     }
 
-    async fn start(&self) -> Value {
+    pub(crate) async fn start(&self) -> Value {
         let assignment = self.poll().await["assignments"][0].clone();
         for phase in ["preparing", "starting", "ready"] {
             let mut report = self.reference();
@@ -286,8 +339,9 @@ impl Machine {
         assignment
     }
 
-    /// The server confirms its release and the item build `manifest`.
-    async fn serve(&self, assignment: &Value, manifest: &str) {
+    /// The server confirms its release and one more capability, which for
+    /// items is the build `manifest`.
+    pub(crate) async fn serve(&self, assignment: &Value, manifest: &str) {
         self.heartbeat(json!([{
             "instance_id": assignment["id"], "generation": assignment["generation"],
             "live": true, "ready": true, "cpu_millis": 100, "rss_bytes": 512,
@@ -387,54 +441,7 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     let placed = add(2, "demo:placed", "atoll.block", placed).await;
 
     // A machine with one empty group.
-    let small = json!({"cpu_millis":200,"memory_mib":256});
-    let credential = TokenId::generate();
-    change(
-        &base,
-        "environment.create",
-        json!({"network_id":n,"name":"dev"}),
-    )
-    .await;
-    let node = change(
-        &base,
-        "node.register",
-        json!({"network_id":n,"name":"local","credential_id":credential,
-            "capacity":{"cpu_millis":4000,"memory_mib":4096},"ports":[{"first":27000,"last":27009}]}),
-    )
-    .await;
-    let template = change(
-        &base,
-        "template.create",
-        json!({"network_id":n,"name":"hub"}),
-    )
-    .await;
-    change(
-        &base,
-        "template.publish",
-        json!({"network_id":n,"template_id":template["id"],"manifest":{
-            "runtime_digest":store.blobs().put(b"runtime").unwrap(),
-            "configuration":store.blobs().put(b"config").unwrap(),
-            "protocol":779,"distro":"lobby","capacity":{"players":20},
-            "resources":{"steady":small,"startup":small}
-        }}),
-    )
-    .await;
-    let group = change(
-        &base,
-        "group.create",
-        json!({"network_id":n,"name":"hub","environment":"dev","kind":"lobby",
-            "template_id":template["id"],"revision":1,"policy":{"fixed":{"replicas":0}}}),
-    )
-    .await;
-    let mut registry = Registry::standard().unwrap();
-    nodes::register(&mut registry).unwrap();
-    let machine = Machine {
-        registry,
-        store: store.clone(),
-        network: n,
-        credential,
-        node: node["id"].clone(),
-    };
+    let (machine, group) = Machine::new(&base, &store, n).await;
 
     // Every step before that is named, with the way to it.
     open(
@@ -459,7 +466,7 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     change(
         &base,
         "group.content.set",
-        json!({"network_id":n,"group_id":group["id"],"follow":"dev"}),
+        json!({"network_id":n,"group_id":group,"follow":"dev"}),
     )
     .await;
     open(
@@ -489,7 +496,7 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     change(
         &base,
         "group.scale",
-        json!({"network_id":n,"group_id":group["id"],"replicas":1}),
+        json!({"network_id":n,"group_id":group,"replicas":1}),
     )
     .await;
     let assignment = machine.start().await;

@@ -5,7 +5,8 @@
 //! A step whose answer got lost is repeated with the same plan, which the
 //! server recognises. Before anything new is written, the chain reads what is
 //! published, so a second press never publishes the same words twice. A draft
-//! that does not reach the players is closed again.
+//! that does not reach the players is closed again. Work that somebody saved
+//! in Content is never closed here.
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode};
 use serde::de::DeserializeOwned;
@@ -16,8 +17,11 @@ use crate::kraken::collect;
 
 /// The proxy of a network always follows this environment.
 pub(super) const ENVIRONMENT: &str = "dev";
-/// Our drafts carry this name, so that a lost one is found again.
-pub(super) const NAME: &str = "Server list";
+/// Our drafts carry this name, so that a lost one is found again. It is
+/// longer than any name that the content editor gives by itself.
+pub(super) const NAME: &str = "Server list, changed under Joining";
+/// The mark that decides whether a draft may be closed. Nobody types it.
+pub(super) const SOURCE: &str = "studio:joining";
 const KEY: &str = "network:server_list";
 
 const REPEATS: u32 = 4;
@@ -33,10 +37,20 @@ pub(super) struct Order {
     /// The published entries that the form was opened on.
     pub seen: Pins,
     pub lines: Option<[String; 2]>,
+    /// A picture that the library already has.
+    pub icon: Option<Value>,
     /// A finished 64 × 64 PNG.
     pub picture: Option<Vec<u8>>,
+    /// Own changes that wait for somebody. The person was told that this
+    /// one takes their place.
+    pub replaces: Vec<String>,
     pub seats: u32,
+    /// The host can tell who may join.
+    pub door: bool,
 }
+
+/// Tells who may join. Hosts without it are open for everybody.
+pub(super) const DOOR: &str = "network.access.get";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Step {
@@ -67,6 +81,11 @@ pub(super) enum Done {
     Published,
     /// Published, and no proxy runs that could show it.
     Offline,
+    /// Published, but the network lets only the team in, and the server list
+    /// says so instead.
+    Closed,
+    /// Checked, and the review asks this person to confirm it.
+    Confirm { draft: String },
     /// Another person has to go on from here.
     Sent { draft: String },
 }
@@ -189,9 +208,16 @@ pub(super) async fn published(client: &Client) -> Result<Published, ApiError> {
         approvals: environment["settings"]["review"]["required_approvals"]
             .as_u64()
             .unwrap_or_default(),
+        live: environment["production"] == true,
         list,
         motd,
     })
+}
+
+/// Whether players find a closed network in the list right now.
+pub(super) async fn closed(client: &Client) -> Result<bool, ApiError> {
+    let view: Value = read(client, DOOR, json!({})).await?;
+    Ok(view["access"] == "team")
 }
 
 pub(super) async fn installed(client: &Client) -> Result<bool, ApiError> {
@@ -208,10 +234,45 @@ pub(super) async fn drafts(client: &Client) -> Result<Vec<Value>, ApiError> {
     Ok(rows)
 }
 
-/// Close our draft. It may have gone on since we last saw it.
+/// This page saves once in a draft. A second save came from somewhere else.
+fn untouched(draft: &Value) -> bool {
+    draft["edit_version"]
+        .as_u64()
+        .is_some_and(|saves| saves <= 1)
+}
+
+/// Whether a listed draft was made here and holds nothing else.
+pub(super) fn ours(row: &Value) -> bool {
+    row["name"] == NAME
+        && untouched(row)
+        && row["changes"]
+            .as_array()
+            .is_some_and(|rows| rows.len() <= 1 && rows.iter().all(|entry| entry["schema"] == LIST))
+}
+
+/// Only the author may close a draft. A plan asks without doing it.
+pub(super) async fn may_close(client: &Client, row: &Value) -> Result<bool, ApiError> {
+    let input = json!({"draft_id":row["draft_id"],"expected":row["edit_version"]});
+    match persist(async || client.plan("kraken.draft.discard", &input).await).await {
+        Ok(_) => Ok(true),
+        Err(error)
+            if matches!(
+                error.code,
+                ErrorCode::Forbidden | ErrorCode::NotFound | ErrorCode::Conflict
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Close our draft. It may have gone on since we last saw it, or somebody
+/// may have worked on it in Content. Then it stays.
 async fn discard(client: &Client, draft: &str) -> Result<(), ApiError> {
     let now: Value = read(client, "kraken.draft.get", json!({"draft_id":draft})).await?;
-    if !now["status"].is_string() || now["status"] == "discarded" {
+    let open = now["status"].is_string() && now["status"] != "discarded";
+    if !open || now["brief"]["source"] != SOURCE || !untouched(&now) {
         return Ok(());
     }
     let input = json!({"draft_id":draft,"expected":now["edit_version"]});
@@ -221,12 +282,14 @@ async fn discard(client: &Client, draft: &str) -> Result<(), ApiError> {
 
 /// A page that was closed halfway leaves a draft. The new change replaces it.
 /// The server keeps drafts of other people closed to us.
-async fn sweep(client: &Client) -> Result<(), ApiError> {
+/// So does one that waits for approval, if the person was told.
+async fn sweep(client: &Client, replaces: &[String]) -> Result<(), ApiError> {
     for row in drafts(client).await? {
-        if row["name"] != NAME {
+        let draft = text(&row["draft_id"]);
+        if !ours(&row) || (row["status"] != "editing" && !replaces.contains(&draft)) {
             continue;
         }
-        match discard(client, &text(&row["draft_id"])).await {
+        match discard(client, &draft).await {
             Err(error)
                 if !matches!(
                     error.code,
@@ -239,6 +302,52 @@ async fn sweep(client: &Client) -> Result<(), ApiError> {
         }
     }
     Ok(())
+}
+
+/// What an own draft changes, seen from the release that it began with.
+pub(super) async fn proposed(
+    client: &Client,
+    row: &Value,
+    now: &Published,
+) -> Result<Option<Change>, ApiError> {
+    let staged = &row["changes"][0];
+    if !staged.is_object() || staged["tombstone"] == true {
+        return Ok(None);
+    }
+    let draft: Value = read(
+        client,
+        "kraken.draft.get",
+        json!({"draft_id":row["draft_id"]}),
+    )
+    .await?;
+    let before = match draft["base"].as_str() {
+        None => Published::default(),
+        base if base == now.release.as_deref() => now.clone(),
+        Some(base) => match entries(client, base).await {
+            Ok([list, motd]) => Published {
+                list,
+                motd,
+                ..Published::default()
+            },
+            // An old release is not kept forever.
+            Err(error) if error.code == ErrorCode::NotFound => now.clone(),
+            Err(error) => return Err(error),
+        },
+    };
+    let pin = json!({"id":staged["id"],"revision":staged["revision"]});
+    let full: Value = read(client, "kraken.entry.get", pin).await?;
+    let after = Published {
+        list: Some(Entry {
+            id: text(&staged["id"]),
+            schema: LIST.into(),
+            version: VERSION,
+            revision: staged["revision"].as_u64().unwrap_or_default(),
+            payload: full["payload"].clone(),
+        }),
+        ..Published::default()
+    };
+    let change = before.difference(&after);
+    Ok((change != Change::default()).then_some(change))
 }
 
 async fn stage(
@@ -278,6 +387,7 @@ async fn stage(
 enum Round {
     Published(u64),
     Sent,
+    Confirm,
     /// The release changed under the draft, but not the entry itself.
     Again,
 }
@@ -307,7 +417,7 @@ async fn propose(
         result => result?,
     };
     if !plan.impact.approvals.is_empty() {
-        return Ok(Round::Sent);
+        return Ok(Round::Confirm);
     }
     let sender = client.clone().confirm(&plan.digest);
     let receipt = persist(async || {
@@ -364,6 +474,16 @@ async fn follow(client: &Client, generation: u64) -> Result<Done, Stop> {
     Err(Stop::Slow)
 }
 
+/// Look what became of a publication.
+async fn settle(client: &Client, order: &Order, generation: u64) -> Result<Done, Stop> {
+    let done = follow(client, generation).await?;
+    // The publication stands, so a failed look at the door is no failure.
+    if order.door && closed(client).await.unwrap_or_default() {
+        return Ok(Done::Closed);
+    }
+    Ok(done)
+}
+
 /// Do everything that the button promises.
 pub(super) async fn run(
     client: &Client,
@@ -371,46 +491,61 @@ pub(super) async fn run(
     mut say: impl FnMut(Step),
 ) -> Result<Done, Stop> {
     say(Step::Checking);
-    sweep(client).await?;
     if !installed(client).await? {
         write(client, "kraken.schema.install_builtins", json!({})).await?;
     }
-    let icon = match &order.picture {
-        Some(png) => {
-            say(Step::Picture);
-            let hash = blake3::hash(png).to_hex();
-            let path = format!("studio:textures/server/listing_{hash}.png");
-            let stored = persist(async || {
-                crate::kraken::register(client, &path, "listing.png", "texture", png.clone()).await
-            });
-            Some(stored.await?)
-        }
-        None => None,
+    // The library keeps every file, so nothing is stored for a change that
+    // turns out to be too late.
+    let picture = order.picture.as_ref().map(|png| {
+        let hash = blake3::hash(png).to_hex().to_string();
+        let path = format!("studio:textures/server/listing_{hash}.png");
+        (png, path, hash)
+    });
+    let icon = match &picture {
+        Some((_, path, hash)) => Some(json!({"path":path,"hash":hash})),
+        None => order.icon.clone(),
     };
     let change = Change {
         lines: order.lines.clone(),
         icon,
     };
     let mut last = None;
-    for _ in 0..ROUNDS {
+    for round in 0..ROUNDS {
         say(Step::Checking);
         let now = published(client).await?;
         if now.has(&change, order.seats) {
             say(Step::Waiting);
-            return follow(client, now.generation).await;
+            return settle(client, order, now.generation).await;
         }
         if now.pins() != order.seen {
             return Err(Stop::Changed);
         }
+        if round == 0
+            && let Some((png, path, _)) = &picture
+        {
+            say(Step::Picture);
+            let stored = persist(async || {
+                crate::kraken::register(client, path, "listing.png", "texture", png.to_vec()).await
+            });
+            stored.await.map_err(|error| match error.code {
+                // The library is full. Another try would not help.
+                ErrorCode::Conflict => Stop::Refused(error),
+                _ => error.into(),
+            })?;
+        }
         say(Step::Saving);
-        let input = json!({"environment":ENVIRONMENT,"name":NAME});
+        if round == 0 {
+            sweep(client, &order.replaces).await?;
+        }
+        let input = json!({"environment":ENVIRONMENT,"name":NAME,"brief":{"source":SOURCE}});
         let draft = text(&write(client, "kraken.draft.create", input).await?["draft_id"]);
         let payload = now.with(&change, order.seats);
         match propose(client, &draft, &now, payload, &mut say).await {
             Ok(Round::Published(generation)) => {
                 say(Step::Waiting);
-                return follow(client, generation).await;
+                return settle(client, order, generation).await;
             }
+            Ok(Round::Confirm) => return Ok(Done::Confirm { draft }),
             Ok(Round::Sent) => return Ok(Done::Sent { draft }),
             Ok(Round::Again) => discard(client, &draft).await?,
             Err(error) => {
