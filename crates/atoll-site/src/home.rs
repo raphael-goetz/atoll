@@ -81,7 +81,7 @@ fn Studio(single: bool) -> Element {
         section { id: "studio", class: "band",
             div { class: "wrap studio",
                 h2 { "Run it all from one web app" }
-                p { "See what needs you, make a game and fly through your maps in 3D." }
+                p { "See what needs your attention, make a game and fly through your maps in 3D." }
                 figure {
                     div { class: if single { "shots full" } else { "shots" },
                         for (index, (file, alt)) in SHOTS.into_iter().enumerate() {
@@ -111,7 +111,7 @@ fn Make() -> Element {
         (
             Picture::Arena,
             "Make a game",
-            "Start from a template and set your own rules. Bots have to finish a round before you can open the game to players.",
+            "Start from a template and set your own rules. Test bots have to finish a round before you can open the game to players.",
         ),
         (
             Picture::Survival,
@@ -156,7 +156,7 @@ fn GhostHouse() -> Element {
                 div {
                     h2 { "Ghost House" }
                     p { "Match each coloured key to its lock and get out before the last heartbeat. Go in alone and the house hunts you. It can hear a key turn from farther away than it can hear you run." }
-                    p { class: "origin", "Its rules are written with the same game SDK you can use for yours." }
+                    p { class: "origin", "Its rules are written in Rust, with the same toolkit you can use for yours." }
                 }
             }
         }
@@ -169,11 +169,11 @@ fn Machine(single: bool) -> Element {
     rsx! {
         section { id: "numbers", class: "wrap machine",
             h2 { "Small enough for one machine" }
-            p { "Every spare Java server needs its own memory, even when nobody plays." }
+            p { "Each Java server you keep ready needs its own memory, even when nobody plays." }
             div { class: "split results",
                 figure { class: "chart",
                     figcaption { "The same {COMPARISON_BOTS} bots, less than half the processor time" }
-                    p { class: "note", "CPU time per bot per second, including the proxy" }
+                    p { class: "note", "CPU time per bot per second, including the proxy. Less is better." }
                     dl {
                         for (name, time, series) in [("Atoll", ATOLL_MS, "atoll"), ("Paper with Velocity", PAPER_MS, "paper")] {
                             div { key: "{name}",
@@ -192,7 +192,7 @@ fn Machine(single: bool) -> Element {
                 }
                 div { class: "load", id: "load",
                     h3 { "With {PLAYERS} bots" }
-                    p { "A desktop ran a lobby, {ARENAS} and a survival server for {LOAD_TIME}." }
+                    p { "One desktop computer ran a lobby, {ARENAS} and a survival server for {LOAD_TIME}." }
                     dl {
                         div { dt { "CPU threads" } dd { "{CPU_THREADS}" } }
                         div { dt { "GiB of memory" } dd { "{memory}" } }
@@ -225,14 +225,14 @@ fn Status(has_repository: bool) -> Element {
         section { class: "band", id: "status",
             div { class: "wrap status",
                 h2 { "Where it stands" }
-                p { "No community has run Atoll yet." }
+                p { "Atoll is at an early stage, called pre-alpha. No community has run it yet." }
                 div { class: "split",
                     div {
                         h3 { "Works today" }
                         ul {
                             li { "Host on Linux or macOS." }
                             li { "Join with Java Edition {JAVA} only." }
-                            li { "Keep parties on the same team." }
+                            li { "Keep a party of friends on the same team." }
                         }
                     }
                     div {
@@ -256,7 +256,7 @@ fn Status(has_repository: bool) -> Element {
 #[component]
 fn Questions() -> Element {
     let assistant = format!(
-        "{ASSISTANT_NAME}, the AI assistant in Studio, is off by default and needs your own AI provider. It can draft items, mobs and menus, but we have only tested it with a scripted stand-in for the AI. It can’t approve changes or ban players."
+        "{ASSISTANT_NAME}, the AI assistant in Studio, is off by default and needs your own AI provider. It can draft items, mobs and menus, but we have only tested it with prepared answers, not with a real AI. It can’t approve changes or ban players."
     );
     let questions = [
         (
@@ -265,7 +265,7 @@ fn Questions() -> Element {
         ),
         (
             "Do I have to write code?",
-            "Templates need no code. For new rules, write Rust.",
+            "Not for a game from a template. New rules are written in Rust, a programming language.",
         ),
         ("What can the AI do?", assistant.as_str()),
     ];
