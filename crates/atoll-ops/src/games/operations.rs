@@ -675,6 +675,9 @@ impl Mutation for Scaffold {
                         .collect::<std::collections::BTreeSet<_>>(),
                     "manifest_digest": hash(manifest)?,
                     "manifest": manifest,
+                    // The manifest names the entry of the game only by its
+                    // digest. This tells which of its fields change.
+                    "entry": staged.generated.game,
                     "map_release": planned_release(
                         tx,
                         ctx,
@@ -1264,6 +1267,9 @@ struct GameView {
     pushed: bool,
     /// Open draft with changes that players do not see.
     draft_id: Option<DraftId>,
+    /// Whether the caller wrote that draft. Before its approval, only the same
+    /// account with the same credential can change, submit or publish it.
+    draft_own: Option<bool>,
     /// Problems of the saved definition, by entry and field.
     problems: Vec<Issue>,
     /// What a test would be evidence for now.
@@ -1415,6 +1421,15 @@ fn view(ctx: &Context, tx: &impl ReadTransaction, input: GameRef) -> Result<Game
         })
         .collect();
     let draft_id = open_draft(&cms, Some(&known))?;
+    let draft_own = draft_id
+        .map(|id| {
+            let draft = cms.draft(id)?;
+            Ok::<_, ApiError>(
+                kraken::actor(ctx)
+                    .is_ok_and(|by| (by.account, by.agent) == (draft.author, draft.agent)),
+            )
+        })
+        .transpose()?;
     let mut values = known.values;
     let (problems, candidate) = match state {
         Ok(now) => {
@@ -1426,6 +1441,7 @@ fn view(ctx: &Context, tx: &impl ReadTransaction, input: GameRef) -> Result<Game
     Ok(GameView {
         key: input.key,
         draft_id,
+        draft_own,
         name: known.name,
         template: known.template,
         values,

@@ -602,7 +602,16 @@ async fn a_later_launch_and_rollback_reuse_the_route_and_do_not_need_old_timelin
     assert_eq!(group["rollout"]["status"], "completed");
     let queue = f.queue().await;
     assert_eq!(queue["policy"]["rooms"].as_array().unwrap().len(), 1);
-    assert_eq!(queue["policy"]["rooms"][0]["matchmaking"]["seed"], 42);
+    let room = &queue["policy"]["rooms"][0];
+    assert_eq!(room["matchmaking"]["seed"], 42);
+    assert_eq!(
+        (
+            &room["minimum"],
+            &room["capacity"],
+            &room["countdown_seconds"]
+        ),
+        (&json!(3), &json!(4), &json!(9))
+    );
 }
 
 #[tokio::test]
@@ -671,6 +680,62 @@ async fn stale_or_failed_launch_leaves_neither_a_template_nor_a_room() {
     assert_eq!(f.queue().await, queues);
     assert_eq!(f.read("template.list", network).await, before);
     assert_eq!(f.groups().await.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_new_version_opens_for_people_in_line_and_leaves_their_room_alone() {
+    use atoll_control::{admission::Authority, queues::Entrance};
+
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    let key = json!({"key":"hill"});
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    f.change("game.publish", key.clone()).await;
+    let launched = f.change(LAUNCH, json!({"key":"hill","replicas":0})).await;
+    let mut queue = f.queue().await;
+    let room = &mut queue["policy"]["rooms"][0];
+    for (field, value) in [
+        ("minimum", 3),
+        ("shorten_at", 4),
+        ("countdown_seconds", 30),
+        ("short_seconds", 5),
+    ] {
+        room[field] = json!(value);
+    }
+    f.change(
+        "queue.settings.set",
+        json!({
+            "network_id":f.network(),"expected_revision":queue["revision"],"policy":queue["policy"]
+        }),
+    )
+    .await;
+    let queue = f.queue().await;
+    let network = serde_json::from_value(f.network()).unwrap();
+    let group = serde_json::from_value(launched["group_id"].clone()).unwrap();
+    let player = crate::control::holding_player(&f.store, network, "Early");
+    Authority::managed(f.store.clone(), network)
+        .enqueue_at(player, &Entrance::Menu { group }, &[], Default::default())
+        .unwrap();
+
+    f.change("game.scaffold", capture(json!({"numbers":{"target":5}})))
+        .await;
+    f.test("hill").await;
+    let second = f.change("game.publish", key.clone()).await;
+    let next = f.change(LAUNCH, key.clone()).await;
+    assert_eq!(next["release_id"], second["release_id"]);
+    assert_eq!(f.queue().await, queue);
+
+    // Another number of places is another room, so nobody may be in line.
+    f.change(
+        "game.scaffold",
+        capture(json!({"numbers":{"target":5},"teams":{"red":3,"blue":3}})),
+    )
+    .await;
+    f.test("hill").await;
+    f.change("game.publish", key.clone()).await;
+    assert_eq!(f.refused(LAUNCH, key).await.code, ErrorCode::Conflict);
 }
 
 #[tokio::test]

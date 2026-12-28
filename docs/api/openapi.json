@@ -16333,6 +16333,13 @@
             ],
             "description": "Open draft with changes that players do not see."
           },
+          "draft_own": {
+            "description": "Whether the caller wrote that draft. Before its approval, only the same\naccount with the same credential can change, submit or publish it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "entries": {
             "description": "Entries of the game and all it uses.",
             "items": {
@@ -16432,6 +16439,7 @@
           "component",
           "pushed",
           "draft_id",
+          "draft_own",
           "problems",
           "candidate",
           "releasable",
@@ -16528,7 +16536,7 @@
               }
             ],
             "default": null,
-            "description": "Waiting room settings within the published player bounds."
+            "description": "Waiting room settings within the published player bounds. A value that is\nleft out stays as it is in the room, or is that of the game in a new room."
           },
           "secrets": {
             "description": "Requested secret names to grant to this revision. Omit to grant none.",
