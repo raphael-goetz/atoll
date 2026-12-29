@@ -1,7 +1,7 @@
 //! Mortised beams, a moving pool of lamplight and the treasures on display.
 
 use super::{Layout, Picture, art, window};
-use atoll_tide::{Frame, GLOW, Rng, ease::wave, ink::*};
+use atoll_tide::{Frame, GLOW, Rng, bayer, ease::wave, ink::*};
 
 pub(super) fn draw(f: &mut Frame, l: Layout, t: f32, keepsake: &Picture, distance: f32) {
     let cx = f.w() / 2;
@@ -15,9 +15,11 @@ pub(super) fn draw(f: &mut Frame, l: Layout, t: f32, keepsake: &Picture, distanc
     let lamp_x = if l.stacked { 21 } else { l.grid.x - 34 };
     let sway = (wave(t, 4.7) * 6.).round() as i32;
     wall(f, y, base, post);
-    floor(f, base, cx, sway);
+    let lamp_y = l.grid.y - 11;
+    spill(f, lamp_x + sway, lamp_y - 10, sway, base);
+    floor(f, l, base, cx, sway);
     if !l.small && !l.stacked {
-        tools(f, l.grid.right() + 14, l.grid.y + 1);
+        tools(f, l.grid.right() + 9, l.grid.y + 1);
     }
     let cabinet = if l.stacked {
         l.grid.x - 42
@@ -31,22 +33,49 @@ pub(super) fn draw(f: &mut Frame, l: Layout, t: f32, keepsake: &Picture, distanc
     if distance == 0. {
         window::draw(f, l, t);
     }
-    let table = if l.stacked { f.w() + 34 } else { f.w() - 51 };
+    let table = if l.stacked { f.w() + 34 } else { f.w() - 57 };
     f.draw(&art::BENCH, table, base + 3);
     if !l.stacked {
-        dragon(f, table - 18, base - 29, t);
+        dragon(f, table - 15, base - 29, t);
         if keepsake != &Picture::EMPTY {
             display(f, table + 8, base - 29, keepsake);
         }
     } else if keepsake != &Picture::EMPTY {
         display(f, cx - 14, l.pots.bottom() + 23, keepsake);
     }
-    let lamp_y = l.grid.y - 11;
     lamp(f, lamp_x, lamp_y, sway, t);
-    f.lamp(cx + sway, base + 10, 147, 176);
-    f.lamp(l.customer, l.feet - 38, 68, 101);
-    f.lamp(l.artist, l.feet - 40, 67, 113);
-    f.lamp(cabinet + 10, base - 92, 122, 85);
+    f.lamp(cx + sway, base + 10, 116, 179);
+    f.lamp(l.customer, l.feet - 38, 58, 143);
+    f.lamp(l.artist, l.feet - 40, 56, 120);
+    f.lamp(cabinet + 10, base - 92, 99, 99);
+    f.lamp(table - 10, base - 42, 55, 109);
+}
+
+// Warm the plaster in distinct ink bands. The cast light below also
+// reaches the furniture and follows the swing of the lantern.
+fn spill(f: &mut Frame, x: i32, y: i32, sway: i32, base: i32) {
+    let w = f.w();
+    for j in (y - 7).max(0)..base {
+        let depth = j - y;
+        let half = 12 + depth * 2 / 3;
+        let center = x + sway * depth / 50;
+        let row = f.row(j);
+        for i in (center - half).max(0)..=(center + half).min(w - 1) {
+            let edge = (i - center).abs() * 32 / half;
+            let light = 112 - depth / 2 - edge * 2 + i32::from(bayer(i, j)) / 2;
+            let pixel = &mut row[i as usize];
+            *pixel = match (*pixel, light) {
+                (INDIGO_1, 84..) => RED_2,
+                (INDIGO_1, 65..) => PINK_3,
+                (INDIGO_1, 50..) => PINK_2,
+                (INDIGO_1, 32..) => VIOLET_2,
+                (VIOLET_3, 43..) => MAGENTA_2,
+                (RED_1, 42..) => RED_2,
+                (RED_2, 50..) => RED_3,
+                _ => *pixel,
+            };
+        }
+    }
 }
 
 fn wall(f: &mut Frame, y: i32, base: i32, post: i32) {
@@ -104,7 +133,7 @@ fn wall(f: &mut Frame, y: i32, base: i32, post: i32) {
     f.rect(0, base - 2, w, 1, PINK_2);
 }
 
-fn floor(f: &mut Frame, base: i32, cx: i32, sway: i32) {
+fn floor(f: &mut Frame, l: Layout, base: i32, cx: i32, sway: i32) {
     let mut rng = Rng::new(88);
     let w = f.w();
     let mut y = base;
@@ -135,8 +164,11 @@ fn floor(f: &mut Frame, base: i32, cx: i32, sway: i32) {
                     126..168 => [PINK_1, PINK_3, RED_3],
                     _ => [VIOLET_1, PINK_2, PINK_3],
                 };
-                let shadow = (46..=57).contains(&proj.abs()) && j >= base + 12
-                    || (78..=104).contains(&proj.abs()) && j >= base + 12;
+                let caster = offset * 100 / (100 + j - l.feet);
+                let shadow = j > l.feet
+                    && ((caster + cx - l.artist).abs() < 15
+                        || (caster + cx - l.customer).abs() < 14
+                        || !l.stacked && (caster.abs() - l.grid.w / 3 - 7).abs() < 7);
                 *pixel = if shadow {
                     if j == y { VIOLET_1 } else { VIOLET_2 }
                 } else {
@@ -177,6 +209,23 @@ fn display(f: &mut Frame, cx: i32, y: i32, p: &Picture) {
 
 fn lamp(f: &mut Frame, x: i32, y: i32, sway: i32, t: f32) {
     let tx = x + sway;
+    let w = f.w();
+    let heat = [
+        GOLD_2, GOLD_1, ORANGE_3, ORANGE_2, RED_4, RED_3, RED_2, PINK_2,
+    ];
+    for j in (y - 44).max(0)..(y + 24).min(f.h()) {
+        let row = f.row(j);
+        for i in (tx - 35).max(0)..(tx + 36).min(w) {
+            let radius = ((i - tx).pow(2) + (j - y + 10).pow(2)) as f32;
+            let band = (radius.sqrt() + f32::from(bayer(i, j)) * 0.13) as usize / 4;
+            if let Some(&c) = heat.get(band) {
+                let pixel = &mut row[i as usize];
+                if band < 6 || matches!(*pixel, INDIGO_1 | VIOLET_1 | PINK_1 | RED_1 | VIOLET_2) {
+                    *pixel = c;
+                }
+            }
+        }
+    }
     for dx in [-1, 0, 1] {
         f.line(
             x + dx,
@@ -186,12 +235,16 @@ fn lamp(f: &mut Frame, x: i32, y: i32, sway: i32, t: f32) {
             if dx == 0 { ORANGE_2 } else { RED_1 },
         );
     }
-    for (r, c) in [(28, PINK_2), (23, RED_2), (18, RED_3), (14, ORANGE_2)] {
-        f.disc(tx, y - 10, r, c);
+    for j in (0..y - 28).step_by(6) {
+        let u = x + sway * j / (y - 27).max(1);
+        f.rect(u - 2, j, 5, 4, RED_1);
+        f.rect(u - 1, j + 1, 3, 2, PINK_1);
+        f.rect(u - 2, j, 4, 1, ORANGE_2);
+        f.set(u - 2, j + 1, ORANGE_3);
     }
     f.draw(&art::LAMP, tx, y);
-    f.lamp(tx, y - 8, 96, (235. + wave(t, 1.8) * 16.) as u8);
-    f.beam(tx, y - 10, 1.57 - sway as f32 * 0.024, 0.61, 155, 134);
+    f.lamp(tx, y - 8, 74, (235. + wave(t, 1.8) * 16.) as u8);
+    f.beam(tx, y - 10, 1.57 - sway as f32 * 0.024, 0.61, 94, 132);
     let mut rng = Rng::new(271);
     for _ in 0..36 {
         let period = rng.range(4, 10) as f32;
