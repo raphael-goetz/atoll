@@ -62,9 +62,13 @@ fn inspect_html(
     issues: &mut Vec<String>,
 ) {
     let root = config.and_then(|c| c.site_path().ok());
-    let mut loader = (page == Page::Home.file())
-        .then(|| crate::program::loader(files))
-        .flatten();
+    let mut loader = if page == Page::Home.file() {
+        crate::program::loader(files)
+    } else if page.starts_with("docs/") {
+        crate::program::reader(files)
+    } else {
+        None
+    };
     for tag in tags(html) {
         if loader.as_deref() == Some(tag) {
             loader = None;
@@ -72,7 +76,7 @@ fn inspect_html(
         }
         if tag.starts_with("script") || tag.starts_with("style") || tag.contains(" style=") {
             issues.push(format!(
-                "{page} must use the shared stylesheet and only the generated home page module."
+                "{page} must use shared stylesheets and only its generated module."
             ));
         }
         let external_link = tag.starts_with("a ");
@@ -161,7 +165,7 @@ fn inspect_html(
         }
     }
     if loader.is_some() {
-        issues.push("The voyage module is missing from the home page.".into());
+        issues.push(format!("The generated module is missing from {page}."));
     }
 }
 

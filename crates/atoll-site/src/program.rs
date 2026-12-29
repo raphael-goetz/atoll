@@ -97,16 +97,25 @@ fn install(files: &mut Files, dir: &Path) -> Result<()> {
             "expected one {prefix}*.wasm asset"
         );
     }
-    reader(files).context("expected one guide reader module")?;
+    let guide = reader(files).context("expected one guide reader module")?;
     let script = loader(files).context("expected one controls module and one renderer")?;
     let home = files.get_mut("index.html").context("missing front page")?;
-    let mut html = String::from_utf8(std::mem::take(home))?;
+    append_module(home, &script)?;
+    for (name, bytes) in files {
+        if name.starts_with("docs/") && name.ends_with(".html") {
+            append_module(bytes, &guide).with_context(|| format!("adding reader to {name}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn append_module(bytes: &mut Vec<u8>, script: &str) -> Result<()> {
+    let mut html = String::from_utf8(std::mem::take(bytes))?;
     let end = html
         .rfind("</body>")
-        .context("front page has no closing body tag")?;
-    // The eager first picture precedes this low-priority, deferred module.
+        .context("page has no closing body tag")?;
     html.insert_str(end, &format!("<{script}></script>"));
-    *home = html.into_bytes();
+    *bytes = html.into_bytes();
     Ok(())
 }
 
@@ -141,6 +150,9 @@ mod tests {
             dir.path().join(format!("reader-{}.wasm", "f".repeat(64))),
             b"\0asm",
         )?;
+        for page in ["docs/index.html", "docs/restart.html", "press.html"] {
+            files.insert(page.into(), b"<body></body>".to_vec());
+        }
         install(&mut files, dir.path())?;
         let integrity = STANDARD.encode(Sha384::digest(b"guide"));
         assert_eq!(
@@ -151,6 +163,13 @@ mod tests {
         );
         let home = std::str::from_utf8(&files["index.html"])?;
         assert!(!home.contains(&guide));
+        for page in ["docs/index.html", "docs/restart.html"] {
+            assert_eq!(
+                std::str::from_utf8(&files[page])?,
+                format!("<body><{}></script></body>", reader(&files).unwrap())
+            );
+        }
+        assert_eq!(files["press.html"], b"<body></body>");
         assert!(home.contains(&format!(
             "</picture><script type=\"module\" src=\"voyage/{tools}\""
         )));

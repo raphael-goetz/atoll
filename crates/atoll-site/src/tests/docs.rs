@@ -172,6 +172,31 @@ fn a_broken_guide_link_or_remote_picture_blocks_installation() -> Result<()> {
 }
 
 #[test]
+fn each_guide_page_loads_only_its_own_verified_reader() {
+    let mut files = export::Files::from([
+        ("index.html".into(), Vec::new()),
+        ("site.css".into(), Vec::new()),
+        (
+            format!("voyage/reader-{}.js", "a".repeat(64)),
+            b"reader".to_vec(),
+        ),
+    ]);
+    let reader = crate::program::reader(&files).unwrap();
+    let tag = format!("<{reader}></script>");
+    for (html, valid) in [
+        (tag.clone(), true),
+        (String::new(), false),
+        (tag.repeat(2), false),
+        (tag.replace("sha384-", "sha384-bad"), false),
+    ] {
+        files.insert("docs/index.html".into(), html.into_bytes());
+        let mut issues = Vec::new();
+        audit::inspect(&files, None, &mut issues);
+        assert_eq!(issues.is_empty(), valid, "{issues:?}");
+    }
+}
+
+#[test]
 fn the_guide_budget_applies_before_installation() {
     let files = export::Files::from([
         ("index.html".into(), Vec::new()),
