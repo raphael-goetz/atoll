@@ -93,13 +93,13 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
         ]
     );
     assert_eq!(home.matches("aria-live=\"polite\"").count(), 2);
-    assert_eq!(home.matches("data-copy=\"").count(), 2);
+    assert_eq!(home.matches("data-copy=\"").count(), 1);
     assert_eq!(home.matches("data-step=\"").count(), 6);
     assert!(home.contains("data-search") && home.contains("data-paint"));
     assert!(home.contains("data-view=\"title\"") && !home.contains("<canvas"));
     assert_eq!(home.matches("data-variant=\"game\"").count(), 3);
     assert!(home.contains("<header") && home.contains("<nav") && home.contains("<footer"));
-    assert!(home.contains(READY) && home.contains("atoll up --friends"));
+    assert!(home.contains(READY) && home.contains("--friends"));
     for file in [
         "index.html",
         "preview.html",
@@ -161,7 +161,7 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
         .0;
     assert!(load.contains(&format!("{PLAYERS} bots")));
     assert!(press.contains(&format!("With {PLAYERS} bots")));
-    assert!(home.contains(&format!("The same {COMPARISON_BOTS} bots")));
+    assert!(home.contains(&format!("A separate test with {COMPARISON_BOTS} bots")));
     {
         let shots = attributes(&press, "src=\"")
             .filter(|file| file.ends_with(".webp"))
@@ -258,7 +258,7 @@ fn press_kit_offers_the_current_network() -> Result<()> {
 #[test]
 fn chart_uses_the_same_scale_and_load_figures_include_their_units() {
     let html = page::render(Page::Home, None, None).unwrap();
-    assert!(html.contains("CPU time per bot per second, including the proxy."));
+    assert!(html.contains("CPU time per bot per second, including each proxy. Lower is better."));
     assert!(html.contains(&format!(
         "One round with bots in flat worlds on a desktop computer, {COMPARISON_DATE}. With {FEWER_BOTS} bots the gap was smaller."
     )));
@@ -405,6 +405,24 @@ fn configure(dir: &Path, content: &str) -> Result<config::Publish> {
 }
 
 #[test]
+fn the_copyable_build_is_the_readme_quickstart() -> Result<()> {
+    let html = page::render(Page::Home, None, None)?;
+    let build = html
+        .split_once("<code id=\"fetch-source\">")
+        .unwrap()
+        .1
+        .split_once("</code>")
+        .unwrap()
+        .0;
+    let readme = fs::read_to_string(root().join("README.md"))?;
+    assert_eq!(build.lines().count(), 5);
+    assert!(readme.contains(&format!("\n{build}\n")));
+    assert!(html.contains("at least 12 characters") && html.contains("http://127.0.0.1:8080/"));
+    assert!(html.contains("127.0.0.1:25565") && html.contains("<code>owner</code>"));
+    Ok(())
+}
+
+#[test]
 fn repository_customizes_both_buttons_footer_and_build_command_independently_of_the_invitation()
 -> Result<()> {
     let tmp = tempdir()?;
@@ -432,7 +450,7 @@ fn repository_customizes_both_buttons_footer_and_build_command_independently_of_
             };
             assert_eq!(home.matches(&format!("href=\"{address}\"")).count(), 3);
             assert!(!actions.contains(address));
-            assert!(home.contains("git clone") && home.contains("cargo xtask dist"));
+            assert!(home.contains("git clone") && home.contains("cargo run --locked -p atoll -- up"));
             assert_eq!(home.matches(address).count(), 4);
             assert!(home.contains("build from source"));
             let press = page::render(Page::Press, Some(&config), None)?;

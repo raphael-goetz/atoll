@@ -20,8 +20,8 @@ pub(super) fn measurements(single: bool) -> Element {
             div { class: "pair",
                 {view("deep", "half", "scroll")}
                 figure { class: "comparison stack",
-                    h3 { "The same {COMPARISON_BOTS} bots, two networks" }
-                    figcaption { "CPU time per bot per second, including the proxy. Less is better." }
+                    h3 { "A separate test with {COMPARISON_BOTS} bots" }
+                    figcaption { "CPU time per bot per second, including each proxy. Lower is better." }
                     dl {
                         for (name, time, series) in [("Atoll", ATOLL_MS, "atoll"), ("Paper with Velocity", PAPER_MS, "paper")] {
                             div {
@@ -87,11 +87,17 @@ fn entry(look: u8, name: &str) -> Element {
 }
 
 pub(super) fn dawn(repo: &str) -> Element {
-    // Configured HTTPS URLs may contain shell metacharacters. A quoted
-    // argument and an explicit destination keep the commands independent of
-    // both the project name and the user's shell expansions.
-    let quoted = repo.replace('\'', "'\\''");
-    let build = format!("git clone '{quoted}' atoll\ncd atoll\ncargo xtask dist");
+    // The default clone command must match the README verbatim. Quote a
+    // configured URL for the shell and keep its destination independent of its name.
+    let clone = if repo == crate::page::REPOSITORY {
+        format!("git clone {repo}")
+    } else {
+        let quoted = repo.replace('\'', "'\\''");
+        format!("git clone '{quoted}' atoll")
+    };
+    let build = format!(
+        "{clone}\ncd atoll\ncargo xtask studio\ncargo xtask games\ncargo run --locked -p atoll -- up"
+    );
     rsx! {
         section { class: "wide stop", id: "build",
             div { class: "ground panel",
@@ -99,14 +105,13 @@ pub(super) fn dawn(repo: &str) -> Element {
                 {figure("chest")}
                 div { class: "stack",
                     h2 { "Build and start Atoll" }
-                    p { "With Git and Rust on Linux or macOS, build an archive for your computer." }
+                    p { "With Git and Rust on Linux or macOS, run these commands in a terminal. The first build takes a while." }
                     {command("fetch-source", &build)}
                     p {
-                        "Check the archive in " code { "target/dist" } " against its "
-                        code { ".sha256" } " file. Unpack it and run this in the new folder."
+                        "Choose a Studio password of at least 12 characters. Keep the terminal open. Sign in as "
+                        code { "owner" } " at " code { "http://127.0.0.1:8080/" } ". In Java Edition {JAVA}, join "
+                        code { "127.0.0.1:25565" } "."
                     }
-                    {command("start-atoll", "./atoll up")}
-                    p { "Choose your Studio password, then join " code { "127.0.0.1:25565" } " in Java Edition {JAVA}." }
                 }
             }
             {questions()}
@@ -173,7 +178,7 @@ fn questions() -> Element {
         ),
         (
             "How do friends join?",
-            "Restart with ./atoll up --friends to let people on your home network join. For friends elsewhere, you’ll also need to set up your router.",
+            "Add --friends to the last command to let people on your home network join. For friends elsewhere, you’ll also need to set up your router.",
         ),
         (
             "Are backups automatic?",
