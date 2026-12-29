@@ -7,8 +7,10 @@
 mod grid;
 pub(super) mod hologram;
 mod item;
+mod kit;
 pub(in crate::kraken) mod menu;
 pub(super) mod npc;
+mod stack;
 
 use atoll_content::rich_text::Template;
 use dioxus::prelude::*;
@@ -49,13 +51,12 @@ pub(super) struct Kind {
     pub technical: &'static [&'static str],
 }
 
-pub(super) const KINDS: &[Kind] = &[item::KIND, npc::KIND, hologram::KIND, menu::KIND];
+pub(super) const KINDS: &[Kind] = &[item::KIND, npc::KIND, hologram::KIND, menu::KIND, kit::KIND];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
 #[cfg(test)]
 const WAITING: &[&str] = &[
     // The grids.
-    "atoll.kit",
     "atoll.reward",
     // The world.
     "atoll.block",

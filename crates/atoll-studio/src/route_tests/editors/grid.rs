@@ -121,3 +121,157 @@ async fn a_new_guide_opens_the_chosen_menu_without_a_pasted_id() {
     desk.publish().await;
     desk.server.abort();
 }
+
+#[tokio::test]
+async fn a_kit_keeps_stack_identity_and_rejects_equipment_and_size_that_do_not_fit() {
+    let desk = desk().await;
+    let (mut dom, history) = desk.mount(&desk.library());
+    let html = create(&mut dom, &history, "kit", "Travel").await;
+    assert_control_references(&html);
+    assert!(html.contains("Armour and off hand") && html.contains("Hotbar"));
+    assert!(!html.contains("kitentry_") && !html.contains("Cooldown seconds"));
+    let first = desk.made("atoll.kit").await;
+    let mut expected = first["payload"]["entries"][0].clone();
+    let quantity = at("/entries/0/quantity");
+    saved(&mut dom, "the limit of the first stack", |html| {
+        html.contains("Up to 64 in one stack.")
+    })
+    .await;
+    select(&mut dom, &quantity, "3");
+    interact(&mut dom, "kr-move-cell", None);
+    interact(&mut dom, "kr-cell-36", None);
+    assert!(dioxus::ssr::render(&dom).contains("Only one item fits here"));
+    select(&mut dom, &quantity, "1");
+    interact(&mut dom, "kr-move-cell", None);
+    interact(&mut dom, "kr-cell-40", None);
+    assert!(dioxus::ssr::render(&dom).contains("Check its equipment slot"));
+    select(&mut dom, &quantity, "3");
+    interact(&mut dom, "kr-move-cell", None);
+    interact(&mut dom, "kr-cell-9", None);
+    select(&mut dom, "kr-inventory-size", "9");
+    assert!(dioxus::ssr::render(&dom).contains("kr-cell-9"));
+    interact(&mut dom, "kr-move-cell", None);
+    interact(&mut dom, "kr-cell-2", None);
+    select(&mut dom, "kr-inventory-size", "9");
+    select(&mut dom, "kr-wait", "300");
+    saved(
+        &mut dom,
+        "only nine carried slots and a five minute wait",
+        |html| {
+            html.contains("Hotbar slot 3")
+                && !html.contains("kr-cell-9")
+                && html.contains("clears it on restart")
+        },
+    )
+    .await;
+    let kit = desk.made("atoll.kit").await;
+    expected["quantity"] = json!(3);
+    expected["slot"] = json!(2);
+    assert_eq!(kit["payload"]["inventory_slots"], 9);
+    assert_eq!(kit["payload"]["entries"], json!([expected]));
+    assert_eq!(kit["payload"]["cooldown_seconds"], 300);
+
+    select(&mut dom, "kr-wait", "own");
+    interact(&mut dom, &at("/cooldown_seconds"), Some("42"));
+    saved(&mut dom, "a custom wait", |html| {
+        html.contains("Waiting time")
+    })
+    .await;
+    assert_eq!(
+        desk.made("atoll.kit").await["payload"]["cooldown_seconds"],
+        42
+    );
+    select(&mut dom, "kr-wait", "now");
+    saved(&mut dom, "no waiting time", |html| {
+        !html.contains("Waiting time")
+    })
+    .await;
+    assert!(
+        desk.made("atoll.kit").await["payload"]
+            .get("cooldown_seconds")
+            .is_none()
+    );
+    drop(dom);
+    desk.publish().await;
+    desk.server.abort();
+}
+
+#[tokio::test]
+async fn the_right_hat_and_shield_can_be_equipped_in_a_saved_kit() {
+    let desk = desk().await;
+    let staff = &desk.staff;
+    let draft = change(
+        staff,
+        "kraken.draft.create",
+        json!({"environment":"dev","name":"Travel"}),
+    )
+    .await;
+    let draft = draft["draft_id"].as_str().unwrap();
+    let add = async |expected: u64, key: &str, schema: &str, payload: Value| {
+        change(staff,"kraken.draft.add",json!({
+            "draft_id":draft,"expected":expected,"key":key,"schema":schema,"version":1,"payload":payload
+        })).await["entry_id"].as_str().unwrap().to_owned()
+    };
+    let hat = add(
+        0,
+        "travel:cap",
+        "atoll.item",
+        json!({
+            "display_name":[{"text":"Cap"}],"material":"minecraft:leather_helmet",
+            "components":{"equippable":{"slot":"head"}}
+        }),
+    )
+    .await;
+    let shield = add(
+        1,
+        "travel:buckler",
+        "atoll.item",
+        json!({
+            "display_name":[{"text":"Buckler"}],"material":"minecraft:shield",
+            "components":{"equippable":{"slot":"off_hand"}}
+        }),
+    )
+    .await;
+    let original =
+        json!({"id":"kitentry_01J00000000000000000000001","item":hat,"slot":0,"quantity":1});
+    let kit = add(
+        2,
+        "travel:kit",
+        "atoll.kit",
+        json!({"inventory_slots":1,"entries":[original]}),
+    )
+    .await;
+    let (mut dom, _history) = desk.mount(&format!(
+        "/operations/kraken?network={}&screen=entry&entry={kit}&draft={draft}",
+        desk.network
+    ));
+    settle(&mut dom, "the hat and its stack limit", |html| {
+        html.contains("One item per stack.")
+    })
+    .await;
+    interact(&mut dom, "kr-move-cell", None);
+    interact(&mut dom, "kr-cell-36", None);
+    saved(&mut dom, "the hat equipped", |html| {
+        html.contains("One item goes in this slot.")
+    })
+    .await;
+    interact(&mut dom, "kr-cell-40", None);
+    interact(&mut dom, "kr-stack-item", None);
+    interact(&mut dom, "kr-stack-pick-0", None);
+    saved(&mut dom, "the shield equipped", |html| {
+        html.contains("One item goes in this slot.") && html.contains("Buckler")
+    })
+    .await;
+    let kit = desk.made("atoll.kit").await;
+    let rows = kit["payload"]["entries"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["id"], original["id"]);
+    assert_eq!(rows[0]["slot"], "head");
+    assert_eq!(rows[0]["item"], hat);
+    assert_ne!(rows[0]["id"], rows[1]["id"]);
+    assert_eq!(rows[1]["slot"], "off_hand");
+    assert_eq!(rows[1]["item"], shield);
+    drop(dom);
+    desk.publish().await;
+    desk.server.abort();
+}
