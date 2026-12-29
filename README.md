@@ -27,8 +27,6 @@ its folder:
 From source, run `cargo xtask studio` and `cargo xtask games` once, then
 `cargo run -p atoll -- up` from the repository root. The development build reads
 `target/studio`.
-See also [what we
-measured](docs/architecture/benchmarks.md#the-network).
 
 1. Choose a password for Studio when the first start asks for it. It worked if
    you read `Atoll is ready.`
@@ -51,7 +49,8 @@ folder `~/.atoll/control` private.
 scripts and tests without Minecraft accounts. [Connect an
 agent](docs/architecture/ai.md) shows how AI clients use the same operations.
 
-See the [end-to-end test and idle memory
+[What we measured](docs/architecture/benchmarks.md#the-network) says how
+many players one machine held. See also the [end-to-end test and idle memory
 measurement](docs/development/ci.md#one-command-network).
 
 Try `cargo run -p atoll -- system info` to call the first [registered operation](docs/architecture/operations.md).
