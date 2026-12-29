@@ -61,7 +61,8 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
     let sites = [6, 7, 8].map(|i| map.island(i));
     let pointer = lamp.trail.iter().any(|e| e.1 > 0.0);
     let far = focus[6..].iter().copied().fold(0.0_f32, f32::max);
-    let margin = (smooth(far) * 44.0) as i32;
+    let margin = (smooth(far) * 50.0) as i32;
+    let selected = focus[6..].iter().position(|&n| n == far && far > 0.0);
     for y in (0..f.h()).step_by(size as usize) {
         let v = (y - map.area.y - map.offset.1 / 4 + 29 + (wave(t, 12.7) * 5.0) as i32)
             .rem_euclid(MIST.h() * 2);
@@ -72,10 +73,12 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
         let start = left - margin + (first - 30) * a.w / 470 + drift;
         let start = start.div_euclid(size) * size;
         f.rect(start - 3, y, 3, size, BLUE_5);
-        let i = sites
-            .iter()
-            .position(|&(_, sy)| y < sy + a.h / 6)
-            .unwrap_or(2);
+        let i = selected.unwrap_or_else(|| {
+            sites
+                .iter()
+                .position(|&(_, sy)| y < sy + a.h / 6)
+                .unwrap_or(2)
+        });
         let (cx, cy) = sites[i];
         let sprite = PLANS[i];
         let radius = (smooth(focus[i + 6]) * 49.0) as i32;

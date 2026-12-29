@@ -2,6 +2,7 @@
 
 mod fog;
 mod islands;
+mod model;
 mod morning;
 mod ocean;
 mod paper;
@@ -95,11 +96,7 @@ impl Map {
         let (x, y) = self.island(look - 1);
         let dx = self.area.x + self.area.w / 2 - x;
         let dy = self.area.y + self.area.h / 2 + 5 - y;
-        if look > 6 || self.small {
-            (dx, dy)
-        } else {
-            (dx * 3 / 4, dy * 3 / 4)
-        }
+        (dx, dy - 5)
     }
 }
 
@@ -192,6 +189,8 @@ impl Scene for Chart {
             ocean::gulls(frame, map, time);
         }
         fog::draw(frame, map, time, at, &self.lantern, &self.focus);
+        model::shade_map(frame, &self.focus);
+        model::draw(frame, map, time, &self.focus);
         if rise > 0.0 {
             morning::horizon(frame, map, time, rise);
         }

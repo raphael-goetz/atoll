@@ -39,6 +39,9 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, focus: &[f32; 9]) {
     .into_iter()
     .enumerate()
     {
+        if focus[i] > 0.48 {
+            continue;
+        }
         let (x, y) = map.island(i);
         let bottom = y + sprite.h() / 2 - 1;
         let lift = (out_back(focus[i]) * 9.0).round() as i32;
@@ -137,6 +140,17 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, focus: &[f32; 9]) {
                 f.rect(rx - 4, ry + 2, 8, 1, SKY_9);
             }
         };
+        if !map.small {
+            let at = [
+                (-23, -19),
+                (-24, -21),
+                (-20, -20),
+                (-20, -17),
+                (-21, -18),
+                (-21, -18),
+            ][i];
+            banner(f, local(at.0, at.1), i, t);
+        }
         if glow > 0.0 {
             f.lamp(x, y, 36, (220.0 * glow) as u8);
         }
@@ -210,7 +224,7 @@ pub(super) fn mill(f: &mut Frame, (x, y): Point, r: i32, t: f32) {
     f.rect(x - 1, y - 1, 2, 2, GOLD_1);
 }
 
-fn smoke(f: &mut Frame, (x, y): Point, t: f32) {
+pub(super) fn smoke(f: &mut Frame, (x, y): Point, t: f32) {
     for k in 0..3 {
         let p = (t / 2.9 + k as f32 / 3.0).fract();
         if p < 0.86 {
@@ -233,4 +247,32 @@ fn person(f: &mut Frame, (x, y): Point, color: Ink, t: f32, dir: i32) {
     f.rect(x - 2, y - 6, 4, 2, PINK_1);
     f.set(x + dir, y - 4, BLUE_1);
     f.set(x + dir * 2, y - 2 - hop, WOOD_8);
+}
+
+/// A pictogram on the cloth identifies each landmark without a text label.
+pub(super) fn banner(f: &mut Frame, (x, y): Point, i: usize, t: f32) {
+    const SIGNS: [[u8; 5]; 6] = [
+        [14, 17, 17, 17, 17],
+        [17, 10, 4, 10, 17],
+        [15, 14, 4, 4, 4],
+        [4, 21, 14, 4, 14],
+        [4, 21, 14, 4, 4],
+        [14, 17, 17, 17, 14],
+    ];
+    let cloth = [BLUE_15, RED_5, ORANGE_2, BLUE_13, LEAF_4, RED_4][i];
+    f.rect(x, y - 10, 2, 15, WOOD_1);
+    f.rect(x + 1, y - 10, 1, 13, WOOD_5);
+    f.rect(x, y - 12, 2, 2, GOLD_2 | GLOW);
+    for j in 0..10 {
+        let v = y - 9 + i32::from(wave(t - j as f32 * 0.058, 1.85) > 0.35);
+        f.rect(x + 2 + j, v, 1, 8, cloth);
+        f.set(x + 2 + j, v + 7, INDIGO_7);
+        if (2..7).contains(&j) {
+            for (k, bits) in SIGNS[i].iter().enumerate() {
+                if bits & (1 << (j - 2)) != 0 {
+                    f.set(x + 2 + j, v + 1 + k as i32, WHITE_2 | GLOW);
+                }
+            }
+        }
+    }
 }
