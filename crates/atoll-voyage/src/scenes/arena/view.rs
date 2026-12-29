@@ -8,7 +8,11 @@ use crate::{
 use atoll_tide::{Frame, Rng, ease, ink::*};
 
 use super::{
-    Arena, grounds, players, signage,
+    Arena,
+    bot::Bot,
+    grounds,
+    play::Match,
+    players, signage,
     stage::{Game, WATER},
 };
 
@@ -132,5 +136,52 @@ fn headlands(f: &mut Frame, v: &View) {
             let h = ridge - (dx.abs() * ridge / w) / 4 * 4;
             f.rect(x + dx, v.water - h, 4, h, INDIGO_8);
         }
+    }
+}
+
+impl Match {
+    /// Keep a face and its destination together on a small card. A winner
+    /// takes precedence over a raid, then the closest approach to the hill.
+    pub(super) fn focus(&self, previous: f32) -> f32 {
+        if let Some(id) = self.winner {
+            let x = self.bots[id].x;
+            return if self.game == Game::Capture && x.abs() <= 48. {
+                0.
+            } else {
+                x
+            };
+        }
+        if self.game == Game::Parkour {
+            return self
+                .bots
+                .iter()
+                .filter(|b| b.runs < self.rule && b.live())
+                .map(|b| b.x + 14.)
+                .reduce(f32::max)
+                .unwrap_or(previous);
+        }
+        if let Some(b) = self.bots.iter().find(|b| b.flag) {
+            return b.x + b.face * 8.;
+        }
+        // A small preference for the current side keeps the camera from
+        // hunting between two runners who are racing in from opposite ends.
+        let weight = |b: &Bot| b.x.abs() + 0.18 * (previous - b.x).abs();
+        let nearest = self
+            .bots
+            .iter()
+            .filter(|b| b.live() && b.y >= 0.)
+            .min_by(|a, b| weight(a).total_cmp(&weight(b)));
+        nearest.map_or(previous, |b| {
+            let lead = if b.x.abs() < 33. {
+                0.
+            } else {
+                b.x - b.x.signum() * 19.
+            };
+            if self.game == Game::Ring {
+                lead * 0.78
+            } else {
+                lead
+            }
+        })
     }
 }
