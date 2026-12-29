@@ -19,7 +19,8 @@ ARG ARCHIVE
 COPY --from=dist ${ARCHIVE} ${ARCHIVE}.sha256 /tmp/
 RUN cd /tmp \
     && sha256sum -c "${ARCHIVE}.sha256" \
-    && mkdir -p /out/bin /out/doc /out/data/proxy \
+    && mkdir -p /out/bin /out/doc \
+    && install -d -m 0700 /out/data/node \
     && tar -xzf "${ARCHIVE}" -C /tmp \
     && cp /tmp/atoll-*/atoll /out/bin/ \
     && cp -R /tmp/atoll-*/COPYING /tmp/atoll-*/SOURCE.md /tmp/atoll-*/PATCHES.md \

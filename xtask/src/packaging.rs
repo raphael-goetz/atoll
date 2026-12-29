@@ -369,6 +369,33 @@ fn keys(node: &Yaml) -> BTreeSet<String> {
 }
 
 #[test]
+fn fresh_node_volume_has_a_private_writable_agent_directory() -> Result<()> {
+    let image = instructions(&read("packaging/container/node.Dockerfile")?)?;
+    let position = |keyword: &str, value: &str| {
+        image
+            .iter()
+            .position(|(key, rest)| {
+                key == keyword && rest.split("&&").any(|step| step.trim() == value)
+            })
+            .with_context(|| format!("node image needs {keyword} {value}"))
+    };
+    let create = position("RUN", "install -d -m 0700 /out/data/node")?;
+    let copy = position(
+        "COPY",
+        "--from=unpack --chown=65532:65532 /out/data /var/lib/atoll",
+    )?;
+    let volume = position("VOLUME", r#"["/var/lib/atoll"]"#)?;
+    assert!(create < copy && copy < volume);
+    position("USER", "65532:65532")?;
+    let (_, args) = image
+        .iter()
+        .find(|(key, _)| key == "CMD")
+        .context("node command")?;
+    assert!(exec_form(args)?.ends_with(&["--data-dir".into(), "/var/lib/atoll/node".into()]));
+    Ok(())
+}
+
+#[test]
 fn remote_play_and_packs_require_the_friends_override() -> Result<()> {
     let image = instructions(&read("packaging/container/up.Dockerfile")?)?;
     let (_, command) = image
