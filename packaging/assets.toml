@@ -123,6 +123,8 @@ approved = true
 id = "public-libraries"
 scope = "source"
 patterns = [
+    "crates/atoll-types/Cargo.toml", "crates/atoll-client/Cargo.toml",
+    "crates/atoll-game-sdk/Cargo.toml", "crates/atoll-game-sdk/README.md",
     "crates/atoll-game-sdk/**/*.rs", "crates/atoll-game-sdk/wit/*.wit",
     "crates/atoll-types/**/*.rs", "crates/atoll-client/**/*.rs",
     "crates/atoll-types/tests/schemas.json", "crates/*/LICENSE-APACHE", "crates/*/LICENSE-MIT",
@@ -130,6 +132,30 @@ patterns = [
 provenance = "Public Rust libraries and the game contract in the crate map"
 license = "MIT OR Apache-2.0"
 redistribution = "Keep both license texts with each library"
+approved = true
+
+[[asset]]
+id = "pumpkin-permissive"
+scope = "source"
+patterns = [
+    "vendor/pumpkin/crates/pumpkin-plugin-api/Cargo.toml",
+    "vendor/pumpkin/crates/pumpkin-plugin-api/**/*.rs",
+    "vendor/pumpkin/crates/pumpkin-plugin-api/LICENSE-*",
+    "vendor/pumpkin/crates/pumpkin-plugin-wit/**/*.wit",
+    "vendor/pumpkin/crates/pumpkin-plugin-wit/LICENSE-*",
+    "vendor/pumpkin/crates/pumpkin-plugin-utils/Cargo.toml",
+    "vendor/pumpkin/crates/pumpkin-plugin-utils/**/*.rs",
+    "vendor/pumpkin/crates/pumpkin-worldgen-api/Cargo.toml",
+    "vendor/pumpkin/crates/pumpkin-worldgen-api/**/*.rs",
+    "vendor/pumpkin/crates/pumpkin-worldgen-api/**/*.h",
+    "vendor/pumpkin/crates/pumpkin-worldgen-api/**/*.c",
+    "vendor/pumpkin/crates/pumpkin-worldgen-api/**/*.mjs",
+    "vendor/pumpkin/crates/pumpkin-worldgen-math/Cargo.toml",
+    "vendor/pumpkin/crates/pumpkin-worldgen-math/**/*.rs",
+]
+provenance = "Pumpkin plugin and world generation libraries. See each Cargo.toml and the WIT terms in vendor/pumpkin/README.md"
+license = "MIT OR Apache-2.0"
+redistribution = "Keep the upstream license texts and the separate Microsoft MIT notice for the gametest interface"
 approved = true
 
 [[asset]]
@@ -147,7 +173,7 @@ patterns = [
     "vendor/pumpkin/egg-pumpkin.json",
 ]
 provenance = "Pumpkin sources and tools with patches recorded in vendor/PATCHES.md"
-license = "GPL-3.0-only with separate plugin API and WIT licenses"
+license = "GPL-3.0-only"
 redistribution = "Retain the upstream licenses and patch history"
 approved = true
 

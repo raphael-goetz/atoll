@@ -296,6 +296,52 @@ mod tests {
     }
 
     #[test]
+    fn permissive_sources_take_priority_over_platform_rules() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let inventory = Inventory::load(&root)?;
+        for dir in [
+            "crates/atoll-types",
+            "crates/atoll-client",
+            "crates/atoll-game-sdk",
+            "vendor/pumpkin/crates/pumpkin-plugin-api",
+            "vendor/pumpkin/crates/pumpkin-plugin-utils",
+            "vendor/pumpkin/crates/pumpkin-worldgen-api",
+            "vendor/pumpkin/crates/pumpkin-worldgen-math",
+        ] {
+            let manifest = format!("{dir}/Cargo.toml");
+            let declared: toml::Table = std::fs::read_to_string(root.join(&manifest))?.parse()?;
+            let library = format!("{dir}/src/lib.rs");
+            for (file, rule) in inventory.admit(Scope::Source, [manifest.as_str(), &library])? {
+                assert_eq!(
+                    declared["package"]["license"].as_str(),
+                    Some(rule.license.as_str()),
+                    "{file}"
+                );
+            }
+        }
+        for (file, rule) in inventory.admit(
+            Scope::Source,
+            [
+                "crates/atoll-game-sdk/README.md",
+                "vendor/pumpkin/crates/pumpkin-worldgen-api/include/pumpkin_worldgen.h",
+                "vendor/pumpkin/crates/pumpkin-plugin-wit/v0.2/context.wit",
+            ],
+        )? {
+            assert_eq!(rule.license, "MIT OR Apache-2.0", "{file}");
+        }
+        for (file, rule) in inventory.admit(
+            Scope::Source,
+            [
+                "crates/atoll/Cargo.toml",
+                "vendor/pumpkin/crates/pumpkin-core/Cargo.toml",
+            ],
+        )? {
+            assert_eq!(rule.license, "GPL-3.0-only", "{file}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn site_art_can_change_without_repinning_external_inputs() -> Result<()> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let inventory = Inventory::load(&root)?;
