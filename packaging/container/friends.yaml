@@ -1,0 +1,4 @@
+# Use only after setting who may join. This replaces the image command.
+services:
+  atoll:
+    command: ["up", "--data-dir", "/var/lib/atoll/control", "--friends"]

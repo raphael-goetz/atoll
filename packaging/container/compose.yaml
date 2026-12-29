@@ -27,8 +27,8 @@ services:
       <<: *build
       dockerfile: up.Dockerfile
     image: atoll-up:local
-    # Studio, the API and MCP stay on the host's loopback port 8080. Only the
-    # Java listener on port 25565 accepts remote players.
+    # Start on loopback. After setting who may join, add friends.yaml
+    # explicitly to open Java and resource packs. Studio stays local.
     network_mode: host
     stop_grace_period: 90s
     volumes:
@@ -82,7 +82,7 @@ services:
       dockerfile: proxy.Dockerfile
     image: atoll-proxy:local
     ports:
-      - "25565:25565"
+      - "127.0.0.1:25565:25565"
     volumes:
       - proxy-data:/var/lib/atoll
       - type: bind

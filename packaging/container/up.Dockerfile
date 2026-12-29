@@ -33,4 +33,4 @@ WORKDIR /var/lib/atoll
 VOLUME ["/var/lib/atoll"]
 EXPOSE 25565
 ENTRYPOINT ["/usr/local/bin/atoll"]
-CMD ["up", "--data-dir", "/var/lib/atoll/control", "--listen-public", "0.0.0.0:25565"]
+CMD ["up", "--data-dir", "/var/lib/atoll/control"]

@@ -351,6 +351,33 @@ fn keys(node: &Yaml) -> BTreeSet<String> {
 }
 
 #[test]
+fn remote_play_and_packs_require_the_friends_override() -> Result<()> {
+    let image = instructions(&read("packaging/container/up.Dockerfile")?)?;
+    let (_, command) = image
+        .iter()
+        .rev()
+        .find(|(keyword, _)| keyword == "CMD")
+        .context("missing image command")?;
+    let local = exec_form(command)?;
+    assert_eq!(local, ["up", "--data-dir", "/var/lib/atoll/control"]);
+    let compose = yaml("packaging/container/compose.yaml")?;
+    let services = &compose["services"];
+    assert!(services["atoll"]["command"].is_badvalue());
+    assert_eq!(
+        services["proxy"]["ports"][0].as_str(),
+        Some("127.0.0.1:25565:25565")
+    );
+    let friends = yaml("packaging/container/friends.yaml")?;
+    let command = friends["services"]["atoll"]["command"]
+        .as_vec()
+        .context("missing friends command")?;
+    let mut remote = local;
+    remote.push("--friends".into());
+    assert!(command.iter().filter_map(Yaml::as_str).eq(remote));
+    Ok(())
+}
+
+#[test]
 fn split_settings_stay_outside_the_build_context_and_read_only() -> Result<()> {
     let compose = yaml("packaging/container/compose.yaml")?;
     for role in ["node", "proxy"] {
