@@ -27,11 +27,56 @@ pub(super) struct Controls {
     swatches: Vec<(String, i32, Element)>,
     buttons: Vec<(usize, Element)>,
     radios: Vec<(usize, HtmlInputElement)>,
+    previous_item: Option<(i32, String)>,
+    undo: bool,
     hover: i32,
     focused: i32,
 }
 
 impl Controls {
+    // The painter announces a new drawing with "held". A stock picture
+    // also has an item caption. Never leave a preset describing freehand ink.
+    fn drawing(&mut self, index: usize, out: &Out) -> Result<()> {
+        let undo = std::mem::take(&mut self.undo);
+        let Some((key, _)) = out
+            .messages
+            .iter()
+            .rev()
+            .find(|(key, _)| matches!(*key, "held" | "item" | "preset"))
+        else {
+            return Ok(());
+        };
+        if *key != "held" {
+            self.previous_item = None;
+            return Ok(());
+        }
+        // Only restore an immediately preceding known preset. The painter
+        // owns the actual undo history, including arbitrary pixel strokes.
+        let restore = self.previous_item.take().filter(|_| undo);
+        let selected = self.swatches.iter().find_map(|(field, n, button)| {
+            (field == "item" && button.get_attribute("aria-pressed").as_deref() == Some("true"))
+                .then_some(*n)
+        });
+        for dest in &mut self.destinations {
+            if dest.scene == index && dest.key == "item" {
+                if !undo
+                    && let Some(n) = selected
+                    && let Some(label) = dest.element.text_content()
+                {
+                    self.previous_item = Some((n, label));
+                }
+                dest.value = restore.as_ref().map(|(_, label)| label.clone());
+                dest.element.set_text_content(dest.value.as_deref());
+            }
+        }
+        for (field, n, button) in &self.swatches {
+            if field == "item" {
+                pressed(button, restore.as_ref().is_some_and(|(id, _)| n == id))?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn deliver(&mut self, view: &View, index: usize, out: &Out) -> Result<()> {
         for &(key, ref text) in &out.messages {
             if SCENES[index] == "arena" && key == "checks" {
@@ -62,6 +107,9 @@ impl Controls {
                 }
                 dest.value = Some(text.clone());
             }
+        }
+        if SCENES[index] == "workshop" {
+            self.drawing(index, out)?;
         }
         Ok(())
     }
@@ -245,6 +293,9 @@ fn say(host: &Rc<Host>, el: Element) -> Result<()> {
         if SCENES[i] == "arena" && key == "update" {
             super::bots::validate(p, i)?;
             p.controls.trial.start();
+        }
+        if SCENES[i] == "workshop" && matches!(key.as_str(), "undo" | "item" | "clear" | "paint") {
+            p.controls.undo = key == "undo";
         }
         p.say(i, &key, value);
         Ok(())
