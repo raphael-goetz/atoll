@@ -4,18 +4,19 @@ Players can click a button to collect a kit, a set of items you choose.
 Another button can run an approved task, such as starting a server.
 
 **You need** [a menu](menu-actions.md) and an **Administrator** or **Owner**
-account. For a kit, have an item ready in **Content**.
+account.
 
 ## Give a kit
 
 1. Open **Content** → **New** → **Kit**.
-2. Name the kit and choose **First item in it**.
-3. Choose **Create kit**. Studio makes the first entry's ID for you.
-4. Set **Quantity** for the stack. For another stack, choose **Add thing**.
-   Each entry needs its own slot and permanent ID. Keep existing IDs
-   when you edit the kit. See the [example kit](../development/kraken-equipment.md#a-two-team-arena-kit).
-5. Under **More options**, choose **Add cooldown seconds** to make players
-   wait between clicks. Use 1 to 3,600 seconds.
+2. Name the kit and choose **First item in it**. You can also let Studio
+   make an item with the kit's name.
+3. Choose **Create kit**. The first item goes in the hotbar.
+4. Choose a slot to set its item and **Quantity**. Drag a stack or use
+   Shift and an arrow key to move it. Choose an empty slot to add a stack.
+   The armour slots and off hand each take one item made for that slot.
+5. Under **Players can take it again after**, choose **At once**, a preset,
+   or **Own time** for a wait of 1 to 3,600 seconds.
 6. In your menu, choose the cell that should give the kit.
 7. Under **When a player clicks it**, choose **Give a kit**.
 8. Select the kit under **Which kit**.
@@ -24,6 +25,14 @@ account. For a kit, have an item ready in **Content**.
 
 **It worked if you receive the items and a second click during the wait
 tells you how long is left.**
+
+Under **More options**, **Inventory size** sets how many ordinary slots
+the kit can use, from 1 to 36. Move items out of the last slots before
+you remove those slots. You can also choose which block the selected
+item places in a game. **Items in this kit** links to the items themselves.
+
+The layout gives preferred positions. If a slot is occupied when a player
+takes the kit, the item goes in a free inventory slot instead.
 
 > **Careful.** Without a cooldown, players can take the kit repeatedly.
 > Each server tracks the wait separately and forgets it on restart.
@@ -71,7 +80,7 @@ minute per approval, or 10 for console operations. Both limits can change.
 | `Too many players are doing this right now.` | Allow more runs per minute in the approval. |
 | `That did not work.` | Read the log in the terminal where you started Atoll. It names the operation. |
 | `This kit needs the server resource pack.` | The player has to accept the resource pack. |
-| `You can get this kit again in … seconds.` | Wait, or change **Cooldown seconds** in the kit. |
+| `You can get this kit again in … seconds.` | Wait, or change **Players can take it again after** in the kit. |
 | `There is not enough room in your inventory for this kit.` | The player has to make room. |
 
 ## Next
