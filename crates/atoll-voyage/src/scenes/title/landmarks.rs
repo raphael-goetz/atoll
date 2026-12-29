@@ -97,7 +97,7 @@ pub(super) fn arena(f: &mut Frame, v: &View) {
 }
 
 pub(super) fn workshop(f: &mut Frame, v: &View) {
-    if !v.wide() && !v.channel() {
+    if !v.wide() && !v.channel() && !v.closing() {
         return;
     }
     let (x, y) = v.yard;

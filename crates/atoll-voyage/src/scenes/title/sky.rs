@@ -73,7 +73,8 @@ pub(super) fn draw(f: &mut Frame, v: &View) {
         11
     };
     let sun_y = h - radius * 2;
-    sky::cloud(f, w / 3 + distance, base + 4, 0, day, false);
+    let wisp = if v.closing() { v.gate.0 } else { w / 3 };
+    sky::cloud(f, wisp + distance, base + 4, 0, day, false);
     if v.dawn {
         sky::cloud(
             f,

@@ -31,8 +31,10 @@ const SMALL: [&Strip; 5] = [
 const TURN: [f32; 5] = [0.595, 0.575, 0.535, 0.555, 0.585];
 
 /// Return the patch of grass where the tern can settle.
-pub(super) fn draw(f: &mut Frame, t: f32, at: f32, dx: i32, dy: i32) -> (i32, i32) {
-    let (strips, stride, depth, perch) = if f.w() >= 320 && f.h() >= 172 {
+pub(super) fn draw(f: &mut Frame, t: f32, at: f32, dx: i32, dy: i32, closing: bool) -> (i32, i32) {
+    let (strips, stride, depth, perch) = if closing {
+        (SMALL, 19, 7, 64)
+    } else if f.w() >= 320 && f.h() >= 172 {
         (LARGE, 28, 13, 92)
     } else if f.w() >= 188 && f.h() >= 138 {
         (MEDIUM, 22, 10, 76)
@@ -40,7 +42,12 @@ pub(super) fn draw(f: &mut Frame, t: f32, at: f32, dx: i32, dy: i32) -> (i32, i3
         (SMALL, 16, 8, 52)
     };
     let cx = f.w() / 2 - (stride / 2).min(10) + dx.clamp(-depth / 3, depth / 3);
-    let ground = f.h() - depth + dy.clamp(-3, 3);
+    let ground = if closing {
+        f.h() - depth + dy / 4
+    } else {
+        f.h() - depth + dy.clamp(-3, 3)
+    };
+    let at = if closing { closing_pose(at) } else { at };
     meadow(f, t, cx, ground, stride);
     for (i, strip) in strips.into_iter().enumerate() {
         let x = cx + (i as i32 - 2) * stride;
@@ -57,6 +64,15 @@ pub(super) fn draw(f: &mut Frame, t: f32, at: f32, dx: i32, dy: i32) -> (i32, i3
         f.draw(strip.at(frame), x, ground - 1);
     }
     (cx + perch, ground)
+}
+
+// Keep the same staggered turn in the shorter scroll of the closing band.
+fn closing_pose(at: f32) -> f32 {
+    if at > 0.5 {
+        TURN[2] + (at - 0.5) * 2.6
+    } else {
+        at
+    }
 }
 
 // The loose end catches the same gust as the green cape and tucks in
@@ -92,6 +108,7 @@ fn meadow(f: &mut Frame, t: f32, cx: i32, ground: i32, stride: i32) {
             cx - 160,
         ),
         22 => (&["*", "ggggggggggg"], cx - 80),
+        19 => (&[" *         *", "gg         gg", "ddgggggggggdd"], cx - 96),
         _ => (&["ggggggg"], cx - 48),
     };
     // A foreshortened top face gives the low morning sun room to cast long
@@ -99,6 +116,7 @@ fn meadow(f: &mut Frame, t: f32, cx: i32, ground: i32, stride: i32) {
     let (start, tiles, top) = match stride {
         28 => (cx - 80, 12, 5),
         22 => (left, 11, 3),
+        19 => (left + 32, 9, 2),
         _ => (left, 7, 2),
     };
     blocks::build(
@@ -188,7 +206,7 @@ mod tests {
             for drift in [-6, 6] {
                 for at in [0.5, 0.7] {
                     f.clear(0);
-                    let (x, y) = draw(&mut f, 4.0, at, drift, drift);
+                    let (x, y) = draw(&mut f, 4.0, at, drift, drift, false);
                     assert!(x - half >= 0 && x + half < w);
                     for u in x - half..=x + half {
                         assert_ne!(f.get(u, y), 0);
@@ -197,6 +215,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_closing_group_turns_just_after_halfway() {
+        for (i, start) in TURN.into_iter().enumerate() {
+            assert_eq!(pose(i, 2., closing_pose(0.5) - start), watching(i, 2.));
+            assert!((6..=10).contains(&pose(i, 2., closing_pose(0.56) - start)));
+        }
+        assert_eq!(pose(2, 2., closing_pose(0.501) - TURN[2]), 2);
     }
 
     #[test]
