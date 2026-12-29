@@ -182,17 +182,18 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
   box-shadow:inset 4px 4px #FCEAA3,inset -4px -8px #A84E2A }
 .site .workbench h2 { font-size:clamp(2.75rem,4.5vw,4.25rem); text-shadow:0 4px #FDD48F; text-wrap:initial }
 .workbench .figure { --w:100; left:4%; bottom:calc(100% - 36px); --px:2px }
-.workbench .steps { display:flex; flex-wrap:wrap; gap:8px 16px; padding:0; list-style:none; margin:0; font-weight:700 }
-.steps li+li::before { content:"→"; padding-right:16px }
+.site .try { font-weight:600 }
+.key-help { display:none }
+.easel:has([data-paint]:focus-visible) .key-help { display:block }
 .site .easel { position:relative }
 .site [data-paint] { position:absolute; z-index:2; touch-action:none; cursor:crosshair; background:transparent; min-width:0; min-height:0 }
-.site .held { position:relative; justify-content:center; text-align:center; width:fit-content; margin:-16px auto 0;
+.site .held { position:relative; justify-content:center; text-align:center; width:fit-content; margin:8px auto 0;
   background:var(--black); border:4px double var(--lavender); padding:8px 12px; color:var(--sun); font:400 1.5rem/1 var(--font-display) }
 .site .held { align-items:center; flex-wrap:wrap; gap:4px 12px; max-width:100% }
 .held span { font:400 .875rem/1.35 var(--font-body); color:var(--foam) }
 .site .paintbox { color:var(--foam); flex-direction:column; gap:16px; padding:16px; --pane:var(--ink) }
 .paintbox .swatches { display:grid; grid-template-columns:repeat(14,minmax(0,1fr)); gap:4px }
-.site .swatches button { background:var(--paint); position:relative; height:36px; border:2px solid #FFF7E380;
+.site .swatches button { background:var(--paint); position:relative; height:44px; border:2px solid #FFF7E380;
   min-inline-size:0; box-shadow:inset 0 -4px #08064180,inset 0 4px #FFF7E340 }
 .swatches button:is(:hover,[aria-pressed=true]) { outline:4px solid var(--foam); outline-offset:0; z-index:1 }
 .swatches [aria-pressed=true] span::after { content:""; display:block; margin:auto; width:8px; height:8px; background:var(--foam); box-shadow:0 0 0 2px var(--night) }
@@ -210,8 +211,8 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
 .swatches :nth-child(11) { --paint:#ADCE24 }
 .swatches :nth-child(12) { --paint:#21055C }
 .site .paintbox .tools { gap:8px }
-.site .paintbox .key { flex:auto; font-size:1.5rem; padding:4px 8px; min-height:36px }
-.site .paintbox summary { justify-content:center }
+.site .paintbox .key { flex:auto; font-size:1.5rem; padding:4px 8px; min-height:44px }
+.site .paintbox summary { justify-content:center; min-height:44px }
 .site .map-tools { align-items:center; justify-content:center; gap:16px }
 .map-tools label { display:grid; flex:1; text-align:center; gap:4px; font-weight:600 }
 .map-tools input { width:100%; margin:0; cursor:pointer; appearance:none; background:var(--black); border:2px solid var(--border); padding-inline:4px; min-height:40px }
@@ -288,7 +289,7 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
 .legend ul { margin:0; padding:0 0 0 20px; list-style:square }
 .legend li::marker { color:var(--ice) }
 .legend .later li::marker { color:var(--sun) }
-.site .legend button { align-items:center; text-align:left; white-space:normal; overflow-wrap:anywhere }
+.site .legend button { color:var(--ice); text-decoration:underline; text-underline-offset:4px; align-items:center; text-align:left; white-space:normal; overflow-wrap:anywhere }
 .site .legend button:is(:hover,:focus-visible) { text-decoration:underline; color:var(--sun) }
 .site .legend li { padding-block:4px }
 .site .later p { margin-top:12px }
@@ -436,18 +437,22 @@ html { container:page / inline-size }
   .site .workbench { padding:16px }
   .site .workbench .figure { --px:1px; left:auto; right:0; bottom:calc(100% - 16px) }
   .site .workbench .stack { display:contents }
+  .site .swatches { grid-template-columns:repeat(5,minmax(0,1fr)) }
+  .site .swatches button:last-child { grid-column:span 3 }
   .workbench .easel { grid-row:4 }
-  .site .score { order:-1; justify-content:space-between }
+  .site .score { justify-content:space-between }
   .site .map-tools .key { width:44px; padding:4px }
   .site .band { padding-block:32px }
-  .site .chat { margin-top:120px }
+  .site .chat { margin-top:0 }
+  .site .chat .figure,.site #chart .live,.site #chart .frame { display:none }
+  .site #chart .static { display:inline }
   .site .stats { gap:8px }
   .site .stats .panel { padding:16px 4px; justify-content:flex-end }
   .site .stats dd { font-size:clamp(2.5rem,12vw,4.25rem) }
   .site .stats dt { font-size:.875rem }
   .site .legend { grid-template-columns:minmax(0,1fr) }
-  .site .legend li { padding:0 }
-  .site .legend button { min-block-size:36px }
+  .site .legend li { padding-block:4px }
+
   .site .ground { padding:56px 12px 20px; margin-top:140px }
   .site .ground .stack { padding:12px }
   .site .command { padding:12px }
@@ -466,6 +471,8 @@ html { container:page / inline-size }
   .site .slot .item { width:24px; height:24px }
   .site .template { font-size:1.25rem }
   .site .paintbox { padding:12px }
+  .site .swatches { grid-template-columns:repeat(4,minmax(0,1fr)) }
+  .site .swatches button:last-child { grid-column:1/-1 }
 }
 @media (height < 32rem),(width < 20rem) {
   .site .topbar { position:relative }

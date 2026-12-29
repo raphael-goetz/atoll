@@ -199,7 +199,7 @@ fn raise() -> Element {
     let services = [
         (
             Glyph::Servers,
-            "Gate and lobby",
+            "Proxy and lobby",
             "One address for everyone.",
         ),
         (Glyph::Play, "Games", "Start more arenas as they fill."),

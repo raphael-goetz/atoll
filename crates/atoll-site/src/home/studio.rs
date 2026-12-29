@@ -36,7 +36,7 @@ pub(super) fn tour(single: bool) -> Element {
                     }
                 }
                 figure { class: "studio-shot",
-                    figcaption { "Studio Home" }
+                    figcaption { "Studio Home with test players" }
                     if single { {shot} } else {
                         a { href: file, aria_label: "Open the Studio Home screenshot at full size", {shot} }
                     }
@@ -126,12 +126,12 @@ pub(super) fn conversation() -> Element {
                         div { strong { "North Star" } "Compass · Draft for your team" }
                     }
                     details {
-                        summary { class: "key action", "data-say": "tern:talk=4", span { "Yes" } span { "Try again" } }
+                        summary { class: "key action", "data-say": "tern:talk=4", span { "Start draft" } span { "Reset example" } }
                         p { strong { "{ASSISTANT_NAME}" } "Draft started. Check the compass before you publish it." }
                     }
                 }
                 p { class: "note",
-                    "This is an example. Tern is off by default and needs your own AI provider. It can’t approve changes or ban players. We’ve only tested it with prepared answers. Your own AI tools can connect through MCP."
+                    "This is an example. Tern is off by default and needs your own AI provider. It can’t approve changes or ban players. We’ve only tested it with prepared answers."
                 }
             }
         }
