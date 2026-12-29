@@ -225,6 +225,9 @@ Studio shows each range. Change the cooldowns in seconds with
 
 ## For game makers
 
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
+
 Run `atoll game new manor --template ghost-house` to get an editable copy.
 Follow the [round and winner rules](../../crates/atoll-game-sdk/examples/ghost-house/rules.rs),
 [house decisions](../../crates/atoll-game-sdk/examples/ghost-house/house.rs),

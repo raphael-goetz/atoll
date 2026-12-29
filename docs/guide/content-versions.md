@@ -42,6 +42,9 @@ lists the ones that need new servers.
 <a id="pin-or-follow"></a>
 ## Decide which content a server uses
 
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
+
 [Sign in](terminal.md#sign-in-and-run-an-operation). Replace `<network>`
 with the ID from `atoll ops call network.list`. For `<group>`, use **Server ID**
 under **Technical details** on the server page. If hidden, turn on

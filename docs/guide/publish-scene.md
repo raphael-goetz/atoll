@@ -40,6 +40,9 @@ are in degrees.
 
 ## Put it into Studio
 
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
+
 1. Replace `your-sign-in-name` and sign in.
 
    ```sh

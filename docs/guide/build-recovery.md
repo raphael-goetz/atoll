@@ -13,21 +13,24 @@ below. The service can restart automatically after a failure.
 
 Do this first. The files hold the blocks that reached the disk.
 
-1. Find the folder. `atoll up` named it when it stopped. The review in the next
-   part shows it too.
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
+
+1. Find the folder in the shutdown message or in the review below.
 2. Start Atoll again if it stopped. The affected project stays closed.
-3. On the machine that runs Atoll, go into the data directory. That is
-   `~/.atoll/control`, or `/var/lib/atoll/control` for the service. For the
-   service, become `root` first and put `sudo -u atoll` before the next
-   commands.
+3. Use the full path to the saved folder. The default data folder is
+   `~/.atoll/control`, or `/var/lib/atoll/control` for the service. For
+   the service, run the following commands as the service user by
+   putting `sudo -u atoll` before each one.
 4. Sign in as `owner` with `atoll auth login`. For another sign-in name, add
    `--handle` and the name.
-5. Take the folder from step 1 and add `/instance/world` to it, unless it ends
-   with that already. Run this with the result and the ID of your network.
+5. Replace the example path with the folder from step 1. Add
+   `/instance/world` unless it already ends that way. Replace `net_...`
+   with the ID of your network.
    `atoll ops call network.list` shows the ID.
 
    ```sh
-   atoll ops import-world --from-build build/session/instance/world --name Recovered --scope '{"network":"net_..."}'
+   atoll ops import-world --from-build "$HOME/.atoll/control/build/session/instance/world" --name Recovered --scope '{"network":"net_..."}'
    ```
 
 6. In Studio, open **Maps** and look for **Recovered**.

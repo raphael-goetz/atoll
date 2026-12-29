@@ -64,6 +64,9 @@ terrain (sections of the world), choose **Make a picture**.
 
 ## From the command line
 
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
+
 Replace `your-sign-in-name`. Without `--handle` you sign in as `owner`. Replace
 `net_...` with the ID from `atoll ops call network.list`. If that is refused,
 ask the owner for the ID.

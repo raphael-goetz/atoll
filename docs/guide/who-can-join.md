@@ -97,6 +97,10 @@ does not know it and lets everybody in.
 
 ## From the command line or with an agent
 
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
+In an unpacked archive, replace `atoll` with `./atoll`.
+
 [Sign in at the terminal](terminal.md#sign-in-and-run-an-operation) and replace
 `<id>` with the network ID.
 
@@ -107,9 +111,9 @@ When somebody last joined is shown only with `players.read`. An agent or an API
 token can prepare a new setting or an invitation, but a person has to confirm it.
 
 ```sh
-./atoll ops call network.guest.add --review --scope '{"network":"<id>"}' \
+atoll ops call network.guest.add --review --scope '{"network":"<id>"}' \
   --input '{"names":["Steve","Alex"]}'
-./atoll ops call network.access.set --review --scope '{"network":"<id>"}' \
+atoll ops call network.access.set --review --scope '{"network":"<id>"}' \
   --input '{"access":"invited"}'
 ```
 

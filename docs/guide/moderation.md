@@ -152,6 +152,9 @@ Ask someone else to handle a case involving your own character.
 
 ## Set up a chat filter
 
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
+
 1. As **Owner**, **Administrator** or **Developer**, [sign in at the terminal](terminal.md#sign-in-and-run-an-operation).
 2. Run `atoll ops call network.list` or ask the owner for the network ID.
 3. Replace `<id>` with that ID and read the current rules. Look for
