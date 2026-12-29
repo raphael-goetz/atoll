@@ -36,7 +36,7 @@ pub(in crate::kraken) fn from_file(family: &str, file: &Value) -> Option<String>
     Some(new_entry(family, &format!("{hash}:{path}")))
 }
 
-fn file_entry(family: &str, name: &str) -> Option<Value> {
+pub(super) fn file_entry(family: &str, name: &str) -> Option<Value> {
     let (hash, path) = name.split_once(':')?;
     let asset = json!({"path":path, "hash":hash});
     serde_json::from_value::<atoll_content::AssetRef>(asset.clone()).ok()?;

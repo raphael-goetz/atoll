@@ -321,3 +321,49 @@ async fn a_model_can_replace_one_embedded_picture_and_keep_its_clips() {
     desk.publish().await;
     desk.server.abort();
 }
+
+#[tokio::test]
+async fn a_welcome_scene_adds_a_camera_move_and_starts_on_arrival() {
+    let desk = desk().await;
+    let (mut dom, history) = desk.mount(&desk.library());
+    begin(&mut dom, "scene", "Welcome").await;
+    let html = first_save(&mut dom, &history, "Welcome").await;
+    assert!(html.contains("Who can skip it") && html.contains("Timeline"));
+    assert!(!html.contains("Cancellation type") && !html.contains("Duration ticks"));
+    interact(&mut dom, &at("/duration_ticks"), Some("6.5"));
+    interact(
+        &mut dom,
+        &at("/tracks/0/cues/0/value/0/text"),
+        Some("Welcome aboard!"),
+    );
+    select(&mut dom, "ce-scene-add", "camera");
+    interact(&mut dom, "ce-cue-add", None);
+    interact(&mut dom, &at("/tracks/1/cues/1/tick"), Some("3.25"));
+    interact(
+        &mut dom,
+        &at("/tracks/1/cues/1/value/position/0"),
+        Some("-3"),
+    );
+    interact(&mut dom, "ce-track-0", None);
+    select(&mut dom, &at("/starts/arrival"), "always");
+    saved(&mut dom, "the skippable arrival scene", |html| {
+        html.contains("Welcome aboard!") && html.contains("6.5 seconds")
+    })
+    .await;
+    drop(dom);
+    let value = &desk.made("atoll.scene").await["payload"];
+    assert_eq!(value["duration_ticks"], 130);
+    assert_eq!(value["cancellation"], "skippable");
+    assert_eq!(value["starts"], json!({"arrival":"always"}));
+    assert_eq!(
+        value["tracks"][0]["cues"][0]["value"],
+        json!([{"text":"Welcome aboard!"}])
+    );
+    let camera = &value["tracks"][1];
+    assert_eq!(camera["kind"], "camera");
+    assert_eq!(camera["cues"][0]["value"]["position"], json!([2, 2, 0]));
+    assert_eq!(camera["cues"][1]["tick"], 65);
+    assert_eq!(camera["cues"][1]["value"]["position"], json!([-3, 2, 0]));
+    desk.publish().await;
+    desk.server.abort();
+}

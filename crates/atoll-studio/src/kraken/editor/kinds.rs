@@ -12,6 +12,7 @@ mod item;
 mod mob;
 pub(super) mod npc;
 mod rig;
+mod scene;
 mod sound;
 mod world;
 
@@ -64,6 +65,7 @@ pub(super) const KINDS: &[Kind] = &[
     emitter::KIND,
     furniture::KIND,
     rig::KIND,
+    scene::KIND,
 ];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
@@ -73,8 +75,6 @@ const WAITING: &[&str] = &[
     "atoll.menu",
     "atoll.kit",
     "atoll.reward",
-    // The world.
-    "atoll.scene",
     // The screen.
     "atoll.sidebar",
     "atoll.tab_list",
@@ -243,6 +243,7 @@ pub(in crate::kraken) fn start(schema: &str, name: &str) -> Option<Value> {
     let words = text(&title(name));
     Some(match schema {
         "atoll.item" => json!({"material":"minecraft:paper","display_name":[{"text":name}]}),
+        "atoll.scene" => scene::start(name),
         "atoll.menu" => json!({
             "locales":locales,
             "pages":[{"title":words,"rows":3,"background":null,"slots":[{
