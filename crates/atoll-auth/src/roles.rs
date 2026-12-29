@@ -289,12 +289,15 @@ pub(crate) fn role_in_scope(
     name: &str,
     scope: Option<&Scope>,
 ) -> Result<Role, ApiError> {
-    let mut role = role(state, name)?;
+    Ok(at_scope(role(state, name)?, scope))
+}
+
+pub(crate) fn at_scope(mut role: Role, scope: Option<&Scope>) -> Role {
     if scope.is_some() {
         role.capabilities
             .retain(|grant| !grant.starts_with("backups."));
     }
-    Ok(role)
+    role
 }
 
 pub(crate) fn grants(

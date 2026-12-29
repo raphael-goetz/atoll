@@ -273,13 +273,25 @@ macro_rules! empty {
         pub struct $name {}
     )*};
 }
-empty!(
-    Logout,
-    ListAccounts,
-    ListRoles,
-    ListTokens,
-    NetworkDirectory
-);
+empty!(Logout, ListAccounts, ListTokens, NetworkDirectory);
+
+/// Inspect roles or ask which ones you can give.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListRoles {
+    /// Omit to inspect every role.
+    pub assignable: Option<RoleSelection>,
+}
+
+/// Where and to whom a role would be given.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoleSelection {
+    /// Omit for a role across the installation.
+    pub network: Option<NetworkId>,
+    /// Omit for a new invitation.
+    pub account_id: Option<AccountId>,
+}
 
 /// A choice in the caller's network directory. Budgets require a scoped read.
 #[derive(Serialize, JsonSchema)]

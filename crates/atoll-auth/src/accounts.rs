@@ -306,11 +306,50 @@ impl Change<DisableAccount> for Service {
 }
 
 impl Query<ListRoles> for Service {
-    fn query(&self, ctx: &Context, _: ListRoles) -> Result<Vec<Role>, ApiError> {
-        global_staff(ctx)?;
+    fn query(&self, ctx: &Context, input: ListRoles) -> Result<Vec<Role>, ApiError> {
+        let actor = global_staff(ctx)?;
         self.0
             .store
-            .read(|tx| Ok(roles::roles(tx)?))
+            .read(|tx| {
+                let all = roles::roles(tx)?;
+                let Some(selection) = input.assignable else {
+                    return Ok(all);
+                };
+                let scope = selection.network.map(Scope::Network);
+                let grants =
+                    roles::grants(tx, &account(tx, actor)?.value.assignments, scope.as_ref())?;
+                let target = selection.account_id.map(|id| account(tx, id)).transpose()?;
+                let mut available = Vec::new();
+                for role in all {
+                    let role = roles::at_scope(role, scope.as_ref());
+                    if !role.capabilities.is_subset(&grants) {
+                        continue;
+                    }
+                    if let Some(person) = &target {
+                        let person = &person.value;
+                        if person.state != AccountState::Active
+                            || person
+                                .assignments
+                                .iter()
+                                .any(|a| a.scope == scope && a.role == role.name)
+                        {
+                            continue;
+                        }
+                        // A temporary password is also known to its maker.
+                        // Use the same restriction as the actual assignment.
+                        if let Err(error) =
+                            passwords::check_maker(tx, person, &role, scope.as_ref())
+                        {
+                            if error.code == ErrorCode::Conflict {
+                                continue;
+                            }
+                            return Err(error.into());
+                        }
+                    }
+                    available.push(role);
+                }
+                Ok(available)
+            })
             .map_err(Into::into)
     }
 }

@@ -1201,6 +1201,67 @@ async fn a_session_learns_the_networks_of_its_own_roles_and_no_other() {
 }
 
 #[tokio::test]
+async fn role_choices_follow_the_giver_the_network_and_the_temporary_password() {
+    let host = Host::new(Limits::default()).await;
+    let password = OperationId::generate().to_string();
+    let actor = host
+        .approved(
+            "account.create",
+            json!({
+                "handle":"manager","display_name":"Manager","password":password
+            }),
+        )
+        .await;
+    host.approved("role.assign", json!({"account_id":actor,"role":"admin"}))
+        .await;
+    host.auth.reset_password("manager", &password).unwrap();
+    let session = host.auth.login("manager", &password, "fixture").unwrap();
+    let manager = Client::new(&host.url).unwrap().cookie(session.token);
+    let input = json!({"handle":"helper","display_name":"Helper","password":OperationId::generate().to_string()});
+    let plan = manager.plan("account.create", &input).await.unwrap();
+    let helper = manager
+        .clone()
+        .confirm(&plan.digest)
+        .apply::<Value>("account.create", &input, plan.plan_id, None)
+        .await
+        .unwrap()
+        .output;
+    let network = NetworkId::generate();
+    let roles = async |client: &Client, input: Value| {
+        client
+            .read::<Vec<Value>>("role.list", &input)
+            .await
+            .unwrap()
+            .output
+    };
+    let has = |list: &[Value], name: &str| list.iter().any(|r| r["name"] == name);
+    assert!(has(&roles(&manager, json!({})).await, "supporter"));
+    let invitation = json!({"assignable":{"network":network}});
+    let choices = roles(&manager, invitation.clone()).await;
+    assert!(!has(&choices, "supporter") && !has(&choices, "owner"));
+    assert!(has(&choices, "builder") && has(&choices, "admin"));
+    assert!(has(
+        &roles(&host.owner, invitation.clone()).await,
+        "supporter"
+    ));
+    let access = json!({"assignable":{"network":network,"account_id":helper}});
+    assert!(!has(&roles(&host.owner, access.clone()).await, "supporter"));
+
+    // The maker has now received the missing rights in just this network.
+    let assignment = json!({"account_id":actor,"role":"supporter","scope":{"network":network}});
+    host.approved("role.assign", assignment).await;
+    assert!(has(&roles(&manager, invitation).await, "supporter"));
+    assert!(!has(
+        &roles(&manager, json!({"assignable":{}})).await,
+        "supporter"
+    ));
+    assert!(has(&roles(&host.owner, access.clone()).await, "supporter"));
+    let grant = json!({"account_id":helper,"role":"supporter","scope":{"network":network}});
+    host.approved("role.assign", grant).await;
+    assert!(!has(&roles(&host.owner, access).await, "supporter"));
+}
+
+#[tokio::test]
 async fn network_directory_never_confers_installation_access_or_reveals_other_networks() {
     let host = Host::new(Limits::default()).await;
     let create = async |name: &str| {
