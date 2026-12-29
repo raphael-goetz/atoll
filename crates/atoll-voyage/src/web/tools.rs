@@ -2,89 +2,13 @@
 
 mod sections;
 
+use super::page::{Result, copies, each, listen};
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{Document, Element, Event, HtmlInputElement, Window};
 
-type Result<T> = std::result::Result<T, JsValue>;
-
-fn each(
-    root: &Element,
-    selector: &str,
-    mut visit: impl FnMut(Element) -> Result<()>,
-) -> Result<()> {
-    let list = root.query_selector_all(selector)?;
-    for n in 0..list.length() {
-        if let Some(node) = list.item(n) {
-            visit(node.dyn_into()?)?;
-        }
-    }
-    Ok(())
-}
-
-fn listen(
-    element: &Element,
-    event: &str,
-    callback: impl FnMut() -> Result<()> + 'static,
-) -> Result<()> {
-    let handle = Closure::<dyn FnMut() -> Result<()>>::new(callback);
-    element.add_event_listener_with_callback(event, handle.into_js_value().unchecked_ref())
-}
-
-fn select_command(source: &Element, status: &Element) {
-    let selected = source
-        .owner_document()
-        .and_then(|doc| doc.get_selection().ok().flatten())
-        .is_some_and(|selection| selection.select_all_children(source).is_ok());
-    status.set_text_content(Some(if selected {
-        "Text selected. Copy it now."
-    } else {
-        "Select the command and copy it."
-    }));
-}
-
 pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
     let root = doc.document_element().ok_or("root")?;
-    each(&root, "button[data-copy]", |button| {
-        let Some(id) = button.get_attribute("data-copy") else {
-            return Ok(());
-        };
-        let Some(source) = doc.get_element_by_id(&id) else {
-            return Ok(());
-        };
-        let parent = button.parent_element().ok_or("command")?;
-        let status = if let Some(status) = parent.query_selector("[data-copy-status]")? {
-            status
-        } else {
-            let status = doc.create_element("span")?;
-            status.set_attribute("data-copy-status", "")?;
-            parent.append_child(&status)?;
-            status
-        };
-        status.set_attribute("role", "status")?;
-        status.set_attribute("aria-atomic", "true")?;
-        let done = status.clone();
-        let success = Closure::<dyn FnMut(JsValue)>::new(move |_| {
-            done.set_text_content(Some("Copied."));
-        });
-        let (command, rejected) = (source.clone(), status.clone());
-        let failure = Closure::<dyn FnMut(JsValue)>::new(move |_| {
-            select_command(&command, &rejected);
-        });
-        let window = window.clone();
-        listen(&button, "click", move || {
-            let Some(text) = source.text_content() else {
-                return Ok(());
-            };
-            status.set_text_content(None);
-            let clipboard = window.navigator().clipboard();
-            if clipboard.is_undefined() || clipboard.is_null() {
-                select_command(&source, &status);
-            } else {
-                let _ = clipboard.write_text(text.trim()).then2(&success, &failure);
-            }
-            Ok(())
-        })
-    })?;
+    copies(window, doc, &root, false)?;
     each(&root, "button[data-step], .ui-number > button", |button| {
         let Some(parent) = button.parent_element() else {
             return Ok(());
