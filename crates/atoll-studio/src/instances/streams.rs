@@ -695,7 +695,7 @@ fn SessionView(
             if let Some(entry) = state.history.iter_mut().find(|row| row.id == id) {
                 let message = match result {
                     Ok(receipt) => {
-                        entry.state = CommandState::Completed;
+                        entry.state = CommandState::Queued;
                         format!("Queued for delivery as command {}", receipt.sequence)
                     }
                     Err(problem) => {
@@ -733,7 +733,7 @@ fn SessionView(
         .read()
         .history
         .last()
-        .is_some_and(|entry| entry.state == CommandState::Completed);
+        .is_some_and(|entry| entry.state == CommandState::Queued);
     let command_scope = scope.clone();
     rsx! {
         div { class: "server-console",

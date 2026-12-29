@@ -395,6 +395,27 @@ async fn ready_lobby(
 }
 
 #[tokio::test]
+async fn a_queue_receipt_does_not_confirm_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (owner, service, base, _) = serve_raw(&store, Limits::default()).await;
+    let (network, _) = ready_lobby(&owner, &base, &store, false).await;
+    let group = groups(&owner, network).await[0].id;
+    let path = format!("/groups/{group}?network={network}&tab=console");
+    let mut dom = mount(owner, &path);
+    settle(&mut dom, "the prompt", |s| {
+        s.contains("instance-console-input") && !s.contains("Commands paused")
+    })
+    .await;
+    interact(&mut dom, "instance-console-input", Some("list"));
+    press(&mut dom, "Run");
+    let html = settle(&mut dom, "the receipt", |s| s.contains("Command queued.")).await;
+    assert!(html.contains("data-level=\"Queued\""));
+    assert!(!html.contains("data-level=\"Completed\""));
+    service.abort();
+}
+
+#[tokio::test]
 async fn one_restart_confirmation_and_a_placement_retry_publish_exactly_once() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

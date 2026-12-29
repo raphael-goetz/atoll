@@ -7,6 +7,8 @@ use std::rc::Rc;
 pub enum CommandState {
     /// Accepted by the client, not yet acknowledged.
     Submitted,
+    /// Accepted for delivery. Execution has not been confirmed.
+    Queued,
     /// Execution started.
     Running,
     /// Acknowledged success.
@@ -19,6 +21,7 @@ impl CommandState {
     fn mark(self) -> (&'static str, Glyph) {
         match self {
             Self::Submitted => ("Submitted", Glyph::Clock),
+            Self::Queued => ("Queued", Glyph::Clock),
             Self::Running => ("Running", Glyph::Clock),
             Self::Completed => ("Completed", Glyph::Check),
             Self::Failed => ("Failed", Glyph::Close),
@@ -310,7 +313,7 @@ fn ConsoleView(
                 Select {
                     id: "{id}-state", label: "State", size: ControlSize::Small, value: state,
                     options: std::iter::once(Choice::new("", "All states"))
-                        .chain([CommandState::Submitted, CommandState::Running, CommandState::Completed, CommandState::Failed]
+                        .chain([CommandState::Submitted, CommandState::Queued, CommandState::Running, CommandState::Completed, CommandState::Failed]
                             .map(|state| Choice::new(state.mark().0, state.mark().0)))
                         .collect::<Vec<_>>(),
                     on_select: move |value| { filter.set(value); tools.cursor.set(0); }
@@ -354,6 +357,7 @@ fn ConsoleView(
                         span { color: "var(--accent)", aria_hidden: "true", ">" }
                         "Command"
                         textarea {
+                            id: "{id}-input",
                             class: "ui-console-draft", rows: "1", spellcheck: "false",
                             value: "{session.draft}", readonly: !available || pending,
                             aria_describedby: (!available).then(|| format!("{id}-unavailable")),
@@ -379,7 +383,7 @@ fn ConsoleView(
                     Button {
                         label: if action == ConsoleAction::Review && !session.draft.is_empty() { "Review commands" } else { "Run" },
                         size: ControlSize::Large, variant: ButtonVariant::Primary, icon: Glyph::Terminal,
-                        pending: pending.then(|| "Running".to_owned()), disabled: !enabled && !pending,
+                        pending: pending.then(|| "Sending".to_owned()), disabled: !enabled && !pending,
                         on_press: submit,
                     }
                 }
