@@ -1,0 +1,21 @@
+[package]
+name = "atoll-voyage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+atoll-tide.workspace = true
+
+[build-dependencies]
+atoll-tide.workspace = true
+png.workspace = true
