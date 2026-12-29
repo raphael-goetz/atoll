@@ -112503,7 +112503,7 @@
     },
     "/v1/operations/kraken.consumer.list": {
       "post": {
-        "description": "Inspect the servers and proxies that follow an environment with the content release each one runs and its last rejection. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Inspect the servers and proxies that follow an environment with the content release each one runs and its last rejection. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.consumer.list",
         "parameters": [
           {
@@ -112589,7 +112589,7 @@
     },
     "/v1/operations/kraken.draft.add": {
       "post": {
-        "description": "Stage a new entry against a registered schema and return its ID. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Stage a new entry against a registered schema and return its ID. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.add",
         "parameters": [
           {
@@ -112722,7 +112722,7 @@
     },
     "/v1/operations/kraken.draft.create": {
       "post": {
-        "description": "Open an attributed draft with optional source, assumptions and questions. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Open an attributed draft with optional source, assumptions and questions. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.create",
         "parameters": [
           {
@@ -112855,7 +112855,7 @@
     },
     "/v1/operations/kraken.draft.diff": {
       "post": {
-        "description": "Page through changed keys, field paths and revision digests. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Page through changed keys, field paths and revision digests. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.diff",
         "parameters": [
           {
@@ -112941,7 +112941,7 @@
     },
     "/v1/operations/kraken.draft.discard": {
       "post": {
-        "description": "Close your draft and retain the audit history. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Close your draft and retain the audit history. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.discard",
         "parameters": [
           {
@@ -113074,7 +113074,7 @@
     },
     "/v1/operations/kraken.draft.entry": {
       "post": {
-        "description": "Inspect an entry and its dependencies in a proposed change. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Inspect an entry and its dependencies in a proposed change. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.entry",
         "parameters": [
           {
@@ -113160,7 +113160,7 @@
     },
     "/v1/operations/kraken.draft.get": {
       "post": {
-        "description": "Inspect attribution, assumptions, questions, target and review status. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Inspect attribution, assumptions, questions, target and review status. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.get",
         "parameters": [
           {
@@ -113246,7 +113246,7 @@
     },
     "/v1/operations/kraken.draft.list": {
       "post": {
-        "description": "List proposals, authors, changed entries and review states in one environment. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "List proposals, authors, changed entries and review states in one environment. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.list",
         "parameters": [
           {
@@ -113332,7 +113332,7 @@
     },
     "/v1/operations/kraken.draft.patch": {
       "post": {
-        "description": "Set or remove fields by JSON Pointer, or move an entry to a later schema version, and validate the resulting draft. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Set or remove fields by JSON Pointer, or move an entry to a later schema version, and validate the resulting draft. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.patch",
         "parameters": [
           {
@@ -113465,7 +113465,7 @@
     },
     "/v1/operations/kraken.draft.preview": {
       "post": {
-        "description": "Render a proposed presentation for one locale and sample bindings. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Render a proposed presentation for one locale and sample bindings. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.preview",
         "parameters": [
           {
@@ -113551,7 +113551,7 @@
     },
     "/v1/operations/kraken.draft.rename": {
       "post": {
-        "description": "Stage a key change while preserving the content ID. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Stage a key change while preserving the content ID. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.rename",
         "parameters": [
           {
@@ -113684,7 +113684,7 @@
     },
     "/v1/operations/kraken.draft.tombstone": {
       "post": {
-        "description": "Propose permanent retirement for confirmed publication. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Propose permanent retirement for confirmed publication. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.tombstone",
         "parameters": [
           {
@@ -113817,7 +113817,7 @@
     },
     "/v1/operations/kraken.draft.validate": {
       "post": {
-        "description": "Validate the draft graph, target and retained build outputs. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Validate the draft graph, target and retained build outputs. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.validate",
         "parameters": [
           {
@@ -113903,7 +113903,7 @@
     },
     "/v1/operations/kraken.entry.get": {
       "post": {
-        "description": "Read a visible entry by ID and optional exact revision. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Read a visible entry by ID and optional exact revision. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.entry.get",
         "parameters": [
           {
@@ -113989,7 +113989,7 @@
     },
     "/v1/operations/kraken.entry.history": {
       "post": {
-        "description": "List an entry's revisions, newest first. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "List an entry's revisions, newest first. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.entry.history",
         "parameters": [
           {
@@ -114075,7 +114075,7 @@
     },
     "/v1/operations/kraken.entry.restore": {
       "post": {
-        "description": "Stage a prior payload as a forward revision in your draft. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Stage a prior payload as a forward revision in your draft. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.entry.restore",
         "parameters": [
           {
@@ -114208,7 +114208,7 @@
     },
     "/v1/operations/kraken.entry.search": {
       "post": {
-        "description": "Search visible entries by type, key, text and referenced ID. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Search visible entries by type, key, text and referenced ID. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.entry.search",
         "parameters": [
           {
@@ -114291,7 +114291,7 @@
     },
     "/v1/operations/kraken.environment.configure": {
       "post": {
-        "description": "Set how many approvals an environment needs before publication and whether authors may approve their own changes. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Set how many approvals an environment needs before publication and whether authors may approve their own changes. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.environment.configure",
         "parameters": [
           {
@@ -114424,7 +114424,7 @@
     },
     "/v1/operations/kraken.environment.get": {
       "post": {
-        "description": "Inspect a deployment head, runtime profile and review policy. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Inspect a deployment head, runtime profile and review policy. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.environment.get",
         "parameters": [
           {
@@ -114510,7 +114510,7 @@
     },
     "/v1/operations/kraken.environment.list": {
       "post": {
-        "description": "List the environments of a network with their review policies and current content releases. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "List the environments of a network with their review policies and current content releases. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.environment.list",
         "parameters": [
           {
@@ -114593,7 +114593,7 @@
     },
     "/v1/operations/kraken.history.audit": {
       "post": {
-        "description": "Read redacted Kraken mutation evidence in reverse commit order. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Read redacted Kraken mutation evidence in reverse commit order. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.history.audit",
         "parameters": [
           {
@@ -114981,7 +114981,7 @@
     },
     "/v1/operations/kraken.release.diff": {
       "post": {
-        "description": "Compare a retained content release with another one or a draft, with bounded semantic detail. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Compare a retained content release with another one or a draft, with bounded semantic detail. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.diff",
         "parameters": [
           {
@@ -115067,7 +115067,7 @@
     },
     "/v1/operations/kraken.release.diff_summary": {
       "post": {
-        "description": "Count changes to fields, schemas, dependencies, assets and activation requirements. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Count changes to fields, schemas, dependencies, assets and activation requirements. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.diff_summary",
         "parameters": [
           {
@@ -115153,7 +115153,7 @@
     },
     "/v1/operations/kraken.release.get": {
       "post": {
-        "description": "Read the authorized manifest of an immutable content release. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Read the authorized manifest of an immutable content release. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.get",
         "parameters": [
           {
@@ -115239,7 +115239,7 @@
     },
     "/v1/operations/kraken.release.history": {
       "post": {
-        "description": "List retained content releases of one environment, newest first. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "List retained content releases of one environment, newest first. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.history",
         "parameters": [
           {
@@ -115325,7 +115325,7 @@
     },
     "/v1/operations/kraken.release.promote": {
       "post": {
-        "description": "Submit a locked transfer for destination review as staff with confirmation for production. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Submit a locked transfer for destination review as staff with confirmation for production. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.promote",
         "parameters": [
           {
@@ -115458,7 +115458,7 @@
     },
     "/v1/operations/kraken.release.publish": {
       "post": {
-        "description": "Publish the approved candidate as a new content release as staff, with human confirmation for production or retirement. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Publish the approved candidate as a new content release as staff, with human confirmation for production or retirement. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.publish",
         "parameters": [
           {
@@ -115591,7 +115591,7 @@
     },
     "/v1/operations/kraken.release.restore": {
       "post": {
-        "description": "Submit retained pins for review as a new generation of the original environment. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Submit retained pins for review as a new generation of the original environment. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.restore",
         "parameters": [
           {
@@ -115724,7 +115724,7 @@
     },
     "/v1/operations/kraken.retention.apply": {
       "post": {
-        "description": "Reclaim the inspected history after rechecking all pins and consumer assignments. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Reclaim the inspected history after rechecking all pins and consumer assignments. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.retention.apply",
         "parameters": [
           {
@@ -115857,7 +115857,7 @@
     },
     "/v1/operations/kraken.retention.plan": {
       "post": {
-        "description": "Inspect exact removals under a network retention policy. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Inspect exact removals under a network retention policy. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.retention.plan",
         "parameters": [
           {
@@ -115943,7 +115943,7 @@
     },
     "/v1/operations/kraken.review.approve": {
       "post": {
-        "description": "Record a staff vote on an exact submission. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Record a staff vote on an exact submission. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.review.approve",
         "parameters": [
           {
@@ -116076,7 +116076,7 @@
     },
     "/v1/operations/kraken.review.comment": {
       "post": {
-        "description": "Append discussion on the current candidate without voting. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Append discussion on the current candidate without voting. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.review.comment",
         "parameters": [
           {
@@ -116209,7 +116209,7 @@
     },
     "/v1/operations/kraken.review.list": {
       "post": {
-        "description": "Read comments and decisions across review rounds. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Read comments and decisions across review rounds. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.review.list",
         "parameters": [
           {
@@ -116295,7 +116295,7 @@
     },
     "/v1/operations/kraken.review.request": {
       "post": {
-        "description": "Freeze the exact draft, dependencies and environment for review. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Freeze the exact draft, dependencies and environment for review. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.review.request",
         "parameters": [
           {
@@ -116428,7 +116428,7 @@
     },
     "/v1/operations/kraken.review.request_changes": {
       "post": {
-        "description": "Block the submitted candidate and explain the required changes. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Block the submitted candidate and explain the required changes. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.review.request_changes",
         "parameters": [
           {
@@ -116561,7 +116561,7 @@
     },
     "/v1/operations/kraken.rollout.finish": {
       "post": {
-        "description": "Cancel an unpublished gate, withdraw a published release before its start time, or widen delivery of a successful or recovered release. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Cancel an unpublished gate, withdraw a published release before its start time, or widen delivery of a successful or recovered release. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.rollout.finish",
         "parameters": [
           {
@@ -116694,7 +116694,7 @@
     },
     "/v1/operations/kraken.rollout.get": {
       "post": {
-        "description": "Inspect a guarded rollout, its rejections and recovery, and when and why it ends by itself. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Inspect a guarded rollout, its rejections and recovery, and when and why it ends by itself. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.rollout.get",
         "parameters": [
           {
@@ -116780,7 +116780,7 @@
     },
     "/v1/operations/kraken.rollout.schedule": {
       "post": {
-        "description": "Gate an approved candidate and authorize automatic recovery to its verified parent. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Gate an approved candidate and authorize automatic recovery to its verified parent. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.rollout.schedule",
         "parameters": [
           {
@@ -116913,7 +116913,7 @@
     },
     "/v1/operations/kraken.schema.check": {
       "post": {
-        "description": "Check a proposed definition against existing entries without registering it. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Check a proposed definition against existing entries without registering it. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.check",
         "parameters": [
           {
@@ -116999,7 +116999,7 @@
     },
     "/v1/operations/kraken.schema.describe": {
       "post": {
-        "description": "Describe editor fields, bindings, migrations and typed references. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Describe editor fields, bindings, migrations and typed references. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.describe",
         "parameters": [
           {
@@ -117082,7 +117082,7 @@
     },
     "/v1/operations/kraken.schema.get": {
       "post": {
-        "description": "Read an exact validation schema and editor metadata. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Read an exact validation schema and editor metadata. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.get",
         "parameters": [
           {
@@ -117168,7 +117168,7 @@
     },
     "/v1/operations/kraken.schema.install_builtins": {
       "post": {
-        "description": "Install every missing built-in content type as staff. Installed types stay in place, and the answer names those that differ from this build. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Install every missing built-in content type as staff. Installed types stay in place, and the answer names those that differ from this build. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.install_builtins",
         "parameters": [
           {
@@ -117298,7 +117298,7 @@
     },
     "/v1/operations/kraken.schema.install_gameplay": {
       "post": {
-        "description": "Install only the game, map, kit, reward and network settings types as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Install only the game, map, kit, reward and network settings types as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.install_gameplay",
         "parameters": [
           {
@@ -117428,7 +117428,7 @@
     },
     "/v1/operations/kraken.schema.install_interactions": {
       "post": {
-        "description": "Install only the menu, NPC and hologram types with the default action catalog as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Install only the menu, NPC and hologram types with the default action catalog as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.install_interactions",
         "parameters": [
           {
@@ -117558,7 +117558,7 @@
     },
     "/v1/operations/kraken.schema.install_packs": {
       "post": {
-        "description": "Install only the item, block, font, HUD, rig, mob, sound, scene and furniture types as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Install only the item, block, font, HUD, rig, mob, sound, scene and furniture types as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.install_packs",
         "parameters": [
           {
@@ -117688,7 +117688,7 @@
     },
     "/v1/operations/kraken.schema.list": {
       "post": {
-        "description": "List schema IDs and versions in this network. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "List schema IDs and versions in this network. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.list",
         "parameters": [
           {
@@ -117771,7 +117771,7 @@
     },
     "/v1/operations/kraken.schema.register": {
       "post": {
-        "description": "Register an immutable custom schema version as staff after checking all live entries. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Register an immutable custom schema version as staff after checking all live entries. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.register",
         "parameters": [
           {
