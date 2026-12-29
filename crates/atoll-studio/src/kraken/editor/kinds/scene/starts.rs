@@ -198,7 +198,8 @@ pub(super) fn Starts(form: Form) -> Element {
             Switch { id:form.id("/starts/interval"),label:"Play at intervals for idle players",checked:timed,
                 on_toggle:move |on|change.call(("interval",if on{json!({"min_ticks":1200,"max_ticks":2400})}else{Value::Null})) }
             if timed{
-                Amount { form:form.clone(),path:"/starts/interval/min_ticks",label:"Wait at least",scale:20.,unit:"seconds" }
+                Amount { form:form.clone(),path:"/starts/interval/min_ticks",label:"Wait at least",scale:20.,unit:"seconds",
+                    range_error:"Wait at least 0.05 seconds." }
                 Amount { form:form.clone(),path:"/starts/interval/max_ticks",label:"Wait at most",scale:20.,unit:"seconds" }
             }
             if show_maps() || !starts["map_revision"].is_null() || !starts["enter"].is_null(){

@@ -83,9 +83,12 @@ fn Preview(variant: Value) -> Element {
 
 #[component]
 pub(super) fn Mix(form: Form, path: String) -> Element {
+    let placed = form.def.id() == "atoll.sound_emitter";
     rsx! {
-        Amount { form:form.clone(),path:"{path}/volume",label:"Volume",unit:"%",usual:1.,scale:0.01,whole:false }
-        Amount { form,path:"{path}/pitch",label:"Pitch",unit:"%",usual:1.,scale:0.01,whole:false,hint:"100% plays at the original pitch and speed." }
+        Amount { form:form.clone(),path:"{path}/volume",label:"Volume",unit:"%",usual:1.,scale:0.01,whole:false,
+            range_error:if placed { "Choose more than 0% and at most 1,600%." } else { "Choose more than 0%." } }
+        Amount { form,path:"{path}/pitch",label:"Pitch",unit:"%",usual:1.,scale:0.01,whole:false,hint:"100% plays at the original pitch and speed.",
+            range_error:if placed { "Choose between 50% and 200%." } else { "Choose more than 0%." } }
     }
 }
 

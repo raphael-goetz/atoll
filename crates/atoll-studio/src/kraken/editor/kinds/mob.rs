@@ -130,7 +130,8 @@ fn Behaviour(form: Form) -> Element {
                     }
                     if kind=="melee" {
                         Amount { form:form.clone(),path:"{path}/reach", label:"Can hit from",unit:"blocks",whole:false }
-                        Amount { form:form.clone(),path:"{path}/cooldown_ticks", label:"Waits between attacks",unit:"seconds",scale:20. }
+                        Amount { form:form.clone(),path:"{path}/cooldown_ticks", label:"Waits between attacks",unit:"seconds",scale:20.,
+                            range_error:"Wait at least 0.05 seconds." }
                     }
                 }
             }
@@ -200,7 +201,8 @@ fn Targets(form: Form, bones: Vec<Choice>) -> Element {
                         Pick { form:form.clone(),path:"{path}/bone",label:"Moves with",options:bones.clone() }
                         Point { form:form.clone(),path:"{path}/min", label:"Lower corner" }
                         Point { form:form.clone(),path:"{path}/max", label:"Upper corner" }
-                        Amount { form:form.clone(),path:"{path}/damage", label:"Damage taken",unit:"%",scale:0.01,whole:false,usual:1. }
+                        Amount { form:form.clone(),path:"{path}/damage", label:"Damage taken",unit:"%",scale:0.01,whole:false,usual:1.,
+                            range_error:"Choose between 0% and 10,000%." }
                     }
                 }
             }
@@ -304,8 +306,10 @@ fn Mob(page: Page) -> Element {
         Fields { writable,
             EntryPicker { form:form.clone(), path:"/model", family:"atoll.rig", label:"Model" }
             div { class:"ui-row",
-                Amount { form:form.clone(), path:"/stats/max_health",label:"Health", unit:"hearts",scale:2., whole:false }
-                Amount { form:form.clone(), path:"/stats/attack_damage",label:"Damage per hit", unit:"hearts",scale:2., whole:false }
+                Amount { form:form.clone(), path:"/stats/max_health",label:"Health", unit:"hearts",scale:2., whole:false,
+                    range_error:"Choose more than zero and at most 512 hearts." }
+                Amount { form:form.clone(), path:"/stats/attack_damage",label:"Damage per hit", unit:"hearts",scale:2., whole:false,
+                    range_error:"Choose between 0 and 512 hearts." }
             }
             Amount { form:form.clone(),path:"/stats/movement_speed",label:"Speed",unit:"blocks per second",scale:0.05,whole:false,
                 steps:vec![("Stands still",0.),("Slow · 2 blocks per second",0.1),("Walking · 4 blocks per second",0.2),("Running · 6 blocks per second",0.3)] }
@@ -326,7 +330,8 @@ fn Mob(page: Page) -> Element {
                     } else {
                         Button { label:"Change body size",on_press:move |_|body.write().set("/body",json!({"width":0.6,"height":1.8})) }
                     }
-                    Amount { form:form.clone(),path:"/stats/hurt_cooldown_ticks",label:"Protection after a hit",unit:"seconds",scale:20.,usual:10. }
+                    Amount { form:form.clone(),path:"/stats/hurt_cooldown_ticks",label:"Protection after a hit",unit:"seconds",scale:20.,usual:10.,
+                        range_error:"Choose between 0 and 60 seconds." }
                 }
                 Targets { form:form.clone(),bones }
             }

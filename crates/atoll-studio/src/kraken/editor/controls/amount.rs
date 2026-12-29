@@ -33,7 +33,11 @@ fn stored(typed: String, scale: f64, whole: bool) -> Value {
             .map_or(Value::String(typed), Value::Number);
     }
     if let Ok(value) = typed.parse::<f64>() {
-        let value = value * scale;
+        let value = if scale < 1. {
+            value / scale.recip()
+        } else {
+            value * scale
+        };
         if value.is_finite() && !whole {
             return json!(value);
         }
@@ -42,6 +46,18 @@ fn stored(typed: String, scale: f64, whole: bool) -> Value {
         }
     }
     Value::String(typed)
+}
+
+fn displayed(value: f64, scale: f64) -> String {
+    let n = value / scale;
+    // Hide binary noise in decimal percentages and speeds without rounding
+    // meaningful small values, such as a rare drop.
+    let clean = (n * 1e9).round() / 1e9;
+    if (clean - n).abs() <= 2. * f64::EPSILON * n.abs() {
+        clean.to_string()
+    } else {
+        n.to_string()
+    }
 }
 
 /// `path` leads to a number, or to nothing while `usual` holds.
@@ -60,6 +76,8 @@ pub(in crate::kraken::editor) fn Amount(
     /// Stored units per displayed unit, e.g. two hit points per heart.
     #[props(default = 1.)]
     scale: f64,
+    /// Bounds in the displayed unit when the schema reports a numeric error.
+    range_error: Option<String>,
     hint: Option<String>,
 ) -> Element {
     let mut body = form.body;
@@ -71,7 +89,7 @@ pub(in crate::kraken::editor) fn Amount(
         raw
     };
     let shown = match value.as_f64() {
-        Some(n) if scale != 1. => (n / scale).to_string(),
+        Some(n) if scale != 1. => displayed(n, scale),
         _ if value.is_null() => String::new(),
         _ => value
             .as_str()
@@ -80,11 +98,20 @@ pub(in crate::kraken::editor) fn Amount(
     let step = steps.iter().position(|(_, step)| same(&value, *step));
     let other = steps.is_empty() || own() || step.is_none();
     let id = form.id(&path);
-    let error = problem(&form, &path);
+    let error = problem(&form, &path).map(|message| {
+        if value.is_number() {
+            range_error.unwrap_or(message)
+        } else if scale == 20. && whole && value.as_str().is_some_and(|s| !s.is_empty()) {
+            "Use steps of 0.05 seconds.".to_owned()
+        } else {
+            message
+        }
+    });
     rsx! {
         div { class:"kr-stack",
             if !steps.is_empty() {
                 Select { id:"{id}-kind", label:label.clone(), hint:hint.clone().filter(|_|!other),
+                    error:error.clone().filter(|_|!other),
                     value:if other { "other".to_owned() } else { step.unwrap_or_default().to_string() },
                     options:steps.iter().enumerate().map(|(i,(name,_))|Choice::new(i.to_string(),*name))
                         .chain([Choice::new("other","Other…")]).collect::<Vec<_>>(),
@@ -135,6 +162,10 @@ mod tests {
     fn game_units_preserve_half_hearts_percentages_and_single_ticks() {
         assert_eq!(stored("2.5".into(), 2., false), json!(5.0));
         assert_eq!(stored("25".into(), 0.01, false), json!(0.25));
+        assert_eq!(stored("29".into(), 0.01, false), json!(0.29));
+        assert_eq!(displayed(0.29, 0.01), "29");
+        assert_eq!(displayed(0.3, 0.05), "6");
+        assert_eq!(displayed(1e-14, 0.01), "0.000000000001");
         assert_eq!(stored("0.05".into(), 20., true), json!(1));
         assert_eq!(stored("0.051".into(), 20., true), json!("0.051"));
         assert_eq!(stored("".into(), 2., false), json!(""));

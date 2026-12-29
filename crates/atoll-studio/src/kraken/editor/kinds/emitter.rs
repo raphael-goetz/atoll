@@ -126,6 +126,7 @@ fn Source(form: Form) -> Element {
                 ("minecraft:block.bell.use","Bell"),("minecraft:block.note_block.chime","Chime"),
                 ("minecraft:ambient.cave","Cave sounds"),("minecraft:entity.lightning_bolt.thunder","Thunder")]) }
             Amount { form:form.clone(),path:"/sound/duration_ticks",label:"Longest recording",unit:"seconds",scale:20.,
+                range_error:"Choose between 0.05 and 600 seconds.",
                 hint:"Estimate how long the game sound takes at this pitch." }
             Button { label:"Choose a library sound",on_press:move |_|choosing.set(true) }
             if choosing(){
@@ -166,6 +167,7 @@ fn Timing(form: Form) -> Element {
                 } }
             if timed || varies {
                 Amount { form:form.clone(),path:"/interval_ticks",label:"Time between starts",scale:20.,unit:"seconds",
+                    range_error:"Choose between 0.5 and 86,400 seconds.",
                     hint:"From half a second to one day." }
                 Switch { id:form.id("/vary"),label:"Vary the delay",checked:varies,on_toggle:move |on|{
                     if on {
@@ -174,11 +176,13 @@ fn Timing(form: Form) -> Element {
                     }else{body.write().remove("","max_interval_ticks")}
                 } }
                 if varies {
-                    Amount { form:form.clone(),path:"/max_interval_ticks",label:"Longest delay",scale:20.,unit:"seconds" }
+                    Amount { form:form.clone(),path:"/max_interval_ticks",label:"Longest delay",scale:20.,unit:"seconds",
+                        range_error:"Use at least the time between starts and at most 86,400 seconds." }
                 }
             }
             YesNo { form:form.clone(),path:"/delay_first",label:"Wait before playing the first time" }
-            Amount { form,path:"/chance",label:"Chance each time",unit:"%",usual:1.,whole:false,scale:0.01 }
+            Amount { form,path:"/chance",label:"Chance each time",unit:"%",usual:1.,whole:false,scale:0.01,
+                range_error:"Choose more than 0% and at most 100%." }
         }
     }
 }

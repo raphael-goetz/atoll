@@ -80,6 +80,11 @@ async fn a_mob_from_a_project_attacks_and_drops_an_item_in_one_draft() {
     })
     .await;
     assert!(html.contains("hearts") && html.contains("Behaviour") && !html.contains("Max health"));
+    interact(&mut dom, &at("/stats/max_health"), Some("513"));
+    settle(&mut dom, "the health limit in hearts", |html| {
+        html.contains("at most 512 hearts")
+    })
+    .await;
     interact(&mut dom, &at("/stats/max_health"), Some("6.5"));
     interact(&mut dom, &at("/stats/attack_damage"), Some("1.5"));
     select(&mut dom, &at("/goals/0/kind"), "melee");
@@ -215,6 +220,11 @@ async fn a_sound_in_the_lobby_repeats_at_a_point_in_the_overworld() {
     interact(&mut dom, &at("/area/position/0"), Some("12.5"));
     interact(&mut dom, &at("/area/radius"), Some("24"));
     select(&mut dom, &at("/timed"), "true");
+    interact(&mut dom, &at("/interval_ticks"), Some("4.51"));
+    settle(&mut dom, "the time step in seconds", |html| {
+        html.contains("Use steps of 0.05 seconds")
+    })
+    .await;
     interact(&mut dom, &at("/interval_ticks"), Some("4.5"));
     saved(&mut dom, "the lobby point and delay", |html| {
         html.contains("Within 24 blocks") && html.contains("Publish 2 changes")

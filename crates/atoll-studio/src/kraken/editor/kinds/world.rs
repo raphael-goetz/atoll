@@ -148,7 +148,8 @@ pub(super) fn Drops(form: Form) -> Element {
             rsx! {
                 div { class:"k-stack",
                     EntryPicker { form:form.clone(), family:"atoll.item", path:"{path}/item", label:"What drops" }
-                    Amount { form:form.clone(), path:"{path}/chance", label:"Chance", unit:"%", whole:false, scale:0.01 }
+                    Amount { form:form.clone(), path:"{path}/chance", label:"Chance", unit:"%", whole:false, scale:0.01,
+                        range_error:"Choose between 0% and 100%." }
                     div { class:"ui-row",
                         Amount { form:form.clone(), path:"{path}/min", label:"At least",unit:"items" }
                         Amount { form:form.clone(), path:"{path}/max", label:"At most",unit:"items" }
