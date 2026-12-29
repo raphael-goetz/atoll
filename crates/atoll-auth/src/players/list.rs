@@ -405,8 +405,11 @@ fn page(
         // Names are sorted, so only those with this beginning are read. Look
         // at the people behind them in the order of the list.
         let mut found = BTreeMap::new();
-        for table in [NAMES, FORMER] {
-            tx.visit_group_from(table, &network, Some(&prefix), |name, row| {
+        // The space before a former holder's UUID sorts before the closing
+        // JSON quote of a complete name. Include it in the lower bound.
+        let former = format!("{prefix} ");
+        for (table, start) in [(NAMES, &prefix), (FORMER, &former)] {
+            tx.visit_group_from(table, &network, Some(start), |name, row| {
                 open.check()?;
                 if !name.starts_with(&prefix) {
                     return Ok(ControlFlow::Break(()));
