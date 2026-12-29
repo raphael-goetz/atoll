@@ -394,7 +394,7 @@ impl OperationServer {
         &self,
         path: &str,
         input: Option<&str>,
-        pager: &Pager,
+        pager: &mut Pager,
     ) -> Result<(Value, bool), ApiError> {
         if self.visible().next().is_none() {
             return Err(missing());
@@ -405,10 +405,12 @@ impl OperationServer {
             return Ok((value, false));
         }
         let (op, input) = self.route(path, input)?;
+        let mut ctx = self.context.fresh();
+        pager.pin_clock(op, &mut ctx);
         let value = self
             .registry
             .dispatch_with_input(
-                &self.context.fresh(),
+                &ctx,
                 op.name,
                 Call {
                     input,
@@ -441,7 +443,7 @@ impl OperationServer {
         }
         // Bind continuations to the resource and its arguments, not the cursor.
         let binding = json!({"path": path, "input": input});
-        let pager = Pager::new(
+        let mut pager = Pager::new(
             &self.context.principal,
             "resources/read",
             &binding,
@@ -449,7 +451,7 @@ impl OperationServer {
         )
         .map_err(crate::continuation_error)?;
         let (value, domain_page) =
-            self.lookup(path, input.as_deref(), &pager)
+            self.lookup(path, input.as_deref(), &mut pager)
                 .await
                 .map_err(|error| match error.code {
                     ErrorCode::Forbidden | ErrorCode::Unauthorized | ErrorCode::NotFound => {
