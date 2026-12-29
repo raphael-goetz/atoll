@@ -76,13 +76,28 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert!(home.contains("href=\"press.html\""));
     assert!(home.contains("Preview. Not published."));
     assert!(home.contains(page::REPOSITORY) && home.contains("Get the code"));
-    assert!(home.contains("href=\"#chart\"") && home.contains("What works today"));
-    assert_eq!(home.matches("<section").count(), 9);
-    assert_eq!(home.matches("<details").count(), 7);
+    assert!(home.contains("href=\"#chart\"") && home.contains("Works today"));
+    assert_eq!(home.matches("<section").count(), 11);
+    assert_eq!(home.matches("<details").count(), 9);
     assert!(home.contains(PUMPKIN) && home.contains("Nether") && home.contains("End"));
     assert_eq!(home.matches("href=\"numbers.html\"").count(), 2);
-    assert!(home.contains("class=\"gauge\""));
-    assert_eq!(home.matches("data-variant=\"game\"").count(), 2);
+    assert!(home.contains("class=\"belt panel\""));
+    assert_eq!(
+        attributes(&home, "data-show=\"").collect::<Vec<_>>(),
+        ["title", "arena", "workshop", "map", "tern", "deep"]
+    );
+    assert_eq!(
+        attributes(&home, "data-view=\"").collect::<Vec<_>>(),
+        [
+            "title", "raise", "arena", "workshop", "map", "tern", "deep", "chart", "dawn"
+        ]
+    );
+    assert_eq!(home.matches("aria-live=\"polite\"").count(), 2);
+    assert_eq!(home.matches("data-copy=\"").count(), 2);
+    assert_eq!(home.matches("data-step=\"").count(), 6);
+    assert!(home.contains("data-search") && home.contains("data-paint"));
+    assert!(home.contains("data-view=\"title\"") && !home.contains("<canvas"));
+    assert_eq!(home.matches("data-variant=\"game\"").count(), 3);
     assert!(home.contains("<header") && home.contains("<nav") && home.contains("<footer"));
     assert!(home.contains(READY) && home.contains("atoll up --friends"));
     for file in [
@@ -147,8 +162,8 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert!(load.contains(&format!("{PLAYERS} bots")));
     assert!(press.contains(&format!("With {PLAYERS} bots")));
     assert!(home.contains(&format!("The same {COMPARISON_BOTS} bots")));
-    for html in [&home, &press] {
-        let shots = attributes(html, "src=\"")
+    {
+        let shots = attributes(&press, "src=\"")
             .filter(|file| file.ends_with(".webp"))
             .collect::<Vec<_>>();
         assert_eq!(
@@ -160,10 +175,17 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
             ]
         );
     }
+    assert_eq!(
+        attributes(&home, "src=\"")
+            .filter(|src| src.ends_with(".webp"))
+            .collect::<Vec<_>>(),
+        [SHOTS[0].0]
+    );
     for (file, alt, width, height) in SHOTS {
         assert!(press.contains(&format!("download=\"{file}\"")));
-        assert!(home.contains(&format!("href=\"{file}\"")));
-        let tag = home
+        let page = if file == SHOTS[0].0 { &home } else { &press };
+        assert!(page.contains(&format!("href=\"{file}\"")));
+        let tag = page
             .split_once(&format!("src=\"{file}\""))
             .unwrap()
             .1
@@ -199,19 +221,14 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
             || [PUMPKIN, page::REPOSITORY].contains(&href))
     );
     assert_eq!(html.matches("data:image/svg+xml;base64,").count(), 1);
-    assert_eq!(
-        attributes(&html, "srcset=\"")
-            .filter(|src| src.starts_with("data:image/png;base64,"))
-            .count(),
-        9
-    );
+    // Six hero choices, eight supporting scenes and eight transparent figures.
     assert_eq!(
         attributes(&html, "src=\"")
             .filter(|src| src.starts_with("data:image/png;base64,"))
             .count(),
-        9
+        6 + 8 + 8
     );
-    assert_eq!(html.matches("data:image/webp;base64,").count(), SHOTS.len());
+    assert_eq!(html.matches("data:image/webp;base64,").count(), 1);
     assert!(attributes(&html, "src=\"").all(|src| src.starts_with("data:image/")));
     // Three font faces plus the headline preload.
     assert_eq!(html.matches("data:font/woff2;base64,").count(), 4);
@@ -394,10 +411,10 @@ fn repository_customizes_both_buttons_footer_and_build_command_independently_of_
             } else {
                 page::REPOSITORY
             };
-            assert_eq!(home.matches(&format!("href=\"{address}\"")).count(), 3);
+            assert_eq!(home.matches(&format!("href=\"{address}\"")).count(), 5);
             assert!(actions.contains(address));
             assert!(home.contains("git clone") && home.contains("cargo xtask dist"));
-            assert_eq!(home.matches(address).count(), 4);
+            assert_eq!(home.matches(address).count(), 6);
             assert!(home.contains("build from source"));
             let press = page::render(Page::Press, Some(&config), None)?;
             assert!(press.contains("Build it from source"));
@@ -534,7 +551,7 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
     }
     let home = read("index.html")?;
     assert!(home.contains("href=\"https://join.isles.test/invite\""));
-    assert!(home.contains("What works today") && home.contains("Test distribution"));
+    assert!(home.contains("Works today") && home.contains("Test distribution"));
     assert!(!home.contains("Jetty Square"));
     for label in ["Impressum", "Datenschutz"] {
         assert!(home.contains(&format!("<span lang=\"de\">{label}</span>")));
@@ -600,7 +617,7 @@ name = "Test Crew"
     assert!(!headers.contains("/atoll/"));
     let home = fs::read_to_string(dir.join("index.html"))?;
     assert!(!home.contains("imprint.html") && !home.contains("Join the test"));
-    assert!(home.contains("href=\"#chart\"") && home.contains("What works today"));
+    assert!(home.contains("href=\"#chart\"") && home.contains("Works today"));
     let privacy = fs::read_to_string(dir.join("privacy.html"))?;
     assert!(!privacy.contains("another service") && !privacy.contains("Jetty Square"));
     assert!(privacy.contains("Test Crew is responsible for this site."));
@@ -716,19 +733,22 @@ fn first_view_cost_comes_from_the_files_the_page_requests() -> Result<()> {
     let mut files = export::build(root(), Some(&config), Vec::new())?;
     let css = files["site.css"].len();
     let weight = audit::weight(&files, false);
-    let lazy: usize = SHOTS
-        .iter()
-        .map(|(name, ..)| files[*name].len())
-        .sum::<usize>()
-        + crate::home::STOPS[1..]
-            .iter()
-            .map(|(name, ..)| {
-                files[&format!("voyage/{name}-wide.png")]
-                    .len()
-                    .max(files[&format!("voyage/{name}-tall.png")].len())
-            })
-            .sum::<usize>();
+    let html = std::str::from_utf8(&files["index.html"])?;
+    let lazy: usize = attributes(html, "src=\"")
+        .filter(|name| *name != "voyage/title-hero.png")
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(|name| files[name].len())
+        .sum();
     assert_eq!(audit::weight(&files, true), weight + lazy);
+    for essential in [
+        "index.html",
+        "site.css",
+        "voyage/title-hero.png",
+        page::HEADLINE_FONT,
+    ] {
+        assert!(weight >= files[essential].len());
+    }
     assert!(
         css <= 60_000 && weight <= 400_000,
         "{css} CSS bytes, {weight} initial bytes"
