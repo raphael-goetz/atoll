@@ -1,9 +1,119 @@
 # Project status
 
-_Last updated 26 December 2026, in the evening. It describes `main`; work on open branches is not included._
+_Last updated 29 December 2026. It describes `main`; work on open branches is not included._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
+
+## Landed on 29 December
+
+Everything in this section was built between 26 and 29 December and came to `main` in one step. The complete
+test suite passed before that on one Mac. CI on GitHub has not checked it yet.
+
+- **Studio for people who have never seen it**. Studio has seven places now: Home, Games, Servers, Players,
+  Content, Maps and Settings. A page does one job and says it in plain words. Home names what needs somebody
+  and leads there. What only a technician needs waits behind "Technical details". The pages reach 209
+  operations, 134 before, and the developer console still has all of them.
+- **One button from a change to the players**. **Update for players** saves a changed game, lets bots test
+  it, publishes it and opens it. If one step fails, it stops there and says why. Two clicks or two tabs share
+  one test. [Make a game in Studio](guide/make-a-game.md#in-studio).
+- **Editors instead of forms**. Items, NPCs and holograms have editors made for them, which save by themselves
+  and bring back earlier versions. Places are picked on the map, sounds and pictures from the library.
+  [Limits](#other-limits-and-follow-ups).
+- **Players find the open games**. `/play` lists them and joins one by its name, `/lobby` and `/hub` lead
+  back. Whoever reaches a lobby reads what is open. A lobby takes over new games and menus while it runs, so
+  nobody there is moved. [Commands of a network](guide/release-notes.md).
+- **Who can join**. A network is open to everybody, to people invited by name, or to its team. Somebody who
+  may not join is refused before they learn anything about it, and the server list shows that it is closed.
+  Its name and picture in that list are one button now. [Who can join](guide/who-can-join.md).
+  [Server list](guide/server-list.md).
+- **The first evening with friends**. The first `atoll up` asks for the owner's password. With `--friends` it
+  opens the game and a port for resource packs, and Studio shows the address for friends at home and what to
+  forward for the others. [Let your friends in](guide/friends.md).
+- **Helpers and passwords**. An invitation is one dialog with a role and a message to send. Its password works
+  for a week and only to choose another one. Everybody can change their own password, an administrator can
+  give a new one, and `atoll auth reset-password` replaces the owner's.
+  [Invite helpers](guide/invite-helpers.md).
+- **Backups in three steps**. Studio sets up encrypted backups, makes the recovery key in the browser and
+  names failures on Home. [Backups](guide/backups.md). [Restore](guide/restore.md).
+- **Moderation with one question**. A kick, a mute and a ban are one dialog each. A mute can cover every chat,
+  and the player reads where, how long and why. Bans and mutes have a list with a way back. Messages, reports
+  and appeals share one inbox. [Moderation](guide/moderation.md).
+- **A landing page, not online**. `cargo xtask site` draws a page with pictures of Studio, the measurements
+  and a press kit. With `--publish` it checks the operator's details, adds the imprint and the privacy notice
+  in English and German, and writes a zip file for any static host. [The landing page](development/site.md).
+- **23 new pages in the guide**, each about one job. [Contents](SUMMARY.md).
+- **Ghost House, a game to try everything with**. A dark manor for 1 to 16 players. The haunted turn coloured
+  keys in matching plates and then run for the garden gate or the cellar tunnel. With two or more players,
+  one or more of them are ghosts. Who haunts is drawn, first from those who want to. Alone, the house itself
+  hunts. `game.scaffold` with the template `ghost-house` writes the game, a manor from a seed, its sounds and
+  models, and a suite of bots that plays an escape and a defeat. On a running network bots played whole
+  rounds one after the other. No person has played it with a real client yet, so how it looks and sounds is
+  not checked. [Ghost House](guide/ghost-house.md). [Limits](#other-limits-and-follow-ups).
+- **From a published game to its players**. `game.launch` opens a published game in an arena group of its
+  own, with a waiting room and an address. It takes only a build, map and content that passed the bots on
+  this version. Publishing further edits changes nothing for the players until the next launch, and an
+  earlier release can be opened again. When Kraken withdraws a release, no new round starts through the
+  lobby, and rounds in progress can finish. `game.get` shows the development server and the live one side by
+  side. A development game that went to sleep is started again by the next player who joins its waiting room.
+  Players who wait read what they are waiting for, in English or German, and keep the resource pack they have
+  already loaded. [Let players in](guide/make-a-game.md#let-players-in).
+- **A lobby on a map of its own**. A lobby can run any reviewed map now, with the light that the map brings.
+  `lobby.scaffold` makes one for Ghost House: a road at night in front of the manor, a caretaker who opens
+  the gate, gravestones that explain the rules, and a flight to the lit window at the first visit. It writes
+  the map and a draft; nothing changes for players before somebody publishes it. The plan names every lobby
+  group that will get the map. [Open the Ghost House gate](guide/lobby.md).
+- **Dark rooms in matches**. An arena can use the light of its map instead of full brightness, and lamps
+  light up when the game changes a block. The game's author chooses it, and the bots test with the same
+  setting. Such a map may cover 24 by 24 chunks. [Dynamic
+  lighting](architecture/distros.md#dynamic-lighting).
+- **More for games to work with**. A game can now play private sounds, show titles, boss bars and pictures,
+  draw dust, move item models, change time and weather, lock slots, hold or push a player, decide who may
+  hurt whom, keep somebody alive at the last hit and let them watch. It hears of clicks, hits, falls and item
+  use. Each of these is a grant that the game's manifest has to ask for, with a limit for each tick. Older
+  components run unchanged. [Give players something to
+  do](guide/make-a-game.md#give-players-something-to-do). [Limits of a match](architecture/game-host.md).
+- **More room for servers on one machine**. `atoll up` measures the machine now: all processor threads and
+  70% of the memory count for planning, at least enough for a lobby, two games and the replacement of one of
+  them. Until now every machine had the same 2.3 GB, so a lobby could no longer be updated once two games ran
+  beside it. `network.resources.set` and `node.resources.set` change the limits while the network runs. The
+  first start reserves up to 32 ports instead of two. If no server fits, the message says what is full, how
+  much is free and what helps. [More servers on one
+  machine](guide/publish-content.md#more-servers-on-one-machine).
+- **Repairs: what a player owns**. A player whose saved data cannot be read is refused at the login, and the
+  file stays as it is. Until now they started anew, and the next save replaced their inventory. A player who
+  comes back at once, for example after a change of server, finds what they left with. An item that was
+  picked up no longer returns from a stored chunk. A checkpoint keeps the entities of a chunk that wakes up
+  meanwhile, or it fails and says so. One damaged chunk no longer closes its whole region or the server. [A
+  player file cannot be read](guide/troubleshooting.md#a-player-file-cannot-be-read).
+  [Limits](#data-loss-and-recovery).
+- **Repairs: rounds, queues and results**. Everybody keeps their place in the queue until the whole match has
+  started. When the score is stored, the arena closes and its players go to a lobby. Until now everybody who
+  had joined through the address of a mode queued for it again, and lost the connection when it was full. If
+  a game stops in the middle of a match, its players are sent on. A result counts only for a round that the
+  control plane started, once for each player, and it waits when the disk is full. An ordinary login no
+  longer lands on the server of a round. [Results](architecture/game-host.md#delivery-and-durable-results).
+- **Repairs: players who lost their connection**. Most of the players that a run under heavy load lost had
+  read that access could not be verified, and none of them was banned. The proxy now keeps a player for up to
+  20 seconds while it asks again; a known ban still ends the connection at once. A player whose server is
+  gone and whose mode is full goes to a lobby. Fast clicking and walking no longer fills the queue of held
+  packets. The log names every kick and every arrival that a server refused.
+  [Troubleshooting](guide/troubleshooting.md).
+- **Repairs: maps**. An imported void or flat world stays void or flat, a world without generator settings
+  gets nothing around it, and new terrain grows no trees into a finished build. A match takes another variant
+  of its map when one is damaged. A map that is too large for a match, or whose furniture is incomplete, is
+  refused at its release instead of at the first match. The world of a stopped build session can be
+  [recovered as a new map](guide/building.md).
+- **Repairs: building rights**. A reviewed edit is bound to the exact blocks and displays it changes. An
+  interrupted edit takes back only what it wrote itself. Placing furniture asks for the permission of that
+  furniture and checks every cell against the protected regions. The review of a generated map lists only
+  real changes. [Build edits](architecture/build-edits.md).
+- **Repairs: releases**. A release now records which files of the asset library its pack uses. Until now an
+  approved release could look different after somebody replaced a texture. A review request builds the pack
+  and is refused, with the entry and the file, when something is missing. A node keeps the release it runs
+  until the next one is complete. Somebody whose grant covers a part of the content no longer sees the files,
+  packs and unreleased games of the whole network. A draft from before the update has to be submitted again.
+  [Update Atoll](guide/upgrades.md).
 
 ## Landed on 26 December
 
@@ -710,6 +820,9 @@ the problem.
   returning player is marked and the assist sends nothing about a case that names one. Players who
   came back earlier have no mark, and the store cannot tell who they are: their old names in open cases
   can still reach the model provider. Close such cases before you turn the assist on.
+- **Passwords: what the review left open.** Failed sign-ins count for each name, whatever address they come
+  from, so a stranger who guesses can keep somebody from signing in for a while. A helper who made a temporary
+  password and then lost that right can still use the password until it ends, after seven days at most.
 - **Staff characters are not protected from lower ranks.** Ranks are compared when a sanction hits a
   player character bound to a staff account, but no operation creates that binding. Any moderator can
   therefore sanction another staff member's character.
@@ -810,14 +923,14 @@ built. A point leaves this list once it has been seen working on a running netwo
   created follows only after `group.content.set`. With `--lobby-pack`, players of the lobby do not get
   the packs of published content. A replaced library file alone changes no pack; the release needs a
   content change.
-- **Inventories do not survive a new release.** Every release starts a fresh lobby server, and an item
-  that was delivered before is gone.
+- **Inventories do not survive a new server.** Most releases reach a running lobby now, see [which changes
+  are live](architecture/content-delivery.md#which-changes-are-live). When a change needs a new server, an
+  item that was delivered before is gone.
 - **A second host runs nothing (15, 59).** A node on another machine enrolls, but every instance placed
   on it fails, because no operation publishes a server executable or its configuration.
 - **An imported world's way to a published map was not tried (26, 77).** An imported world brings
   terrain, and a map can now be [edited in the game](guide/building.md), but the whole way from an
   import to a published map release has not been tried on a running network.
-- **Game builds cannot be published (54, 91).** No operation brings a game to an arena.
 - **Players have no web session (55, 84, 85).** Appeals and reports over the web and friends and
   parties outside the game need one, and no route creates it. In the game, `/appeal`, `/report` and the
   social commands work. Discord linking needs none since 25 December.
@@ -827,6 +940,60 @@ built. A point leaves this list once it has been seen working on a running netwo
 
 ### Other limits and follow-ups
 
+- Studio: menus, kits, rewards, models, placed sounds and texts still use a general form. An address that no
+  page has answers with a message for programs instead of a page.
+- Commands of the proxy: no unmodified client has seen `/play` and `/lobby` in its list of commands yet, only
+  bots have.
+- Friends: not tried are many idle connections at the port for resource packs on a Mac, which allows 256 open
+  files, and a line on which a pack needs more than 20 seconds. The new network permission in the systemd unit
+  was not tried on Linux.
+- Ghost House: no round with real clients yet, so look, sound and the worn models are unchecked. All texts
+  are English. The game knows a returning player by name, so use logins that prove the name. It cannot see
+  that a player lets go of the button, or changes the slot without a message. When the last human ghost
+  leaves, the haunted win; the house does not take over.
+- Live games and the lobby on a map: update the control plane, the proxies, the nodes and the servers
+  together. A login takes one more answer from the control plane, and slow storage there holds up all logins,
+  clicks and moves of a network, because they share one lock. When Kraken has withdrawn every earlier
+  release, the automatic way back stops until somebody runs `game.launch`. A server that was pinned to a
+  release on trial stays pinned when that release is withdrawn later. A replacement that was stopped before
+  this version and has no stored verdict cannot be recognised. The length of a waiting line does not reserve
+  a place for every member of a party. The first visit counts before its scene plays, so a player who leaves
+  at that moment does not see it again. The map of a lobby needs complete Java chunks, at most 24 by 24 of
+  them and 8 MiB. A menu entry with two approved gates to the same place is ambiguous. No command deletes a
+  published map; archive it.
+- Room for servers: the limits are reservations for planning and do not cap what a server really uses, unless
+  the node manages a cgroup of its own. If another program takes a port at the last moment, the start is
+  tried again on another port of the node, and a rollout can roll back because of it. Changing one of the
+  four values by hand ends the automatic sizing of all four.
+- Light in matches: a game that the bots tested with full brightness gets the light of its map on a
+  development server. A border between chunks can keep old light when the neighbour was not loaded during the
+  change. After a failed write the chunks concerned stay closed until the server restarts, which shows their
+  last saved state.
+- Games on one server share one lock: a slow game can delay the others there. A new build that fails to load
+  on a development server can use up the working time of players who join at that moment. In stored results
+  only the name tells a team from a player.
+- Rounds and results: a result whose write hangs, instead of failing, is not saved at a shutdown. No test
+  lets an arena die during the transfer or the start of a round, or restarts a real node in the middle of a
+  game test. `game place` and `game start` on another match of a server leave no record while a queued match
+  is prepared there, and results of such a round are then refused.
+- Saves: entities above a chunk that cannot be read are lost when the server stops, and the checkpoint says
+  so. An item that the server does not know is dropped when its owner joins. Mobs that belong to a structure
+  can be missing when the server stopped in the middle of generating the chunk. A chunk that an earlier
+  version saved half finished does not tell whether it only waits for light.
+- Imported worlds: maps that were imported before 27 December keep their old surroundings. Import the world
+  again to get the repairs; that makes a new map. Around an import without generator settings only the
+  overworld is empty.
+- Releases and files: `game.build.push`, `game.reload` and the check of a server program read whole files
+  while they hold up other changes. During an update a node needs disk space for two copies of a release, and
+  a node that cannot delete the folder `previous` takes no further release until somebody removes it.
+  `pack.check` builds the pack also for a draft that changes nothing in it.
+- Grants for a part of the content: before Atoll offers them, these must respect such a grant:
+  `build.export`, the preview of an asset registration, the stored effects of a plan, repeated receipts of
+  game deployments, downloads with `content.read` and the digests in the staff audit. Tern must refuse such a
+  caller before it collects the context of a menu.
+- Connections: while a player waits for a seat, the proxy keeps up to 400 of their packets and then stops
+  reading until the seat is confirmed. The log line about a session that is still closing names the player
+  and the UUID.
 - Acceptance (99): the full test that the requirements describe (CL-050) is open. It asks for a rented server
   with 4 virtual CPUs, ten groups and three runs of 30 minutes, with parties, a rollout and a failed replica
   among them. Shown are two runs of 30 minutes with four groups, one of them without a loss, on a desktop
