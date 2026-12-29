@@ -682,7 +682,9 @@ stand still during a callback.
 A report belongs to one candidate: the digests of the entries, component, map,
 guest manifest and scenario, the launch contract of the runtime, the version of
 Atoll, the suite version and the seed. The version includes the executable
-digest and, when available, the source revision.
+digest and, when available, the source revision. If you need a passing
+report from an older packaged build that recorded only the revision,
+run `game.test` again with the current executable.
 `game.publish`, `kraken.release.publish` and `kraken.rollout.schedule` compute
 the candidate of every scaffolded game in the release again. A game passes if
 the release now active in the target environment has it with the same entries,
