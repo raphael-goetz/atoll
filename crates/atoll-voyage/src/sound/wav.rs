@@ -24,7 +24,7 @@ pub fn write_wav(name: &str, path: &Path) -> io::Result<()> {
         .into_iter()
         .find(|cue| format!("{cue:?}").eq_ignore_ascii_case(name));
     if let Some(kind) = effect {
-        let mut cue = Cue::new(kind, 551_391, 0.075, 0.0);
+        let mut cue = Cue::new(kind, 551_391, 0.075, 0.0, 0);
         let mut dc = 0.0;
         return write(path, cue.length(), || {
             let v = cue.sample() - dc;

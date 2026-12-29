@@ -103,7 +103,7 @@ fn every_cue_has_short_distinct_variants_and_soft_edges() {
     for kind in wav::CUES {
         let mut last = Vec::new();
         for seed in 971_331..971_335 {
-            let mut cue = Cue::new(kind, seed, 0.075, 0.0);
+            let mut cue = Cue::new(kind, seed, 0.075, 0.0, 0);
             let audio: Vec<_> = (0..cue.length()).map(|_| cue.sample()).collect();
             assert!(cue.done());
             assert!(audio.len() < RATE as usize * 4 / 5, "{kind:?}");
@@ -136,5 +136,34 @@ fn bursts_are_bounded_and_action_variants_do_not_repeat() {
             assert_ne!(player.seed % 4, previous % 4);
         }
         previous = player.seed;
+    }
+}
+
+#[test]
+fn interactive_notes_follow_the_bar_across_all_inversions() {
+    for bar in 0..40 {
+        let mut keys = Vec::new();
+        for tick in 0..48 {
+            score::play(bar, tick, |part, pitch, _, _, _| {
+                if matches!(part, Part::Flute | Part::Reed | Part::Strings) {
+                    keys.push(pitch);
+                }
+            });
+        }
+        let mut previous = 0;
+        for inversion in 0..4 {
+            let pitches = score::ornament(bar, inversion);
+            assert!(pitches.is_sorted() && pitches[0] > previous);
+            assert_eq!(pitches[3] - pitches[0], 12);
+            previous = pitches[0];
+            for key in pitches {
+                for &line in &keys {
+                    assert!(
+                        !matches!(key.abs_diff(line) % 12, 1 | 11),
+                        "bar {bar}: {key} against {line}"
+                    );
+                }
+            }
+        }
     }
 }

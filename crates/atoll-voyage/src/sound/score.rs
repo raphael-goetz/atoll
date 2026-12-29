@@ -84,6 +84,16 @@ fn phrase(bar: usize) -> &'static Bar {
     &line[bar % 8]
 }
 
+// Interactive strikes climb the upper voices of the chord currently
+// sounding. Changing the starting inversion gives four distinct responses.
+pub(super) fn ornament(bar: usize, inversion: usize) -> [u8; 4] {
+    let chord = phrase(bar).0;
+    std::array::from_fn(|i| {
+        let step = i + inversion;
+        chord[1 + step % 3] + 12 * (1 + step / 3) as u8
+    })
+}
+
 // Two measures of 3/4 in the time of one common-time bar. Keep the notes
 // of the air in order, but give the bellows time to breathe on beat three.
 fn waltz(notes: usize) -> &'static [(u8, u8)] {

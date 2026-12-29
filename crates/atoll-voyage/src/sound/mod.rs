@@ -147,15 +147,22 @@ impl Player {
         if self.seed % 4 == previous % 4 {
             self.seed ^= 2;
         }
-        self.cues.push(Cue::new(sound, self.seed, 0.075, pan));
+        // A strike just before a change will ring mostly over the new chord.
+        let bar = ((self.frame + RATE / 5) % TOTAL / BAR) as usize;
+        self.cues.push(Cue::new(sound, self.seed, 0.075, pan, bar));
     }
 
     fn distant(&mut self, sound: Sound, level: f32, pan: f32) {
         if level > 0.0 && self.cues.len() < 8 {
             // Wildlife belongs to the score. A click mustn't alter the next
             // call, or the sound still ringing at the splice of a preview.
-            self.cues
-                .push(Cue::new(sound, 19_341 + self.frame, level, pan));
+            self.cues.push(Cue::new(
+                sound,
+                19_341 + self.frame,
+                level,
+                pan,
+                (self.frame / BAR) as usize,
+            ));
         }
     }
 

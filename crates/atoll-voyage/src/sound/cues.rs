@@ -1,8 +1,8 @@
 //! Short, independent gestures for actions and wildlife.
 
 use super::{
-    HZ,
-    synth::{noise, sine, smooth, step},
+    HZ, score,
+    synth::{frequency, noise, sine, smooth, step},
 };
 use crate::Sound::{self, *};
 
@@ -13,7 +13,7 @@ pub(super) struct Cue {
     seed: u32,
     low: f32,
     band: f32,
-    pitch: f32,
+    tones: [f32; 4],
     age: u32,
     length: u32,
     level: f32,
@@ -34,29 +34,31 @@ impl Cue {
         self.kind == sound && self.age < super::RATE / 40
     }
 
-    pub(super) fn new(kind: Sound, mut seed: u32, level: f32, pan: f32) -> Self {
-        let (hz, seconds) = match kind {
-            Splash => (420.0, 0.58),
-            Plop => (146.8, 0.18),
-            Bubble => (370.0, 0.29),
-            Step => (112.0, 0.12),
-            Jump => (293.7, 0.245),
-            Bell => (587.3, 0.74),
-            Chime => (440.0, 0.68),
-            Pop => (246.9, 0.105),
-            Whoosh => (130.0, 0.36),
-            Bird => (890.0, 0.67),
-            Click => (740.0, 0.049),
-            Lamp => (440.0, 0.42),
-            Cheer => (290.0, 0.71),
-            Sparkle => (880.0, 0.56),
-            Wind => (170.0, 0.73),
-            Block => (196.0, 0.18),
+    pub(super) fn new(kind: Sound, mut seed: u32, level: f32, pan: f32, bar: usize) -> Self {
+        let inversion = seed as usize % 4;
+        let pitched =
+            |scale: f32| score::ornament(bar, inversion).map(|key| frequency(key) * scale / HZ);
+        let mut varied = |hz: f32| {
+            let pitch = hz * (1.0 + 0.095 * noise(&mut seed)) / HZ;
+            [pitch, pitch, pitch * 1.4983, pitch]
         };
-        // Keep pitched responses in D's pentatonic colours.
-        let shift = match kind {
-            Bell | Chime | Lamp | Sparkle => [1.0, 1.12246, 1.49831, 0.74915][seed as usize % 4],
-            _ => 1.0 + 0.095 * noise(&mut seed),
+        let (tones, seconds) = match kind {
+            Splash => (varied(420.0), 0.58),
+            Plop => (varied(146.8), 0.18),
+            Bubble => (varied(370.0), 0.29),
+            Step => (varied(112.0), 0.12),
+            Jump => (varied(293.7), 0.245),
+            Bell => (pitched(1.0), 0.74),
+            Chime => (pitched(1.0), 0.68),
+            Pop => (varied(246.9), 0.105),
+            Whoosh => (varied(130.0), 0.36),
+            Bird => (varied(890.0), 0.67),
+            Click => (varied(740.0), 0.049),
+            Lamp => (pitched(0.5), 0.42),
+            Cheer => (varied(290.0), 0.71),
+            Sparkle => (pitched(1.0), 0.56),
+            Wind => (varied(170.0), 0.73),
+            Block => (varied(196.0), 0.18),
         };
         Self {
             kind,
@@ -65,7 +67,7 @@ impl Cue {
             seed,
             low: 0.0,
             band: 0.0,
-            pitch: hz * shift / HZ,
+            tones,
             age: 0,
             length: (seconds * HZ * (1.0 + 0.042 * noise(&mut seed))) as u32,
             level,
@@ -91,12 +93,20 @@ impl Cue {
             Pop | Step | Block => 1.0 + 1.3 * (1.0 - rise),
             Bird => 0.78 + 0.47 * rise - 0.39 * t + 0.045 * sine(6.0 * t),
             Cheer => 0.7 + 0.61 * rise - 0.32 * t + 0.027 * sine(4.0 * t),
-            Sparkle => [1.0, 1.33484, 1.4983, 2.0][(t * 4.0) as usize],
             _ => 1.0,
         };
-        let p = step(&mut self.phase, bend * self.pitch);
-        let overtone = if self.kind == Bell { 2.72 } else { 1.4983 };
-        let q = step(&mut self.second, self.pitch * overtone);
+        let pitch = if self.kind == Sparkle {
+            self.tones[(t * 4.0) as usize]
+        } else {
+            self.tones[0] * bend
+        };
+        let p = step(&mut self.phase, pitch);
+        let overtone = if self.kind == Bell {
+            self.tones[0] * 2.72
+        } else {
+            self.tones[2]
+        };
+        let q = step(&mut self.second, overtone);
         let hit = left * left;
         let body = match self.kind {
             Splash => (2.1 * spray + 2.7 * self.low) * smooth(t * 12.0) * hit,

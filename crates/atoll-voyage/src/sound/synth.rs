@@ -95,7 +95,7 @@ pub(super) struct Voice {
 
 // Twelve equal-tempered notes at MIDI octave -1. Scaling by powers of
 // two is exact and avoids shipping an exponential function in the synth.
-fn frequency(pitch: u8) -> f32 {
+pub(super) fn frequency(pitch: u8) -> f32 {
     const OCTAVE: [f32; 12] = [
         8.175_799, 8.661_957, 9.177_024, 9.722_719, 10.300_861, 10.913_383, 11.562_326, 12.249_857,
         12.978_272, 13.75, 14.567_618, 15.433_853,
