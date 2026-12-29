@@ -90,6 +90,12 @@ fn place_grid(view: &View, text: &str) -> Result<()> {
 }
 
 fn pressed(el: &Element, on: bool) -> Result<()> {
+    if let Some(input) = el.dyn_ref::<HtmlInputElement>()
+        && input.type_() == "radio"
+    {
+        input.set_checked(on);
+        return Ok(());
+    }
     el.set_attribute("aria-pressed", if on { "true" } else { "false" })
 }
 
@@ -156,6 +162,14 @@ pub(super) fn install(host: &Rc<Host>) -> Result<()> {
                 p.audio.set_enabled(enable)
             } else {
                 p.paused = enable;
+                button.set_attribute(
+                    "title",
+                    if enable {
+                        "Resume animation"
+                    } else {
+                        "Pause animation"
+                    },
+                )?;
                 p.last = None;
                 enable
             };
@@ -292,30 +306,7 @@ fn stage(host: &Rc<Host>, root: &Element) -> Result<()> {
     if let Some(Subject::Scene(i)) = checked.or(initial) {
         show(&mut host.player.borrow_mut(), i)?;
     }
-    host.listen(&host.doc, "keydown", move |p, e| {
-        let key: KeyboardEvent = e.dyn_into()?;
-        if modified(&key)
-            || key.repeat()
-            || key.shift_key()
-            || !p.views.iter().any(|v| v.stage && v.ratio >= 1.0 / 3.0)
-        {
-            return Ok(());
-        }
-        if let Some(target) = key.target().and_then(|v| v.dyn_into::<Element>().ok())
-            && target
-                .closest("input,textarea,select,[contenteditable],[data-paint]")?
-                .is_some()
-        {
-            return Ok(());
-        }
-        if let Ok(n @ 1..=6) = key.key().parse::<usize>()
-            && let Some(&(index, _)) = p.controls.buttons.get(n - 1)
-        {
-            key.prevent_default();
-            show(p, index)?;
-        }
-        Ok(())
-    })
+    Ok(())
 }
 
 fn modified(e: &KeyboardEvent) -> bool {
@@ -368,6 +359,7 @@ fn pointer(host: &Rc<Host>, element: &HtmlElement, index: usize) -> Result<()> {
             let v = &mut p.views[index];
             match event {
                 "pointercancel" => {
+                    v.dirty |= v.pointer.down;
                     v.pointer = Default::default();
                     return Ok(());
                 }
@@ -378,7 +370,12 @@ fn pointer(host: &Rc<Host>, element: &HtmlElement, index: usize) -> Result<()> {
                     return Ok(());
                 }
                 "pointerup" => {
+                    if let Some((x, y)) = v.pointer.release.take() {
+                        v.pointer.tap = e.client_x().abs_diff(x).max(e.client_y().abs_diff(y)) <= 8;
+                    }
+                    v.dirty = true;
                     v.pointer.down = false;
+                    v.pointer.clear_after_tap = e.pointer_type() == "touch";
                     return Ok(());
                 }
                 "pointerdown" if e.button() != 0 => return Ok(()),
@@ -397,9 +394,20 @@ fn pointer(host: &Rc<Host>, element: &HtmlElement, index: usize) -> Result<()> {
             // The very first tap may be what wins an unmeasured box a slot.
             // Convert it into scene pixels only after fitting that box.
             v.pointer.point = Some((x, y));
+            v.dirty |= v.pointer.down;
             if event == "pointerdown" {
-                v.pointer.down = true;
-                v.pointer.tap = true;
+                v.dirty = true;
+                v.pointer.clear_after_tap = false;
+                // Drawing and orbiting need the initial contact. Elsewhere
+                // wait for touch release so a vertical scroll isn't a tap.
+                let on_grid = e
+                    .target()
+                    .and_then(|el| el.dyn_into::<Element>().ok())
+                    .is_some_and(|el| el.has_attribute("data-paint"));
+                let defer = e.pointer_type() == "touch" && !on_grid && v.subject.name() != "map";
+                v.pointer.down = !defer;
+                v.pointer.tap = !defer;
+                v.pointer.release = defer.then_some((e.client_x(), e.client_y()));
                 // The browser still owns vertical touch scrolling. Pointer
                 // capture merely keeps a horizontal drag alive off the edge.
                 let _ = v.element.set_pointer_capture(e.pointer_id());

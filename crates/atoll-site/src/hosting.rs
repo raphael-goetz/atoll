@@ -130,20 +130,22 @@ mod tests {
         let wasm = format!("voyage/voyage-{}.wasm", "b".repeat(64));
         let files = Files::from([
             (js.clone(), vec![]),
+            (format!("voyage/tools-{}.js", "c".repeat(64)), vec![]),
+            (format!("voyage/tools-{}.wasm", "d".repeat(64)), vec![]),
             (wasm.clone(), vec![]),
             (format!("{wasm}.gz"), vec![]),
-            ("voyage/title-wide.png".into(), vec![]),
+            ("voyage/title-hero.png".into(), vec![]),
         ]);
         let rules = headers(&files, "/project/");
         assert!(rules.contains("script-src 'self' 'wasm-unsafe-eval'; connect-src 'self';"));
         assert!(!rules.contains("'unsafe-inline'") && !rules.contains("'unsafe-eval'"));
-        assert_eq!(rules.matches("31536000, immutable").count(), 3);
+        assert_eq!(rules.matches("31536000, immutable").count(), 5);
         assert!(rules.contains("Content-Type: text/javascript"));
-        assert_eq!(rules.matches("Content-Type: application/wasm").count(), 2);
+        assert_eq!(rules.matches("Content-Type: application/wasm").count(), 3);
         assert_eq!(rules.matches("Content-Encoding: gzip").count(), 1);
         assert!(
             rules
-                .contains("/project/voyage/title-wide.png\n  Cache-Control: public, max-age=300\n")
+                .contains("/project/voyage/title-hero.png\n  Cache-Control: public, max-age=300\n")
         );
         assert!(headers(&Files::new(), "/").contains("script-src 'none'"));
     }
