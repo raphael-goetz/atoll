@@ -536,6 +536,8 @@ grant it counts only in the exact network scope, not installation-wide.
 Delegated tokens, agent tokens among them, cannot read results at all, because
 player grants are removed from every delegated credential. Because the records
 live in control, a best time survives restarts of the arena that played it.
+The [game_results policy](privacy.md#game-results) limits how long results
+and starts are kept. Control removes erased contributions from delayed reports.
 
 The lobby parkour runs as a game on an arena match, not on the lobby: the
 game host and its driver require an arena configuration, which owns matches,
@@ -691,7 +693,3 @@ the assigning group's kind, regardless of the game's name.
   settings of its manifest. Locale references are not used, and a game that was
   not scaffolded keeps the settings of its staged manifest.
 - Live state migration between builds (GM-009).
-- Results have no retention period, and a round still on a node while a player
-  is erased arrives later with the player in it. See
-  [player privacy](privacy.md#game-results), which also covers winners known
-  only by name.
