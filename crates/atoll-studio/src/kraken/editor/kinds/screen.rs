@@ -126,7 +126,7 @@ pub(super) fn Line(
                         event.stop_propagation();
                         escape();
                     },
-                    TextBox { form, path, label, rows }
+                    TextBox { form:form.clone(), path:path.clone(), label:label.clone(), rows }
                     Button { label:"Done", size:ControlSize::Small, variant:ButtonVariant::Quiet, on_press:move |_| done() }
                 }
             }
@@ -163,8 +163,8 @@ pub(super) fn Saved(page: Page) -> Element {
             summary { id:"kr-screen-compare", onclick:move |event| {event.prevent_default();open.toggle();},
                 "Language preview" }
             if open() {
-                if dirty { p { "Last saved version" } }
                 div { key:"{saved.draft}/{saved.id}/{saved.expected}", class:"kr-stack",
+                    if dirty { p { "Last saved version" } }
                     Preview { draft:saved.draft.clone(), id:saved.id.clone(),
                         entry:json!({"id":saved.id,"key":saved.key,"schema":form.def.id(),"schema_version":version,"payload":saved.base}) }
                 }
