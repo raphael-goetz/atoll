@@ -100,7 +100,7 @@ impl House {
                     } else if door {
                         if x == 0 && y < 17 { AIR } else { TIMBER }
                     } else if window {
-                        FIRE
+                        WINDOW
                     } else {
                         self.walls
                     };
@@ -126,7 +126,7 @@ impl House {
                 if end {
                     for j in height..y {
                         let attic = (j == height + 1 || j == height + 2) && x == 0;
-                        put(g, x, j, z, if attic { FIRE } else { self.walls });
+                        put(g, x, j, z, if attic { WINDOW } else { self.walls });
                     }
                 }
                 put(g, x, y, z, self.roof);

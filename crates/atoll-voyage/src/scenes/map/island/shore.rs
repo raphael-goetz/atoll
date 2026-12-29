@@ -3,13 +3,14 @@ use super::*;
 pub(super) fn coast(g: &mut Grid) {
     for z in 2..48 {
         for x in 2..48 {
-            let dx = x - 24;
-            let dz = z - 24;
-            let radius = ((dx * dx + dz * dz) as f32).sqrt();
+            let dx: i32 = x - 24;
+            let dz: i32 = z - 24;
+            let (a, b) = (dx.abs().max(dz.abs()), dx.abs().min(dz.abs()));
+            let radius = (a + (b / 4) * 2) as f32;
             // The broad facets belong to whole buttresses, rather than
             // speckling individual stones across the cliff face.
             let seam = ((x / 3) * 13 + (z / 3) * 17 + (x / 2) * (z / 3)) % 7;
-            let rim = 20. + seam as f32 * 0.37;
+            let rim = 21. + (seam / 3) as f32;
             if radius > rim {
                 continue;
             }
@@ -82,6 +83,8 @@ pub(super) fn cavern(g: &mut Grid) {
 }
 
 pub(super) fn river(g: &mut Grid) {
+    fill(g, [22, 12, 19], [7, 1, 7], ROCK);
+    fill(g, [22, 13, 19], [7, 1, 7], WATER);
     for z in 20..=46 {
         let centre = match z {
             20..=25 => 25,
@@ -89,13 +92,7 @@ pub(super) fn river(g: &mut Grid) {
             31..=34 => 25,
             _ => 26,
         };
-        let radius = if z <= 22 {
-            z - 19
-        } else if z > 37 {
-            3
-        } else {
-            2
-        };
+        let radius = if z > 37 { 3 } else { 2 };
         for x in centre - radius..=centre + radius {
             if g.get([x, 13, z]) != AIR || z > 42 {
                 g.set([x, 13, z], WATER);
@@ -123,7 +120,7 @@ pub(super) fn river(g: &mut Grid) {
             let high = if post { 3 } else { 1 };
             fill(g, [x, y + 1, z], [1, high, 1], TIMBER);
             if post {
-                g.set([x, y + 4, z], FIRE);
+                g.set([x, y + 4, z], WINDOW);
             }
         }
     }
@@ -150,7 +147,7 @@ pub(super) fn pier(g: &mut Grid) {
         }
     }
     // Little skiff at the end of the pier, cream sail and red pennant.
-    fill(g, [35, 12, 41], [3, 1, 7], TIMBER);
+    fill(g, [35, 12, 41], [3, 1, 7], PLANK);
     for z in [40, 48] {
         g.set([36, 13, z], COPPER);
     }

@@ -3,6 +3,7 @@
 
 mod houses;
 mod shore;
+mod tiles;
 
 use atoll_tide::{
     GLOW,
@@ -14,20 +15,33 @@ pub(super) const LANTERN: [f32; 3] = [17.5, 33.5, 13.5];
 pub(super) const PORTAL: [f32; 3] = [30.5, 18.5, 11.5];
 
 const AIR: Block = Block::AIR;
-const ROCK: Block = Block::solid([BLUE_1, INDIGO_1, INDIGO_5, INDIGO_7, VIOLET_8, VIOLET_14]);
-const SLATE: Block = Block::solid([INDIGO_1, BLUE_9, INDIGO_11, INDIGO_14, VIOLET_17, VIOLET_19]);
-const STONE: Block = Block::solid([VIOLET_2, VIOLET_6, VIOLET_11, STONE_5, PINK_10, WOOD_6]);
-const CHALK: Block = Block::solid([INDIGO_7, VIOLET_14, VIOLET_18, WOOD_7, SAND_2, WHITE_2]);
-const TILE: Block = Block::solid([MAGENTA_1, RED_1, RED_2, RED_4, RED_6, ORANGE_3]);
-const COBALT: Block = Block::solid([INDIGO_1, BLUE_4, BLUE_10, BLUE_13, BLUE_18, SKY_8]);
-const PEACOCK: Block = Block::solid([BLUE_5, SKY_1, SKY_3, SKY_5, TEAL_1, TEAL_2]);
-const TIMBER: Block = Block::solid([MAGENTA_1, RED_1, WOOD_2, WOOD_3, WOOD_4, WOOD_8]);
-const PLANK: Block = Block::solid([RED_1, WOOD_2, WOOD_3, WOOD_4, WOOD_5, WOOD_6]);
-const COPPER: Block = Block::solid([PINK_1, RED_1, ORANGE_1, ORANGE_2, ORANGE_3, GOLD_2]);
+const ROCK: Block = Block::solid([BLUE_1, INDIGO_1, INDIGO_5, INDIGO_7, VIOLET_8, VIOLET_14])
+    .painted(&tiles::BRICK);
+const SLATE: Block = Block::solid([INDIGO_1, BLUE_9, INDIGO_11, INDIGO_14, VIOLET_17, VIOLET_19])
+    .painted(&tiles::BRICK);
+const STONE: Block =
+    Block::solid([VIOLET_2, VIOLET_6, VIOLET_11, STONE_5, PINK_10, WOOD_6]).painted(&tiles::BRICK);
+const CHALK: Block =
+    Block::solid([INDIGO_7, VIOLET_14, VIOLET_18, WOOD_7, SAND_2, WHITE_2]).painted(&tiles::BRICK);
+const TILE: Block =
+    Block::solid([MAGENTA_1, RED_1, RED_2, RED_4, RED_6, ORANGE_3]).painted(&tiles::PLANK);
+const COBALT: Block =
+    Block::solid([INDIGO_1, BLUE_4, BLUE_10, BLUE_13, BLUE_18, SKY_8]).painted(&tiles::BRICK);
+const PEACOCK: Block =
+    Block::solid([BLUE_5, SKY_1, SKY_3, SKY_5, TEAL_1, TEAL_2]).painted(&tiles::PLANK);
+const TIMBER: Block =
+    Block::solid([MAGENTA_1, RED_1, WOOD_2, WOOD_3, WOOD_4, WOOD_8]).painted(&tiles::LOG);
+const PLANK: Block =
+    Block::solid([RED_1, WOOD_2, WOOD_3, WOOD_4, WOOD_5, WOOD_6]).painted(&tiles::PLANK);
+const COPPER: Block =
+    Block::solid([PINK_1, RED_1, ORANGE_1, ORANGE_2, ORANGE_3, GOLD_2]).painted(&tiles::PLANK);
 const BRASS: Block = Block::solid([RED_1, ORANGE_1, ORANGE_3, GOLD_1, GOLD_2, GOLD_3]);
-const GRASS: Block = Block::solid([SKY_1, LEAF_1, LEAF_3, LEAF_4, LEAF_6, LEAF_7]);
-const FIR: Block = Block::solid([BLUE_5, SKY_1, STONE_3, LEAF_1, TEAL_1, LEAF_7]);
-const LEAVES: Block = Block::solid([SKY_1, STONE_3, LEAF_1, LEAF_3, LEAF_4, LEAF_7]);
+const GRASS: Block =
+    Block::solid([SKY_1, LEAF_1, LEAF_3, LEAF_4, LEAF_6, LEAF_7]).painted(&tiles::SOD);
+const FIR: Block =
+    Block::solid([BLUE_5, SKY_1, STONE_3, LEAF_1, TEAL_1, LEAF_7]).painted(&tiles::LEAVES);
+const LEAVES: Block =
+    Block::solid([SKY_1, STONE_3, LEAF_1, LEAF_3, LEAF_4, LEAF_7]).painted(&tiles::LEAVES);
 const WATER: Block = Block::water([BLUE_10, BLUE_14, SKY_4, SKY_6, SKY_9, SKY_10]);
 const FIRE: Block = Block::solid([
     ORANGE_2 | GLOW,
@@ -37,6 +51,7 @@ const FIRE: Block = Block::solid([
     GOLD_3 | GLOW,
     WHITE_2 | GLOW,
 ]);
+const WINDOW: Block = FIRE.painted(&tiles::PANE);
 const ICE: Block = Block::solid([
     BLUE_12,
     BLUE_15,
@@ -78,7 +93,7 @@ fn fill(g: &mut Grid, [x, y, z]: [i32; 3], [w, h, d]: [i32; 3], block: Block) {
 }
 
 fn lighthouse(g: &mut Grid) {
-    // Chamfered white tower, lapis bands, catwalk and brass weather vane.
+    // Stepped white tower, lapis bands, catwalk and brass weather vane.
     for y in 13..=38 {
         let (r, block): (i32, Block) = match y {
             13..=14 => (4, SLATE),
@@ -97,15 +112,14 @@ fn lighthouse(g: &mut Grid) {
         };
         for x in -r..=r {
             for z in -r..=r {
-                if x * x + z * z <= r * (r + 1) {
-                    let support = (32..=34).contains(&y) && x.abs() + z.abs() == 3;
-                    let p = [17 + x, y, 13 + z];
-                    if !(15..=29).contains(&y) || x * x + z * z > (r - 1) * r {
-                        g.set(p, if support { TIMBER } else { block });
-                    }
-                    if y == 31 && x * x + z * z == 20 {
-                        g.set([17 + x, 32, 13 + z], BRASS);
-                    }
+                let corner = x.abs() == r && z.abs() == r;
+                let support = (32..=34).contains(&y) && corner;
+                let p = [17 + x, y, 13 + z];
+                if !(15..=29).contains(&y) || x.abs().max(z.abs()) == r {
+                    g.set(p, if support { TIMBER } else { block });
+                }
+                if y == 31 && corner {
+                    g.set([17 + x, 32, 13 + z], BRASS);
                 }
             }
         }
@@ -128,7 +142,7 @@ fn lighthouse(g: &mut Grid) {
     for [dx, dz] in [[1, 0], [0, 1], [-1, 0], [0, -1]] {
         for y in [16, 22, 28] {
             let r = if y > 23 { 2 } else { 3 };
-            let pane = if y == 16 && dz == 1 { TIMBER } else { FIRE };
+            let pane = if y == 16 && dz == 1 { TIMBER } else { WINDOW };
             fill(g, [17 + r * dx, y - 1, 13 + r * dz], [1, 2, 1], pane);
             g.set([17 + (r + 1) * dx, y - 2, 13 + (r + 1) * dz], SLATE);
         }
@@ -174,7 +188,7 @@ fn gate(g: &mut Grid) {
 }
 
 fn gardens(g: &mut Grid) {
-    for (x, z, rise, round) in [
+    for (x, z, rise, oak) in [
         (9, 15, 7, true),
         (12, 11, 5, false),
         (20, 6, 6, false),
@@ -184,8 +198,8 @@ fn gardens(g: &mut Grid) {
         (30, 39, 5, true),
         (38, 38, 5, false),
         (9, 31, 5, false),
-        (21, 23, 6, true),
-        (33, 21, 5, false),
+        (19, 23, 5, true),
+        (32, 21, 4, false),
         (6, 28, 5, false),
     ] {
         if g.get([x, 13, z]) == AIR {
@@ -193,26 +207,18 @@ fn gardens(g: &mut Grid) {
         }
         fill(g, [x, 14, z], [1, rise, 1], TIMBER);
         for y in -2_i32..=3 {
-            let r = if round {
-                3 - (y.abs() - 1).max(0)
+            let r = if oak {
+                if y < 2 { 2 } else { 1 }
             } else {
                 (3 - y) / 2
             };
-            for a in -r..=r {
-                for b in -r..=r {
-                    if a * a + b * b <= r * (r + 1) {
-                        let top = round && a - b + y >= 3;
-                        let leaf = if top {
-                            GRASS
-                        } else if round {
-                            LEAVES
-                        } else {
-                            FIR
-                        };
-                        g.set([x + a, 14 + rise + y, z + b], leaf);
-                    }
-                }
-            }
+            let leaf = if oak { LEAVES } else { FIR };
+            fill(
+                g,
+                [x - r, 14 + rise + y, z - r],
+                [2 * r + 1, 1, 2 * r + 1],
+                leaf,
+            );
         }
     }
     for (x, z) in [
@@ -225,7 +231,7 @@ fn gardens(g: &mut Grid) {
         (18, 21),
     ] {
         fill(g, [x, 14, z], [1, 3, 1], TIMBER);
-        g.set([x, 17, z], FIRE);
+        g.set([x, 17, z], WINDOW);
         g.set([x, 18, z], BRASS);
         g.lamp([x as f32 + 0.5, 17.5, z as f32 + 0.5], 5.5);
     }
