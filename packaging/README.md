@@ -8,6 +8,11 @@ currently blocks publication.
 The [installation guide](../docs/guide/installation.md)
 explains how operators use each piece.
 
+The packager checks the archive contents and permissions before writing
+the checksum. Only one packager can publish in the directory at a time.
+A crash between the two renames can leave a mismatched pair. Rerun the
+command after an interruption and verify the checksum before distribution.
+
 | Path | Contents | Checked by |
 |---|---|---|
 | [assets.toml](assets.toml) | Source, game component, Studio and archive rules. Changed object IDs and unlisted or unapproved files block publication. | [`cargo xtask source-inventory`](../docs/development/ci.md#build-a-release-archive) for the committed source, `cargo test -p xtask` and every `cargo xtask dist --release` run |
