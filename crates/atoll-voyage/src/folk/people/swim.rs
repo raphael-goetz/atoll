@@ -1,5 +1,5 @@
 //! Reach, catch, pull, tuck. The far hand enters as the near hand pulls
-//! back, leaving at least one hand ahead of the face in the school.
+//! back. Compact swim poses keep each head inside the school spacing.
 
 use super::*;
 
@@ -23,97 +23,189 @@ impl Stroke {
 
 impl Actor<'_> {
     pub(super) fn small_swim(&mut self) {
-        let Stroke { near, kick, .. } = Stroke::new(self.t);
+        let Stroke { near, far, kick } = Stroke::new(self.t);
         let w = self.who;
-        let f = w.skin;
         let c = w.shirt;
         let h = w.hair;
         for side in [-1, 1] {
             let y = side * kick / 2;
             self.line((-2, 0), (-4, y), w.pants[2]);
-            self.dot(-5, y, f[2]);
+            self.dot(-5, y, c[3]);
         }
-        self.rect(-2, -1, 4, 3, c[2]);
-        self.rect(-2, -1, 3, 1, c[3]);
-        self.rect(0, -2, 4, 3, f[3]);
-        self.rect(0, -3, 3, 1, h[3]);
-        self.rect(-1, -2, 4, 1, h[2]);
-        self.dot(0, -1, h[1]);
+        let reach = [4, 4, 3, 2, 0, -1, 0, 3];
+        self.dot(reach[far], 0, w.skin[2]);
+        self.rect(-3, -1, 4, 3, c[2]);
+        self.rect(-3, -1, 4, 1, c[3]);
+        self.rect(-1, -2, 5, 4, h[2]);
+        self.rect(-1, -2, 5, 1, h[3]);
+        self.rect(0, 0, 4, 2, w.skin[3]);
         if !self.blink() {
-            self.dot(1, -1, STONE_1);
-            self.dot(3, -1, STONE_1);
+            for x in [0, 2] {
+                self.dot(x, 0, WHITE_2);
+                self.dot(x + 1, 0, INDIGO_2);
+            }
         }
-        let reach = [4, 4, 3, 2, 1, 1, 2, 3][near];
-        self.line((0, 1), (reach, 1), c[3]);
-        self.dot(reach + 1, 1, f[2]);
-        if reach < 3 {
-            self.dot(4, 0, f[3]);
-        }
+        self.line((-1, 1), (reach[near], 2), c[3]);
+        self.dot(reach[near], 2, w.skin[3]);
     }
 
     pub(super) fn swim(&mut self) {
         let Stroke { near, far, kick } = Stroke::new(self.t);
         let w = self.who;
         let c = w.shirt;
+        let h = w.hair;
         let s = w.skin;
-        let p = w.pants;
         for side in [-1, 1] {
-            let y = 1 + side * kick;
-            self.line((-3, 1), (-7, y), p[1]);
-            self.line((-3, 0), (-7, y - 1), p[2]);
-            self.line((-7, y), (-9, y - 1), s[2]);
-            self.dot(-9, y - 2, s[3]);
+            let y = side * kick;
+            self.line((-3, 0), (-7, y), w.pants[1]);
+            self.line((-3, 1), (-7, y + 1), w.pants[2]);
+            self.rect(-9, y - 1, 2, 2, c[3]);
+            self.rect(-8, y, 2, 1, s[2]);
         }
         let reach = [8, 8, 7, 5, 1, -2, -1, 5];
         let ahead = reach[far];
-        self.line((0, 1), (ahead, 1), c[1]);
+        self.line((0, 1), (ahead, 0), c[1]);
         self.rect(ahead, 0, 2, 2, s[2]);
         self.rect(-5, -1, 8, 4, c[1]);
-        self.rect(-4, -1, 8, 3, c[2]);
-        self.rect(-3, -2, 6, 1, c[3]);
-        self.head((4, 1), kick / 2);
-        let hand = (reach[near], [2, 2, 3, 3, 4, 3, 2, 3][near]);
-        let elbow = (
-            [4, 4, 3, 2, 0, -2, -3, 0][near],
-            [2, 2, 2, 3, 3, 3, 2, 3][near],
-        );
-        self.line((-1, 1), elbow, c[3]);
-        self.line((-1, 2), offset(elbow, (0, 1)), c[2]);
-        self.line(elbow, hand, s[3]);
-        self.line(offset(elbow, (0, 1)), offset(hand, (0, 1)), s[2]);
-        self.dot(hand.0 + 1, hand.1, s[3]);
+        self.rect(-5, -1, 8, 3, c[2]);
+        self.rect(-5, -1, 8, 1, c[3]);
+        self.rect(-4, 0, 2, 2, c[4]);
+
+        self.rect(0, -5, 8, 7, h[1]);
+        self.rect(0, -5, 8, 1, h[3]);
+        self.rect(1, -4, 7, 1, h[2]);
+        self.rect(2, -3, 6, 5, s[2]);
+        self.rect(3, -3, 5, 4, s[3]);
+        self.rect(2, -4, 2, 2, h[2]);
+        if matches!(w.extra, Extra::Bun | Extra::Satchel | Extra::Ponytail) {
+            self.rect(-3, -4 + kick / 2, 3, 2, h[2]);
+            self.rect(-1, -4 + kick / 2, 1, 2, c[3]);
+        }
+        self.rect(0, -2, 3, 1, c[0]);
+        for x in [3, 6] {
+            self.rect(x, -2, 2, 1, h[1]);
+            if !self.blink() {
+                self.dot(x, -1, WHITE_3);
+                self.dot(x + 1, -1, INDIGO_2);
+            } else {
+                self.rect(x, -1, 2, 1, h[1]);
+            }
+        }
+        let y = [2, 2, 3, 3, 3, 3, 2, 2][near];
+        let hand = (reach[near], y);
+        self.line((-1, 1), hand, c[3]);
+        self.line((-1, 2), offset(hand, (0, 1)), c[2]);
+        self.rect(hand.0, y, 2, 2, s[2]);
+        self.rect(hand.0, y, 2, 1, s[3]);
     }
 
-    pub(super) fn big_swim(&mut self, map: &[Ink; 256]) {
+    pub(super) fn big_swim(&mut self) {
         let Stroke { near, far, kick } = Stroke::new(self.t);
         let w = self.who;
         let c = w.shirt;
         let p = w.pants;
         let reach = [
+            (20, 5),
             (20, 6),
-            (20, 7),
-            (17, 9),
-            (12, 10),
-            (5, 11),
-            (-3, 9),
-            (-2, 6),
-            (12, 7),
+            (17, 7),
+            (11, 8),
+            (3, 8),
+            (-5, 7),
+            (-3, 4),
+            (12, 5),
         ];
-        self.sleeve((3, 1), offset(reach[far], (0, -4)), false);
+        self.sleeve((3, 1), offset(reach[far], (0, -5)), false);
         for side in [-1, 1] {
-            let foot = (-18, 2 + side * kick * 2);
-            let knee = (-13, 3 + side * kick);
-            self.band((-6, 2), knee, 6, p[0], p[1]);
-            self.band(knee, foot, 4, p[1], p[2]);
-            self.band(foot, offset(foot, (-4, -2)), 3, w.skin[1], w.skin[2]);
-            self.rect(foot.0 - 4, foot.1 - 3, 2, 2, w.skin[3]);
+            let y = 1 + side * kick * 2;
+            self.band((-6, 1), (-17, y), 5, p[0], p[2]);
+            self.rect(-19, y - 2, 4, 4, w.skin[2]);
+            self.rect(-22, y - 4, 5, 5, c[1]);
+            self.rect(-22, y - 4, 5, 3, c[3]);
+            self.rect(-22, y - 4, 5, 1, c[4]);
         }
-        self.rect(-10, -2, 19, 9, c[1]);
-        self.rect(-9, -3, 18, 8, c[2]);
-        self.rect(-7, -4, 15, 3, c[3]);
-        self.line((-10, -1), (-10, 5), c[0]);
-        self.line((-7, -4), (-4, -5), c[4]);
-        self.portrait((9, 4), kick / 2, map);
-        self.sleeve((0, 3), reach[near], true);
+        self.rect(-11, -3, 17, 9, c[1]);
+        self.rect(-9, -3, 15, 7, c[2]);
+        self.rect(-10, -3, 14, 2, c[3]);
+        self.rect(-9, -3, 2, 8, c[4]);
+        self.mask(kick);
+        self.sleeve((-1, 4), reach[near], true);
+    }
+
+    fn mask(&mut self, kick: i32) {
+        let w = self.who;
+        let h = w.hair;
+        let c = w.shirt;
+        let s = w.skin;
+        self.rect(0, -11, 18, 16, h[0]);
+        self.rect(1, -10, 16, 14, h[1]);
+        self.rect(4, -8, 14, 12, s[2]);
+        self.rect(6, -8, 12, 11, s[3]);
+        self.rect(0, -11, 18, 4, h[2]);
+        self.rect(0, -11, 18, 1, h[3]);
+        self.rect(12, -11, 6, 1, h[4]);
+        self.rect(5, -9, 4, 4, h[2]);
+        self.rect(13, -8, 3, 2, h[2]);
+        self.rect(1, -1, 3, 3, s[2]);
+        if matches!(w.extra, Extra::Bun | Extra::Satchel | Extra::Ponytail) {
+            self.rect(-7, -10 + kick / 2, 7, 6, h[1]);
+            self.rect(-7, -10 + kick / 2, 7, 3, h[2]);
+            self.rect(-7, -10 + kick / 2, 5, 1, h[3]);
+            self.rect(-2, -10 + kick / 2, 3, 6, c[3]);
+        }
+        self.rect(0, -5, 18, 3, c[0]);
+        self.rect(0, -5, 5, 1, c[3]);
+        for a in [5, 12] {
+            self.rect(a, -5, 6, 6, SKY_1);
+            self.rect(a, -5, 6, 1, SKY_9);
+            self.rect(a + 1, -4, 4, 4, SKY_10);
+            if self.blink() {
+                self.rect(a + 1, -2, 4, 1, INDIGO_2);
+            } else {
+                self.rect(a + 3, -4, 2, 4, INDIGO_2);
+                self.dot(a + 3, -4, WHITE_2);
+            }
+        }
+        self.rect(10, 2, 4, 1, RED_3);
+        self.dot(14, 1, RED_3);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_directions_fit_the_spacing_of_a_swimming_school() {
+        let mut frame = Frame::new(72, 40);
+        let draws = [person_small, person, person_big];
+        let ranges = [(-5..=4, -2..=2), (-9..=9, -5..=4), (-22..=22, -11..=10)];
+        for (draw, (xs, ys)) in draws.into_iter().zip(ranges) {
+            for flip in [false, true] {
+                for i in 0..8 {
+                    frame.clear(0);
+                    draw(
+                        &mut frame,
+                        &Person::nth(6),
+                        Act::Swim,
+                        i as f32 / 12.,
+                        36,
+                        20,
+                        flip,
+                    );
+                    for y in 0..frame.h() {
+                        for x in 0..frame.w() {
+                            if frame.get(x, y) != 0 {
+                                let dx = if flip { 36 - x } else { x - 36 };
+                                assert!(
+                                    xs.contains(&dx) && ys.contains(&(y - 20)),
+                                    "stroke {i} at {dx}, {}",
+                                    y - 20
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

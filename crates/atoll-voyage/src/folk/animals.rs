@@ -120,3 +120,14 @@ fn pose(which: Animal, act: u32, time: f32) -> &'static Sprite {
         }),
     }
 }
+
+mod cards;
+
+/// Draw the tabby over the edge at y=40, or Sprig on the frame baseline.
+pub(super) fn card(frame: &mut Frame, cat: bool, time: f32, look: Option<(i32, i32)>, tap: bool) {
+    if cat {
+        cards::tabby(frame, time, look, tap);
+    } else {
+        cards::sprig(frame, time, look, tap);
+    }
+}

@@ -1,6 +1,8 @@
 //! Jointed figures with a shared wardrobe and three separately drawn scales.
 
 mod big;
+mod cards;
+pub(super) use cards::card;
 mod costume;
 mod motion;
 mod small;
@@ -12,7 +14,6 @@ use atoll_tide::{Frame, How, Ink, Sprite, ink::*};
 
 use costume::Extra;
 pub use costume::Person;
-use motion::Limb;
 
 /// A looping action. Pass a fixed time for a still.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -237,18 +238,23 @@ mod tests {
 
     #[test]
     fn run_has_eight_distinct_frames_and_loops_after_half_a_second() {
-        let mut f = Frame::new(48, 32);
-        let mut frames = Vec::new();
+        let mut f = Frame::new(72, 56);
         let who = Person::team(0, true);
-        for i in 0..=8 {
-            f.clear(0);
-            person(&mut f, &who, Act::Run, i as f32 / 16., 24, 26, false);
-            let pixels: Vec<_> = (0..32).flat_map(|y| f.row(y).to_vec()).collect();
-            if i == 8 {
-                assert_eq!(pixels, frames[0]);
-            } else {
-                assert!(!frames.contains(&pixels), "duplicate pose {i}");
-                frames.push(pixels);
+        for (size, draw) in [person_small, person, person_big].into_iter().enumerate() {
+            let mut frames = Vec::new();
+            for i in 0..=8 {
+                f.clear(0);
+                draw(&mut f, &who, Act::Run, i as f32 / 16., 36, 52, false);
+                let pixels: Vec<_> = (0..56).flat_map(|y| f.row(y).to_vec()).collect();
+                if i == 8 {
+                    assert!(pixels == frames[0], "scale {size} does not loop");
+                } else {
+                    assert!(
+                        !frames.contains(&pixels),
+                        "scale {size}, duplicate pose {i}"
+                    );
+                    frames.push(pixels);
+                }
             }
         }
     }
@@ -256,13 +262,26 @@ mod tests {
     #[test]
     fn grounded_poses_do_not_sink_below_the_floor() {
         let mut f = Frame::new(96, 64);
-        for draw in [person, person_small, person_big] {
+        for (size, draw) in [person, person_small, person_big].into_iter().enumerate() {
             for n in 0..12 {
-                for act in [Act::Stand, Act::SitBack, Act::Sleep, Act::Land] {
+                for act in [
+                    Act::Stand,
+                    Act::Sit,
+                    Act::SitBack,
+                    Act::SitWaveBack,
+                    Act::Sleep,
+                    Act::Land,
+                ] {
                     f.clear(0);
                     draw(&mut f, &Person::nth(n), act, 0., 48, 56, false);
-                    assert!(f.row(55).iter().any(|&v| v != 0), "{act:?}, {n}");
-                    assert!(f.row(56).iter().all(|&v| v == 0), "{act:?}, {n}");
+                    assert!(
+                        f.row(55).iter().any(|&v| v != 0),
+                        "scale {size}, {act:?}, {n}"
+                    );
+                    assert!(
+                        (56..64).all(|y| f.row(y).iter().all(|&v| v == 0)),
+                        "scale {size}, {act:?}, {n}"
+                    );
                 }
             }
         }

@@ -1,7 +1,7 @@
 //! Tern faces right by default. Perched drawings pivot on the feet, while
 //! airborne drawings pivot on the breast so a wing beat never moves the bird.
 
-use atoll_tide::{Frame, How, Strip};
+use atoll_tide::{Frame, GLOW, How, Strip, ink};
 
 use crate::art::folk::{
     TERNBODY, TERNDART, TERNFLY, TERNHEAD, TERNPERCH, TERNREST, TERNSOAR, TERNSTOP, TERNTINY,
@@ -246,6 +246,165 @@ fn cycle<T: Copy>(time: f32, hz: f32, poses: &[T]) -> T {
     poses[tick % poses.len()]
 }
 
+/// The stills show two beats of the delivery. One bird has settled on the
+/// edge, the other is braking in mid-air with wings spread and feet forward.
+pub(super) fn card(frame: &mut Frame, land: bool, time: f32, look: Option<(i32, i32)>, tap: bool) {
+    let x = frame.w() / 2;
+    let y = frame.h();
+    let t = (time + if land { 0.92 } else { 1.6 }).rem_euclid(8.9);
+    if land && !(1.41..=7.72).contains(&t) {
+        transit(frame, t, x, y, tap);
+        return;
+    }
+    let head = if tap && land {
+        Head::Up
+    } else if tap {
+        cycle(
+            time,
+            13.,
+            &[
+                Head::Sing,
+                Head::Speak,
+                Head::Forward,
+                Head::Speak,
+                Head::Sing,
+            ],
+        )
+    } else if let Some((px, py)) = look {
+        match px.saturating_sub(x) {
+            13.. => Head::Back,
+            7..=12 => Head::Returning,
+            -9..=6 => Head::Front,
+            -15..=-10 => Head::Turning,
+            _ if py < y - 60 => Head::Up,
+            _ if py > y - 26 => Head::Down,
+            _ => Head::Forward,
+        }
+    } else if land && t < 2.1 {
+        Head::Up
+    } else if !land && (7.2..8.45).contains(&t) {
+        expression(Bird::Preen, t - 7.2)
+    } else {
+        expression(Bird::Stand, time)
+    };
+    let lift = i32::from(time.rem_euclid(2.3) > 1.33 || tap);
+    let how = How {
+        flip: true,
+        ..How::default()
+    };
+    frame.draw_with(TERNBODY.at(lift as usize), x + 10, y - 1, &how);
+    frame.draw_with(TERNHEAD.at(head as usize), x - 13, y - 25 - lift, &how);
+    if tap {
+        if land {
+            sparkle(frame, x + 4, y - 21, time);
+        } else {
+            chirp(frame, x - 44, y - 48, time);
+        }
+    } else if let Some(pointer) = look {
+        follow(
+            frame,
+            head,
+            x,
+            y - lift,
+            pointer,
+            time.rem_euclid(3.71) > 3.58,
+        );
+    }
+}
+
+// Delay the descent until the last downstroke is clear of the card edge.
+// On takeoff the feet leave first and the wings beat in the usual direction.
+fn transit(frame: &mut Frame, t: f32, x: i32, y: i32, tap: bool) {
+    use atoll_tide::ease::{smooth, span};
+    let (act, phase, u, v) = if t < 0.92 {
+        let dx = 130. * (1. - smooth(t / 0.92));
+        let dy = 15. * smooth(span(t, 0.68, 0.92));
+        (
+            Bird::Flap,
+            t + 0.46,
+            x + dx.round() as i32,
+            53 + dy.round() as i32,
+        )
+    } else if t < 1.41 {
+        (Bird::Land, t - 0.92, x, y)
+    } else if t < 7.99 {
+        (Bird::Land, 0.49 * span(t, 7.99, 7.72), x, y)
+    } else {
+        let dx = 130. * smooth(span(t, 7.99, 8.87));
+        let dy = 15. * smooth(span(t, 7.99, 8.59));
+        (
+            Bird::Flap,
+            t - 7.99,
+            x - dx.round() as i32,
+            68 - dy.round() as i32,
+        )
+    };
+    tern_big(frame, act, phase, u, v, true);
+    if tap {
+        sparkle(
+            frame,
+            u + 8,
+            if act == Bird::Land { y - 37 } else { v + 5 },
+            t,
+        );
+    }
+}
+
+// Origins of the six-pixel eye sockets on the left-facing portrait strip,
+// relative to the feet. Keep the cap and bill still as the irises track.
+fn sockets(head: Head) -> &'static [(i32, i32)] {
+    match head {
+        Head::Forward => &[(-21, -51)],
+        Head::Turning => &[(-16, -51)],
+        Head::Front => &[(-20, -51), (-6, -51)],
+        Head::Returning => &[(-9, -51)],
+        Head::Back => &[(-3, -51)],
+        Head::Up => &[(-20, -54)],
+        Head::Down => &[(-22, -48)],
+        _ => &[],
+    }
+}
+
+fn follow(frame: &mut Frame, head: Head, x: i32, y: i32, (px, py): (i32, i32), blink: bool) {
+    for &(dx, dy) in sockets(head) {
+        let (u, v) = (x + dx, y + dy);
+        if blink {
+            frame.rect(u, v, 6, 4, ink::BLUE_1);
+            frame.rect(u, v + 4, 6, 2, ink::WHITE_2);
+            frame.rect(u, v + 3, 6, 1, ink::STONE_1);
+            continue;
+        }
+        let iris_x = u + 1 + (px.saturating_sub(u + 3) / 9).clamp(-1, 1);
+        let iris_y = v + 1 + (py.saturating_sub(v + 3) / 12).clamp(-1, 1);
+        frame.rect(u, v, 6, 6, ink::WHITE_2);
+        frame.rect(iris_x, iris_y, 4, 4, ink::STONE_1);
+        frame.rect(iris_x + 1, iris_y + 3, 2, 1, ink::VIOLET_8);
+        frame.rect(iris_x, iris_y, 2, 2, ink::WHITE_1);
+    }
+}
+
+fn chirp(frame: &mut Frame, x: i32, y: i32, time: f32) {
+    let reach = cycle(time, 13., &[2, 1, 0, 1, 2]);
+    for (dx, dy, w, h) in [(-3, -2, 5, 2), (-2, -4, 3, 3), (0, -5, 2, 5)] {
+        let u = x + dx * (reach + 1);
+        let v = y + dy * (reach + 1);
+        frame.rect(u, v, w, h, ink::ORANGE_3 | GLOW);
+        frame.rect(u, v, w - 1, h - 1, ink::GOLD_2 | GLOW);
+    }
+}
+
+fn sparkle(frame: &mut Frame, x: i32, y: i32, time: f32) {
+    for (dx, dy, offset) in [(0, 0, 0.), (13, -9, 0.17), (25, -5, 0.34)] {
+        let r = cycle(time + offset, 14., &[1, 2, 3, 4, 3, 2, 1, 0]);
+        if r > 0 {
+            let (u, v) = (x + dx, y + dy - r);
+            frame.rect(u - r, v, 2 * r + 2, 2, ink::GOLD_2 | GLOW);
+            frame.rect(u, v - r, 2, 2 * r + 2, ink::GOLD_2 | GLOW);
+            frame.rect(u, v, 2, 2, ink::WHITE_2 | GLOW);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,6 +419,55 @@ mod tests {
                     assert!(frame.row(89).iter().any(|&v| v != 0));
                     assert!(frame.row(90).iter().all(|&v| v == 0));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn tracking_starts_on_each_painted_eye() {
+        use Head::*;
+        let mut frame = Frame::new(110, 84);
+        for head in [Forward, Turning, Front, Returning, Back, Up, Down] {
+            frame.clear(0);
+            frame.draw_with(
+                TERNHEAD.at(head as usize),
+                55 - 13,
+                84 - 25,
+                &How {
+                    flip: true,
+                    ..How::default()
+                },
+            );
+            let glint = if matches!(head, Returning | Back) {
+                3
+            } else {
+                1
+            };
+            for &(dx, dy) in sockets(head) {
+                assert_eq!(frame.get(55 + dx + glint, 84 + dy + 1), ink::WHITE_1);
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_perched_poster_touches_the_edge() {
+        for (land, w, h) in [(false, 110, 84), (true, 150, 110)] {
+            let mut frame = Frame::new(w, h);
+            card(&mut frame, land, 0., None, false);
+            assert!(frame.row(h / 2).iter().any(|&v| v != 0));
+            assert_eq!(frame.row(h - 1).iter().all(|&v| v == 0), land);
+        }
+    }
+
+    #[test]
+    fn the_whole_wing_beat_fits_the_landing_card() {
+        let mut frame = Frame::new(150, 110);
+        for start in [0., 7.99] {
+            for tick in 0..22 {
+                frame.clear(0);
+                transit(&mut frame, start + tick as f32 / 24., 75, 110, false);
+                assert!(frame.row(0).iter().all(|&v| v == 0));
+                assert!(frame.row(109).iter().all(|&v| v == 0));
             }
         }
     }
