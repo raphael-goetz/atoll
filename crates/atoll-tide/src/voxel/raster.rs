@@ -358,8 +358,12 @@ impl Renderer {
             let distance = x * x + y * y + z * z;
             if reveal.radius < 0. || distance > reveal.radius * reveal.radius {
                 ramp = reveal.tint;
-                if reveal.radius > 0. && distance < (reveal.radius + 1.5).powi(2) {
+                if face.block.ramp[3] & crate::GLOW != 0 || cell[1] + 1. >= style.built {
+                    light = 5.;
+                } else if reveal.radius > 0. && distance < (reveal.radius + 1.5).powi(2) {
                     light += 2.5;
+                } else if (cell[1] - style.time * 7.).rem_euclid(23.) < 1. {
+                    light += 1.;
                 }
             }
         }
