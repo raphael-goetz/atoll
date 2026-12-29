@@ -7,6 +7,7 @@ use super::{content::select, *};
 use crate::library::{Source, send};
 
 mod message;
+mod network;
 mod players;
 mod sidebar;
 

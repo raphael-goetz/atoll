@@ -7,6 +7,7 @@
 pub(super) mod hologram;
 mod item;
 mod message;
+mod network;
 pub(super) mod npc;
 mod players;
 mod screen;
@@ -58,6 +59,7 @@ pub(super) const KINDS: &[Kind] = &[
     sidebar::KIND,
     message::KIND,
     players::KIND,
+    network::KIND,
 ];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
@@ -78,7 +80,6 @@ const WAITING: &[&str] = &[
     // The screen.
     "atoll.hud",
     "atoll.font",
-    "atoll.network_settings",
     // Edited where they live, not here.
     "atoll.motd",
     "atoll.server_list",
