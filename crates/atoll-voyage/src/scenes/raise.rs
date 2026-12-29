@@ -151,9 +151,16 @@ fn backdrop(f: &mut Frame, view: &Layout, at: f32, t: f32) {
     } else {
         0
     };
-    sky::cloud(f, w * 4 / 5 + drift, y - 6, size, sky::BLUE, false);
+    // Let the rim lead the eye up from the swell to the lit gate. Keep the
+    // highest step clear of the crop while the sea opens up behind the lifts.
+    let (bank, base) = match size {
+        2 => (w * 52 / 100, (y - 6).max(96)),
+        1 => (w * 67 / 100, (y - 6).max(56)),
+        _ => (w * 63 / 100, (y - 4).max(28)),
+    };
+    sky::cloud(f, bank + drift, base, size, sky::BLUE, false);
     if w >= 240 {
-        sky::cloud(f, w / 4 - drift / 2, y * 3 / 5, 0, sky::BLUE, true);
+        sky::cloud(f, w / 6 - drift / 2, y * 2 / 5, 0, sky::BLUE, true);
     }
     let light = 1. - smooth(span(at, 0.275, 0.438));
     if light > 0. {

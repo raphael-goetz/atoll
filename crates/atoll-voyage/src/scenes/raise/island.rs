@@ -11,6 +11,28 @@ use atoll_tide::{
     ink::*,
 };
 
+// Violet haze lifts the shadows on the far shore. Small amber windows stay
+// readable without competing with the working light in the foreground.
+const HAZE: [Ink; 256] = {
+    let mut swap = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        let c = i as Ink & !GLOW;
+        swap[i] = match c {
+            WOOD_1 | RED_1 | PINK_1 | VIOLET_1 => INDIGO_5,
+            WOOD_2 => VIOLET_6,
+            RED_2 => PINK_3,
+            RED_3 => PINK_5,
+            RED_4 => RED_6,
+            LEAF_6..=LEAF_8 => LEAF_5,
+            GOLD_2 | WHITE_2 | WHITE_3 => WOOD_8 | GLOW,
+            _ => i as Ink,
+        };
+        i += 1;
+    }
+    swap
+};
+
 pub(super) fn paint(f: &mut Frame, island: Island, t: f32) {
     let grass = island.grass();
     if grass >= island.water {
@@ -18,6 +40,7 @@ pub(super) fn paint(f: &mut Frame, island: Island, t: f32) {
     }
     let left = island.left();
     let size = island.size;
+    let swap = island.far().then_some(&HAZE);
     let clip = Rect::new(left, grass, island.width(), island.water - grass);
     // Crop only the submerged part of the lowest row during the lift.
     for (row, line) in island.plan.cliff.iter().enumerate() {
@@ -31,6 +54,7 @@ pub(super) fn paint(f: &mut Frame, island: Island, t: f32) {
                     bottom - 1,
                     &How {
                         clip: Some(clip),
+                        swap,
                         ..How::default()
                     },
                 );
@@ -53,7 +77,7 @@ pub(super) fn paint(f: &mut Frame, island: Island, t: f32) {
         time: t,
         shown,
         lit: island.phase >= 0.81,
-        ..Look::default()
+        swap,
     };
     blocks::build(f, roof, left, grass, size, &look);
     blocks::cast_with(f, roof, left, grass, size, &look);
@@ -93,7 +117,9 @@ pub(super) fn paint(f: &mut Frame, island: Island, t: f32) {
                 intensity / 3,
             );
         }
-        f.lamp(x, y, size * 3, intensity);
+        if !island.far() {
+            f.lamp(x, y, size * 3, intensity);
+        }
     }
 }
 
@@ -117,12 +143,9 @@ fn light_source(island: Island) -> (i32, i32) {
 
 pub(super) fn reflection(f: &mut Frame, island: Island, cut: i32, t: f32) {
     let y = island.water;
-    let length = if island.far() {
-        (cut - y) * 2 / 3
-    } else {
-        cut - y
-    };
-    let size = ((island.size as f32 * 0.78) * island.light()).round() as i32;
+    let length = if island.far() { (cut - y) / 2 } else { cut - y };
+    let width = if island.far() { 0.40 } else { 0.78 };
+    let size = (island.size as f32 * width * island.light()).round() as i32;
     if size == 0 {
         return;
     }

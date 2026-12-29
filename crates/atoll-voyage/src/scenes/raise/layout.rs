@@ -104,12 +104,19 @@ impl Layout {
         let x2 = margin * size + plans[2].columns() * size / 2;
         let x0 = (cols - margin) * size - plans[0].columns() * size / 2;
         let x1 = ((x2 + x0) - (plans[0].columns() - plans[2].columns()) * size / 2) / 2;
-        let xs = [x0, x1, x2, (x1 + x2) / 2, (x1 + x0) / 2];
+        // Centre distant roofs in the gaps between the cliffs. Their centres
+        // are asymmetric because the gate occupies a wider plot than the tower.
+        let gap = |left: i32, a: usize, right: i32, b: usize| {
+            (left + plans[a].columns() * size / 2 + right - plans[b].columns() * size / 2) / 2
+        };
+        let xs = [x0, x1, x2, gap(x2, 2, x1, 1), gap(x1, 1, x0, 0)];
         let water = (h * 65 / 100 + size / 2) / size * size;
         let cut = water + ((h * 8 / 100 + 2) / 4 * 4).max(8);
         let tilt = smooth(span(at, 0.38, 0.51));
-        let horizon = (h as f32 * (0.565 - tilt * 0.14)).round() as i32;
-        let far_y = (h * 46 / 100 + 2) / 4 * 4;
+        let compact = cols <= 25;
+        let depth = if compact { 0.225 } else { 0.14 };
+        let horizon = (h as f32 * (0.565 - tilt * depth)).round() as i32;
+        let far_y = (h * if compact { 37 } else { 46 } / 100 + 2) / 4 * 4;
         let ys = [water, water, water, far_y, far_y + 4];
         Self {
             horizon,
