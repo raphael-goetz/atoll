@@ -259,6 +259,7 @@ impl Player {
             .replace(now)
             .map_or(0.0, |t| ((now - t) / 1000.0).clamp(0.0, 0.05));
         let tick = Tick {
+            now,
             dt: if self.paused { 0.0 } else { delta as f32 },
             paused: self.paused,
             phone: host.phone.matches(),

@@ -16,7 +16,7 @@ use std::{
     rc::Rc,
 };
 use wasm_bindgen::{JsCast, prelude::*};
-use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlImageElement, ImageData};
+use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
 
 pub(super) struct Artist {
     job: Rc<RefCell<Job>>,
@@ -29,6 +29,7 @@ struct Job {
     grid: Grid,
     side: Side,
     time: f32,
+    now: f64,
     dt: f32,
     at: f32,
     paused: bool,
@@ -39,17 +40,16 @@ struct Job {
 }
 
 impl Artist {
-    pub(super) fn new(canvas: HtmlCanvasElement, still: Option<HtmlImageElement>) -> Self {
+    pub(super) fn new(canvas: HtmlCanvasElement) -> Self {
         let job = Rc::new(RefCell::new(Job::default()));
         let shared = job.clone();
         let mut renderer: Option<Renderer> = None;
-        let mut still = still;
         // wasm32-unknown-unknown cannot unwind a Rust panic. Each view has
         // its own catchable entry point, including construction and resize.
         let paint = Closure::<dyn FnMut() -> Result<()>>::new(move || {
             let mut job = shared.borrow_mut();
             if renderer.is_none() {
-                renderer = Some(Renderer::new(&canvas, job.grid, still.take())?);
+                renderer = Some(Renderer::new(&canvas, job.grid)?);
             }
             renderer.as_mut().ok_or("renderer")?.draw(&canvas, &mut job)
         })
@@ -66,6 +66,7 @@ impl Artist {
             job.side = view.side;
             job.at = view.at;
             job.time = view.time;
+            job.now = tick.now;
             job.paused = tick.paused || !view.visible();
             job.dt = if job.paused { 0.0 } else { tick.dt };
             job.cost = tick.debug.then_some(tick.cost);
@@ -111,49 +112,43 @@ struct Live {
     index: usize,
     scene: Box<dyn Scene>,
     screen: Screen,
-    time: f32,
-    at: f32,
 }
 
+// Freeze the last *presented* pixels, including any interrupted turn. A
+// replacement selection never revives a scene from before the last press.
 struct Cut {
-    effect: usize,
     reverse: bool,
-    age: f32,
-    previous: Option<Live>,
+    start: f64,
     snapshot: Vec<u8>,
     scratch: Vec<u8>,
 }
 
 impl Cut {
-    fn composite(&mut self, surface: &mut Surface, job: &Job) {
-        let w = job.grid.w;
-        let t = (self.age / 0.9).clamp(0.0, 1.0);
-        if let Some(old) = &mut self.previous {
-            let input = Input {
-                time: old.time,
-                dt: job.dt,
-                at: old.at,
-                side: job.side,
-                ..Input::default()
-            };
-            surface.frame.clear(ink::BLUE_1);
-            old.scene.draw(&mut surface.frame, &input);
-            old.screen
-                .show(&surface.frame, &old.scene.mood(&input), &mut self.scratch);
-            old.time += job.dt;
-        } else {
-            // A second selection mid-cut starts from the exact visible mix.
-            self.scratch.copy_from_slice(&self.snapshot);
+    fn composite(&mut self, surface: &mut Surface, job: &Job) -> bool {
+        let t = wipe::progress(job.now - self.start);
+        if t >= 1. {
+            return true;
         }
         if self.reverse {
-            wipe::join(&mut surface.pixels, &self.scratch, w, self.effect, 1.0 - t);
-        } else if self.effect == wipe::OPEN {
-            wipe::join(&mut surface.pixels, &self.scratch, w, wipe::OPEN, t);
+            wipe::join(
+                &mut surface.pixels,
+                &self.snapshot,
+                job.grid.w,
+                wipe::BLOCKS,
+                1. - t,
+            );
         } else {
-            wipe::join(&mut self.scratch, &surface.pixels, w, self.effect, t);
+            self.scratch.copy_from_slice(&self.snapshot);
+            wipe::join(
+                &mut self.scratch,
+                &surface.pixels,
+                job.grid.w,
+                wipe::BLOCKS,
+                t,
+            );
             std::mem::swap(&mut self.scratch, &mut surface.pixels);
         }
-        self.age += job.dt;
+        false
     }
 }
 
@@ -167,48 +162,15 @@ struct Renderer {
 }
 
 impl Renderer {
-    fn new(
-        canvas: &HtmlCanvasElement,
-        grid: Grid,
-        still: Option<HtmlImageElement>,
-    ) -> Result<Self> {
+    fn new(canvas: &HtmlCanvasElement, grid: Grid) -> Result<Self> {
         let ctx: CanvasRenderingContext2d =
             canvas.get_context("2d")?.ok_or("canvas 2d")?.dyn_into()?;
         let surface = Surface::new(canvas, &ctx, grid)?;
-        let mut cut = None;
-        if let Some(img) = still
-            && img.complete()
-            && img.natural_width() > 0
-        {
-            let (w, h) = (f64::from(grid.w), f64::from(grid.h));
-            let (iw, ih) = (
-                f64::from(img.natural_width()),
-                f64::from(img.natural_height()),
-            );
-            let zoom = (w / iw).max(h / ih);
-            ctx.set_image_smoothing_enabled(false);
-            ctx.draw_image_with_html_image_element_and_dw_and_dh(
-                &img,
-                (w - iw * zoom) / 2.0,
-                (h - ih * zoom) / 2.0,
-                iw * zoom,
-                ih * zoom,
-            )?;
-            let snapshot = ctx.get_image_data(0., 0., w, h)?.data().0;
-            cut = Some(Cut {
-                effect: wipe::OPEN,
-                reverse: false,
-                age: 0.0,
-                previous: None,
-                scratch: vec![0; snapshot.len()],
-                snapshot,
-            });
-        }
         Ok(Self {
             ctx,
             surface,
             live: None,
-            cut,
+            cut: None,
             figure_screen: None,
             react: 0.0,
         })
@@ -221,23 +183,16 @@ impl Renderer {
         if let Some(old) = self.live.take()
             && !job.paused
         {
-            let reverse = index < old.index;
-            // The six inventory slots all use the same travelling block
-            // turn. Reversing the selection reverses the wave of tiles.
-            let effect = wipe::BLOCKS;
-            let (previous, snapshot) = if self.cut.is_none() {
-                (Some(old), Vec::new())
-            } else {
-                (None, self.surface.pixels.clone())
-            };
-            self.cut = Some(Cut {
-                effect,
-                reverse,
-                age: 0.,
-                previous,
-                snapshot,
-                scratch: vec![0; self.surface.pixels.len()],
+            let count = self.surface.pixels.len();
+            let cut = self.cut.get_or_insert_with(|| Cut {
+                reverse: false,
+                start: job.now,
+                snapshot: vec![0; count],
+                scratch: vec![0; count],
             });
+            cut.reverse = index < old.index;
+            cut.start = job.now;
+            cut.snapshot.copy_from_slice(&self.surface.pixels);
         }
         let mut scene = scene(SCENES[index]).ok_or("unknown scene")?;
         scene.resize(job.grid.w, job.grid.h, job.side);
@@ -245,8 +200,6 @@ impl Renderer {
             index,
             scene,
             screen: Screen::new(),
-            time: 0.,
-            at: job.at,
         });
         Ok(())
     }
@@ -256,7 +209,15 @@ impl Renderer {
         if (w, h) != (self.surface.frame.w(), self.surface.frame.h()) {
             self.surface = Surface::new(canvas, &self.ctx, job.grid)?;
             self.cut = None;
-            if let Some(live) = &mut self.live {
+            // A press and resize can share one animation frame. A fresh
+            // surface contains no previous pixels to use for a turn.
+            if self
+                .live
+                .as_ref()
+                .is_some_and(|live| job.subject != Some(Subject::Scene(live.index)))
+            {
+                self.live = None;
+            } else if let Some(live) = &mut self.live {
                 live.scene.resize(w, h, job.side);
             }
         }
@@ -289,8 +250,6 @@ impl Renderer {
                 tap: job.pointer.tap,
             };
             live.scene.step(&input, &mut job.out);
-            live.time = job.time;
-            live.at = job.at;
             let frame = &mut self.surface.frame;
             frame.clear(ink::BLUE_1);
             live.scene.draw(frame, &input);
@@ -316,11 +275,10 @@ impl Renderer {
                 &mut self.surface.pixels,
             );
         }
-        if let Some(cut) = &mut self.cut {
-            cut.composite(&mut self.surface, job);
-            if cut.age >= 0.9 {
-                self.cut = None;
-            }
+        if let Some(cut) = &mut self.cut
+            && cut.composite(&mut self.surface, job)
+        {
+            self.cut = None;
         }
         self.surface.data.copy_from(&self.surface.pixels);
         self.ctx.put_image_data(&self.surface.image, 0., 0.)

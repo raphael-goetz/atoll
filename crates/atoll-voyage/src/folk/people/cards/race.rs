@@ -4,10 +4,21 @@ use super::*;
 
 impl Actor<'_> {
     pub(super) fn race(&mut self, blue: bool, tap: bool) {
-        let n = cycle(self.t, 16., 8);
-        let bounce = [-2, 0, 0, -1, -2, 0, 0, -1][n];
+        // The relay leader waits at the line. On tap, the flag and scarf
+        // catch the wind and the feet break into the full running cycle.
+        let ready = !blue && !tap;
+        let n = cycle(self.t, if ready { 3. } else { 16. }, 8);
+        let bounce = if ready {
+            0
+        } else {
+            [-2, 0, 0, -1, -2, 0, 0, -1][n]
+        };
         let c = self.who.shirt;
-        let jump = if tap { 5 } else { 0 };
+        let jump = match (blue, tap) {
+            (true, true) => 5,
+            (false, true) => [2, 0, 0, 1][n % 4],
+            _ => 0,
+        };
         self.y += bounce - jump;
         let foot = [
             (16, 20),
@@ -20,36 +31,55 @@ impl Actor<'_> {
             (9, 17),
         ];
         // The hand and heel on the near side always pass in opposition.
-        let hand = [
-            (-21, 5),
-            (-15, 9),
-            (-5, 12),
-            (7, 8),
-            (13, 4),
-            (8, 7),
-            (-1, 11),
-            (-14, 8),
-        ][n];
-        let pole = (
-            24 + [0, 1, 1, 0, 0, -1, -1, 0][n],
-            -3 + [0, 1, 2, 0, -1, 0, 2, 1][n],
-        );
+        let hand = if ready {
+            (-14, 10)
+        } else {
+            [
+                (-21, 5),
+                (-15, 9),
+                (-5, 12),
+                (7, 8),
+                (13, 4),
+                (8, 7),
+                (-1, 11),
+                (-14, 8),
+            ][n]
+        };
+        let pole = if ready {
+            (24, -2 - i32::from(n < 3))
+        } else {
+            (
+                24 + [0, 1, 1, 0, 0, -1, -1, 0][n],
+                -3 + [0, 1, 2, 0, -1, 0, 2, 1][n],
+            )
+        };
         // A two-part scarf, one beat behind the shoulders.
-        let trail = [0, -2, -3, -1, 1, 2, 1, 0][n];
+        let trail = if ready {
+            [1, 0, -1, -1, 0, 1, 2, 2][n]
+        } else {
+            [0, -2, -3, -1, 1, 2, 1, 0][n]
+        };
         self.cube(-27, -3, 21, 6, [c[1], c[2], c[3]]);
         self.cube(-40, trail - 3, 17, 5, [c[1], c[2], c[3]]);
         self.rect(-44, trail - 3, 6, 2, c[3]);
         self.rect(-43, trail + 1, 5, 2, c[1]);
         self.rect(-34, trail - 3, 2, 5, if blue { SKY_9 } else { GOLD_2 });
-        self.boot_to(1, foot[(n + 4) % 8]);
-        self.boot_to(-1, foot[n]);
+        if blue {
+            self.boot_to(1, foot[(n + 4) % 8]);
+            self.boot_to(-1, foot[n]);
+        } else {
+            self.edge_boot(1, if ready { (10, 24) } else { foot[(n + 4) % 8] });
+            self.edge_boot(-1, if ready { (-10, 24) } else { foot[n] });
+        }
         self.arm(1, pole);
         self.jacket();
         let trim = if blue { SKY_9 } else { GOLD_2 };
         self.rect(-5, 2, 14, 2, c[3]);
         self.rect(-3, 4, 11, 2, trim);
         self.rect(0, 6, 5, 2, c[3]);
-        let lean = if n.is_multiple_of(4) { 2 } else { 1 };
+        let lean = if ready || n.is_multiple_of(4) { 2 } else { 1 };
+        let breath = i32::from(ready && n < 3);
+        self.y -= breath;
         self.x += if blue { -lean } else { lean };
         self.face(tap);
         if blue {
@@ -72,6 +102,7 @@ impl Actor<'_> {
         self.rect(4, -23, 3, 3, WHITE_2);
         self.dot(5, -22, c[3]);
         self.x -= if blue { -lean } else { lean };
+        self.y += breath;
         if blue {
             self.sword(pole, tap);
         } else {
@@ -83,6 +114,9 @@ impl Actor<'_> {
         self.rect(-9, 1, 7, 3, c[3]);
         self.rect(hand.0 - 2, hand.1 - 4, 5, 3, trim);
         self.glove(hand);
+        if ready {
+            return;
+        }
         for j in 0..3 {
             let d = (n as i32 + j * 3) % 8;
             let (x, y) = (
@@ -101,7 +135,7 @@ impl Actor<'_> {
     }
 
     fn flag(&mut self, (x, y): Point, tap: bool) {
-        let f = cycle(self.t, 10., 6);
+        let f = cycle(self.t, if tap { 10. } else { 3. }, 6);
         // A little sky between the flag and the cap keeps the silhouette legible.
         // On a leap the wrist slides up the pole.
         let top = (y - 49).max(1 - self.y);

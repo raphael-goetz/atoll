@@ -10,6 +10,30 @@ pub(super) struct Grid {
 }
 
 impl Grid {
+    /// Full-bleed views use the same CSS grid as their responsive PNG.
+    /// Keep a partially visible edge column when a width isn't divisible
+    /// by the zoom (1280 and 2560 are both common examples).
+    pub(super) fn panorama(width: f64, height: f64, phone: bool) -> Self {
+        let scale = if phone {
+            2.
+        } else if width <= 2560. {
+            3.
+        } else {
+            4.
+        };
+        // Bound memory on very large displays without changing the crop.
+        let scale = f64::max(scale, (width / 1280.).ceil()).max((height / 460.).ceil());
+        let w = (width / scale).ceil() as i32;
+        let h = (height / scale).ceil() as i32;
+        Self {
+            w,
+            h,
+            scale,
+            left: ((width - f64::from(w) * scale) / 2.).ceil(),
+            top: ((height - f64::from(h) * scale) / 2.).ceil(),
+        }
+    }
+
     /// Measure physical pixels before rounding the zoom. A fractional device
     /// ratio then changes the number of logical pixels, never their sharpness.
     pub(super) fn fit(
@@ -54,6 +78,15 @@ impl Grid {
             ((y - self.top) / self.scale).floor() as i32,
         )
     }
+}
+
+/// At dawn the friends notice a fully visible visitor, even when scrolling
+/// stops exactly at the lower fold. Backing away reverses the turn.
+pub(super) fn greeting(at: f32, top: f64, height: f64, window: f64, dt: f32) -> f32 {
+    let visible = ((top + height).min(window) - top.max(0.)).max(0.);
+    let full = height.min(window).max(1.);
+    let target = if visible >= full - 1. { 0.72 } else { 0.5 };
+    at + (target - at).clamp(-dt * 0.36, dt * 0.36)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -179,6 +212,43 @@ impl Cadence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panorama_matches_the_opening_art_and_covers_partial_columns() {
+        for (width, height, phone, expected) in [
+            (320, 300, true, (160, 150)),
+            (390, 300, true, (195, 150)),
+            (768, 300, true, (384, 150)),
+            (1024, 450, false, (342, 150)),
+            (1280, 420, false, (427, 140)),
+            (1440, 450, false, (480, 150)),
+            (1440, 570, false, (480, 190)),
+            (1920, 570, false, (640, 190)),
+            (2560, 570, false, (854, 190)),
+            (3840, 570, false, (960, 143)),
+        ] {
+            let g = Grid::panorama(width.into(), height.into(), phone);
+            assert_eq!((g.w, g.h), expected);
+            assert!(g.left <= 0. && g.top <= 0.);
+            assert!(g.left + g.scale * f64::from(g.w) >= f64::from(width));
+            assert!(g.top + g.scale * f64::from(g.h) >= f64::from(height));
+        }
+    }
+
+    #[test]
+    fn the_band_can_wave_without_an_extra_scroll_or_a_jump() {
+        let mut at = 0.5;
+        for _ in 0..60 {
+            at = greeting(at, 522., 390., 900., 1. / 60.);
+        }
+        assert_eq!(at, 0.5);
+        for _ in 0..60 {
+            at = greeting(at, 510., 390., 900., 1. / 60.);
+        }
+        assert_eq!(at, 0.72);
+        assert_eq!(greeting(at, 610., 390., 900., 0.), at);
+        assert!(greeting(at, 610., 390., 900., 0.05) < at);
+    }
 
     #[test]
     fn exact_physical_pixels_cover_every_corner() {
