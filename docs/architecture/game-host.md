@@ -521,9 +521,10 @@ checks the generation, slot, assigned component, game name and version.
 For queued matches it records the confirmed roster when sending Start.
 On direct arenas the operator's `game place` and `game start` commands
 authorize the roster. Control cannot independently verify attendance there.
-Pending results need that start history. A match that already ran under a
-version without it gets its record at the first step of the queue after the
-upgrade, but a result that arrives earlier is refused.
+Pending results need that start history. After an upgrade, the queue can
+rebuild a missing start record from a running round. The node retries
+delivery while the matching lease is active. Without that roster, control
+cannot accept the round. Files already in `data/refused` stay there.
 
 `game.results.list` returns the records newest first with group, instance and
 generation, filtered by group or game. `game.results.best` reads each player's
