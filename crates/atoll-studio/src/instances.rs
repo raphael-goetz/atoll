@@ -126,6 +126,16 @@ pub(crate) struct GroupInfo {
     content: Option<FollowedContent>,
 }
 
+impl GroupInfo {
+    /// Only the settings replaced by group.scaling.set, independent of live load.
+    fn same_rules(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.policy == other.policy
+            && self.counter == other.counter
+            && self.dev_idle_seconds == other.dev_idle_seconds
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub(crate) struct Counter {
     unit: String,
@@ -429,8 +439,9 @@ pub(crate) fn ChangeDialog(
     connected: bool,
     on_close: EventHandler<()>,
     on_applied: EventHandler<()>,
+    base: Option<GroupInfo>,
 ) -> Element {
-    rsx! { ReviewedChange { client, proposal, connected, on_close,
+    rsx! { ReviewedChange { client, proposal, connected, on_close, base,
         on_result: move |_| { on_applied.call(()); on_close.call(()); }
     } }
 }
@@ -445,15 +456,36 @@ fn ReviewedChange(
     on_close: EventHandler<()>,
     on_result: EventHandler<Value>,
     #[props(default)] sentences: Vec<String>,
+    base: Option<GroupInfo>,
 ) -> Element {
     // Consecutive setup steps each need a new plan and confirmation. A new
     // target within one step must never inherit an already-open review.
     rsx! {
         for request in [proposal] {
             BoundChange { key: "{request.operation}", client, proposal:request.clone(), connected,
-                on_close, on_result, sentences:sentences.clone() }
+                on_close, on_result, base:base.clone(), sentences:sentences.clone() }
         }
     }
+}
+
+async fn checked_plan(
+    client: &Client,
+    request: &Proposal,
+    base: Option<&GroupInfo>,
+) -> Result<Plan, ApiError> {
+    let plan = client.plan(request.operation, &request.input).await?;
+    // Apply checks for changes after planning. Catch replacements made
+    // between opening the editor and requesting that plan as well.
+    if request.operation == "group.scaling.set" {
+        let scope = serde_json::json!({
+            "network_id": request.input["network_id"], "group_id": request.input["group_id"]
+        });
+        let latest: GroupInfo = read(client, "group.get", &scope).await?;
+        if base.is_none_or(|old| !old.same_rules(&latest)) {
+            return Err(ApiError::new(ErrorCode::Conflict, "Server rules changed."));
+        }
+    }
+    Ok(plan)
 }
 
 #[component]
@@ -464,6 +496,7 @@ fn BoundChange(
     on_close: EventHandler<()>,
     on_result: EventHandler<Value>,
     sentences: Vec<String>,
+    base: Option<GroupInfo>,
 ) -> Element {
     let original = use_hook(|| (proposal.clone(), sentences));
     let connected = connected && original.0 == proposal;
@@ -472,8 +505,9 @@ fn BoundChange(
     let planned = proposal.clone();
     use_future(move || {
         let proposal = planned.clone();
+        let base = base.clone();
         async move {
-            let result = client().plan(proposal.operation, &proposal.input).await;
+            let result = checked_plan(&client(), &proposal, base.as_ref()).await;
             review.set(match result {
                 Ok(plan) => Review::Ready(Same(plan)),
                 Err(error) => Review::Failed {
