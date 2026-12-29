@@ -36,6 +36,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
         let capabilities = [
             "system.read",
             "network.read",
+            "network.discover",
             "auth.tokens",
             "jobs.read",
             "jobs.cancel",

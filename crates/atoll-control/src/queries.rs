@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Assignment, Boundary, Environment, Group, GroupKind, Manifest, Network, Node, NodeHealth,
     Phase, PortRange, Query, RuntimeReport, Template, Transition, forbidden, invalid,
-    repository::{HISTORY, NETWORKS, Snapshot},
+    repository::{DESIRED, HISTORY, NETWORKS, Snapshot},
 };
 
 /// List the networks visible in this boundary.
@@ -20,15 +20,24 @@ impl Query for ListNetworks {
     type Output = Vec<Network>;
 
     fn query(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<Self::Output, ApiError> {
-        if !matches!(scope, Boundary::Installation | Boundary::Network(_)) {
-            return Err(forbidden());
+        match scope {
+            // Read only the authorized row. Decoding the installation index
+            // would make even a one-network lookup scale with every tenant.
+            Boundary::Network(id) => {
+                return Ok(tx
+                    .get(DESIRED, &id)?
+                    .map(|r| r.value.network)
+                    .into_iter()
+                    .collect());
+            }
+            Boundary::Installation => {}
+            _ => return Err(forbidden()),
         }
         Ok(tx
             .get(NETWORKS, &())?
             .map(|r| r.value)
             .unwrap_or_default()
             .into_values()
-            .filter(|n| scope.network(n.id).is_ok())
             .collect())
     }
 }

@@ -4,7 +4,7 @@
 use std::{collections::BTreeSet, marker::PhantomData};
 
 use atoll_store::{ReadTransaction, WriteTx};
-use atoll_types::{AccountId, ApiError, ErrorCode, Page, Timestamp, TokenId};
+use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, Page, Timestamp, TokenId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -273,7 +273,22 @@ macro_rules! empty {
         pub struct $name {}
     )*};
 }
-empty!(Logout, ListAccounts, ListRoles, ListTokens);
+empty!(
+    Logout,
+    ListAccounts,
+    ListRoles,
+    ListTokens,
+    NetworkDirectory
+);
+
+/// A choice in the caller's network directory. Budgets require a scoped read.
+#[derive(Serialize, JsonSchema)]
+pub struct NetworkName {
+    /// Opaque ID for selecting this network.
+    pub id: NetworkId,
+    /// Name chosen by the operator.
+    pub name: String,
+}
 
 /// Input and output contract of a registered identity operation.
 pub trait Contract: DeserializeOwned + JsonSchema + Send + 'static {
@@ -372,6 +387,14 @@ contract!(
     "Let a disabled staff account sign in again with a temporary password",
     SENSITIVE,
     CONFIRM
+);
+contract!(
+    NetworkDirectory,
+    Vec<NetworkName>,
+    "network.directory",
+    "network.discover",
+    Read,
+    "List only the IDs and names of networks this credential can read"
 );
 contract!(
     ListAccounts,
@@ -494,6 +517,11 @@ contract!(
 pub trait Query<I: Contract>: Send + Sync + 'static {
     /// Read authorized data on a blocking worker.
     fn query(&self, ctx: &Context, input: I) -> Result<I::Output, ApiError>;
+
+    /// Recheck result-dependent permissions in the final audit transaction.
+    fn read_check(_: &I::Output) -> Option<crate::ReadCheck> {
+        None
+    }
 }
 
 /// Domain implementation of a management mutation.
@@ -529,6 +557,10 @@ impl<S: 'static, I: Contract> Operation for Handler<S, I> {
 }
 
 impl<S: Query<I>, I: Contract> ReadOperation for Handler<S, I> {
+    fn read_check(output: &I::Output) -> Option<crate::ReadCheck> {
+        S::read_check(output)
+    }
+
     async fn execute(&self, ctx: &Context, input: I) -> Result<I::Output, ApiError> {
         let ctx = ctx.clone();
         tokio::task::spawn_blocking(move || ctx.service::<S>()?.query(&ctx, input))
@@ -566,6 +598,7 @@ impl<S: Change<I>, I: Contract> Mutation for Handler<S, I> {
 pub fn register<S>(registry: &mut Registry) -> Result<(), RegistrationError>
 where
     S: Query<ListAccounts>
+        + Query<NetworkDirectory>
         + Query<ListRoles>
         + Query<ListTokens>
         + Query<AuditQuery>
@@ -583,6 +616,7 @@ where
         + Change<RevokeToken>,
 {
     registry.register_read(Handler::<S, ListAccounts>(PhantomData))?;
+    registry.register_read_hidden(Handler::<S, NetworkDirectory>(PhantomData), None)?;
     registry.register_read(Handler::<S, ListRoles>(PhantomData))?;
     registry.register_read(Handler::<S, ListTokens>(PhantomData))?;
     registry.register_read(Handler::<S, AuditQuery>(PhantomData))?;
