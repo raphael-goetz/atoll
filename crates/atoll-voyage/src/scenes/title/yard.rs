@@ -1,114 +1,162 @@
-//! The brushmaker's cottage and the tower next door, from scaffold to market.
-
-use crate::art::{dawn, title};
+//! A mason's crane at sunset, a pennant above the finished tower at sunrise.
+use crate::world::blocks::{self, Look};
 use atoll_tide::{
-    Frame, GLOW,
+    Frame, GLOW, How, Rect,
     ease::{lerp, smooth, span, wave},
     ink::*,
 };
 
-/// Centre of the grass at (x, y). The last rock touches the water at y + 11.
+const SHORE: &[&str] = &["ggggggggggggggg", " mcscbcmmsccsm "];
+const TREE: &[&str] = &["  LLL", " LLLLL", "LLLLLLL", "VLLlLL", "  Vl  V"];
+const COTTAGE: &[&str] = &["     b", "  rrrb", " rorrrr", "owEpoo", "wwDppp"];
+const CRANE: &[&str] = &[
+    "ppppppp", "     _l", "      l", "      l", "      l", "      l", "      l", "p     l",
+];
+const STONE: &[&str] = &["wwwb", "wwwb"];
+const COURSE: &[&str] = &["wwwb"];
+const TOWER: &[&str] = &["w wb", "wwwb", "wowb", "wwwb", "wowb", "wEwb", "bDbb"];
+const S: i32 = 8;
+
+/// The centre of the lawn is (x,y). Leave two courses down to the sea.
 pub(crate) fn draw(f: &mut Frame, t: f32, x: i32, y: i32, dawn: bool, evening: f32) {
-    if x < -66 || x >= f.w() + 66 {
+    if x < -60 || x >= f.w() + 60 {
         return;
     }
+    let look = Look {
+        time: t,
+        ..Look::default()
+    };
+    blocks::build(f, SHORE, x - 60, y + 16, S, &look);
+    blocks::build(f, TREE, x - 4, y - 32, S, &look);
+    // Warm shafts catch just the exposed faces. The right edge stays cool.
+    f.lamp(x + 13, y - 59, 20, 98);
+    blocks::build(
+        f,
+        COTTAGE,
+        x + 4,
+        y,
+        S,
+        &Look {
+            lit: false,
+            ..Look::default()
+        },
+    );
+    blocks::build(f, &["*"], x + 52, y, S, &look);
+    windows(f, t, x, y, evening);
     if dawn {
-        f.draw(&dawn::YARD, x, y + 11);
-        banner(f, t, x - 27, y - 66);
-        f.lamp(x - 31, y - 27, 16, 104);
+        blocks::build(f, TOWER, x - 44, y, S, &look);
+        blocks::cast(f, TOWER, x - 44, y, S);
+        banner(f, t, x - 28, y - 70);
+        stall(f, x - 60, y, false, &look);
+        stall(f, x - 20, y, true, &look);
+        stall(f, x + 36, y, false, &look);
     } else {
-        crane(f, t, x, y);
-        windows(f, t, x, y, evening);
+        crane(f, t, x, y, &look);
+        blocks::build(f, &["C"], x - 4, y, S, &look);
     }
-    chimney(f, t, x + 39, y - 36, dawn);
+    chimney(f, t, x + 48, y - 40, dawn);
 }
 
-fn crane(f: &mut Frame, t: f32, x: i32, y: i32) {
-    // Lay two ends, then the keystone. The completed course sinks one pixel
-    // at a time behind the scaffolding, so the next row joins it seamlessly.
-    let course = (t / 11.6 + 2.32).rem_euclid(3.0);
+fn crane(f: &mut Frame, t: f32, x: i32, y: i32, look: &Look) {
+    blocks::build(f, CRANE, x - 60, y, S, look);
+    blocks::build(f, STONE, x - 44, y, S, look);
+    blocks::build(f, &["h", "h", "h"], x - 12, y, S, look);
+    blocks::build(f, &["fffff", "l   l"], x - 52, y, S, look);
+    // The hoist shuttles between the supply lift and the next open cell.
+    // After four placements the whole course beds into the scaffold together.
+    let course = (t / 11.6 + 2.2).rem_euclid(4.0);
     let p = course.fract();
-    let bed = y - 26 + (2.0 * course) as i32;
-    let sites = [-37, -17, -27];
-    for (i, dx) in sites.into_iter().enumerate() {
-        let stone = title::YARDSTONE.at(((dx + 37) / 10) as usize);
-        f.draw(stone, x + dx, bed + 5);
-        if course >= i as f32 + 0.6 {
-            f.draw(stone, x + dx, bed - 1);
-        }
-    }
-
-    // The next stone rises into view behind the loading platform.
-    let pallet = x - 52;
-    let block = title::YARDSTONE.at(3);
-    f.draw(
-        block,
-        pallet,
-        y - 5 - (6.0 * smooth(span(p, 0.65, 0.86))).round() as i32,
+    let index = course as usize;
+    let shown = index + usize::from(p >= 0.68);
+    let seat = if shown == 4 {
+        (8.0 * smooth(span(p, 0.87, 1.0))).round() as i32
+    } else {
+        0
+    };
+    blocks::build(
+        f,
+        COURSE,
+        x - 44,
+        y - 16 + seat,
+        S,
+        &Look {
+            shown,
+            ..Look::default()
+        },
     );
-    f.draw(&title::YARD, x, y + 11);
-
-    let target = x + sites[course as usize];
-    let slide = smooth(span(p, 0.17, 0.46)) - smooth(span(p, 0.7, 0.87));
+    let target = x - 40 + index as i32 * S;
+    let pallet = x - 56;
+    let slide = smooth(span(p, 0.19, 0.54)) - smooth(span(p, 0.77, 0.95));
     let pulley = lerp(pallet as f32, target as f32, slide).round() as i32;
-    let rail = y - 56 + (0.27 * (pulley - x + 55) as f32).round() as i32;
-    let swing = wave(span(p, 0.17, 0.52), 1.0) - wave(span(p, 0.7, 0.93), 1.0);
-    let load = pulley - (1.8 * swing).round() as i32;
-    let lift = smooth(span(p, 0.03, 0.22)) - smooth(span(p, 0.84, 0.99));
-    let lower = smooth(span(p, 0.45, 0.6)) - smooth(span(p, 0.64, 0.73));
-    let high = lerp((y - 11) as f32, (y - 36) as f32, lift);
-    let bottom = lerp(high, (bed - 1) as f32, lower).round() as i32;
+    let sway = wave(span(p, 0.19, 0.6), 1.0) - wave(span(p, 0.77, 0.98), 1.0);
+    let load = pulley - (1.6 * sway).round() as i32;
+    let lift = smooth(span(p, 0.02, 0.19)) - smooth(span(p, 0.88, 1.0));
+    let drop = smooth(span(p, 0.55, 0.68)) - smooth(span(p, 0.71, 0.8));
+    let high = lerp(-8.0, -40.0, lift);
+    let bottom = y + lerp(high, -16.0, drop).round() as i32;
 
-    f.line(pulley, rail, load, bottom - 8, PINK_1);
-    f.rect(pulley - 1, rail - 1, 3, 3, RED_1);
-    f.set(pulley, rail, ORANGE_3);
-    f.line(load, bottom - 9, load - 4, bottom - 6, RED_2);
-    f.line(load, bottom - 9, load + 3, bottom - 6, PINK_1);
-    f.rect(load - 1, bottom - 10, 2, 2, ORANGE_2);
-    if p < 0.6 {
-        f.draw(block, load, bottom);
-    } else if p < 0.66 {
-        let age = span(p, 0.6, 0.66);
-        let rise = (3.0 * wave(age, 2.0)).round() as i32;
-        for side in [-1, 1] {
-            let tx = target + side * (5 + (4.0 * age) as i32);
-            f.rect(tx, bed - rise, 2, 1, WOOD_7);
-            f.set(tx + side, bed - rise - 2, PINK_9);
+    f.line(pulley, y - 56, load, bottom - 10, PINK_1);
+    f.rect(pulley - 3, y - 59, 6, 5, RED_1);
+    f.rect(pulley - 2, y - 58, 3, 2, ORANGE_3);
+    f.rect(load - 1, bottom - 12, 2, 4, WOOD_1);
+    f.rect(load - 4, bottom - 10, S, 2, RED_2);
+    f.rect(load - 3, bottom - 10, 5, 1, ORANGE_3);
+    if p < 0.68 {
+        let kind = if index == 3 { 'b' } else { 'w' };
+        if let Some(tile) = blocks::tile(kind, S) {
+            f.draw(tile, load, bottom - 1);
+        }
+    } else {
+        let age = span(p, 0.68, 0.75);
+        if age < 1.0 {
+            let rise = (wave(age, 2.0) * 4.).round() as i32;
+            for side in [-1, 1] {
+                let px = target + side * (4 + (4. * age) as i32);
+                f.rect(px, y - 17 - rise, 2, 2, WOOD_7);
+                f.set(px + side, y - 19 - rise, PINK_9);
+            }
+        }
+        let next = if index == 2 { 'b' } else { 'w' };
+        if let Some(tile) = blocks::tile(next, S) {
+            let height = (8. * smooth(span(p, 0.72, 0.89))).round() as i32;
+            let clip = Rect::new(pallet - 4, y - 16, S, S);
+            f.draw_with(
+                tile,
+                pallet,
+                y - 1 - height,
+                &How {
+                    clip: Some(clip),
+                    ..How::default()
+                },
+            );
         }
     }
 }
 
 fn windows(f: &mut Frame, t: f32, x: i32, y: i32, evening: f32) {
-    for (dx, dy, size, start) in [
-        (4, -8, 1, 0.05),
-        (16, -19, 1, 0.3),
-        (32, -8, 2, 0.55),
-        (41, -8, 2, 0.8),
+    for (dx, dy, start) in [
+        (8, -12, 0.05),
+        (24, -20, 0.3),
+        (40, -12, 0.55),
+        (48, -12, 0.8),
     ] {
-        let lit = span(evening, start, start + 0.15);
-        if lit == 0.0 {
-            continue;
+        let light = span(evening, start, start + 0.15);
+        if light > 0.0 {
+            let (left, base) = (x + dx - 4, y + dy + 4);
+            let pulse = wave(t + dx as f32, 2.7) + 0.32 * wave(t, 0.57);
+            blocks::build(
+                f,
+                &["o"],
+                left,
+                base,
+                S,
+                &Look {
+                    time: t,
+                    ..Look::default()
+                },
+            );
+            f.lamp(x + dx, y + dy, 12, ((185. + pulse * 22.) * light) as u8);
         }
-        let pulse = wave(t + dx as f32, 2.7) + wave(t, 0.57) * 0.32;
-        let glass = if lit < 0.5 {
-            ORANGE_2
-        } else if pulse > 0.55 {
-            GOLD_2
-        } else {
-            GOLD_1
-        };
-        let (cx, cy) = (x + dx, y + dy);
-        f.rect(
-            cx - size,
-            cy - size,
-            size * 2 + 1,
-            size * 2 + 1,
-            glass | GLOW,
-        );
-        f.rect(cx, cy - size, 1, size * 2 + 1, ORANGE_2);
-        f.rect(cx - size, cy, size * 2 + 1, 1, ORANGE_2);
-        f.set(cx - size, cy + 1, GOLD_3 | GLOW);
-        f.lamp(cx, cy, 10, (lit * (180.0 + 26.0 * pulse)) as u8);
     }
 }
 
@@ -118,34 +166,48 @@ fn chimney(f: &mut Frame, t: f32, x: i32, y: i32, dawn: bool) {
     } else {
         (VIOLET_11, PINK_9)
     };
-    for i in 0..5 {
-        let age = (t / 5.3 + i as f32 * 0.2).fract();
-        let dx = 22.0 * age * age + 2.0 * wave(t - age, 2.8);
+    f.rect(x - 5, y - 2, 10, 2, VIOLET_2);
+    f.rect(x - 5, y - 2, 8, 1, PINK_9);
+    for i in 0..4 {
+        let age = (t / 4.7 + i as f32 * 0.25).fract();
+        let dx = 11. * age * age + 1.6 * wave(t - age, 2.8);
         let cx = x + dx.round() as i32;
-        let cy = y - (age * 21.0).round() as i32;
-        let radius = if age > 0.15 && age < 0.67 { 2 } else { 1 };
-        f.disc(cx, cy, radius, shade);
-        f.rect(cx - radius, cy - 1, radius + 1, 1, rim);
+        let cy = y - 3 - (age * 22.).round() as i32;
+        let size = if age > 0.16 && age < 0.73 { 4 } else { 2 };
+        f.rect(cx - size / 2, cy - size, size, size, shade);
+        f.rect(cx - size / 2, cy - size, size - 1, 1, rim);
     }
 }
 
+fn stall(f: &mut Frame, left: i32, y: i32, blue: bool, look: &Look) {
+    let awning = if blue { "UUU" } else { "RRR" };
+    blocks::build(f, &[awning, "pnp"], left, y, S, look);
+    for dx in [4, 12, 20] {
+        f.rect(left + dx, y - 16, 4, 6, WHITE_2);
+        f.rect(left + dx, y - 10, 4, 2, WOOD_7);
+    }
+    f.lamp(left + 12, y - 4, 9, 142);
+}
+
 fn banner(f: &mut Frame, t: f32, x: i32, y: i32) {
-    for i in 0..52 {
-        let s = i as f32;
-        let fold = wave(t - s * 0.064, 2.1);
-        let ripple = wave(t - s * 0.053, 1.19);
-        let dy = (s / 52.0 * (3.6 * fold + 1.5 * ripple)).round() as i32;
-        let top = y + dy + (i / 18);
-        let cloth = if fold > 0.45 { RED_4 } else { RED_6 };
-        if i < 38 {
-            let height = 7 - i / 17;
-            f.rect(x + i, top, 1, height, cloth);
-            f.set(x + i, top, RED_8);
-            f.set(x + i, top + height - 1, RED_3);
+    f.rect(x - 1, y, 2, 23, RED_1);
+    f.rect(x - 1, y, 1, 23, WOOD_3);
+    f.rect(x - 2, y - 2, 4, 4, GOLD_2 | GLOW);
+    for i in 0..12 {
+        let phase = t - i as f32 * 0.17;
+        let fold = wave(phase, 2.55);
+        let dy = (fold * i as f32 * 0.24).round() as i32;
+        let top = y + 2 + dy;
+        let u = x + 1 + i * 4;
+        let cloth = if fold > 0.4 { RED_4 } else { RED_6 };
+        if i < 9 {
+            f.rect(u, top, 4, 8, cloth);
+            f.rect(u, top, 4, 1, RED_8);
+            f.rect(u, top + 7, 4, 1, RED_3);
         } else {
-            f.rect(x + i, top, 1, 2, RED_6);
-            if i < 48 {
-                f.rect(x + i, top + 3 + (i - 38) / 5, 1, 2, cloth);
+            f.rect(u, top, 4, 3, cloth);
+            if i < 11 {
+                f.rect(u, top + 5, 4, 2, RED_4);
             }
         }
     }
