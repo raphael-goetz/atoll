@@ -135,8 +135,15 @@ blocks, so visitors could not read yours.
 
 On hosts that respect `_headers`, browsers can reuse a cached page for five
 minutes. The browser modules get new filenames when their contents change.
+The home page’s **Reset example** can replay Tern’s approval animation.
+The example creates no Studio draft.
 
 ## For developers
+
+`cargo xtask site` checks the browser modules and their bindings against
+separate transfer budgets. The home page allows 1,600,000 bytes for the
+renderer and controls together. The guide reader allows 45,000 bytes.
+The search index loads separately when the search field receives focus.
 
 **Scenes.** The site draws still pictures with [Voyage](../../crates/atoll-voyage/README.md)
 and [Tide](../../crates/atoll-tide/README.md). The browser uses the same Rust

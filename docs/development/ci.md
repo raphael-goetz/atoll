@@ -14,7 +14,8 @@ A newer run on the same ref cancels the previous one.
 
 An engine change touches the root `Cargo.toml` or `Cargo.lock`, anything under
 `vendor/`, the workflow `ci.yml` itself, or any crate except `atoll-mapview`,
-`atoll-studio` and `atoll-ui`. No package of the Engine job builds these three.
+`atoll-site`, `atoll-studio`, `atoll-tide`, `atoll-ui` and `atoll-voyage`.
+No package of the Engine job builds these six.
 Markdown is excluded here too. A test in `xtask` fails when a crate is left out
 that the job builds.
 
@@ -91,7 +92,7 @@ cargo test --locked --no-fail-fast --workspace \
   --exclude atoll-testkit --exclude atoll-proxy --exclude atoll
 cargo build --locked --target wasm32-unknown-unknown \
   -p atoll-types -p atoll-client -p atoll-content -p atoll-model \
-  -p atoll-mapview -p atoll-ui -p atoll-studio
+  -p atoll-mapview -p atoll-ui -p atoll-studio -p atoll-tide -p atoll-voyage
 cargo check --locked --target wasm32-wasip2 -p atoll-game-sdk
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace \
   --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server --exclude atoll-build \
