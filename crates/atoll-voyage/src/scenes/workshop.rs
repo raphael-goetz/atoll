@@ -4,6 +4,7 @@
 mod cast;
 mod easel;
 mod editor;
+mod item;
 mod people;
 mod room;
 mod window;
@@ -266,9 +267,11 @@ impl Scene for Workshop {
         let t = if input.calm { 0. } else { input.time };
         let pause = self.pause(input);
         let l = self.layout;
-        room::draw(frame, l, t, &self.keepsake);
+        room::draw(frame, l, t);
+        let age = if input.calm { 3. } else { self.arrival };
+        item::shelf(frame, l, &self.keepsake, age);
         easel::draw(frame, l, input, &self.edit);
-        cast::draw(frame, self, input, t, pause);
+        cast::draw(frame, self, age, t, pause);
     }
 
     fn mood(&self, _input: &Input<'_>) -> Mood {
