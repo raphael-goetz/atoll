@@ -72509,6 +72509,43 @@
         "title": "Network",
         "type": "object"
       },
+      "network.directory.Input": {
+        "additionalProperties": false,
+        "description": "No arguments for NetworkDirectory.",
+        "title": "NetworkDirectory",
+        "type": "object"
+      },
+      "network.directory.Output": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkName": {
+            "description": "A choice in the caller's network directory. Budgets require a scoped read.",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/network.directory.Output/$defs/NetworkId",
+                "description": "Opaque ID for selecting this network."
+              },
+              "name": {
+                "description": "Name chosen by the operator.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/network.directory.Output/$defs/NetworkName"
+        },
+        "title": "Array_of_NetworkName",
+        "type": "array"
+      },
       "network.guest.add.Input": {
         "additionalProperties": false,
         "description": "Request of `network.guest.add`.",
@@ -125272,6 +125309,89 @@
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/network.directory": {
+      "post": {
+        "description": "List only the IDs and names of networks this credential can read",
+        "operationId": "network.directory",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/network.directory.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/network.directory.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List only the IDs and names of networks this credential can read",
+        "x-capability": "network.discover",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },
