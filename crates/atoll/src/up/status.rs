@@ -24,18 +24,42 @@ const FILE: &str = "up.json";
 
 pub(crate) fn status(args: &ArgMatches) -> Result<Value, ApiError> {
     let path = bootstrap::directory(args)?.join(FILE);
+    read_status(|| File::open(&path))
+}
+
+fn read_status(mut open: impl FnMut() -> io::Result<File>) -> Result<Value, ApiError> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+
     let stopped = || {
         ApiError::new(
             ErrorCode::Unavailable,
             "Atoll is not running in this data directory",
         )
     };
-    let file = File::open(path).map_err(|_| stopped())?;
-    match file.try_lock_shared() {
-        Err(TryLockError::WouldBlock) => serde_json::from_reader(file).map_err(|_| stopped()),
-        Ok(()) => Err(stopped()),
-        Err(TryLockError::Error(_)) => Err(unavailable("Cannot check local status")),
+    for _ in 0..3 {
+        let file = open().map_err(|_| stopped())?;
+        match file.try_lock_shared() {
+            Err(TryLockError::WouldBlock) => {
+                return serde_json::from_reader(file).map_err(|_| stopped());
+            }
+            Ok(()) => {
+                // The publisher releases the old lock after replacing its file.
+                #[cfg(unix)]
+                if file
+                    .metadata()
+                    .map_err(|_| unavailable("Cannot check local status"))?
+                    .nlink()
+                    == 0
+                {
+                    continue;
+                }
+                return Err(stopped());
+            }
+            Err(TryLockError::Error(_)) => return Err(unavailable("Cannot check local status")),
+        }
     }
+    Err(unavailable("Local status changed repeatedly. Try again"))
 }
 
 pub(super) struct Status {
@@ -293,6 +317,21 @@ fn publish(data: &Path, value: &Value) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn status_reopens_a_retired_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let owner = publish(dir.path(), &json!(1)).unwrap();
+        let mut old = Some(File::open(&path).unwrap());
+        let live = publish(dir.path(), &json!(2)).unwrap();
+        drop(owner);
+        let got = read_status(|| old.take().map_or_else(|| File::open(&path), Ok));
+        assert_eq!(got.unwrap(), json!(2));
+        drop(live);
+        assert!(read_status(|| File::open(&path)).is_err());
+    }
 
     fn text(line: &[&str], owner: Option<&str>) -> String {
         // The switch for every command comes from the program itself.
