@@ -67,6 +67,20 @@ pub(super) fn draw(f: &mut Frame, v: &View, arena: &Arena) {
         } else {
             face(f, tile.face, x - w / 2, y, w);
         }
+        if let Some(change) = &arena.change {
+            let age = change.landed(i);
+            if (0.0..7.0).contains(&age) {
+                // A short paired puff marks each impact from the centre out.
+                if age < 3. {
+                    f.rect(x - 8, y, 16, 1, GOLD_3 | GLOW);
+                    f.lamp(x, y, 14, 140);
+                }
+                for d in [-1, 1] {
+                    let lift = (0.42 * age * (7. - age)) as i32;
+                    f.rect(x + d * (6 + age as i32), y - lift, 2, 1, VIOLET_19 | GLOW);
+                }
+            }
+        }
         if arena.update > 0 && (wave - tile.x).abs() < 15. {
             f.lamp(x, y, 27, 249);
             f.rect(x - w / 2, y, w, 2, WHITE_2 | GLOW);
