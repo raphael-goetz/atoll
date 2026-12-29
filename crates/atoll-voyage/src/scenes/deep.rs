@@ -1,6 +1,7 @@
 //! A shoal of two hundred swimmers connected to a single light on the reef.
 
 mod course;
+mod light;
 mod reef;
 mod school;
 mod swimmers;
@@ -10,6 +11,7 @@ use atoll_tide::{
     Frame, Mood,
     ease::{lerp, smooth, span},
 };
+use light::Pulse;
 use school::{Point, School};
 
 /// Start the dive.
@@ -17,41 +19,83 @@ pub fn new() -> Box<dyn Scene> {
     Box::new(Deep {
         size: (480, 270),
         school: School::default(),
-        pulse: 2.0,
+        pulse: Pulse::default(),
+        progress: Progress::default(),
     })
 }
 
 struct Deep {
     size: (i32, i32),
     school: School,
-    pulse: f32,
+    pulse: Pulse,
+    progress: Progress,
+}
+
+// A short flick can pass the whole number in two frames. Hold just the
+// picture, never the page scroll. A direct seek starts at its requested view.
+#[derive(Default)]
+struct Progress {
+    shown: Option<f32>,
+    remaining: f32,
+}
+
+impl Progress {
+    fn advance(&mut self, input: &Input<'_>) {
+        let at = input.at;
+        if input.calm || !(0.18..0.86).contains(&at) {
+            self.remaining = 0.0;
+        } else if self.shown.is_some_and(|last| last < 0.18) || (self.shown.is_none() && at <= 0.50)
+        {
+            self.remaining = 0.48;
+        } else {
+            self.remaining = (self.remaining - input.dt).max(0.0);
+        }
+        let visible = if self.remaining > 0.0 {
+            at.min(0.50)
+        } else {
+            at
+        };
+        self.shown = Some(visible);
+    }
+
+    fn view(&self, size: (i32, i32), input: &Input<'_>) -> View {
+        View::new(
+            size,
+            &Input {
+                at: self.shown.unwrap_or(input.at),
+                ..*input
+            },
+        )
+    }
 }
 
 impl Scene for Deep {
     fn resize(&mut self, w: i32, h: i32, _side: Side) {
         self.size = (w, h);
         self.school.reset();
+        self.progress = Progress::default();
     }
 
     fn step(&mut self, input: &Input<'_>, out: &mut Out) {
-        let view = View::new(self.size, input);
+        self.progress.advance(input);
+        let view = self.progress.view(self.size, input);
         self.school.step(&view, input);
         if input.calm {
-            self.pulse = 2.0;
+            self.pulse.age = 2.0;
         } else if input.tap {
-            self.pulse = 0.0;
+            self.pulse.send(&view, &self.school);
             out.sound(Sound::Bubble);
         } else {
-            self.pulse = (self.pulse + input.dt).min(2.0);
+            self.pulse.age = (self.pulse.age + input.dt).min(2.0);
         }
     }
 
     fn draw(&self, frame: &mut Frame, input: &Input<'_>) {
-        let view = View::new(self.size, input);
+        let view = self.progress.view(self.size, input);
         reef::background(frame, &view);
-        reef::machines(frame, &view, self.pulse);
-        swimmers::draw(frame, &view, &self.school, self.pulse);
-        reef::foreground(frame, &view);
+        reef::machines(frame, &view, self.pulse.age);
+        light::connect(frame, &view, &self.school, &self.pulse);
+        swimmers::draw(frame, &view, &self.school, &self.pulse);
     }
 
     fn mood(&self, _input: &Input<'_>) -> Mood {
@@ -63,14 +107,13 @@ impl Scene for Deep {
     }
 }
 
-/// Positions in screen pixels. Camera travel is slower in the far layers.
+/// Positions in screen pixels, with the grid centered under the number.
 struct View {
     w: f32,
     h: f32,
-    tall: bool,
+    block: i32,
     t: f32,
     at: f32,
-    surface: f32,
     compare: f32,
     center: Point,
     size: Point,
@@ -82,33 +125,33 @@ impl View {
     fn new((width, height): (i32, i32), input: &Input<'_>) -> Self {
         // The still is also the fallback image when scripting is unavailable.
         let (at, t) = if input.calm {
-            (0.24, 2.4)
+            (0.5, 2.4)
         } else {
             (input.at, input.time)
         };
         let w = width as f32;
         let h = height as f32;
-        let tall = input.side == Side::Top || width <= height;
-        let surface = 1.0 - smooth(span(at, 0.0, 0.1)) + smooth(span(at, 0.9, 1.0));
-        let compare = smooth(span(at, 0.60, 0.66)) * smooth(span(at, 0.85, 0.80));
-        let descent = h * 0.44 * surface;
-        let bed = h - 27.0 + descent - compare * 14.0;
-        let cx = w * if tall { 0.5 } else { 0.68 };
-        let sw = (if tall { w * 0.91 } else { w * 0.56 }).min(360.0);
-        let top = h * if tall { 0.41 } else { 0.13 };
-        let bottom = h - 67.0;
-        let sh = (bottom - top).max(64.0);
-        let center = Point::new(cx, (top + bottom) * 0.5 + descent - compare * 10.0);
-        let gap = (sw * 0.53).clamp(72.0, 166.0);
-        let pearl = Point::new(cx - compare * gap * 0.5, bed);
-        let furnace = Point::new(lerp(w + 36.0, cx + gap * 0.5, compare), bed);
+        // A 16-pixel reef in the large and half frames, 8 in the small
+        // frame. The camera and both machines share the same grid origin.
+        let block = if width >= 180 && height >= 130 { 16 } else { 8 };
+        let b = block as f32;
+        let compare = smooth(span(at, 0.64, 0.70)) * smooth(span(at, 0.86, 0.81));
+        let bed = h - b + 1.0;
+        let cx = (width / 2) as f32;
+        let top = (h * 0.115).clamp(8.0, 28.0);
+        let bottom = bed - b - (h * 0.09).clamp(7.0, 19.0);
+        let sh = (bottom - top).max(38.0);
+        let sw = (w * if width >= 300 { 0.83 } else { 0.9 }).min(sh * 3.0);
+        let center = Point::new(cx, (top + bottom) * 0.5 - compare * b * 0.37);
+        let half_gap = (w * 0.22 / b).round() * b;
+        let pearl = Point::new(cx - compare * half_gap, bed);
+        let furnace = Point::new(lerp(w + 2.0 * b, cx + half_gap + b * 0.5, compare), bed);
         Self {
             w,
             h,
-            tall,
+            block,
             t,
             at,
-            surface,
             compare,
             center,
             size: Point::new(sw, sh),
@@ -124,10 +167,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fast_scroll_preserves_the_main_pose_but_direct_seeks_are_immediate() {
+        let mut progress = Progress::default();
+        let mut input = Input {
+            dt: 0.05,
+            at: 0.1,
+            ..Input::default()
+        };
+        progress.advance(&input);
+        input.at = 0.71;
+        for _ in 0..9 {
+            progress.advance(&input);
+            assert_eq!(progress.shown, Some(0.5));
+        }
+        for _ in 0..3 {
+            progress.advance(&input);
+        }
+        assert_eq!(progress.shown, Some(input.at));
+        let mut seek = Progress::default();
+        seek.advance(&input);
+        assert_eq!(seek.shown, Some(input.at));
+    }
+
+    #[test]
     fn full_dive_at_each_canvas_size() {
         let mut scene = new();
-        for (w, h) in [(170, 230), (195, 422), (480, 270), (640, 460)] {
-            let side = if w < h { Side::Top } else { Side::Left };
+        for (w, h) in [
+            (110, 80),
+            (130, 110),
+            (200, 150),
+            (400, 190),
+            (170, 230),
+            (195, 422),
+            (480, 270),
+            (640, 460),
+        ] {
+            let side = Side::Middle;
             scene.resize(w, h, side);
             let mut frame = Frame::new(w, h);
             for calm in [false, true] {
@@ -151,19 +226,26 @@ mod tests {
     }
 
     #[test]
-    fn the_whole_number_fits_on_a_phone() {
+    fn the_whole_number_fits_in_every_frame() {
         assert_eq!(COUNT, 200);
-        for size in [(170, 230), (195, 422)] {
+        for size in [
+            (110, 80),
+            (130, 110),
+            (200, 150),
+            (400, 190),
+            (170, 230),
+            (195, 422),
+        ] {
             let input = Input {
-                side: Side::Top,
-                at: 0.24,
+                side: Side::Middle,
+                at: 0.50,
                 ..Input::default()
             };
             let view = View::new(size, &input);
             for id in 0..COUNT {
                 let (x, y) = course::goal(&view, id).p.pixel();
-                assert!((6..size.0 - 6).contains(&x));
-                assert!((size.1 * 2 / 5..size.1 - 50).contains(&y));
+                assert!((3..size.0 - 3).contains(&x));
+                assert!((5..size.1 - view.block * 2).contains(&y));
             }
         }
     }

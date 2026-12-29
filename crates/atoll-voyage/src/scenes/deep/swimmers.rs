@@ -1,6 +1,6 @@
 //! Swimmers drawn back to front, from three-pixel silhouettes to twelve-pixel divers.
 
-use super::{Point, School, View, school::Swimmer};
+use super::{School, View, light::Pulse, school::Swimmer};
 use atoll_tide::{Frame, GLOW, Ink, ink::*};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,8 +39,7 @@ fn colours(id: usize) -> Colours {
 fn diver(frame: &mut Frame, s: &Swimmer, i: usize, view: &View, flash: bool) {
     let (x, y) = s.p.pixel();
     let dir = if s.left { -1 } else { 1 };
-    let room = (view.size.y / 128.0).clamp(0.52, 1.0);
-    let size = (3.0 + 9.0 * s.depth * room).round() as i32;
+    let size = (3.0 + 9.0 * s.depth * (view.size.x / 315.0).clamp(0.31, 1.0)).round() as i32;
     let kick =
         ((view.t * (8.0 + (i % 11) as f32 * 0.41) + i as f32 * 2.4).sin() * 1.25).round() as i32;
     let tilt = (s.bank * 1.6).round() as i32;
@@ -51,185 +50,138 @@ fn diver(frame: &mut Frame, s: &Swimmer, i: usize, view: &View, flash: bool) {
         trim,
     } = colours(i);
     let trim = if flash { WHITE_3 | GLOW } else { trim };
-    let mut dot = |u: i32, v: i32, ink: Ink| frame.set(x + dir * u, y + v, ink);
+    // Keep the head square even in a steep turn. The cap leads, the
+    // shoulders follow, and the two straight legs alternate one pixel.
+    let mut block = |u: i32, v: i32, w: i32, h: i32, ink: Ink| {
+        let start = if dir == 1 { u } else { 1 - u - w };
+        frame.rect(x + start, y + v, w, h, ink);
+    };
     match size {
         ..=4 => {
-            dot(
-                -1,
-                kick.min(0),
-                if i.is_multiple_of(3) {
-                    BLUE_19
-                } else {
-                    VIOLET_17
-                },
-            );
-            dot(0, 0, if flash { WHITE_3 } else { VIOLET_17 });
-            dot(1, 0, if i.is_multiple_of(3) { RED_9 } else { WOOD_7 });
+            block(-1, kick.min(0), 1, 1, trim);
+            block(0, -1, 2, 1, if s.depth < 0.24 { VIOLET_17 } else { hair });
+            block(0, 0, 2, 1, skin);
             if size == 4 {
-                dot(1, -1, trim);
+                block(-2, 0, 1, 1, suit);
             }
         }
         5..=6 => {
-            dot(-2, kick, SKY_8);
-            dot(-1, 0, suit);
-            dot(-1, 1, suit);
-            dot(0, 0, trim);
-            dot(0, 1, VIOLET_11);
-            dot(1, -1, hair);
-            dot(2, -1, hair);
-            dot(1, 0, skin);
-            dot(2, 0, WOOD_7);
+            block(-2, kick, 1, 1, trim);
+            block(-1, 0, 2, 2, suit);
+            block(-1, -1, 1, 1, trim);
+            block(0, -1, 3, 3, skin);
+            block(0, -1, 3, 1, hair);
+            block(0, 0, 1, 1, if size == 6 { hair } else { trim });
+            block(1, 0, 1, 1, WHITE_2);
+            block(2, 0, 1, 1, INDIGO_1);
             if size == 6 {
-                dot(3, 0, trim);
+                block(2, 1, 2, 1, skin);
             }
         }
         7..=9 => {
-            let bank = tilt.signum();
-            dot(-3, kick - bank, trim);
-            dot(-2, -bank, skin);
-            dot(-2, 1 - bank, RED_3);
-            dot(-1, -1, trim);
-            dot(-1, 0, suit);
-            dot(-1, 1, suit);
-            dot(0, -1, suit);
-            dot(0, 0, suit);
-            dot(0, 1, skin);
-            for u in 1..=3 {
-                dot(u, bank - 2, hair);
-                dot(u, bank - 1, skin);
-                dot(u, bank, skin);
+            let b = tilt.signum();
+            block(-3, kick - b, 2, 1, trim);
+            block(-3, 1 - kick - b, 2, 1, WOOD_3);
+            block(-2, -b, 3, 3, suit);
+            block(-1, -1, 2, 1, trim);
+            block(0, b - 2, 4, 4, skin);
+            block(0, b - 2, 4, 1, hair);
+            block(0, b - 1, 1, 2, hair);
+            block(1, b - 1, 1, 1, hair);
+            block(2, b, 1, 1, WHITE_2);
+            block(3, b, 1, 1, INDIGO_1);
+            if size >= 8 {
+                block(1, b + 2, 4, 1, skin);
             }
-            dot(1, bank - 1, hair);
-            dot(2, bank, WOOD_7);
-            dot(3, bank, skin);
-            dot(4, bank, WOOD_7);
-            if size > 7 {
-                dot(-4, kick - bank, trim);
-            }
-            if size > 8 {
-                dot(3, bank - 1, INDIGO_1);
-                dot(2, bank - 3, trim);
+            if size >= 9 {
+                block(-4, kick - b, 1, 1, trim);
             }
         }
         _ => {
-            // The head leads the turn. The two legs trail at opposite
-            // phases, and the back arm sweeps forward on every other kick.
-            let bank = tilt.signum();
-            let back = -bank;
-            dot(-5, back + kick, trim);
-            dot(-4, back + kick, suit);
-            dot(-4, back + 1 - kick, WOOD_5);
-            dot(-3, back, skin);
-            dot(-3, back + 1, WOOD_3);
-            dot(-2, back, suit);
-            dot(-2, back + 1, suit);
-            for u in -1..=1 {
-                dot(u, -1, trim);
-                dot(u, 0, suit);
-                dot(u, 1, suit);
-                dot(u, 2, if i.is_multiple_of(2) { PINK_3 } else { RED_3 });
+            let b = tilt.signum();
+            block(-5, kick - b, 3, 1, trim);
+            block(-5, 2 - kick - b, 3, 1, WOOD_3);
+            block(-3, -1 - b, 4, 4, suit);
+            block(-3, -1 - b, 3, 1, trim);
+            block(-3, 2 - b, 4, 1, RED_3);
+            block(0, tilt - 3, 5, 5, skin);
+            block(0, tilt - 3, 5, 2, hair);
+            block(0, tilt - 2, 1, 3, hair);
+            block(1, tilt - 1, 1, 1, hair);
+            if i.is_multiple_of(3) {
+                block(0, tilt - 3, 5, 1, trim);
             }
-            for u in 1..=4 {
-                dot(u, tilt - 2, hair);
-                dot(u, tilt - 1, skin);
-                dot(u, tilt, skin);
-                dot(u, tilt + 1, skin);
-            }
-            dot(1, tilt, hair);
-            dot(1, tilt - 1, hair);
-            dot(2, tilt - 1, hair);
-            dot(2, tilt - 3, if i.is_multiple_of(4) { trim } else { hair });
-            dot(3, tilt - 3, hair);
-            dot(3, tilt - 1, INDIGO_1);
-            dot(4, tilt, WOOD_7);
-            dot(4, tilt + 1, skin);
-            dot(5, tilt + 1, skin);
-            if size == 12 {
-                dot(6, tilt + 1, WOOD_7);
-            }
+            block(3, tilt, 1, 1, WHITE_2);
+            block(4, tilt, 1, 1, INDIGO_1);
+            block(1, tilt + 1, 3, 1, skin);
+            block(0, tilt + 2, 3, 1, trim);
+            block(3, tilt + 2, if size == 12 { 4 } else { 3 }, 1, skin);
             if kick > 0 {
-                dot(0, 1, skin);
-                dot(1, 1 + bank, skin);
-                dot(2, 1 + bank, WOOD_7);
-            } else {
-                dot(-1, 1, skin);
-                dot(0, 1, skin);
-                dot(-2, 2, WOOD_7);
+                block(-2, 1 - b, 3, 1, skin);
             }
         }
     }
 }
 
-fn thread(frame: &mut Frame, root: Point, end: Point, t: f32, pulse: f32) {
-    let mut prev = root;
-    let bend = (end.x - root.x) * 0.027;
-    let phase = t.fract();
-    for j in 1..=36 {
-        let q = j as f32 / 36.0;
-        let x = root.x + (end.x - root.x) * q * q * (3.0 - 2.0 * q);
-        let y = root.y + (end.y - root.y) * q - bend * (q * std::f32::consts::TAU).sin();
-        let point = Point::new(x, y);
-        let dot = (q - phase).abs() < 0.042 || (q - pulse * 2.0).abs() < 0.09;
-        let ink = if dot {
-            SKY_10 | GLOW
-        } else if q < 0.24 {
-            TEAL_3 | GLOW
-        } else {
-            SKY_9
-        };
-        let (a, b) = prev.pixel();
-        let (c, d) = point.pixel();
-        if q < 0.24 {
-            frame.line(a + 1, b, c + 1, d, SKY_6);
+// Little wakes catch light between neighbours in the same lane. They
+// break naturally when a hand separates the swimmers.
+fn wakes(frame: &mut Frame, view: &View, school: &School) {
+    if !(0.14..0.54).contains(&view.at) {
+        return;
+    }
+    let reach = (view.size.x * 0.047).clamp(5.0, 18.0);
+    for ids in [0..68, 68..134, 134..200] {
+        let start = ids.start;
+        for i in ids.clone() {
+            let j = if i + 2 < ids.end {
+                i + 2
+            } else if start != 0 {
+                start + i % 2
+            } else {
+                continue;
+            };
+            let a = school.swimmers[i].p;
+            let b = school.swimmers[j].p;
+            let delta = b - a;
+            if delta.length() > reach {
+                continue;
+            }
+            let (x, y) = a.pixel();
+            let (xx, yy) = b.pixel();
+            let ripple = (view.t * 0.26 - i as f32 / 66.0).rem_euclid(1.0);
+            let ink = if ripple < 0.064 { SKY_8 } else { BLUE_17 };
+            frame.line(x, y, xx, yy, ink);
         }
-        frame.line(a, b, c, d, ink);
-        if dot {
-            frame.light(c, d, 75);
-        }
-        prev = point;
     }
 }
 
-pub(super) fn draw(frame: &mut Frame, view: &View, school: &School, pulse: f32) {
-    let root = view.pearl + Point::new(0.0, -25.0);
-    let other = view.furnace + Point::new(0.0, -46.0);
-    let links = if view.compare > 0.5 {
-        [2, 24, 51, 76, 103, 127, 150, 178]
-    } else if (0.36..0.56).contains(&view.at) {
-        [150, 159, 165, 174, 181, 189, 193, 199]
-    } else {
-        [53, 60, 67, 94, 105, 159, 167, 174]
-    };
-    for (n, id) in links.into_iter().enumerate() {
-        let from = if view.compare > 0.5 && id >= 100 {
-            other
-        } else {
-            root
-        };
-        thread(
-            frame,
-            from,
-            school.swimmers[id].p,
-            view.t * 0.54 + n as f32 * 0.39,
-            pulse,
-        );
-    }
-    super::reef::turtle(frame, view);
-    let speed = view.size.length() * 1.18;
+pub(super) fn draw(frame: &mut Frame, view: &View, school: &School, pulse: &Pulse) {
+    wakes(frame, view, school);
     for layer in 0..4 {
         for (i, s) in school.swimmers.iter().enumerate() {
             if ((s.depth * 4.0) as usize).min(3) != layer {
                 continue;
             }
-            let flash = pulse < 1.5 && ((s.p - root).length() / speed - pulse + 0.07).abs() < 0.08;
+            let brightness = pulse.intensity(i);
+            let glint = (view.t * 0.26 - i as f32 / 66.0).rem_euclid(1.0) < 0.035;
+            let flash = brightness > 0.1;
             let (x, y) = s.p.pixel();
             if s.depth > 0.42 {
-                frame.lamp(x, y, 7, 30);
+                frame.lamp(
+                    x,
+                    y,
+                    if glint { 9 } else { 6 },
+                    if glint { 105 } else { 28 },
+                );
             }
-            diver(frame, s, i, view, flash);
+            diver(frame, s, i, view, flash || glint);
             if flash {
-                frame.lamp(x, y, 7, 82);
+                frame.lamp(x, y, 10, (144.0 * brightness) as u8);
                 frame.set(x, y - 2, WHITE_3 | GLOW);
+                if brightness > 0.75 && i % 4 == 0 {
+                    frame.rect(x - 1, y - 4, 3, 1, SKY_10 | GLOW);
+                    frame.rect(x, y - 5, 1, 3, WHITE_3 | GLOW);
+                }
             }
         }
     }
