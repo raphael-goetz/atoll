@@ -81,10 +81,7 @@ fn Textures(form: Form, options: Vec<Choice>, loaded: bool) -> Element {
     let path = child("/textures", &id);
     let file = at(&form, &path);
     let mut body = form.body;
-    rsx! {
-        if options.len()>1{
-            Select { id:form.id("/textures"),label:"Texture to change",options,value:id.clone(),on_select:move |next|selected.set(next) }
-        }
+    let picker = rsx! {
         AssetField { key:"{path}",id:form.id(&path),field:path.clone(),label:"Picture for {label}",value:file.clone(),inline_upload:true,
             error:problem(&form,&path),on_select:{
                 let id=id.clone();
@@ -93,6 +90,12 @@ fn Textures(form: Form, options: Vec<Choice>, loaded: bool) -> Element {
                     body.write().set("/textures",next);
                 }
             } }
+    };
+    rsx! {
+        if options.len()>1{
+            Select { id:form.id("/textures"),label:"Texture to change",options,value:id.clone(),on_select:move |next|selected.set(next) }
+        }
+        {picker}
         if file.is_object(){
             Button { id:format!("{}-clear",form.id(&path)),label:"Use the project’s picture",variant:ButtonVariant::Quiet,
                 on_press:move |_|body.write().remove("/textures",&id) }
