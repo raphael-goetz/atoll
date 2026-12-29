@@ -47,6 +47,7 @@
 - [Vision](vision.md)
 - [Roadmap](ROADMAP.md)
 - [Status](STATUS.md)
+- [Public launch checklist](launch-checklist.md)
 - [Glossary](glossary.md)
 
 # Architecture
