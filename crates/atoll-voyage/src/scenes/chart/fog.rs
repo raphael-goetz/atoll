@@ -58,7 +58,7 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
     let size = if map.small { 4 } else { 6 };
     let dawn = smooth(span(at, 0.39, 0.8));
     let retreat = (dawn * a.w as f32 * 0.025) as i32;
-    let left = a.x + map.offset.0 + a.w * 4 / 5 + retreat;
+    let left = map.camera(a.x + a.w * 4 / 5 + retreat, 0).0;
     let dyes: [Ink; 256] = std::array::from_fn(|i| tint(i as Ink, at));
     let sites = [6, 7, 8].map(|i| map.island(i));
     let pointer = lamp.trail.iter().any(|e| e.1 > 0.0);

@@ -49,6 +49,7 @@ struct Map {
     small: bool,
     mini: bool,
     offset: Point,
+    zoom: f32,
 }
 
 impl Map {
@@ -70,6 +71,7 @@ impl Map {
             },
             mini: area.w < 176 || area.h < 134,
             offset: (0, 0),
+            zoom: 1.0,
         }
     }
 
@@ -79,16 +81,25 @@ impl Map {
         } else {
             (wide, 308, 270)
         };
-        (
-            self.area.x + self.offset.0 + x * self.area.w / w,
-            self.area.y + self.offset.1 + y * self.area.h / h,
+        self.camera(
+            self.area.x + x * self.area.w / w,
+            self.area.y + y * self.area.h / h,
         )
+    }
+
+    fn camera(&self, x: i32, y: i32) -> Point {
+        let cx = self.area.x + self.area.w / 2;
+        let cy = self.area.y + self.area.h / 2;
+        let project = |p: i32, center: i32, shift: i32| {
+            center + ((p - center + shift) as f32 * self.zoom).round() as i32
+        };
+        (project(x, cx, self.offset.0), project(y, cy, self.offset.1))
     }
 
     fn island(&self, i: usize) -> Point {
         let (x, y) = self.project(WIDE[i], TALL[i]);
         let inset = if self.mini && !self.tall && matches!(i, 0 | 2) {
-            2
+            (2.0 * self.zoom).round() as i32
         } else {
             0
         };
@@ -130,7 +141,10 @@ pub fn new() -> Box<dyn Scene> {
 impl Chart {
     fn pan(&self) -> Point {
         let to = self.map.pan_to(self.look);
-        let k = smooth(self.elapsed / 0.62);
+        // Move the marker clear of the picture edge before the full-width
+        // foundation opens. The return to the overview can be more leisurely.
+        let duration = if self.look == 0 { 0.62 } else { 0.42 };
+        let k = smooth(self.elapsed / duration);
         let shift = |a: i32, b: i32| a + ((b - a) as f32 * k).round() as i32;
         (shift(self.from.0, to.0), shift(self.from.1, to.1))
     }
@@ -186,6 +200,16 @@ impl Scene for Chart {
         let time = if input.calm { 4.0 } else { input.time };
         let mut map = self.map;
         map.offset = self.pan();
+        // Ease the neighbouring paper symbols apart as the blocks grow.
+        // Keeping their own pixels at 1:1 prevents shimmer during the glide.
+        map.zoom += smooth(span(model::light(&self.focus), 0.42, 1.0))
+            * if map.mini {
+                1.4
+            } else if map.small {
+                0.78
+            } else {
+                0.33
+            };
         let rise = smooth(span(at, 0.85, 1.0)) * (1.0 - smooth(activity));
         map.offset.1 += (rise * map.area.h as f32 * 0.88) as i32;
         ocean::water(frame, map, time);
@@ -217,7 +241,14 @@ impl Scene for Chart {
             lamp: [1.32, 1.23, 1.04],
             ..Mood::PLAIN
         };
-        Mood::mix(Mood::NIGHT, morning, smooth(span(at, 0.0, 0.61)))
+        let sky = Mood::mix(Mood::NIGHT, morning, smooth(span(at, 0.0, 0.61)));
+        let close = Mood {
+            shade: [0.22, 0.32, 0.47],
+            lamp: [1.32, 1.17, 1.10],
+            haze: [15., 38., 80.],
+            fog: 0.04,
+        };
+        Mood::mix(sky, close, model::light(&self.focus))
     }
 }
 
