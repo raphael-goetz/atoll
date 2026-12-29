@@ -167,6 +167,7 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
   font:400 1.75rem/.9 var(--font-display); appearance:textfield }
 .game input::-webkit-inner-spin-button { appearance:none }
 .site .publish { justify-content:space-between; align-items:center; gap:16px; flex-wrap:wrap }
+.site [data-bot-status] { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
 .publish ul { margin:0; padding:0; color:var(--muted) }
 .publish li { display:flex; align-items:center; gap:8px; font-size:.875rem; line-height:1.75 }
 .publish svg { border:2px solid var(--border); color:transparent }
@@ -189,12 +190,14 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
 .site .held { align-items:center; flex-wrap:wrap; gap:4px 12px; max-width:100% }
 .held span { font:400 .875rem/1.35 var(--font-body); color:var(--foam) }
 .site .paintbox { color:var(--foam); flex-direction:column; gap:16px; padding:16px }
-.paintbox .swatches { display:grid; grid-template-columns:repeat(14,minmax(0,1fr)); gap:4px }
-.site .swatches button { background:var(--paint); position:relative; height:44px; border:2px solid #FFF7E380;
+.paintbox .swatches { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px }
+.site .swatches label { display:grid; place-items:center; background:var(--paint); position:relative; height:44px; border:2px solid #FFF7E380;
   min-inline-size:0; box-shadow:inset 0 -4px #080E1D80,inset 0 4px #FFF7E340 }
-.swatches button:is(:hover,[aria-pressed=true]) { outline:4px solid var(--sun); outline-offset:0; z-index:1 }
-.swatches [aria-pressed=true] span::after { content:""; display:block; margin:auto; width:8px; height:8px; background:var(--foam); box-shadow:0 0 0 2px var(--night) }
-.site .swatches button:last-child { grid-column:span 2; background:var(--sea) }
+.swatches input { position:absolute; width:100%; height:100%; margin:0; inset:0; opacity:0; cursor:pointer }
+.swatches label:is(:hover,:has(:checked)) { outline:4px solid var(--sun); outline-offset:0; z-index:1 }
+.swatches label:has(:focus-visible) { outline:4px solid var(--sun); outline-offset:4px; z-index:2 }
+.swatches label:has(:checked) span::after { content:""; display:block; margin:auto; width:8px; height:8px; background:var(--foam); box-shadow:0 0 0 2px var(--night) }
+.site .swatches label:last-child { grid-column:span 2; background:var(--sea) }
 .swatches :nth-child(1) { --paint:#FFF7E3 }
 .swatches :nth-child(2) { --paint:#FAD65C }
 .swatches :nth-child(3) { --paint:#E66530 }
@@ -292,6 +295,8 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
 .ground h2 { font-size:clamp(2.5rem,5vw,4rem); color:var(--foam); text-shadow:0 4px var(--black) }
 .site .command { display:flex; flex-wrap:wrap; gap:12px; align-items:center; background:var(--sea); padding:12px 16px 16px; border:2px solid var(--border) }
 .site .command pre { flex:1 1 32ch; padding:0; color:var(--foam) }
+.site [data-copy-status]:empty { display:none }
+.site [data-copy-status] { flex-basis:100% }
 .site .command code { display:block; user-select:all }
 .site #questions,.site .thanks { max-width:800px; margin:56px auto 0 }
 .site #questions h3 { margin-bottom:16px }
@@ -352,7 +357,6 @@ html { container:page / inline-size }
   .site .intro h1 { font-size:5.8vw }
   .site .actions :is(.key,.ui-game-frame) { padding-inline:12px; font-size:1.625rem }
   .site .services dt { font-size:1.75rem }
-  .site .swatches { grid-template-columns:repeat(7,minmax(0,1fr)) }
   .site .banner { padding-inline:22% }
   .banner .figure { --px:2px }
   .site .band .banner .figure { left:-24px }
@@ -375,6 +379,8 @@ html { container:page / inline-size }
   .site .services { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .site .slot { width:48px }
   .site .captions { width:340px }
+  .site .swatches { grid-template-columns:repeat(5,minmax(0,1fr)) }
+  .site .swatches label:last-child { grid-column:span 3 }
   .site .choices { gap:4px }
   .site .template { font-size:1.5rem }
   .site .workbench .figure { left:0; --px:2px }
@@ -420,8 +426,6 @@ html { container:page / inline-size }
   .site .workbench { padding:16px }
   .site .workbench .figure { --px:1px; left:auto; right:0; bottom:calc(100% - 16px) }
   .site .workbench .stack { display:contents }
-  .site .swatches { grid-template-columns:repeat(5,minmax(0,1fr)) }
-  .site .swatches button:last-child { grid-column:span 3 }
   .workbench .easel { grid-row:4 }
   .site .score { justify-content:space-between }
   .site .map-tools .key { width:44px; padding:4px }
@@ -455,7 +459,7 @@ html { container:page / inline-size }
   .site .template { font-size:1.25rem }
   .site .paintbox { padding:12px }
   .site .swatches { grid-template-columns:repeat(4,minmax(0,1fr)) }
-  .site .swatches button:last-child { grid-column:1/-1 }
+  .site .swatches label:last-child { grid-column:1/-1 }
 }
 @media (height < 32rem),(width < 20rem) {
   .site .topbar { position:relative }

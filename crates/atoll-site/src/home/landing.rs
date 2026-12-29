@@ -137,8 +137,9 @@ fn command(id: &str, text: &str) -> Element {
         div { class: "command",
             pre { code { id, "{text}" } }
             button { class: "tool key", "data-copy": id, aria_describedby: id,
-                Icon { glyph: Glyph::Copy, size: 20 } span { "data-copy-label": "", "Copy" }
+                Icon { glyph: Glyph::Copy, size: 20 } "Copy"
             }
+            span { "data-copy-status": "", role: "status", aria_atomic: "true" }
         }
     }
 }

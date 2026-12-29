@@ -51,12 +51,13 @@ pub(super) fn arena() -> Element {
                             }
                         }
                         div { class: "live score",
-                            strong { "data-tell": "arena:score", aria_live: "polite", aria_atomic: "true", "Red 0 · Blue 0" }
+                            strong { "data-tell": "arena:score", "Red 0 · Blue 0" }
                             span { "data-tell": "arena:state", "First to 3" }
                         }
                         div { class: "live publish",
                             button { class: "key action", "data-say": "arena:update=1", "Update for players" }
-                            ul { "data-tell-class": "arena:checks", aria_label: "Bot test",
+                            span { "data-bot-status": "", role: "status", aria_live: "polite", aria_atomic: "true" }
+                            ul { "data-tell-class": "arena:checks", aria_hidden: "true",
                                 for step in ["Bots joined", "Round played", "Ready for players"] {
                                     li { Icon { glyph: Glyph::Check } "{step}" }
                                 }
@@ -104,10 +105,12 @@ pub(super) fn workshop() -> Element {
                     p { "In Studio, give an item a picture. Atoll builds a resource pack players can accept when they join. No mod needed." }
                     p { class: "live try", "Try it here. Pick a colour and paint on the grid." }
                     div { class: "live panel paintbox",
-                        div { class: "swatches", role: "group", aria_label: "Paint colour", "data-one": "",
+                        div { class: "swatches", role: "radiogroup", aria_label: "Paint colour",
                             for (n, name) in COLOURS.into_iter().enumerate() {
-                                button { title: name, aria_label: name, "data-say": "workshop:colour={n}",
-                                    aria_pressed: "{n == 0}",
+                                label { title: name,
+                                    input { r#type: "radio", name: "colour", value: "{n}", checked: n == 0,
+                                        aria_label: name, "data-say": "workshop:colour={n}",
+                                    }
                                     if n == 12 { "Erase" } else { span { aria_hidden: "true" } }
                                 }
                             }

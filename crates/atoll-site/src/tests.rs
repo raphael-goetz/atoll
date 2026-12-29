@@ -95,6 +95,9 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert_eq!(home.matches("aria-live=\"polite\"").count(), 2);
     assert_eq!(home.matches("data-copy=\"").count(), 1);
     assert_eq!(home.matches("data-step=\"").count(), 6);
+    assert!(home.contains("data-bot-status") && home.contains("data-copy-status"));
+    assert_eq!(home.matches("name=\"colour\"").count(), 13);
+    assert_eq!(home.matches("type=\"radio\"").count(), 19);
     assert!(home.contains("data-search") && home.contains("data-paint"));
     assert!(home.contains("data-view=\"title\"") && !home.contains("<canvas"));
     assert_eq!(home.matches("data-variant=\"game\"").count(), 3);
