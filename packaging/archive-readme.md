@@ -1,8 +1,10 @@
 # Atoll
 
 Atoll is a Rust game maker for Minecraft Java Edition servers and networks.
-This archive holds one release for one platform. `manifest.json` names the
-version, target and source revision.
+This archive holds one build for one platform. Check `SOURCE.md` before
+sharing anything. A personal build contains Minecraft data outside Atoll's
+license. Keep it on your own computer. `manifest.json` names the version,
+target, source revision and distribution type.
 
 | File | Purpose |
 |---|---|
@@ -10,7 +12,7 @@ version, target and source revision.
 | `atoll-proxy` | Optional standalone Java proxy for split deployments. |
 | `systemd/` | Optional systemd units for the all-in-one host and the split control, node and proxy roles, the `atoll` system account and environment templates. |
 | `examples/proxy.toml` | Configuration template for `atoll-proxy`. |
-| `COPYING`, `SOURCE.md`, `PATCHES.md` | GPL-3.0 license, corresponding source and build instructions, and the patch history of the vendored Pumpkin engine. |
+| `COPYING`, `SOURCE.md`, `PATCHES.md` | GPL-3.0 license, source and build instructions, and the patch history of the vendored Pumpkin engine. |
 | `licenses/` | License texts of every bundled dependency, font and data notice. |
 | `manifest.json` | Checksums of every file, the dependency list and the build inputs. |
 
@@ -25,7 +27,9 @@ sign in as `owner` and connect Minecraft Java Edition 26.4.1 to `127.0.0.1:25565
 Ctrl-C to stop. Data lives in `~/.atoll/control`. Pass the same `--data-dir DIR`
 to every command to use another directory.
 
-`./atoll up --friends` lets other computers join. It opens TCP port 25565 for
+Before inviting players, save who may join in **Settings → Joining**.
+Everyone who is not banned can join by default. Configure chat rules too.
+Then stop Atoll and run `./atoll up --friends`. It opens TCP port 25565 for
 the game and 8081 for resource packs. Studio stays on this computer.
 
 The default installation needs no database, container runtime or paid
@@ -46,7 +50,8 @@ the quickstart, upgrades, backups, troubleshooting and container images.
 ## License
 
 The Atoll binaries are GPL-3.0-only. See `COPYING` for the full text and
-`SOURCE.md` for the matching source archive and rebuild instructions.
+`SOURCE.md` for rebuild instructions. Only a public release comes with a
+matching source archive. Keep your local edits to rebuild a personal archive.
 In the source, `atoll-types`, `atoll-client` and `atoll-game-sdk` are available
 under MIT OR Apache-2.0, at your choice.
 

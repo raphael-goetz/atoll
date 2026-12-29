@@ -1,5 +1,5 @@
 # Inventory of everything a release archive carries or embeds, with its
-# provenance and redistribution terms (PL-038). `cargo xtask dist` refuses to
+# provenance and redistribution terms (PL-038). `cargo xtask dist --release` refuses to
 # package a file that no approved entry matches, and lists unapproved entries
 # as blocking diagnostics. Scopes are independent: archive members, Studio
 # files, game components and the committed source tree. A star matches within
