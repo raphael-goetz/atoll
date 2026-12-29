@@ -166,9 +166,11 @@ Use `queue.settings.get` with the network ID. Supply the returned revision
 as `expected_revision` to `queue.settings.set` along with the network ID
 and the entire policy. Set `policy.lobby` to the lobby group that should
 wake for new arrivals. An unset lobby leaves the admission line without
-a scale target. For a mode, assign its own lowercase Java host and game or
-arena group under `policy.rooms`. Drain outstanding tickets before changing
-the destinations. The default installation keeps its fixed lobby.
+a scale target. For each mode, set a unique lowercase Java host without a
+trailing dot and a game or arena group under `policy.rooms`. Players can
+still connect with a trailing dot. Drain outstanding tickets before changing
+any destination, including when removing a trailing dot from a saved host.
+The default installation keeps its fixed lobby.
 
 Players wait in proxy limbo, where they can see their position and use
 `/cancel`. The default policy keeps a disconnected ticket for 30 seconds.
