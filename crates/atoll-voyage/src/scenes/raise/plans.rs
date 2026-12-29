@@ -56,7 +56,7 @@ pub(super) const LARGE: [Plan; 5] = [
             "   uuu   ",
             "   www   ",
             "  wwEww L",
-            " *uwDwuLf",
+            " *uwDwuLM",
         ],
         cliff: &["ggggggggg", "mdsdsddmV", "sbbscbss ", " csbcbs  "],
         root: &[
@@ -94,7 +94,7 @@ pub(super) const MEDIUM: [Plan; 5] = [
     },
     Plan {
         roof: &[
-            "  t  ", " uuu ", " GoG ", "_____", " wow ", " uuu ", " wEw ", "*wDw*",
+            "  t  ", " uuu ", " GoG ", "_____", " wow ", " uuu ", " wEw ", "*wDwL",
         ],
         cliff: &["ggggg", "vdmsV", " scs "],
         root: &[" svc ", " xcb ", "  x  ", "  s  "],
@@ -115,7 +115,7 @@ pub(super) const SMALL: [Plan; 5] = [
         root: &[" cbx ", "  x  ", "  s  "],
     },
     Plan {
-        roof: &[" u ", "GoG", "___", " w ", "uDu"],
+        roof: &[" u ", "GoG", "___", " w ", "wD*"],
         cliff: &["ggg", "cbs"],
         root: &["vsb", " x ", " c "],
     },
