@@ -803,6 +803,36 @@ struct Queue {
     hitbox_updates: u64,
 }
 
+impl Queue {
+    // Send removals first, then move each prepared packet directly into
+    // the connection. Count a bundle only after its closing delimiter.
+    fn emit(
+        &mut self,
+        delimiter: &Bytes,
+        bundles: &mut u64,
+        mut send: impl FnMut(Bytes) -> bool,
+    ) -> bool {
+        let mut first = Vec::new();
+        for ids in [&self.removed, &self.hitboxes_removed] {
+            first.extend(ids.chunks(wire::MAX_BUNDLE).filter_map(wire::remove));
+        }
+        let total = first.len() + self.packets.len();
+        let mut data = first.into_iter().chain(self.packets.drain(..));
+        for start in (0..total).step_by(wire::MAX_BUNDLE) {
+            let count = (total - start).min(wire::MAX_BUNDLE);
+            let bundled = count > 1;
+            if (bundled && !send(delimiter.clone()))
+                || !data.by_ref().take(count).all(&mut send)
+                || (bundled && !send(delimiter.clone()))
+            {
+                return false;
+            }
+            *bundles += u64::from(bundled);
+        }
+        true
+    }
+}
+
 struct Session {
     player: Arc<Player>,
     world: WorldId,
@@ -980,7 +1010,7 @@ impl Inner {
             return;
         };
         let (mut packets, mut bundles) = (0, 0);
-        'viewers: for (viewer, queue) in queues {
+        for (viewer, mut queue) in queues {
             // A departed or reconfiguring connection has nothing left to remove.
             let Some(java) = sessions
                 .get(&viewer)
@@ -991,28 +1021,12 @@ impl Inner {
             else {
                 continue;
             };
-            let mut all = Vec::with_capacity(queue.packets.len() + 1);
-            for ids in [&queue.removed, &queue.hitboxes_removed] {
-                for ids in ids.chunks(wire::MAX_BUNDLE) {
-                    if let Some(removal) = wire::remove(ids) {
-                        all.push(removal);
-                    }
-                }
-            }
-            all.extend(queue.packets);
-            for part in all.chunks(wire::MAX_BUNDLE) {
-                let bundled = part.len() > 1;
-                let edge = bundled.then_some(&delimiter);
-                for packet in edge.into_iter().chain(part).chain(edge) {
-                    // A full queue closes the connection, which unpairs it next tick.
-                    if !java.try_enqueue_packet_data(packet.clone()) {
-                        continue 'viewers;
-                    }
-                    packets += 1;
-                }
-                if bundled {
-                    bundles += 1;
-                }
+            if !queue.emit(&delimiter, &mut bundles, |packet| {
+                let sent = java.try_enqueue_packet_data(packet);
+                packets += u64::from(sent);
+                sent
+            }) {
+                continue;
             }
             self.metrics.add(Total::DisplaySpawns, queue.spawns);
             self.metrics.add(Total::Updates, queue.updates);
@@ -1137,6 +1151,52 @@ fn viewers(server: &Server, state: &mut State) -> (ViewerIndex, BTreeMap<ViewerI
 #[cfg(test)]
 mod scene_tests {
     use super::*;
+
+    #[test]
+    fn updates_move_once_and_a_lone_tail_is_unbundled() {
+        let mut queue = Queue {
+            packets: (0..=wire::MAX_BUNDLE)
+                .map(|_| Bytes::from(vec![1]))
+                .collect(),
+            ..Queue::default()
+        };
+        let mut out = Vec::new();
+        let mut bundles = 0;
+        assert!(
+            queue.emit(&Bytes::from_static(&[0]), &mut bundles, |frame| {
+                assert!(frame[0] == 0 || frame.is_unique());
+                out.push(frame[0]);
+                true
+            })
+        );
+        assert_eq!(bundles, 1);
+        assert_eq!(out.len(), wire::MAX_BUNDLE + 3);
+        assert_eq!(out[0], 0);
+        assert!(out[1..=wire::MAX_BUNDLE].iter().all(|&b| b == 1));
+        assert_eq!(&out[wire::MAX_BUNDLE + 1..], &[0, 1]);
+    }
+
+    #[test]
+    fn a_full_outbox_stops_the_bundle_after_removals() {
+        let mut queue = Queue {
+            removed: vec![7],
+            hitboxes_removed: vec![8],
+            packets: vec![Bytes::from_static(&[1])],
+            ..Queue::default()
+        };
+        let edge = Bytes::from_static(&[0]);
+        let mut sent = Vec::new();
+        let mut bundles = 0;
+        assert!(!queue.emit(&edge, &mut bundles, |frame| {
+            sent.push(frame);
+            sent.len() < 3
+        }));
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[0], edge);
+        assert_eq!(Some(&sent[1]), wire::remove(&[7]).as_ref());
+        assert_eq!(Some(&sent[2]), wire::remove(&[8]).as_ref());
+        assert_eq!(bundles, 0);
+    }
 
     #[test]
     fn scene_actor_samples_once_per_visible_frame_even_when_terrain_is_late() {
