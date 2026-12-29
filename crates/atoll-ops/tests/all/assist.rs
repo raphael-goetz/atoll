@@ -485,6 +485,33 @@ fn sent(body: &Value) -> (Vec<Value>, Value) {
 }
 
 #[tokio::test]
+async fn a_broken_attachment_is_left_out_of_triage() {
+    let f = Fixture::with("Report", &["damaged", "preserved"]);
+    f.store
+        .write(|tx| {
+            let key = (f.network, f.case);
+            let mut row = tx.get(CASES, &key)?.unwrap();
+            let evidence = row.value["evidence"].as_array_mut().unwrap();
+            evidence[0]["digest"] = json!("");
+            let mut bad = evidence[1].clone();
+            bad["evidence"]["dispatch"]["displayed"][0]["display"]["text"] = json!("altered");
+            evidence.insert(1, bad);
+            evidence.push(evidence[2].clone());
+            tx.put(CASES, &key, &row.value, Some(row.version))?;
+            Ok(())
+        })
+        .unwrap();
+    let fake = FakeProvider::start([assessment()]).await.unwrap();
+    f.remote(&fake).await;
+    f.enable(true).await;
+    f.triage().await;
+    let (excerpts, _) = sent(&fake.requests()[0].body);
+    assert_eq!(excerpts.len(), 2);
+    assert_eq!(excerpts[0]["kind"], "report");
+    assert_eq!(excerpts[1]["text"], "preserved");
+}
+
+#[tokio::test]
 async fn triage_is_off_by_default_and_never_calls_the_provider() {
     let f = Fixture::new();
     let fake = FakeProvider::start([assessment()]).await.unwrap();
