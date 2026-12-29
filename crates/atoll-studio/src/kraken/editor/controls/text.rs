@@ -283,6 +283,12 @@ pub(in crate::kraken::editor) fn languages(document: &Value) -> Vec<String> {
     codes
 }
 
+/// A language setting of the entry, if it has one. An index with brackets would
+/// write `null` into an entry without it, and the host refuses that.
+fn locale_setting<'a>(document: &'a mut Value, setting: &str) -> Option<&'a mut Value> {
+    document.get_mut("locales")?.get_mut(setting)
+}
+
 /// Add a language to the whole entry. Its texts start as a copy, so nothing
 /// is missing while somebody translates one after the other.
 fn add_language(body: &mut Body, code: &str) {
@@ -298,7 +304,7 @@ fn add_language(body: &mut Body, code: &str) {
             text["translations"][code] = words;
         }
     });
-    if let Some(required) = document["locales"]["required"].as_array_mut()
+    if let Some(required) = locale_setting(&mut document, "required").and_then(Value::as_array_mut)
         && !required.iter().any(|known| known == code)
     {
         required.push(json!(code));
@@ -313,10 +319,11 @@ fn remove_language(body: &mut Body, code: &str) {
             all.remove(code);
         }
     });
-    if let Some(required) = document["locales"]["required"].as_array_mut() {
+    if let Some(required) = locale_setting(&mut document, "required").and_then(Value::as_array_mut)
+    {
         required.retain(|known| known != code);
     }
-    if let Some(links) = document["locales"]["fallbacks"].as_object_mut() {
+    if let Some(links) = locale_setting(&mut document, "fallbacks").and_then(Value::as_object_mut) {
         links.retain(|from, to| from != code && to != code);
     }
     body.set("", document);
