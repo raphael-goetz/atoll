@@ -2,6 +2,8 @@
 //! renderer support. The large module is never requested in reduced motion.
 
 #[cfg(target_arch = "wasm32")]
+mod page;
+#[cfg(target_arch = "wasm32")]
 mod tools;
 
 fn main() {
