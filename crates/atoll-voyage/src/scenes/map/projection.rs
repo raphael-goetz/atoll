@@ -58,23 +58,11 @@ pub(super) fn island(
     // Float by whole pixels. A subpixel translation would resample
     // every face on a stationary island while the visitor reads.
     camera.centre[1] += (wave(l.time, 4.6) * 1.35).round();
+    if cut >= 34 && l.colour > 0. {
+        beacon(f, camera, l);
+    }
     renderer.draw(f, model, camera, style);
     super::well::assemble(f, l, renderer, built);
-    if built >= 33. && cut >= 33 {
-        let [x, y] = renderer.project(LANTERN);
-        let flash = wave(l.time, 6.3);
-        if l.colour > 0. {
-            f.lamp(x, y, (camera.scale * 6.) as i32, 225);
-            f.beam(
-                x,
-                y,
-                std::f32::consts::PI + 0.16 * flash,
-                0.11,
-                (camera.scale * 16.) as i32,
-                (100. + 55. * flash) as u8,
-            );
-        }
-    }
     if cut >= 18 && built >= 18. {
         let [x, y] = renderer.project(PORTAL);
         f.lamp(x, y, 16, (100. + 35. * wave(l.time, 2.1)) as u8);
@@ -94,6 +82,36 @@ pub(super) fn island(
             }
         }
     }
+}
+
+// A rotating horizontal beam projects to an ellipse. Paint the bands of
+// luminous mist first so the tower, rooftops and trees occlude the light.
+fn beacon(f: &mut Frame, camera: Camera, l: &Layout) {
+    let [x, y] = camera.project(LANTERN);
+    let (near, across) = (l.time * 0.82 - camera.yaw).sin_cos();
+    let power = smooth(span(l.colour, 0., 0.12));
+    let reach = (camera.scale * 27.).min(f.w() as f32 * 0.35) * power;
+    let length = (reach * across.abs()).round() as i32;
+    let drop = reach * near * camera.pitch.sin();
+    let colours = [
+        GOLD_3, GOLD_2, ORANGE_3, RED_9, VIOLET_17, INDIGO_14, INDIGO_7, INDIGO_5, INDIGO_4, BLUE_3,
+    ];
+    for i in 0..length {
+        let t = i as f32 / length as f32;
+        let u = x + if across < 0. { -i } else { i };
+        let v = y + (t * drop).round() as i32;
+        let half = (camera.scale * 0.56 + i as f32 * 0.102).round() as i32;
+        let band = (t.sqrt() * 4. + t * 5.) as usize;
+        for offset in -half..=half {
+            if matches!(f.get(u, v + offset), BLUE_2 | BLUE_3) {
+                let edge = (offset.abs() * 3 / (half + 1)) as usize;
+                let ink = colours[(band + edge).min(colours.len() - 1)];
+                f.set(u, v + offset, ink);
+            }
+        }
+    }
+    let pulse = power * (185. + 65. * near);
+    f.lamp(x, y, (camera.scale * 6.) as i32, pulse as u8);
 }
 
 fn people(f: &mut Frame, r: &mut Renderer, time: f32) {

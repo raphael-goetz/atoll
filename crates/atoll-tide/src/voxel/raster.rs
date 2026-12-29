@@ -21,6 +21,12 @@ pub struct Camera {
 }
 
 impl Camera {
+    /// Pixel under a world point, even before the terrain has been drawn.
+    /// This lets scenery behind a model share its snapped projection.
+    pub fn project(self, at: [f32; 3]) -> [i32; 2] {
+        Projection::new(self).pixel(at)
+    }
+
     /// Keep a section inside [left, top, right, bottom]. Retain the requested
     /// scale and pivot whenever possible so a rotating model stays still.
     pub fn framed(mut self, model: &Model, cut: u8, bounds: [f32; 4]) -> Self {
@@ -148,6 +154,11 @@ impl Projection {
             .offset(self.steps[0], x)
             .offset(self.steps[1], y)
             .offset(self.steps[2], z)
+    }
+
+    fn pixel(&self, at: [f32; 3]) -> [i32; 2] {
+        let p = self.project(at);
+        [p.x.floor() as i32, p.y.floor() as i32]
     }
 }
 
@@ -278,8 +289,7 @@ impl Renderer {
 
     /// Convert a point to a pixel in the current view.
     pub fn project(&self, at: [f32; 3]) -> [i32; 2] {
-        let p = self.projection.project(at);
-        [p.x.floor() as i32, p.y.floor() as i32]
+        self.projection.pixel(at)
     }
 
     /// Test a projected point against the last render, for glints or lights.
@@ -437,7 +447,9 @@ impl Renderer {
         }
 
         let mut ramp = face.block.ramp;
-        let mut texture = face.block.texture.filter(|_| plane.area >= 5.5);
+        // Below four pixels across, the lines of an eight-sample tile
+        // alias into isolated dots instead of brick courses and mullions.
+        let mut texture = face.block.texture.filter(|_| plane.area >= 13.);
         let mut light = plane.sun + face.light;
         if let Some(reveal) = style.reveal {
             let [x, y, z] = std::array::from_fn(|i| cell[i] + 0.5 - reveal.origin[i]);
@@ -573,6 +585,60 @@ mod tests {
                         assert!((4.8..75.2).contains(&p.y));
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn painted_faces_keep_their_world_axes_through_a_turn() {
+        let texture = Texture {
+            top: [
+                b"abcdefgh",
+                b"ijklmnop",
+                b"qrstuvwx",
+                b"yzABCDEF",
+                b"GHIJKLMN",
+                b"OPQRSTUV",
+                b"WXYZ0123",
+                b"456789!?",
+            ],
+            side: [
+                b"01234567",
+                b"89abcdef",
+                b"ghijklmn",
+                b"opqrstuv",
+                b"wxyzABCD",
+                b"EFGHIJKL",
+                b"MNOPQRST",
+                b"UVWXYZ!?",
+            ],
+            accent: [0; 6],
+        };
+        for step in 0..16 {
+            let yaw = step as f32 * TAU / 16.;
+            let view = Projection::new(Camera { yaw, ..CAMERA });
+            for (dir, &[a, b]) in AXES.iter().enumerate() {
+                let Some(plane) = Plane::new(&view, dir, 0.) else {
+                    continue;
+                };
+                let mut world = NORMAL[dir].map(|n| n.max(0) as f32);
+                world[a] = 0.1875;
+                world[b] = 0.6875;
+                let point = view.project(world);
+                let dx = point.x - view.origin.x - plane.start.x;
+                let dy = point.y - view.origin.y - plane.start.y;
+                let u = dx * plane.du[0] + dy * plane.du[1];
+                let v = dx * plane.dv[0] + dy * plane.dv[1];
+                let expected = if dir == TOP {
+                    texture.top[5][1]
+                } else {
+                    texture.side[2][1]
+                };
+                assert_eq!(
+                    plane.texel(&texture, u, v),
+                    expected,
+                    "face {dir}, yaw {yaw}"
+                );
             }
         }
     }

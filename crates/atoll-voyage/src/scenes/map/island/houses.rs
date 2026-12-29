@@ -94,7 +94,14 @@ impl House {
                 for y in 14..=height {
                     let post = x.abs() == 4 && z.abs() == 4;
                     let door = z == 4 && x.abs() <= 1 && y <= 17;
-                    let window = (15..=16).contains(&y) && (x.abs() == 2 || z.abs() == 2);
+                    let bay = if x.abs() == 4 {
+                        matches!(z, -3 | -2 | 1 | 2)
+                    } else if z == 4 {
+                        x.abs() == 2
+                    } else {
+                        matches!(x, -3 | -2 | 1 | 2)
+                    };
+                    let window = (15..=16).contains(&y) && bay;
                     let block = if post || y == height || y == 18 {
                         TIMBER
                     } else if door {
@@ -107,7 +114,7 @@ impl House {
                     put(g, x, y, z, block);
                     if window && y == 15 {
                         let [a, b] = [x, z].map(|v| if v.abs() == 4 { v + v.signum() } else { v });
-                        put(g, a, 14, b, COPPER);
+                        put(g, a, 14, b, TILE);
                     }
                 }
             }
