@@ -20,7 +20,7 @@ pub(super) fn arena() -> Element {
         section { id: "arena", class: "wide stop",
             div { class: "banner",
                 {figure("runner-red")}
-                h2 { "Make a game " span { "without writing code" } }
+                h2 { "Make a game " span { "without code" } }
             }
             div { class: "pair",
                 div { class: "stack",
@@ -51,15 +51,19 @@ pub(super) fn arena() -> Element {
                             }
                         }
                         div { class: "live score",
+                            b { "Live match" }
                             strong { "data-tell": "arena:score", "Red 0 · Blue 0" }
                             span { "data-tell": "arena:state", "First to 3" }
                         }
                         div { class: "live publish",
                             button { class: "key action", "data-say": "arena:update=1", "Update for players" }
                             span { "data-bot-status": "", role: "status", aria_live: "polite", aria_atomic: "true" }
-                            ul { "data-tell-class": "arena:checks", aria_hidden: "true",
-                                for step in ["Bots joined", "Round played", "Ready for players"] {
-                                    li { Icon { glyph: Glyph::Check } "{step}" }
+                            div {
+                                b { "Bot test" }
+                                ul { "data-tell-class": "arena:checks", aria_hidden: "true",
+                                    for step in ["Bots joined", "Round played", "Ready for players"] {
+                                        li { Icon { glyph: Glyph::Check } "{step}" }
+                                    }
                                 }
                             }
                         }
