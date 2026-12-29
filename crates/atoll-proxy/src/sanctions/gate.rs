@@ -29,7 +29,9 @@ use super::{
     support::{self, Answer, Desk},
 };
 use crate::{
-    Backend, Profile, ProxyError, commands,
+    Backend, Profile, ProxyError,
+    chat::UNAVAILABLE,
+    commands,
     control::Registration,
     placement::{PAUSE, RECHECK},
 };
@@ -853,14 +855,15 @@ impl Gate {
             channel: Some(channel),
         } = &context.check
             && blocking().all(|e| matches!(e.kind, SanctionKind::Mute { .. }))
-            && let Some(line) = muted::refused(
+        {
+            let own = muted::refused(
                 &local.cache.mutes(&context, now),
                 channel,
                 now,
                 locale.starts_with("de_"),
-            )
-        {
-            return Ok(Some(line));
+            );
+            // The mute of somebody else behind the same address is theirs.
+            return Ok(Some(own.unwrap_or_else(|| UNAVAILABLE.into())));
         }
         Ok(Some(reason(&decision)))
     }

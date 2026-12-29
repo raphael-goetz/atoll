@@ -428,7 +428,7 @@ fn label(route: &Route) -> &'static str {
 }
 
 /// What a sender reads whose own mute is not the reason.
-const UNAVAILABLE: &str = "Chat is unavailable.";
+pub(crate) const UNAVAILABLE: &str = "Chat is unavailable.";
 
 /// Sender feedback. It never names a recipient or a hidden cause. A
 /// restriction is [`UNAVAILABLE`] here, only the gate knows whether the

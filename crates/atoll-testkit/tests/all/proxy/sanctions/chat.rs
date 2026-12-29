@@ -645,19 +645,25 @@ async fn a_muted_player_reads_where_how_long_and_why() -> Result {
     bot.chat("forbidden").await?;
     notice(&mut bot, line).await?;
 
-    neighbour.chat("forbidden too").await?;
-    neighbour
-        .wait_for(
-            |event| {
-                let BotEvent::SystemMessage(text) = event else {
-                    return false;
-                };
-                assert!(!text.contains("spamming"), "{text}");
-                text == "Chat is unavailable."
-            },
-            WAIT,
-        )
-        .await?;
+    // A command that the proxy does not know can write to the chat as well.
+    for command in [None, Some("/say forbidden too")] {
+        match command {
+            Some(command) => neighbour.command(command).await?,
+            None => neighbour.chat("forbidden too").await?,
+        }
+        neighbour
+            .wait_for(
+                |event| {
+                    let BotEvent::SystemMessage(text) = event else {
+                        return false;
+                    };
+                    assert!(!text.contains("spamming"), "{text}");
+                    text == "Chat is unavailable."
+                },
+                WAIT,
+            )
+            .await?;
+    }
 
     drop((bot, neighbour));
     edge.stop().await;
