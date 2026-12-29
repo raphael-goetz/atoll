@@ -71474,6 +71474,43 @@
         "title": "CaseView",
         "type": "object"
       },
+      "moderation.staff.candidates.Input": {
+        "additionalProperties": false,
+        "description": "No arguments for ModerationCandidates.",
+        "title": "ModerationCandidates",
+        "type": "object"
+      },
+      "moderation.staff.candidates.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "StaffChoice": {
+            "description": "A staff member eligible for the selected action in this network.",
+            "properties": {
+              "display_name": {
+                "description": "Staff-facing name.",
+                "type": "string"
+              },
+              "id": {
+                "$ref": "#/components/schemas/moderation.staff.candidates.Output/$defs/AccountId",
+                "description": "Opaque reference for the assignment or limits form."
+              }
+            },
+            "required": [
+              "id",
+              "display_name"
+            ],
+            "type": "object"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/moderation.staff.candidates.Output/$defs/StaffChoice"
+        },
+        "title": "Array_of_StaffChoice",
+        "type": "array"
+      },
       "moderation.staff.list.Input": {
         "additionalProperties": false,
         "title": "ListInput",
@@ -93928,6 +93965,43 @@
         ],
         "title": "SupportReceipt",
         "type": "object"
+      },
+      "support.responders.Input": {
+        "additionalProperties": false,
+        "description": "No arguments for SupportResponders.",
+        "title": "SupportResponders",
+        "type": "object"
+      },
+      "support.responders.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "StaffChoice": {
+            "description": "A staff member eligible for the selected action in this network.",
+            "properties": {
+              "display_name": {
+                "description": "Staff-facing name.",
+                "type": "string"
+              },
+              "id": {
+                "$ref": "#/components/schemas/support.responders.Output/$defs/AccountId",
+                "description": "Opaque reference for the assignment or limits form."
+              }
+            },
+            "required": [
+              "id",
+              "display_name"
+            ],
+            "type": "object"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/support.responders.Output/$defs/StaffChoice"
+        },
+        "title": "Array_of_StaffChoice",
+        "type": "array"
       },
       "support.send.Input": {
         "$defs": {
@@ -124583,6 +124657,89 @@
         "x-version": 1
       }
     },
+    "/v1/operations/moderation.staff.candidates": {
+      "post": {
+        "description": "List other moderators for the limits form in this network",
+        "operationId": "moderation.staff.candidates",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.staff.candidates.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/moderation.staff.candidates.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List other moderators for the limits form in this network",
+        "x-capability": "moderation.staff",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/moderation.staff.list": {
       "post": {
         "description": "Explicit entries with rank, maximum duration, scopes, kinds and bound characters, plus the limits that apply without an entry: role_default for accounts with moderation.sanction, manager for accounts with moderation.staff.",
@@ -136151,6 +136308,89 @@
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/support.responders": {
+      "post": {
+        "description": "List other staff who can answer conversations in this network",
+        "operationId": "support.responders",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/support.responders.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/support.responders.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List other staff who can answer conversations in this network",
+        "x-capability": "support.assign",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },
