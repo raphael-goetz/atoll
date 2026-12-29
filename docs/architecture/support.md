@@ -52,6 +52,10 @@ A reply is `Queued` until the player's proxy shows it, then `Delivered`, and
 `Read` once the player responds. A reply to a player who is offline waits and is
 shown at the next login, in order.
 
+For messages from a player, delivery to staff is cumulative. If a staff
+session fetches only the newest page with `support.get`, earlier messages
+can appear delivered even if nobody fetched them.
+
 | Case | What happens |
 | --- | --- |
 | After a login or server change | The reply appears up to about two seconds later |
