@@ -68,11 +68,18 @@ pub(super) fn night(f: &mut Frame, sea: &Sea, l: &Layout) {
     };
     let moon_x = w - radius * 3;
     sky::moon(f, moon_x, radius * 3, radius);
+    let (bank, offset) = if l.compact || h < 125 {
+        (0, 14)
+    } else if l.wide && h >= 185 {
+        (2, 36)
+    } else {
+        (1, 21)
+    };
     sky::cloud(
         f,
-        w + if l.wide { 14 } else { 6 } + (wave(t, 23.) * 4.) as i32,
-        horizon - 6,
-        usize::from(l.wide) + 1,
+        w + offset + (wave(t, 23.) * 4.) as i32,
+        horizon - if bank == 0 { 2 } else { 6 },
+        bank,
         sky::NIGHT,
         false,
     );

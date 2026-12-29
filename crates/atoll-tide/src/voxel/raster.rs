@@ -280,6 +280,7 @@ pub struct Renderer {
     width: i32,
     depth: Vec<f32>,
     projection: Projection,
+    dither_origin: [i32; 2],
 }
 
 impl Renderer {
@@ -346,6 +347,9 @@ impl Renderer {
         self.resize(frame.w(), frame.h());
         self.depth.fill(f32::NEG_INFINITY);
         self.projection = Projection::new(camera);
+        // The dither moves with a floating model. Only its low bits
+        // matter because the Bayer matrix repeats every four pixels.
+        self.dither_origin = camera.centre.map(|v| v.floor() as i32 & 3);
         let (s, c) = camera.yaw.sin_cos();
         // Moon over the viewer's left shoulder. Its angle slides continuously
         // around the tower instead of flipping brightness at cardinal views.
@@ -464,8 +468,7 @@ impl Renderer {
         let mut texture = face.block.texture.filter(|_| plane.area >= 13.);
         let mut light = plane.sun + face.light;
         if let Some(reveal) = style.reveal {
-            let [x, y, z] = std::array::from_fn(|i| cell[i] + 0.5 - reveal.origin[i]);
-            let distance = x * x + y * y + z * z;
+            let distance = reveal.distance_squared(cell.map(|v| v + 0.5));
             if reveal.radius < 0. || distance > reveal.radius * reveal.radius {
                 if anchor > 0 {
                     return;
@@ -538,7 +541,8 @@ impl Renderer {
                     }
                     // Reserve the ordered pattern for transitions between
                     // shades. Large lit faces should read as solid clusters.
-                    let threshold = (f32::from(bayer(x, y)) - 7.5) * 0.024;
+                    let [ox, oy] = self.dither_origin;
+                    let threshold = (f32::from(bayer(x - ox, y - oy)) - 7.5) * 0.024;
                     let level = (shade + 0.5 + threshold) as usize;
                     row[i] = inks[level.min(5)];
                 }
@@ -714,6 +718,30 @@ mod tests {
                 painter.draw(&mut frame, &model, overhead, style);
                 assert_eq!(frame.get(32, 32), cut);
             }
+        }
+    }
+
+    #[test]
+    fn a_single_pixel_float_does_not_change_the_shading() {
+        let mut grid = Grid::new([2, 2, 2]);
+        let stone = Block::solid([1, 2, 3, 4, 5, 6]);
+        grid.set([0, 0, 0], stone);
+        grid.set([1, 0, 0], stone);
+        grid.set([1, 1, 0], stone);
+        let model = grid.bake();
+        let mut first = Frame::new(64, 64);
+        let mut second = Frame::new(64, 64);
+        let mut painter = Renderer::default();
+        let mut camera = Camera {
+            target: [1., 1., 1.],
+            yaw: 0.62,
+            ..CAMERA
+        };
+        painter.draw(&mut first, &model, camera, Style::default());
+        camera.centre = [31., 33.];
+        painter.draw(&mut second, &model, camera, Style::default());
+        for y in 0..63 {
+            assert_eq!(first.row(y)[1..], second.row(y + 1)[..63]);
         }
     }
 
