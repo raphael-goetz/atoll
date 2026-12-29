@@ -46,8 +46,7 @@ pub const MAX_HITBOXES: usize = 64;
 pub const MAX_HITBOX_SIDE: f32 = 16.;
 /// Most entries in [`Mob::drops`].
 pub const MAX_DROPS: usize = 16;
-/// Most stacks that one death can drop, all entries together. An item has 64
-/// pieces per stack unless its definition says less.
+/// Most stacks per death across all drops, using the released item limits.
 pub const MAX_DROP_STACKS: u32 = 64;
 /// Most entries in [`Mob::goals`].
 pub const MAX_GOALS: usize = 8;
