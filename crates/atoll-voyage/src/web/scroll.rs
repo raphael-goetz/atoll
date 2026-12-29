@@ -34,6 +34,17 @@ impl Grid {
         }
     }
 
+    /// A wrapped heading may steal a few rows from the hero. When the
+    /// browser has cropped the poster, preserve its camera and clip the
+    /// same rows from the canvas instead of composing a shorter scene.
+    pub(super) fn poster(mut self, height: f64, w: i32, h: i32) -> Self {
+        if self.w == w && (self.h..=240).contains(&h) {
+            self.h = h;
+            self.top = ((height - f64::from(h) * self.scale) / 2.).ceil();
+        }
+        self
+    }
+
     /// Measure physical pixels before rounding the zoom. A fractional device
     /// ratio then changes the number of logical pixels, never their sharpness.
     pub(super) fn fit(
@@ -248,6 +259,16 @@ mod tests {
         assert_eq!(at, 0.72);
         assert_eq!(greeting(at, 610., 390., 900., 0.), at);
         assert!(greeting(at, 610., 390., 900., 0.05) < at);
+    }
+
+    #[test]
+    fn wrapped_copy_crops_the_same_rows_from_the_still_and_canvas() {
+        let desktop = Grid::panorama(1440., 390., false).poster(390., 480, 140);
+        assert_eq!((desktop.w, desktop.h, desktop.top), (480, 140, -15.));
+        let phone = Grid::panorama(390., 330., true).poster(330., 195, 180);
+        assert_eq!((phone.w, phone.h, phone.top), (195, 180, -15.));
+        let changed = Grid::panorama(320., 300., true);
+        assert_eq!(changed.poster(300., 195, 180), changed);
     }
 
     #[test]
