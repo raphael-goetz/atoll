@@ -91,6 +91,26 @@ first instant outside the window. During a repeated hour in autumn the date
 picker uses the earlier instant. Use technical details to enter an explicit
 offset or to remove a destination.
 
+### Heads-up displays
+
+Start with a name to get a centred line above the hotbar. Choose a surface
+and click a group in the picture or select it under **On the screen**.
+Drag, press an arrow key or enter a distance in game pixels. Text, numbers
+and bars move along one line. A background picture or a picture on its own
+can move vertically too. In a mixed group, set **Down** on each picture.
+Negative distances move left or up.
+
+Use **Add to this group** to keep parts together when the text changes
+length. A number or either amount of a bar can be a fixed integer or a
+value supplied by the game. Choose both cell pictures for a bar. A notice
+also needs a lifetime. Line width and languages are in **More options**.
+
+The picture uses example values and a 320 × 180 game screen. The game
+measures the runs, but the browser draws the letters and the position of
+each surface is approximate. An incomplete group can be absent while you
+choose its pictures. The preview draws at most 512 pieces. Publication
+checks the complete display and its font references.
+
 ## Define an own type
 
 1. Open **More actions**, **Own types**, then **New type**. Enter an ID such as
