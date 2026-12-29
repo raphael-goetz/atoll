@@ -32,6 +32,10 @@ archive with its `.sha256` file. Run these commands on the Linux host.
    old `.env`, move it out of the checkout and restrict it to mode `0600`.
    Replace credentials and keys that entered a commit or build context.
 
+   If the archive is elsewhere, add `ATOLL_DIST=` with its folder to
+   `"$settings"`. Docker sees that whole folder, so keep only archives
+   and checksums there.
+
 4. Create the owner account. The command builds the image first, then asks for
    a password with at least 12 characters.
 
@@ -78,18 +82,27 @@ To close it, remove the firewall rules and repeat step 5 without the extra file.
 
 ## Reset the owner's password
 
-Stop the container before resetting the password. This disconnects players.
+Stopping Atoll disconnects players. Run one line at a time in
+`packaging/container`. Use the same Compose files you used to start it.
+Wait for the password reset to finish before starting Atoll again.
+
+**For friends**, keep both files on every line.
 
 ```sh
-docker compose --env-file "$settings" stop atoll
-docker compose --env-file "$settings" run --rm atoll auth reset-password owner --data-dir /var/lib/atoll/control
+docker compose --env-file "$settings" -f compose.yaml -f friends.yaml stop atoll
+docker compose --env-file "$settings" -f compose.yaml -f friends.yaml run --rm atoll auth reset-password owner --data-dir /var/lib/atoll/control
+docker compose --env-file "$settings" -f compose.yaml -f friends.yaml up -d atoll
 ```
 
-Restart with the command from step 5 for local play or step 10 for friends.
+**For this machine only**, use just `compose.yaml`.
 
-If the archive is in another folder, add a line `ATOLL_DIST=` with that folder
-to `"$settings"`. Docker sees that whole folder, so keep only archives and
-checksums there.
+```sh
+docker compose --env-file "$settings" -f compose.yaml stop atoll
+docker compose --env-file "$settings" -f compose.yaml run --rm atoll auth reset-password owner --data-dir /var/lib/atoll/control
+docker compose --env-file "$settings" -f compose.yaml up -d atoll
+```
+
+Sign in to Studio as `owner` with the new password.
 
 ## Where your data is
 
@@ -105,13 +118,30 @@ keeps it. Adding `--volumes` deletes it, and with it your network.
    sudo install -d -m 0700 -o 65532 -g 65532 /srv/atoll-backups
    ```
 
-2. In `compose.yaml`, add a line under `volumes:` of the service `atoll`:
+2. In `compose.yaml`, find the `atoll` service. Keep the existing volume
+   and add the backup folder beneath it. The two entries should line up.
 
    ```yaml
-       - /srv/atoll-backups:/var/lib/atoll/backups
+       volumes:
+         - atoll-data:/var/lib/atoll
+         - /srv/atoll-backups:/var/lib/atoll/backups
    ```
 
-3. Repeat step 5 or 10 above to apply the mount. This disconnects players.
+3. Recreate the container to mount the disk. This disconnects players.
+   Run **only the command matching your setup**.
+
+   For friends, keep both files.
+
+   ```sh
+   docker compose --env-file "$settings" -f compose.yaml -f friends.yaml up -d atoll
+   ```
+
+   For this machine only, keep just the base file.
+
+   ```sh
+   docker compose --env-file "$settings" -f compose.yaml up -d atoll
+   ```
+
 4. [Set up backups](backups.md) with `/var/lib/atoll/backups`. That's the
    path inside the container. Check that the files appear on the other disk.
 
