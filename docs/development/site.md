@@ -8,18 +8,24 @@ yourself. No command here uploads anything.
 1. Install [Git](https://git-scm.com/downloads) and
    [Rust with rustup](https://rustup.rs/). On a Mac, also run
    `xcode-select --install` once for the compiler tools.
-2. Get the code: clone the repository with `git clone` and its address, or use
-   the copy you have.
+2. Clone [Atoll](https://github.com/raphael-goetz/atoll) or use your existing
+   checkout.
 3. Open a terminal in the project folder, the one with `Cargo.toml` and this
    `docs` folder. Run every command on this page there.
 4. Find out the final address of the site. A host such as Cloudflare Pages
    shows it when you create the project, so create the project first. The pages
    contain their own address, so a wrong one breaks the sharing card.
 
-Run `cargo xtask site` and open `target/site/index.html` for a preview. The
-first build takes several minutes. This preview and the one-file handout from
-`cargo xtask site --single target/site-single.html` carry a preview notice and
-ask search engines to leave them out. Neither command reads private details.
+Run `cargo xtask site` for a preview. The preview and published site use the
+`wasm32-unknown-unknown` target from [the toolchain file](../../rust-toolchain.toml).
+The first build can take several minutes. Like Studio, it installs the
+`wasm-bindgen` CLI version in `Cargo.lock` if needed.
+
+Open `target/site/index.html` directly for the still pictures. Use a web host
+to check the animation. To share a single file with still pictures, run
+`cargo xtask site --single target/site-single.html`. This skips the browser
+module and needs no WebAssembly target. The preview and handout carry a
+preview notice and ask search engines to leave them out.
 
 ## Fill in your details
 
@@ -40,11 +46,14 @@ ask search engines to leave them out. Neither command reads private details.
 | --- | --- |
 | `address` | The final address with `https://` and without a slash or `index.html` at the end |
 | `email` | The address for contact, shown on the pages |
-| `repository`, `licence` | The link to the code and one line about its licence. Set both, or remove both while visitors cannot get the code. The page then says that Atoll cannot be downloaded yet |
+| `repository`, `licence` | Set both together. For Atoll use `https://github.com/raphael-goetz/atoll` and the [license split](../adr/0012-licensing.md) below |
 | `[join]` | The text and the link of the main button. Remove the whole section and the button goes to “Where it stands” |
 | `[host]` | The name of the company that serves the pages and the link to its own privacy notice |
 | `[operator]` | Your name, or the name of whoever is responsible. The privacy notice always shows it |
 | `[imprint]` | The lines of your postal address. A phone number can be another line, if you need a second way to be reached |
+
+For Atoll, the license line can read “GPL-3.0-only except atoll-types,
+atoll-client and atoll-game-sdk (MIT OR Apache-2.0)”.
 
 Only if you do not need an imprint where you live, remove the `[imprint]`
 section and put `imprint = false` above the first section.
@@ -86,12 +95,14 @@ Upload only the contents of `target/publish/` or `target/atoll-site.zip`.
 
 [Cloudflare Pages](https://developers.cloudflare.com/pages/configuration/headers/)
 and [Netlify](https://docs.netlify.com/manage/routing/headers/) use `_headers`.
-Other hosts may ignore the file. Keep the script restriction and the generated
-SVG style hashes.
+Other hosts may ignore the file. Preserve the generated content security policy.
+Serve `.wasm` as `application/wasm` and `.js` as `text/javascript`. If the host
+serves a precompressed `.gz` copy, keep the original content type and send
+`Content-Encoding: gzip`.
 
 If your own domain runs through Cloudflare, switch off its Email Address
-Obfuscation. It hides email addresses behind a script, and the site allows no
-scripts, so visitors could not read yours.
+Obfuscation. It hides email addresses behind a script that the site's policy
+blocks, so visitors could not read yours.
 
 ## Check the live site
 
@@ -101,11 +112,13 @@ scripts, so visitors could not read yours.
 4. Try the main button and confirm its destination.
 5. Read the imprint, if enabled, and both languages of the privacy notice.
    Check that the email address is readable there and in the press kit.
-6. Open the page source in the browser and search for `<script`. There must be
-   none. If there is one, the host added it.
+6. Check the page source for scripts. Only the home page needs a module,
+   the generated loader in `voyage/`. Check that the host added none. Turn
+   scripts off and confirm that the text, pictures and links still work.
 7. Open the browser’s developer tools and check that the site has set no cookie.
    Check there too that the response has the headers from `_headers`.
-8. On a phone, open a Studio picture and expand a question.
+8. Try a narrow screen, keyboard navigation and reduced motion. Check that
+   the source link opens the public repository.
 
 A new upload reaches returning visitors after about five minutes.
 
@@ -114,10 +127,11 @@ A new upload reaches returning visitors after about five minutes.
 **Pictures.** They are in the repository, and publishing needs no new ones. To
 replace one in [pictures](../../crates/atoll-site/pictures/), keep its name:
 
-- `studio-home.webp`, `studio-new-game.webp` and `studio-map.webp` are
-  1440 × 900. Set that size and a pixel ratio of 1 in the browser’s responsive
-  view, take the picture and convert it with
-  `cwebp -noalpha -q 85 shot.png -o studio-home.webp`.
+- Use a pixel ratio of 1 and crop each Studio view to its subject. The home
+  screen (`studio-home.webp`) is 1440 × 476, the new game dialog
+  (`studio-new-game.webp`) is 606 × 248 and the map toolbar
+  (`studio-map.webp`) is 628 × 72. Convert each crop with the matching
+  filename, for example `cwebp -noalpha -q 85 shot.png -o studio-home.webp`.
 - `preview.png` is the sharing card. Take `target/site/preview.html` at
   1200 × 630 and remove the metadata with
   `magick shot.png -strip -define png:exclude-chunks=date,time preview.png`.
@@ -127,5 +141,6 @@ or text. The descriptions for people who cannot see the pictures are in `SHOTS`
 in [assets.rs](../../crates/atoll-site/src/assets.rs). Check them against the new
 pictures.
 
-**Drawing.** After map edits, copy `target/site/network.svg` to
-`design/network.svg`, which the README shows.
+Before sharing pictures, check for player names, private addresses and other
+installation details. Keep the [repository illustration](../../README.md)
+and its alternative text in sync.
