@@ -40,7 +40,7 @@ use crate::{
     placement::{ATTEMPTS, PAUSE, RECHECK, Target},
     revoked,
     routing::{Attempt, Standing},
-    sanctions::{UNVERIFIED, worded},
+    sanctions::{Refusal, UNVERIFIED, worded},
     transport::Peer,
     waiting::{Pulse, QueueEnd, Waiting, enqueue},
 };
@@ -105,7 +105,7 @@ struct Play<'a> {
 }
 
 /// Ends with the text of a sanction and the time of the decision.
-type Watch = Pin<Box<dyn Future<Output = Result<(String, Option<Timestamp>), ProxyError>> + Send>>;
+type Watch = Pin<Box<dyn Future<Output = Result<(Refusal, Option<Timestamp>), ProxyError>> + Send>>;
 
 /// The part of a session that runs beside the watch on its player.
 #[derive(Clone, Copy)]
@@ -342,7 +342,7 @@ impl<'a> Session<'a> {
         self.play.target.server = None;
         let result = timeout(Duration::from_millis(250), async {
             self.play.client.link.before_disconnect().await?;
-            self.play.disconnect(&reason).await
+            self.play.refuse(&reason).await
         })
         .await;
         if let Some(elapsed) = issued.and_then(|at| Timestamp::now().duration_since(at))
@@ -513,7 +513,7 @@ impl<'a> Session<'a> {
         self.play.target.admission = None;
         let target = match self.shelter(Instant::now() + VERIFY_PATIENCE).await {
             Ok(target) => target,
-            Err(ProxyError::Restricted(reason)) => return self.play.disconnect(&reason).await,
+            Err(ProxyError::Restricted(reason)) => return self.play.refuse(&reason).await,
             Err(_) => {
                 return self
                     .play
@@ -961,7 +961,7 @@ impl<'a> Session<'a> {
         self.abandon(failed_config).await?;
         let deadline = Instant::now() + VERIFY_PATIENCE;
         match self.verified(deadline).await {
-            Err(ProxyError::Restricted(reason)) => return self.play.disconnect(&reason).await,
+            Err(ProxyError::Restricted(reason)) => return self.play.refuse(&reason).await,
             result => result?,
         }
         for attempt in 0..=ATTEMPTS {
@@ -1008,7 +1008,7 @@ impl<'a> Session<'a> {
                 match self.shelter(deadline).await {
                     Ok(target) => target,
                     Err(ProxyError::Restricted(reason)) => {
-                        return self.play.disconnect(&reason).await;
+                        return self.play.refuse(&reason).await;
                     }
                     Err(error) => return Err(error),
                 }
@@ -1047,7 +1047,7 @@ impl<'a> Session<'a> {
 /// What the player reads about a move that the network's rules stopped.
 fn refusal(error: &ProxyError) -> Option<&str> {
     match error {
-        ProxyError::Restricted(reason) => Some(reason),
+        ProxyError::Restricted(reason) => Some(reason.message()),
         ProxyError::Unverified => Some(UNVERIFIED),
         _ => None,
     }
@@ -1137,15 +1137,16 @@ impl Play<'_> {
             return;
         }
         let german = self.client.state.locale().starts_with("de_");
-        let reason = match error {
-            ProxyError::Restricted(_) | ProxyError::Unverified => {
-                refusal(error).unwrap_or(UNVERIFIED)
-            }
-            _ if german => "Die Verbindung zum Server ist abgebrochen. Bitte verbinde dich erneut.",
-            _ => "The connection to the server was interrupted. Reconnect to continue.",
-        };
         let _ = timeout(Duration::from_millis(250), async {
             self.client.link.before_disconnect().await?;
+            let reason = match error {
+                ProxyError::Restricted(reason) => return self.refuse(reason).await,
+                ProxyError::Unverified => UNVERIFIED,
+                _ if german => {
+                    "Die Verbindung zum Server ist abgebrochen. Bitte verbinde dich erneut."
+                }
+                _ => "The connection to the server was interrupted. Reconnect to continue.",
+            };
             self.disconnect(reason).await
         })
         .await;
@@ -1168,6 +1169,16 @@ impl Play<'_> {
         if let Some(server) = self.target.server.as_mut() {
             server.assignment.seat.departing();
         }
+    }
+
+    async fn refuse(&mut self, reason: &Refusal) -> Result<(), ProxyError> {
+        // Enforcement has priority over the optional instructions. Leave
+        // time for delivery even when the control store is busy.
+        let render = reason.disconnect_text(self.proxy.web_appeals.as_ref());
+        let text = timeout(Duration::from_millis(100), render)
+            .await
+            .unwrap_or_else(|_| reason.message().into());
+        self.disconnect(&text).await
     }
 
     async fn disconnect(&mut self, reason: &str) -> Result<(), ProxyError> {
@@ -1347,7 +1358,7 @@ impl Play<'_> {
             server.assignment.seat.entering();
         }
         match self.client.configure(&mut self.target, registration).await {
-            Err(ProxyError::Restricted(reason)) => return self.disconnect(&reason).await,
+            Err(ProxyError::Restricted(reason)) => return self.refuse(&reason).await,
             Err(ProxyError::PackUnavailable) => {
                 return self
                     .client
