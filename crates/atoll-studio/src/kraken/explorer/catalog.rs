@@ -349,12 +349,33 @@ fn placed_sound(pin: &Pin) -> Option<&str> {
         .map(|edge| edge.id.as_str())
 }
 
-pub(super) async fn sound_sources(cms: Cms, id: &str) -> Result<Vec<(String, View)>, ApiError> {
+pub(super) fn uses(pin: &Pin, id: &str, family: &str) -> bool {
+    if family == "atoll.sound" {
+        return placed_sound(pin) == Some(id);
+    }
+    !pin.tombstone
+        && (family != "atoll.menu" || matches!(pin.schema.as_str(), "atoll.npc" | "atoll.hologram"))
+        && pin
+            .dependencies
+            .iter()
+            .any(|edge| edge.id == id && edge.schema == family)
+}
+
+/// Keep live and proposed links separate, even when both pins have the
+/// same ID. A delegated change must open in review.
+pub(super) async fn sources(
+    cms: Cms,
+    id: &str,
+    family: &str,
+) -> Result<Vec<(String, View)>, ApiError> {
     let inventory = Inventory::load(cms).await?;
     let mut links = Vec::new();
     let mut add = |pin: &Pin, draft: &str, delegated: bool| {
-        if placed_sound(pin) == Some(id) {
+        if uses(pin, id, family) {
             let mut name = words(&pin.key);
+            if family != "atoll.sound" {
+                name = format!("{name} · {}", kind_name(&pin.schema));
+            }
             if !draft.is_empty() {
                 name.push_str(" · Changed, not published");
             }

@@ -1475,7 +1475,7 @@ fn Editor(doc: Document, history: bool) -> Element {
                 } else {
                     div { class:"ce-editor",
                         if family == "atoll.sound" && !new {
-                            super::explorer::SoundSources { id:id.clone() }
+                            super::explorer::Sources { id:id.clone(), family:family.clone(), heading:"Where it plays" }
                         }
                         if family == "atoll.kit" && !new {
                             {kit_contents(cms,&form,&saved.draft)}
