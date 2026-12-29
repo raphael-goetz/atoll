@@ -475,7 +475,7 @@ fn repository_customizes_both_buttons_footer_and_build_command_independently_of_
                 home.contains("git clone") && home.contains("cargo run --locked -p atoll -- up")
             );
             assert_eq!(home.matches(address).count(), 4);
-            assert!(home.contains("build from source"));
+            assert!(home.contains("Build and start Atoll") && home.contains("Ready-made downloads"));
             let press = page::render(Page::Press, Some(&config), None)?;
             assert!(press.contains("Build it from source"));
         }
