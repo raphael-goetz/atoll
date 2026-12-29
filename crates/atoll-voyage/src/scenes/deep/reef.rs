@@ -5,7 +5,7 @@ use crate::{
     art::deep::*,
     world::blocks::{self, Look},
 };
-use atoll_tide::{Frame, GLOW, Ink, Rng, Sprite, ease::wave, ink::*};
+use atoll_tide::{Frame, GLOW, How, Ink, Rect, Rng, Sprite, ease::wave, ink::*};
 
 // Copy uninterrupted rows. Mirror only the ends that show on a wide canvas.
 fn band(dst: &mut [Ink], sprite: &Sprite, center: i32, y: i32) {
@@ -175,6 +175,22 @@ fn kelp(frame: &mut Frame, x: i32, y: i32, b: i32, tiles: i32, t: f32) {
     }
 }
 
+fn coral(frame: &mut Frame, sprite: &Sprite, x: i32, base: i32, t: f32) {
+    // The branch above the broad fork leans a single pixel either way.
+    // Its lower half remains planted on the stone grid.
+    let b = sprite.w();
+    let shift = (wave(t + 0.02 * x as f32, 4.7) * 1.1).round() as i32;
+    let dx = shift.clamp(-x, (frame.w() - x - b).max(-x));
+    let fork = base - b / 2;
+    for (row, offset) in [(base - b, dx), (fork, 0)] {
+        let how = How {
+            clip: Some(Rect::new(0, row, frame.w(), b / 2)),
+            ..How::default()
+        };
+        frame.draw_with(sprite, x + b / 2 + offset, base - 1, &how);
+    }
+}
+
 fn corners(frame: &mut Frame, v: &View) {
     let b = v.block;
     let (_, y) = v.pearl.pixel();
@@ -198,16 +214,16 @@ fn corners(frame: &mut Frame, v: &View) {
             b,
             &look,
         );
-        plant(frame, fan, left + b, y - 2 * b);
+        coral(frame, fan, left + b, y - 2 * b, v.t);
         plant(frame, garden, left + 2 * b, y - b);
         kelp(frame, left + 3 * b, y, b, 2, v.t);
         kelp(frame, right - 2 * b, y - 2 * b, b, 2, v.t + 1.4);
         plant(frame, anchor, right - 3 * b, y - b);
-        plant(frame, fan, right - 4 * b, y);
+        coral(frame, fan, right - 4 * b, y, v.t);
     } else {
         blocks::build(frame, &["ss", "cvv"], left, y + b, b, &look);
         blocks::build(frame, &[" ss", "vsc"], right - 3 * b, y + b, b, &look);
-        plant(frame, fan, left + b, y - b);
+        coral(frame, fan, left + b, y - b, v.t);
         plant(frame, anchor, right - 2 * b, y - b);
     }
 }
