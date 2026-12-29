@@ -340,6 +340,33 @@ fn Sections(
     latest: Game,
 ) -> Element {
     let session = use_context::<Session>();
+    let actions = use_context::<Actions>();
+    let list_changed = move |list: &str| {
+        let mut actions = actions;
+        if actions.problems.peek().is_empty() {
+            return;
+        }
+        let prefix = list.strip_prefix("kit-").map_or_else(
+            || "/values/markers".to_owned(),
+            |team| format!("/values/kits/{team}"),
+        );
+        // The list itself changed. Keep refusals for its remaining fields
+        // and for other parts of the form.
+        let current = edit.peek();
+        let mut problems = actions.problems.write();
+        problems.retain(|problem| {
+            !form::covers(&problem.path, &prefix)
+                && (!form::covers(&prefix, &problem.path)
+                    || problem
+                        .path
+                        .strip_prefix("/values")
+                        .and_then(|path| current.form.values.pointer(path))
+                        .is_some())
+        });
+        if problems.is_empty() {
+            actions.error.set(None);
+        }
+    };
     let live = latest.live.as_ref().filter(|live| live.host.is_some());
     let draft = edit.read();
     let saved = draft.base.form();
@@ -379,11 +406,17 @@ fn Sections(
                     if let Some(list) = section.list {
                         div { class:"ui-row",
                             Button { id:"game-add-{list}", label:form::list_label(&list,true),
-                                on_press:{ let list = list.clone(); move |_| edit.write().form.add(&list) } }
+                                on_press:{ let list = list.clone(); move |_| {
+                                    edit.write().form.add(&list);
+                                    list_changed(&list);
+                                } } }
                             Button { id:"game-remove-{list}", label:form::list_label(&list,false),variant:ButtonVariant::Quiet,
                                 disabled:section.fields.is_empty() || (list=="checkpoints" &&
                                     draft.form.values["markers"].get("checkpoint_2").is_none()),
-                                on_press:move |_| edit.write().form.remove(&list) }
+                                on_press:move |_| {
+                                    edit.write().form.remove(&list);
+                                    list_changed(&list);
+                                } }
                         }
                     }
                 }

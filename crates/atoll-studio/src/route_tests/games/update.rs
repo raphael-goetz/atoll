@@ -1219,6 +1219,26 @@ async fn unsaved_rules_ask_before_they_are_left_behind() {
 }
 
 #[tokio::test]
+async fn removing_a_refused_checkpoint_unblocks_the_remaining_edits() {
+    let stage = Stage::open().await;
+    let mut dom = stage.page(&stage.session, "rules");
+    reach(&mut dom, "the rules", |html| ready(html, RUNS)).await;
+    interact(&mut dom, RUNS, Some("3"));
+    interact(&mut dom, "game-values-markers-checkpoint_2-min-1", Some("0"));
+    interact(&mut dom, UPDATE, None);
+    reach(&mut dom, "the refused checkpoint", |html| {
+        html.contains("1 rule needs a look")
+    })
+    .await;
+    interact(&mut dom, "game-remove-checkpoints", None);
+    let html = dioxus::ssr::render(&dom);
+    assert!(ready(&html, "game-save") && ready(&html, UPDATE));
+    assert!(tag(&html, RUNS).unwrap().contains("value=\"3\""));
+    interact(&mut dom, UPDATE, None);
+    reach(&mut dom, "review", |html| ready(html, YES)).await;
+}
+
+#[tokio::test]
 async fn a_wrong_number_has_one_message_and_a_way_back_to_it() {
     let stage = Stage::open().await;
     let mut dom = stage.page(&stage.session, "rules");
