@@ -260,15 +260,35 @@ async fn results_are_stored_once_refused_for_foreign_nodes_and_ranked_by_best() 
         .unwrap();
     assert_eq!(kept["record"]["stats"][0]["delta"], 90);
 
-    // The second node does not own the instance: refused, nothing stored.
+    // Neither another node's assignment nor an arena absent from a restore
+    // can ever be reported by this node. Both go to its refused directory.
     let refused = submit(&second, vec![record(3, 5)]).await.unwrap_err();
-    assert_eq!(refused.code, ErrorCode::Forbidden, "{refused:?}");
+    assert_eq!(refused.code, ErrorCode::InvalidInput, "{refused:?}");
+    let absent = atoll_types::InstanceId::generate();
+    let mut round = record(3, 5);
+    round["key"] = json!(key(&json!({"id":absent, "generation":1}), &game, 3));
+    let restored = json!({
+        "network_id":network, "node_id":first.id, "instance_id":absent,
+        "generation":1, "records":[round]
+    });
+    let missing = first
+        .client
+        .plan("node.results", &restored)
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, ErrorCode::InvalidInput);
+    assert_eq!(missing.details["path"], "instance_id");
     // Nor may it claim to be the owner.
     let input = json!({
         "network_id":network, "node_id":first.id, "instance_id":assignment["id"],
         "generation":assignment["generation"], "records":[record(4, 5)]
     });
-    assert!(second.client.plan("node.results", &input).await.is_err());
+    let impersonation = second
+        .client
+        .plan("node.results", &input)
+        .await
+        .unwrap_err();
+    assert_eq!(impersonation.code, ErrorCode::Forbidden);
     let listed: Vec<Value> = reader
         .read(
             "game.results.list",

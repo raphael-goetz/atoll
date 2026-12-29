@@ -16,7 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{Boundary, Change, Prepared, Query, forbidden, invalid, repository::Snapshot};
+use crate::{Boundary, Change, Prepared, Query, invalid, repository::Snapshot};
 
 const RESULTS: Table<(NetworkId, String), StoredResult> = Table::new("control.game_results", 1);
 // A lost acknowledgement must not resurrect expired statistics. Keep a
@@ -387,12 +387,15 @@ impl Change for ReportResults {
         now: Timestamp,
     ) -> Result<Prepared<ResultsReceipt>, ApiError> {
         let state = Snapshot::for_node(tx, scope, self.network_id, self.node_id)?;
+        // A restored outbox can postdate the assignment snapshot. The node
+        // is authenticated, but this report can never belong to it. Do not
+        // distinguish a missing instance from another node's assignment.
         let assignment = state
             .desired
             .assignments
             .get(&self.instance_id)
             .filter(|a| a.node_id == self.node_id)
-            .ok_or_else(forbidden)?;
+            .ok_or_else(|| invalid("instance_id", "No matching assignment on this node"))?;
         if self.generation == 0 || self.generation > assignment.generation {
             return Err(invalid(
                 "generation",
