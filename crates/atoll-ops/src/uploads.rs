@@ -969,7 +969,7 @@ impl Operation for Begin {
     type Output = UploadState;
     const NAME: &'static str = "upload.begin";
     const SUMMARY: &'static str = "Open a chunked upload of an asset file or a world ZIP";
-    const DESCRIPTION: &'static str = "Declare the exact size, then send chunks with upload.append and complete with upload.finish. Assets need content.write and a network scope, worlds need maps.write. An upload expires an hour after its last chunk.";
+    const DESCRIPTION: &'static str = "Declare the exact size, then send chunks with upload.append and complete with upload.finish. Assets need content.write and a network scope, worlds need maps.write. By default an upload expires after an hour of inactivity or 24 hours after opening, whichever comes first.";
     const CAPABILITY: &'static str = "content.read";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;
