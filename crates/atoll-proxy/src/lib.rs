@@ -177,7 +177,7 @@ pub struct Proxy {
     metrics: Metrics,
     online: AtomicU32,
     switches: SwitchHandle,
-    waiting: AtomicU32,
+    waiting: std::sync::Mutex<u32>,
     waiters: waiting::Waiters,
     seats: Seats,
     /// Seats on engines inside this process, apart from the network's.
@@ -228,7 +228,7 @@ impl Proxy {
             metrics,
             online: AtomicU32::new(0),
             switches: SwitchHandle::default(),
-            waiting: AtomicU32::default(),
+            waiting: std::sync::Mutex::default(),
             waiters: waiting::Waiters::default(),
             seats,
             hosted: Seats::hosted(),
