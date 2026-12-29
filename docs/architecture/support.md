@@ -54,7 +54,9 @@ marker. Older records can include messages marked delivered by a reply alone.
 
 A reply is `Queued` until the player's proxy shows it, then `Delivered`, and
 `Read` once the player responds. A reply to a player who is offline waits and is
-shown at the next login, in order.
+shown at the next login, in order. The proxy collects up to five replies at
+a time. Finding them can require reading past player messages and expired
+entries in the conversation.
 
 | Case | What happens |
 | --- | --- |
