@@ -495,8 +495,10 @@ fn profiles() -> PrivacySource {
                 "profile": row["profile"],
                 "history": row["history"],
             });
-            if let Some(scenes) = row.get("arrival_scenes") {
-                export["arrival_scenes"] = scenes.clone();
+            for field in ["arrival_scenes", "former_name"] {
+                if let Some(value) = row.get(field) {
+                    export[field] = value.clone();
+                }
             }
             Ok(export)
         },
@@ -784,6 +786,33 @@ mod tests {
             name: name.into(),
             skin: Some(format!("synthetic-{name}")),
         }
+    }
+
+    #[test]
+    fn export_marks_a_former_name_after_history_expires() -> atoll_store::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network = NetworkId::generate();
+        let person = |n: u8| Subject {
+            network,
+            player: format!("00000000-0000-4000-8000-{n:012}").parse().unwrap(),
+        };
+        let now = Timestamp::now();
+        let cutoff = now.checked_sub(Duration::from_secs(86_400)).unwrap();
+        store.write(|tx| {
+            upsert(tx, person(1), profile("Reef"), cutoff)?;
+            upsert(tx, person(2), profile("reef"), cutoff)?;
+            Ok(())
+        })?;
+        store.read(|tx| {
+            let registry = PrivacyRegistry::default();
+            let old = registry.export_since(tx, person(1), cutoff, now)?;
+            let new = registry.export_since(tx, person(2), cutoff, now)?;
+            assert_eq!(old[PROFILES.name]["history"]["names"], json!([]));
+            assert_eq!(old[PROFILES.name]["former_name"], true);
+            assert!(new[PROFILES.name].get("former_name").is_none());
+            Ok(())
+        })
     }
 
     #[test]
