@@ -1,7 +1,6 @@
-//! All lengths here are CSS pixels except the logical drawing grid. A single
-//! logical pixel must occupy an integer square of physical display pixels.
+//! Geometry, progress and scheduling independent of the DOM.
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Grid {
     pub w: i32,
     pub h: i32,
@@ -11,18 +10,28 @@ pub(super) struct Grid {
 }
 
 impl Grid {
-    pub(super) fn fit(width: f64, height: f64, ratio: f64) -> Self {
+    /// Measure physical pixels before rounding the zoom. A fractional device
+    /// ratio then changes the number of logical pixels, never their sharpness.
+    pub(super) fn fit(
+        width: f64,
+        height: f64,
+        ratio: f64,
+        phone: bool,
+        figure: Option<(i32, i32)>,
+    ) -> Self {
         let px = (width * ratio).round().max(1.0);
         let py = (height * ratio).round().max(1.0);
-        let target = if py > px { 422.0 } else { 270.0 };
-        let zoom = (py / target)
+        let zoom = (ratio * if phone { 2.0 } else { 3.0 })
             .round()
             .max((px / 640.0).ceil())
             .max((py / 460.0).ceil())
             .max(1.0);
-        let w = ((px / zoom).ceil() as i32).clamp(170, 640);
-        let h = ((py / zoom).ceil() as i32).clamp(230, 460);
-        // Crop the last partial tile, keeping even the *origin* device-aligned.
+        let (w, h) = figure.unwrap_or_else(|| {
+            (
+                ((px / zoom).ceil() as i32).clamp(100, 640),
+                ((py / zoom).ceil() as i32).clamp(80, 460),
+            )
+        });
         Self {
             w,
             h,
@@ -32,91 +41,83 @@ impl Grid {
         }
     }
 
-    pub(super) fn point(self, x: i32, y: i32) -> (i32, i32) {
+    pub(super) fn point(self, x: f64, y: f64) -> (i32, i32) {
         (
-            ((f64::from(x) - self.left) / self.scale).floor() as i32,
-            ((f64::from(y) - self.top) / self.scale).floor() as i32,
+            ((x - self.left) / self.scale).floor() as i32,
+            ((y - self.top) / self.scale).floor() as i32,
         )
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Section {
-    pub top: f64,
-    pub travel: f64,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct View {
-    pub index: usize,
-    pub at: f32,
-    pub blend: f32,
+pub(super) enum Progress {
+    Play,
+    Scroll,
+    Fixed(f32),
 }
 
-impl View {
-    pub(super) fn locate(sections: &[Section], y: f64) -> Self {
-        let index = sections
-            .partition_point(|part| part.top <= y)
-            .saturating_sub(1);
-        let part = sections[index];
-        let end = part.top + part.travel;
-        let at = ((y - part.top) / part.travel.max(1.0)).clamp(0.0, 1.0) as f32;
-        let blend = sections.get(index + 1).map_or(0.0, |next| {
-            ((y - end) / (next.top - end).max(1.0)).clamp(0.0, 1.0) as f32
-        });
-        Self { index, at, blend }
+impl Progress {
+    pub(super) fn parse(text: Option<&str>) -> Self {
+        if text == Some("scroll") {
+            return Self::Scroll;
+        }
+        match text.and_then(|s| s.parse::<f32>().ok()) {
+            Some(at) if at.is_finite() => Self::Fixed(at.clamp(0.0, 1.0)),
+            _ => Self::Play,
+        }
     }
 
-    pub(super) fn active(self) -> usize {
-        self.index + usize::from(self.blend >= 0.5)
-    }
-}
-
-#[derive(Default)]
-pub(super) struct Spring {
-    position: Option<f64>,
-    velocity: f64,
-    goal: f64,
-    settled_for: f64,
-}
-
-impl Spring {
-    pub(super) fn follow(&mut self, goal: f64, dt: f64, screen: f64, snap: bool) -> f64 {
-        let position = self.position.unwrap_or(goal);
-        self.settled_for = if goal == self.goal {
-            self.settled_for + dt
-        } else {
-            0.0
-        };
-        self.goal = goal;
-        let delta = position - goal;
-        // Exact solution of a critically damped spring with constant target.
-        // Anchor jumps shouldn't animate through every intervening scene.
-        let (next, speed) = if snap
-            || delta.abs() > 1.5 * screen
-            || self.settled_for >= 0.32
-            || delta.abs() < 0.1
-        {
-            (goal, 0.0)
-        } else {
-            const RATE: f64 = 29.0;
-            let decay = (-RATE * dt).exp();
-            let step = (self.velocity + RATE * delta) * dt;
-            let offset = (delta + step) * decay;
-            if offset.signum() != delta.signum() {
-                (goal, 0.0)
-            } else {
-                (goal + offset, (self.velocity - RATE * step) * decay)
+    pub(super) fn at(self, time: f32, top: f64, height: f64, window: f64) -> f32 {
+        match self {
+            Self::Fixed(at) => at,
+            Self::Play => {
+                // Fourteen seconds forward, a two-second hold, then a soft
+                // six-second return and a short rest before the next passage.
+                let t = time.rem_euclid(24.0);
+                let u = if t < 14.0 {
+                    t / 14.0
+                } else {
+                    1.0 - ((t - 16.0) / 6.0).clamp(0.0, 1.0)
+                };
+                0.2 + 0.6 * u * u * (3.0 - 2.0 * u)
             }
-        };
-        self.velocity = speed;
-        self.position = Some(next);
-        next
+            Self::Scroll => {
+                let travel = window - height;
+                let at = if travel <= 1.0 {
+                    (window - top) / (window + height).max(1.0)
+                } else if top > travel {
+                    0.2 * (window - top) / height.max(1.0)
+                } else if top < 0.0 {
+                    0.8 - 0.2 * top / height.max(1.0)
+                } else {
+                    0.8 - 0.6 * top / travel
+                };
+                at.clamp(0.0, 1.0) as f32
+            }
+        }
     }
+}
 
-    pub(super) fn moving(&self) -> bool {
-        self.position != Some(self.goal)
+pub(super) const LIMIT: usize = 3;
+
+/// Select only visible boxes. Interaction wins a slot even beside a busy
+/// hero. Stable document order breaks ties without flickering between peers.
+pub(super) fn select(candidates: impl Iterator<Item = (usize, f64, u8)>) -> [Option<usize>; LIMIT] {
+    let mut chosen = [None; LIMIT];
+    let mut ranks = [0.0; LIMIT];
+    for (index, ratio, priority) in candidates {
+        if ratio < 1.0 / 3.0 {
+            continue;
+        }
+        let rank = f64::from(priority) * 2.0 + ratio;
+        if let Some(slot) = ranks.iter().position(|&old| rank > old) {
+            ranks[slot..].rotate_right(1);
+            chosen[slot..].rotate_right(1);
+            ranks[slot] = rank;
+            chosen[slot] = Some(index);
+        }
     }
+    chosen
 }
 
 /// A missed frame must not permanently slow the page, nor should a quick
@@ -162,73 +163,64 @@ mod tests {
 
     #[test]
     fn exact_physical_pixels_cover_every_corner() {
-        for (width, height) in [
-            (390, 844),
-            (1366, 768),
-            (3440, 1440),
-            (390, 320),
-            (393, 852),
-            (1920, 1080),
-            (768, 1024),
-            (320, 720),
+        for (width, height, phone) in [
+            (1200, 570, false),
+            (600, 450, false),
+            (390, 330, false),
+            (390, 300, true),
+            (355, 197, true),
         ] {
             for ratio in [1.0, 1.25, 1.5, 2.0, 2.625, 3.0] {
                 let (x, y) = (f64::from(width), f64::from(height));
-                let g = Grid::fit(x, y, ratio);
-                assert!((170..=640).contains(&g.w) && (230..=460).contains(&g.h));
+                let g = Grid::fit(x, y, ratio, phone, None);
                 for css in [g.left, g.top, g.scale] {
                     assert!((css * ratio - (css * ratio).round()).abs() < 1e-6);
                 }
                 assert!(g.left <= 0.0 && g.top <= 0.0);
-                assert!((g.left + f64::from(g.w) * g.scale) * ratio + 0.01 >= (x * ratio).round());
-                assert!((g.top + f64::from(g.h) * g.scale) * ratio + 0.01 >= (y * ratio).round());
-                let (px, py) = g.point(width - 1, height - 1);
+                let (px, py) = g.point(x - 1.0, y - 1.0);
                 assert!(px < g.w && py < g.h);
             }
         }
-        let g = Grid::fit(390.0, 844.0, 2.0);
-        assert_eq!((g.w, g.h, g.scale), (195, 422, 2.0));
+        let g = Grid::fit(1200., 570., 1., false, None);
+        assert_eq!((g.w, g.h, g.scale), (400, 190, 3.0));
+        let g = Grid::fit(220., 168., 2., true, Some((110, 84)));
+        assert_eq!((g.w, g.h, g.scale), (110, 84, 2.0));
     }
 
     #[test]
-    fn sections_hold_then_wipe_for_exactly_one_screen() {
-        let sections = [
-            Section {
-                top: 0.0,
-                travel: 240.0,
-            },
-            Section {
-                top: 340.0,
-                travel: 100.0,
-            },
-        ];
-        assert_eq!(View::locate(&sections, 120.0).at, 0.5);
-        let halfway = View::locate(&sections, 290.0);
-        assert_eq!(
-            (halfway.index, halfway.at, halfway.blend, halfway.active()),
-            (0, 1.0, 0.5, 1)
-        );
-        assert_eq!(View::locate(&sections, 340.0).at, 0.0);
-        assert_eq!(View::locate(&sections, 500.0).at, 1.0);
-    }
-
-    #[test]
-    fn spring_settles_without_overshoot_at_both_refresh_rates() {
-        for hz in [30, 60, 120] {
-            let mut s = Spring::default();
-            let dt = 1.0 / f64::from(hz);
-            assert_eq!(s.follow(0.0, dt, 600.0, false), 0.0);
-            for (from, to) in [(0.0, 550.0), (550.0, 10.0)] {
-                let mut last = from;
-                for _ in 0..=hz / 3 {
-                    let y = s.follow(to, dt, 600.0, false);
-                    assert!((last..=to).contains(&y) || (to..=last).contains(&y));
-                    last = y;
-                }
-                assert!(!s.moving());
-            }
-            assert_eq!(s.follow(7000.0, dt, 600.0, false), 7000.0);
+    fn scroll_and_play_land_on_their_marks() {
+        for (top, expected) in [(900., 0.), (600., 0.2), (300., 0.5), (0., 0.8), (-300., 1.)] {
+            assert_eq!(
+                Progress::parse(Some("scroll")).at(0., top, 300., 900.),
+                expected
+            );
         }
+        for (time, expected) in [
+            (0., 0.2),
+            (7., 0.5),
+            (14., 0.8),
+            (16., 0.8),
+            (19., 0.5),
+            (23., 0.2),
+            (24., 0.2),
+        ] {
+            assert_eq!(Progress::parse(None).at(time, 0., 0., 0.), expected);
+        }
+        assert_eq!(Progress::parse(Some("0.38")).at(50., 0., 0., 0.), 0.38);
+        assert_eq!(Progress::parse(Some("NaN")), Progress::Play);
+    }
+
+    #[test]
+    fn three_slots_prioritise_input_and_ignore_hidden_views() {
+        let views = [
+            (0, 0.3, 9),
+            (1, 1.0, 1),
+            (2, 0.5, 1),
+            (3, 0.5, 1),
+            (4, 1.0 / 3.0, 3),
+        ];
+        assert_eq!(select(views.into_iter()), [Some(4), Some(1), Some(2)]);
+        assert_eq!(select(std::iter::empty()), [None; 3]);
     }
 
     #[test]

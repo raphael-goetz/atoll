@@ -1,0 +1,235 @@
+//! A frame in the document. Observation and event handling stay light until
+//! this box wins one of the three drawing slots.
+
+use super::{
+    Result,
+    paint::Artist,
+    scroll::{Grid, Progress},
+};
+use crate::folk;
+use crate::{Out, SCENES, Side};
+use std::cell::Ref;
+use wasm_bindgen::JsCast;
+use web_sys::{HtmlCanvasElement, HtmlElement, Window};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Subject {
+    Scene(usize),
+    Figure(&'static str),
+}
+
+impl Subject {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Scene(i) => SCENES[i],
+            Self::Figure(name) => name,
+        }
+    }
+    fn size(self) -> Option<(i32, i32)> {
+        match self {
+            Self::Scene(_) => None,
+            Self::Figure(name) => folk::figure_size(name),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Pointer {
+    pub point: Option<(i32, i32)>,
+    pub down: bool,
+    pub tap: bool,
+}
+
+pub(super) struct View {
+    pub element: HtmlElement,
+    pub stage: bool,
+    pub subject: Subject,
+    pub ratio: f64,
+    pub pointer: Pointer,
+    pub grid: Grid,
+    pub resize: bool,
+    pub commands: Vec<(String, i32)>,
+    pub side: Side,
+    pub at: f32,
+    pub time: f32,
+    pub failed: bool,
+    progress: Progress,
+    canvas: HtmlCanvasElement,
+    artist: Option<Artist>,
+    live: bool,
+}
+
+impl View {
+    pub(super) fn new(element: HtmlElement) -> Result<Option<Self>> {
+        let subject = if let Some(name) = element.get_attribute("data-view") {
+            let Some(i) = SCENES.iter().position(|&id| id == name) else {
+                return Ok(None);
+            };
+            Subject::Scene(i)
+        } else if let Some(name) = element.get_attribute("data-figure") {
+            let Some(&name) = folk::FIGURES.iter().find(|&&id| id == name) else {
+                return Ok(None);
+            };
+            Subject::Figure(name)
+        } else {
+            return Ok(None);
+        };
+        let side = match element.get_attribute("data-side").as_deref() {
+            Some("left") => Side::Left,
+            Some("right") => Side::Right,
+            Some("bottom") => Side::Bottom,
+            Some("top") => Side::Top,
+            _ => Side::Middle,
+        };
+        let progress = Progress::parse(element.get_attribute("data-at").as_deref());
+        let stage = element.has_attribute("data-stage");
+        if let Some((w, h)) = subject.size() {
+            element.style().set_property("--w", &w.to_string())?;
+            element.style().set_property("--h", &h.to_string())?;
+        }
+        let canvas: HtmlCanvasElement = element
+            .owner_document()
+            .ok_or("document")?
+            .create_element("canvas")?
+            .dyn_into()?;
+        canvas.set_attribute("aria-hidden", "true")?;
+        // A dormant canvas must not extend the document by its default
+        // 300 × 150 box while the neighbouring still is showing.
+        canvas.set_width(1);
+        canvas.set_height(1);
+        let style = canvas.style();
+        for (name, value) in [
+            ("position", "absolute"),
+            ("left", "0"),
+            ("top", "0"),
+            ("pointer-events", "none"),
+            ("image-rendering", "pixelated"),
+            ("max-width", "none"),
+            ("visibility", "hidden"),
+        ] {
+            style.set_property(name, value)?;
+        }
+        element.append_child(&canvas)?;
+        Ok(Some(Self {
+            element,
+            stage,
+            subject,
+            ratio: 0.0,
+            pointer: Pointer::default(),
+            grid: Grid::default(),
+            resize: true,
+            commands: Vec::new(),
+            side,
+            at: 0.5,
+            time: 0.0,
+            failed: false,
+            progress,
+            canvas,
+            artist: None,
+            live: false,
+        }))
+    }
+
+    pub(super) fn priority(&self) -> u8 {
+        if self.pointer.down || self.pointer.tap || !self.commands.is_empty() {
+            4
+        } else if self.stage {
+            3
+        } else if self.pointer.point.is_some() {
+            2
+        } else {
+            u8::from(matches!(self.subject, Subject::Scene(_)))
+        }
+    }
+
+    pub(super) fn select(&mut self, scene: usize) {
+        if self.subject != Subject::Scene(scene) {
+            self.subject = Subject::Scene(scene);
+            self.time = 0.0;
+            self.commands.clear();
+            self.pointer = Pointer::default();
+        }
+    }
+
+    pub(super) fn still(&mut self) -> Result<()> {
+        if self.live {
+            self.element.remove_attribute("data-live")?;
+            self.canvas.style().set_property("visibility", "hidden")?;
+            self.live = false;
+        }
+        Ok(())
+    }
+
+    pub(super) fn draw(&mut self, tick: &Tick<'_>) -> Result<bool> {
+        if self.resize {
+            let w = self.element.client_width();
+            let h = self.element.client_height();
+            if w <= 0 || h <= 0 {
+                return Ok(false);
+            }
+            let next = Grid::fit(
+                f64::from(w),
+                f64::from(h),
+                tick.window.device_pixel_ratio(),
+                tick.phone,
+                self.subject.size(),
+            );
+            if self.grid != next {
+                let style = self.canvas.style();
+                for (name, value) in [
+                    ("left", next.left),
+                    ("top", next.top),
+                    ("width", f64::from(next.w) * next.scale),
+                    ("height", f64::from(next.h) * next.scale),
+                ] {
+                    style.set_property(name, &format!("{value}px"))?;
+                }
+                self.grid = next;
+            }
+            self.resize = false;
+        }
+        if self.artist.is_none() {
+            let still = if self.stage {
+                self.element
+                    .query_selector("img.still, .still img")?
+                    .and_then(|el| el.dyn_into().ok())
+            } else {
+                None
+            };
+            self.artist = Some(Artist::new(self.canvas.clone(), still));
+        }
+        if self.progress == Progress::Scroll {
+            let rect = self.element.get_bounding_client_rect();
+            self.at = self
+                .progress
+                .at(self.time, rect.top(), rect.height(), tick.height);
+        } else {
+            self.at = self.progress.at(self.time, 0., 0., tick.height);
+        }
+        let artist = self.artist.as_ref().ok_or("artist")?;
+        artist.draw(self, tick)?;
+        self.time += tick.dt;
+        self.pointer.tap = false;
+        self.commands.clear();
+        if !self.live {
+            self.canvas.style().set_property("visibility", "visible")?;
+            self.element.set_attribute("data-live", "")?;
+            self.live = true;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn output(&self) -> Option<Ref<'_, Out>> {
+        self.artist.as_ref().map(Artist::output)
+    }
+}
+
+pub(super) struct Tick<'a> {
+    pub dt: f32,
+    pub paused: bool,
+    pub phone: bool,
+    pub debug: bool,
+    pub cost: f64,
+    pub window: &'a Window,
+    pub height: f64,
+}

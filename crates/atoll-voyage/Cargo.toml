@@ -26,10 +26,10 @@ wasm-bindgen.workspace = true
 web-sys = { workspace = true, features = [
     "AudioBuffer", "AudioBufferSourceNode", "AudioContext", "AudioDestinationNode",
     "AudioNode", "AudioParam", "AudioScheduledSourceNode", "BaseAudioContext",
-    "CanvasRenderingContext2d", "CssStyleDeclaration", "Document", "DomRect",
+    "CanvasRenderingContext2d", "Clipboard", "Navigator", "CssStyleDeclaration", "Document", "DomRect",
     "Element", "Event", "EventTarget", "GainNode", "HtmlCanvasElement",
     "HtmlElement", "HtmlImageElement", "HtmlInputElement", "ImageData",
-    "IntersectionObserver", "IntersectionObserverEntry", "KeyboardEvent",
+    "IntersectionObserver", "IntersectionObserverInit", "IntersectionObserverEntry", "ResizeObserver", "KeyboardEvent",
     "Location", "MediaQueryList", "MouseEvent", "Node", "NodeList", "Performance",
     "PointerEvent", "Window", "console",
 ] }
