@@ -86,6 +86,8 @@ struct Form {
     replaces: Vec<String>,
     /// The lines when the form opened.
     start: Option<[String; 2]>,
+    /// Unsent plain text that no longer fits the published listing.
+    displaced: Option<[String; 2]>,
     /// Something else was published while the form was open.
     moved: bool,
 }
@@ -113,6 +115,7 @@ impl Form {
             mine,
             replaces: around.replaces.clone(),
             start: None,
+            displaced: None,
             moved: false,
         };
         form.start = form.lines();
@@ -132,6 +135,10 @@ impl Form {
         } else {
             Self::begin(&state.now, &Around::default())
         };
+        next.displaced.clone_from(&self.displaced);
+        if next.rich && self.lines() != self.start {
+            next.displaced = Some([self.name.clone(), self.second.clone()]);
+        }
         // Our own publication, whose answer came late, is no surprise.
         let picture = self
             .picture
@@ -635,6 +642,20 @@ fn Editor(state: State, pictures: bool, way: Way, door: bool) -> Element {
             &entry.id,
         )
     });
+    if let Some([first, second]) = now.displaced {
+        return rsx! {
+            div { role: "alert",
+                p { "Someone published formatting or translations. Copy your unsaved lines before continuing." }
+                pre { "{first}\n{second}" }
+            }
+            div { class: "ui-row",
+                if let Some(to) = content_page { Link { to, "Open in Content" } }
+                Button { id: "listing-discard-lines", label: "Discard my unsaved lines",
+                    variant: ButtonVariant::Destructive,
+                    on_press: move |_| edit(&|form| form.displaced = None) }
+            }
+        };
+    }
     let name_error = if now.name.trim().is_empty() {
         // An empty field of a new form is no mistake yet.
         now.from

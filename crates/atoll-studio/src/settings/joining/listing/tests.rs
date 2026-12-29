@@ -322,6 +322,30 @@ async fn a_second_request_starts_from_the_one_that_waits() {
 }
 
 #[tokio::test]
+async fn rich_publication_keeps_unsent_lines_separate() {
+    let bench = Bench::new().await;
+    let mut dom = bench.page(&bench.owner);
+    settle(&mut dom, "form", |html| html.contains("listing-change")).await;
+    interact(&mut dom, "listing-change", None);
+    interact(&mut dom, "listing-name", Some("Unsent pier"));
+    interact(&mut dom, "listing-second", Some("Meet tomorrow"));
+    bench
+        .publish("hub:list", "atoll.server_list", &rich())
+        .await;
+    interact(&mut dom, "listing-publish", None);
+    let html = settle(&mut dom, "unsent lines", |html| {
+        html.contains("listing-discard-lines")
+    })
+    .await;
+    assert!(html.contains("Unsent pier") && html.contains("Meet tomorrow"));
+    assert!(!html.contains("listing-publish"));
+    interact(&mut dom, "listing-discard-lines", None);
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("These lines use colours") && !html.contains("Unsent pier"));
+    assert_eq!(bench.now().await.list.unwrap().payload, rich());
+}
+
+#[tokio::test]
 async fn an_open_form_follows_what_was_published_elsewhere() {
     let bench = Bench::new().await;
     let entry = |name: &str| {
