@@ -131,9 +131,9 @@ fn loads(
                 a.generation == generation && a.group_id == id && !a.phase(&s.observed).terminal()
             }) {
                 let load = loads.entry(instance).or_default();
-                if f.unit == "exclusive_rounds" {
-                    load.occupied = 1;
-                }
+                // A development lease keeps the replica busy. Its players
+                // already count through their tickets or seats.
+                load.occupied = u64::from(f.unit == "exclusive_rounds");
                 load.active = true;
             }
         }

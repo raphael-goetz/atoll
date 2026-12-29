@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use super::{
     Cell, Change, Changes, Clipboard, Conflict, Display, DisplayChange, EditError, Mask, Omitted,
-    Pattern, Pos, Selection, States, Transform, View, mix,
+    Pattern, Pos, Selection, States, Transform, View, mix, transform::shift,
 };
 
 /// What to do with the selected blocks. Copying changes nothing and is
@@ -285,7 +285,7 @@ impl Ready {
             Kind::Paste { clipboard, .. } => {
                 for display in clipboard.displays() {
                     let position = std::array::from_fn(|i| {
-                        display.position[i] + f64::from(self.area.min()[i])
+                        shift(display.position[i], f64::from(self.area.min()[i]))
                     });
                     if !self.area.contains_point(position) {
                         return Err(EditError::Clipboard);

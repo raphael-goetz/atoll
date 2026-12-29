@@ -136,6 +136,8 @@ impl Teams {
     /// Parties are shuffled with `seed`, then placed largest first into the
     /// emptiest team that has room, ties going to the earlier team, so equal
     /// inputs give equal teams. Players already in a team are reassigned.
+    /// For up to 16 incoming players and 16 teams, try other placements
+    /// before reporting overflow. Larger groups use the first pass only.
     pub fn balance(&mut self, parties: &[Vec<PlayerId>], seed: u64) -> Result<(), Overflow> {
         for player in parties.iter().flatten() {
             self.members.remove(player);
@@ -146,8 +148,15 @@ impl Teams {
         // Stable sort keeps the shuffled order among equal sizes.
         order.sort_by_key(|party| std::cmp::Reverse(party.len()));
         let mut sizes: Vec<usize> = (0..self.names.len()).map(|i| self.size(i)).collect();
+        // Bound the search to the size of a managed match. Save the seats
+        // left by manual assignments before the first pass.
+        const LIMIT: usize = 16;
+        let mut free = [0; LIMIT];
+        for (i, &size) in sizes.iter().take(LIMIT).enumerate() {
+            free[i] = (self.capacity[i] - size).min(LIMIT);
+        }
         let mut overflow = Vec::new();
-        for party in order {
+        for &party in &order {
             let target = (0..sizes.len())
                 .filter(|team| sizes[*team] + party.len() <= self.capacity[*team])
                 .min_by_key(|team| (sizes[*team], *team));
@@ -162,10 +171,38 @@ impl Teams {
             }
         }
         if overflow.is_empty() {
-            Ok(())
-        } else {
-            Err(Overflow { parties: overflow })
+            return Ok(());
         }
+        let needed = order.iter().map(|party| party.len()).sum::<usize>();
+        if sizes.len() <= LIMIT
+            && needed <= LIMIT
+            && needed <= free.iter().sum::<usize>()
+            && self.fit(&order, &mut free[..sizes.len()])
+        {
+            return Ok(());
+        }
+        Err(Overflow { parties: overflow })
+    }
+
+    fn fit(&mut self, parties: &[&Vec<PlayerId>], free: &mut [usize]) -> bool {
+        let Some((&party, rest)) = parties.split_first() else {
+            return true;
+        };
+        for team in 0..free.len() {
+            let room = free[team];
+            // Teams with the same free space are interchangeable.
+            if room < party.len() || free[..team].contains(&room) {
+                continue;
+            }
+            free[team] -= party.len();
+            if self.fit(rest, free) {
+                // Only replace the first pass if everyone fits.
+                self.members.extend(party.iter().map(|&p| (p, team)));
+                return true;
+            }
+            free[team] = room;
+        }
+        false
     }
 }
 
@@ -184,6 +221,43 @@ mod tests {
         let mut again = Teams::new(&["red", "blue"], 3);
         assert_eq!(again.balance(&parties, 7), Ok(()));
         assert_eq!(teams.members("red"), again.members("red"));
+    }
+
+    #[test]
+    fn balance_can_put_both_trios_together_to_leave_room_for_three_pairs() {
+        let parties = [
+            vec![1, 2, 3],
+            vec![4, 5, 6],
+            vec![7, 8],
+            vec![9, 10],
+            vec![11, 12],
+        ];
+        let mut teams = Teams::new(&["red", "blue"], 6);
+        teams.balance(&parties, 7).unwrap();
+        for team in teams.names() {
+            assert_eq!(teams.members(team).len(), 6);
+        }
+        for party in parties {
+            let team = teams.team_of(party[0]);
+            assert!(party.iter().all(|&player| teams.team_of(player) == team));
+        }
+    }
+
+    #[test]
+    fn an_impossible_split_preserves_manual_joins_and_the_first_pass() {
+        let mut teams = Teams::new(&["red", "blue"], 4);
+        teams.join(7, "red").unwrap();
+        teams.join(8, "blue").unwrap();
+        let pairs = [vec![1, 2], vec![3, 4], vec![5, 6]];
+        let overflow = teams.balance(&pairs, 7).unwrap_err();
+        assert_eq!(overflow.parties.len(), 1);
+        assert_eq!(teams.team_of(7), Some("red"));
+        assert_eq!(teams.team_of(8), Some("blue"));
+        for pair in pairs {
+            let team = teams.team_of(pair[0]);
+            assert_eq!(team, teams.team_of(pair[1]));
+            assert_eq!(team.is_none(), overflow.parties.contains(&pair));
+        }
     }
 
     #[test]

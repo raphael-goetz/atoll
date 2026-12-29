@@ -18,7 +18,7 @@ use crate::{
 
 /// Budget accounting for one network, backed by durable storage.
 pub trait Meter: Send + Sync {
-    /// Reserve the worst case of one request in a serialized write.
+    /// Reserve the estimated tokens and cost in a serialized write.
     fn reserve(&self, estimate: Estimate) -> Result<Reservation, MeterError>;
     /// Charge the reported usage, or the whole reservation without a report.
     fn settle(&self, reservation: Reservation, usage: Option<Usage>) -> Result<(), MeterError>;

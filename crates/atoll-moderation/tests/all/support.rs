@@ -367,26 +367,30 @@ fn only_the_owner_or_a_lead_acts() {
 }
 
 #[test]
-fn the_queue_stops_after_the_requested_replies() -> atoll_store::Result<()> {
+fn queued_stops_reading_when_the_reply_page_is_full() {
     use atoll_store::{Table, WriteTransaction};
+
     let net = Net::new();
     let owner = staff();
-    let id = net.send(key(), "Question", 0)?.ticket;
-    net.step(id, owner, Step::Claim, 1)?;
-    net.reply(id, owner, key(), "First", 2)?;
-    net.reply(id, owner, key(), "Second", 3)?;
-    let table: Table<((NetworkId, TicketId), u64), ()> = Table::new("support.messages", 1);
-    net.store.write(|tx| {
-        tx.delete(table, &((net.network, id), 3), None)?;
-        Ok(())
-    })?;
-    let read = |limit| {
-        net.store
-            .read(|tx| Ok(support::queued(tx, net.network, id, limit)?))
-    };
-    assert_eq!(read(1)?[0].seq, 2);
-    assert!(read(2).is_err());
-    Ok(())
+    let id = net.send(key(), "Help", 0).unwrap().ticket;
+    net.step(id, owner, Step::Claim, 1).unwrap();
+    let first = net.reply(id, owner, key(), "First", 2).unwrap();
+    let later = net.reply(id, owner, key(), "Later", 3).unwrap();
+    net.store
+        .write(|tx| {
+            // A missing later row must only affect a page that reaches it.
+            let rows: Table<((NetworkId, TicketId), u64), ()> = Table::new("support.messages", 1);
+            assert!(tx.delete(rows, &((net.network, id), later.seq), None)?);
+            let page = support::queued(tx, net.network, id, 1)?;
+            assert_eq!(page.len(), 1);
+            assert_eq!(page[0].seq, first.seq);
+            assert_eq!(
+                support::queued(tx, net.network, id, 2).unwrap_err().code,
+                ErrorCode::Internal
+            );
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]
@@ -527,18 +531,25 @@ fn a_repeated_key_writes_nothing() {
 }
 
 #[test]
-fn replying_does_not_acknowledge_a_racing_question() {
+fn a_reply_does_not_acknowledge_an_unseen_followup() {
     let net = Net::new();
     let owner = staff();
-    let id = net.send(key(), "Question", 0).unwrap().ticket;
+    let first = net.send(key(), "Help", 0).unwrap();
+    let id = first.ticket;
     net.step(id, owner, Step::Claim, 1).unwrap();
     net.store
-        .write(|tx| Ok(support::fetched(tx, net.network, id, 1)?))
+        .write(|tx| Ok(support::fetched(tx, net.network, id, first.seq)?))
         .unwrap();
-    net.send(key(), "Update", 3).unwrap();
-    net.reply(id, owner, key(), "Answer", 4).unwrap();
-    assert_eq!(net.thread(id).messages[1].delivery, Delivery::Queued);
-    assert_eq!(net.ticket(id).staff_delivered, 1);
+    let followup = net.send(key(), "More", 4).unwrap();
+    net.reply(id, owner, key(), "Answer", 5).unwrap();
+    let thread = net.thread(id);
+    assert_eq!(thread.ticket.staff_delivered, first.seq);
+    assert_eq!(thread.messages[0].delivery, Delivery::Delivered);
+    assert_eq!(thread.messages[1].delivery, Delivery::Queued);
+    net.store
+        .write(|tx| Ok(support::fetched(tx, net.network, id, followup.seq)?))
+        .unwrap();
+    assert_eq!(net.thread(id).messages[1].delivery, Delivery::Delivered);
 }
 
 #[test]
@@ -591,7 +602,6 @@ fn delivery_survives_a_restart_on_either_side_of_the_acknowledgement() {
     assert_eq!(net.bodies(id), ["Help", "one", "two"]);
     let states = |net: &Net| net.thread(id).messages.into_iter().map(|m| m.delivery);
     use Delivery::{Delivered, Queued, Read};
-    // Staff fetched the original question before answering.
     assert!(states(&net).eq([Delivered, Delivered, Delivered]));
     net.send(key(), "Thanks", 10).unwrap();
     assert!(states(&net).eq([Delivered, Read, Read, Queued]));

@@ -191,14 +191,18 @@ fn room() -> RoomPolicy {
 }
 
 #[test]
-fn configured_room_hosts_must_be_canonical() {
-    let mut rule = room();
-    rule.host.push('.');
-    let policy = QueuePolicy {
-        rooms: vec![rule],
+fn a_room_host_must_match_the_address_after_normalization() {
+    let mut policy = QueuePolicy {
+        rooms: vec![room()],
         ..Default::default()
     };
+    policy.rooms[0].host.push('.');
     assert!(policy.validate().is_err());
+    policy.rooms[0].host.pop();
+    let group = policy.rooms[0].group;
+    let (a, _) = clock(policy);
+    a.enqueue(player(1), "PLAY.EXAMPLE.", &[]).unwrap();
+    assert_eq!(a.inspect_queues().unwrap().tickets[0].room, Some(group));
 }
 
 #[test]

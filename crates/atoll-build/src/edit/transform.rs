@@ -9,6 +9,12 @@ pub struct Transform {
     turns: u8,
 }
 
+// Even an integer translation can round a point onto the next block's
+// lower face. Keep the point strictly below that face at each step.
+pub(super) fn shift(point: f64, blocks: f64) -> f64 {
+    (point + blocks).min((point.floor() + blocks + 1.0).next_down())
+}
+
 impl Transform {
     /// Leave everything as it is.
     pub const IDENTITY: Self = Self {
@@ -71,11 +77,13 @@ impl Transform {
     /// Move a point relative to the origin block's lowest corner. Turning is
     /// about the block's middle, so points stay in the block they belong to.
     pub fn point(self, [mut x, y, mut z]: [f64; 3]) -> [f64; 3] {
+        // A reflected lower face lands exactly on the exclusive upper face.
+        let reflect = |n: f64| (1.0 - n).min((1.0 - n.floor()).next_down());
         if self.mirrored {
-            x = 1.0 - x;
+            x = reflect(x);
         }
         for _ in 0..self.turns {
-            (x, z) = (1.0 - z, x);
+            (x, z) = (reflect(z), x);
         }
         [x, y, z]
     }

@@ -382,29 +382,41 @@ fn a_managed_countdown_shows_everyone_the_same_time() {
 }
 
 #[test]
-fn preparing_a_dev_match_is_busy_without_an_extra_player() {
+fn a_dev_match_lease_does_not_count_as_a_fifth_player() {
     let dir = TempDir::new().unwrap();
     let dev = Dev::new(&dir, true);
     dev.room(2, 0);
     dev.ready();
     let (seats, _) = dev.queue();
-    let _ = dev.queue();
+    for _ in 1..4 {
+        dev.queue();
+    }
     seats.refresh().unwrap();
     assert_eq!(
         seats.inspect_queues().unwrap().matches[0].phase,
         MatchPhase::Preparing
     );
-    let request = scaling::ScalingPlan {
+    let plan = scaling::ScalingPlan {
         network_id: dev.group.network_id,
         group_id: dev.group.group_id,
     };
-    let view = dev
+    change::<scaling::SetScalingPolicy>(
+        &dev.store,
+        Boundary::Installation,
+        dev.now,
+        json!({
+            "network_id":plan.network_id,"group_id":plan.group_id,
+            "policy":{"ready_buffer":{"ready":0,"max":2}}
+        }),
+    );
+    let status = dev
         .store
-        .read(|tx| Ok(request.query(tx, Boundary::Installation)?))
+        .read(|tx| Ok(plan.query(tx, Boundary::Installation)?))
         .unwrap();
-    let f = view.forecast;
+    let f = status.forecast;
     assert_eq!(f.unit, "players");
-    assert_eq!((f.busy, f.queued, f.occupied, f.reserved), (1, 2, 0, 0));
+    assert_eq!((f.busy, f.occupied, f.reserved, f.queued), (1, 0, 0, 4));
+    assert_eq!(status.plan.target, 1);
 }
 
 #[test]

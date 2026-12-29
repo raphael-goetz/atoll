@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use super::{
     Cell, Display, EditError, MAX_EDIT_BLOCKS, Mask, Pos, Selection, States, Transform, View,
+    transform::shift,
 };
 
 /// What a clipboard lacks although its source had it, so that nothing gets
@@ -190,10 +191,10 @@ impl Clipboard {
                 continue;
             }
             let about_origin =
-                std::array::from_fn(|i| display.position[i] + f64::from(self.offset[i]));
+                std::array::from_fn(|i| shift(display.position[i], f64::from(self.offset[i])));
             let point = by.point(about_origin);
             displays.push(Display {
-                position: std::array::from_fn(|i| point[i] - f64::from(min[i])),
+                position: std::array::from_fn(|i| shift(point[i], -f64::from(min[i]))),
                 yaw: by.yaw(display.yaw),
                 ..display
             });
@@ -277,7 +278,7 @@ pub fn copy(
         !display.stacked
     });
     for display in &mut displays {
-        display.position = std::array::from_fn(|i| display.position[i] - f64::from(min[i]));
+        display.position = std::array::from_fn(|i| shift(display.position[i], -f64::from(min[i])));
         used += (size_of::<Display>() + display.data.len()) as u64;
     }
     if used > memory {

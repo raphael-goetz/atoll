@@ -52,16 +52,17 @@ The proxy answers `/support` itself. A command of the same name on a game
 server is never reached. Messages never enter public chat or the chat evidence.
 A click on `[Reply]` puts `/support` into the chat field.
 
-Player messages count as delivered to staff when staff fetch them. Sending
-a reply does not mark a newer player message as seen.
+For player messages, `Delivered` covers the transcript through the newest
+message fetched by a staff session with `support.get`. Fetching only the
+latest page can mark earlier messages delivered even if nobody fetched
+them. Sending a reply no longer advances this marker. Older records can
+include messages marked delivered by a reply alone.
 
-A reply is `Queued` until the player's proxy shows it, then `Delivered`, and
-`Read` once the player responds. A reply to a player who is offline waits and is
-shown at the next login, in order.
-
-For messages from a player, delivery to staff is cumulative. If a staff
-session fetches only the newest page with `support.get`, earlier messages
-can appear delivered even if nobody fetched them.
+A staff reply stays `Queued` until the player's proxy shows it. It then
+counts as `Delivered` and becomes `Read` when the player opens the
+conversation or answers. Offline players receive replies in order at the
+next login. The proxy collects up to five replies at a time and may need
+to scan past player messages and expired entries to find them.
 
 | Case | What happens |
 | --- | --- |

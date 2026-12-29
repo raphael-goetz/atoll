@@ -1136,6 +1136,8 @@ pub fn reply(
     ticket.waiting_since = None;
     ticket.first_reply_at = ticket.first_reply_at.or(Some(now));
     ticket.unanswered = 0;
+    // Only fetched() advances staff delivery. A follow-up may have arrived
+    // while the owner was writing this reply.
     let message = Message {
         at: now,
         from: Author::Staff(account),
@@ -1223,10 +1225,23 @@ fn range(
     after: u64,
     until: u64,
 ) -> Result<Vec<(u64, Message)>, ApiError> {
+    messages(tx, key, after, until, usize::MAX, |_| true)
+}
+
+fn messages(
+    tx: &impl ReadTransaction,
+    key: Key,
+    after: u64,
+    until: u64,
+    limit: usize,
+    include: impl Fn(Author) -> bool,
+) -> Result<Vec<(u64, Message)>, ApiError> {
     let mut found = vec![];
-    for seq in after + 1..=until {
+    let mut seq = after;
+    while seq < until && found.len() < limit {
+        seq += 1;
         let message = message_at(tx, key, seq)?;
-        if !message.body.is_empty() {
+        if !message.body.is_empty() && include(message.from) {
             found.push((seq, message));
         }
     }
@@ -1351,13 +1366,8 @@ fn staff_message(
     after: u64,
     until: u64,
 ) -> Result<Option<u64>, ApiError> {
-    for seq in after + 1..=until {
-        let message = message_at(tx, key, seq)?;
-        if message.from != Author::Player && !message.body.is_empty() {
-            return Ok(Some(seq));
-        }
-    }
-    Ok(None)
+    let replies = messages(tx, key, after, until, 1, |from| from != Author::Player)?;
+    Ok(replies.first().map(|(seq, _)| *seq))
 }
 
 // How many of these messages fit into one page.
@@ -1467,17 +1477,14 @@ pub fn queued(
     limit: usize,
 ) -> Result<Vec<PlayerMessage>, ApiError> {
     let ticket = load(tx, (network, id))?.value;
-    let mut found = Vec::new();
-    for seq in ticket.player_delivered + 1..=ticket.last {
-        if found.len() == limit {
-            break;
-        }
-        let message = message_at(tx, (network, id), seq)?;
-        if message.from != Author::Player && !message.body.is_empty() {
-            found.push((seq, message));
-        }
-    }
-    Ok(shown(found))
+    Ok(shown(messages(
+        tx,
+        (network, id),
+        ticket.player_delivered,
+        ticket.last,
+        limit,
+        |from| from != Author::Player,
+    )?))
 }
 
 /// Record that everything up to `seq` was shown to `player`, and `read` it if
