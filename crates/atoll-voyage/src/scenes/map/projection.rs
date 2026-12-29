@@ -61,7 +61,7 @@ pub(super) fn island(
     }
     renderer.draw(f, model, camera, style);
     super::well::assemble(f, l, renderer, built);
-    super::village::animate(f, renderer, l, cut, camera.scale);
+    super::village::animate(f, renderer, style, camera.scale);
     if !l.compact {
         let t = l.time;
         for i in 0..15 {

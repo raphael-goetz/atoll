@@ -87,6 +87,19 @@ pub struct Reveal {
     pub tint: [Ink; 6],
 }
 
+impl Reveal {
+    fn distance_squared(self, at: [f32; 3]) -> f32 {
+        let [x, y, z] = std::array::from_fn(|i| at[i] - self.origin[i]);
+        x * x + y * y + z * z
+    }
+
+    /// Check whether an attached sprite has crossed the same colour
+    /// boundary as the blocks at its feet.
+    pub fn contains(self, at: [f32; 3]) -> bool {
+        self.radius >= 0. && self.distance_squared(at) <= self.radius * self.radius
+    }
+}
+
 /// Dynamic drawing controls. All heights count from the bottom of the grid.
 #[derive(Clone, Copy)]
 pub struct Style {
