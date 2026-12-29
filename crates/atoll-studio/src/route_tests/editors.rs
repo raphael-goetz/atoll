@@ -42,14 +42,32 @@ async fn desk() -> Desk {
             .await
             .unwrap()
             .remove(0);
+    let dev = json!({"network_id":network,"name":"dev"});
+    change(&client, "environment.create", dev).await;
+    // A server that keeps its worlds needs a template of its own.
+    let capacity = json!({"cpu_millis":1000,"memory_mib":1024});
+    let worlds = json!({"network_id":network,"name":"worlds"});
+    let worlds = change(&client, "template.create", worlds).await;
+    let manifest = json!({
+        "network_id":network,"template_id":worlds["id"],"manifest":{
+            "runtime_digest":store.blobs().put(b"runtime").unwrap(),
+            "configuration":store.blobs().put(b"config").unwrap(),
+            "protocol":779,"distro":"survival","world":"writable","capacity":{"players":20},
+            "resources":{"steady":capacity,"startup":capacity}
+        }
+    });
+    change(&client, "template.publish", manifest).await;
     let mut groups = Vec::new();
-    for (name, kind) in [("lobby", "lobby"), ("survival", "survival")] {
+    for (kind, template) in [
+        ("lobby", &harbor["template_id"]),
+        ("survival", &worlds["id"]),
+    ] {
         let group = change(
             &client,
             "group.create",
             json!({
-                "network_id":network,"name":name,"environment":"dev","kind":kind,
-                "template_id":harbor["template_id"],"revision":1,"policy":{"fixed":{"replicas":0}}
+                "network_id":network,"name":kind,"environment":"dev","kind":kind,
+                "template_id":template,"revision":1,"policy":{"fixed":{"replicas":0}}
             }),
         )
         .await;
@@ -260,6 +278,12 @@ async fn an_npc_talks_in_three_steps_and_the_last_answer_opens_a_menu() {
     }
 
     let field = at("/skin");
+    let list = format!("id=\"{field}\"");
+    settle(&mut dom, "the loaded library", |html| {
+        html.split('<')
+            .any(|tag| tag.contains(&list) && !tag.contains("aria-busy"))
+    })
+    .await;
     interact(&mut dom, &field, None);
     let option = format!("{field}-option-demo:textures/guide.png");
     settle(&mut dom, "the skin in the library", |html| {
@@ -405,8 +429,8 @@ async fn a_change_keeps_every_field_that_nobody_touched() {
             "world":"minecraft:the_nether","position":[1.25,64.5,-3.0],"yaw":12.5}]
     });
     let added = change(&desk.staff,"kraken.draft.add",json!({
-        "draft_id":draft["draft_id"],"expected":0,"key":"dock:welcome","schema":"atoll.hologram","version":1,
-        "payload":payload
+        "draft_id":draft["draft_id"],"expected":0,"key":"dock:welcome","schema":"atoll.hologram",
+        "version":atoll_kraken::builtin::HOLOGRAM_VERSION,"payload":payload
     })).await;
     let stored = desk.made("atoll.hologram").await["payload"].clone();
     let mut page = Route::kraken(Some(desk.network));
