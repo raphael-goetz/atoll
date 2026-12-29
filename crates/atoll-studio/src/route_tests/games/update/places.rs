@@ -78,9 +78,20 @@ async fn the_rules_in_content_open_the_rules_of_the_game() {
     interact(&mut library, &format!("{menu}-trigger"), None);
     assert!(dioxus::ssr::render(&library).contains("Open in the general editor"));
     interact(&mut library, &format!("{menu}-menu-item-0"), None);
-    reach(&mut library, "the general editor", |html| {
-        !html.contains("kr-find") && html.contains("kr-entry-form")
+    let html = reach(&mut library, "the general editor", |html| {
+        !html.contains("kr-find")
+            && html.contains("kr-entry-form")
+            && html.contains("kr-game-rules")
     })
+    .await;
+    assert!(html.contains(&rules));
+    assert!(!html.contains("Every field"));
+    interact(&mut library, "kr-game-rules", None);
+    reach(
+        &mut library,
+        "the editable rules of the same game",
+        |html| ready(html, RUNS),
+    )
     .await;
 }
 

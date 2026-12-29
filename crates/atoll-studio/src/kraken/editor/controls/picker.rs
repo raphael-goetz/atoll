@@ -67,6 +67,9 @@ pub(in crate::kraken::editor) fn EntryPicker(
     family: String,
     label: String,
     hint: Option<String>,
+    // Use one undo step when changing the reference invalidates a second
+    // field, such as a local name in the selected font.
+    on_select: Option<EventHandler<String>>,
 ) -> Element {
     let mut body = form.body;
     let mut open = use_signal(|| false);
@@ -98,7 +101,11 @@ pub(in crate::kraken::editor) fn EntryPicker(
                 on_close:move |_| open.set(false),
                 on_choose:move |next:String| {
                     open.set(false);
-                    body.write().set(&path,Value::String(next));
+                    if let Some(select) = on_select {
+                        select.call(next);
+                    } else {
+                        body.write().set(&path,Value::String(next));
+                    }
                 } }
         }
     }

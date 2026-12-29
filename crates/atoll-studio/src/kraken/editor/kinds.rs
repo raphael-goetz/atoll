@@ -4,13 +4,22 @@
 //!
 //! See `docs/development/content-editors.md` for what a new editor has to do.
 
+mod font;
+mod game;
 mod grid;
 pub(super) mod hologram;
+mod hud;
 mod item;
+mod joining;
 mod kit;
 pub(in crate::kraken) mod menu;
+mod message;
+mod network;
 pub(super) mod npc;
+mod players;
 mod reward;
+mod screen;
+mod sidebar;
 mod stack;
 
 use atoll_content::rich_text::Template;
@@ -59,6 +68,15 @@ pub(super) const KINDS: &[Kind] = &[
     menu::KIND,
     kit::KIND,
     reward::KIND,
+    sidebar::KIND,
+    message::KIND,
+    players::KIND,
+    network::KIND,
+    hud::KIND,
+    font::KIND,
+    game::KIND,
+    joining::LISTING,
+    joining::GREETING,
 ];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
@@ -72,17 +90,7 @@ const WAITING: &[&str] = &[
     "atoll.sound",
     "atoll.sound_emitter",
     "atoll.scene",
-    // The screen.
-    "atoll.sidebar",
-    "atoll.tab_list",
-    "atoll.message",
-    "atoll.hud",
-    "atoll.font",
-    "atoll.network_settings",
     // Edited where they live, not here.
-    "atoll.motd",
-    "atoll.server_list",
-    "atoll.game",
     "atoll.map",
 ];
 
@@ -205,8 +213,12 @@ pub(super) fn text(words: &str) -> Value {
 
 /// Titles and names of the game are one line of at most 270 pixels.
 fn title(name: &str) -> String {
+    limited_title(name, 270)
+}
+
+fn limited_title(name: &str, width: usize) -> String {
     let mut name = name.trim().to_owned();
-    while too_wide(&literal(&name)) {
+    while exceeds(&literal(&name), width) {
         name.pop();
     }
     literal(name.trim())
@@ -214,12 +226,16 @@ fn title(name: &str) -> String {
 
 /// The width and the length that a name, a title or an answer can have.
 pub(super) fn too_wide(markup: &str) -> bool {
+    exceeds(markup, 270)
+}
+
+fn exceeds(markup: &str, width: usize) -> bool {
     let Ok(template) = Template::parse(markup) else {
         return false;
     };
     template
         .render(&super::controls::text::samples(&template))
-        .is_ok_and(|line| line.pixels > 270 || line.plain.encode_utf16().count() > 64)
+        .is_ok_and(|line| line.pixels > width || line.plain.encode_utf16().count() > 64)
 }
 
 /// A complete first version that the host accepts, made from a name alone.
@@ -251,6 +267,21 @@ pub(in crate::kraken) fn start(schema: &str, name: &str) -> Option<Value> {
             "hidden":false,"follow_viewer":true,"on_click":null,"placements":[]
         }),
         "atoll.message" => json!({"locales":locales,"placeholders":{},"text":words}),
+        "atoll.hud" => {
+            let mut line = words;
+            line["kind"] = json!("text");
+            json!({"surface":"action_bar","width":182,"layers":[],
+                "elements":[{"anchor":"center","x":0,"parts":[line]}]})
+        }
+        "atoll.tab_list" => json!({
+            "locales":locales, "refresh_ticks":20, "header":words,
+            "footer":text("Players online: <online:int>"),
+            "name_format":text("<player>"), "sorting_groups":[]
+        }),
+        "atoll.sidebar" => json!({
+            "locales":locales, "refresh_ticks":20, "title":text(&limited_title(name,192)),
+            "lines":[{"text":text("Players online: <online:int>")}]
+        }),
         _ => return None,
     })
 }
@@ -417,10 +448,14 @@ mod tests {
                         let item: atoll_content::Item = serde_json::from_value(payload).unwrap();
                         assert!(item.analyze().1.is_empty());
                     }
-                    "atoll.message" => {
-                        let message: atoll_kraken::builtin::Message =
-                            serde_json::from_value(payload).unwrap();
-                        assert!(!message.text.packaged.is_empty());
+                    "atoll.hud" => {
+                        let hud: atoll_content::Hud = serde_json::from_value(payload).unwrap();
+                        assert!(hud.analyze().1.is_empty());
+                    }
+                    "atoll.message" | "atoll.sidebar" | "atoll.tab_list" => {
+                        BindingCatalog::default()
+                            .compile(&schema.id, &payload)
+                            .unwrap();
                     }
                     _ => {
                         let target = validation::Target {

@@ -66,7 +66,7 @@ pub(in crate::kraken::editor) fn language_name(code: &str) -> String {
 }
 
 /// What the game can fill in, in words.
-fn insert_name(name: &str) -> String {
+pub(in crate::kraken::editor) fn insert_name(name: &str) -> String {
     match name {
         "online" => "Players online".into(),
         "server_online" => "Players on this server".into(),
@@ -77,6 +77,8 @@ fn insert_name(name: &str) -> String {
         "time" => "The time".into(),
         "player" => "The player’s name".into(),
         "rank" => "The player’s rank".into(),
+        "spectator" => "The player is watching".into(),
+        "maintenance" => "Maintenance is on".into(),
         "queue_position" => "The player’s place in the queue".into(),
         name => crate::kraken::names::words(name),
     }
@@ -144,8 +146,8 @@ fn selected_tab(codes: &[String], chosen: &str) -> Option<String> {
     )
 }
 
-/// The language available to display for one text.
-fn tongue(document: &Value, text: &Value, chosen: &str) -> String {
+/// The language that the page shows for one text.
+pub(in crate::kraken::editor) fn tongue(document: &Value, text: &Value, chosen: &str) -> String {
     let known = |code: &str| text["translations"].get(code).is_some();
     let first = document["locales"]["network_default"]
         .as_str()
@@ -243,8 +245,13 @@ pub(in crate::kraken::editor) fn fresh(document: &Value, words: &str) -> Value {
     json!({"translations":translations,"packaged":words})
 }
 
+// A HUD text can have just a default, with no translations map yet.
+fn localized(value: &Value) -> bool {
+    value["translations"].is_object() || (value["kind"] == "text" && value["packaged"].is_string())
+}
+
 fn each_text(value: &Value, visit: &mut dyn FnMut(&Value)) {
-    if value["translations"].is_object() {
+    if localized(value) {
         visit(value);
     } else if let Some(fields) = value.as_object() {
         fields.values().for_each(|field| each_text(field, visit));
@@ -254,7 +261,7 @@ fn each_text(value: &Value, visit: &mut dyn FnMut(&Value)) {
 }
 
 fn change_texts(value: &mut Value, change: &dyn Fn(&mut Value)) {
-    if value["translations"].is_object() {
+    if localized(value) {
         change(value);
     } else if let Some(fields) = value.as_object_mut() {
         fields
@@ -387,14 +394,18 @@ fn styled(source: &str, selection: Option<[usize; 2]>, tag: &str) -> Option<Stri
     (Template::parse(inside).is_ok() && Template::parse(&next).is_ok()).then_some(next)
 }
 
-fn inserted(source: &str, selection: Option<[usize; 2]>, piece: &str) -> Option<String> {
+pub(in crate::kraken::editor) fn inserted(
+    source: &str,
+    selection: Option<[usize; 2]>,
+    piece: &str,
+) -> Option<String> {
     let [start, end] = selection.map_or([source.len(); 2], |range| bytes(source, range));
     let next = format!("{}{piece}{}", &source[..start], &source[end..]);
     Template::parse(&next).is_ok().then_some(next)
 }
 
 /// Where the cursor of a box is. It stays there while a button has the focus.
-fn selection(_id: &str) -> Option<[usize; 2]> {
+pub(in crate::kraken::editor) fn selection(_id: &str) -> Option<[usize; 2]> {
     #[cfg(target_arch = "wasm32")]
     {
         let field = web_sys::window()?.document()?.get_element_by_id(_id)?;
@@ -430,7 +441,7 @@ fn placeholders(form: &Form) -> Vec<(String, Kind)> {
         .collect()
 }
 
-fn tag_for(name: &str, kind: Kind) -> String {
+pub(in crate::kraken::editor) fn tag_for(name: &str, kind: Kind) -> String {
     match kind {
         Kind::Text => format!("<{name}>"),
         Kind::Int => format!("<{name}:int>"),
@@ -461,7 +472,9 @@ pub(in crate::kraken::editor) fn TextBox(
     // Somebody wrote two different texts. Show both and merge nothing.
     let apart = !code.is_empty()
         && packaged != words
-        && (document["locales"]["network_default"] == code.as_str() || !many);
+        && (document["locales"]["network_default"] == code.as_str()
+            || !many
+            || !document["locales"].is_object());
     let id = form.id(&path);
     let mut active = use_signal(|| false);
     let mut other = use_signal(|| None::<String>);
@@ -633,14 +646,16 @@ pub(in crate::kraken::editor) fn Languages(form: Form) -> Element {
                                     on_press:{ let code=code.clone(); move |_| remove_language(&mut body.write(),&code) } }
                             }
                         }
-                        if !required.contains(code) {
+                        if document["locales"].is_object() && !required.contains(code) {
                             // An entry from elsewhere can allow gaps. Keep that visible.
                             p { class:"ui-field-help", "Texts can be missing in {language_name(code)}." }
                         }
                     }
-                    Select { id:form.id("/locales/network_default"), label:"Players with another language read", value:first.clone(),
-                        options:codes.iter().map(|code|Choice::new(code,language_name(code))).collect::<Vec<_>>(),
-                        on_select:move |code:String| body.write().set("/locales/network_default",Value::String(code)) }
+                    if document["locales"].is_object() {
+                        Select { id:form.id("/locales/network_default"), label:"Players with another language read", value:first.clone(),
+                            options:codes.iter().map(|code|Choice::new(code,language_name(code))).collect::<Vec<_>>(),
+                            on_select:move |code:String| body.write().set("/locales/network_default",Value::String(code)) }
+                    }
                     for (from,to) in &links {
                         div { class:"ui-row ce-between", key:"{from}",
                             span { "{language_name(from)} reads {language_name(to.as_str().unwrap_or_default())}" }
@@ -678,6 +693,26 @@ mod tests {
         json!({"locales":{"network_default":"en","required":["en"]},
             "name":{"translations":{"en":"Guide"},"packaged":"Guide"},
             "lines":[{"translations":{"en":"Hi"},"packaged":"Hello"}]})
+    }
+
+    #[test]
+    fn translating_a_hud_does_not_add_a_network_language_policy() {
+        let hud = json!({"elements":[{"parts":[{"kind":"text","packaged":"Start"}]}]});
+        let mut body = Body::new(hud.clone());
+        add_language(&mut body, "en");
+        add_language(&mut body, "de");
+        say(&mut body, "/elements/0/parts/0", "de", "Los");
+        assert_eq!(
+            body.payload["elements"][0]["parts"][0],
+            json!({
+                "kind":"text","packaged":"Start","translations":{"en":"Start","de":"Los"}
+            })
+        );
+        assert!(body.payload.get("locales").is_none());
+        body.step(false);
+        body.step(false);
+        body.step(false);
+        assert_eq!(body.payload, hud);
     }
 
     #[test]

@@ -141,7 +141,7 @@ pub(super) async fn next(
     }
 }
 
-fn route_name(name: &str, taken: &dyn Fn(&str) -> bool) -> String {
+pub(super) fn route_name(name: &str, taken: &dyn Fn(&str) -> bool) -> String {
     let base = super::slug(name, 48).unwrap_or_else(|| "place".into());
     let mut route = base.clone();
     let mut number = 2;

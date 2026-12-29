@@ -28,6 +28,7 @@ use super::{
 };
 use crate::live::{RefreshNotice, use_kept};
 use catalog::{Catalog, Entry, Face, Faces, Kind};
+pub(super) use catalog::{message_sources, versions};
 pub(super) use create::Start;
 pub(super) use options::Types;
 

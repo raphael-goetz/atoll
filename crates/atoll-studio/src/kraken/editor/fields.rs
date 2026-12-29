@@ -214,27 +214,30 @@ fn resolve<'a>(
                     .find(|branch| tag(branch) == value["kind"].as_str())
                     .unwrap_or(first);
             } else {
-                // A text span uses oneOf to require either text or a translation.
-                // The shared color and style properties live on the object itself.
-                if schema["properties"]["text"].is_object()
-                    && schema["properties"]["translate"].is_object()
-                {
+                // A text span and a HUD use alternatives to require at least
+                // one field. Their editable fields live on the object itself.
+                if schema["properties"].is_object() {
                     break;
                 }
-                // A kit slot is either an inventory number or the name of
-                // a piece of equipment. Follow the enumerated branch when
-                // it recognises the value, including through a local ref.
+                // A kit slot can name equipment through a local enum. A HUD
+                // number can instead name a value supplied by the game.
                 schema = choices
                     .iter()
                     .find(|branch| {
                         let target = branch["$ref"]
                             .as_str()
                             .and_then(|path| path.strip_prefix('#'))
-                            .and_then(|path| root.pointer(path));
-                        branch["enum"]
-                            .as_array()
-                            .or_else(|| target.and_then(|schema| schema["enum"].as_array()))
-                            .is_some_and(|options| options.contains(value))
+                            .and_then(|path| root.pointer(path))
+                            .unwrap_or(branch);
+                        if let Some(options) = target["enum"].as_array() {
+                            return options.contains(value);
+                        }
+                        match target["type"].as_str() {
+                            Some("string") => value.is_string(),
+                            Some("integer" | "number") => value.is_number(),
+                            Some("boolean") => value.is_boolean(),
+                            _ => false,
+                        }
                     })
                     .unwrap_or(first);
             }
@@ -1606,6 +1609,28 @@ pub(super) fn Node(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_hud_with_a_named_number_keeps_the_whole_form_and_checks_the_right_branch() {
+        let schema = atoll_kraken::builtin::BindingCatalog::default()
+            .schemas()
+            .into_iter()
+            .find(|s| s.id == "atoll.hud")
+            .unwrap()
+            .json_schema;
+        let def = Definition {
+            schema: json!({"json_schema":schema}),
+            ..Definition::default()
+        };
+        let mut payload =
+            json!({"width":182, "elements":[{"parts":[{"kind":"number","value":"coins"}]}]});
+        let root = &def.schema["json_schema"];
+        assert_eq!(resolve(root, root, &payload).0, root);
+        assert!(validate(&def, &payload).is_empty());
+        payload["width"] = json!(0);
+        assert!(validate(&def, &payload).contains_key("/width"));
+    }
 
     #[test]
     fn a_kit_slot_accepts_both_inventory_numbers_and_named_equipment() {

@@ -63,6 +63,11 @@ pub(super) fn available(catalog: &[OperationDescriptor]) -> bool {
         .all(|name| catalog.iter().any(|op| op.name == *name))
 }
 
+/// Where a link from Content leads, if this account can see the listing.
+pub(crate) fn target(catalog: &[OperationDescriptor]) -> Option<&'static str> {
+    available(catalog).then_some(ENVIRONMENT)
+}
+
 /// Everything the page read at one time.
 #[derive(Clone, Debug, PartialEq)]
 struct State {
@@ -394,6 +399,29 @@ fn Icon(frame: Shared<Frame>) -> Element {
     rsx! {
         canvas { id, width: "{frame.0.width}", height: "{frame.0.height}", aria_hidden: "true" }
     }
+}
+
+/// Render just the entry open in Content, even if a different listing is
+/// live. Sample counts keep this independent of the live proxy and servers.
+pub(crate) fn example(schema: &str, payload: Value) -> Element {
+    let sample = entry::Entry {
+        id: String::new(),
+        schema: schema.to_owned(),
+        version: entry::VERSION,
+        revision: 0,
+        payload,
+    };
+    let mut shown = Published::default();
+    match schema {
+        entry::LIST => shown.list = Some(sample),
+        entry::MOTD => shown.motd = Some(sample),
+        _ => return rsx! {},
+    }
+    let hash = shown
+        .icon()
+        .and_then(|icon| icon["hash"].as_str())
+        .map(str::to_owned);
+    rsx! { Entry {drawing:shown.drawing(Some(7),20),hash,room:shown.room()} }
 }
 
 #[component]
