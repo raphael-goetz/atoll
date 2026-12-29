@@ -313,6 +313,7 @@ fn issuers(sanction: &Sanction) -> Vec<AccountId> {
 fn refusal(
     sanction: &Sanction,
     appeals: &[Appeal],
+    filed_by_code: bool,
     now: Timestamp,
 ) -> Option<(ErrorCode, &'static str)> {
     if current(sanction).is_none() {
@@ -322,6 +323,12 @@ fn refusal(
         return Some((
             ErrorCode::Conflict,
             "An appeal for this sanction is pending",
+        ));
+    }
+    if filed_by_code {
+        return Some((
+            ErrorCode::RateLimited,
+            "Check the ban code to see whether the team invited another appeal",
         ));
     }
     if appeals.len() >= MAX_APPEALS {
@@ -359,7 +366,8 @@ pub fn eligible(
         Err(error) => return Err(error),
     };
     let appeals = for_sanction(tx, network, sanction)?;
-    if let Some((code, message)) = refusal(&record, &appeals, now) {
+    let filed_by_code = web::filed(tx, network, &record, &appeals)?;
+    if let Some((code, message)) = refusal(&record, &appeals, filed_by_code, now) {
         return Err(ApiError::new(code, message));
     }
     Ok((statement, record))
@@ -469,6 +477,7 @@ pub fn standing(
                 continue;
             }
             let appeals = for_sanction(tx, network, sanction.original.id)?;
+            let filed_by_code = web::filed(tx, network, &sanction, &appeals)?;
             let terms = current(&sanction);
             found.push(Standing {
                 sanction: sanction.original.id,
@@ -479,7 +488,7 @@ pub fn standing(
                     .as_ref()
                     .is_some_and(|t| t.expires_at.is_none_or(|end| end > now)),
                 explanation: sanction.original.explanation.clone(),
-                appealable: refusal(&sanction, &appeals, now).is_none(),
+                appealable: refusal(&sanction, &appeals, filed_by_code, now).is_none(),
                 appeals: appeals.iter().map(PlayerAppeal::from).collect(),
             });
         }

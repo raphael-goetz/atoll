@@ -72,6 +72,21 @@ struct Lookup {
     can_file: bool,
 }
 
+// A game or linked session must not turn a declined code appeal into a
+// fresh filing after its regular cooldown, even if the text was swept.
+pub(super) fn filed(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    sanction: &Sanction,
+    appeals: &[Appeal],
+) -> Result<bool, ApiError> {
+    Ok(sanction.original.kind == SanctionKind::Ban
+        && (appeals.iter().any(|a| a.via == Via::Code)
+            || tx
+                .get(TICKETS, &(network, sanction.original.id))?
+                .is_some_and(|row| row.value.filings > 0)))
+}
+
 fn active(record: &Sanction, now: Timestamp) -> bool {
     record.original.kind == SanctionKind::Ban
         && record.original.starts_at <= now

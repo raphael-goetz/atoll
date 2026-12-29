@@ -944,6 +944,11 @@ mod web {
         );
         assert!(!view.can_file);
         assert!(file(&net, &token, "Again", 2).is_err());
+        let later = net.now.checked_add(COOLDOWN).unwrap();
+        assert_eq!(
+            code(net.file(player, ban, later)),
+            Some(ErrorCode::RateLimited)
+        );
         net.store
             .write(|tx| {
                 privacy::retain(tx, net.now, |_| Ok(privacy::Protection::Ordinary))?;
@@ -951,6 +956,18 @@ mod web {
             })
             .unwrap();
         assert!(!status(&net, &token, net.now).unwrap().can_file);
+        assert_eq!(
+            code(net.file(player, ban, later)),
+            Some(ErrorCode::RateLimited)
+        );
+        net.store
+            .read(|tx| {
+                let standing = appeals::standing(tx, net.network, player, later)?;
+                assert!(!standing[0].appealable);
+                assert!(standing[0].appeals.is_empty());
+                Ok(())
+            })
+            .unwrap();
         let who = privacy::Subject {
             network: net.network,
             player: PlayerId(Default::default()),
