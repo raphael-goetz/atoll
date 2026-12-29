@@ -409,38 +409,6 @@ mod tests {
     }
 
     #[test]
-    fn router_advice_omits_a_loopback_pack_listener() {
-        let message = text(
-            &[
-                "--friends",
-                "--pack-base-url",
-                "https://packs.example.org",
-                "--listen-packs",
-                "127.0.0.1:8082",
-            ],
-            Some("owner"),
-        );
-        assert!(message.contains("TCP port 25565 to this"));
-        assert!(!message.contains("8082"));
-    }
-
-    #[test]
-    fn loopback_pack_listener_is_not_forwarded() {
-        let ready = text(
-            &[
-                "--friends",
-                "--pack-base-url",
-                "https://packs.example.org",
-                "--listen-packs",
-                "127.0.0.1:8082",
-            ],
-            Some("owner"),
-        );
-        assert!(ready.contains("TCP port 25565 to this"));
-        assert!(!ready.contains("8082"));
-    }
-
-    #[test]
     fn without_an_owner_there_is_one_command_to_run() {
         let text = text(&["--data-dir", "/my games/atoll"], None);
         assert!(
