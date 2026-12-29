@@ -222,8 +222,13 @@ impl Scene for Chart {
         let rise = smooth(span(at, 0.85, 1.0)) * (1.0 - smooth(activity));
         map.offset.1 += (rise * map.area.h as f32 * 0.88) as i32;
         ocean::water(frame, map, time);
-        ocean::voyage(frame, map, time * smooth(span(at, 0.09, 0.19)));
+        let fleet = ocean::voyage(frame, map, time * smooth(span(at, 0.09, 0.19)));
         islands::draw(frame, map, time, &self.focus);
+        // The hull passes in front of the quay. Its wake was laid on the
+        // water first, so even the narrowest straits stay inside the coast.
+        for boat in fleet.into_iter().flatten() {
+            boat.draw(frame, map);
+        }
         if !map.small {
             ocean::gulls(frame, map, time);
         }
