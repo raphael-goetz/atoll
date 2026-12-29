@@ -132,7 +132,8 @@ cannot apply one without that.
 
 The player who owns the piece gets the item back if they are on this server
 and not in creative mode, in whatever dimension they are. If their inventory
-is full, the piece stays; repeat the removal later. For everybody else the
+is full or they are dead or respawning, the piece stays. Retry the removal
+once they can receive the item. For everybody else the
 piece is gone for good, because a player on another server or offline cannot
 be given anything. If the item no longer exists, nobody gets one. The server
 log says how many pieces it removed, how many items it returned and how many
