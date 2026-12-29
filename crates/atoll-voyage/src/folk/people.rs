@@ -1,6 +1,8 @@
 //! Jointed figures with a shared wardrobe and three separately drawn scales.
 
 mod big;
+mod cards;
+pub(super) use cards::card;
 mod costume;
 mod motion;
 mod small;
