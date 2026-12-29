@@ -27,23 +27,30 @@ fn blink(frame: &mut Frame, v: &View, pulse: f32) {
     let happy = pulse < 0.44;
     let blink = (v.t + 0.15).rem_euclid(5.31) < 0.14;
     if b == 16 {
-        if blink || happy {
+        if happy {
+            frame.rect(x - 4, y - 10, 8, 5, TEAL_3);
+            // Two raised, closed eyes and an open mouth.
+            for dx in [-4, 1] {
+                frame.set(x + dx + 1, y - 10, SKY_3);
+                frame.set(x + dx, y - 9, SKY_3);
+                frame.set(x + dx + 2, y - 9, SKY_3);
+            }
+            frame.rect(x - 2, y - 7, 4, 1, SKY_3);
+            frame.rect(x - 1, y - 6, 2, 1, SKY_10 | GLOW);
+        } else if blink {
             for dx in [-3, 1] {
                 frame.rect(x + dx, y - 10, 2, 2, TEAL_3);
                 frame.rect(x + dx, y - 9, 2, 1, SKY_3);
-                if happy {
-                    frame.set(x + dx + 1, y - 10, SKY_3);
-                }
             }
-        }
-        if happy {
-            frame.rect(x - 2, y - 8, 4, 2, SKY_3);
-            frame.rect(x - 1, y - 7, 2, 1, SKY_10 | GLOW);
         }
     } else if blink || happy {
         frame.rect(x - 2, y - 5, 4, 1, TEAL_3);
-        frame.rect(x - 2, y - 5, 2, 1, SKY_3);
+        frame.set(x - 2, y - 5, SKY_3);
         frame.set(x + 1, y - 5, SKY_3);
+        if happy {
+            frame.set(x - 2, y - 4, SKY_3);
+            frame.set(x + 1, y - 4, SKY_3);
+        }
     }
     if happy {
         frame.lamp(x, y - b, 2 * b, (245.0 * (1.0 - pulse / 0.44)) as u8);
@@ -111,10 +118,12 @@ fn machine(frame: &mut Frame, v: &View, warm: bool) {
     for i in 0..count {
         let age = (v.t * 0.36 + i as f32 / count as f32).fract();
         let phase = v.t + rng.unit() * 10.0;
+        let side = if i % 2 == 0 { -1 } else { 1 };
+        // The plumes flare to either side of the light strands.
         let vent = if warm {
-            if i % 2 == 0 { -b / 2 } else { b / 2 }
+            side * (b / 2 + (age * b as f32 * 0.72) as i32)
         } else {
-            0
+            side * (age * b as f32 * 0.42) as i32
         };
         let u = x + vent + rng.range(-3, 4) + (wave(phase, 2.9) * age * 5.0) as i32;
         let radius = rng.range(1, b / 8 + 1);
