@@ -30,6 +30,9 @@ impl Account {
 /// How a sentence calls this account, if the caller may know it. The client
 /// must not be limited to a network.
 pub(crate) async fn called(client: &Client, id: &str) -> Option<String> {
+    if listed(client).await != Ok(true) {
+        return None;
+    }
     let rows: Vec<Account> = crate::control::list(client, LIST, json!({})).await.ok()?;
     let account = rows.into_iter().find(|account| account.id == id)?;
     Some(if account.display_name.is_empty() {

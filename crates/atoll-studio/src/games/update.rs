@@ -92,7 +92,7 @@ pub(super) fn steps(game: &Game, dirty: bool) -> Vec<&'static str> {
     .collect()
 }
 
-/// `directory` is there for people who may see the accounts.
+/// `directory` reads the name of an author, where this account may see it.
 async fn propose(
     session: Session,
     client: Client,
@@ -291,7 +291,6 @@ pub(super) fn use_dialog(template: Option<Template>, edit: Signal<Edit>) -> Dial
     let mut proposal = use_signal(|| None);
     let mut checking = use_signal(|| false);
     let template = use_signal(|| template);
-    let accounts = crate::staff::use_allowed("account.list");
     let installation = use_hook(crate::origin_client);
     let open = use_callback(move |(goal, players): (Goal, (u32, u32))| {
         let Some(template) = template.peek().clone() else {
@@ -303,7 +302,7 @@ pub(super) fn use_dialog(template: Option<Template>, edit: Signal<Edit>) -> Dial
         actions.clear();
         checking.set(true);
         let client = (session.client)();
-        let directory = installation.clone().filter(|_| *accounts.peek());
+        let directory = installation.clone();
         let edit = edit.peek().clone();
         spawn(async move {
             match propose(session, client, directory, goal, template, edit, players).await {
