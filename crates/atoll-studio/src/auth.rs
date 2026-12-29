@@ -309,7 +309,8 @@ fn SignIn(
                     aside { class: "studio-setup", aria_labelledby: "setup-heading",
                         h2 { class: "ui-data-heading", id: "setup-heading", "First time here?" }
                         p { "The password was chosen in the terminal when Atoll started for the first time." }
-                        p { "Atoll can’t set a new one yet, so keep it in a safe place." }
+                        p { "If Atoll never asked for one, stop it and run "
+                            code { "atoll auth bootstrap" } " where it runs." }
                     }
                 }
             }
@@ -353,6 +354,7 @@ mod tests {
         assert!(html.contains("<summary>I forgot my password</summary>"));
         assert!(html.contains("Ask somebody who runs this network for a new one."));
         assert!(html.contains("atoll auth reset-password"));
+        assert!(html.contains("atoll auth bootstrap"));
         assert!(!html.contains("account.create"));
         assert_eq!(
             correction(ErrorCode::Unauthorized),
