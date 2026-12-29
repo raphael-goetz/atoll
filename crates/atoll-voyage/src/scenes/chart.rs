@@ -35,9 +35,9 @@ const TALL: [Point; 9] = [
     (39, 38),
     (111, 44),
     (116, 182),
-    (193, 37),
-    (191, 110),
-    (189, 184),
+    (178, 37),
+    (176, 110),
+    (177, 184),
 ];
 
 /// Only the distance between landmarks changes with the viewport. The tiny
@@ -69,7 +69,11 @@ impl Map {
             } else {
                 area.w < 300 || area.h < 177
             },
-            mini: area.w < 176 || area.h < 134,
+            mini: if tall {
+                area.w < 155 || area.h < 198
+            } else {
+                area.w < 176 || area.h < 134
+            },
             offset: (0, 0),
             zoom: 1.0,
         }

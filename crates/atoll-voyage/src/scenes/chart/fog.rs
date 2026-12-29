@@ -56,8 +56,8 @@ const ETCHINGS: [&Sprite; 3] = [&GATE_PLAN, &MILL_PLAN, &BRIDGE_PLAN];
 pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, focus: &[f32; 9]) {
     let a = map.area;
     let size = if map.small { 4 } else { 6 };
-    let dawn = smooth(span(at, 0.39, 0.8));
-    let retreat = (dawn * a.w as f32 * 0.025) as i32;
+    let dawn = smooth(span(at, 0.2, 0.8));
+    let retreat = (smooth(span(at, 0.5, 0.9)) * a.w as f32 * 0.025) as i32;
     let left = map.camera(a.x + a.w * 4 / 5 + retreat, 0).0;
     let dyes: [Ink; 256] = std::array::from_fn(|i| tint(i as Ink, at));
     let sites = [6, 7, 8].map(|i| map.island(i));
@@ -81,6 +81,11 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
         let src = &MIST.pixels()[(v * MIST.w()) as usize..][..MIST.w() as usize];
         let first = src.iter().position(|&c| c != 0).unwrap_or(src.len()) as i32;
         let drift = (wave(t + y as f32 * 0.09, 9.0) * 3.0) as i32;
+        // Sunlight runs farther along the face of each moving fold than
+        // into the little shaded coves between them.
+        let crest = (dawn * (3.4 + 2.2 * wave(t * 0.5 + y as f32 * 0.11, 6.7)))
+            .round()
+            .min(3.0) as i32;
         let start = left - margin + (first - 30) * a.w / 470 + drift;
         let i = selected.unwrap_or_else(|| {
             sites
@@ -106,7 +111,7 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
             let u = u.min(MIST.w() * 2 - 1 - u);
             let ink = dyes[src[u as usize] as usize];
             // The first sun catches the raised western lip of each bank.
-            let rim = ((dawn * 3.5) as i32 - (x - start) / size).max(0);
+            let rim = crest - (x - start) / size;
             let paper = match rim {
                 3.. => WOOD_8,
                 2 => PINK_11,
