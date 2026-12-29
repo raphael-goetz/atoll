@@ -3,11 +3,11 @@
 
 use dioxus::prelude::*;
 
-use super::{Kind, Page, no_check, no_name};
+use super::{Kind, Page, no_check, no_name, screen};
 use crate::{
     Route,
-    integrations::settings::joining::listing_target,
-    kraken::{Cms, editor::PreviewPane, environment_label},
+    integrations::settings::joining::{listing_example, listing_target},
+    kraken::{Cms, environment_label},
 };
 
 pub(super) const LISTING: Kind = Kind {
@@ -44,7 +44,11 @@ fn ServerList(page: Page) -> Element {
         network: Some(cms.network.to_string()),
     };
     rsx! {
-        PreviewPane {family,version:page.version,saved:page.saved.clone(),payload:page.payload,dirty:page.dirty}
+        aside {class:"ce-preview-column k-stack",aria_label:"Server list preview",
+            {listing_example(&family,page.payload.clone())}
+            p {class:"ui-field-help","This version with example player counts."}
+            screen::Saved {page:page.clone()}
+        }
         section {class:"kr-stack",aria_label:"Server list settings",
             h3 {"What players see in the server list"}
             if greeting{

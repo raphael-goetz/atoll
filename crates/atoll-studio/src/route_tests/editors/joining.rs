@@ -28,6 +28,15 @@ async fn follow(schema: &str) {
     })
     .await;
     assert!(html.contains("Language preview"));
+    let example = html
+        .split_once("<figure")
+        .unwrap()
+        .1
+        .split_once("</figure>")
+        .unwrap()
+        .0;
+    assert!(example.contains("Next season") && example.contains("Come in"));
+    assert_eq!(example.contains("7/20"), schema == "atoll.motd");
     assert!(!html.contains("Every field"));
     assert_eq!(html.contains("keeps the greeting"), schema == "atoll.motd");
     interact(&mut dom, "kr-open-joining", None);

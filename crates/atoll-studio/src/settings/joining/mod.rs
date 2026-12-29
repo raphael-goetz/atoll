@@ -10,7 +10,7 @@ use dioxus::prelude::*;
 pub(crate) use access::door;
 pub(super) use access::words;
 pub(super) use friends::state;
-pub(crate) use listing::target as listing_target;
+pub(crate) use listing::{example as listing_example, target as listing_target};
 
 use crate::workspace::Session;
 

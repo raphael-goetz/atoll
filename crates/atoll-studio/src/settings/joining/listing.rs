@@ -384,6 +384,29 @@ fn Icon(frame: Shared<Frame>) -> Element {
     }
 }
 
+/// Render just the entry open in Content, even if a different listing is
+/// live. Sample counts keep this independent of the live proxy and servers.
+pub(crate) fn example(schema: &str, payload: Value) -> Element {
+    let sample = entry::Entry {
+        id: String::new(),
+        schema: schema.to_owned(),
+        version: entry::VERSION,
+        revision: 0,
+        payload,
+    };
+    let mut shown = Published::default();
+    match schema {
+        entry::LIST => shown.list = Some(sample),
+        entry::MOTD => shown.motd = Some(sample),
+        _ => return rsx! {},
+    }
+    let hash = shown
+        .icon()
+        .and_then(|icon| icon["hash"].as_str())
+        .map(str::to_owned);
+    rsx! { Entry {drawing:shown.drawing(Some(7),20),hash,room:shown.room()} }
+}
+
 #[component]
 fn Entry(drawing: Drawing, hash: Option<String>, picture: Option<Vec<u8>>, room: usize) -> Element {
     let session = use_context::<Session>();
