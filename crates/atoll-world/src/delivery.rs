@@ -212,7 +212,7 @@ impl MapStore {
     }
 }
 
-fn arena_starts(metadata: &crate::MapMetadata) -> Result<Vec<[i32; 3]>> {
+pub(crate) fn arena_starts(metadata: &crate::MapMetadata) -> Result<Vec<[i32; 3]>> {
     if metadata.spawns.is_empty() || metadata.spawns.len() > 128 {
         return Err(invalid("spawns", "arena requires 1 to 128 starts"));
     }

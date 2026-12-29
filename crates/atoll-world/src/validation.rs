@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Bump whenever the interpretation of a passing report changes.
-pub const MAP_SUITE_VERSION: &str = "map-release-v1";
+pub const MAP_SUITE_VERSION: &str = "map-release-v2";
 
 /// All non-manifest inputs to a reproducible map check. Supply the inventory
 /// and game contract of the intended runtime, including its immutable binaries.
@@ -301,8 +301,13 @@ impl MapStore {
         profile: &ValidationProfile,
         releasing: bool,
     ) -> Result<()> {
-        if profile.suite_version != MAP_SUITE_VERSION {
-            return Err(invalid("suite_version", "unsupported map validation suite"));
+        if profile.suite_version != MAP_SUITE_VERSION
+            && (releasing || profile.suite_version != "map-release-v1")
+        {
+            return Err(invalid(
+                "suite_version",
+                "configure the map release profile with map-release-v2",
+            ));
         }
         // Historical Anvil imports remain inspectable. Matching an older
         // import with a similarly old target cannot authorize deployment.
@@ -329,6 +334,7 @@ impl MapStore {
         let (manifest, map) = self.check_inventory(revision, &profile.target, draft)?;
         profile.check_metadata(&map)?;
         if releasing {
+            crate::delivery::arena_starts(&map)?;
             self.check_pieces(&manifest, &map)?;
         }
         let mut checks = BTreeMap::new();
@@ -774,6 +780,30 @@ mod tests {
             maps.validate_release(candidate, &profile),
             "dependencies.registry",
         );
+    }
+
+    #[test]
+    fn release_checks_all_starts_including_spectators() {
+        let (_temp, maps) = maps();
+        let (base, mut profile) = arena(&maps);
+        let mut map = maps.metadata(base.id()).unwrap();
+        let mut extra = map.spawns["s1"].clone();
+        extra.purpose = "spectator".into();
+        for n in map.spawns.len()..128 {
+            map.spawns.insert(format!("view{n}"), extra.clone());
+        }
+        let full = maps.stage_metadata(base.id(), &map).unwrap();
+        maps.validate_release(full.id(), &profile).unwrap();
+        map.spawns.insert("extra".into(), extra);
+        let over = maps.stage_metadata(full.id(), &map).unwrap();
+        rejects(maps.validate_draft(full.id(), &map, &profile), "spawns");
+        rejects(maps.validate_release(over.id(), &profile), "spawns");
+
+        // Existing publications remain readable, but old profiles cannot
+        // produce new evidence without the managed start checks.
+        profile.suite_version = "map-release-v1".into();
+        maps.validate_published(over.id(), &profile).unwrap();
+        rejects(maps.validate_release(full.id(), &profile), "suite_version");
     }
 
     #[test]
