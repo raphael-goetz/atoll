@@ -62,7 +62,10 @@ A server with `exclusive_rounds` of one takes only its queue and requests that
 name the server or its group, never an ordinary login.
 The controller adds occupied, reserved, queued and burst units and divides by
 the published per-process limit, rounding up. For arenas the smallest live
-slot limit caps the published match count. At least one replica is required
+slot limit caps the published match count. While managed rounds wait,
+the connection and participant limits also cap how many minimum-size
+rosters fit per arena. Larger rounds can leave fewer seats free than this
+estimate assumes. At least one replica is required
 for each busy generation, even when work is spread across partially filled
 processes. Add the warm pool, apply the larger of the ordinary and scheduled
 minimums and clamp to the ceiling. For example, 37 connections, three holds,
