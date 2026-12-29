@@ -2,12 +2,17 @@
 
 **Private · Pre-alpha**
 
-Atoll is a Rust game maker for Minecraft Java Edition servers and networks.
-The goal is for a small team to run a lobby and a game on one affordable machine, with embedded storage and no required paid services.
-Teams will be able to add nodes when they outgrow that machine.
+Atoll is a free game maker and server platform for Minecraft Java Edition.
+One Rust program runs your lobby, proxy, game servers and Studio, the web app
+where you make games, test them with bots and answer players.
 
-Try `cargo run -p atoll -- system info` to call the first [registered operation](docs/architecture/operations.md).
-Use `atoll ops list` to inspect its schemas or `atoll mcp` to serve tools over stdio.
+<p align="center">
+  <img src="design/network.svg" width="640" alt="Players travel from a lantern-lit lobby to an arena, a survival island and a haunted manor.">
+</p>
+
+Start on one Linux or macOS machine with embedded storage and no required
+paid services. You will be able to add nodes when you outgrow it, but not yet.
+Atoll has been tested with bots, but no community has run on it yet.
 
 ## Run a network in one command
 
@@ -22,6 +27,8 @@ its folder:
 From source, run `cargo xtask studio` and `cargo xtask games` once, then
 `cargo run -p atoll -- up` from the repository root. The development build reads
 `target/studio`.
+See also [what we
+measured](docs/architecture/benchmarks.md#the-network).
 
 1. Choose a password for Studio when the first start asks for it. It worked if
    you read `Atoll is ready.`
@@ -46,6 +53,9 @@ agent](docs/architecture/ai.md) shows how AI clients use the same operations.
 
 See the [end-to-end test and idle memory
 measurement](docs/development/ci.md#one-command-network).
+
+Try `cargo run -p atoll -- system info` to call the first [registered operation](docs/architecture/operations.md).
+Use `atoll ops list` to inspect its schemas or `atoll mcp` to serve tools over stdio.
 
 ## Install a release
 

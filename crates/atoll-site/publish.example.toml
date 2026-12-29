@@ -1,0 +1,26 @@
+# Copy to site/publish.toml. Replace every sample value or remove optional fields.
+# These domains are reserved examples. No account or physical address is real.
+address = "https://islands.example.invalid"
+email = "contact@example.invalid"
+
+# Optional, but only together. Remove both lines while nobody can get the code.
+repository = "https://code.example.invalid/islands"
+licence = "Example licence line"
+
+# Optional. Remove the entire join section for a button to “Where it stands”.
+[join]
+label = "Example invitation"
+link = "https://chat.example.invalid/invite"
+
+[host]
+name = "Example hosting company"
+privacy = "https://host.example.invalid/privacy"
+
+# Always required. The privacy notice names who is responsible for the site.
+[operator]
+name = "Example operator"
+
+# Replace this section with imprint = false ABOVE all sections only when you
+# have checked that you do not need an imprint where you live.
+[imprint]
+address = ["Example street", "Example town", "Example country"]

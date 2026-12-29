@@ -1,0 +1,736 @@
+use std::{
+    fs,
+    io::{Cursor, Read},
+    path::Path,
+};
+
+use anyhow::Result;
+use tempfile::tempdir;
+
+use crate::{
+    art::{PICTURES, Picture},
+    assets::SHOTS,
+    audit, config, export,
+    facts::*,
+    home::PUMPKIN,
+    page::{self, Page},
+};
+
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap()
+}
+
+fn attributes<'a>(html: &'a str, prefix: &str) -> impl Iterator<Item = &'a str> {
+    html.split(prefix)
+        .skip(1)
+        .map(|s| s.split_once('"').unwrap().0)
+}
+
+fn check_document(html: &str) {
+    assert!(html.starts_with("<!doctype html>"));
+    assert_eq!(html.matches("<h1").count(), 1);
+    assert_eq!(html.matches("<main").count(), 1);
+    assert!(html.contains("<title>Atoll"));
+    assert!(html.contains("name=\"description\""));
+    for forbidden in [
+        "<script",
+        "javascript:",
+        "onclick=",
+        " onload=",
+        "<iframe",
+        "<object",
+        "src=\"\"",
+        "href=\"\"",
+    ] {
+        assert!(!html.contains(forbidden), "{forbidden}");
+    }
+    for img in html.split("<img ").skip(1) {
+        let tag = img.split_once('>').unwrap().0;
+        assert!(
+            attributes(tag, "alt=\"").any(|s| !s.trim().is_empty()),
+            "image missing alternative text"
+        );
+    }
+    for href in attributes(html, "href=\"") {
+        assert!(!href.trim().is_empty() && href != "#");
+        if let Some(id) = href.strip_prefix('#') {
+            assert_eq!(html.matches(&format!("id=\"{id}\"")).count(), 1, "{href}");
+        }
+    }
+}
+
+#[test]
+fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("site");
+    export::directory(root(), &path)?;
+    let home = fs::read_to_string(path.join("index.html"))?;
+    let css = fs::read_to_string(path.join("site.css"))?;
+    assert!(home.len() + css.len() < 300_000);
+    assert!(home.contains("href=\"#main\""));
+    assert!(home.contains("href=\"press.html\""));
+    assert!(home.contains("Preview. Not published."));
+    assert!(home.contains("You can’t download Atoll yet.") && !home.contains("Get the code"));
+    assert!(home.contains("href=\"#status\"") && home.contains("See what works today"));
+    assert_eq!(home.matches("<section").count(), 6);
+    assert_eq!(home.matches("<details").count(), 4);
+    assert!(home.contains(PUMPKIN) && home.contains("Nether") && home.contains("End"));
+    assert_eq!(home.matches("href=\"numbers.html\"").count(), 2);
+    assert!(home.contains("<ol role=\"list\">"));
+    assert_eq!(home.matches("data-variant=\"game\"").count(), 1);
+    assert!(home.contains("<header") && home.contains("<nav") && home.contains("<footer"));
+    assert!(home.contains(READY) && home.contains("atoll up --friends"));
+    for file in ["index.html", "preview.html", "press.html", "numbers.html"] {
+        let html = fs::read_to_string(path.join(file))?;
+        check_document(&html);
+        assert!(html.contains("name=\"robots\" content=\"noindex\""));
+        assert!(!html.contains("rel=\"canonical\"") && !html.contains("property=\"og:image\""));
+        assert!(html.contains("rel=\"preload\"") && html.contains(page::HEADLINE_FONT));
+        assert!(!html.contains(" style="));
+        if file != "preview.html" {
+            assert!(html.contains(page::LEGAL) && html.contains("Preview. Not published."));
+        }
+        for url in attributes(&html, "href=\"")
+            .filter(|url| *url != PUMPKIN)
+            .chain(attributes(&html, "src=\""))
+        {
+            assert!(!url.contains(':') && !url.starts_with('/'), "{url}");
+            if let Some((other, fragment)) = url.split_once('#') {
+                if !other.is_empty() {
+                    let linked = fs::read_to_string(path.join(other))?;
+                    assert!(linked.contains(&format!("id=\"{fragment}\"")), "{url}");
+                }
+            } else {
+                assert!(path.join(url).is_file(), "{url}");
+            }
+        }
+    }
+    assert!(!css.contains("@import") && !css.contains("://"));
+    let fonts: Vec<_> = attributes(&css, "url(\"").collect();
+    assert_eq!(fonts.len(), 3);
+    assert!(!css.contains("fonts/notosansmono/") && !path.join("fonts/notosansmono").exists());
+    assert!(css.len() <= 60_000);
+    for url in fonts {
+        assert!(fs::read(path.join(url))?.starts_with(b"wOF2"));
+        assert!(path.join(url).with_file_name("OFL.txt").exists());
+    }
+    for picture in PICTURES {
+        let art = fs::read_to_string(path.join(picture.file()))?;
+        assert!(art.contains(&format!("<title>{}</title>", picture.alt())));
+        assert!(!art.contains("<script") && !art.contains("href=") && !art.contains("@import"));
+        assert!(!art.contains("infinite"), "{} never rests", picture.file());
+        if art.contains("@keyframes") {
+            assert!(art.contains("prefers-reduced-motion:no-preference"));
+        }
+    }
+    let press = fs::read_to_string(path.join("press.html"))?;
+    assert!(press.contains("href=\"index.html#load\""));
+    let load = home
+        .split_once("id=\"load\"")
+        .unwrap()
+        .1
+        .split_once("</section>")
+        .unwrap()
+        .0;
+    assert!(load.contains(&format!("With {PLAYERS} bots")));
+    assert!(press.contains(&format!("With {PLAYERS} bots")));
+    assert!(home.contains(&format!("The same {COMPARISON_BOTS} bots")));
+    for html in [&home, &press] {
+        let shots = attributes(html, "src=\"")
+            .filter(|file| file.ends_with(".webp"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            shots,
+            [
+                "studio-home.webp",
+                "studio-new-game.webp",
+                "studio-map.webp"
+            ]
+        );
+    }
+    for (index, (file, alt)) in SHOTS.into_iter().enumerate() {
+        assert!(press.contains(&format!("download=\"{file}\"")));
+        assert!(home.contains(&format!("href=\"{file}\"")));
+        let tag = home
+            .split_once(&format!("src=\"{file}\""))
+            .unwrap()
+            .1
+            .split_once('>')
+            .unwrap()
+            .0;
+        assert!(tag.contains(alt));
+        assert_eq!(tag.contains("loading=\"lazy\""), index > 0);
+    }
+    for (name, _, colour) in crate::press::LOGOS {
+        let vector = fs::read_to_string(path.join(name))?;
+        assert!(vector.contains(colour) && vector.contains("<title>Atoll</title>"));
+        assert!(vector.contains("ui-mark") && vector.contains("ui-wordmark"));
+        assert!(press.contains(&format!("href=\"{name}\"")));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("offline.html");
+    export::single(root(), &path)?;
+    let html = fs::read_to_string(path)?;
+    check_document(&html);
+    assert!(!html.contains("rel=\"stylesheet\""));
+    // The handout cannot link to the method, so it carries the main limits.
+    assert!(html.contains("bots in flat worlds") && html.contains("the gap was smaller"));
+    assert!(
+        attributes(&html, "href=\"")
+            .all(|href| href.starts_with('#') || href.starts_with("data:") || href == PUMPKIN)
+    );
+    assert_eq!(
+        html.matches("data:image/svg+xml;base64,").count(),
+        PICTURES.len() + 1
+    );
+    assert_eq!(html.matches("data:image/webp;base64,").count(), SHOTS.len());
+    assert!(attributes(&html, "src=\"").all(|src| src.starts_with("data:image/")));
+    // Three font faces plus the headline preload.
+    assert_eq!(html.matches("data:font/woff2;base64,").count(), 4);
+    assert!(html.matches("SIL OPEN FONT LICENSE").count() >= 3);
+    assert!(!html.contains("url(\"fonts/"));
+    Ok(())
+}
+
+#[test]
+fn a_missing_font_preserves_an_existing_handout() -> Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("offline.html");
+    fs::write(&path, "last complete copy")?;
+    assert!(export::single(dir.path(), &path).is_err());
+    assert_eq!(fs::read_to_string(path)?, "last complete copy");
+    Ok(())
+}
+
+#[test]
+fn readme_shows_the_current_network() -> Result<()> {
+    let path = "design/network.svg";
+    assert!(fs::read_to_string(root().join("README.md"))?.contains(path));
+    assert!(
+        fs::read_to_string(root().join(path))? == Picture::Map.svg(),
+        "run cargo xtask site and copy target/site/network.svg to {path}"
+    );
+    Ok(())
+}
+
+#[test]
+fn chart_uses_the_same_scale_and_load_figures_include_their_units() {
+    let html = page::render(Page::Home, None, None).unwrap();
+    assert!(html.contains("less than half the processor time"));
+    assert!(html.contains(&format!(
+        "One round with bots in flat worlds, {COMPARISON_DATE}. With {FEWER_BOTS} bots the gap was smaller."
+    )));
+    for value in [ATOLL_MS, PAPER_MS] {
+        assert!(html.contains(&format!("{value} ms")));
+        assert!(page::positions().contains(&format!(
+            "width:{:.3}%",
+            100.0 * value / PAPER_MS.max(ATOLL_MS)
+        )));
+    }
+    for text in [
+        format!("{IDLE_MIB} MiB"),
+        format!("With {PLAYERS} bots"),
+        CPU_THREADS.to_string(),
+        memory_gib(),
+        "GiB of memory".to_owned(),
+    ] {
+        assert!(html.contains(&text), "{text}");
+    }
+}
+
+fn luminance(hex: &str) -> f64 {
+    let linear = |start| {
+        let byte = u8::from_str_radix(&hex[start..start + 2], 16).unwrap();
+        let c = f64::from(byte) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5)
+}
+
+#[test]
+fn site_text_meets_four_and_a_half_and_graphics_meet_three_in_both_themes() {
+    // The press kit shows each logo on the other's solid background in both themes.
+    let [(_, _, white), (_, _, black)] = crate::press::LOGOS;
+    assert!((luminance(white) + 0.05) / (luminance(black) + 0.05) >= 4.5);
+    let css = include_str!("../../../design/tokens.css");
+    for theme in ["dark", "light"] {
+        let block = css
+            .split_once(&format!("[data-theme=\"{theme}\"] {{"))
+            .unwrap()
+            .1
+            .split_once('}')
+            .unwrap()
+            .0;
+        let token = |name| {
+            let rule = format!("--{name}: ");
+            let source = if block.contains(&rule) { block } else { css };
+            let value = source
+                .split_once(&rule)
+                .unwrap()
+                .1
+                .split_once(';')
+                .unwrap()
+                .0;
+            luminance(value)
+        };
+        let check = |ink, background, minimum| {
+            let a = token(ink);
+            let b = token(background);
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(ratio >= minimum, "{theme} {ink} on {background}: {ratio}");
+        };
+        for bg in ["canvas", "canvas-band"] {
+            for ink in ["text", "muted", "accent", "warning", "success"] {
+                check(ink, bg, 4.5);
+            }
+            check(
+                if theme == "dark" {
+                    "art-mint"
+                } else {
+                    "success"
+                },
+                bg,
+                4.5,
+            );
+        }
+        check("edge", "canvas-band", 3.0);
+        check("series-2", "canvas-band", 3.0);
+        check(
+            if theme == "dark" { "text" } else { "on-action" },
+            "game-accent",
+            4.5,
+        );
+        for ink in ["art-foam", "art-sun", "art-cloud"] {
+            check(ink, "art-depth", 4.5);
+        }
+        let ocean = crate::style::CSS
+            .split_once("--ocean: ")
+            .unwrap()
+            .1
+            .split_once(';')
+            .unwrap()
+            .0;
+        assert!((token("art-foam") + 0.05) / (luminance(ocean) + 0.05) >= 4.5);
+    }
+}
+
+// Reserved test domains only. The address prefix exercises nested 404 paths.
+const COMPLETE: &str = r#"
+address = "https://isles.test/atoll"
+email = "team@isles.test"
+repository = "https://source.isles.test/code"
+licence = "Test distribution"
+[join]
+label = "Join the test"
+link = "https://join.isles.test/invite"
+[host]
+name = "Harbour & Bay"
+privacy = "https://harbour.test/privacy?a=1&b=2"
+[operator]
+name = "Test Crew"
+[imprint]
+address = ["Jetty Square", "Test Harbour"]
+"#;
+
+fn configure(dir: &Path, content: &str) -> Result<config::Publish> {
+    let path = dir.join("publish.toml");
+    fs::write(&path, content)?;
+    let mut errors = Vec::new();
+    let config = config::read(&path, &mut errors);
+    assert!(errors.is_empty(), "{errors:?}");
+    Ok(config.unwrap())
+}
+
+#[test]
+fn download_availability_depends_on_the_repository_alone() -> Result<()> {
+    let tmp = tempdir()?;
+    for has_repository in [false, true] {
+        for has_invitation in [false, true] {
+            let mut config = configure(tmp.path(), COMPLETE)?;
+            if !has_repository {
+                config.repository = None;
+            }
+            if !has_invitation {
+                config.join = None;
+            }
+            let home = page::render(Page::Home, Some(&config), None)?;
+            let hero = home.split_once("</section>").unwrap().0;
+            let actions = hero.split_once("class=\"actions\"").unwrap().1;
+            assert_eq!(actions.matches("data-variant=\"game\"").count(), 1);
+            assert_eq!(actions.contains("Join the test"), has_invitation);
+            assert!(actions.contains("See what works today"));
+            assert_eq!(actions.contains("Get the code"), has_repository);
+            assert_eq!(
+                actions.contains("href=\"https://source.isles.test/code\""),
+                has_repository
+            );
+            let unavailable = "You can’t download Atoll yet.";
+            assert_eq!(home.contains(unavailable), !has_repository);
+            let press = page::render(Page::Press, Some(&config), None)?;
+            assert_eq!(press.contains(unavailable), !has_repository);
+            if !has_repository {
+                let first = home.split_once("Not yet</h3>").unwrap().1;
+                assert!(first.starts_with(&format!("<ul><li>{unavailable}</li>")));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<()> {
+    let tmp = tempdir()?;
+    let target = tmp.path().join("output");
+    let source = tmp.path().join("publish.toml");
+    let config = configure(tmp.path(), COMPLETE)?;
+    export::publish(root(), &source, &target)?;
+    let dir = target.join("publish");
+    assert!(!dir.join("preview.html").exists());
+    let bytes = fs::read(target.join("atoll-site.zip"))?;
+    let mut zip = zip::ZipArchive::new(Cursor::new(&bytes))?;
+    let files = export::build(root(), Some(&config), Vec::new())?;
+    assert_eq!(files.len(), zip.len());
+    for (name, expected) in &files {
+        assert!(!name.ends_with(".toml"));
+        let mut contents = Vec::new();
+        zip.by_name(name)?.read_to_end(&mut contents)?;
+        assert!(
+            &contents == expected && fs::read(dir.join(name))? == contents,
+            "{name}"
+        );
+    }
+    let read = |file: &str| fs::read_to_string(dir.join(file));
+    let sitemap = read("sitemap.xml")?;
+    let robots = read("robots.txt")?;
+    assert!(!robots.contains("Disallow"));
+    assert!(robots.contains(&format!("Sitemap: {}/sitemap.xml", config.address)));
+    for page in [
+        Page::Home,
+        Page::Press,
+        Page::Numbers,
+        Page::Privacy,
+        Page::Imprint,
+        Page::Missing,
+    ] {
+        let html = read(page.file())?;
+        check_document(&html);
+        assert!(html.contains(page::LEGAL));
+        for forbidden in [
+            "TODO",
+            "Preview. Not published.",
+            " style=",
+            "<style",
+            "unsafe-inline",
+        ] {
+            assert!(
+                !html.contains(forbidden),
+                "{} contains {forbidden}",
+                page.file()
+            );
+        }
+        let canonical = page.canonical(&config);
+        assert!(html.contains(&format!("rel=\"canonical\" href=\"{canonical}\"")));
+        assert_eq!(
+            sitemap.contains(&format!("<loc>{canonical}</loc>")),
+            !matches!(page, Page::Missing | Page::Imprint | Page::Privacy)
+        );
+        assert_eq!(
+            html.contains("<meta name=\"robots\" content=\"noindex\">"),
+            page.personal(),
+            "{}",
+            page.file()
+        );
+        for text in [
+            "icon.svg",
+            "apple-touch-icon.png",
+            "favicon.png",
+            "og:image:alt",
+            "twitter:image:alt",
+            "summary_large_image",
+            "https://isles.test/atoll/preview.png",
+        ] {
+            assert!(html.contains(text), "{} needs {text}", page.file());
+        }
+    }
+    let mut descriptions = Vec::new();
+    for page in [Page::Home, Page::Press, Page::Numbers] {
+        let html = read(page.file())?;
+        descriptions
+            .extend(attributes(&html, "name=\"description\" content=\"").map(str::to_owned));
+    }
+    descriptions.sort();
+    descriptions.dedup();
+    assert_eq!(descriptions.len(), 3);
+    let error = read("404.html")?;
+    assert_eq!(error.matches("<a ").count(), 2);
+    assert_eq!(error.matches("href=\"/atoll/index.html\"").count(), 2);
+    for file in ["press.html", "numbers.html", "privacy.html", "imprint.html"] {
+        let html = read(file)?;
+        assert!(
+            html.contains("class=\"brand\" href=\"index.html\""),
+            "{file}"
+        );
+    }
+    assert!(error.contains("href=\"/atoll/site.css\""));
+    let privacy = read("privacy.html")?;
+    assert!(privacy.contains("Harbour &#38; Bay") || privacy.contains("Harbour &amp; Bay"));
+    assert!(!privacy.contains("Harbour & Bay"));
+    for text in [
+        "Privacy",
+        "Datenschutz",
+        "Test Crew",
+        "Article 6(1)(f) GDPR",
+        "Art. 6 Abs. 1 Buchst. f DSGVO",
+        "object to its use",
+        "widersprechen",
+        "only to answer",
+        "nur für die Antwort",
+        "Join the test",
+        "mailto:",
+        "IP address",
+        "IP-Adresse",
+        "lang=\"de\"",
+    ] {
+        assert!(privacy.contains(text), "{text}");
+    }
+    let policies: Vec<_> = attributes(&privacy, "href=\"")
+        .filter(|href| href.starts_with("https://harbour.test/privacy?a=1&"))
+        .collect();
+    assert_eq!(policies.len(), 2);
+    let imprint = read("imprint.html")?;
+    for text in ["Impressum", "Jetty Square", "Test Harbour", "Test Crew"] {
+        assert!(imprint.contains(text));
+    }
+    let home = read("index.html")?;
+    assert!(home.contains("href=\"https://join.isles.test/invite\""));
+    assert!(home.contains("See what works today") && home.contains("Test distribution"));
+    assert!(!home.contains("Jetty Square"));
+    for label in ["Impressum", "Datenschutz"] {
+        assert!(home.contains(&format!("<span lang=\"de\">{label}</span>")));
+    }
+    let headers = read("_headers")?;
+    for needle in [
+        "default-src 'none'",
+        "script-src 'none'",
+        "style-src 'self'",
+        "'sha256-",
+        "frame-ancestors 'none'",
+        "img-src 'self'",
+        "font-src 'self'",
+        "X-Content-Type-Options: nosniff",
+        "Referrer-Policy: no-referrer",
+        "max-age=604800",
+        "max-age=300",
+    ] {
+        assert!(headers.contains(needle), "{needle}");
+    }
+    assert!(!headers.contains("unsafe-inline"));
+    for (path, rule) in [
+        ("", "300, no-transform"),
+        ("press", "300, no-transform"),
+        ("press.html", "300, no-transform"),
+        ("fonts/*", "604800"),
+        ("network.svg", "300"),
+        ("studio-home.webp", "300"),
+        ("preview.png", "300"),
+    ] {
+        assert!(headers.contains(&format!(
+            "\n/atoll/{path}\n  Cache-Control: public, max-age={rule}\n"
+        )));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_optional_button_and_disabled_imprint_leave_no_stale_links_or_files() -> Result<()> {
+    let tmp = tempdir()?;
+    let target = tmp.path().join("output");
+    let source = tmp.path().join("publish.toml");
+    fs::write(&source, COMPLETE)?;
+    export::publish(root(), &source, &target)?;
+    fs::write(
+        &source,
+        r#"
+address = "https://isles.test"
+email = "team@isles.test"
+imprint = false
+[host]
+name = "Test network"
+privacy = "https://harbour.test/privacy"
+[operator]
+name = "Test Crew"
+"#,
+    )?;
+    export::publish(root(), &source, &target)?;
+    let dir = target.join("publish");
+    assert!(!dir.join("imprint.html").exists());
+    let headers = fs::read_to_string(dir.join("_headers"))?;
+    assert!(headers.contains("\n/network.svg\n  Cache-Control: public, max-age=300\n"));
+    assert!(!headers.contains("/atoll/"));
+    let home = fs::read_to_string(dir.join("index.html"))?;
+    assert!(!home.contains("imprint.html") && !home.contains("Join the test"));
+    assert!(home.contains("href=\"#status\"") && home.contains("See what works today"));
+    let privacy = fs::read_to_string(dir.join("privacy.html"))?;
+    assert!(!privacy.contains("another service") && !privacy.contains("Jetty Square"));
+    assert!(privacy.contains("Test Crew is responsible for this site."));
+    assert!(privacy.contains("Verantwortlich für diese Website ist Test Crew."));
+    let (notice, _) = privacy.split_once("</main>").unwrap();
+    assert_eq!(notice.matches("mailto:team@isles.test").count(), 2);
+    let mut zip = zip::ZipArchive::new(fs::File::open(target.join("atoll-site.zip"))?)?;
+    assert!(zip.by_name("imprint.html").is_err());
+    Ok(())
+}
+
+#[test]
+fn a_button_within_the_site_does_not_claim_to_open_another_service() -> Result<()> {
+    let tmp = tempdir()?;
+    let mut config = configure(tmp.path(), COMPLETE)?;
+    let join = config.join.as_mut().unwrap();
+    join.link = "https://isles.test/atoll/?from=button&lang=en#status".into();
+    let files = export::build(root(), Some(&config), Vec::new())?;
+    let privacy = std::str::from_utf8(&files["privacy.html"])?;
+    assert!(!privacy.contains("another service") && !privacy.contains("anderen Dienst"));
+    config.join.as_mut().unwrap().link.push_str("-missing");
+    config.repository = Some(format!("{}/missing.html", config.address));
+    let error = export::build(root(), Some(&config), Vec::new()).unwrap_err();
+    let report = error.to_string();
+    assert!(report.contains("join.link has a broken link within the site"));
+    assert_eq!(report.matches("repository has a broken link").count(), 1);
+    Ok(())
+}
+
+#[test]
+fn invalid_inputs_report_every_problem_without_writing_or_replacing_anything() -> Result<()> {
+    let tmp = tempdir()?;
+    let output = tmp.path().join("output");
+    let source = tmp.path().join("publish.toml");
+    fs::write(&source, "address = 'http://unfinished.test/'")?;
+    let error = export::publish(tmp.path(), &source, &output)
+        .unwrap_err()
+        .to_string();
+    for field in [
+        "address",
+        "email",
+        "host.privacy",
+        "operator.name",
+        "host.name",
+        "imprint",
+        "studio-map.webp",
+        "preview.png",
+    ] {
+        assert!(error.contains(field), "{field}");
+    }
+    assert!(!output.exists());
+    fs::create_dir_all(output.join("publish"))?;
+    let old = output.join("publish/index.html");
+    let archive = output.join("atoll-site.zip");
+    fs::write(&old, "old page")?;
+    fs::write(&archive, "old zip")?;
+    for input in ["[imprint", include_str!("../publish.example.toml")] {
+        fs::write(&source, input)?;
+        assert!(export::publish(root(), &source, &output).is_err());
+        assert_eq!(fs::read_to_string(&old)?, "old page");
+        assert_eq!(fs::read_to_string(&archive)?, "old zip");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_rendered_site_is_audited_before_it_can_be_installed() -> Result<()> {
+    let tmp = tempdir()?;
+    let config = configure(tmp.path(), COMPLETE)?;
+    let mut files = export::build(root(), Some(&config), Vec::new())?;
+    let html = files.get_mut("index.html").unwrap();
+    html.extend_from_slice(
+        br##"
+<meta name="robots" content="noindex">
+<a href="#absent">broken section</a>
+<a href="absent.html">broken page</a>
+<a href="press.html#absent">broken cross-page fragment</a>
+<a href="https://isles.test/atoll/#absent">broken absolute link</a>
+<a href="http://isles.test">unsecured</a>
+<div style="color:red">TODO</div>
+"##,
+    );
+    html.extend_from_slice(format!("{}/{}", env!("CARGO_MANIFEST_DIR"), "local-test").as_bytes());
+    let imprint = String::from_utf8(files["imprint.html"].clone())?;
+    files.insert(
+        "imprint.html".into(),
+        imprint.replace("noindex", "all").into_bytes(),
+    );
+    let mut issues = Vec::new();
+    audit::inspect(&files, Some(&config), &mut issues);
+    let all = issues.join("\n");
+    for problem in [
+        "index.html still contains noindex",
+        "imprint.html needs noindex",
+        "TODO",
+        "local path",
+        "#absent",
+        "absent.html",
+        "press.html#absent",
+        "https",
+        "stylesheet",
+        "within the site",
+    ] {
+        assert!(all.contains(problem), "{problem}: {all}");
+    }
+    Ok(())
+}
+
+#[test]
+fn first_view_cost_comes_from_the_files_the_page_requests() -> Result<()> {
+    let tmp = tempdir()?;
+    let config = configure(tmp.path(), COMPLETE)?;
+    let mut files = export::build(root(), Some(&config), Vec::new())?;
+    let css = files["site.css"].len();
+    let weight = audit::weight(&files, false);
+    let lazy: usize = SHOTS[1..]
+        .iter()
+        .map(|(name, _)| files[*name].len())
+        .sum::<usize>()
+        + PICTURES[1..]
+            .iter()
+            .map(|pic| files[pic.file()].len())
+            .sum::<usize>();
+    assert_eq!(audit::weight(&files, true), weight + lazy);
+    assert!(
+        css <= 60_000 && weight <= 600_000,
+        "{css} CSS bytes, {weight} initial bytes"
+    );
+    files.get_mut("site.css").unwrap().resize(650_000, b' ');
+    let mut issues = Vec::new();
+    audit::inspect(&files, Some(&config), &mut issues);
+    assert!(issues.iter().any(|issue| issue.contains("600 KB")));
+    assert!(issues.iter().any(|issue| issue.contains("60 KB")));
+    Ok(())
+}
+
+#[test]
+fn an_archive_install_error_preserves_the_previous_directory() -> Result<()> {
+    let tmp = tempdir()?;
+    let target = tmp.path().join("output");
+    let source = tmp.path().join("publish.toml");
+    fs::write(&source, COMPLETE)?;
+    fs::create_dir_all(target.join("publish"))?;
+    let last = target.join("publish/index.html");
+    fs::write(&last, "previous build")?;
+    // A directory cannot be replaced with a ZIP file. Fail after staging both.
+    fs::create_dir(target.join("atoll-site.zip"))?;
+    assert!(export::publish(root(), &source, &target).is_err());
+    assert_eq!(fs::read_to_string(last)?, "previous build");
+    assert!(!target.join("publish/imprint.html").exists());
+    Ok(())
+}

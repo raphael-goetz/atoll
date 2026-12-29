@@ -340,7 +340,7 @@ pub(crate) fn focus(_id: &str) {
     }
 }
 
-pub(crate) const CSS: &str = r#"
+pub(crate) const BUTTON_CSS: &str = r#"
 .ui-btn, .ui-field, .ui-tabs {
     --control-height:var(--size-md);
     --control-padding:calc(var(--space-3) + var(--space-half));
@@ -420,6 +420,9 @@ pub(crate) const CSS: &str = r#"
 .ui-game-frame:not(:disabled,[aria-disabled=true]):is(:active,.ui-preview-press > *) {
     padding-block:var(--game-depth) 0;
 }
+"#;
+
+pub(crate) const CSS: &str = r#"
 .ui-btn[aria-busy=true] { cursor:progress }
 .ui-btn[data-loading] :is(.ui-icon,.ui-btn-text) { visibility:hidden }
 .ui-btn-progress { position:absolute; inset:0; margin:auto }
@@ -622,10 +625,13 @@ mod tests {
             rsx! { Button { label: "Follow", variant: ButtonVariant::Primary, pressed: true } }
         });
         assert!(html.contains("aria-pressed=\"true\""));
-        assert!(CSS.contains(
+        assert!(BUTTON_CSS.contains(
             ".ui-btn[aria-pressed=true] { color:var(--accent); background:var(--selected)"
         ));
-        let hover = CSS.split_once("background:var(--action-hover)").unwrap().0;
+        let hover = BUTTON_CSS
+            .split_once("background:var(--action-hover)")
+            .unwrap()
+            .0;
         assert!(
             hover
                 .rsplit_once('}')
@@ -663,7 +669,7 @@ mod tests {
             "var(--game-face-edge)",
             "var(--shadow-pixel-text)",
         ] {
-            assert!(CSS.contains(cue), "{cue}");
+            assert!(BUTTON_CSS.contains(cue), "{cue}");
         }
     }
 
@@ -755,10 +761,10 @@ mod tests {
         for cue in [
             "grid-template-columns:minmax(0,1fr) max-content",
             ".ui-input-row > .ui-btn:not([data-square]) { min-inline-size:max-content }",
-            "white-space:nowrap; overflow:hidden; text-overflow:ellipsis",
         ] {
             assert!(CSS.contains(cue), "{cue}");
         }
+        assert!(BUTTON_CSS.contains("white-space:nowrap; overflow:hidden; text-overflow:ellipsis"));
     }
 
     #[test]

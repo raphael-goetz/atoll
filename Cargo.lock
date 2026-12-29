@@ -988,6 +988,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "atoll-site"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "atoll-ui",
+ "base64 0.22.1",
+ "dioxus",
+ "png",
+ "sha2 0.11.3",
+ "tempfile",
+ "toml",
+ "url",
+ "zip",
+]
+
+[[package]]
 name = "atoll-social"
 version = "0.0.0"
 dependencies = [

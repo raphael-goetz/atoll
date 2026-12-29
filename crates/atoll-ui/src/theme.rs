@@ -177,7 +177,7 @@ pub fn UiRoot(#[props(default)] theme: Theme, children: Element) -> Element {
     }
 }
 
-pub(crate) const CSS: &str = r#"
+pub(crate) const PICKER_CSS: &str = r#"
 .ui-theme-picker { position:relative; display:inline-flex; align-items:center; max-inline-size:100%; margin-inline-start:auto; color:var(--text) }
 .ui-theme-picker > svg { position:absolute; pointer-events:none; inset-inline-start:var(--space-2) }
 .ui-theme-picker > svg:last-child { inset-inline:auto var(--space-2) }
@@ -189,6 +189,9 @@ pub(crate) const CSS: &str = r#"
 .ui .ui-theme-picker select:is(:active,.ui-preview-press *) { background:var(--selected) }
 .ui .ui-theme-picker select:is(:focus-visible,.ui-preview-focus *) {
   outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset) }
+"#;
+
+pub(crate) const CSS: &str = r#"
 body.ui, body:has(.ui) { margin: 0; background: var(--canvas) }
 .ui, .ui *, .ui *::before, .ui *::after { box-sizing: border-box }
 /* A grid or flex item must not inherit its minimum from a table, SVG or
