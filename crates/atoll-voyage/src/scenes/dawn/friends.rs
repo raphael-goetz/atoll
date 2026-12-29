@@ -32,9 +32,9 @@ const TURN: [f32; 5] = [0.595, 0.575, 0.535, 0.555, 0.585];
 
 /// Return the patch of grass where the tern can settle.
 pub(super) fn draw(f: &mut Frame, t: f32, at: f32, dx: i32, dy: i32) -> (i32, i32) {
-    let (strips, stride, depth, perch) = if f.w() >= 248 && f.h() >= 150 {
+    let (strips, stride, depth, perch) = if f.w() >= 320 && f.h() >= 172 {
         (LARGE, 28, 13, 92)
-    } else if f.w() >= 168 && f.h() >= 122 {
+    } else if f.w() >= 188 && f.h() >= 138 {
         (MEDIUM, 22, 10, 76)
     } else {
         (SMALL, 16, 8, 52)

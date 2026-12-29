@@ -25,11 +25,10 @@ const fn lacquer(ramp: [Ink; 5]) -> [Ink; 256] {
     swap
 }
 
-pub(super) fn draw(f: &mut Frame, t: f32, x: i32, y: i32) {
+pub(super) fn draw(f: &mut Frame, t: f32, x: i32, y: i32, small: bool) {
     if x > f.w() + 40 || y > f.h() + 62 {
         return;
     }
-    let small = f.w() < 176 || f.h() < 125;
     let (s, half, rows) = if small {
         (4, 20, DISTANT)
     } else {
