@@ -200,6 +200,13 @@ The older `X-Atoll-Networks` header still lists IDs from a staff session's
 individual network roles when the client asks for its handle. To read budgets
 with `network.list`, select one of your networks or use a role for all networks.
 
+For staff with installation-wide `auth.admin`, `role.list` with `{}` still
+lists every role. Pass `{"assignable":{"network":"<id>"}}` to see which
+roles you can give there. Omit `network` inside `assignable` for all networks.
+Include `account_id` inside `assignable` for an existing sign-in to exclude
+roles already held there and roles blocked by a temporary password.
+`role.assign` checks the rights again when planning and applying.
+
 For cookie-authenticated POSTs, send the configured Origin and the `csrf`
 value from `GET /v1/session/csrf` in `X-Atoll-CSRF`. This proof changes with
 the session secret. The client handles it automatically. Responses use

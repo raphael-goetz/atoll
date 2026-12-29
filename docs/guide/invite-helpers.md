@@ -4,7 +4,8 @@ Your helper gets a Studio sign-in with just the roles you choose. Their
 Minecraft account is separate.
 
 **You need** the **Owner** role, or **Administrator** for **All networks**.
-Administrators can give only rights they hold themselves.
+Studio offers only roles you can give in the chosen network. An Administrator
+can give only rights they hold there. Ask an Owner for the other roles.
 
 ## Invite somebody
 
@@ -12,7 +13,7 @@ Administrators can give only rights they hold themselves.
 2. Choose **Invite somebody**.
 3. Enter their name. Check the sign-in name Studio suggests.
 4. Choose **Next**.
-5. Pick [a role](#what-each-role-may-do). If asked, choose the network too.
+5. If asked, choose where the role applies. Pick [a role](#what-each-role-may-do).
 6. Choose **Next** to review the invitation.
 7. Choose **Create the invitation**.
 8. Choose **Copy the invitation**. Send it privately to this person alone.
@@ -46,7 +47,8 @@ invited you to check your role under **Team**.
 
 ## What each role may do
 
-Studio shows the first three. The others are under **More roles**.
+Studio shows the roles you can give from the first three. Look under
+**More roles** for the others you can give.
 
 | Role | May do |
 |---|---|
@@ -68,11 +70,12 @@ somebody manage the team, give them **Administrator** for **All networks**.
 
 1. Under **Settings**, **Team**, open the menu "⋯" of the person and choose
    **Manage access**.
-2. Choose the role. Under **Where**, choose the network or **All networks**.
+2. Under **Where**, choose the network or **All networks**. Then choose a
+   role the person does not already have there.
 3. Choose **Give role** and confirm.
 
 Whoever invited the person knows the first password. Until the person has chosen
-their own, Atoll refuses a role that this helper could not give. Give the person
+their own, Atoll hides roles that this helper could not give. Give the person
 a [new password](#give-somebody-a-new-password) yourself first.
 
 To take a role away, choose **Remove** with its name in the same menu.
