@@ -130,14 +130,16 @@ The player can check the answer with `/appeal status`.
 1. As an **Owner** or **Administrator**, open **Settings** → **Team** →
    **Staff and limits**.
 2. Choose a staff member other than yourself.
-3. Set **Rank (1 to 999)**. Use 1 for the default rank.
-4. Set **Longest mute or ban (hours)**.
-5. Under **Kinds**, type allowed actions, such as `warn, mute`. Other
+3. Set **Longest mute or ban (hours)**.
+4. Under **Kinds**, type allowed actions, such as `warn, mute`. Other
    choices are `kick`, `ban` and `confine`. Leaving it empty allows all kinds.
-6. Leave **May act on address ranges** off unless this person should be
+5. Leave **May act on address ranges** off unless this person should be
    able to ban a whole range of IP addresses.
-7. Choose **Review entry**.
-8. Check the limits and choose **Save staff entry**.
+6. Choose **Review entry**.
+7. Check the limits and choose **Save staff entry**.
+
+Studio keeps an existing rank and uses the role default for a new entry.
+You can see the rank under **Technical details**.
 
 [Staff directory](../architecture/cases.md#staff-directory) has all the rules.
 
