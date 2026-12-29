@@ -207,7 +207,7 @@ fn limestone(face: &Frame, x: i32, y: i32, ink: Ink) -> Ink {
         INDIGO_2 => 0,
         VIOLET_2 => 1,
         VIOLET_6 if fleck || x % 8 == 7 || y % 8 == 7 => 2,
-        VIOLET_17 => 4,
+        VIOLET_17 if fleck || x % 8 == 0 || y % 8 == 0 => 4,
         _ => 3,
     }]
 }
