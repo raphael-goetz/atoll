@@ -300,7 +300,7 @@ pub(crate) fn Headline() -> Element {
 /// No inline styles are needed, even for an installation below a project path.
 pub(crate) fn positions() -> String {
     let mut css = String::new();
-    for (name, _, _) in home::STAGE {
+    for (name, _, _, _) in home::STAGE {
         // Radios swap pictures in calm mode and in the standalone handout.
         css.push_str(&format!(
             ".stage:has(input[value={name}]:checked) [data-picture={name}],\n\

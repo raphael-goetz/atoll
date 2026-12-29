@@ -92,6 +92,21 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
             "title", "raise", "arena", "workshop", "map", "tern", "deep", "chart", "dawn"
         ]
     );
+    for (name, _, _, _) in crate::home::STAGE {
+        let target = if name == "title" { "raise" } else { name };
+        let caption = format!("caption-{name}");
+        assert_eq!(
+            home.matches(&format!("aria-describedby=\"{caption}\"")).count(),
+            2
+        );
+        let tag = home
+            .split("<a ")
+            .filter_map(|anchor| anchor.split_once('>'))
+            .map(|(tag, _)| tag)
+            .find(|tag| tag.contains(&format!("id=\"{caption}\"")))
+            .unwrap();
+        assert!(tag.contains(&format!("href=\"#{target}\"")));
+    }
     assert_eq!(home.matches("aria-live=\"polite\"").count(), 2);
     assert_eq!(home.matches("data-copy=\"").count(), 1);
     assert_eq!(home.matches("data-step=\"").count(), 6);

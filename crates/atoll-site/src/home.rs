@@ -16,21 +16,14 @@ use crate::{
 
 pub(crate) const PUMPKIN: &str = "https://github.com/Pumpkin-MC/Pumpkin";
 
-pub(crate) const STAGE: [(&str, &str, &str); 6] = [
-    (
-        "title",
-        "The network",
-        "One address takes players to every island.",
-    ),
-    (
-        "arena",
-        "Games",
-        "Change a rule and watch bots play a round.",
-    ),
-    ("workshop", "Items", "Give an ordinary item a new look."),
-    ("map", "Maps", "Lift the roof and look inside a build."),
-    ("tern", "Tern", "Ask for a draft and review the plan."),
-    ("deep", "Numbers", "See how one computer handled 200 bots."),
+// Scene, slot name, link to the live controls and link to the still example.
+pub(crate) const STAGE: [(&str, &str, &str, &str); 6] = [
+    ("title", "The network", "See what starts together", "See what starts together"),
+    ("arena", "Games", "Try the game", "See the games"),
+    ("workshop", "Items", "Paint an item", "See how items work"),
+    ("map", "Maps", "Explore the map", "See the map"),
+    ("tern", "Tern", "Try a conversation", "Read a conversation"),
+    ("deep", "Numbers", "Check the results", "Check the results"),
 ];
 
 pub(crate) fn home(publish: Option<&Publish>, single: bool) -> Element {
@@ -53,7 +46,7 @@ pub(crate) fn home(publish: Option<&Publish>, single: bool) -> Element {
     }
 }
 
-fn header(repo: &str) -> Element {
+fn sections() -> Element {
     let links = [
         ("arena", "Games"),
         ("studio", "Studio"),
@@ -62,13 +55,22 @@ fn header(repo: &str) -> Element {
         ("build", "Guide"),
     ];
     rsx! {
+        nav { class: "links", aria_label: "On this page",
+            for (id, name) in links { a { href: "#{id}", "{name}" } }
+        }
+    }
+}
+
+fn header(repo: &str) -> Element {
+    // Only the visible nav participates in keyboard order. On narrow screens
+    // it follows the button on a new line, even in browsers without reading-flow.
+    rsx! {
         header { class: "topbar",
             div { class: "wide",
                 Brand { home: "#title" }
-                nav { class: "links", aria_label: "On this page",
-                    for (id, name) in links { a { href: "#{id}", "{name}" } }
-                }
+                {sections()}
                 CodeLink { repo: repo.to_owned() }
+                {sections()}
             }
         }
     }
@@ -106,7 +108,7 @@ fn stage() -> Element {
         div { class: "stage", "data-stage-group": "", "data-now": "title",
             div { class: "frame",
                 div { class: "view hero", "data-view": "title", "data-stage": "", "data-side": "middle", "data-at": "play",
-                    for (name, _, _) in STAGE {
+                    for (name, _, _, _) in STAGE {
                         img { class: "still", "data-picture": name, src: "voyage/{name}-hero.png",
                             width: "400", height: "190", alt: "", aria_hidden: "true",
                             loading: if name == "title" { "eager" } else { "lazy" },
@@ -131,13 +133,13 @@ fn stage() -> Element {
             }
             div { class: "selector",
                 div { class: "belt panel", role: "group", aria_label: "Explore Atoll",
-                    for (i, (name, label, _)) in STAGE.into_iter().enumerate() {
+                    for (i, (name, label, _, _)) in STAGE.into_iter().enumerate() {
                         div { class: "slot",
-                            button { class: "live", "data-show": name, aria_label: label,
+                            button { class: "live", "data-show": name, aria_label: label, aria_describedby: "caption-{name}",
                                 aria_pressed: "{i == 0}", "aria-keyshortcuts": "{i + 1}",
                             }
                             input { class: "static", r#type: "radio", name: "picture", value: name,
-                                aria_label: label, checked: i == 0,
+                                aria_label: label, aria_describedby: "caption-{name}", checked: i == 0,
                             }
                             {items::item(name)}
                             span { class: "tip", aria_hidden: "true", "{i + 1} · {label}" }
@@ -145,8 +147,15 @@ fn stage() -> Element {
                     }
                 }
                 div { class: "captions panel",
-                    for (name, label, sentence) in STAGE {
-                        p { "data-caption": name, strong { "{label}" } "{sentence}" }
+                    for (name, label, action, still) in STAGE {
+                        p { "data-caption": name,
+                            strong { "{label}" }
+                            a { id: "caption-{name}", href: if name == "title" { "#raise".to_owned() } else { format!("#{name}") },
+                                span { class: "live", "{action}" }
+                                span { class: "static", "{still}" }
+                                Icon { glyph: Glyph::ArrowDown, size: 16 }
+                            }
+                        }
                     }
                 }
             }

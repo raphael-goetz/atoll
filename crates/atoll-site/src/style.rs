@@ -93,6 +93,7 @@ pub(crate) const CSS: &str = r#"
 .topbar .wide,.topbar .links { display:flex; flex-wrap:wrap; gap:24px; align-items:center }
 .topbar .wide { padding-block:8px 12px; min-height:72px }
 .topbar .links { margin-inline:24px auto }
+.topbar .links:last-child { display:none }
 .topbar .links a { color:var(--foam); font-weight:600; font-size:1rem; overflow-wrap:normal }
 .site .opening { padding-top:24px }
 .site .intro { display:grid; grid-template-columns:1.6fr 1fr; align-items:center; gap:24px; margin-bottom:20px }
@@ -124,9 +125,10 @@ pub(crate) const CSS: &str = r#"
 .tip { display:none; position:absolute; bottom:calc(100% + 16px); padding:8px 12px; background:var(--black);
   border:2px solid var(--border); width:max-content; pointer-events:none; z-index:3; color:var(--foam) }
 .slot:is(:hover,:focus-within) .tip { display:block }
-.site .captions { padding:12px 20px; width:380px; align-content:center }
+.site .captions { padding:8px 20px 12px; width:320px; align-content:center }
 .site .captions p { font-size:.9375rem; line-height:1.4 }
-.captions strong { display:block; font:400 1.875rem/.95 var(--font-display); color:var(--foam); margin-bottom:4px }
+.site .captions a { display:inline-flex; align-items:center; gap:8px; min-height:24px }
+.captions strong { display:block; font:400 1.875rem/.95 var(--font-display); color:var(--foam); margin-bottom:0 }
 [data-picture]:not(:first-child),[data-caption]:not(:first-child) { display:none }
 @supports selector(:has(input:checked)) {
   .site [data-picture],.site [data-caption] { display:none }
@@ -332,6 +334,8 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
 /* A root-relative container also responds to text-only zoom. */
 html { container:page / inline-size }
 @container page (width < 60rem) {
+  .site .topbar .links:not(:last-child) { display:none }
+  .site .topbar .links:last-child { display:flex }
   .site .topbar .links { order:1; width:100%; justify-content:space-between; margin:4px 0 0 }
   .site .topbar .brand { margin-right:auto }
   .site .pair,.site .intro { grid-template-columns:minmax(0,1fr) }
