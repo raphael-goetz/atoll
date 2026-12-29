@@ -2,7 +2,7 @@
 //! invitation has ended, or because they may come back. The text to hand over
 //! is the one of the invitation.
 use super::super::private;
-use super::{Account, Assignment, invite::Handover, rights, scope_name};
+use super::{Account, Assignment, invite::Handover, owner, rights, scope_name};
 use crate::{
     instances::{failure, read},
     workspace::Session,
@@ -289,7 +289,11 @@ pub(super) fn NewPassword(
                             } else {
                                 p { "The old password stops working, and {name} is signed out everywhere." }
                                 if !tokens.is_empty() {
-                                    p { "These tokens that {name} made for programs keep working: {tokens}. To end them too, disable the sign-in first and then enable it again." }
+                                    p {
+                                        "These tokens that {name} made for programs keep working: {tokens}. {name} can end them here in Studio, under “Tokens for programs”."
+                                        // Nobody can disable an owner.
+                                        if !owner(&person) { " To end them all now, disable the sign-in first and then enable it again." }
+                                    }
                                 }
                             }
                             if let Stage::Unsure(message) = stage() {

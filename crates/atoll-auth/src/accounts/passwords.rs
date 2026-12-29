@@ -190,11 +190,19 @@ impl Change<ChangePassword> for Service {
         if input.new_password == input.current_password {
             return Err(invalid("Choose a password that differs from the old one"));
         }
-        Ok(preview(
+        let tokens = credentials::active_tokens(state, id)?;
+        let mut plan = preview(
             id,
             password_version(state, id)?,
-            json!({"password":"yours", "ends_other_sessions":true}),
-        ))
+            json!({"password":"yours", "ends_other_sessions":true, "active_tokens":&tokens}),
+        );
+        if !tokens.is_empty() {
+            plan.impact.warnings.push(format!(
+                "{} You can end them in Studio under Settings, Team.",
+                still_work(&tokens, "of yours")
+            ));
+        }
+        Ok(plan)
     }
 
     fn apply(
@@ -225,6 +233,15 @@ impl Change<ChangePassword> for Service {
 
     fn target(output: &Issued) -> String {
         output.account_id.to_string()
+    }
+}
+
+/// "2 API tokens of yours keep working: backup, map."
+fn still_work(tokens: &[String], whose: &str) -> String {
+    let labels = tokens.join(", ");
+    match tokens.len() {
+        1 => format!("1 API token {whose} keeps working: {labels}."),
+        count => format!("{count} API tokens {whose} keep working: {labels}."),
     }
 }
 
@@ -344,9 +361,10 @@ impl Change<ResetPassword> for Service {
             json!({"password":"temporary", "works_for_days":DAYS, "ends_sessions":true, "active_tokens":&tokens}),
         );
         if !tokens.is_empty() {
-            plan.impact.warnings.push(
-                "Tokens that this person made for programs keep working. To end them as well, disable the sign-in first and then enable it again.".into(),
-            );
+            plan.impact.warnings.push(format!(
+                "{} This person can end them in Studio under Settings, Team. Disabling the sign-in ends them too, but an owner cannot be disabled.",
+                still_work(&tokens, "of this person")
+            ));
         }
         Ok(plan)
     }

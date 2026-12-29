@@ -212,6 +212,10 @@ async fn a_new_password_ends_sessions_at_once_and_leaves_tokens() {
     // A change that the old session has planned must not arrive afterwards.
     let own = choose(&password, &secret());
     let planned = f.plan(&ctx, "account.password.change", &own).await.unwrap();
+    assert_eq!(planned.impact.changes["active_tokens"], json!(["script"]));
+    let warning = &planned.impact.warnings[0];
+    assert!(warning.starts_with("1 API token of yours keeps working: script."));
+    assert!(warning.contains("Settings, Team"));
 
     let input = json!({"account_id":id, "password":secret()});
     let plan = f
@@ -219,7 +223,10 @@ async fn a_new_password_ends_sessions_at_once_and_leaves_tokens() {
         .await
         .unwrap();
     assert_eq!(plan.impact.changes["active_tokens"], json!(["script"]));
-    assert_eq!(plan.impact.warnings.len(), 1);
+    let [warning] = &plan.impact.warnings[..] else {
+        panic!("one warning");
+    };
+    assert!(warning.starts_with("1 API token of this person keeps working: script."));
     f.change(&f.owner, "account.password.reset", input)
         .await
         .unwrap();

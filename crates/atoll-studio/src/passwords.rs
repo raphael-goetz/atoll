@@ -73,13 +73,13 @@ fn refusal(error: &ApiError) -> String {
 }
 
 /// Keep the plan while its outcome is open: applying the same plan again
-/// finds out whether it was carried out.
+/// finds out whether it was carried out. Returns what the person should know.
 async fn send(
     client: &Client,
     old: &str,
     new: &str,
     mut kept: Signal<Option<Plan>>,
-) -> Result<(), ApiError> {
+) -> Result<String, ApiError> {
     let input = Input {
         current_password: old,
         new_password: new,
@@ -103,7 +103,7 @@ async fn send(
         // This plan is spent.
         other => {
             kept.set(None);
-            other.map(|_| ())
+            other.map(|_| plan.impact.warnings.join(" "))
         }
     }
 }
@@ -116,7 +116,8 @@ fn Form(
     old_label: String,
     submit: String,
     mut busy: Signal<bool>,
-    on_done: EventHandler<()>,
+    /// With what the person should know now, or an empty text.
+    on_done: EventHandler<String>,
     on_expired: EventHandler<()>,
     handle: Option<String>,
 ) -> Element {
@@ -150,7 +151,7 @@ fn Form(
             let refused = matches!(&result, Err(e) if e.code == ErrorCode::Unauthorized);
             unanswered.set(kept.peek().is_some() || was_unsure && refused);
             match result {
-                Ok(()) => on_done.call(()),
+                Ok(warnings) => on_done.call(warnings),
                 Err(error) if error.code == ErrorCode::Unauthorized => on_expired.call(()),
                 Err(error) if error.code == ErrorCode::RateLimited => {
                     if was_unsure {
@@ -215,7 +216,7 @@ pub(super) fn Choose(
 ) -> Element {
     let busy = use_signal(|| false);
     let mut leaving = use_signal(WriteState::default);
-    let done = move |()| {
+    let done = move |_: String| {
         auth::tell_other_tabs();
         on_done.call(());
     };
@@ -262,7 +263,7 @@ pub(super) fn ChangeOwn(
     client: Signal<Client>,
     handle: Option<String>,
     on_close: EventHandler<()>,
-    on_done: EventHandler<()>,
+    on_done: EventHandler<String>,
     on_expired: EventHandler<()>,
 ) -> Element {
     let busy = use_signal(|| false);

@@ -432,10 +432,11 @@ fn ScopedWorkspace(
         if changing_password() {
             crate::passwords::ChangeOwn { client: own, handle: handle.clone(), on_expired,
                 on_close: move |_| changing_password.set(false),
-                on_done: move |_| {
+                on_done: move |warnings: String| {
                     changing_password.set(false);
                     if let Some(feedback) = feedback {
-                        feedback.here("Your password has changed. You are signed out everywhere else.");
+                        let text = format!("Your password has changed. You are signed out everywhere else. {warnings}");
+                        feedback.here(text.trim_end());
                     }
                 } }
         }
