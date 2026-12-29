@@ -435,6 +435,10 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     // Reordering on refresh must never move a draft into another thread.
     let mut pinned = use_signal(|| None::<Target>);
     let nav = use_navigator();
+    let navigate = use_context::<atoll_ui::ShellNavigation>();
+    let composer = use_signal(|| (false, false));
+    let (writing, sending) = composer();
+    crate::kraken::use_edits(writing || sending, false);
     let mut list = if show() == "open" {
         workload.tickets
     } else {
@@ -486,12 +490,16 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
         _ => "The inbox is empty. Players write to you with /support in the game.",
     };
     let visible = rows.into_iter().skip(current * SIZE).take(SIZE);
+    let opened = initial.is_some();
     rsx! {
-        div { class: "players-inbox", "data-detail": if initial.is_some() { "open" } else { "list" },
+        crate::kraken::LeavePrompt { pending: sending, can_save: false, action: "", on_save: |_| {} }
+        div { class: "players-inbox", "data-detail": if opened { "open" } else { "list" },
             section { class: "ui-stack players-queue", aria_label: "Inbox",
                 Select { id: "inbox-show", label: "Show", value: show(), options: filters,
+                    disabled: writing || sending,
+                    hint: writing.then(|| "Send or clear your reply before changing filters.".to_owned()),
                     on_select: move |value| {
-                        if show() == value { return; }
+                        if writing || sending || show() == value { return; }
                         if let Some(i) = FILTERS.iter().position(|(id,_)| *id == value) {
                             atoll_ui::preferences::write("filter","inbox-show",i);
                         }
@@ -522,7 +530,7 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                     ul { class: "players-inbox-list", aria_label: "Inbox items",
                         for entry in visible {
                             InboxRow { key: "{entry.target.id()}", selected: selected == Some(entry.target),
-                                opened: initial.is_some(), owner: entry.owner(&accounts), entry }
+                                opened, owner: entry.owner(&accounts), entry }
                         }
                     }
                     if count > SIZE {
@@ -535,18 +543,24 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                     }
                 }
             }
-            div { class: if selected.is_none() && initial.is_none() { "players-inbox-figures" } else { "players-inbox-detail" },
-                if initial.is_some() {
+            div { class: if selected.is_none() && !opened { "players-inbox-figures" } else { "players-inbox-detail" },
+                if opened {
                     div { class: "players-inbox-back",
                         Button { id: "inbox-back", label: "Back to inbox", icon: atoll_ui::Glyph::ArrowLeft,
                             variant: ButtonVariant::Ghost, size: ControlSize::Small,
-                            on_press: move |_| { nav.push(Tab::Inbox.href(roster.network)); } }
+                            on_press: move |_| navigate.0.call(Tab::Inbox.href(roster.network)) }
                     }
                 }
                 match selected {
-                Some(Target::Conversation(id)) => rsx! { Conversation { key: "{id}", id: id.to_string(), changes } },
+                // Discard must also reset the composer if Back returns to
+                // the same conversation beside the list.
+                Some(Target::Conversation(id)) => rsx! {
+                    for ticket in [id] {
+                        Conversation { key: "{ticket}/{opened}", id: ticket.to_string(), changes, composer }
+                    }
+                },
                 Some(Target::Report(id)) => rsx! { timeline::Report { key: "{id}", id } },
-                None if initial.is_some() => rsx! { p { role: "alert", "This item is unavailable." } },
+                None if opened => rsx! { p { role: "alert", "This item is unavailable." } },
                 None => rsx! { super::InboxFigures {} },
                 }
             }
@@ -563,7 +577,7 @@ fn InboxRow(
     owner: Option<String>,
 ) -> Element {
     let roster = use_context::<Roster>();
-    let nav = use_navigator();
+    let navigate = use_context::<atoll_ui::ShellNavigation>();
     let target = entry.target;
     let name = roster
         .name(entry.player)
@@ -583,7 +597,7 @@ fn InboxRow(
             PlayerName { reference: entry.player }
             button { id: "open-{target.id()}", r#type: "button", aria_pressed: selected && opened, aria_label: label,
                 onclick: move |_| {
-                    nav.push(target.link(roster.network));
+                    navigate.0.call(target.link(roster.network));
                     if matches!(target, queue::Target::Conversation(_)) { focus(TITLE); }
                 },
                 span { class: "players-inbox-kind ui-caption", title: entry.kind,
@@ -650,7 +664,11 @@ fn status(ticket: &Ticket, accounts: &[Account], mine: bool) -> String {
 }
 
 #[component]
-fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
+fn Conversation(
+    id: String,
+    mut changes: Signal<u64>,
+    mut composer: Signal<(bool, bool)>,
+) -> Element {
     let session = use_context::<Session>();
     let client = session.client;
     let offers = |name: &str| session.catalog.read().iter().any(|op| op.name == name);
@@ -667,6 +685,17 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
     let mut loading = use_signal(|| false);
     let mut draft = use_signal(String::new);
     let mut sending = use_signal(|| false);
+    use_effect(move || {
+        let state = (!draft.read().is_empty(), sending());
+        if *composer.peek() != state {
+            composer.set(state);
+        }
+    });
+    use_drop(move || {
+        if let Ok(mut state) = composer.try_write() {
+            *state = (false, false);
+        }
+    });
     let mut unsent = use_signal(|| None::<String>);
     // Kept until the server answered, so that a retry is the same message.
     let mut key = use_signal(|| None::<OperationId>);

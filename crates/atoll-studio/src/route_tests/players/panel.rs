@@ -221,6 +221,17 @@ async fn both_inbox_addresses_keep_reports_and_conversations_in_one_queue() {
     assert!(html.contains("data-detail=\"list\""));
     assert!(!html.contains("inbox-back"));
     let report = first_id(&html, "open-case_");
+    interact(&mut dom, "support-reply", Some("Unsent answer"));
+    interact(&mut dom, &report, None);
+    let html = settle(&mut dom, "the unsent reply warning", |html| {
+        html.contains("kr-unsaved")
+    })
+    .await;
+    assert!(!ready(&html, "inbox-show"));
+    super::super::settings::press(&mut dom, "Cancel");
+    assert!(dioxus::ssr::render(&dom).contains("Unsent answer"));
+    interact(&mut dom, "support-reply", Some(""));
+    assert!(ready(&dioxus::ssr::render(&dom), "inbox-show"));
     interact(&mut dom, &report, None);
     let html = settle(&mut dom, "report decisions in the same inbox", |html| {
         html.contains(">Close report<")
