@@ -176,15 +176,19 @@ fn output(command: &mut Command) -> Result<String> {
     Ok(String::from_utf8(result.stdout)?.trim().to_owned())
 }
 
+fn host_platform(root: &Path) -> Result<String> {
+    output(Command::new(env!("CARGO")).arg("-vV").current_dir(root))?
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .map(str::to_owned)
+        .context("Cargo did not report its host")
+}
+
 pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
     // Cargo reports canonical manifest paths. Compare against the same form.
     let root = &fs::canonicalize(root)?;
     let source = Source::detect(root)?;
-    let host = output(Command::new("rustc").arg("-vV").current_dir(root))?
-        .lines()
-        .find_map(|line| line.strip_prefix("host: "))
-        .map(str::to_owned)
-        .context("rustc did not report its host")?;
+    let host = host_platform(root)?;
     let target = options.target.clone().unwrap_or_else(|| host.clone());
     let cross = target != host;
     let rustc = output(Command::new("rustc").arg("-V").current_dir(root))?;
@@ -223,7 +227,7 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
         "COPYING must hold the GPL-3.0 text"
     );
 
-    let dependencies = licenses(root, &target, &inventory, &mut files)?;
+    let dependencies = licenses(root, &host, &target, &inventory, &mut files)?;
     let lockfile = fs::read(root.join("Cargo.lock"))?;
     let sources = SourceDoc {
         version: &version,
@@ -595,6 +599,7 @@ struct Package {
 /// Build the license bundle and return the dependency list for the manifest.
 fn licenses(
     root: &Path,
+    host: &str,
     target: &str,
     inventory: &Inventory,
     files: &mut Files,
@@ -632,6 +637,8 @@ fn licenses(
                 .extend(consumers.iter().cloned());
         }
     }
+    // Build scripts and procedural macros use host libraries even when the
+    // release target is different.
     let metadata: Value = serde_json::from_str(&output(
         Command::new(env!("CARGO"))
             .args([
@@ -639,6 +646,8 @@ fn licenses(
                 "--locked",
                 "--format-version",
                 "1",
+                "--filter-platform",
+                host,
                 "--filter-platform",
                 target,
                 "--filter-platform",
@@ -995,6 +1004,7 @@ mod tests {
         let mut files = Files::default();
         let dependencies = licenses(
             &root,
+            &host_platform(&root)?,
             "x86_64-unknown-linux-gnu",
             &Inventory::load(&root)?,
             &mut files,
