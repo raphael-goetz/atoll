@@ -7,6 +7,8 @@
 pub(super) mod hologram;
 mod item;
 pub(super) mod npc;
+mod screen;
+mod sidebar;
 
 use atoll_content::rich_text::Template;
 use dioxus::prelude::*;
@@ -47,7 +49,7 @@ pub(super) struct Kind {
     pub technical: &'static [&'static str],
 }
 
-pub(super) const KINDS: &[Kind] = &[item::KIND, npc::KIND, hologram::KIND];
+pub(super) const KINDS: &[Kind] = &[item::KIND, npc::KIND, hologram::KIND, sidebar::KIND];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
 #[cfg(test)]
@@ -65,7 +67,6 @@ const WAITING: &[&str] = &[
     "atoll.sound_emitter",
     "atoll.scene",
     // The screen.
-    "atoll.sidebar",
     "atoll.tab_list",
     "atoll.message",
     "atoll.hud",
@@ -197,8 +198,12 @@ pub(super) fn text(words: &str) -> Value {
 
 /// Titles and names of the game are one line of at most 270 pixels.
 fn title(name: &str) -> String {
+    limited_title(name, 270)
+}
+
+fn limited_title(name: &str, width: usize) -> String {
     let mut name = name.trim().to_owned();
-    while too_wide(&literal(&name)) {
+    while exceeds(&literal(&name), width) {
         name.pop();
     }
     literal(name.trim())
@@ -206,12 +211,16 @@ fn title(name: &str) -> String {
 
 /// The width and the length that a name, a title or an answer can have.
 pub(super) fn too_wide(markup: &str) -> bool {
+    exceeds(markup, 270)
+}
+
+fn exceeds(markup: &str, width: usize) -> bool {
     let Ok(template) = Template::parse(markup) else {
         return false;
     };
     template
         .render(&super::controls::text::samples(&template))
-        .is_ok_and(|line| line.pixels > 270 || line.plain.encode_utf16().count() > 64)
+        .is_ok_and(|line| line.pixels > width || line.plain.encode_utf16().count() > 64)
 }
 
 /// A complete first version that the host accepts, made from a name alone.
@@ -242,6 +251,10 @@ pub(in crate::kraken) fn start(schema: &str, name: &str) -> Option<Value> {
             "hidden":false,"follow_viewer":true,"on_click":null,"placements":[]
         }),
         "atoll.message" => json!({"locales":locales,"placeholders":{},"text":words}),
+        "atoll.sidebar" => json!({
+            "locales":locales, "refresh_ticks":20, "title":text(&limited_title(name,192)),
+            "lines":[{"text":text("Players online: <online:int>")}]
+        }),
         _ => return None,
     })
 }
@@ -409,10 +422,10 @@ mod tests {
                         let item: atoll_content::Item = serde_json::from_value(payload).unwrap();
                         assert!(item.analyze().1.is_empty());
                     }
-                    "atoll.message" => {
-                        let message: atoll_kraken::builtin::Message =
-                            serde_json::from_value(payload).unwrap();
-                        assert!(!message.text.packaged.is_empty());
+                    "atoll.message" | "atoll.sidebar" => {
+                        BindingCatalog::default()
+                            .compile(&schema.id, &payload)
+                            .unwrap();
                     }
                     _ => {
                         let target = validation::Target {

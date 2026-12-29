@@ -66,7 +66,7 @@ pub(in crate::kraken::editor) fn language_name(code: &str) -> String {
 }
 
 /// What the game can fill in, in words.
-fn insert_name(name: &str) -> String {
+pub(in crate::kraken::editor) fn insert_name(name: &str) -> String {
     match name {
         "online" => "Players online".into(),
         "server_online" => "Players on this server".into(),
@@ -77,6 +77,8 @@ fn insert_name(name: &str) -> String {
         "time" => "The time".into(),
         "player" => "The player’s name".into(),
         "rank" => "The player’s rank".into(),
+        "spectator" => "The player is watching".into(),
+        "maintenance" => "Maintenance is on".into(),
         "queue_position" => "The player’s place in the queue".into(),
         name => crate::kraken::names::words(name),
     }

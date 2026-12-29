@@ -109,6 +109,7 @@ concat!(
 }
 "#,
     include!("editor/style.rs"),
+    include!("editor/kinds/screen_style.rs"),
     include!("review/style.rs"),
     include!("packs/style.rs"),
 )
