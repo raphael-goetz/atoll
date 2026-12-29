@@ -559,10 +559,7 @@ async fn a_report_is_closed_with_the_reason_that_was_typed() {
     job.host.server.abort();
 }
 
-#[tokio::test]
-async fn an_answer_to_an_appeal_takes_it_by_itself() {
-    use atoll_moderation::appeals;
-    let job = job().await;
+async fn ban_for_appeal(job: &Job) -> (String, atoll_types::moderation::SanctionId) {
     let moderator = member(
         &job.host.owner,
         &job.store,
@@ -582,13 +579,21 @@ async fn an_answer_to_an_appeal_takes_it_by_itself() {
         Some(604_800),
     );
     let issued = change(&moderator, "sanction.issue", issue).await;
+    (case, serde_json::from_value(issued["id"].clone()).unwrap())
+}
+
+#[tokio::test]
+async fn an_answer_to_an_appeal_takes_it_by_itself() {
+    use atoll_moderation::appeals;
+    let job = job().await;
+    let (case, sanction) = ban_for_appeal(&job).await;
     job.store
         .write(|tx| {
             Ok(appeals::file(
                 tx,
                 job.network,
                 job.player,
-                serde_json::from_value(issued["id"].clone()).unwrap(),
+                sanction,
                 "It was my brother",
                 appeals::Via::Game,
                 atoll_types::Timestamp::now(),
@@ -608,6 +613,9 @@ async fn an_answer_to_an_appeal_takes_it_by_itself() {
             && html.contains(">Take back the ban<")
     })
     .await;
+    interact(&mut dom, "appeal-outcome", Some("uphold"));
+    let form = dioxus::ssr::render(&dom);
+    assert!(!form.contains("appeal-allow-another") && !form.contains("with the code"));
     interact(&mut dom, "appeal-outcome", Some("lift"));
     interact(&mut dom, "appeal-reason", Some("Believable"));
     interact(&mut dom, "appeal-response", Some("Welcome back"));
@@ -635,5 +643,94 @@ async fn an_answer_to_an_appeal_takes_it_by_itself() {
     );
     let decided = job.decisions().await;
     assert_eq!(decided[0]["adjustments"].as_array().unwrap().len(), 1);
+    job.host.server.abort();
+}
+
+#[tokio::test]
+async fn a_moderator_can_invite_one_more_appeal_from_the_code_holder() {
+    use atoll_moderation::appeals::web::Issuer;
+    use atoll_types::Timestamp;
+
+    let job = job().await;
+    let (case, sanction) = ban_for_appeal(&job).await;
+    let issuer = Issuer::new(
+        job.store.clone(),
+        job.network,
+        [42; 32],
+        "https://example.org".into(),
+    );
+    let notice = issuer
+        .issue(job.player, sanction, Timestamp::now())
+        .unwrap()
+        .unwrap();
+    let (_, code) = notice.split_once("Code: ").unwrap();
+    let file = |statement: &str, attempt| {
+        job.store
+            .write(|tx| Ok(issuer.file(tx, code, statement, attempt, Timestamp::now())?))
+            .unwrap()
+    };
+    file("Please check the logs", 1);
+    job.host.applied();
+    let path = format!("/support?network={}&case={case}", job.network);
+    let mut dom = job.show(&job.host.owner, &path);
+    let html = settle(
+        &mut dom,
+        "the code notice in the inbox and the appeal",
+        |html| {
+            html.matches(">Sent on the web by someone with the code.<")
+                .count()
+                >= 2
+                && html.contains("Please check the logs")
+                && html.contains(">Keep the ban<")
+        },
+    )
+    .await;
+    assert!(!html.contains(code));
+    interact(&mut dom, "appeal-outcome", Some("reduce"));
+    interact(&mut dom, "appeal-allow-another", Some("true"));
+    interact(&mut dom, "appeal-outcome", Some("lift"));
+    assert!(!dioxus::ssr::render(&dom).contains("appeal-allow-another"));
+    interact(&mut dom, "appeal-outcome", Some("uphold"));
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.split('<').any(|part| {
+        part.split_once('>').is_some_and(|(tag, _)| {
+            tag.contains("id=\"appeal-allow-another\"") && tag.contains("aria-checked=\"false\"")
+        })
+    }));
+    interact(&mut dom, "appeal-allow-another", Some("true"));
+    interact(&mut dom, "appeal-reason", Some("Check the server time"));
+    interact(
+        &mut dom,
+        "appeal-response",
+        Some("Tell us when it happened"),
+    );
+    press(&mut dom, "appeal-decide").await;
+    settle(
+        &mut dom,
+        "the answer and permission for a second appeal",
+        |html| {
+            html.contains("Anyone with the code can read “Tell us when it happened”.")
+                && html.contains("The same code can be used to appeal once more.")
+        },
+    )
+    .await;
+    confirm(&mut dom);
+    settle(&mut dom, "the recorded permission", |html| {
+        html.contains("The team allowed one more appeal.") && !html.contains("appeal-decide")
+    })
+    .await;
+    let applied = job.host.applied();
+    assert_eq!(applied.len(), 2);
+    assert_eq!(applied[1].0, "moderation.appeal.decide");
+    assert_eq!(applied[1].1["allow_another"], true);
+    drop(dom);
+    file("Just before noon", 2);
+    let mut dom = job.show(&job.host.owner, &path);
+    settle(&mut dom, "the second appeal", |html| {
+        html.contains("Just before noon") && html.contains(">Keep the ban<")
+    })
+    .await;
+    interact(&mut dom, "appeal-outcome", Some("uphold"));
+    assert!(!dioxus::ssr::render(&dom).contains("appeal-allow-another"));
     job.host.server.abort();
 }

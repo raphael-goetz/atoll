@@ -9,7 +9,7 @@ use atoll_types::{
     players::PlayerRef,
 };
 use atoll_ui::{
-    Button, ButtonVariant, Choice, Modal, ModalKind, Select, TextField,
+    Button, ButtonVariant, Checkbox, Choice, Modal, ModalKind, Select, TextField,
     page::{CopyField, Details, Trouble, Waiting},
 };
 use dioxus::prelude::*;
@@ -38,6 +38,7 @@ const COMMENT: &str = "moderation.case.comment";
 const CLAIM: &str = "moderation.case.claim";
 const RESOLVE: &str = "moderation.case.resolve";
 const DECIDE: &str = "moderation.appeal.decide";
+pub(super) const CODE_NOTICE: &str = "Sent on the web by someone with the code.";
 
 #[derive(Clone, Deserialize)]
 pub(crate) struct View {
@@ -105,6 +106,7 @@ enum Kind {
     },
     AppealFiled {
         appeal: AppealId,
+        via: Option<String>,
     },
     AppealDecided {
         appeal: AppealId,
@@ -183,6 +185,21 @@ impl Case {
             .any(|e| matches!(e.kind, Kind::AppealFiled { .. }))
     }
 
+    /// Label the pending appeal, or the latest filing in a closed case.
+    pub(super) fn sent_with_code(&self) -> bool {
+        let pending = self.pending();
+        self.timeline
+            .iter()
+            .rev()
+            .find_map(|event| match &event.kind {
+                Kind::AppealFiled { appeal, via } if pending.is_none_or(|id| id == *appeal) => {
+                    Some(via.as_deref() == Some("code"))
+                }
+                _ => None,
+            })
+            .unwrap_or(false)
+    }
+
     pub(super) fn updated_at(&self) -> Timestamp {
         self.timeline
             .last()
@@ -200,7 +217,7 @@ impl Case {
 
     fn pending_entry(&self) -> Option<(AppealId, Timestamp)> {
         self.timeline.iter().rev().find_map(|event| {
-            let Kind::AppealFiled {appeal} = event.kind else { return None };
+            let Kind::AppealFiled {appeal, ..} = event.kind else { return None };
             (!self.timeline.iter().any(|e| matches!(e.kind,
                 Kind::AppealDecided {appeal:id} | Kind::AppealSettledByErasure {appeal:id} if appeal == id
             ))).then_some((appeal, event.at))
@@ -346,7 +363,7 @@ fn event_line(event: &Event, staff: &[Account]) -> Element {
         Kind::EvidenceErased {} => rsx! { "Evidence removed" },
         Kind::Claimed { by } => rsx! { "{who(by)} took this" },
         Kind::Reassigned { by } => rsx! { "Passed on by {who(by)}" },
-        Kind::AppealFiled { appeal } => rsx! { AppealText { id: *appeal } },
+        Kind::AppealFiled { appeal, .. } => rsx! { AppealText { id: *appeal } },
         Kind::AppealDecided { .. } => rsx! { "Appeal decided" },
         Kind::AppealSettledByErasure { .. } => rsx! { "Appeal closed after data erasure" },
     };
@@ -443,6 +460,9 @@ pub(super) fn Report(id: CaseId) -> Element {
 #[derive(Clone, Deserialize)]
 struct Appeal {
     sanction: atoll_types::moderation::SanctionId,
+    via: Option<String>,
+    #[serde(default)]
+    second_web_appeal: bool,
     /// Who may not decide it, because the decision was theirs.
     #[serde(default)]
     excluded: Vec<AccountId>,
@@ -453,6 +473,8 @@ struct Appeal {
 struct Verdict {
     outcome: Value,
     response: String,
+    #[serde(default)]
+    allow_another: bool,
 }
 
 #[component]
@@ -475,6 +497,9 @@ fn AppealText(id: AppealId) -> Element {
             None => rsx! { Waiting { what: "the appeal" } },
             Some(Err(_)) => rsx! { Button { label: "Try loading the appeal again", on_press: move |_| appeal.restart() } },
             Some(Ok(a)) => rsx! {
+                if a.via.as_deref() == Some("code") {
+                    p { class: "ui-caption", "{CODE_NOTICE}" }
+                }
                 p { "{a.statement}" }
                 if let Some(verdict) = &a.verdict {
                     p { strong {
@@ -482,6 +507,9 @@ fn AppealText(id: AppealId) -> Element {
                         else if verdict.outcome == "uphold" { "Nothing changed" }
                         else { "Shortened" }
                     } " · {verdict.response}" }
+                    if verdict.allow_another {
+                        p { class: "ui-caption", "The team allowed one more appeal." }
+                    }
                 }
             },
         }
@@ -594,7 +622,7 @@ fn Answer(
             {warning(delay, "earlier decisions")}
             {owner}
             if can(DECIDE) && can(CLAIM) {
-                AppealDecision { appeal, decision, name, own, past: data.map(|record| record.past.clone()).unwrap_or_default() }
+                AppealDecision { key: "{appeal}", appeal, decision, name, own, past: data.map(|record| record.past.clone()).unwrap_or_default() }
             } else {
                 p { "Somebody with the right to decide appeals has to answer this." }
             }
@@ -838,7 +866,7 @@ fn AppealDecision(
 ) -> Element {
     let workspace = use_context::<Session>();
     let mut changes = use_context::<Workload>().changes;
-    let (filed, _) = use_kept(move || async move {
+    let (mut filing, _) = use_kept(move || async move {
         read::<Appeal>(
             &(workspace.client)(),
             "moderation.appeal.get",
@@ -849,17 +877,25 @@ fn AppealDecision(
     let mut choice = use_signal(String::new);
     let mut reason = use_signal(String::new);
     let mut reply = use_signal(String::new);
+    let mut allow_another = use_signal(|| false);
     let mut length = use_signal(|| "600".to_owned());
     let mut asked = use_signal(|| None::<(Proposal, String, Option<Steps>)>);
-    let filed = filed.read();
-    let filed = filed.as_ref().and_then(|found| found.as_ref().ok());
-    let about = filed.and_then(|filed| past.iter().find(|past| past.id == filed.sanction));
-    if filed.is_some_and(|filed| {
-        filed
-            .excluded
-            .iter()
-            .any(|account| Some(account.to_string()) == own)
-    }) {
+    let current = filing.read();
+    let filed = match &*current {
+        None => return rsx! { Waiting { what: "your options" } },
+        Some(Err(_)) => {
+            return rsx! {
+                Button { label: "Try loading your options again", on_press: move |_| filing.restart() }
+            };
+        }
+        Some(Ok(filed)) => filed,
+    };
+    let about = past.iter().find(|past| past.id == filed.sanction);
+    if filed
+        .excluded
+        .iter()
+        .any(|account| Some(account.to_string()) == own)
+    {
         return rsx! {
             p { "You decided this yourself, so somebody else from the team has to answer the appeal." }
         };
@@ -884,6 +920,9 @@ fn AppealDecision(
         || (None, "Answer the appeal".to_owned()),
         |(value, title)| (Some(value), title),
     );
+    let code = filed.via.as_deref() == Some("code");
+    let may_allow =
+        code && !filed.second_web_appeal && matches!(choice().as_str(), "uphold" | "reduce");
     let missing = outcome.is_none() || reason().trim().is_empty() || reply().trim().is_empty();
     let ask = {
         let button = button.clone();
@@ -893,8 +932,17 @@ fn AppealDecision(
             let response = reply().trim().to_owned();
             let mut scope = workspace.scope();
             scope.target = format!("{button}?");
-            let decide = json!({"id":appeal,"expected_revision":decision.revision,"outcome":outcome,
+            let mut decide = json!({"id":appeal,"expected_revision":decision.revision,"outcome":outcome,
                 "reason":reason().trim(),"response":response});
+            let mut explanation = if code {
+                format!("Anyone with the code can read “{response}”. This appeal moves to Done.")
+            } else {
+                format!("{name} reads: “{response}”. The appeal is answered and stays under Done.")
+            };
+            if may_allow && allow_another() {
+                decide["allow_another"] = json!(true);
+                explanation.push_str(" The same code can be used to appeal once more.");
+            }
             let (operation, input, steps) = if decision.open {
                 (
                     CLAIM,
@@ -912,7 +960,7 @@ fn AppealDecision(
                     scope,
                     destructive: true,
                 },
-                format!("{name} reads: “{response}”. The appeal is answered and stays under Done."),
+                explanation,
                 steps,
             )));
         }
@@ -920,13 +968,22 @@ fn AppealDecision(
     rsx! {
         div { class: "ui-stack",
             Select { id: "appeal-outcome", label: "Your answer", value: choice(), options: choices,
-                on_select: move |v| choice.set(v) }
+                on_select: move |v| {
+                    allow_another.set(false);
+                    choice.set(v);
+                } }
             if choice() == "reduce" {
                 Select { id: "appeal-length", label: "Time left from now", value: span, options: lengths,
                     on_select: move |v| length.set(v) }
             }
             TextField { id: "appeal-reason", label: "Why (only the team sees it)", value: reason(), on_edit: move |v| reason.set(v) }
-            TextField { id: "appeal-response", label: "Answer to the player", value: reply(), on_edit: move |v| reply.set(v) }
+            TextField { id: "appeal-response", label: "Answer to the player", value: reply(),
+                hint: code.then(|| "Anyone with the code can read this. Leave out names and team notes.".to_owned()),
+                on_edit: move |v| reply.set(v) }
+            if may_allow {
+                Checkbox { id: "appeal-allow-another", label: "Allow one more appeal with this code",
+                    checked: allow_another(), on_toggle: move |value| allow_another.set(value) }
+            }
             Button { id: "appeal-decide", label: button, variant: ButtonVariant::Secondary,
                 disabled: missing || !workspace.connected() || asked.read().is_some(), on_press: ask }
             if let Some((proposal, explanation, steps)) = asked() {
@@ -977,13 +1034,14 @@ mod tests {
             "priority":"normal","created_at":created,"evidence":[],"timeline":[
                 event(json!({"appeal_filed":{"appeal":one}})),
                 event(json!({"appeal_decided":{"appeal":one}})),
-                event(json!({"appeal_filed":{"appeal":two}})),
-                event(json!({"appeal_filed":{"appeal":three}})),
+                event(json!({"appeal_filed":{"appeal":two,"via":"code"}})),
+                event(json!({"appeal_filed":{"appeal":three,"via":"game"}})),
                 event(json!({"appeal_settled_by_erasure":{"appeal":three}})),
             ]
         }))
         .unwrap();
         assert_eq!(case.pending(), Some(two));
+        assert!(case.sent_with_code());
         assert!(case.is_appeal());
         assert_eq!(case.waiting_since(), at);
         assert_eq!(case.updated_at(), at);
@@ -993,6 +1051,7 @@ mod tests {
             kind: Kind::AppealDecided { appeal: two },
         });
         assert!(case.pending().is_none());
+        assert!(!case.sent_with_code());
         assert_eq!(case.waiting_since(), created);
     }
 

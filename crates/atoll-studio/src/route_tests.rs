@@ -142,6 +142,7 @@ pub(crate) fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
                     "report-length",
                     "appeal-length",
                     "appeal-outcome",
+                    "appeal-allow-another",
                     "inbox-show",
                 ]
                 .contains(&id)
