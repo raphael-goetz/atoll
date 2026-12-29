@@ -76,6 +76,18 @@ pub(crate) fn erase(tx: &mut WriteTx, id: AccountId, replay: bool) -> Result<(),
         }
         tx.delete(ACCOUNTS, &id, Some(row.version))?;
     }
+    // Keep the password temporary after its issuer is gone.
+    let mut invitations = Vec::new();
+    tx.visit(ACCOUNTS, |other, mut row| {
+        if row.value.password_made_by == Some(id) {
+            row.value.password_made_by = None;
+            invitations.push((other, row));
+        }
+        Ok(())
+    })?;
+    for (other, row) in invitations {
+        tx.put(ACCOUNTS, &other, &row.value, Some(row.version))?;
+    }
     if let Some(mut directory) = tx.get(DIRECTORY, &())?
         && directory.value.contains(&id)
     {
@@ -91,4 +103,32 @@ pub(crate) fn preview(tx: &impl ReadTransaction, now: Timestamp) -> Result<usize
 
 pub(crate) fn retain(tx: &mut WriteTx, now: Timestamp) -> Result<usize, ApiError> {
     Sessions.retain(tx, now)
+}
+
+#[test]
+fn erasing_the_inviter_keeps_the_password_temporary() -> atoll_store::Result<()> {
+    use super::{create, passwords};
+    use atoll_store::{Storage, Store};
+
+    for replay in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        store.write(|tx| {
+            let maker = create(tx, "issuer", "Issuer", "", vec![], None)?;
+            let now = Timestamp::now();
+            let until = now.checked_add(std::time::Duration::from_secs(3600)).unwrap();
+            let temp = passwords::Temporary { maker, until };
+            let id = create(tx, "invitee", "Invitee", "", vec![], Some(temp))?;
+            erase(tx, maker, replay)?;
+            let row = tx.get(ACCOUNTS, &id)?.unwrap().value;
+            assert_eq!(row.password_made_by, None);
+            assert_eq!(row.password_expires_at, Some(until));
+            assert!(passwords::usable(&row, now));
+            assert!(!passwords::usable(&row, until));
+            let role = crate::roles::role(tx, "viewer")?;
+            assert!(passwords::check_maker(tx, &row, &role, None).is_err());
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
