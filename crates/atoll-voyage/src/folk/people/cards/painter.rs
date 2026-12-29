@@ -9,8 +9,8 @@ impl Actor<'_> {
         let tick = cycle(self.t, 6., 96);
         let n = tick % 48;
         let step = match n {
-            0..=14 | 45.. => 8,
-            15..=18 => (18 - n) as i32 * 2,
+            0..=13 | 45.. => 10,
+            14..=18 => (18 - n) as i32 * 2,
             41..=44 => (n - 40) as i32 * 2,
             _ => 0,
         };
@@ -26,7 +26,7 @@ impl Actor<'_> {
         self.easel(night, pass, tap);
         self.x -= step;
         let stride = match n {
-            15..=18 => 1,
+            14..=18 => 1,
             41..=44 => -1,
             _ => 0,
         };
@@ -123,7 +123,7 @@ impl Actor<'_> {
         self.cube(37, -45, 13, 5, honey);
         self.rect(42, -44, 3, 3, WOOD_2);
         self.dot(43, -44, GOLD_3);
-        self.cube(22, -14, 42, 5, honey);
+        self.cube(23, -14, 41, 5, honey);
         self.rect(24, -12, 38, 2, WOOD_3);
         self.rect(54, -14, 5, 2, PINK_7);
         self.rect(55, -13, 2, 4, PINK_7);
