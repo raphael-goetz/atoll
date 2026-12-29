@@ -34,6 +34,16 @@ pub(crate) fn mix(a: i32, b: i32, p: f32) -> i32 {
     lerp(a as f32, b as f32, p).round() as i32
 }
 
+// Shorter panoramas lose whole courses of timber, preserving the size of
+// the moving stone and the sill height of the cottage.
+fn mast(h: i32) -> i32 {
+    match h {
+        ..=143 => 48,
+        144..=155 => 56,
+        _ => 64,
+    }
+}
+
 impl View {
     pub(super) fn from_input(w: i32, h: i32, input: &Input, dawn: bool, drift: Point) -> Self {
         let t = if input.calm { 0.0 } else { input.time };
@@ -95,7 +105,11 @@ impl View {
                 ),
                 yard: (
                     w * 67 / 100 + dx / 2,
-                    sky + if h < 170 { 69 } else { 78 } + dy / 2,
+                    if h < 170 {
+                        sky + mast(h) + 3 + dy / 4
+                    } else {
+                        sky + 78 + dy / 2
+                    },
                 ),
                 drift: (dx, dy),
             };
@@ -174,6 +188,9 @@ impl View {
     }
     pub(super) fn low_roof(&self) -> bool {
         (self.panorama() || self.phone()) && self.h < 170
+    }
+    pub(super) fn mast_height(&self) -> i32 {
+        if self.panorama() { mast(self.h) } else { 64 }
     }
     pub(super) fn small_boat(&self) -> bool {
         self.small() || self.phone() || (self.panorama() && self.w < 460)

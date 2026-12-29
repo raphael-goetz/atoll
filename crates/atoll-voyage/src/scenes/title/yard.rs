@@ -39,7 +39,7 @@ pub(super) fn draw(f: &mut Frame, v: &View, evening: f32) {
         ..Look::default()
     };
     blocks::build(f, SHORE, x - 60, y + 16, S, &look);
-    let crown = if v.low_roof() { 64 } else { 72 };
+    let crown = if v.low_roof() { v.mast_height() } else { 72 };
     orchard(f, t, x + 4, y - crown, &look);
     blocks::build(
         f,
@@ -64,7 +64,7 @@ pub(super) fn draw(f: &mut Frame, v: &View, evening: f32) {
         stall(f, x - 20, y, true, &look);
         stall(f, x + 36, y, false, &look);
     } else {
-        crane::draw(f, t, x, y, &look);
+        crane::draw(f, t, x, y, v.mast_height(), &look);
         blocks::build(f, &["C"], x - 4, y, S, &look);
     }
     chimney(f, t, x + 48, y - 40, dawn);

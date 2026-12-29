@@ -62,8 +62,20 @@ pub(super) fn arena(f: &mut Frame, v: &View) {
         f.rect(x - 2, y - 5, 2, 5, GOLD_3 | GLOW);
     }
     f.lamp(x, y - 3, 13, (lit * 202.) as u8);
-    lagoon::mirror(f, v, (x, y + 8), 64, 23);
-    lagoon::shine(f, v, (x, y + 8), 4, (27. * lit) as i32, Light::Lamp);
+    let depth = if v.panorama() {
+        (v.h - 40 - (y + 8)).clamp(0, 27)
+    } else {
+        27
+    };
+    lagoon::mirror(f, v, (x, y + 8), 64, depth.min(23));
+    lagoon::shine(
+        f,
+        v,
+        (x, y + 8),
+        4,
+        (depth as f32 * lit) as i32,
+        Light::Lamp,
+    );
     for (dx, base, shade, rim) in [(-16, RED_4, RED_2, RED_8), (16, BLUE_15, BLUE_8, BLUE_19)] {
         let pole = x + dx;
         f.rect(pole, y - 34, 1, 14, PINK_1);

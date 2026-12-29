@@ -147,8 +147,9 @@ fn the_skyline_and_skiff_clear_the_page_overlays() {
                     if v.phone() {
                         assert!(y + 1 < h - 36);
                     } else {
-                        let tree = if v.low_roof() { 64 } else { 72 };
-                        assert!(v.yard.1 - tree.max(65) >= top);
+                        let tree = if v.low_roof() { v.mast_height() } else { 72 };
+                        assert!(v.yard.1 - tree.max(v.mast_height() + 1) >= top);
+                        assert!(v.yard.1 + 16 <= h - 36);
                         assert!(x - 37 > w / 2 + 60);
                         assert!((y + 2) * 100 < h * 86);
                     }

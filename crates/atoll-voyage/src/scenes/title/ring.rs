@@ -211,8 +211,8 @@ fn landing(f: &mut Frame, v: &View) {
     let (wx, wy) = v.yard;
     let end = (gx + 64).min(v.w / 2 - 78);
     if v.h < 166 {
-        crossing(f, (gx + 40, gy + 4), (gx + 72, gy + 4), 8);
-        walk(f, v, gx + 46, gx + 68, gy + 4, 7);
+        crossing(f, (gx + 40, gy), (gx + 72, gy), 8);
+        keeper(f, v, gx + 47, gx + 65, gy);
         return;
     }
     let y = gy + 24 + v.drift.1 / 2;
