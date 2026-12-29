@@ -1,89 +1,105 @@
-//! Windows and the luminous gate are painted after the masonry.
+//! The same stonework at both ends of the crossing.
 use super::{
-    camera::{Point, View},
+    camera::View,
     lagoon::{self, Light},
     yard,
 };
-use crate::art::title;
+use crate::world::blocks::{self, Look};
 use atoll_tide::{
-    Frame, GLOW, How, Ink,
+    Frame, GLOW,
     ease::{span, wave},
     ink::*,
 };
 
+const HEADLAND: &[&str] = &["gggggggggggggg", " mscbcmsbccsm "];
+const LIGHTHOUSE: &[&str] = &[
+    "   uuu",
+    "  fGGGf",
+    "  uuuuu",
+    "   wow",
+    "   uuu  qqqq",
+    "   www  qPPq",
+    " LuuEuu qPPq",
+    "L*wwDww qPPq*",
+];
+
+const CITADEL: &[&str] = &[
+    "   v v     v v",
+    "   vvv     vvv",
+    "   vuv b b vuv",
+    " v vovvvvvvvov v",
+    " vvvuvvbwbvvuvvv",
+    " bbbvbbbobbbvbbb",
+    "ggggggggggggggggg",
+    " mbcmsbmbmcsbmbm",
+];
+
 pub(super) fn arena(f: &mut Frame, v: &View) {
+    if v.small && v.w < 176 {
+        return;
+    }
     let (x, y) = v.castle;
     let lit = span(v.open, 0.52, 0.62);
-    let muted = unlit();
-    f.draw_with(
-        &title::CITADEL,
-        x,
-        y + 5,
-        &How {
-            swap: (lit < 0.5).then_some(&muted),
-            ..How::default()
-        },
-    );
-    f.lamp(x, y - 4, 10, (lit * 176.0) as u8);
-    lagoon::mirror(f, v, (x, y + 6), 64, 25);
-    if lit > 0.0 {
-        lagoon::shine(f, v, (x, y + 6), 4, (27.0 * lit) as i32, Light::Lamp);
-    }
-    for (dx, base, shade, rim) in [(-11, RED_4, RED_2, RED_8), (12, BLUE_15, BLUE_8, BLUE_19)] {
+    let look = Look {
+        time: v.t,
+        lit: lit > 0.5,
+        ..Look::default()
+    };
+    blocks::build(f, CITADEL, x - 34, y + 8, 4, &look);
+    blocks::cast_with(f, CITADEL, x - 34, y + 8, 4, &look);
+    f.lamp(x, y - 3, 10, (lit * 170.) as u8);
+    lagoon::mirror(f, v, (x, y + 8), 64, 23);
+    lagoon::shine(f, v, (x, y + 8), 4, (27. * lit) as i32, Light::Lamp);
+    for (dx, base, shade, rim) in [(-16, RED_4, RED_2, RED_8), (16, BLUE_15, BLUE_8, BLUE_19)] {
         let pole = x + dx;
-        f.rect(pole, y - 28, 1, 11, PINK_1);
-        f.set(pole, y - 29, GOLD_2);
-        for i in 1..=11 {
-            let gust = wave(v.t - i as f32 * 0.066 + dx as f32, 1.58);
-            let top = y - 28 + (gust * i as f32 * 0.15).round() as i32 + i / 7;
-            let height = if i < 7 { 5 } else { 10 - i / 2 - 2 };
+        f.rect(pole, y - 34, 1, 14, PINK_1);
+        f.rect(pole - 1, y - 36, 3, 2, GOLD_2 | GLOW);
+        for i in 0..4 {
+            let gust = wave(v.t - i as f32 * 0.19 + dx as f32, 1.58);
+            let top = y - 34 + (gust * i as f32 * 0.59).round() as i32 + i / 2;
+            let u = pole + 1 + i * 3;
             f.rect(
-                pole + i,
+                u,
                 top,
-                1,
-                height,
+                3,
+                if i == 3 { 3 } else { 6 },
                 if gust > 0.52 { shade } else { base },
             );
-            f.set(pole + i, top, rim);
+            f.rect(u, top, 3, 1, rim);
         }
     }
 }
 
-fn unlit() -> [Ink; 256] {
-    std::array::from_fn(|i| match i as Ink {
-        GOLD_1..=GOLD_3 | ORANGE_2 | ORANGE_3 => INDIGO_2,
-        _ => i as Ink,
-    })
-}
-
 pub(super) fn workshop(f: &mut Frame, v: &View) {
+    if !v.wide {
+        return;
+    }
     let (x, y) = v.yard;
     let lights = span(v.open, 0.61, 0.93);
     yard::draw(f, v.t, x, y, v.dawn, lights);
-    lagoon::mirror(f, v, (x, y + 12), 128, 42);
-    for (i, dx) in [4, 16, 32, 41].into_iter().enumerate() {
+    lagoon::mirror(f, v, (x, y + 16), 114, 42);
+    let offsets = if v.dawn {
+        [-48, -32, -8, 48]
+    } else {
+        [8, 24, 40, 48]
+    };
+    for (i, dx) in offsets.into_iter().enumerate() {
         let extent = span(lights, i as f32 * 0.25, i as f32 * 0.25 + 0.22);
         lagoon::shine(
             f,
             v,
-            (x + dx, y + 12),
+            (x + dx, y + 16),
             4,
             ((19 + i * 4) as f32 * extent) as i32,
             Light::Lamp,
         );
     }
-    if v.dawn {
-        lagoon::shine(f, v, (x - 32, y + 12), 5, 32, Light::Lamp);
-    }
 }
 
 pub(super) fn lighthouse(f: &mut Frame, v: &View, answer: f32) {
     let (x, y) = v.gate;
-    let (sprite, bottom) = if v.close {
-        (&title::HEADLAND, y + 16)
-    } else {
-        (&title::BEACON, y + 11)
-    };
+    let s = v.block();
+    let bottom = y + 2 * s;
     let lamp = span(v.open, 0.29, 0.36);
     let energy = span(v.open, 0.40, 0.68);
     let (lx, ly) = v.beacon();
@@ -102,83 +118,106 @@ pub(super) fn lighthouse(f: &mut Frame, v: &View, answer: f32) {
             ly,
             direction,
             0.11,
-            (turn.abs() * 123.0) as i32,
+            (turn.abs() * s as f32 * 17.0) as i32,
             (lamp * 171.0) as u8,
         );
     }
-    let muted = unlit();
-    f.draw_with(
-        sprite,
-        x,
-        bottom,
-        &How {
-            swap: (lamp < 0.5).then_some(&muted),
-            ..How::default()
-        },
-    );
-    if lamp > 0.0 {
-        let peak = flare.max(answer);
-        let glint = lx + (turn * 4.0).round() as i32;
-        f.lamp(
-            glint,
-            ly,
-            16 + (peak * 14.0) as i32,
-            (lamp * (180.0 + peak * 74.0)) as u8,
-        );
-        f.rect(glint, ly - 1, 2, 3, GOLD_3 | GLOW);
-        if peak > 0.36 {
-            let extent = (peak * 12.0) as i32;
-            f.line(lx - extent, ly, lx + extent, ly, GOLD_3 | GLOW);
-            f.disc(lx, ly, (peak * 3.0) as i32, WHITE_2 | GLOW);
-        }
-    }
-    let (gx, gy) = v.portal();
-    magic(f, v, (gx, gy), energy);
-    lagoon::mirror(
-        f,
-        v,
-        (x, bottom + 1),
-        sprite.w() - 2,
-        if v.close { 64 } else { 43 },
-    );
+    let look = Look {
+        time: v.t,
+        lit: lamp > 0.5,
+        ..Look::default()
+    };
+    let left = x - 7 * s;
+    blocks::build(f, HEADLAND, left, bottom, s, &look);
+    blocks::build(f, LIGHTHOUSE, left, y, s, &look);
+    blocks::cast_with(f, LIGHTHOUSE, left, y, s, &look);
+    lantern(f, v, lamp, turn, flare.max(answer));
+    let (gx, _) = v.portal();
+    magic(f, v, energy);
+    lagoon::mirror(f, v, (x, bottom), 13 * s, 6 * s);
     lagoon::shine(
         f,
         v,
-        (lx + 2, bottom + 1),
-        6,
-        ((59.0 + 30.0 * answer) * lamp) as i32,
+        (lx + 1, bottom),
+        s * 3 / 4,
+        ((7. + 4. * answer) * s as f32 * lamp) as i32,
         Light::Lamp,
     );
     lagoon::shine(
         f,
         v,
-        (gx, bottom + 1),
-        8,
+        (gx, bottom),
+        s,
         ((v.h - bottom) as f32 * energy * 0.89) as i32,
         Light::Gate,
     );
 }
 
-fn magic(f: &mut Frame, v: &View, (x, y): Point, energy: f32) {
-    let (rx, ry) = if v.close { (10, 16) } else { (7, 11) };
-    let pulse = wave(v.t, 3.8);
-    for dy in -ry..=ry {
-        let ny = dy as f32 / ry as f32;
-        let half = if ny < -0.37 {
-            (rx as f32 * (1.0 - ((ny + 0.37) / 0.67).powi(2)).sqrt()).round() as i32
+fn lantern(f: &mut Frame, v: &View, lamp: f32, turn: f32, peak: f32) {
+    let (x, y) = v.beacon();
+    let s = v.block();
+    let left = x - 3 * s / 2;
+    f.rect(x - 1, y - s * 2, 2, s, INDIGO_1);
+    f.rect(x - 1, y - s * 2 - 1, 2, 2, GOLD_3 | GLOW);
+    f.rect(left - 2, y - s / 2 - 2, s * 3 + 4, 2, INDIGO_1);
+    f.rect(left - 2, y + s / 2, s * 3 + 4, 2, INDIGO_1);
+    f.rect(
+        left,
+        y - s / 2,
+        s * 3,
+        s,
+        if lamp > 0.0 {
+            ORANGE_2 | GLOW
         } else {
-            rx
-        };
-        for dx in -half..half {
-            let nx = (dx as f32 + 0.5) / rx as f32;
-            let distance = (nx * nx + ny * ny).sqrt();
-            let phase = ny.atan2(nx) * 2.0 + distance * 10.0 + v.t * 2.7;
+            INDIGO_3
+        },
+    );
+    if lamp > 0.0 {
+        let glint = x + (turn * s as f32).round() as i32;
+        f.rect(left + 1, y - s / 2 + 1, s * 3 - 2, s - 2, GOLD_2 | GLOW);
+        f.rect(glint - s / 4, y - s / 2, s / 2, s, WHITE_2 | GLOW);
+        f.lamp(
+            glint,
+            y,
+            (s as f32 * (2.5 + peak * 1.6)) as i32,
+            (lamp * (177. + peak * 77.)) as u8,
+        );
+        if peak > 0.36 {
+            let ray = (peak * s as f32 * 2.7) as i32;
+            f.rect(x - ray, y, ray * 2, 1, GOLD_3 | GLOW);
+            f.rect(x - 1, y - ray / 2, 2, ray, WHITE_2 | GLOW);
+        }
+    }
+    for i in 0..4 {
+        f.rect(
+            left + i * s - 1,
+            y - s / 2,
+            if i == 0 || i == 3 { 2 } else { 1 },
+            s,
+            RED_1,
+        );
+    }
+}
+
+fn magic(f: &mut Frame, v: &View, energy: f32) {
+    let (x, y) = v.portal();
+    let s = v.block();
+    let half = 3 * s / 2;
+    let pulse = wave(v.t, 3.8);
+    // One vortex winds through all six cells. Use square radii so the
+    // corners of the portal, including the lowest row, carry the current.
+    for dy in -half..half {
+        let ny = (dy as f32 + 0.5) / half as f32;
+        for dx in -s..s {
+            let nx = (dx as f32 + 0.5) / s as f32;
+            let distance = nx.abs().max(ny.abs());
+            let phase = ny.atan2(nx) + distance * 12.0 + v.t * 2.7;
             let light = phase.sin() + 0.22 * pulse;
-            let ink = if distance > energy * 1.52 {
+            let ink = if distance > energy * 1.1 {
                 INDIGO_4
-            } else if distance > energy * 1.52 - 0.09 || distance < 0.11 {
+            } else if distance > energy * 1.1 - 0.09 || distance < 0.13 {
                 SKY_10
-            } else if distance > 1.17 || light < -0.57 {
+            } else if light < -0.57 {
                 SKY_6
             } else if light < 0.18 {
                 SKY_9
@@ -189,17 +228,20 @@ fn magic(f: &mut Frame, v: &View, (x, y): Point, energy: f32) {
         }
     }
     if energy > 0.0 {
-        f.lamp(x, y, ry + 12, (energy * (179.0 + 38.0 * pulse)) as u8);
+        f.lamp(x, y, s * 3, (energy * (179. + 38. * pulse)) as u8);
         for i in 0..8 {
-            let p = (v.t * 0.37 + i as f32 / 8.0).fract();
-            let u = (wave(v.t + i as f32 * 3.7, 5.1) * (rx + 4) as f32) as i32;
-            let row = y + ry - (p * (ry * 3) as f32) as i32;
+            let p = (v.t * 0.37 + i as f32 / 8.).fract();
+            let u = (wave(v.t + i as f32 * 3.7, 5.1) * (s + 4) as f32) as i32;
             if p < energy * 0.85 {
-                f.set(x + u, row, SKY_10 | GLOW);
+                f.set(
+                    x + u,
+                    y + half - (p * (half * 3) as f32) as i32,
+                    SKY_10 | GLOW,
+                );
             }
         }
-        let edge = rx + (pulse * 2.0) as i32;
-        f.rect(x - edge, y + ry, edge * 2, 1, SKY_9 | GLOW);
-        f.rect(x - edge / 2, y + ry + 1, edge, 1, TEAL_3 | GLOW);
+        let edge = s + (pulse * 2.) as i32;
+        f.rect(x - edge, y + half, edge * 2, 1, SKY_9 | GLOW);
+        f.rect(x - edge / 2, y + half + 1, edge, 1, TEAL_3 | GLOW);
     }
 }

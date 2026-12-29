@@ -1,5 +1,5 @@
 //! One set of landmarks, seen from the channel at dusk and from the hill at dawn.
-use crate::Input;
+use crate::{Input, Side};
 use atoll_tide::ease::{lerp, smooth, span};
 
 pub(crate) type Point = (i32, i32);
@@ -9,9 +9,8 @@ pub(crate) struct View {
     pub h: i32,
     pub t: f32,
     pub dawn: bool,
-    pub tall: bool,
-    pub close: bool,
-    pub push: f32,
+    pub wide: bool,
+    pub small: bool,
     pub open: f32,
     pub horizon: i32,
     pub sun: i32,
@@ -28,98 +27,79 @@ pub(crate) fn mix(a: i32, b: i32, p: f32) -> i32 {
 impl View {
     pub(super) fn from_input(w: i32, h: i32, input: &Input, dawn: bool, drift: Point) -> Self {
         let t = if input.calm { 0.0 } else { input.time };
-        let open = if input.calm || dawn {
+        let open = if input.calm || dawn || input.side == Side::Middle {
             1.0
         } else {
             span(t, 0.0, 3.5)
         };
-        let push = if input.calm || dawn {
-            0.0
+        let small = w < 176 || h < 125;
+        let wide = w >= 340 && h >= 154;
+        // Scroll nudges the foreground past a steady skyline. Leave the lamps
+        // and mast inside the mat even with the pointer at a corner.
+        let pan = mix(-3, 3, smooth(span(input.at, 0.12, 0.88)));
+        let (dx, dy) = if input.calm {
+            (0, 0)
+        } else if small {
+            ((drift.0 + pan) / 2, drift.1 / 3)
         } else {
-            smooth(span(input.at, 0.02, 0.95))
+            (drift.0 + pan, drift.1 * 2 / 3)
         };
-        let drift = if input.calm { (0, 0) } else { drift };
-        let (dx, dy) = drift;
-        let tall = w * 4 < h * 5;
-        let close = h >= 338 && (tall || w >= 510);
         let rise = mix(-h / 6, 0, smooth(span(open, 0.04, 0.53)));
-        let horizon = h * (if dawn { 43 } else { 53 }) / 100 + rise - mix(0, h / 9, push) + dy / 5;
-        let sun = w * (if tall { 11 } else { 7 }) / 100 + dx / 5;
-        let deck = h * 59 / 100 + rise;
-        let (gx, gy, cx, cy, wx, wy) = if tall {
-            // Stack the ring in depth: the castle clears the gate, the tree
-            // and cottage come forward on the right, and the bow has sea room.
-            (
-                w * 36 / 100,
-                deck + 7,
-                w * 78 / 100,
-                deck - h / 12,
-                w * 95 / 100,
-                deck + h / 10,
-            )
+        let horizon = h * (if dawn { 43 } else { 51 }) / 100 + rise + dy / 4;
+        let sun = w * (if wide { 8 } else { 11 }) / 100 + dx / 6;
+        let deck = h * (if dawn { 52 } else { 58 }) / 100 + rise;
+        let gx = if wide {
+            w * 24 / 100
+        } else if small {
+            w * 38 / 100
         } else {
-            (
-                w * 24 / 100,
-                deck - 3,
-                w * 49 / 100,
-                deck - h / 16,
-                w * 75 / 100,
-                deck + 3,
-            )
+            (w * 36 / 100).max(70)
         };
-        let gate = (
-            mix(gx, w / 2 - if close { 22 } else { 16 }, push) + dx / 2,
-            mix(gy, h * 47 / 100, push) + dy / 2,
-        );
+        let gy = if small { deck } else { deck.max(75 + rise) };
+        let gate = (gx + dx / 2, gy + dy / 2);
         let castle = (
-            cx + mix(0, w / 4, push) + dx / 6,
-            cy + dy / 6 - mix(0, h / 8, push),
+            w * if wide { 49 } else { 79 } / 100 + dx / 6,
+            horizon + h / 32 + dy / 6,
         );
-        let yard = (
-            wx + mix(0, w / 2, push) + dx / 2,
-            wy + dy / 2 - mix(0, h / 12, push),
-        );
+        let yard = (w * 76 / 100 + dx / 2, gy + 4);
         Self {
             w,
             h,
             t,
             dawn,
-            tall,
-            close,
-            push,
+            wide,
+            small,
             open,
             horizon,
             sun,
             gate,
             castle,
             yard,
-            drift,
+            drift: (dx, dy),
         }
+    }
+
+    pub(super) fn block(&self) -> i32 {
+        if self.small { 4 } else { 8 }
     }
 
     pub(super) fn beacon(&self) -> Point {
         let (x, y) = self.gate;
-        if self.close {
-            (x - 15, y - 62)
-        } else {
-            (x - 10, y - 44)
-        }
+        let s = self.block();
+        (x - 5 * s / 2, y - 13 * s / 2)
     }
 
     pub(super) fn portal(&self) -> Point {
         let (x, y) = self.gate;
-        if self.close {
-            (x + 23, y - 16)
-        } else {
-            (x + 16, y - 11)
-        }
+        let s = self.block();
+        (x + 3 * s, y - 3 * s / 2)
     }
 
     pub(super) fn boat(&self) -> Point {
-        let x = self.w * (if self.tall { 60 } else { 67 }) / 100;
+        let x = self.w * if self.wide { 61 } else { 73 } / 100;
         (
-            x + self.drift.0 + mix(0, self.w * 2 / 3, self.push),
-            self.h - self.h / 14 + self.drift.1 + mix(0, self.h / 3, self.push),
+            (x + self.drift.0).min(self.w - if self.small { 23 } else { 36 }),
+            self.h - (self.h / 13).max(7) + self.drift.1,
         )
     }
 }

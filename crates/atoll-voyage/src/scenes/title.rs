@@ -91,7 +91,7 @@ impl Scene for Harbour {
                 out.sound(Sound::Splash);
             }
         }
-        if !self.dawn {
+        if !self.dawn && input.side != Side::Middle {
             for (time, sound) in [
                 (0.23, Sound::Splash),
                 (1.2, Sound::Lamp),
@@ -110,6 +110,15 @@ impl Scene for Harbour {
         // The channel catches the sun, not the entire bright face of each cloud.
         // Lay its facets on an empty surface, then add the narrow paths of light.
         f.clear(0);
+        let water = if input.side == Side::Middle {
+            v.h + 30
+        } else {
+            surf::level(&v, input.at)
+        };
+        if !v.dawn && !input.calm && water <= -18 {
+            surf::draw(f, &v, water);
+            return;
+        }
         self.sea.draw(
             f,
             v.horizon,
@@ -125,14 +134,20 @@ impl Scene for Harbour {
             f,
             &v,
             (v.sun, v.horizon),
-            if v.tall { 10 } else { 17 },
+            if v.small {
+                6
+            } else if v.wide {
+                16
+            } else {
+                10
+            },
             v.h - v.horizon,
             lagoon::Light::Sun,
         );
         if v.dawn {
             dawn::distance(f, &v);
             dawn::fleet(f, &v, false);
-        } else if !input.calm {
+        } else if !input.calm && v.wide {
             whale(f, &v);
         }
         ring::far(f, &v);
@@ -155,13 +170,13 @@ impl Scene for Harbour {
         }
         if v.dawn {
             dawn::fleet(f, &v, true);
-            dawn::foreground(f, &v, if input.calm { 0.6 } else { input.at });
+            dawn::foreground(f, &v, if input.calm { 0.5 } else { input.at });
         } else {
             let (bx, by) = v.boat();
             boat::draw(f, v.t, bx, by);
             tern(f, &v, input.calm);
             if !input.calm {
-                surf::draw(f, &v, input.at);
+                surf::draw(f, &v, water);
             }
         }
     }
@@ -186,9 +201,9 @@ impl Scene for Harbour {
 
 fn tern(f: &mut Frame, v: &View, calm: bool) {
     let flight = if calm {
-        3.8
+        4.6
     } else {
-        (v.t - 1.6).rem_euclid(23.0)
+        (v.t + 0.6).rem_euclid(23.0)
     };
     let returning = flight > 10.0;
     let p = if returning {
@@ -197,19 +212,15 @@ fn tern(f: &mut Frame, v: &View, calm: bool) {
         span(flight, 0.0, 8.5)
     };
     let x = mix(-25, v.w + 25, if returning { p } else { 1.0 - p });
-    let base = if v.tall {
-        v.horizon * 2 / 3
-    } else {
-        v.horizon * 3 / 8
-    };
-    let y = base + (wave(v.t, 5.9) * 8. + wave(v.t, 12.4) * 12.) as i32;
+    let base = v.horizon * if v.wide { 23 } else { 30 } / 100;
+    let y = base + ((wave(v.t, 5.9) * 0.08 + wave(v.t, 12.4) * 0.11) * v.horizon as f32) as i32;
     let act = if calm || v.t.rem_euclid(3.9) < 2.7 {
         Bird::Glide
     } else {
         Bird::Flap
     };
-    if returning {
-        crate::folk::tern_small(f, act, v.t, x, y, false);
+    if returning || v.w < 230 || v.small {
+        crate::folk::tern_small(f, act, v.t, x, y, !returning);
     } else {
         crate::folk::tern(f, act, v.t, x, y, true);
     }
@@ -258,10 +269,25 @@ mod tests {
     fn both_shores_cover_every_viewport_and_calm_freezes_the_camera() {
         for dawn in [false, true] {
             let mut scene = harbour(dawn);
-            for (w, h) in [(170, 230), (195, 422), (480, 270), (640, 460)] {
+            for (w, h) in [
+                (110, 80),
+                (130, 110),
+                (200, 150),
+                (400, 190),
+                (170, 230),
+                (195, 422),
+                (480, 270),
+                (640, 460),
+            ] {
                 let mut f = Frame::new(w, h);
                 let mut out = Out::new();
-                let side = if dawn || h > w { Side::Top } else { Side::Left };
+                let side = if h <= 190 {
+                    Side::Middle
+                } else if dawn || h > w {
+                    Side::Top
+                } else {
+                    Side::Left
+                };
                 scene.resize(w, h, side);
                 let mut still = None;
                 for calm in [false, true] {
