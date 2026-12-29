@@ -88,7 +88,7 @@ impl Default for Mood {
 pub struct Screen {
     mood: Option<Mood>,
     ready: [bool; 256],
-    table: Box<[[u8; 4]]>,
+    table: Vec<[[u8; 4]; 256]>,
 }
 impl Default for Screen {
     fn default() -> Self {
@@ -96,21 +96,29 @@ impl Default for Screen {
     }
 }
 impl Screen {
-    /// Allocate the lookup once, outside the paint loop.
-    pub fn new() -> Self {
+    /// A plain figure needs no private palette. Keep any light tables once
+    /// allocated, even if a later frame turns off every lantern.
+    pub const fn new() -> Self {
         Self {
             mood: None,
             ready: [false; 256],
-            table: vec![[0; 4]; 256 * 256].into_boxed_slice(),
+            table: Vec::new(),
         }
     }
-    fn update(&mut self, mood: Mood, levels: &[bool; 256]) {
+    fn update(&mut self, mood: Mood, levels: &[bool; 256], lit: bool) {
+        // Most small figures use either the original ink or one unlit tint.
+        // Grow straight to the full range the first time a light comes on.
+        let rows = if lit { 256 } else { 1 };
+        if self.table.len() < rows {
+            self.table.reserve_exact(rows - self.table.len());
+            self.table.resize(rows, [[0; 4]; 256]);
+        }
         if self.mood != Some(mood) {
             self.ready.fill(false);
             self.mood = Some(mood);
         }
         let fog = clamp01(mood.fog);
-        for (light, row) in self.table.as_chunks_mut::<256>().0.iter_mut().enumerate() {
+        for (light, row) in self.table[..rows].iter_mut().enumerate() {
             // Ordered lamp steps usually occupy only a handful of levels.
             // Skip the rest without losing precision for hand-painted light.
             if !levels[light] || self.ready[light] {
@@ -136,23 +144,62 @@ impl Screen {
     pub fn show(&mut self, frame: &Frame, mood: &Mood, rgba: &mut [u8]) {
         // Plain artwork needs no light lookup. Keep the last lit table warm
         // when a transition alternates between a painting and a lit scene.
-        if *mood == Mood::PLAIN {
-            const PAINT: [[u8; 4]; 256] = painted_inks();
+        const PAINT: [[u8; 4]; 256] = painted_inks();
+        let palette = if *mood == Mood::PLAIN {
+            Some(&PAINT)
+        } else {
+            let lit = frame.levels[1..].contains(&true);
+            self.update(*mood, &frame.levels, lit);
+            (!lit).then_some(&self.table[0])
+        };
+        if let Some(palette) = palette {
             for (&ink, dst) in frame.ink.iter().zip(rgba.as_chunks_mut::<4>().0) {
-                *dst = PAINT[usize::from(ink)];
+                *dst = palette[usize::from(ink)];
             }
             return;
         }
-        self.update(*mood, &frame.levels);
         for ((&ink, &light), dst) in frame
             .ink
             .iter()
             .zip(&frame.light)
             .zip(rgba.as_chunks_mut::<4>().0)
         {
-            *dst = self.table[usize::from(u16::from_be_bytes([light, ink]))];
+            *dst = self.table[usize::from(light)][usize::from(ink)];
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn figures_use_only_the_palettes_they_need() {
+    use crate::ink::GOLD_2;
+    let mut screen = Screen::new();
+    let mut frame = Frame::new(256, 1);
+    frame.clear(GOLD_2);
+    let mut rgba = [[0; 4]; 256];
+    screen.show(&frame, &Mood::PLAIN, rgba.as_flattened_mut());
+    assert_eq!(screen.table.capacity(), 0);
+    let night = Mood {
+        shade: [0.; 3],
+        ..Mood::PLAIN
+    };
+    screen.show(&frame, &night, rgba.as_flattened_mut());
+    assert_eq!(screen.table.len(), 1);
+    assert_eq!(rgba[0], [0, 0, 0, 255]);
+    for level in 0..=u8::MAX {
+        frame.light(i32::from(level), 0, level);
+    }
+    screen.show(&frame, &night, rgba.as_flattened_mut());
+    assert_eq!(screen.table.len(), 256);
+    for (light, pixel) in rgba.into_iter().enumerate() {
+        let channel = |value| ((value * light + 127) / 255) as u8;
+        assert_eq!(pixel, [channel(250), channel(214), channel(92), 255]);
+    }
+    let table = screen.table.as_ptr();
+    frame.clear(GOLD_2);
+    screen.show(&frame, &Mood::DAWN, rgba.as_flattened_mut());
+    assert_eq!(table, screen.table.as_ptr());
+    assert_eq!(rgba[0], rgba[255]);
 }
 
 const fn painted_inks() -> [[u8; 4]; 256] {

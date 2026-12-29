@@ -130,8 +130,12 @@ pub(super) fn pier(g: &mut Grid) {
     let canvas = Block::solid([VIOLET_14, PINK_10, WOOD_7, GOLD_3, WHITE_2, WHITE_3]);
     fill(g, [36, 13, 44], [1, 9, 1], TIMBER);
     for y in 15..=20 {
-        fill(g, [36, y, 45], [1, 1, ((22 - y) * 2 / 3).min(4)], canvas);
+        // A stepped sail catches light from both axes of the turn.
+        let width = ((22 - y) * 2 / 3).min(4);
+        for i in 0..width {
+            g.set([36 + i / 2, y, 45 + i], canvas);
+        }
     }
-    fill(g, [36, 21, 41], [1, 1, 3], TILE);
-    g.set([36, 20, 43], TILE);
+    fill(g, [37, 21, 44], [3, 1, 1], TILE);
+    fill(g, [37, 20, 44], [2, 1, 1], TILE);
 }

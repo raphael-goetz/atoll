@@ -39,7 +39,7 @@ pub(crate) fn home(publish: Option<&Publish>, single: bool) -> Element {
         a { class: "ui-skip", href: "#main", "Skip to content" }
         {header(repo)}
         main { id: "main", tabindex: "-1", class: "voyage",
-            {title(repo, publish)}
+            {title(publish)}
             {raise()}
             {controls::arena()}
             {controls::workshop()}
@@ -68,14 +68,13 @@ fn header(repo: &str) -> Element {
                 nav { class: "links", aria_label: "On this page",
                     for (id, name) in links { a { href: "#{id}", "{name}" } }
                 }
-                a { class: "github", href: repo, "GitHub" }
                 CodeLink { repo: repo.to_owned() }
             }
         }
     }
 }
 
-fn title(repo: &str, publish: Option<&Publish>) -> Element {
+fn title(publish: Option<&Publish>) -> Element {
     let invite = publish.and_then(|config| config.join.as_ref());
     rsx! {
         section { class: "wide opening", id: "title", aria_labelledby: "title-heading",
@@ -84,7 +83,7 @@ fn title(repo: &str, publish: Option<&Publish>) -> Element {
                 div { class: "welcome",
                     p { "{INTRO}" }
                     div { class: "actions",
-                        CodeLink { repo: repo.to_owned() }
+                        Button { label: "Build Atoll", href: "#build", size: ControlSize::Large, variant: ButtonVariant::Game }
                         a { class: "key explore", href: "#raise",
                             "Look around" Icon { glyph: Glyph::ArrowDown, size: 20 }
                         }
@@ -92,7 +91,9 @@ fn title(repo: &str, publish: Option<&Publish>) -> Element {
                             a { class: "join", href: "{join.link}", "{join.label}" }
                         }
                     }
-                    p { class: "note", "Free and open source. Early version for Java Edition {JAVA}." }
+                    p { class: "note",
+                        "Free and open source. " a { href: "#chart", "Pre-alpha" } " for Java Edition {JAVA} only."
+                    }
                 }
             }
             {stage()}
@@ -198,7 +199,7 @@ fn raise() -> Element {
     let services = [
         (
             Glyph::Servers,
-            "Gate and lobby",
+            "Proxy and lobby",
             "One address for everyone.",
         ),
         (Glyph::Play, "Games", "Start more arenas as they fill."),

@@ -67,6 +67,11 @@ fn stroke(two: bool, u: f32) -> Point {
         (1.0, 0.0, -0.50),
     ];
     let path = if two { TWO } else { ZERO };
+    let u = if two {
+        u.clamp(0.0, 1.0)
+    } else {
+        u.rem_euclid(1.0)
+    };
     let i = path.partition_point(|k| k.0 < u).clamp(1, path.len() - 1);
     let (a, x, y) = path[i - 1];
     let (b, xx, yy) = path[i];
@@ -80,17 +85,26 @@ fn hundreds(view: &View, i: usize) -> Point {
         68..134 => (0.0, i - 68, 66),
         _ => (1.0, i - 134, 66),
     };
-    let lane = if n % 2 == 0 { -1.0 } else { 1.0 };
-    let drift = 0.36 * (view.t * 1.6 + n as f32 * 0.08 + digit).sin();
-    let u = (n as f32 + 0.5 + drift) / count as f32;
-    let width = view.size.x * 0.241;
+    let lane = if n.is_multiple_of(2) { -1.0 } else { 1.0 };
+    // A stroke breathes as the same divers advance and tread water in
+    // succession. Ease off at the two open ends, wrap through both zeros.
+    let rest = (n as f32 + 0.5) / count as f32;
+    let room = if digit < 0.0 {
+        (rest.min(1.0 - rest) * 12.0).min(1.0)
+    } else {
+        1.0
+    };
+    let surge = (view.t * 1.32 + n as f32 * 0.12 + digit * 1.9).sin();
+    let u = rest + 1.26 * room * surge / count as f32;
+    let across = view.size.x * (0.945 + 0.055 * smooth(span(view.at, 0.28, 0.5)));
+    let width = across * 0.241;
     let height = (width * 1.5).min(view.size.y * 0.73);
     let gap = (width * 0.055).clamp(1.65, 3.65);
     let p = stroke(digit < 0.0, u);
     let d = stroke(digit < 0.0, u + 0.011) - stroke(digit < 0.0, u - 0.011);
     let normal = Point::new(-d.y * height, d.x * width);
     let offset = normal * (gap * lane / normal.length().max(0.01));
-    view.center + Point::new(digit * view.size.x * 0.344 + p.x * width, p.y * height) + offset
+    view.center + Point::new(digit * across * 0.344 + p.x * width, p.y * height) + offset
 }
 
 fn single(view: &View, i: usize) -> Point {
@@ -241,24 +255,35 @@ pub(super) fn goal(view: &View, i: usize) -> Target {
     let gather = smooth(span(at - stagger - 0.01 * pen, 0.505, 0.546));
     let release = smooth(span(at - stagger - 0.011 * (1.0 - pen), 0.61, 0.649));
     let jitter = Point::new((phase + t * 1.7).cos(), (phase * 1.3 + t * 2.0).sin());
-    let mut aim = if release >= 1.0 {
-        spiral(view, SPIRAL[i])
-    } else {
-        let shape = Target {
-            p: hundreds(view, i),
-            depth: 0.72 + 0.15 * (phase * 1.31).sin(),
-        };
-        let one = Target {
-            p: single(view, STEM[i]),
-            depth: 0.53 + 0.18 * (phase * 1.31).sin(),
-        };
-        let mut digits = shape.mix(one, gather);
-        let turn = gather * (1.0 - gather);
-        digits.p.x += view.size.x * 0.35 * turn * (TAU * pen).sin();
-        digits.p.y -= view.size.y * 0.39 * turn * (TAU * pen).cos();
+    // Only the transition itself needs two paths. In particular a still
+    // number doesn't need either of the two splines for the currents.
+    let number = || Target {
+        p: hundreds(view, i),
+        depth: 0.72 + 0.15 * (phase * 1.31).sin(),
+    };
+    let stem = || Target {
+        p: single(view, STEM[i]),
+        depth: 0.53 + 0.18 * (phase * 1.31).sin(),
+    };
+    let mut aim = if write <= 0.0 {
         current(view, i)
-            .mix(digits, write)
-            .mix(spiral(view, SPIRAL[i]), release)
+    } else if write < 1.0 {
+        current(view, i).mix(number(), write)
+    } else if gather <= 0.0 {
+        number()
+    } else if gather < 1.0 {
+        let mut digits = number().mix(stem(), gather);
+        let turn = gather * (1.0 - gather);
+        let (sin, cos) = (TAU * pen).sin_cos();
+        digits.p.x += view.size.x * 0.35 * turn * sin;
+        digits.p.y -= view.size.y * 0.39 * turn * cos;
+        digits
+    } else if release <= 0.0 {
+        stem()
+    } else if release < 1.0 {
+        stem().mix(spiral(view, SPIRAL[i]), release)
+    } else {
+        spiral(view, SPIRAL[i])
     };
     aim.p = aim.p
         + jitter * (0.85 + 2.0 * (1.0 - write + release)) * (view.size.x / 230.0).clamp(0.45, 1.0);

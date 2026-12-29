@@ -140,11 +140,19 @@ impl Particle {
         let y = (self.y + (self.vy + gravity * t * 0.5) * t).round() as i32;
         let color = self.color;
         match self.kind {
-            Drop | Spray => {
-                if matches!(self.kind, Drop) && self.vy + gravity * t > 11. {
+            Drop => {
+                if self.vy + gravity * t > 11. {
                     f.set(x, y - 1, SKY_8);
                 }
                 f.set(x, y, color | GLOW);
+            }
+            Spray => {
+                let edge = if progress < 0.6 && self.phase < 3.2 {
+                    2
+                } else {
+                    1
+                };
+                f.rect(x, y, edge, edge, color | GLOW);
             }
             Bubble => bubble(f, x, y, if progress > 0.45 { 2 } else { 1 }, color),
             Spark => {
@@ -155,10 +163,10 @@ impl Particle {
             }
             Smoke => {
                 let r = (progress * 3.5) as i32 + 1;
-                f.disc(x, y, r, color);
-                f.disc(x - r / 2, y - 1, r / 2, VIOLET_19);
+                f.rect(x - r, y - r, 2 * r, 2 * r, color);
+                f.rect(x - r, y - r, r, r, VIOLET_19);
                 if progress > 0.78 {
-                    f.disc(x + r + 1, y - 2, 1, color);
+                    f.rect(x + r + 1, y - 2, 2, 2, color);
                 }
             }
             Dust | Firefly => {
@@ -225,5 +233,28 @@ pub fn ring(frame: &mut Frame, x: i32, y: i32, radius: i32, age: f32, ink: Ink) 
         if (dx * 9 / r + 1).rem_euclid(7) as f32 >= age * 7. {
             frame.set(x + dx, y - dy, ink);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_emitter_recycles_then_goes_quiet() {
+        let mut particles = Particles::default();
+        let mut f = Frame::new(110, 80);
+        particles.burst(Kind::Smoke, 8, 8, 1);
+        particles.burst(Kind::Spray, 55, 40, usize::MAX);
+        particles.draw(&mut f);
+        assert_eq!(f.get(8, 8), 0);
+        assert_ne!(f.get(55, 40) & GLOW, 0);
+        particles.step(1.);
+        f.clear(0);
+        particles.draw(&mut f);
+        assert!((0..f.h()).all(|y| f.row(y).iter().all(|&ink| ink == 0)));
+        particles.burst(Kind::Spark, 8, 8, 1);
+        particles.draw(&mut f);
+        assert_eq!(f.get(8, 8), WHITE_2 | GLOW);
     }
 }

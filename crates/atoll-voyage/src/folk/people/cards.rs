@@ -85,7 +85,7 @@ impl Actor<'_> {
         self.rect(11, -30, 5, 1, h[4]);
         let (dx, dy) = self.gaze();
         let brow_lift = i32::from(tap || self.look.is_some());
-        let iris = [SKY_3, LEAF_1, INDIGO_11, WOOD_1][w.style % 4];
+        let iris = [SKY_7, LEAF_3, INDIGO_14, WOOD_3][w.style % 4];
         for (i, a) in [-5, 7].into_iter().enumerate() {
             let brow = -17 - if i == 1 { brow_lift } else { 0 };
             self.rect(a - 1, brow, 8, 2, h[1]);
@@ -94,12 +94,18 @@ impl Actor<'_> {
                 self.rect(a, -10, 7, 2, INDIGO_2);
             } else {
                 self.rect(a, -13, 7, 6, WHITE_2);
-                self.rect(a + 1 + dx, -12 + dy, 4, 4, iris);
-                self.rect(a + 2 + dx, -12 + dy, 3, 3, STONE_2);
-                self.dot(a + 1 + dx, -12 + dy, WHITE_3);
+                let u = a + 1 + dx;
+                let v = -12 + dy;
+                self.rect(u, v, 4, 4, iris);
+                self.rect(u, v, 4, 3, INDIGO_2);
+                self.rect(u + 1, v, 3, 3, STONE_2);
+                self.dot(u, v, WHITE_3);
+                self.dot(u + 3, v + 3, SKY_3);
             }
             self.rect(a - 1, -7, 4, 1, f[2]);
         }
+        self.rect(3, -7, 2, 1, f[2]);
+        self.rect(5, -7, 1, 1, f[4]);
         let smile = if tap { MAGENTA_1 } else { RED_2 };
         self.rect(1, -4, 6, 1, smile);
         self.rect(7, -5, 2, 1, smile);

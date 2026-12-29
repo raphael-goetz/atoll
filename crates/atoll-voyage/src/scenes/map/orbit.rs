@@ -4,6 +4,7 @@ use crate::Input;
 pub(super) struct Orbit {
     pub angle: f32,
     pub cut: Option<i32>,
+    pub manual: bool,
     width: f32,
     velocity: f32,
     touch: Option<Drag>,
@@ -24,18 +25,22 @@ impl Orbit {
     pub(super) fn step(&mut self, input: &Input<'_>) {
         for &(name, value) in input.said {
             match name {
-                "cut" => self.cut = Some(value.clamp(0, 100)),
+                "cut" => {
+                    self.manual = true;
+                    self.cut = Some(value.clamp(0, 100));
+                }
                 "turn" => {
-                    self.angle += (value as f32).to_radians();
+                    self.manual = true;
+                    self.angle += ((value % 360) as f32).to_radians();
                     self.velocity = 0.;
                 }
                 _ => {}
             }
         }
         if input.calm {
-            self.touch = None;
+            // A deliberate drag can still rotate a still illustration.
+            // Never coast after release in reduced-motion mode.
             self.velocity = 0.;
-            return;
         }
         let dt = input.dt.clamp(0., 0.05);
         if let Some((x, y)) = input.pointer.filter(|_| input.down) {
@@ -56,10 +61,13 @@ impl Orbit {
                     drag.horizontal = Some(dx > dy);
                 }
                 if drag.horizontal == Some(true) {
-                    let movement = (x - drag.previous) as f32 * 7. / self.width;
+                    self.manual = true;
+                    let movement = (x as f32 - drag.previous as f32) * 7. / self.width;
                     self.angle -= movement;
-                    let speed = (-movement / dt.max(0.01)).clamp(-8., 8.);
-                    self.velocity += (speed - self.velocity) * 0.4;
+                    if !input.calm {
+                        let speed = (-movement / dt.max(0.01)).clamp(-8., 8.);
+                        self.velocity += (speed - self.velocity) * 0.4;
+                    }
                     drag.previous = x;
                 }
             }
@@ -92,8 +100,11 @@ mod tests {
 
     #[test]
     fn only_a_horizontal_throw_keeps_turning() {
-        assert_eq!(swipe((84, 120)).angle, 0.);
+        let scroll = swipe((84, 120));
+        assert_eq!(scroll.angle, 0.);
+        assert!(!scroll.manual);
         let mut orbit = swipe((101, 104));
+        assert!(orbit.manual);
         let a = orbit.angle;
         let release = Input {
             dt: 0.05,
@@ -104,6 +115,28 @@ mod tests {
         orbit.step(&release);
         assert!(a < 0. && b < a && orbit.angle < b);
         assert!(b - orbit.angle < a - b);
+    }
+
+    #[test]
+    fn reduced_motion_allows_direct_manipulation_without_inertia() {
+        let mut orbit = Orbit::default();
+        orbit.resize(130);
+        for x in [65, 81] {
+            orbit.step(&Input {
+                calm: true,
+                pointer: Some((x, 50)),
+                down: true,
+                ..Input::default()
+            });
+        }
+        let angle = orbit.angle;
+        assert!(angle < 0.);
+        orbit.step(&Input {
+            calm: true,
+            dt: 0.05,
+            ..Input::default()
+        });
+        assert_eq!(orbit.angle, angle);
     }
 
     #[test]

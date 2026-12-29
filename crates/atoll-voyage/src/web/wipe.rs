@@ -429,7 +429,17 @@ mod tests {
     use super::*;
     #[test]
     fn all_seams_reverse_and_land_on_the_exact_source_images() {
-        for (w, h) in [(170, 230), (195, 422), (480, 270), (640, 460)] {
+        for (w, h) in [
+            (100, 80),
+            (130, 110),
+            (171, 82),
+            (200, 150),
+            (400, 190),
+            (170, 230),
+            (195, 422),
+            (480, 270),
+            (640, 460),
+        ] {
             let old = [15, 20, 25, 255].repeat(w * h);
             let new = [70, 80, 90, 255].repeat(w * h);
             for kind in 0..=OPEN {
@@ -440,15 +450,14 @@ mod tests {
                 };
                 let mut first = a.clone();
                 join(&mut first, b, w as i32, kind, 0.0);
-                assert_eq!(first, old);
+                assert!(first == old, "bad start for seam {kind} at {w}×{h}");
                 let mut half = a.clone();
                 join(&mut half, b, w as i32, kind, 0.5);
-                assert_ne!(half, old);
-                assert_ne!(half, new);
+                assert!(half != old && half != new, "empty seam {kind} at {w}×{h}");
                 assert!(half.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
                 let mut last = a.clone();
                 join(&mut last, b, w as i32, kind, 1.0);
-                assert_eq!(last, new);
+                assert!(last == new, "bad end for seam {kind} at {w}×{h}");
             }
         }
     }

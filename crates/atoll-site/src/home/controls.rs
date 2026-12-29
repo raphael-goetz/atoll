@@ -25,7 +25,8 @@ pub(super) fn arena() -> Element {
             }
             div { class: "pair",
                 div { class: "stack",
-                    p { "Pick a template and set the rules. Bots test each update before players get it." }
+                    p { class: "static", "In Studio you can change the rules of these three games." }
+                    p { class: "live", "Try a rule here. Bots play this demo on the page." }
                     div { class: "game stack panel",
                         div { class: "choices", role: "group", aria_label: "Game", "data-one": "",
                             for (n, (name, picture)) in templates.into_iter().enumerate() {
@@ -50,6 +51,10 @@ pub(super) fn arena() -> Element {
                                 }
                             }
                         }
+                        div { class: "live score",
+                            strong { "data-tell": "arena:score", aria_live: "polite", aria_atomic: "true", "Red 0 · Blue 0" }
+                            span { "data-tell": "arena:state", "First to 3" }
+                        }
                         div { class: "live publish",
                             button { class: "key action", "data-say": "arena:update=1", "Update for players" }
                             ul { "data-tell-class": "arena:checks", aria_label: "Bot test",
@@ -61,14 +66,7 @@ pub(super) fn arena() -> Element {
                         p { class: "static note", "In Capture, two teams race to hold a hill. In Ring, push the other team out. In Parkour, the fastest run wins." }
                     }
                 }
-                div { class: "stack",
-                    {view("arena", "half", "0.5")}
-                    div { class: "live score",
-                        strong { "data-tell": "arena:score", aria_live: "polite", aria_atomic: "true", "Red 0 · Blue 0" }
-                        span { "data-tell": "arena:state" }
-                        span { "This match runs in your browser." }
-                    }
-                }
+                {view("arena", "half", "0.5")}
             }
         }
     }
@@ -96,14 +94,16 @@ pub(super) fn workshop() -> Element {
             div { class: "workbench pair",
                 div { class: "easel",
                     {view("workshop", "half", "0.5")}
-                    p { class: "live held", "data-tell": "workshop:held", aria_live: "polite", aria_atomic: "true" }
+                    p { class: "live held",
+                        strong { "data-tell": "workshop:item", "A sword with a bright blue blade." }
+                        span { "data-tell": "workshop:held", aria_live: "polite", aria_atomic: "true" }
+                        span { class: "key-help", "Use the arrow keys to move and Space to paint." }
+                    }
                 }
                 div { class: "stack",
                     h2 { "Make things players have never seen" }
-                    p { "Upload your picture in Studio. Atoll builds a resource pack players can accept when they join. No mod needed." }
-                    ol { class: "steps",
-                        for step in ["Draw", "Pack", "Players accept"] { li { "{step}" } }
-                    }
+                    p { "In Studio, give an item a picture. Atoll builds a resource pack players can accept when they join. No mod needed." }
+                    p { class: "live try", "Try it here. Pick a colour and paint on the grid." }
                     div { class: "live panel paintbox",
                         div { class: "swatches", role: "group", aria_label: "Paint colour", "data-one": "",
                             for (n, name) in COLOURS.into_iter().enumerate() {

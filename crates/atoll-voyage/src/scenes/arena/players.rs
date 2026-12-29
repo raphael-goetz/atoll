@@ -112,11 +112,12 @@ fn draw_bot(f: &mut Frame, v: &View, arena: &Arena, id: usize, bot: Bot) {
     );
     if bot.flag && arena.change.is_none() {
         let top = x + d * 7;
-        f.rect(top, y - 37, 2, 34, PINK_1);
-        f.rect(top + 1, y - 37, 1, 33, WOOD_3);
-        grounds::pennant(f, top, y - 36, -d, 1 - team(id), v.clock);
-        f.rect(top - 1, y - 39, 4, 3, GOLD_1 | GLOW);
-        f.rect(top - 1, y - 39, 2, 2, GOLD_3 | GLOW);
+        let pole = if f.h() < 100 { 30 } else { 37 };
+        f.rect(top, y - pole, 2, pole - 3, PINK_1);
+        f.rect(top + 1, y - pole, 1, pole - 4, WOOD_3);
+        grounds::pennant(f, top, y - pole + 1, -d, 1 - team(id), v.clock);
+        f.rect(top - 1, y - pole - 2, 4, 3, GOLD_1 | GLOW);
+        f.rect(top - 1, y - pole - 2, 2, 2, GOLD_3 | GLOW);
     }
     if bot.bump > 30 {
         let reach = 39 - i32::from(bot.bump);

@@ -1,9 +1,11 @@
 //! A moonlit, local eight-bot preview of the managed games.
 
 mod bot;
+mod controls;
 mod grounds;
 mod play;
 mod players;
+mod roles;
 mod signage;
 mod stage;
 mod stones;
@@ -16,6 +18,7 @@ use crate::{Input, Out, Scene, Side, Sound};
 use atoll_tide::{Frame, Mood, ease};
 
 use bot::{DT, Motion, RECOVERY};
+use controls::Trial;
 use play::{Match, PLAYERS, Prize};
 use stage::{Game, TILES, Tile};
 
@@ -34,6 +37,7 @@ struct Change {
     duration: u16,
     start_pan: f32,
     end_pan: f32,
+    start_climb: f32,
 }
 
 struct Arena {
@@ -65,85 +69,6 @@ impl Default for Arena {
 }
 
 impl Arena {
-    fn controls(&mut self, input: &Input<'_>, out: &mut Out) {
-        let mut game = self.play.game;
-        let mut start = false;
-        for &(name, value) in input.said {
-            let rule = match name {
-                "game" => {
-                    if let Some(selected) = Game::from_id(value) {
-                        game = selected;
-                    }
-                    continue;
-                }
-                "update" => {
-                    start = true;
-                    self.update = if input.calm { UPDATE / 2 } else { UPDATE };
-                    if !input.calm {
-                        out.sound(Sound::Chime);
-                    }
-                    continue;
-                }
-                "rule" => game,
-                "target" => Game::Capture,
-                "rounds" => Game::Ring,
-                "runs" => Game::Parkour,
-                _ => continue,
-            };
-            self.rules[rule as usize] = value.clamp(1, rule.limit());
-        }
-        let rule = self.rules[game as usize];
-        let switched = game != self.play.game;
-        if start {
-            self.trial = Some(Trial::start(game, rule));
-            if !input.calm {
-                out.tell("checks", "1");
-            }
-        } else if switched || rule != self.play.rule {
-            self.trial = None;
-            self.update = 0;
-            out.tell("checks", "0");
-        }
-        if switched || rule != self.play.rule {
-            self.change = Some(Change {
-                stones: self.tiles(),
-                feet: std::array::from_fn(|id| self.feet(id)),
-                age: 0,
-                duration: if switched { BUILD } else { 42 },
-                start_pan: self.follow,
-                end_pan: if !switched {
-                    self.follow
-                } else if game == Game::Parkour {
-                    -110.
-                } else {
-                    0.
-                },
-            });
-        }
-        if switched {
-            self.play = Match::new(game, rule, 73);
-            if !input.calm {
-                out.sound(Sound::Whoosh);
-            }
-        } else {
-            self.play.change_rule(rule);
-        }
-        if input.calm && self.change.take().is_some() {
-            // Select a readable point in the race without playing the transition.
-            self.play = if game == Game::Capture {
-                Match::opening()
-            } else {
-                let mut still = Match::new(game, rule, 73);
-                for _ in 0..if game == Game::Ring { 80 } else { 190 } {
-                    still.step();
-                }
-                still
-            };
-            self.play.change_rule(rule);
-            self.follow = 0.;
-        }
-    }
-
     fn tiles(&self) -> [Tile; TILES] {
         let mut tiles = self.play.game.tiles();
         if self.play.game == Game::Ring {
@@ -159,7 +84,8 @@ impl Arena {
             for (i, tile) in tiles.iter_mut().enumerate() {
                 let from = change.stones[i];
                 let delay = (i as f32 - 8.5).abs() * 3.6;
-                let t = ease::span(elapsed - delay, 0., 55.);
+                // Runners pull their feet clear before their block lifts.
+                let t = ease::span(elapsed - delay, 6., 55.);
                 let u = ease::smooth(t);
                 let lift = 4.0 * t * (1. - t);
                 tile.x = ease::lerp(from.x, tile.x, u) + tile.x * 0.08 * lift;
@@ -248,78 +174,6 @@ impl Arena {
         }
         let target = self.play.focus(self.follow);
         self.follow += ((target - self.follow) * 0.045).clamp(-1.3, 1.3);
-    }
-
-    fn status(&self, out: &mut Out) {
-        let m = &self.play;
-        let [red, blue] = m.score;
-        let score = match m.game {
-            Game::Parkour => m.fastest().map_or_else(
-                || "On the course".to_owned(),
-                |(_, ticks)| format!("Best {:.2} s", ticks as f32 * DT),
-            ),
-            _ => format!("Red {red}, Blue {blue}"),
-        };
-        let state = match m.game {
-            Game::Capture => format!("First to {}", m.rule),
-            Game::Ring => format!("Round {} of {}", m.round, m.rule),
-            Game::Parkour => {
-                let done = m.bots.iter().map(|b| b.runs).sum::<i32>();
-                format!("{done} of {} runs", PLAYERS as i32 * m.rule)
-            }
-        };
-        out.tell("score", score);
-        out.tell("state", state);
-    }
-
-    fn practice(&mut self, out: &mut Out, calm: bool) {
-        if let Some(trial) = &mut self.trial
-            && trial.advance(out, calm)
-        {
-            self.trial = None;
-        }
-    }
-}
-
-/// Rehearse a full round with the selected rules offstage. The rehearsal
-/// never changes the seed, speed or result of the match in the picture.
-struct Trial {
-    game: Match,
-    age: u16,
-    reported: bool,
-}
-
-impl Trial {
-    fn start(game: Game, rule: i32) -> Self {
-        Self {
-            game: Match::new(game, rule, 73),
-            age: 0,
-            reported: false,
-        }
-    }
-
-    fn advance(&mut self, out: &mut Out, calm: bool) -> bool {
-        self.age += 1;
-        // Spread the extra simulation over the time the update banner opens.
-        // Every template has a timeout of at most ten simulated minutes.
-        for _ in 0..if calm { 36_000 } else { 96 } {
-            if self.game.stop > 0 {
-                break;
-            }
-            self.game.step();
-        }
-        if self.game.stop == 0 {
-            return false;
-        }
-        if calm || (self.reported && self.age >= 90) {
-            out.tell("checks", "3");
-            return true;
-        }
-        if self.age >= 39 && !self.reported {
-            out.tell("checks", "2");
-            self.reported = true;
-        }
-        false
     }
 }
 

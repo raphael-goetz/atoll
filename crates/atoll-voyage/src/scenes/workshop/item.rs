@@ -114,6 +114,16 @@ pub(super) fn held(
         twinkle(f, pose.center + 5, pose.bottom + 2, 1);
     }
     pose.draw(f, &scene.edit.paper);
+    if (0.66..1.34).contains(&pause) {
+        let b = scene.edit.paper.bounds();
+        let r = (arc(pause, 0.66, 1.34) * scale as f32 * 1.4).round() as i32;
+        twinkle(
+            f,
+            pose.center - b.w * scale / 2 - 2,
+            pose.bottom - b.h * scale + 2,
+            r,
+        );
+    }
 }
 
 fn enamel(c: Ink) -> Ink {

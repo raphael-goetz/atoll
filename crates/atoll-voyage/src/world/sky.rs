@@ -125,15 +125,20 @@ pub fn gradient(frame: &mut Frame, horizon: i32, day: f32) {
 
 /// A fixed star field with independent periods, and an occasional falling star.
 pub fn stars(frame: &mut Frame, horizon: i32, day: f32, time: f32) {
+    if horizon <= 4 || day > FIRST + 0.65 {
+        return;
+    }
     let night = (1.0 - (day - NIGHT).abs() * 0.47).clamp(0.0, 1.0);
-    let mut rng = Rng::new(0x13c5);
-    for _ in 0..(frame.w() * horizon / 1650).max(0) {
-        let x = rng.range(0, frame.w());
-        let y = rng.range(0, horizon * 3 / 4);
+    // Keep the first little constellation in every crop. It sits above the
+    // left shoulder of the cloud even in the smallest framed scenes.
+    let mut rng = Rng::new(452);
+    for _ in 0..(frame.w() * horizon / 1650).max(10) {
+        let x = rng.range(3, frame.w() - 3);
+        let y = rng.range(3, horizon * 3 / 4);
         let phase = rng.unit() * std::f32::consts::TAU;
         let rate = 0.6 + rng.unit() * 1.8;
         let weight = rng.unit();
-        if weight > night * night + 0.045 || day > FIRST + 0.65 {
+        if weight > night * night + 0.045 {
             continue;
         }
         let light = (time * rate + phase).sin() - weight * 0.7;
@@ -313,4 +318,38 @@ pub(super) fn air(day: f32) -> [Ink; 12] {
 
 pub(super) fn cloud_inks(day: f32) -> [Ink; 5] {
     colors(&CLOUDS, day)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bands_repeat_in_checker_pairs_and_leave_the_sea_clear() {
+        let mut frame = Frame::new(110, 80);
+        for day in [DUSK, 0.5, BLUE, NIGHT, FIRST, DAWN] {
+            frame.clear(0);
+            gradient(&mut frame, 73, day);
+            for y in 0..73 {
+                let row = frame.row(y);
+                assert!(!row.contains(&0));
+                assert!(row.windows(3).all(|p| p[0] == p[2]));
+            }
+            assert!(frame.row(73).iter().all(|&ink| ink == 0));
+        }
+    }
+
+    #[test]
+    fn square_lights_have_two_fainter_halos() {
+        for paint in [sun, moon] {
+            let mut frame = Frame::new(400, 190);
+            paint(&mut frame, 80, 60, 16);
+            for y in 44..76 {
+                assert!(frame.row(y)[64..96].iter().all(|ink| ink & GLOW != 0));
+            }
+            assert!(frame.light_at(60, 60) > frame.light_at(52, 60));
+            assert!(frame.light_at(52, 60) > 0);
+            assert_eq!(frame.light_at(47, 60), 0);
+        }
+    }
 }

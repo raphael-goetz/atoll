@@ -158,8 +158,13 @@ impl House {
                 }
             }
         }
+        if matches!(self.shop, Shop::Inn) {
+            put(g, 0, 19, 5, TIMBER);
+            put(g, 0, 18, 5, FIRE);
+            put(g, 0, 17, 5, BRASS);
+        }
         g.lamp(self.world(-3, 16, -1).map(|v| v as f32 + 0.5), 5.);
-        g.lamp(self.world(0, 16, 4).map(|v| v as f32 + 0.5), 4.5);
+        g.lamp(self.world(0, 16, 5).map(|v| v as f32 + 0.5), 4.5);
         self.furnish(g);
     }
 

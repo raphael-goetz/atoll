@@ -1,12 +1,17 @@
 //! Swimmers drawn back to front, from three-pixel silhouettes to twelve-pixel divers.
 
 use super::{School, View, light::Pulse, school::Swimmer};
-use atoll_tide::{Frame, GLOW, Ink, ink::*};
+use atoll_tide::{
+    Frame, GLOW, Ink,
+    ease::{smooth, span},
+    ink::*,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Colours {
     hair: Ink,
     skin: Ink,
+    shade: Ink,
     suit: Ink,
     trim: Ink,
 }
@@ -14,6 +19,7 @@ struct Colours {
 fn colours(id: usize) -> Colours {
     const HAIR: [Ink; 5] = [GOLD_2, RED_3, ORANGE_2, INDIGO_1, WOOD_2];
     const SKIN: [Ink; 5] = [WOOD_5, WOOD_6, WOOD_3, WOOD_7, WOOD_4];
+    const SHADE: [Ink; 5] = [ORANGE_2, WOOD_5, WOOD_2, PINK_8, WOOD_3];
     const SUIT: [(Ink, Ink); 8] = [
         (PINK_7, PINK_11),
         (GOLD_1, GOLD_3),
@@ -31,6 +37,7 @@ fn colours(id: usize) -> Colours {
     Colours {
         hair: HAIR[key % 5],
         skin: SKIN[key / 5 % 5],
+        shade: SHADE[key / 5 % 5],
         suit,
         trim,
     }
@@ -46,6 +53,7 @@ fn diver(frame: &mut Frame, s: &Swimmer, i: usize, view: &View, flash: bool) {
     let Colours {
         hair,
         skin,
+        shade,
         suit,
         trim,
     } = colours(i);
@@ -81,17 +89,23 @@ fn diver(frame: &mut Frame, s: &Swimmer, i: usize, view: &View, flash: bool) {
         7..=9 => {
             let b = tilt.signum();
             block(-3, kick - b, 2, 1, trim);
-            block(-3, 1 - kick - b, 2, 1, WOOD_3);
+            block(-3, 1 - kick - b, 2, 1, shade);
             block(-2, -b, 3, 3, suit);
             block(-1, -1, 2, 1, trim);
             block(0, b - 2, 4, 4, skin);
             block(0, b - 2, 4, 1, hair);
             block(0, b - 1, 1, 2, hair);
-            block(1, b - 1, 1, 1, hair);
+            if i.is_multiple_of(3) {
+                block(0, b - 1, 2, 1, trim);
+            } else {
+                block(1, b - 1, 1 + (i % 2) as i32, 1, hair);
+            }
+            block(0, b + 1, 2, 1, shade);
             block(2, b, 1, 1, WHITE_2);
             block(3, b, 1, 1, INDIGO_1);
             if size >= 8 {
-                block(1, b + 2, 4, 1, skin);
+                block(0, b + 2, 3, 1, trim);
+                block(3, b + 2, 2, 1, skin);
             }
             if size >= 9 {
                 block(-4, kick - b, 1, 1, trim);
@@ -100,27 +114,36 @@ fn diver(frame: &mut Frame, s: &Swimmer, i: usize, view: &View, flash: bool) {
         _ => {
             let b = tilt.signum();
             block(-5, kick - b, 3, 1, trim);
-            block(-5, 2 - kick - b, 3, 1, WOOD_3);
+            block(-5, 2 - kick - b, 3, 1, shade);
             block(-3, -1 - b, 4, 4, suit);
             block(-3, -1 - b, 3, 1, trim);
             block(-3, 2 - b, 4, 1, RED_3);
             block(0, tilt - 3, 5, 5, skin);
             block(0, tilt - 3, 5, 2, hair);
             block(0, tilt - 2, 1, 3, hair);
-            block(1, tilt - 1, 1, 1, hair);
+            block(1, tilt - 1, 1 + (i % 2) as i32, 1, hair);
+            if i.is_multiple_of(4) {
+                block(0, tilt - 1, 3, 1, suit);
+                block(3, tilt - 1, 2, 1, trim);
+            }
             if i.is_multiple_of(3) {
                 block(0, tilt - 3, 5, 1, trim);
             }
             block(3, tilt, 1, 1, WHITE_2);
             block(4, tilt, 1, 1, INDIGO_1);
-            block(1, tilt + 1, 3, 1, skin);
+            block(0, tilt + 1, 3, 1, shade);
             block(0, tilt + 2, 3, 1, trim);
-            block(3, tilt + 2, if size == 12 { 4 } else { 3 }, 1, skin);
+            block(3, tilt + 2, size - 8, 1, skin);
             if kick > 0 {
                 block(-2, 1 - b, 3, 1, skin);
             }
         }
     }
+}
+
+// Stagger the highlights so they do not march in sync across the zeros.
+fn sweep(view: &View, i: usize) -> f32 {
+    (view.t * 0.22 + view.at * 0.95 - i as f32 / 57.0).rem_euclid(1.0)
 }
 
 // Little wakes catch light between neighbours in the same lane. They
@@ -168,7 +191,7 @@ fn wakes(frame: &mut Frame, view: &View, school: &School) {
             }
             let (x, y) = a.pixel();
             let (xx, yy) = b.pixel();
-            let ripple = (view.t * 0.26 - i as f32 / 66.0).rem_euclid(1.0);
+            let ripple = sweep(view, i);
             let ink = if ripple < 0.064 { SKY_8 } else { BLUE_17 };
             frame.line(x, y, xx, yy, ink);
         }
@@ -177,13 +200,19 @@ fn wakes(frame: &mut Frame, view: &View, school: &School) {
 
 pub(super) fn draw(frame: &mut Frame, view: &View, school: &School, pulse: &Pulse) {
     wakes(frame, view, school);
+    // Pause the ambient glints while the tap wave is travelling.
+    let focus = smooth(span(view.at, 0.34, 0.49))
+        * smooth(span(view.at, 0.54, 0.505))
+        * smooth(span(pulse.age, 1.08, 1.2));
     for layer in 0..4 {
         for (i, s) in school.swimmers.iter().enumerate() {
             if ((s.depth * 4.0) as usize).min(3) != layer {
                 continue;
             }
             let brightness = pulse.intensity(i);
-            let glint = (view.t * 0.26 - i as f32 / 66.0).rem_euclid(1.0) < 0.035;
+            let ripple = sweep(view, i);
+            let sheen = focus * (1.0 - ((ripple - 0.055) / 0.055).abs()).max(0.0);
+            let glint = ripple < 0.035 || sheen > 0.35;
             let flash = brightness > 0.1;
             let (x, y) = s.p.pixel();
             if s.depth > 0.42 {
@@ -191,10 +220,19 @@ pub(super) fn draw(frame: &mut Frame, view: &View, school: &School, pulse: &Puls
                     x,
                     y,
                     if glint { 9 } else { 6 },
-                    if glint { 105 } else { 28 },
+                    if glint {
+                        105 + (sheen * 90.0) as u8
+                    } else {
+                        28
+                    },
                 );
             }
             diver(frame, s, i, view, flash || glint);
+            if sheen > 0.51 && i.is_multiple_of(5) {
+                let top = y - view.block / 4;
+                frame.rect(x - 1, top, 3, 1, SKY_10 | GLOW);
+                frame.rect(x, top - 1, 1, 3, WHITE_3 | GLOW);
+            }
             if flash {
                 frame.lamp(x, y, 10, (144.0 * brightness) as u8);
                 frame.set(x, y - 2, WHITE_3 | GLOW);

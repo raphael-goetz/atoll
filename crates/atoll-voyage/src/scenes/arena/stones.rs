@@ -4,7 +4,7 @@
 use crate::world::blocks;
 use atoll_tide::{Frame, GLOW, How, Ink, ease, ink::*};
 
-use super::{Arena, UPDATE, bot::DT, play::Plank, view::View};
+use super::{Arena, UPDATE, bot::DT, roles::Plank, view::View};
 
 // Keep the playable faces a shade brighter than the same materials in
 // the stands. The cool outline separates them from the gold light pools.

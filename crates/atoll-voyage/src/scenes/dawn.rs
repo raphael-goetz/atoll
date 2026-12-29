@@ -90,6 +90,9 @@ fn kite(f: &mut Frame, t: f32, x: i32, y: i32, lilac: bool) {
     f.rect(cx - 4, cy - 4, 4, 4, bright);
     f.rect(cx, cy, 4, 4, bright);
     f.rect(cx - 4, cy + 3, 8, 1, tail);
+    f.rect(cx + 3, cy - 4, 1, 8, tail);
+    f.rect(cx - 4, cy - 4, 4, 1, GOLD_3);
+    f.rect(cx - 1, cy - 1, 2, 2, WHITE_2 | GLOW);
     for j in 0..6 {
         f.rect(
             cx + j * 2 + (wave(t - j as f32 * 0.17, 1.9) * 1.8) as i32,
@@ -167,6 +170,12 @@ pub(super) fn foreground(f: &mut Frame, v: &View, at: f32) {
     let (x, y) = friends::draw(f, v.t, at, v.drift.0, v.drift.1);
     let approach = smooth(span(at, 0.44, 0.64));
     let bird = if v.wide { folk::tern } else { folk::tern_small };
+    if at > 0.63 {
+        let size = if v.wide { 10 } else { 4 };
+        let reach = (span(at, 0.63, 0.67) * size as f32) as i32;
+        f.rect(x - reach / 2, y, reach, 1, LEAF_1);
+        f.rect(x - reach / 2 + 2, y + 1, reach, 1, LEAF_3);
+    }
     if at < 0.64 {
         let start = (
             v.w * 41 / 100 + (wave(v.t, 12.) * v.w as f32 * 0.05) as i32,

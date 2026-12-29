@@ -2,8 +2,10 @@
 //! Every view starts as an ordinary image and can fall back independently.
 
 mod audio;
+mod bots;
 mod controls;
 mod paint;
+mod rule;
 mod scroll;
 mod tools;
 mod view;
@@ -126,7 +128,7 @@ impl Host {
                     .find(|v| v.element.is_same_node(Some(&target)))
                 {
                     v.ratio = entry.intersection_ratio();
-                    if v.ratio < 1.0 / 3.0 {
+                    if !v.visible() {
                         v.pointer = Default::default();
                     }
                 }
@@ -229,7 +231,16 @@ impl Player {
                 .iter()
                 .enumerate()
                 .filter(|(_, v)| !v.failed)
-                .map(|(i, v)| (i, v.ratio, v.priority())),
+                .map(|(i, v)| {
+                    // On a phone the game controls and the canvas can be a
+                    // screen apart. An explicit edit gets one silent step,
+                    // never a running match below the fold.
+                    let edit = !v.stage
+                        && v.subject.name() == "arena"
+                        && (!v.commands.is_empty()
+                            || self.controls.trial.pending() && !v.visible());
+                    (i, if edit { 1.0 } else { v.ratio }, v.priority())
+                }),
         );
         if chosen[0].is_none() {
             self.last = None;
@@ -257,9 +268,11 @@ impl Player {
                 .and_then(|h| h.as_f64())
                 .unwrap_or(1.0),
         };
+        let mut visible = false;
         let mut dominant = None;
         for i in chosen.into_iter().flatten() {
             let v = &mut self.views[i];
+            visible |= v.visible();
             match v.draw(&tick) {
                 Ok(true) => {}
                 Ok(false) => continue,
@@ -281,24 +294,28 @@ impl Player {
             if let Subject::Scene(index) = v.subject
                 && let Some(out) = v.output()
             {
-                if dominant.is_none() {
+                if v.visible() && dominant.is_none() {
                     dominant = Some(index);
                     if dominant != self.current {
                         self.current = dominant;
                         self.audio.scene(SCENES[index]);
                     }
                 }
-                for &sound in &out.sounds {
-                    self.audio.play(sound);
+                if v.visible() && !self.paused {
+                    for &sound in &out.sounds {
+                        self.audio.play(sound);
+                    }
                 }
-                if self.controls.deliver(v, index, &out).is_err() {
+                // The stage presents a separate preview. Its background
+                // scores must not overwrite the actual demo's results.
+                if !v.stage && self.controls.deliver(v, index, &out).is_err() {
                     web_sys::console::warn_1(&"A caption could not be updated.".into());
                 }
             }
         }
         self.cost = host.clock.now() - start;
         self.cadence.record(self.cost);
-        !self.paused
+        visible && !self.paused
     }
 
     fn say(&mut self, scene: usize, key: &str, value: i32) {

@@ -32,6 +32,7 @@ const MINI: [&Sprite; 6] = [
 ];
 
 pub(super) fn draw(f: &mut Frame, map: Map, t: f32, focus: &[f32; 9]) {
+    let ambient = 1.0 - super::model::light(focus);
     for (i, sprite) in (if map.mini {
         MINI
     } else if map.small {
@@ -76,7 +77,7 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, focus: &[f32; 9]) {
         match i {
             0 => {
                 let (gx, gy) = local(0, -10);
-                f.lamp(gx, gy, 20, (120.0 + wave(t, 3.6) * 55.0) as u8);
+                f.lamp(gx, gy, 20, (ambient * (120.0 + wave(t, 3.6) * 55.0)) as u8);
                 for k in 0..if map.mini { 1 } else { 4 } {
                     let p = (t / 2.2 + k as f32 * 0.25).fract();
                     let a = gx + (wave(p, 1.0) * if map.mini { 1.0 } else { 4.0 }) as i32;
@@ -88,7 +89,7 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, focus: &[f32; 9]) {
                     if dx < 0 && !map.small {
                         continue;
                     }
-                    let (u, v) = local(dx, -22);
+                    let (u, v) = local(if map.mini { dx * 3 / 4 } else { dx }, -22);
                     f.rect(u, v - 5, 1, 6, WOOD_1);
                     flag(f, (u, v - 5), color, t + dx as f32 * 0.13, map.small);
                 }
@@ -126,15 +127,15 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, focus: &[f32; 9]) {
                 }
             }
             3 => {
-                let (lx, ly) = local(6, -20);
-                f.beam(lx, ly, t * 0.71, 0.15, 75, 235);
-                f.lamp(lx, ly, 25, 182);
+                let (lx, ly) = local(6, if map.mini { -13 } else { -20 });
+                f.beam(lx, ly, t * 0.71, 0.15, 75, (235.0 * ambient) as u8);
+                f.lamp(lx, ly, 25, (182.0 * ambient) as u8);
                 f.rect(lx - 1, ly - 1, 2, 2, GOLD_3 | GLOW);
             }
             4 => {
                 mill(
                     f,
-                    local(10, -14),
+                    local(10, if map.mini { -10 } else { -14 }),
                     if map.mini {
                         6
                     } else if map.small {
@@ -164,7 +165,7 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, focus: &[f32; 9]) {
             let at = [
                 (-23, -19),
                 (-24, -21),
-                (-20, -20),
+                (-15, -19),
                 (-20, -17),
                 (-21, -18),
                 (-21, -18),

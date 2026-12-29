@@ -48,6 +48,7 @@ pub(super) fn chart() -> Element {
         section { class: "wide stop stack", id: "chart",
             h2 { "Where it stands" }
             p { "Atoll is in pre-alpha. No community has run it yet. Host on Linux or macOS and join with Java Edition {JAVA} only." }
+            p { class: "live note", "Choose a feature to find it on the chart." }
             div { class: "legend", id: "status",
                 div { class: "today panel",
                     h3 { "Works today" }
@@ -65,7 +66,7 @@ pub(super) fn chart() -> Element {
                     ul {
                         {entry(7, "Travel to the Nether or the End")}
                         {entry(8, "Run Java plugins")}
-                        {entry(9, "Run a proven community network")}
+                        {entry(9, "Used by a real community")}
                         li { "Appeal a ban" }
                     }
                     p { class: "note", "There’s no ready download yet. For now, build from source." }

@@ -3,7 +3,6 @@ use super::wildlife;
 use super::{Map, Point};
 use crate::art::chart::*;
 use atoll_tide::{Frame, GLOW, How, Ink, Rng, ease::wave, ink::*};
-use std::f32::consts::TAU;
 
 pub(super) fn water(f: &mut Frame, map: Map, t: f32) {
     f.clear(SKY_1);
@@ -25,68 +24,51 @@ pub(super) fn water(f: &mut Frame, map: Map, t: f32) {
     if map.mini {
         return;
     }
-    let (x, y) = map.project(if map.small { (23, 28) } else { (18, 30) }, (20, 135));
-    compass(f, x, y, if map.small { 6 } else { 11 }, t);
+    let (x, y) = map.project(if map.small { (25, 30) } else { (17, 26) }, (20, 135));
+    compass(f, x, y, if map.small { 7 } else { 11 }, t);
 }
 
 fn spark(f: &mut Frame, x: i32, y: i32, r: i32, c: Ink) {
     f.rect(x - r, y, r * 2 + 1, 1, c);
     f.rect(x, y - r, 1, r * 2 + 1, c);
-    if r > 2 {
-        f.disc(x, y, 2, c);
-    }
     f.set(x, y, WHITE_2 | GLOW);
 }
 
 fn compass(f: &mut Frame, x: i32, y: i32, r: i32, t: f32) {
-    for i in 0..144 {
-        let (s, c) = (TAU * i as f32 / 144.0).sin_cos();
-        let p = |d: i32| {
-            (
-                x + (c * d as f32).round() as i32,
-                y + (s * d as f32).round() as i32,
-            )
-        };
-        let (u, v) = p(r);
-        f.set(u, v, if i % 6 == 0 { GOLD_3 } else { GOLD_2 });
-        if i % 36 == 0 {
-            let (a, b) = p(r + 4);
-            spark(f, a, b, 2, GOLD_2 | GLOW);
-        }
-        if i % 18 == 0 {
-            let (a, b) = p(if i % 36 == 0 { r - 1 } else { 2 * r / 3 });
-            for z in -3..=3 {
-                f.line(
-                    x + (s * z as f32) as i32,
-                    y - (c * z as f32) as i32,
-                    a,
-                    b,
-                    if z < 0 { ORANGE_3 } else { GOLD_2 },
-                );
+    // A brass box with a recessed enamel face and four corner pins.
+    for (inset, c) in [(0, WOOD_3), (1, GOLD_2), (2, BLUE_5), (3, SKY_1)] {
+        let a = r - inset;
+        f.rect(x - a, y - a, 2 * a + 1, 2 * a + 1, c);
+    }
+    f.rect(x - r, y - r, 2 * r + 1, 1, GOLD_3);
+    for side in [-1, 1] {
+        for dir in [-1, 1] {
+            let (u, v) = (x + side * (r - 1), y + dir * (r - 1));
+            f.rect(u - 1, v - 1, 3, 3, ORANGE_2);
+            f.set(u, v, GOLD_3 | GLOW);
+            for d in 3..r - 3 {
+                f.set(x + side * d, y + dir * d, SKY_7);
             }
+        }
+        spark(f, x, y + side * (r + 1), 2, GOLD_2);
+        spark(f, x + side * (r + 1), y, 2, GOLD_2);
+        for d in 0..r - 2 {
+            let h = 1 + (r - 3 - d) / 3;
+            f.rect(x + side * d, y - h + 1, 1, h, GOLD_3);
+            f.rect(x + side * d, y + 1, 1, h - 1, ORANGE_3);
         }
     }
     let wind = 0.37 * wave(t, 12.4) + 0.1 * wave(t, 5.7);
-    let dx = (wind.sin() * r as f32) as i32;
-    let dy = (wind.cos() * r as f32) as i32;
-    for i in -2..=2 {
-        f.line(
-            x + i,
-            y,
-            x + dx,
-            y - dy,
-            if i < 0 { RED_4 } else { ORANGE_3 },
-        );
-        f.line(
-            x + i,
-            y,
-            x - dx,
-            y + dy,
-            if i < 0 { WOOD_5 } else { GOLD_3 },
-        );
+    for d in 1..r - 1 {
+        let dx = (wind * d as f32).round() as i32;
+        let w = 1 + (r - 2 - d) / 3;
+        f.rect(x + dx - w + 1, y - d, w, 1, RED_7);
+        f.rect(x + dx + 1, y - d, w, 1, RED_9);
+        f.rect(x - dx - w + 1, y + d, w, 1, SKY_7);
+        f.rect(x - dx + 1, y + d, w, 1, SKY_10);
     }
-    f.disc(x, y, 2, ORANGE_2);
-    f.disc(x, y, 1, GOLD_3 | GLOW);
+    f.rect(x - 1, y - 1, 3, 3, ORANGE_2);
+    f.set(x, y, GOLD_3 | GLOW);
 }
 
 const COURSE: [(Point, Point); 14] = [
@@ -161,7 +143,7 @@ pub(super) fn voyage(f: &mut Frame, map: Map, t: f32) {
         let (next, next_y) = course(map, p + 0.008);
         let (prev, prev_y) = course(map, p - 0.008);
         let horizontal = (next - prev).abs() >= (next_y - prev_y).abs();
-        for j in 1..16 {
+        for j in 1..if map.mini { 9 } else { 16 } {
             let (u, v) = course(map, p - j as f32 * 0.0024);
             if j % 5 != 0 {
                 for sign in [-1, 1] {
@@ -178,7 +160,13 @@ pub(super) fn voyage(f: &mut Frame, map: Map, t: f32) {
             }
         }
         f.draw_with(
-            if map.small { &CUTTER } else { &SLOOP },
+            if map.mini {
+                &SKIFF
+            } else if map.small {
+                &CUTTER
+            } else {
+                &SLOOP
+            },
             x,
             y + wave(t + i as f32, 2.7).round() as i32,
             &How {

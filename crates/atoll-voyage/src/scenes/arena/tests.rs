@@ -181,3 +181,117 @@ fn a_plank_carries_weight_until_a_runner_breaks_it() {
     assert_eq!(m.bots[3].motion, Motion::Air);
     assert!(m.bots[3].y < 0.);
 }
+
+#[test]
+fn paused_actions_report_the_new_state_without_animation_or_sound() {
+    let mut scene = Arena::default();
+    let mut out = Out::default();
+    scene.step(&Input::default(), &mut out);
+    for (name, value, state, checks) in [
+        ("game", 1, "Round 1 of 3", "0"),
+        ("rule", 7, "Round 1 of 7", "0"),
+        ("update", 1, "Round 1 of 7", "3"),
+    ] {
+        out.clear();
+        scene.step(
+            &Input {
+                calm: true,
+                dt: 0.,
+                said: &[(name, value)],
+                ..Input::default()
+            },
+            &mut out,
+        );
+        assert!(out.messages.contains(&("state", state.to_owned())));
+        assert!(out.messages.contains(&("checks", checks.to_owned())));
+        assert!(out.messages.iter().any(|(key, _)| *key == "score"));
+        assert!(out.sounds.is_empty());
+        assert!(scene.change.is_none());
+        assert!(scene.trial.is_none());
+    }
+}
+
+#[test]
+fn retargeting_during_a_build_preserves_positions_and_lands_on_the_grid() {
+    let mut scene = Arena::default();
+    let mut out = Out::default();
+    for (key, value) in [("game", 1), ("game", 2), ("runs", 3)] {
+        let before = scene.tiles();
+        let climb = scene.climb();
+        let feet = (0..PLAYERS).map(|id| scene.feet(id)).collect::<Vec<_>>();
+        scene.controls(
+            &Input {
+                said: &[(key, value)],
+                ..Input::default()
+            },
+            &mut out,
+        );
+        for (old, new) in before.into_iter().zip(scene.tiles()) {
+            assert_eq!(
+                (old.x, old.height, old.width),
+                (new.x, new.height, new.width)
+            );
+        }
+        assert_eq!(scene.climb(), climb);
+        for (id, foot) in feet.into_iter().enumerate() {
+            assert_eq!(scene.feet(id), foot);
+        }
+        for _ in 0..18 {
+            scene.advance(&mut out);
+        }
+    }
+    for _ in 18..42 {
+        scene.advance(&mut out);
+    }
+    assert!(scene.change.is_none());
+    assert_eq!(scene.follow, -110.);
+    for t in scene.tiles() {
+        assert_eq!((t.x - 8.) % 16., 0.);
+        assert_eq!(t.height % 16., 0.);
+        assert_eq!(t.width, 16.);
+    }
+}
+
+#[test]
+fn the_hill_scores_at_half_second_intervals_and_a_flag_is_ceremonial() {
+    let mut m = Match::new(Game::Capture, 3, 73);
+    for b in &mut m.bots {
+        b.pause = 90;
+    }
+    m.bots[0].flag = true;
+    m.step();
+    assert_eq!(m.cheer.map(|c| c.kind), Some(Prize::Flag));
+    assert_eq!(m.score, [0, 0]);
+    m.bots[7].x = 0.;
+    m.step();
+    assert_eq!(m.score, [0, 1]);
+    for _ in 0..29 {
+        m.step();
+    }
+    assert_eq!(m.score, [0, 1]);
+    m.step();
+    assert_eq!(m.score, [0, 2]);
+}
+
+#[test]
+fn the_ring_removes_two_tiles_and_their_support_in_one_tick() {
+    let mut scene = Arena {
+        play: Match::new(Game::Ring, 3, 73),
+        ..Arena::default()
+    };
+    for b in &mut scene.play.bots {
+        b.pause = 300;
+    }
+    for _ in 0..155 {
+        scene.play.step();
+    }
+    let count = |scene: &Arena| scene.tiles().into_iter().filter(|t| t.width > 0.).count();
+    let before = count(&scene);
+    assert_eq!(scene.play.bots[0].motion, Motion::Ground);
+    scene.play.step();
+    assert_eq!(scene.play.retreat_age, 0);
+    assert_eq!(before - count(&scene), 2);
+    assert_eq!(scene.play.bots[0].motion, Motion::Air);
+    assert_eq!(scene.play.bots[4].motion, Motion::Air);
+    assert_eq!(scene.play.bots[1].motion, Motion::Ground);
+}
