@@ -3,6 +3,7 @@
 
 mod island;
 mod layout;
+mod plans;
 mod water;
 
 use atoll_tide::{
@@ -30,12 +31,12 @@ pub fn new() -> Box<dyn Scene> {
 struct Raise {
     sea: Sea,
     last: Option<f32>,
-    dimensions: (i32, i32, Side),
+    dimensions: (i32, i32),
 }
 
 impl Scene for Raise {
-    fn resize(&mut self, w: i32, h: i32, side: Side) {
-        self.dimensions = (w, h, side);
+    fn resize(&mut self, w: i32, h: i32, _side: Side) {
+        self.dimensions = (w, h);
         self.sea = Sea::default();
     }
 
@@ -50,8 +51,8 @@ impl Scene for Raise {
             if let Some((x, y)) = input.pointer
                 && input.tap
             {
-                let (w, h, side) = self.dimensions;
-                let view = Layout::new(w, h, side, at);
+                let (w, h) = self.dimensions;
+                let view = Layout::new(w, h, at);
                 if (view.horizon..view.cut).contains(&y) {
                     self.sea.touch(x, y, 0.7);
                     out.sound(Sound::Plop);
@@ -73,16 +74,16 @@ impl Scene for Raise {
     fn draw(&self, frame: &mut Frame, input: &Input<'_>) {
         let at = progress(input);
         let t = if input.calm { 2.8 } else { input.time };
-        let view = Layout::new(frame.w(), frame.h(), input.side, at);
+        let view = Layout::new(frame.w(), frame.h(), at);
         backdrop(frame, &view, at, t);
         self.sea.band(frame, view.horizon, view.cut, sky::BLUE, t);
-        if at < 0.19 {
-            let r = if view.tall { 9. } else { 14. };
-            let half = (r * (1. - smooth(span(at, 0.02, 0.19)))) as i32;
+        if at < 0.38 {
+            let r = (frame.w() / 22).clamp(6, 16) as f32;
+            let half = (r * (1. - smooth(span(at, 0.22, 0.38)))) as i32;
             if half > 0 {
                 sea::shine(
                     frame,
-                    frame.w() * 79 / 100,
+                    frame.w() / 6,
                     view.horizon,
                     half,
                     view.cut - view.horizon,
@@ -140,51 +141,25 @@ fn progress(input: &Input<'_>) -> f32 {
 fn backdrop(f: &mut Frame, view: &Layout, at: f32, t: f32) {
     let w = f.w();
     let y = view.horizon;
-    let sky_height = if view.tall {
-        f.h() * 69 / 100
-    } else {
-        f.h() * 60 / 100
-    };
     sky::gradient(f, y, sky::BLUE);
-    sky::stars(f, sky_height, sky::BLUE, t);
-    let drift = (wave(t, 103.) * 22.) as i32;
-    if view.tall {
-        sky::cloud(f, w - 33 + drift, y - 10, 1, sky::BLUE, false);
-        sky::cloud(f, w / 4 - drift / 2, y - 3, 0, sky::BLUE, false);
+    sky::stars(f, f.h() * 56 / 100, sky::BLUE, t);
+    let drift = (wave(t, 103.) * 14.) as i32;
+    let size = if w >= 350 && f.h() >= 160 {
+        2
+    } else if w >= 180 {
+        1
     } else {
-        sky::cloud(
-            f,
-            w + drift - 34,
-            sky_height * 53 / 100,
-            if w >= 440 { 2 } else { 1 },
-            sky::BLUE,
-            false,
-        );
-        sky::cloud(
-            f,
-            w * 54 / 100 - drift / 3,
-            sky_height * 67 / 100,
-            0,
-            sky::BLUE,
-            false,
-        );
+        0
+    };
+    sky::cloud(f, w * 4 / 5 + drift, y - 6, size, sky::BLUE, false);
+    if w >= 240 {
+        sky::cloud(f, w / 4 - drift / 2, y * 3 / 5, 0, sky::BLUE, true);
     }
-    let light = 1. - smooth(span(at, 0., 0.24));
+    let light = 1. - smooth(span(at, 0.20, 0.4));
     if light > 0. {
-        let x = w * 79 / 100;
-        f.lamp(x, y, 98, (225. * light) as u8);
-        let r = if view.tall { 9 } else { 16 };
-        let top = y + ((1. - light) * (r * 2 + 1) as f32) as i32;
-        // The last peach light picks out horizontal slivers of sea mist.
-        for (height, half, ink) in [(19, 62, INDIGO_14), (12, 47, VIOLET_15), (7, 37, PINK_8)] {
-            let extent = (half as f32 * light) as i32;
-            let row = top - height;
-            if row < y {
-                let offset = (wave(t + height as f32, 18.) * 4.) as i32;
-                f.rect(x - extent + offset, row, extent * 2, 1, ink);
-                f.rect(x - extent / 2 + offset, row - 1, extent * 2 / 3, 1, ink);
-            }
-        }
+        let x = w / 6;
+        let r = (w / 22).clamp(6, 16);
+        let top = y - r / 3 + ((1. - light) * (r * 3) as f32) as i32;
         sky::sun(f, x, top, r);
     }
 }
@@ -240,7 +215,7 @@ fn network(f: &mut Frame, layout: &Layout, at: f32, t: f32, water: &Sea) {
             let x = island.x + (island.width() as f32 * (from + (to - from) * p)).round() as i32;
             let y = island.grass() + 1;
             let action = if p < 0.98 { Act::Walk } else { Act::Wave };
-            let draw = if island.width() >= 60 {
+            let draw = if island.width() >= 56 {
                 person
             } else {
                 person_small
@@ -282,7 +257,7 @@ mod tests {
             let at = if n == 0 {
                 0.
             } else {
-                0.33 + (n - 1) as f32 * 0.105
+                [0.31, 0.59, 0.652, 0.72, 0.80][n - 1]
             };
             let input = Input {
                 at,
@@ -298,11 +273,11 @@ mod tests {
     }
 
     #[test]
-    fn portraits_and_wide_views_cover_every_pixel_and_scrub_back() {
+    fn framed_views_cover_every_pixel_and_scrub_back() {
         let mut scene = new();
         let mut out = Out::default();
-        for (w, h) in [(170, 230), (195, 422), (480, 270), (640, 460)] {
-            let side = if w < h { Side::Top } else { Side::Left };
+        for (w, h) in [(110, 80), (130, 110), (200, 150), (400, 190), (480, 270)] {
+            let side = Side::Middle;
             scene.resize(w, h, side);
             for calm in [false, true] {
                 let mut frame = Frame::new(w, h);

@@ -169,8 +169,8 @@ fn shoreline(f: &mut Frame, x: i32, y: i32, look: &Look) {
     }
     let bank = [
         "ggggggggggggggggg     gggggggg",
-        "dddsdddcddmdddsdV     Vddmdssd",
-        "ccsscmmccssscccm      cmmssccc",
+        "dddsWddcddmdddsdV     Vddmdssd",
+        "ccssWmmccssscccm      cmmssccc",
     ];
     let cottage = [
         "   rrrb  ",
@@ -192,9 +192,12 @@ fn shoreline(f: &mut Frame, x: i32, y: i32, look: &Look) {
         "  qPPPq  ",
         "  qPPPq  ",
     ];
-    let props = [" *   ff    CB* fffffffff*    *"];
+    let props = [" *   ff     CB fffffffff*    *"];
+    blocks::build(f, &bank, x, bottom, 16, look);
+    for (col, width) in [(2, 1), (7, 5), (12, 2), (24, 5)] {
+        blocks::shadow(f, x + col * 16, bottom - 48, width * 16, 16);
+    }
     for (rows, dx, ground) in [
-        (&bank[..], 0, bottom),
         (&cottage[..], 80, bottom - 48),
         (&garden[..], -16, bottom - 48),
         (&gate[..], 352, bottom - 48),
@@ -203,6 +206,12 @@ fn shoreline(f: &mut Frame, x: i32, y: i32, look: &Look) {
     ] {
         blocks::build(f, rows, x + dx, ground, 16, look);
         blocks::cast_with(f, rows, x + dx, ground, 16, look);
+    }
+    let age = (look.time + 0.65).rem_euclid(5.1);
+    if age < 2.8 {
+        blocks::place(f, 'y', x + 208, bottom - 64, 16, age);
+    } else {
+        blocks::break_block(f, 'y', x + 208, bottom - 64, 16, age - 2.8);
     }
     for u in [17, 21] {
         blocks::build(f, &["n"], x + u * 16, bottom - 24, 16, look);

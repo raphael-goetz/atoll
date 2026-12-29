@@ -1,236 +1,212 @@
-//! Separate stone and rooftop masks let the grass break the surface first.
+//! The stone rises in one piece. The little buildings assemble row by row.
 
+use super::layout::{Island, Place::*};
+use crate::world::{
+    blocks::{self, Look},
+    fx, sea,
+};
 use atoll_tide::{
     Frame, GLOW, How, Ink, Rect,
     ease::{smooth, span, wave},
     ink::*,
 };
 
-use super::layout::{Island, Place::*};
-use crate::{
-    art::raise::{REEF_TINY, SPUR_TINY},
-    world::{fx, sea},
-};
-
 pub(super) fn paint(f: &mut Frame, island: Island, t: f32) {
-    let water = island.water;
     let grass = island.grass();
-    if grass >= water {
+    if grass >= island.water {
         return;
     }
-    let top = island.top();
-    let h = island.art.h();
-    let x = island.x;
-    let full = f.w();
-    let clip = Rect::new(0, grass, full, water - grass);
-    let stone = grass + island.cliff() - 1;
-    f.draw_with(
-        island.art,
-        x,
-        stone,
-        &How {
-            clip: Some(clip),
-            ..How::default()
-        },
-    );
-    // During the overshoot one or two new rock ledges are exposed.
-    if stone < water - 1 {
-        for u in x - island.width() / 2..x + island.width() / 2 {
-            let ink = island.art.get(u - x + island.width() / 2, h - 1);
-            if ink != 0 {
-                f.rect(u, stone, 1, water - stone, ink);
-            }
-        }
-    }
-    let clip = Rect::new(0, top, full, grass - top);
-    let lit = island.light();
-    let swap: [Ink; 256] = std::array::from_fn(|i| {
-        let c = i as Ink;
-        if lit >= 0.4 {
-            return c;
-        }
-        match c {
-            GOLD_1..=GOLD_3 | ORANGE_3 | WHITE_2 => VIOLET_6,
-            SKY_8..=SKY_10 | TEAL_3 => INDIGO_11,
-            WOOD_5..=WOOD_8 => VIOLET_11,
-            _ => c,
-        }
-    });
-    f.draw_with(
-        island.art,
-        x,
-        top + h - 1,
-        &How {
-            swap: Some(&swap),
-            clip: Some(clip),
-            ..How::default()
-        },
-    );
-    if lit > 0. {
-        lamps(f, island, t);
-    }
-}
-
-fn lamps(f: &mut Frame, island: Island, t: f32) {
-    let w = island.width();
-    let brightness = island.light() * (0.92 + wave(t + island.x as f32, 2.7) * 0.055);
-    let light = |f: &mut Frame, u, v, radius: i32, color: Ink| {
-        let (x, y) = island.point(u, v);
-        let r = (w * radius / 100).max(4);
-        f.lamp(x, y, r, (255. * brightness) as u8);
-        if brightness > 0.35 {
-            f.disc(x, y, (r / 10).max(1), color | GLOW);
-            f.set(x, y, WHITE_2 | GLOW);
-        }
-    };
-    match island.place {
-        Gate => {
-            light(f, 24, 42, 22, GOLD_2);
-            light(f, 78, 48, 13, GOLD_2);
-            light(f, 85, 48, 12, GOLD_2);
-            let (x, y) = island.point(43, 45);
-            f.lamp(x, y, w / 4, (185. * brightness) as u8);
-            for i in 0..5 {
-                let a = t * 1.8 + i as f32 * 1.257;
-                let r = w as f32 * (0.029 + 0.009 * i as f32);
-                f.set(
-                    x + (r * a.cos()) as i32,
-                    y + (r * 1.24 * a.sin()) as i32,
-                    SKY_10 | GLOW,
+    let left = island.left();
+    let size = island.size;
+    let clip = Rect::new(left, grass, island.width(), island.water - grass);
+    // Crop only the submerged part of the lowest row during the lift.
+    for (row, line) in island.plan.cliff.iter().enumerate() {
+        let bottom = grass + (row as i32 + 1) * size;
+        for (col, ch) in line.chars().enumerate() {
+            if let Some(tile) = blocks::tile(ch, size) {
+                let x = left + col as i32 * size;
+                f.draw_with(
+                    tile,
+                    x + size / 2,
+                    bottom - 1,
+                    &How {
+                        clip: Some(clip),
+                        ..How::default()
+                    },
                 );
+                if bottom < island.water && row + 1 == island.plan.cliff.len() {
+                    f.rect(x, bottom, size, island.water - bottom, VIOLET_2);
+                }
             }
         }
-        Lighthouse => {
-            let (x, y) = island.point(50, 15);
+    }
+
+    let roof = island.plan.roof;
+    let count = roof
+        .iter()
+        .flat_map(|r| r.bytes())
+        .filter(|&b| b != b' ')
+        .count();
+    let progress = smooth(span(island.phase, 0.55, 0.81));
+    let shown = (count as f32 * progress).round() as usize;
+    let look = Look {
+        time: t,
+        shown,
+        lit: island.phase >= 0.81,
+        ..Look::default()
+    };
+    blocks::build(f, roof, left, grass, size, &look);
+    blocks::cast_with(f, roof, left, grass, size, &look);
+    if shown > 0 && shown < count {
+        // A little flash travels with the newest block, including in reverse.
+        let mut used = 0;
+        for (row, line) in roof.iter().rev().enumerate() {
+            for (col, ch) in line.bytes().enumerate() {
+                if ch == b' ' {
+                    continue;
+                }
+                used += 1;
+                if used == shown {
+                    let x = left + col as i32 * size;
+                    let y = grass - (row as i32 + 1) * size;
+                    f.rect(x, y, size, 1, GOLD_3 | GLOW);
+                    f.rect(x + size - 2, y - 3, 2, 2, WOOD_8 | GLOW);
+                    f.lamp(x + size / 2, y, size * 2, 220);
+                    return;
+                }
+            }
+        }
+    }
+    if look.lit {
+        let (x, y) = light_source(island);
+        let pulse = 0.91 + 0.08 * wave(t + island.x as f32, 2.7);
+        let intensity = (island.light() * pulse * 255.) as u8;
+        if island.place == Lighthouse {
             let angle = wave(t + 0.6, 9.5) * 0.15;
-            let intensity = (140. * brightness * (0.7 + 0.3 * wave(t, 6.7))) as u8;
-            f.beam(x, y, angle, 0.095, w * 2, intensity);
+            f.beam(x, y, angle, 0.09, size * 15, intensity / 2);
             f.beam(
                 x,
                 y,
                 std::f32::consts::PI + angle,
-                0.075,
-                w * 3 / 2,
-                intensity / 2,
+                0.08,
+                size * 13,
+                intensity / 3,
             );
-            light(f, 50, 15, 35, GOLD_3);
-            light(f, 50, 40, 10, GOLD_1);
-            light(f, 50, 52, 10, GOLD_1);
         }
-        Arena => {
-            light(f, 26, 45, 16, GOLD_2);
-            light(f, 72, 32, 16, GOLD_2);
-            light(f, 72, 45, 16, GOLD_2);
-            let (x, y) = island.point(50, 53);
-            f.lamp(x, y, w / 4, (195. * brightness) as u8);
-        }
-        Store => {
-            light(f, 53, 18, 19, GOLD_2);
-            light(f, 73, 34, 20, GOLD_1);
-            light(f, 81, 34, 17, GOLD_2);
-        }
-        Workshop => {
-            light(f, 46, 34, 21, GOLD_2);
-            light(f, 66, 45, 23, GOLD_1);
+        f.lamp(x, y, size * 3, intensity);
+    }
+}
+
+fn light_source(island: Island) -> (i32, i32) {
+    let s = island.size;
+    let lamp = match island.place {
+        Gate => b'n',
+        Lighthouse | Store | Workshop => b'o',
+        Arena => b't',
+    };
+    for (row, line) in island.plan.roof.iter().enumerate() {
+        if let Some(col) = line.bytes().position(|c| c == lamp) {
+            return (
+                island.left() + col as i32 * s + s / 2,
+                island.top() + row as i32 * s + s / 2,
+            );
         }
     }
+    (island.x, island.grass() - s)
 }
 
 pub(super) fn reflection(f: &mut Frame, island: Island, cut: i32, t: f32) {
     let y = island.water;
-    let length = if island.root.is_none() {
+    let length = if island.far() {
         (cut - y) * 2 / 3
     } else {
         cut - y
     };
-    let width = island.width();
-    if island.light() > 0. {
-        let size = ((width as f32 * 0.068) * island.light()).round() as i32;
-        let center = match island.place {
-            Gate => {
-                sea::shine(f, island.point(43, 0).0, y, size, length, SKY_9, t);
-                24
-            }
-            Lighthouse => 50,
-            Arena => 72,
-            Store => 75,
-            Workshop => 57,
-        };
-        sea::shine(f, island.point(center, 0).0, y, size, length, GOLD_2, t);
+    let size = ((island.size as f32 * 0.78) * island.light()).round() as i32;
+    if size == 0 {
+        return;
     }
+    if island.place == Gate {
+        let col = island
+            .plan
+            .roof
+            .iter()
+            .find_map(|r| r.find('P'))
+            .unwrap_or(1) as i32;
+        sea::shine(
+            f,
+            island.left() + col * island.size + size,
+            y,
+            size,
+            length,
+            SKY_9,
+            t,
+        );
+    }
+    sea::shine(f, light_source(island).0, y, size, length, GOLD_2, t);
 }
+
+// Underwater stone keeps its tile pattern, but loses the sunlit peach edges.
+const SUBMERGED: [Ink; 256] = {
+    let mut swap = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        let c = i as Ink & !GLOW;
+        swap[i] = match c {
+            0 => 0,
+            SKY_6..=SKY_10 | TEAL_3 | WHITE_1..=WHITE_3 => i as Ink,
+            VIOLET_17..=VIOLET_19 | VIOLET_15 => BLUE_17,
+            VIOLET_11 | VIOLET_9 => BLUE_13,
+            VIOLET_6 | VIOLET_5 => BLUE_8,
+            _ => BLUE_4,
+        };
+        i += 1;
+    }
+    swap
+};
 
 pub(super) fn root(f: &mut Frame, island: Island, cut: i32, t: f32) {
     let p = island.phase;
-    if p <= 0.0 {
+    if p <= 0. {
         return;
     }
-    let base = island.root.unwrap_or(if island.place == Store {
-        &SPUR_TINY
-    } else {
-        &REEF_TINY
-    });
-    let far = island.root.is_none();
-    let up = smooth(span(p, 0., 0.33));
-    let w = base.w();
-    let h = base.h();
-    let y = cut;
-    let glow = (t * 0.36 + island.x as f32 * 0.08).fract();
-    let charging = smooth(span(p, 0.04, 0.39));
-    let flip = matches!(island.place, Lighthouse | Store);
-    for v in 0..h.min(f.h() - y) {
-        let wave_y = 1. - v as f32 / h as f32;
-        let pulse = (wave_y - glow).abs() < 0.09;
-        for u in 0..w {
-            let c = base.get(if flip { w - 1 - u } else { u }, v);
-            if c == 0 {
-                continue;
-            }
-            let xx = island.x - w / 2 + u;
-            let yy = y + v;
-            // In the first swell the whole silhouette comes out of the dark.
-            // A vertical wipe would leave the point hanging below the surface.
-            if p < 0.1 && atoll_tide::bayer(xx, yy) >= (p * 160.) as u8 {
-                continue;
-            }
-            let lit = match c {
-                SKY_8..=SKY_10 | TEAL_3 if charging >= wave_y * 0.8 => {
-                    if pulse {
-                        SKY_10 | GLOW
-                    } else {
-                        SKY_9 | GLOW
-                    }
-                }
-                SKY_6..=SKY_10 | TEAL_3 | BLUE_18..=BLUE_19 => BLUE_15,
-                VIOLET_14..=VIOLET_19 | INDIGO_14 => BLUE_17,
-                _ => c,
-            };
-            let ink = if far || up < 0.35 {
-                match lit & !GLOW {
-                    SKY_9..=SKY_10 => SKY_6,
-                    BLUE_12..=BLUE_19 => BLUE_11,
-                    _ => BLUE_8,
-                }
-            } else {
-                lit
-            };
-            f.set(xx, yy, ink);
+    let s = island.size;
+    let w = island.width();
+    let h = island.plan.root.len() as i32 * s;
+    let rows = (smooth(span(p, 0., 0.19)) * island.plan.root.len() as f32).ceil() as usize;
+    let shape = &island.plan.root[..rows];
+    let look = Look {
+        time: t,
+        swap: Some(&SUBMERGED),
+        ..Look::default()
+    };
+    let bottom = cut + rows as i32 * s;
+    blocks::build(f, shape, island.left(), bottom, s, &look);
+    blocks::cast_with(f, shape, island.left(), bottom, s, &look);
+    let pulse = (t * 0.44 + island.x as f32 * 0.08).fract();
+    for (row, line) in shape.iter().enumerate() {
+        if let Some(col) = line.find('x') {
+            let x = island.left() + col as i32 * s + s / 2;
+            let y = cut + row as i32 * s + s / 2;
+            let power = (1. - (pulse - (bottom - y) as f32 / h as f32).abs() * 3.).max(0.);
+            f.lamp(x, y, s * 2, (power * 210.) as u8);
         }
     }
-    if !far {
-        for side in [-1, 1] {
-            for i in 0..7 {
-                let phase = (t * (0.13 + i as f32 * 0.008)
-                    + i as f32 * 0.147
-                    + side as f32 * 0.19
-                    + island.x as f32 * 0.17)
-                    .rem_euclid(1.);
-                let yy = y + ((1. - phase) * h as f32 * 0.94) as i32;
-                let reach = w as f32 * (0.29 + phase * 0.32);
-                let xx = island.x + side * reach as i32 + (wave(t + i as f32, 2.9) * 2.) as i32;
-                let r = if i == 0 { 2 } else { i % 2 };
-                fx::bubble(f, xx, yy + 3, r, SKY_9);
-            }
+    if island.far() {
+        return;
+    }
+    for side in [-1, 1] {
+        for i in 0..(s * 2 / 3) {
+            let phase = (t * (0.14 + i as f32 * 0.008)
+                + i as f32 * 0.21
+                + side as f32 * 0.19
+                + island.x as f32 * 0.17)
+                .rem_euclid(1.);
+            let yy = cut + ((1. - phase) * h as f32 * 0.86) as i32;
+            let reach = w as f32 * (0.26 + phase * 0.24);
+            let xx = island.x + side * reach as i32 + (wave(t + i as f32, 2.9) * 2.) as i32;
+            let radius = if i == 0 && s == 8 { 2 } else { i % 2 };
+            fx::bubble(f, xx, yy + 3, radius, SKY_9);
         }
     }
 }
