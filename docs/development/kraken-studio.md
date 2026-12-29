@@ -53,6 +53,18 @@ a player. Add a language under **More options**. To change the refresh
 interval, turn on **Show technical details** in the account menu and open
 **Technical details** below the editor.
 
+### Texts
+
+Choose **Text** under **More kinds**. Type the line once and choose a value
+such as **The player’s name**. A new value goes into every language. In a
+different translation, move it to the right place in the sentence. **More
+options** lets you add a value supplied by your game or remove a value from
+all languages. The game must supply the same names and kinds of values.
+
+**Where this text is used** links to matching published content and pending
+changes in this environment. Game rules and maintenance can refer to a text.
+Scene captions are written in the scene itself.
+
 ## Define an own type
 
 1. Open **More actions**, **Own types**, then **New type**. Enter an ID such as
