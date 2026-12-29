@@ -113,8 +113,8 @@ fn single(view: &View, i: usize) -> Point {
             ((n / 5) as f32 * 0.097 - 0.40, 0.35 + (n % 5) as f32 * 0.035)
         }
     };
-    let h = (view.size.y * 0.78).min(view.size.x * 0.82).min(176.0);
-    view.center + Point::new(x * h * 0.78, y * h)
+    let h = (view.size.y * 0.81).min(view.size.x * 0.82).min(176.0);
+    view.center + Point::new(x * h * 0.94, y * h)
 }
 
 // The near side of a folded loop sweeps diagonally up through the light.
@@ -198,18 +198,30 @@ fn spiral(view: &View, i: usize) -> Target {
         (-0.16, 0.86, 0.37),
     ];
     let split = view.compare;
-    let group = if i < 100 { -1.0 } else { 1.0 };
+    let right = i >= COUNT / 2;
     let lane = (i % 3) as f32 - 1.0;
-    let phase = (i as f32 / 100.0 + view.t * 0.042 + group * 0.0025).fract();
-    let (x, y, depth) = follow(&COILS, phase);
-    let width = view.size.x * (1.0 - 0.545 * split);
-    let offset = group * (view.center.x - view.pearl.x);
-    let top = view.center.y - view.size.y * 0.38;
-    let bottom = view.pearl.y - lerp(2.0, view.block as f32 * 2.35 + 4.0, split);
+    let lead = if right { 0.005 + 0.083 * split } else { 0.0 };
+    let phase = (i as f32 / 100.0 + view.t * 0.042 + lead).fract();
+    let (mut x, y, depth) = follow(&COILS, phase);
+    let b = view.block as f32;
+    let spacing = view.furnace.x - view.pearl.x;
+    let width = lerp(view.size.x, (view.size.x * 0.47).min(spacing * 0.92), split);
+    // The second current turns inwards. Rotate through depth instead
+    // of squashing the loop flat halfway through the turn.
+    let center = if right {
+        let turn = split * std::f32::consts::PI;
+        x = x * turn.cos() + (depth - 0.5) * 0.65 * turn.sin();
+        view.pearl.x + split * spacing
+    } else {
+        view.pearl.x
+    };
+    let top = view.center.y - view.size.y * 0.36;
+    let height = if right { 2.0 * b } else { b };
+    let bottom = view.pearl.y - lerp(0.65 * b + 1.0, height + (b * 0.9).min(11.0), split);
     let spread = lane * (2.5 + depth * 3.0) * (view.size.y / 140.0).clamp(0.45, 1.0);
     Target {
         p: Point::new(
-            view.center.x + offset + width * x + spread * 0.8,
+            center + width * x + spread * 0.8,
             lerp(top, bottom, y) + spread,
         ),
         depth,
@@ -238,7 +250,7 @@ pub(super) fn goal(view: &View, i: usize) -> Target {
         };
         let one = Target {
             p: single(view, STEM[i]),
-            depth: 0.68 + 0.23 * (phase * 1.31).sin(),
+            depth: 0.53 + 0.18 * (phase * 1.31).sin(),
         };
         let mut digits = shape.mix(one, gather);
         let turn = gather * (1.0 - gather);
@@ -250,5 +262,27 @@ pub(super) fn goal(view: &View, i: usize) -> Target {
     };
     aim.p = aim.p
         + jitter * (0.85 + 2.0 * (1.0 - write + release)) * (view.size.x / 230.0).clamp(0.45, 1.0);
+    aim.p.y = aim.p.y.min(view.pearl.y - 4.0);
     aim
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_destinations_still_include_every_swimmer() {
+        for slots in [STEM, SPIRAL] {
+            let mut used = [false; COUNT];
+            for slot in slots {
+                assert!(!used[slot]);
+                used[slot] = true;
+            }
+            assert!(used.into_iter().all(|taken| taken));
+        }
+        // Every swimmer stays with their own half during the comparison.
+        for (i, slot) in SPIRAL.into_iter().enumerate() {
+            assert_eq!(i / 100, slot / 100);
+        }
+    }
 }

@@ -50,7 +50,7 @@ pub(super) struct Swimmer {
     pub depth: f32,
     pub left: bool,
     pub bank: f32,
-    velocity: Point,
+    pub velocity: Point,
 }
 
 pub(super) struct School {
@@ -143,6 +143,16 @@ impl School {
                     goal.p = goal.p + direction * ((radius - d) * 0.93);
                 }
             }
+            // Even while parting, stay in the water and skim over the lamp.
+            let margin = (view.block as f32 * 0.38).max(4.0);
+            let across = (goal.p.x - view.pearl.x).abs();
+            let beside = (across - view.block as f32 * 0.6).max(0.0);
+            let roof = view.pearl.y - view.block as f32 + 0.8 * beside;
+            goal.p.x = goal.p.x.clamp(margin, (view.w - margin).max(margin));
+            goal.p.y = goal
+                .p
+                .y
+                .clamp(margin, (roof.min(view.pearl.y) - margin).max(margin));
             if reset {
                 *swimmer = Swimmer {
                     p: goal.p,
