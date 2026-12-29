@@ -6,6 +6,7 @@
 
 pub(super) mod hologram;
 mod item;
+mod message;
 pub(super) mod npc;
 mod screen;
 mod sidebar;
@@ -49,7 +50,13 @@ pub(super) struct Kind {
     pub technical: &'static [&'static str],
 }
 
-pub(super) const KINDS: &[Kind] = &[item::KIND, npc::KIND, hologram::KIND, sidebar::KIND];
+pub(super) const KINDS: &[Kind] = &[
+    item::KIND,
+    npc::KIND,
+    hologram::KIND,
+    sidebar::KIND,
+    message::KIND,
+];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
 #[cfg(test)]
@@ -68,7 +75,6 @@ const WAITING: &[&str] = &[
     "atoll.scene",
     // The screen.
     "atoll.tab_list",
-    "atoll.message",
     "atoll.hud",
     "atoll.font",
     "atoll.network_settings",

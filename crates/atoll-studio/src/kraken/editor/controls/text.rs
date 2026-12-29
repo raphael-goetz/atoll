@@ -133,7 +133,7 @@ pub(in crate::kraken::editor) fn plain(markup: &str) -> String {
 }
 
 /// The language that the page shows for one text.
-fn tongue(document: &Value, text: &Value, chosen: &str) -> String {
+pub(in crate::kraken::editor) fn tongue(document: &Value, text: &Value, chosen: &str) -> String {
     let known = |code: &str| text["translations"].get(code).is_some();
     let first = document["locales"]["network_default"]
         .as_str()
@@ -382,14 +382,18 @@ fn styled(source: &str, selection: Option<[usize; 2]>, tag: &str) -> Option<Stri
     (Template::parse(inside).is_ok() && Template::parse(&next).is_ok()).then_some(next)
 }
 
-fn inserted(source: &str, selection: Option<[usize; 2]>, piece: &str) -> Option<String> {
+pub(in crate::kraken::editor) fn inserted(
+    source: &str,
+    selection: Option<[usize; 2]>,
+    piece: &str,
+) -> Option<String> {
     let [start, end] = selection.map_or([source.len(); 2], |range| bytes(source, range));
     let next = format!("{}{piece}{}", &source[..start], &source[end..]);
     Template::parse(&next).is_ok().then_some(next)
 }
 
 /// Where the cursor of a box is. It stays there while a button has the focus.
-fn selection(_id: &str) -> Option<[usize; 2]> {
+pub(in crate::kraken::editor) fn selection(_id: &str) -> Option<[usize; 2]> {
     #[cfg(target_arch = "wasm32")]
     {
         let field = web_sys::window()?.document()?.get_element_by_id(_id)?;
@@ -425,7 +429,7 @@ fn placeholders(form: &Form) -> Vec<(String, Kind)> {
         .collect()
 }
 
-fn tag_for(name: &str, kind: Kind) -> String {
+pub(in crate::kraken::editor) fn tag_for(name: &str, kind: Kind) -> String {
     match kind {
         Kind::Text => format!("<{name}>"),
         Kind::Int => format!("<{name}:int>"),

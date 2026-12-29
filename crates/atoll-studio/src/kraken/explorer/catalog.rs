@@ -350,11 +350,43 @@ fn placed_sound(pin: &Pin) -> Option<&str> {
 }
 
 pub(super) async fn sound_sources(cms: Cms, id: &str) -> Result<Vec<(String, View)>, ApiError> {
+    sources(cms, |pin| {
+        (placed_sound(pin) == Some(id)).then(|| words(&pin.key))
+    })
+    .await
+}
+
+pub(in crate::kraken) async fn message_sources(
+    cms: Cms,
+    id: &str,
+) -> Result<Vec<(String, View)>, ApiError> {
+    sources(cms, |pin| {
+        if pin.tombstone
+            || !pin
+                .dependencies
+                .iter()
+                .any(|edge| edge.id == id && edge.schema == "atoll.message")
+        {
+            return None;
+        }
+        let name = match pin.schema.as_str() {
+            "atoll.network_settings" => format!("Maintenance · {}", words(&pin.key)),
+            "atoll.game" => format!("Game · {}", words(&pin.key)),
+            _ => format!("{} · {}", words(&pin.schema), words(&pin.key)),
+        };
+        Some(name)
+    })
+    .await
+}
+
+async fn sources(
+    cms: Cms,
+    label: impl Fn(&Pin) -> Option<String>,
+) -> Result<Vec<(String, View)>, ApiError> {
     let inventory = Inventory::load(cms).await?;
     let mut links = Vec::new();
     let mut add = |pin: &Pin, draft: &str, delegated: bool| {
-        if placed_sound(pin) == Some(id) {
-            let mut name = words(&pin.key);
+        if let Some(mut name) = label(pin) {
             if !draft.is_empty() {
                 name.push_str(" · Changed, not published");
             }

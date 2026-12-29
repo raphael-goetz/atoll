@@ -17,5 +17,8 @@ r#"
 .ce-screen-write > * { min-inline-size:0 }
 .ce-screen-write > .ui-btn { justify-self:end }
 .ce-screen-tools { display:flex; flex-wrap:wrap; gap:var(--space-1); align-items:center }
+.ce-chat { align-content:end; text-align:start }
+.ce-chat .ce-screen-pick { background:rgb(0 0 0 / .7) }
+.ce-screen .ce-screen-pick .ui-sr-only { text-shadow:none }
 @media (pointer:coarse) { .ce-screen-pick { min-block-size:2.75rem } }
 "#
