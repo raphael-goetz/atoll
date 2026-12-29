@@ -67,11 +67,17 @@ somebody manage the team, give them **Administrator** for **All networks**.
 2. Choose the role. Under **Where**, choose the network or **All networks**.
 3. Choose **Give role** and confirm.
 
+Whoever invited the person knows the first password. Until the person has chosen
+their own, Atoll refuses a role that this helper could not give. Give the person
+a [new password](#give-somebody-a-new-password) yourself first.
+
 To take a role away, choose **Remove** with its name in the same menu.
 
 Here you can also make a second **Owner**, for all networks. That is a good
-idea: only another owner can give an owner a new password in Studio. An owner
-may do everything, so choose somebody you trust completely.
+idea, because only an owner can help another owner in Studio. An owner may do
+everything, so choose somebody you trust completely. Only the first owner is
+safe from them: nobody can disable or erase this sign-in or give it a new
+password in Studio.
 
 ## Give somebody a new password
 
@@ -82,19 +88,25 @@ Do this if they forgot it or if the 7 days are over.
 2. Copy the text and send it to this person alone.
 
 They are signed out everywhere and choose their own password again. You need
-every right that they have. Tokens that they made for programs go on working. To
-end those too, disable the sign-in and enable it again.
+every right that they have. If their Minecraft account was linked, they [link it
+again](who-can-join.md#people-who-are-online).
+
+Tokens that they made for programs go on working. They can end them under
+**Settings**, **Team**, **Tokens for programs**. To end them all at once, disable
+the sign-in and enable it again. An owner has to do it themselves, because nobody
+can disable an owner.
 
 ## Change your own password
 
 Open the button with your initial, choose **Change password** and enter the old
-and the new one. This signs you out everywhere else.
+and the new one. This signs you out everywhere else, also on the command line.
+Tokens that you made for programs go on working.
 
 <a id="i-forgot-my-password"></a>
 ## If you forgot your password
 
-Ask somebody who runs the network for a new one, as above. If you are the only
-owner, choose a new one on the computer that runs Atoll:
+Ask somebody who runs the network for a new one, as above. If you are the first
+or the only owner, choose a new one on the computer that runs Atoll:
 
 1. Stop Atoll.
 2. Run this. It asks for the new password twice and does not show it.

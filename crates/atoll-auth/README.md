@@ -29,21 +29,33 @@ role can carry these grants. The host refuses every other route to it as well,
 and `Authenticator::must_choose_password` tells it why. A choice with
 `account.password.change` lifts this for the same session.
 
+The account also keeps `password_made_by`. Its maker could sign in with the
+password, so until the person has replaced it, `role.assign` refuses a role
+that the maker could not give, with `reason: "password_known"` in the details.
+Give the person a new password yourself first.
+
 - `account.password.change` needs the session itself and the old password.
-  Tokens and agents cannot call it. It shares the login quota of the handle
-  and ends every other session of the account.
+  Tokens and agents cannot call it. It allows a burst of five attempts per
+  account, apart from the login quota. It ends every other session of the
+  account and gives this one a new secret, which it returns once. A copy of the
+  old one is refused from then on.
 - `account.password.reset` needs `auth.admin` and every right that the other
   person holds, like `role.assign`. Nobody can reset their own password with
-  it. It ends all sessions of the account at once. Tokens keep working, and
-  the plan names them in `active_tokens`.
+  it, and nobody the one of the first owner. It ends all sessions of the
+  account at once. Tokens keep working, and the plan names them in
+  `active_tokens`.
 - `account.enable` has the same rule for a disabled account. Sessions and
   tokens from before stay ended.
 - `atoll auth reset-password <name>` replaces a password on the machine, while
   the control process is stopped. This password is not temporary.
 
-The plan and the receipt never hold the password. When an answer is lost,
-apply the same plan again to get the first receipt. After a restart of the
-control process, make a new plan.
+The last three also unlink the character that acts for the account in the game.
+The person can link one again.
+
+The plan and the receipt never hold the password. When the answer to a reset is
+lost, apply the same plan again to get the first receipt. After a restart of the
+control process, make a new plan. When the answer to an own change is lost, the
+session is over. Sign in with the new password.
 
 ## Control host
 
