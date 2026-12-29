@@ -1,22 +1,221 @@
-//! tern owns this scene.
+//! The lantern gallery. The visitor reads a proposal before Tern flies.
+mod actor;
+mod harbor;
+mod lantern;
 
-use crate::{Input, Out, Scene, Side};
-use atoll_tide::{Frame, Mood, ink::*};
+use crate::{Input, Out, Scene, Side, Sound};
+use atoll_tide::{
+    Frame, Mood,
+    ease::{lerp, smooth, span},
+};
 
-/// Create a fresh scene.
+/// Create a fresh lighthouse scene.
 pub fn new() -> Box<dyn Scene> {
-    Box::new(Backdrop)
+    Box::<Gallery>::default()
 }
 
-struct Backdrop;
+#[derive(Default)]
+struct Gallery {
+    size: (i32, i32),
+    sea: crate::world::sea::Sea,
+    // A real page event holds the current line until the next one.
+    line: Option<(i32, f32)>,
+    reaction: Option<(u8, f32)>,
+    previous: Option<f32>,
+}
 
-impl Scene for Backdrop {
-    fn resize(&mut self, _w: i32, _h: i32, _side: Side) {}
-    fn step(&mut self, _input: &Input<'_>, _out: &mut Out) {}
-    fn draw(&self, frame: &mut Frame, _input: &Input<'_>) {
-        frame.gradient(&[BLUE_1, BLUE_5, INDIGO_13, MAGENTA_5, INDIGO_6, BLUE_3]);
+#[derive(Clone, Copy)]
+struct View {
+    time: f32,
+    story: f32,
+    pan: f32,
+    dive: f32,
+    tall: bool,
+    perch: (i32, i32),
+    horizon: i32,
+    ring: harbor::Ring,
+}
+
+fn ramp(p: f32, from: f32, to: f32) -> f32 {
+    smooth(span(p, from, to))
+}
+
+fn mix(x: i32, y: i32, t: f32) -> i32 {
+    lerp(x as f32, y as f32, t).round() as i32
+}
+
+impl Gallery {
+    fn story(&self, input: &Input<'_>) -> f32 {
+        if input.calm {
+            return 0.;
+        }
+        let Some((line, start)) = self.line else {
+            return input.at;
+        };
+        let age = (input.time - start).max(0.);
+        match line {
+            0 => 0.,
+            1 => 0.1 + 0.10 * span(age, 0., 1.4),
+            2 => 0.22 + 0.10 * span(age, 0., 1.8),
+            3 => 0.34 + 0.10 * span(age, 0., 1.75),
+            4 => 0.46 + 0.14 * span(age, 0., 4.7),
+            _ => 0.6,
+        }
     }
+
+    fn view(&self, input: &Input<'_>, w: i32, h: i32) -> View {
+        let at = if input.calm { 0. } else { input.at };
+        let time = if input.calm { 0. } else { input.time };
+        let story = self.story(input);
+        let tall = h > w || input.side == Side::Top;
+        let pan = ramp(at, 0.6, 0.76);
+        let dive = ramp(at, 0.918, 1.);
+        let tx = if tall {
+            (w * 53 / 100 - 45).max(w - 202)
+        } else {
+            (w * 60 / 100).max(w - 202)
+        };
+        let x = mix(tx, w + 20, pan) + 45;
+        let y = if tall {
+            (h * 59 / 100).min(h - 105)
+        } else {
+            h * 67 / 100
+        };
+        let perch = (x, y - mix(0, h / 6, pan));
+        let high = if tall { h * 65 / 100 } else { h * 70 / 100 };
+        let low = if tall { h * 52 / 100 } else { h * 36 / 100 };
+        let horizon = mix(mix(high, low, pan), -h / 3, dive);
+        let ring = harbor::Ring::layout(w, h, tall, pan, dive);
+        View {
+            time,
+            story,
+            pan,
+            dive,
+            tall,
+            perch,
+            horizon,
+            ring,
+        }
+    }
+}
+
+impl Scene for Gallery {
+    fn resize(&mut self, w: i32, h: i32, _side: Side) {
+        self.size = (w, h);
+    }
+
+    fn step(&mut self, input: &Input<'_>, out: &mut Out) {
+        if input.calm {
+            return;
+        }
+        for &(name, line) in input.said {
+            if name == "talk" && (0..=5).contains(&line) && self.line.map(|(n, _)| n) != Some(line)
+            {
+                self.line = Some((line, input.time));
+            }
+        }
+        let view = self.view(input, self.size.0, self.size.1);
+        self.sea.step(input.dt);
+        let (x, y) = view.perch;
+        if input.tap
+            && let Some((px, py)) = input.pointer
+            && (x - 35..=x + 54).contains(&px)
+            && (y - 61..=y + 3).contains(&py)
+            && !actor::airborne(view.story)
+        {
+            let which = self.reaction.map_or(0, |(n, _)| (n + 1) % 4);
+            self.reaction = Some((which, input.time));
+            out.sound(Sound::Bird);
+        } else if input.tap
+            && let Some((px, py)) = input.pointer
+            && py > view.horizon
+        {
+            self.sea.touch(px, py, 0.65);
+        }
+        if let Some(last) = self.previous.replace(view.story) {
+            for (mark, cue) in [
+                (0.38, Sound::Pop),
+                (actor::TAKEOFF, Sound::Whoosh),
+                (actor::IGNITION, Sound::Chime),
+            ] {
+                if last < mark && view.story >= mark && view.story - last < 0.05 {
+                    out.sound(cue);
+                }
+            }
+        }
+    }
+
+    fn draw(&self, frame: &mut Frame, input: &Input<'_>) {
+        let view = self.view(input, frame.w(), frame.h());
+        lantern::sky(frame, &view);
+        harbor::draw(frame, &view, &self.sea);
+        if view.pan < 1. {
+            lantern::gallery(frame, &view);
+            actor::draw(frame, &view, self.reaction.filter(|_| !input.calm));
+        }
+    }
+
     fn mood(&self, _input: &Input<'_>) -> Mood {
-        Mood::PLAIN
+        Mood {
+            shade: [0.85, 0.83, 0.99],
+            lamp: [1.28, 1.18, 1.03],
+            ..Mood::PLAIN
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_cut_covers_the_canvas() {
+        let mut scene = new();
+        let mut out = Out::new();
+        for (w, h) in [(170, 230), (195, 422), (480, 270), (640, 460)] {
+            let side = if w < h { Side::Top } else { Side::Left };
+            scene.resize(w, h, side);
+            let mut frame = Frame::new(w, h);
+            for calm in [false, true] {
+                for at in [0., 0.22, 0.36, 0.42, 0.5, 0.545, 0.58, 0.7, 0.84, 0.97, 1.] {
+                    frame.clear(0);
+                    let input = Input {
+                        side,
+                        at,
+                        calm,
+                        time: 3.,
+                        ..Input::default()
+                    };
+                    scene.step(&input, &mut out);
+                    scene.draw(&mut frame, &input);
+                    assert!(
+                        (0..h).all(|y| !frame.row(y).contains(&0)),
+                        "{w}x{h} at {at}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_plan_waits_for_the_visitor() {
+        let mut scene = Gallery::default();
+        scene.resize(480, 270, Side::Left);
+        let mut out = Out::new();
+        let mut input = Input {
+            at: 0.54,
+            said: &[("talk", 3)],
+            ..Input::default()
+        };
+        scene.step(&input, &mut out);
+        input.time = 100.;
+        assert!(scene.story(&input) < 0.46);
+        input.said = &[("talk", 4)];
+        scene.step(&input, &mut out);
+        input.time += 2.;
+        assert!(actor::airborne(scene.story(&input)));
+        input.time += 3.;
+        assert!(scene.story(&input) > actor::IGNITION);
+        assert!(!actor::airborne(scene.story(&input)));
     }
 }

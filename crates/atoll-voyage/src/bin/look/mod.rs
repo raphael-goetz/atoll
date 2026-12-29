@@ -27,7 +27,7 @@ const HELP: &str = "look SCENE | all  [--at 0,0.5,1] [--size 480x270,195x422] [-
 look sheet DIR [--out FILE.png] [--scale 3]   Label the PNG files in a folder
 look ink IN.png OUT.png [--size 96x64] [--key ff00ff] [--crop x,y,w,h] [--trim]
   --box   Average covered area instead of nearest pixels   --keep-dots   Skip cleanup
-Scenes: title raise arena workshop map tern deep chart dawn";
+Scenes: title raise arena workshop map tern deep chart dawn folk";
 
 fn help(args: &[String]) -> bool {
     if args.is_empty()
