@@ -123,6 +123,10 @@ const WRITERS: &[(&str, usize, &str)] = &[
     // Saves a draft through an operation. The browser writes no file.
     ("atoll-studio/src/kraken/editor.rs", 1, "draft operations"),
     ("atoll-testkit/src/bin/atoll-bench/procs.rs", 1, "benchmark"),
+    // Native previews written by look. Tide renders in memory. Voyage's
+    // browser controls and guide search keep state only for the page.
+    ("atoll-voyage/src/bin/look/mod.rs", 1, "PNG preview"),
+    ("atoll-voyage/src/sound/wav.rs", 1, "WAV preview"),
     ("atoll-world/src/archive.rs", 1, "map import"),
     ("atoll-world/src/player_files.rs", 4, "world"),
     ("atoll-world/src/player_files/checkpoints.rs", 3, "world"),
@@ -144,7 +148,8 @@ const KINDS: &str = "
     .backup-erasures.key erasures.json erasures.pending
     secrets.key webhook-urls.key webhooks.key forwarding.secret sessions.json
     atoll.toml node.toml proxy.toml pumpkin.toml capacity.toml lobby.toml
-    Cargo.toml rust-toolchain.toml {name}.toml {value}.toml
+    Cargo.toml Cargo.lock rust-toolchain.toml {name}.toml {value}.toml
+    pictures icon.svg banner.gif banner-slogan.png
     up.json identity.json status.json launch.json diagnostics.log
     server.log stdout.log stderr.log instance-{instance_id}-generation-{generation}.log
     live.json item-deliveries-v1.json atoll-blocks.json atoll-furniture.json atoll-mobs.json
@@ -337,12 +342,19 @@ fn storage_declarations_and_file_kinds_have_a_reviewed_owner() {
     let mut found = Found::default();
     for entry in fs::read_dir(root).unwrap() {
         let member = entry.unwrap().path();
-        // Like xtask, a developer runs this one to write the project's own
-        // page. Nothing it is built from can open the data of a network.
+        // The native site generator writes public pages and assets. Check
+        // its dependencies here and scan each of their sources normally.
         if member.ends_with("atoll-site") {
             let manifest = fs::read_to_string(member.join("Cargo.toml")).unwrap();
             let ours = manifest.lines().filter(|line| line.starts_with("atoll-"));
-            assert_eq!(ours.collect::<Vec<_>>(), ["atoll-ui.workspace = true"]);
+            assert_eq!(
+                ours.collect::<Vec<_>>(),
+                [
+                    "atoll-tide.workspace = true",
+                    "atoll-ui.workspace = true",
+                    "atoll-voyage.workspace = true",
+                ]
+            );
             continue;
         }
         let src = member.join("src");
