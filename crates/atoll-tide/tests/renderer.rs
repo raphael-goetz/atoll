@@ -211,6 +211,34 @@ fn costume_change_preserves_glow_and_other_inks() {
 }
 
 #[test]
+fn every_printable_ascii_mark_fits_its_measured_box() {
+    for font in [Font::Small, Font::Big] {
+        let render = |ch: char| {
+            let width = font.char_width(ch);
+            let mut f = Frame::new(width + 2, font.height());
+            let mut bytes = [0; 4];
+            assert_eq!(f.text(font, 1, 0, ch.encode_utf8(&mut bytes), 1), width);
+            let mut rows = Vec::new();
+            for y in 0..f.h() {
+                let row = f.row(y);
+                assert_eq!((row[0], row[width as usize + 1]), (0, 0));
+                rows.push(row.to_vec());
+            }
+            assert!(rows.iter().any(|r| r[1] == 1), "{font:?} left edge of {ch}");
+            assert!(
+                rows.iter().any(|r| r[width as usize] == 1),
+                "{font:?} right edge of {ch}"
+            );
+            rows
+        };
+        let missing = render('\u{fffd}');
+        for ch in ('!'..='~').chain("…·•–—“”‘’×÷±→←↑↓♥♡".chars()) {
+            assert_ne!(render(ch), missing, "{font:?} missing {ch}");
+        }
+    }
+}
+
+#[test]
 fn text_metrics_match_the_ink_even_when_drawn_offscreen() {
     for font in [Font::Small, Font::Big] {
         let mut f = Frame::new(256, 12);
