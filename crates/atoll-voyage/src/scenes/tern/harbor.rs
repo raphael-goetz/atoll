@@ -274,12 +274,18 @@ fn ignite(f: &mut Frame, v: &View) {
 
 fn rescue(f: &mut Frame, v: &View) {
     let r = v.ring;
-    let (x, y) = r.node(if r.small { 1 } else { 2 });
+    // Even on the four-island layout the call comes from a neighbour,
+    // leaving the newly opened gateway shining steadily.
+    let (x, y) = r.node(if r.small { 0 } else { 2 });
     // The last part of the automatic fourteen-second visit catches
     // the approach and the answering heart. A held wide view repeats.
     let phase = (v.time / 8.4).fract();
     let cross = ramp(phase, 0.14, 0.59) - ramp(phase, 0.78, 1.);
-    let dest = (x - if r.small { 17 } else { 4 * r.size + 4 }, y + 3);
+    let dest = if r.small {
+        (x + 11, y + 8)
+    } else {
+        (x - 4 * r.size - 4, y + 3)
+    };
     // Keep the boat outside the fort, then turn into the waiting quay.
     let bx = mix(
         r.x - r.rx + if r.small { 22 } else { 6 * r.size },
@@ -292,15 +298,22 @@ fn rescue(f: &mut Frame, v: &View) {
         (r.node(3).1 - 7 * r.size - 4).min(r.y - 4)
     };
     let by = mix(lane, dest.1, span(cross, 0.81, 1.));
+    let x = x - r.size / 2;
     let signal_y = y - if r.small { 27 } else { 6 * r.size + 7 };
     if phase < 0.58 && wave(v.time + 0.2, 0.84) > -0.5 {
+        let window = y - if r.small { 3 * r.size } else { 5 * r.size };
+        let inner = r.size - 2;
+        f.rect(x - inner / 2, window + 1, inner, inner, RED_7 | GLOW);
+        f.rect(x - inner / 2, window + 1, inner, 1, WOOD_5 | GLOW);
+        f.lamp(x, window + r.size / 2, 2 * r.size, 205);
+        sea::shine(f, x, y, 1, r.size * 2, PINK_7, v.time);
         f.rect(x - 3, signal_y - 3, 7, 7, RED_7 | GLOW);
         f.rect(x, signal_y - 2, 1, 3, WHITE_2);
         f.set(x, signal_y + 2, WHITE_2);
         f.lamp(x, signal_y, 13, 170);
     }
     if (0.59..0.8).contains(&phase) {
-        let top = signal_y - mix(0, 11, span(phase, 0.59, 0.8));
+        let top = (signal_y - mix(0, 11, span(phase, 0.59, 0.8))).max(2);
         for (dy, width) in [5, 7, 7, 5, 3, 1].into_iter().enumerate() {
             f.rect(x - width / 2, top + dy as i32, width, 1, PINK_7 | GLOW);
         }
