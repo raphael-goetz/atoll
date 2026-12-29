@@ -289,7 +289,7 @@ fn raise() -> Element {
         Section { id: "raise", reveal: false,
             div { class: "pair",
                 div { class: "story",
-                    SectionHeader { eyebrow: "Start", tone: TagTone::Green, title: "One command, a whole network",
+                    SectionHeader { eyebrow: "Start", tone: TagTone::Green, title: "One command, a whole network",
                         lead: "The proxy, lobby and Studio start together. No Java, database or containers to set up on the server."
                     }
                     div { class: "ui-bento-card terminal",

@@ -152,6 +152,7 @@ pub(crate) const CSS: &str = r#"
 }
 .site .ui-section-header { gap:16px }
 .site .ui-section-lead { margin-top:4px }
+.ui-section-header[data-centered=true] .ui-section-lead { text-wrap:balance }
 .site .story { gap:28px }
 .story,.stack { display:grid; grid-template-columns:minmax(0,1fr); gap:20px; align-content:center }
 .flip>.scene,.workbench>.story { order:-1 }
