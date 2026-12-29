@@ -58,6 +58,11 @@ pub(crate) fn preview(args: &[String]) -> Result<()> {
             for &at in &options.at {
                 let mut scene = scene(name)
                     .or_else(|| (name == "folk").then(atoll_voyage::folk::cast))
+                    .or_else(|| {
+                        (name == "blocks").then(|| {
+                            Box::new(super::blocks::Village) as Box<dyn atoll_voyage::Scene>
+                        })
+                    })
                     .ok_or_else(|| format!("unknown scene {name:?} (see look --help)"))?;
                 scene.resize(w, h, side);
                 let mut out = Out::new();
@@ -74,12 +79,15 @@ pub(crate) fn preview(args: &[String]) -> Result<()> {
                 let start = Instant::now();
                 scene.step(&input, &mut out);
                 step.record(start);
+                // Sample a single 60 Hz simulation. An intermediate film exposure
+                // must never insert an extra step into a later still.
+                let mut tick = 0u32;
                 for i in 0..options.film {
                     let time = options.time + options.every * i as f32;
-                    while input.time < time {
-                        let next = (input.time + 1.0 / 60.).min(time);
-                        input.dt = next - input.time;
-                        input.time = next;
+                    while tick < (time * 60.).floor() as u32 {
+                        tick += 1;
+                        input.dt = 1. / 60.;
+                        input.time = tick as f32 / 60.;
                         input.tap = false;
                         input.down = false;
                         input.pointer = options.pointer.or(options.tap);
@@ -89,6 +97,7 @@ pub(crate) fn preview(args: &[String]) -> Result<()> {
                         scene.step(&input, &mut out);
                         step.record(start);
                     }
+                    input.time = time;
                     let mut image = Image {
                         width: w as usize,
                         height: h as usize,
