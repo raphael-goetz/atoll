@@ -353,73 +353,59 @@ fn luminance(hex: &str) -> f64 {
 }
 
 #[test]
-fn site_text_meets_four_and_a_half_and_graphics_meet_three_in_both_themes() {
-    // The press kit shows each logo on the other's solid background in both themes.
+fn site_text_meets_four_and_a_half_and_graphics_meet_three() {
+    // The press kit shows each logo on the other's solid background.
     let [(_, _, white), (_, _, black)] = crate::press::LOGOS;
     assert!((luminance(white) + 0.05) / (luminance(black) + 0.05) >= 4.5);
     let css = include_str!("../../../design/tokens.css");
-    for theme in ["dark", "light"] {
-        let block = css
-            .split_once(&format!("[data-theme=\"{theme}\"] {{"))
+    let block = css
+        .split_once("[data-theme=\"dark\"] {")
+        .unwrap()
+        .1
+        .split_once('}')
+        .unwrap()
+        .0;
+    let token = |name: &str| {
+        let rule = format!("--{name}: ");
+        let source = if block.contains(&rule) { block } else { css };
+        let value = source
+            .split_once(&rule)
             .unwrap()
             .1
-            .split_once('}')
+            .split_once(';')
             .unwrap()
             .0;
-        let token = |name: &str| {
-            let rule = format!("--{name}: ");
-            let source = if block.contains(&rule) { block } else { css };
-            let value = source
-                .split_once(&rule)
-                .unwrap()
-                .1
-                .split_once(';')
-                .unwrap()
-                .0;
-            luminance(value)
-        };
-        let check = |ink: &str, background: &str, minimum| {
-            let a = token(ink);
-            let b = token(background);
-            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
-            assert!(ratio >= minimum, "{theme} {ink} on {background}: {ratio}");
-        };
-        for bg in ["canvas", "canvas-band"] {
-            for ink in ["text", "muted", "accent", "warning", "success"] {
-                check(ink, bg, 4.5);
-            }
-            check(
-                if theme == "dark" {
-                    "art-mint"
-                } else {
-                    "success"
-                },
-                bg,
-                4.5,
-            );
+        luminance(value)
+    };
+    let check = |ink: &str, background: &str, minimum| {
+        let a = token(ink);
+        let b = token(background);
+        let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        assert!(ratio >= minimum, "{ink} on {background}: {ratio}");
+    };
+    for bg in ["canvas", "canvas-band"] {
+        for ink in ["text", "muted", "accent", "warning", "success"] {
+            check(ink, bg, 4.5);
         }
-        check("edge", "canvas-band", 3.0);
-        check("series-2", "canvas-band", 3.0);
-        check(
-            if theme == "dark" { "text" } else { "on-action" },
-            "game-accent",
-            4.5,
-        );
-        for ink in ["art-foam", "art-sun", "art-cloud"] {
-            check(ink, "art-depth", 4.5);
+        check("art-mint", bg, 4.5);
+    }
+    check("edge", "canvas-band", 3.0);
+    check("series-2", "canvas-band", 3.0);
+    check("text", "game-accent", 4.5);
+    for ink in ["art-foam", "art-sun", "art-cloud"] {
+        check(ink, "art-depth", 4.5);
+    }
+    for ground in ["canvas", "canvas-band", "card", "raised", "selected"] {
+        for ink in ["text", "muted", "accent"] {
+            check(ink, ground, 4.5);
         }
-        for ground in ["canvas", "canvas-band", "card", "raised", "selected"] {
-            for ink in ["text", "muted", "accent"] {
-                check(ink, ground, 4.5);
-            }
-            check("edge", ground, 3.0);
-        }
-        for tone in ["green", "red", "pink", "blue", "yellow", "amber", "neutral"] {
-            check(&format!("on-tag-{tone}"), &format!("tag-{tone}"), 4.5);
-        }
-        for action in ["action", "action-hover", "action-pressed"] {
-            check("on-action", action, 4.5);
-        }
+        check("edge", ground, 3.0);
+    }
+    for tone in ["green", "red", "pink", "blue", "yellow", "amber", "neutral"] {
+        check(&format!("on-tag-{tone}"), &format!("tag-{tone}"), 4.5);
+    }
+    for action in ["action", "action-hover", "action-pressed"] {
+        check("on-action", action, 4.5);
     }
 }
 

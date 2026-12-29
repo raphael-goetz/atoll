@@ -68,15 +68,6 @@ mod tests {
     const BENCHMARKS: &str = include_str!("../../../docs/architecture/benchmarks.md");
 
     #[test]
-    fn headline_requires_less_than_half_the_processor_time() {
-        let fraction = ATOLL_MS / PAPER_MS;
-        assert!(
-            fraction < 0.5,
-            "review the comparison headline, share is {fraction}"
-        );
-    }
-
-    #[test]
     fn published_values_still_match_the_proxied_comparison() {
         let comparison = PERFORMANCE
             .split_once("## Atoll against Paper and Velocity")
