@@ -327,8 +327,8 @@ async fn a_repeated_change_after_a_lost_answer_succeeds_and_guessing_is_limited(
     let again = f.registry.dispatch(&approved, name, call).await;
     assert_eq!(first.unwrap(), again.unwrap());
 
-    // The sign-in and both tries count, and wrong ones use up the rest. The
-    // quota refills while a slow machine derives keys, so count no exact number.
+    // Wrong tries use up the rest. The quota refills while a slow machine
+    // derives keys, so count no exact number.
     let mut wrong = 0;
     loop {
         let refused = f.change(&ctx, name, choose(&secret(), &secret())).await;
@@ -341,10 +341,25 @@ async fn a_repeated_change_after_a_lost_answer_succeeds_and_guessing_is_limited(
         }
         assert!(wrong < 20);
     }
-    assert_eq!(
-        code(f.auth.login("helper", &own, "another")),
-        ErrorCode::RateLimited
-    );
+    // They count for this account, and never against its sign-in.
+    f.auth.login("helper", &own, "another").unwrap();
+}
+
+#[tokio::test]
+async fn nobody_outside_keeps_a_person_from_changing_their_password() {
+    let f = Fixture::new();
+    let (_, password) = f.account("helper").await;
+    let ctx = staff(&f.auth, "helper", &password, None);
+    // Whoever knows the sign-in name can use up its attempts.
+    let mut tries = 0;
+    while code(f.auth.login("helper", &secret(), "elsewhere")) != ErrorCode::RateLimited {
+        tries += 1;
+        assert!(tries < 20);
+    }
+    let own = choose(&password, &secret());
+    f.change(&ctx, "account.password.change", own)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

@@ -138,15 +138,16 @@ impl Change<ChangePassword> for Service {
     fn prepare(&self, ctx: &Context, input: &ChangePassword) -> Result<Context, ApiError> {
         let id = own_session(ctx)?;
         password::validate(&input.new_password)?;
-        let (handle, stored) = self.0.store.read(|tx| {
-            Ok((
-                account(tx, id)?.value.handle,
-                tx.get(PASSWORDS, &id)?.ok_or_else(forbidden)?,
-            ))
-        })?;
-        // The same quota as signing in, so that a stolen session is no faster
-        // way to guess the password.
-        self.0.limiter.check(&handle, &format!("account:{id}"))?;
+        let stored = self
+            .0
+            .store
+            .read(|tx| tx.get(PASSWORDS, &id))?
+            .ok_or_else(forbidden)?;
+        // As strict as signing in, so that a stolen session is no faster way
+        // to guess the password. Sign-ins with this name do not count here:
+        // whoever knows the name could keep the person from changing it.
+        let key = id.to_string();
+        self.0.changes.check(&key, &key)?;
         let revision = match password::verify(&input.current_password, Some(&stored.value)) {
             Ok(()) => Some(stored.version),
             Err(error) if error.code == ErrorCode::Unauthorized => None,

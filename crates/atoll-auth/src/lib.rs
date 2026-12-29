@@ -94,6 +94,8 @@ pub trait SecondFactor: Send + Sync + 'static {
 pub struct Authenticator {
     store: Store,
     limiter: Arc<limiter::Limiter>,
+    /// Own password changes, by account. Strangers cannot use these up.
+    changes: Arc<limiter::Limiter>,
     previews: Arc<limiter::Limiter>,
     rejection_budget: Arc<limiter::Limiter>,
     second_factor: Option<Arc<dyn SecondFactor>>,
@@ -117,6 +119,7 @@ impl Authenticator {
         Self {
             store,
             limiter: Arc::default(),
+            changes: Arc::default(),
             previews: Arc::default(),
             rejection_budget: Arc::default(),
             second_factor: None,
