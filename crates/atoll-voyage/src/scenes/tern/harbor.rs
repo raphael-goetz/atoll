@@ -44,7 +44,7 @@ impl Ring {
             4
         };
         let rx = if small {
-            (w * 35 / 100).max(46)
+            (w * 32 / 100).max(32)
         } else {
             mix(w * 20 / 100, w * 37 / 100, pan)
         };
@@ -99,7 +99,7 @@ impl Ring {
         let (xx, yy) = self.node(i + 1);
         let mx = x + 4 * ((xx - x) / 8);
         let my = y + 4 * ((yy - y) / 8);
-        if self.small && i % 2 == 0 {
+        if self.small && i.is_multiple_of(2) {
             [(x, y), (mx, y), (xx, y), (xx, yy)]
         } else if self.small {
             [(x, y), (x, my), (x, yy), (xx, yy)]
@@ -122,7 +122,7 @@ pub(super) fn draw(f: &mut Frame, v: &View, water: &sea::Sea) {
     if v.story >= IGNITION {
         ignite(f, v);
     }
-    if v.pan > 0.3 {
+    if v.pan > 0.3 && v.story >= 0.6 {
         rescue(f, v);
     }
     water.rings(f);

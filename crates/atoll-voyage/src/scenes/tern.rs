@@ -30,7 +30,7 @@ struct View {
     story: f32,
     pan: f32,
     width: i32,
-
+    home: i32,
     perch: (i32, i32),
     horizon: i32,
     ring: harbor::Ring,
@@ -38,7 +38,7 @@ struct View {
 
 impl View {
     fn return_offset(&self) -> i32 {
-        (self.width - self.perch.0 - 54).clamp(0, 17)
+        (self.width - self.home - 54).clamp(0, 17)
     }
 }
 fn ramp(p: f32, from: f32, to: f32) -> f32 {
@@ -76,7 +76,15 @@ impl Gallery {
         let at = if input.calm { 0. } else { input.at };
         let time = if input.calm { 0. } else { input.time };
         let story = self.story(input);
-        let pan = ramp(at, 0.70, 0.81);
+        // Move the foreground rail out of the way while the bird circles.
+        // On wide cards the other settlements are already in view.
+        let survey = if self.line.is_some_and(|(n, _)| n < 5) {
+            0.
+        } else {
+            ramp(at, 0.70, 0.81)
+        };
+        let follow = ramp(story, 0.496, 0.521) - ramp(story, 0.556, 0.577);
+        let pan = survey.max(if w < 320 { follow } else { follow * 0.37 });
         let x = if w >= 280 {
             w * 57 / 100
         } else {
@@ -91,6 +99,7 @@ impl Gallery {
             story,
             pan,
             width: w,
+            home: x,
             perch,
             horizon,
             ring,
@@ -150,6 +159,8 @@ impl Scene for Gallery {
         harbor::draw(frame, &view, &self.sea);
         if view.pan < 1. {
             lantern::gallery(frame, &view);
+        }
+        if view.pan < 1. || actor::airborne(view.story) {
             actor::draw(frame, &view, self.reaction.filter(|_| !input.calm));
         }
     }

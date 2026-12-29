@@ -279,16 +279,16 @@ fn plan(f: &mut Frame, (x, y): (i32, i32), v: &View) {
 }
 fn flight(f: &mut Frame, v: &View) {
     let t = span(v.story, TAKEOFF, FLARE);
-    let (px, py) = v.perch;
+    let (px, py) = (v.home, v.perch.1);
     let (ix, iy) = v.ring.target();
-    let rx = (v.ring.rx / 3).clamp(16, 44);
-    let ry = (v.ring.ry / 3).clamp(7, 18);
+    let rx = (v.ring.rx / 3).clamp(13, 44).min((f.w() - ix - 13).max(8));
+    let ry = (v.ring.ry / 2).clamp(9, 18);
     let wave_y = py - 36;
     let high = wave_y - (py - 64).clamp(0, 42);
-    let end = (ix + rx, iy - 17);
+    let end = (ix + rx, iy - 15);
     let (x, y, s, flip) = if t < 0.31 {
         let u = span(t, 0., 0.31);
-        let x = mix(px, end.0, u) - mix(0, 23, (PI * u).sin());
+        let x = mix(px, end.0, u) - mix(0, (v.width / 7).min(36), (PI * u).sin());
         let y = mix(wave_y, end.1, u * u) - mix(0, (py - 74).clamp(0, 45), (PI * u).sin());
         if t >= 0.105 {
             let i = (span(t, 0.105, 0.31) * 10.) as usize;
@@ -301,8 +301,12 @@ fn flight(f: &mut Frame, v: &View) {
         let a = TAU * span(t, 0.31, 0.7);
         (
             ix + mix(0, rx, a.cos()),
-            iy - 17 - mix(0, ry, a.sin()),
-            &art::FAR,
+            end.1 - mix(0, ry, a.sin()),
+            if v.width >= 160 {
+                &art::DISTANT
+            } else {
+                &art::FAR
+            },
             a > PI,
         )
     } else {
@@ -318,7 +322,11 @@ fn flight(f: &mut Frame, v: &View) {
             return;
         }
         let tiers = [
-            &art::FAR,
+            if v.width >= 160 {
+                &art::DISTANT
+            } else {
+                &art::FAR
+            },
             &art::DISTANT,
             &art::SWOOP,
             &art::REACH,
