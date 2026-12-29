@@ -118,6 +118,11 @@ pub(crate) fn errors(schema: &str, payload: &Value) -> BTreeMap<String, String> 
         "atoll.block" => serde_json::from_value::<Block>(payload.clone())
             .map(|d| keep(d.analyze().1))
             .unwrap_or_default(),
+        "atoll.sound_emitter" => {
+            serde_json::from_value::<atoll_content::SoundEmitter>(payload.clone())
+                .map(|d| keep(d.analyze().1))
+                .unwrap_or_default()
+        }
         "atoll.sound" => serde_json::from_value::<atoll_content::Sound>(payload.clone())
             .map(|d| keep(d.analyze().1))
             .unwrap_or_default(),

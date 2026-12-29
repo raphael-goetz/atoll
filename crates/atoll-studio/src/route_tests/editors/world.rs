@@ -193,3 +193,49 @@ async fn a_sound_keeps_the_recording_and_the_mix_that_was_previewed() {
     desk.publish().await;
     desk.server.abort();
 }
+
+#[tokio::test]
+async fn a_sound_in_the_lobby_repeats_at_a_point_in_the_overworld() {
+    let desk = desk().await;
+    let path = "demo:sounds/pier.ogg";
+    let audio = file(&desk, path, "sound", OGG.to_vec()).await;
+    let (mut dom, history) = desk.mount(&desk.library());
+    begin(&mut dom, "sound_emitter", "Pier").await;
+    choose_file(&mut dom, "kr-need-0-file", path).await;
+    let template = desk.lobby["template_id"].as_str().unwrap();
+    let choice = format!("template:{template}");
+    settle(&mut dom, "the lobby in the place list", |html| {
+        html.contains(&choice)
+    })
+    .await;
+    select(&mut dom, "kr-need-1", &choice);
+    let html = first_save(&mut dom, &history, "Pier").await;
+    assert!(html.contains("Radius") && !html.contains("World and exact direction"));
+    select(&mut dom, &at("/world"), "minecraft:overworld");
+    interact(&mut dom, &at("/area/position/0"), Some("12.5"));
+    interact(&mut dom, &at("/area/radius"), Some("24"));
+    select(&mut dom, &at("/timed"), "true");
+    interact(&mut dom, &at("/interval_ticks"), Some("4.5"));
+    saved(&mut dom, "the lobby point and delay", |html| {
+        html.contains("Within 24 blocks") && html.contains("Publish 2 changes")
+    })
+    .await;
+    drop(dom);
+    let sound = desk.made("atoll.sound").await;
+    assert_eq!(sound["payload"]["variants"][0]["source"]["asset"], audio);
+    let value = &desk.made("atoll.sound_emitter").await["payload"];
+    assert_eq!(value["sound"], sound["id"]);
+    assert_eq!(
+        value["place"],
+        json!({"kind":"template","template":template})
+    );
+    assert_eq!(value["world"], "minecraft:overworld");
+    assert_eq!(
+        value["area"],
+        json!({"kind":"point","position":[12.5,64,0.5],"radius":24})
+    );
+    assert_eq!(value["interval_ticks"], 90);
+    assert!(value.get("yaw").is_none());
+    desk.publish().await;
+    desk.server.abort();
+}

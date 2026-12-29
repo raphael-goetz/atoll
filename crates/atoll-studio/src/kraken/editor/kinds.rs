@@ -5,6 +5,7 @@
 //! See `docs/development/content-editors.md` for what a new editor has to do.
 
 pub(in crate::kraken) mod block;
+mod emitter;
 pub(super) mod hologram;
 mod item;
 mod mob;
@@ -58,6 +59,7 @@ pub(super) const KINDS: &[Kind] = &[
     mob::KIND,
     block::KIND,
     sound::KIND,
+    emitter::KIND,
 ];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
@@ -70,7 +72,6 @@ const WAITING: &[&str] = &[
     // The world.
     "atoll.furniture",
     "atoll.rig",
-    "atoll.sound_emitter",
     "atoll.scene",
     // The screen.
     "atoll.sidebar",
@@ -112,6 +113,7 @@ pub(in crate::kraken) fn start_for(schema: &Value, name: &str) -> Option<Value> 
         "atoll.mob" => Some(mob::start()),
         "atoll.block" => Some(block::start(name)),
         "atoll.sound" => Some(json!({"variants":[]})),
+        "atoll.sound_emitter" => Some(emitter::start()),
         _ => start(family, name),
     };
     seed.filter(|payload| {
