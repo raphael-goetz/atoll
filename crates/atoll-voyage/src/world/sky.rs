@@ -96,38 +96,28 @@ pub fn draw(frame: &mut Frame, horizon: i32, day: f32, time: f32) {
     clouds(frame, horizon, day, time);
 }
 
-/// Only the bands of sky. The light spreads farther up the sky near the
-/// sun. Dither the joins, keeping the large fields between them quiet.
+/// Flat bands with a few regular checker rows at each change of color.
 pub fn gradient(frame: &mut Frame, horizon: i32, day: f32) {
     let sky = air(day);
-    let w = frame.w().max(1);
-    let source = if (0.65..=3.0).contains(&day) {
-        w * 4 / 5
-    } else {
-        w / 8
-    };
     for y in 0..horizon.min(frame.h()) {
         let band = (11 * 256 * y / horizon).min(11 * 256 - 1);
         let i = (band >> 8) as usize;
         let blend = band & 255;
         let row = frame.row(y);
-        if sky[i] == sky[i + 1] || blend < 8 {
+        if sky[i] == sky[i + 1] || blend < 83 {
             row.fill(sky[i]);
-        } else if blend > 248 {
+        } else if blend > 173 {
             row.fill(sky[i + 1]);
         } else {
-            for (k, strip) in row.chunks_mut(8).enumerate() {
-                let distance = (k as i32 * 8 - source).abs() * 128 / w;
-                let coverage = (blend - 12 - distance) / 8;
-                if coverage <= 0 {
-                    strip.fill(sky[i]);
-                } else if coverage >= 16 {
-                    strip.fill(sky[i + 1]);
-                } else {
-                    for (x, pixel) in strip.iter_mut().enumerate() {
-                        *pixel = sky[i + usize::from(bayer(x as i32, y) < coverage as u8)];
-                    }
-                }
+            let coverage = if blend < 113 {
+                4
+            } else if blend < 143 {
+                8
+            } else {
+                12
+            };
+            for (x, pixel) in row.iter_mut().enumerate() {
+                *pixel = sky[i + usize::from(bayer(x as i32, y) < coverage)];
             }
         }
     }
@@ -154,12 +144,8 @@ pub fn stars(frame: &mut Frame, horizon: i32, day: f32, time: f32) {
         } else {
             INDIGO_14
         };
-        frame.set(x, y, color);
-        if light > 0.92 {
-            frame.rect(x - 1, y, 3, 1, VIOLET_17);
-            frame.rect(x, y - 1, 1, 3, VIOLET_19);
-            frame.set(x, y, color);
-        }
+        let size = if light > 0.76 { 2 } else { 1 };
+        frame.rect(x, y, size, size, color);
     }
     let cycle = (time + 7.3) / 31.7;
     let p = cycle.fract() * 42.0;
@@ -180,7 +166,12 @@ pub fn clouds(frame: &mut Frame, horizon: i32, day: f32, time: f32) {
     let w = frame.w();
     let drift = |period: f32, reach: f32| ((time / period).sin() * reach).round() as i32;
     let base = horizon * 4 / 5;
-    let small = w < 320 || horizon < 110;
+    let small = w < 320 || horizon < 106;
+    if w < 166 || horizon < 54 {
+        cloud(frame, w * 3 / 4 + drift(25., 11.), base, 0, day, false);
+        slab(frame, w / 5 + drift(18., 9.), base - 9, 24, cloud_inks(day));
+        return;
+    }
     let x = if small { w * 4 / 5 } else { w - 134 };
     cloud(
         frame,
@@ -206,6 +197,17 @@ pub fn clouds(frame: &mut Frame, horizon: i32, day: f32, time: f32) {
         day,
         false,
     );
+    let colors = cloud_inks(day);
+    slab(frame, w / 4 + drift(20., 15.), base - 13, 32, colors);
+    if !small {
+        slab(frame, w / 7 + drift(32., 12.), base + 3, 48, colors);
+    }
+}
+
+fn slab(frame: &mut Frame, x: i32, y: i32, width: i32, colors: [Ink; 5]) {
+    frame.rect(x - width / 2, y, width, 4, colors[1]);
+    frame.rect(x - width / 2, y, width - 8, 1, colors[3] | GLOW);
+    frame.rect(x - width / 2 + 8, y + 3, width - 8, 1, colors[0]);
 }
 
 /// A cloud centered on x, its lowest wisp at y. Size 0, 1 or 2 selects
@@ -236,43 +238,72 @@ pub fn cloud(frame: &mut Frame, x: i32, y: i32, size: usize, day: f32, flip: boo
     );
 }
 
-/// A low sun with bands of hot air. Paint the water over its lower edge.
+/// A low square sun with two bands of glowing haze. Draw the water last.
 pub fn sun(frame: &mut Frame, x: i32, y: i32, radius: i32) {
-    let r = radius.max(1);
-    frame.lamp(x, y, r * 5, 245);
-    frame.disc(x, y, r, WOOD_8 | GLOW);
-    frame.disc(x, y + 1, r - 1, GOLD_3 | GLOW);
-    for (dy, offset, width) in [(-3, -9, 15), (0, -6, 14), (3, -4, 17)] {
-        frame.rect(
-            x + offset * r / 6,
-            y + dy * r / 9,
-            width * r / 6,
-            1,
-            WOOD_8 | GLOW,
-        );
+    let r = half_size(frame, radius);
+    let warm = matches!(
+        frame.get(x, y - r) & !GLOW,
+        PINK_10 | PINK_11 | WOOD_7 | WOOD_8 | RED_10
+    );
+    let rings = if warm {
+        [WOOD_7, WOOD_8]
+    } else {
+        [RED_8, WOOD_5]
+    };
+    corona(frame, x, y, r, rings);
+    frame.rect(x - r, y - r, 2 * r, 2 * r, GOLD_3 | GLOW);
+    frame.rect(x - r + 1, y - r + 1, 2 * r - 2, 2 * r - 2, WHITE_2 | GLOW);
+    if r >= 6 {
+        frame.rect(x - r, y + r - 3, 2 * r, 3, WOOD_8 | GLOW);
     }
 }
 
-/// A full moon with a soft corona and a few clustered lunar seas.
+/// A full square moon with a tiled lunar sea and a pale checker halo.
 pub fn moon(frame: &mut Frame, x: i32, y: i32, radius: i32) {
-    let r = radius.max(1);
-    frame.lamp(x, y, r * 3, 184);
-    frame.disc(x, y, r, WOOD_7 | GLOW);
-    frame.disc(x, y, r - 1, GOLD_3 | GLOW);
+    let r = half_size(frame, radius);
+    corona(frame, x, y, r, [INDIGO_9, INDIGO_13]);
+    frame.rect(x - r, y - r, 2 * r, 2 * r, GOLD_3 | GLOW);
     if r >= 6 {
+        let q = (r / 4).max(1);
         for (u, v, size) in [
-            (-6, -2, 3),
-            (-4, -5, 2),
-            (-4, 0, 2),
-            (3, -4, 2),
-            (5, -2, 2),
-            (6, 1, 1),
-            (-1, 5, 2),
-            (-4, 4, 1),
+            (-3, -2, 2),
+            (-2, 0, 1),
+            (1, -3, 1),
+            (2, -2, 1),
+            (0, 1, 2),
+            (-2, 2, 1),
         ] {
-            frame.disc(x + u * r / 10, y + v * r / 10, size * r / 12, WOOD_8 | GLOW);
+            frame.rect(x + u * q, y + v * q, size * q, size * q, WOOD_8 | GLOW);
         }
-        frame.rect(x - r / 4, y - r + 1, r / 2, 1, WHITE_2 | GLOW);
+        frame.rect(x - r, y - r, 2 * r, 1, WHITE_2 | GLOW);
+        frame.rect(x - r, y - r, 1, 2 * r, WHITE_2 | GLOW);
+    }
+}
+
+fn half_size(frame: &Frame, radius: i32) -> i32 {
+    if radius >= 12 && frame.w() >= 350 {
+        radius.max(16)
+    } else {
+        radius.max(1)
+    }
+}
+
+fn corona(f: &mut Frame, x: i32, y: i32, r: i32, colors: [Ink; 2]) {
+    let edge = (r / 2).max(2);
+    let reach = r + edge * 2;
+    for v in (y - reach).max(0)..(y + reach).min(f.h()) {
+        for u in (x - reach).max(0)..(x + reach).min(f.w()) {
+            let d = (x - u).max(u - x + 1).max(y - v).max(v - y + 1);
+            if d <= r {
+                continue;
+            }
+            let inner = d <= r + edge;
+            let density = if inner { 8 } else { 4 };
+            if bayer(u, v) < density {
+                f.set(u, v, colors[usize::from(inner)]);
+            }
+            f.light(u, v, if inner { 112 } else { 52 });
+        }
     }
 }
 
