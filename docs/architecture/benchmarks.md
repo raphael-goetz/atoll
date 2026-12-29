@@ -43,7 +43,7 @@ of repeated rounds. A single round has no range. Use
 |---|---|
 | CPU | AMD Ryzen 9 5900X, 12 cores and 24 threads, x86_64 |
 | CPUs used | Servers on CPUs 0 to 3, which are two cores with two threads each. Bots on CPUs 8 to 15. The [comparison with Paper](performance.md#atoll-against-paper-and-velocity) uses CPUs 0 to 7 for the servers |
-| Memory | 24 GB available to the system under test |
+| Memory | 23.5 GiB available to the system under test (`machine.memory_gib` in the [records](benchmarks/compare.jsonl)) |
 | System | Ubuntu 24.04 under WSL 2 |
 | Build | Distros, figures and the Paper comparison used `2026-12-26-comparison` in the release profile. The network on one host is `2026-12-26-load` for the load steps and first long run, then `2026-12-26-retest` for the second long run. |
 
