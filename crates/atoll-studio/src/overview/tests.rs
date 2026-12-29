@@ -354,6 +354,21 @@ fn a_new_passing_draft_can_be_reviewed_while_the_old_version_is_open() {
 }
 
 #[test]
+fn a_new_player_count_overrides_the_previous_sleeping_state() {
+    let id = GroupId::generate();
+    let mut game: data::Game =
+        parse(json!({"key":"race","name":"Race","published":true,"tested":true}));
+    game.detail = Some(parse(json!({"releasable":true,"release_id":"race",
+        "live":{"group_id":id,"release_id":"race","host":"race.localhost","state":"waiting"}
+    })));
+    let mut facts = network_with_lobby(id);
+    facts.groups.as_mut().unwrap()[0].kind = "arena".into();
+    facts.games = Some(vec![game]);
+    let page = home(&facts, NetworkId::generate());
+    assert_eq!(page.open[0].detail, "3 are playing");
+}
+
+#[test]
 fn only_a_routable_waiting_room_is_open_without_a_running_copy() {
     let network = NetworkId::generate();
     let id = GroupId::generate();
