@@ -595,7 +595,7 @@ async fn retention_keeps_the_publication_of_an_unopened_game() {
             .unwrap()
             .contains(&first["release_id"])
     );
-    f.change(
+    f.approve_change(
         "kraken.retention.apply",
         json!({"policy":policy,"digest":plan["digest"]}),
     )
