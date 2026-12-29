@@ -103,7 +103,8 @@ pub(super) fn render(
     let mut heading = String::new();
     let mut address = String::new();
     let mut text = String::new();
-    for (event, children) in siblings(&events) {
+    let mut blocks = siblings(&events).peekable();
+    while let Some((event, children)) = blocks.next() {
         if let Md::Start(Tag::Heading { level, .. }) = event {
             let label = plain(children);
             let id = anchor(&label, &mut ids);
@@ -139,7 +140,24 @@ pub(super) fn render(
             }
             text.push_str(&words);
             text.push(' ');
-            nodes.push(renderer.node(event, children, 0));
+            // A standalone screenshot and its following sentence form one
+            // figure. Never absorb a notice, list or heading as a caption.
+            if matches!(event, Md::Start(Tag::Paragraph))
+                && matches!(children.first(), Some(Md::Start(Tag::Image { .. })))
+                && siblings(children).nth(1).is_none()
+                && let Some((_, caption)) = blocks.next_if(|(event, body)| {
+                    matches!(event, Md::Start(Tag::Paragraph))
+                        && matches!(body.first(), Some(Md::Text(_)))
+                })
+            {
+                text.push_str(&plain(caption));
+                text.push(' ');
+                let picture = renderer.nodes(children, 0);
+                let caption = renderer.nodes(caption, 0);
+                nodes.push(rsx! { figure { {picture} figcaption { {caption} } } });
+            } else {
+                nodes.push(renderer.node(event, children, 0));
+            }
         }
     }
     ensure!(

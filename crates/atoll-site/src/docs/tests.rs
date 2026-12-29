@@ -86,6 +86,8 @@ Hi <b>there</b> [bad](javascript:bad) ![offsite](https://media.test/image)
 
 ![Studio](../../crates/atoll-site/pictures/studio-home.webp)
 
+Look for **your** player count.
+
 ## Next
 
 - <a id="old-list"></a><a
@@ -110,6 +112,12 @@ Hi <b>there</b> [bad](javascript:bad) ![offsite](https://media.test/image)
     assert_eq!(index[1]["h"], "Try /play!");
     assert_eq!(index[1]["g"], "Make games");
     assert!(
+        index[2]["x"]
+            .as_str()
+            .unwrap()
+            .contains("Look for your player count.")
+    );
+    assert!(
         index[1]["x"]
             .as_str()
             .unwrap()
@@ -132,6 +140,8 @@ Hi <b>there</b> [bad](javascript:bad) ![offsite](https://media.test/image)
         "href=\"https://source.test/project/blob/main/docs/guide/ghost-house.md#test\"",
         "href=\"https://source.test/project/blob/main/docs/architecture/privacy.md\"",
         "src=\"../studio-home.webp\"",
+        "<figure><img",
+        "<figcaption>Look for <strong>your</strong> player count.</figcaption></figure>",
         "id=\"next\"",
         "&#60;script&#62;",
         "&#60;b&#62;",

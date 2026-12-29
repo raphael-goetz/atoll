@@ -133,10 +133,12 @@ pub(super) const CSS: &str = r#"
 .prose :is(h4,h5,h6) { margin-top:28px; color:var(--text); font-size:1.125rem }
 .prose a { display:inline }
 .prose strong { color:var(--text) }
-.prose img { width:auto; max-width:100%; margin:24px auto; border:1px solid var(--border) }
+.prose figure { display:grid; gap:24px; margin-block:24px }
+.prose figcaption { color:var(--muted) }
+.prose img { width:auto; max-width:100%; margin-inline:auto; border:1px solid var(--border) }
 .prose :not(pre)>code { background:var(--raised); padding:2px 5px; color:var(--text); box-decoration-break:clone; -webkit-box-decoration-break:clone }
 .prose a code { color:inherit }
-.prose .terminal { margin-block:20px; color:var(--text) }
+.prose .terminal { margin-block:24px; color:var(--text) }
 .prose .terminal pre { white-space:pre-wrap; overflow:auto; tab-size:4; line-height:1.6 }
 .prose .terminal code { display:block; font:inherit; overflow-wrap:anywhere }
 .prose li+li { margin-top:8px }
@@ -146,14 +148,15 @@ pub(super) const CSS: &str = r#"
 .prose ol>li::before { content:counter(list-item); position:absolute; top:0; left:0; width:28px; height:28px;
   display:grid; place-items:center; background:var(--raised); color:var(--text); border:1px solid var(--border); font:400 1.5rem/1 var(--font-display) }
 .prose blockquote { border-left:2px solid var(--edge) }
-.prose .needs,.prose .callout { position:relative; padding-left:32px }
-.prose .needs { color:var(--muted); font:var(--type-body) }
-.prose .callout { padding:16px 16px 16px 48px; margin-block:24px; border:1px solid var(--border); background:var(--info-soft); color:var(--edge-strong); --ink:var(--info) }
+.prose .needs,.prose .callout { position:relative; margin-block:24px }
+.prose .needs { color:var(--muted) }
+.prose .callout { padding:16px 16px 16px 48px; border:1px solid var(--border); background:var(--info-soft); color:var(--edge-strong); --ink:var(--info) }
 .prose .result { background:var(--success-soft); --ink:var(--success) }
 .prose .careful { background:var(--warning-soft); --ink:var(--warning) }
 .prose .callout strong:first-child,.prose .result>strong:first-of-type { color:var(--ink) }
 .prose .callout>svg { position:absolute; left:16px; top:20px; color:var(--ink) }
-.needs svg { position:absolute; left:0; top:2px }
+.needs svg { position:absolute; left:-28px; top:4px }
+@media (width < 1024px) { .needs svg { display:none } }
 .prose .callout>svg+p { margin:0 }
 .doc-table { overflow-x:auto; max-width:100%; margin-block:24px; overscroll-behavior-inline:contain }
 .doc-table table { width:100%; border-collapse:collapse; text-align:left; font-size:.9375rem; line-height:1.6 }
