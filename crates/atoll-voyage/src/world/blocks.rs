@@ -5,7 +5,7 @@ mod effects;
 pub use effects::{break_block, place, shadow};
 
 use crate::art::blocks::{CLOSE, FAR, MIDDLE};
-use atoll_tide::{Frame, How, Ink, Sprite, Strip, ink::*};
+use atoll_tide::{Frame, GLOW, How, Ink, Sprite, Strip, ink::*};
 
 /// Tile codes in the order of the three hand-drawn strips.
 pub const CODES: &str = "gdscmbwuvrRUpl_fhDEontLMV*CBkSGqPWyxaKi";
@@ -90,7 +90,9 @@ fn picture(code: u8, col: usize, row: usize, look: &Look) -> usize {
     }
     if matches!(code, b'W' | b'P') {
         let (start, rate, offset) = if code == b'P' {
-            (47, 6., col + row)
+            // The crest crosses a tile boundary on the same tick on both
+            // sides. Independent phases break the continuous portal field.
+            (47, 6., 0)
         } else {
             (50, 9., col)
         };
@@ -148,6 +150,7 @@ fn prefix(row: &[u8], count: usize) -> &[u8] {
     row
 }
 
+#[derive(Clone, Copy)]
 struct Cell {
     code: u8,
     x: i32,
@@ -155,6 +158,7 @@ struct Cell {
     col: usize,
     row: usize,
     above: u8,
+    below: u8,
     left: u8,
     right: u8,
 }
@@ -183,6 +187,10 @@ fn visit(rows: &[&str], x: i32, y: i32, size: i32, shown: usize, mut paint: impl
                 .count();
             prefix(above, left.saturating_sub(used))
         };
+        // The entire lower row has already been placed.
+        let below = rows
+            .get(rows.len() - row)
+            .map_or(&[][..], |line| line.as_bytes());
         for (col, &code) in cells.iter().enumerate() {
             if INDEX[code as usize] == u8::MAX {
                 continue;
@@ -196,6 +204,7 @@ fn visit(rows: &[&str], x: i32, y: i32, size: i32, shown: usize, mut paint: impl
                 col,
                 row,
                 above: above.get(col).copied().unwrap_or_default(),
+                below: below.get(col).copied().unwrap_or_default(),
                 left: cells.get(col.wrapping_sub(1)).copied().unwrap_or_default(),
                 right: cells.get(col + 1).copied().unwrap_or_default(),
             });
@@ -213,49 +222,82 @@ pub fn build(frame: &mut Frame, rows: &[&str], x: i32, y: i32, size: i32, look: 
         swap: look.swap,
         ..How::default()
     };
-    let colour = |ink: Ink| look.swap.map_or(ink, |swap| swap[ink as usize]);
-    visit(rows, x, y, size, look.shown, |cell| {
-        let Cell {
-            mut code,
-            x,
-            y,
-            col,
-            row,
-            above,
-            left,
-            right,
-        } = cell;
+    visit(rows, x, y, size, look.shown, |mut cell| {
+        let Cell { x, y, col, row, .. } = cell;
         if x <= -size || x >= frame.w() || y <= -size || y >= frame.h() {
             return;
         }
-        if code == b'g' && solid(above) {
-            code = b'd';
+        if cell.code == b'g' && solid(cell.above) {
+            cell.code = b'd';
         }
-        let sprite = tiles.at(picture(code, col, row, look));
+        let sprite = tiles.at(picture(cell.code, col, row, look));
         frame.draw_with(sprite, x + size / 2, y + size - 1, &how);
-        if leaf(code) {
-            if leaf(above) {
-                frame.rect(
-                    x,
-                    y,
-                    size,
-                    1,
-                    colour(if code == b'L' { LEAF_4 } else { LEAF_3 }),
-                );
-            }
+        edges(frame, cell, size, look);
+    });
+}
+
+fn edges(frame: &mut Frame, cell: Cell, size: i32, look: &Look) {
+    let Cell {
+        code,
+        x,
+        y,
+        above,
+        below,
+        left,
+        right,
+        ..
+    } = cell;
+    let mut paint = |u, v, w, h, ink: Ink| {
+        let ink = look.swap.map_or(ink, |map| map[ink as usize]);
+        if ink & !GLOW != 0 {
+            frame.rect(x + u, y + v, w, h, ink);
+        }
+    };
+    match code {
+        b'L' | b'M' => {
+            paint(0, 0, size - 1, 1, if leaf(above) { LEAF_3 } else { LEAF_7 });
             if leaf(left) {
-                frame.rect(x, y + 1, 1, size - 2, colour(LEAF_3));
+                paint(0, 1, 1, size - 2, LEAF_3);
             }
             if !leaf(right) {
-                frame.rect(x + size - 1, y + 1, 1, size - 1, colour(LEAF_1));
+                paint(size - 1, 1, 1, size - 1, LEAF_1);
             }
-            if !leaf(above) {
-                frame.rect(x, y, size - 1, 1, colour(LEAF_7));
+            if leaf(below) {
+                paint(1, size - 1, size - 2, 1, LEAF_3);
             }
-        } else if matches!(
-            code,
-            b'd' | b's' | b'c' | b'b' | b'w' | b'p' | b'u' | b'v' | b'l' | b'S'
-        ) && matches!(above, b'r' | b'_' | b'L' | b'M' | b'g')
+        }
+        b'f' if right != b'f' && !solid(right) => {
+            let post = (size / 4).max(1);
+            paint(size - post, 1, post, size - 1, WOOD_2);
+            paint(size - post, 1, post, (size / 8).max(1), WOOD_5);
+            paint(size - 1, 2, 1, size - 2, WOOD_1);
+        }
+        b'P' => {
+            if above != code {
+                paint(0, 0, size, 1, SKY_10 | GLOW);
+            }
+            if left != code {
+                paint(0, 0, 1, size, SKY_10 | GLOW);
+            }
+            if right != code {
+                paint(size - 1, 0, 1, size, SKY_9 | GLOW);
+            }
+            if below != code {
+                paint(0, size - 1, size, 1, SKY_9 | GLOW);
+            }
+        }
+        b'W' => {
+            if above != code {
+                paint(0, 0, size, 1, SKY_10);
+            }
+            if below != code {
+                let offset = ((look.time * 7.).floor() as i32).rem_euclid(size);
+                paint(0, size - 1, size, 1, SKY_9);
+                paint(offset / 2, size - 2, size / 2, 1, SKY_10);
+            }
+        }
+        b'd' | b's' | b'c' | b'b' | b'w' | b'p' | b'u' | b'v' | b'l' | b'S'
+            if matches!(above, b'r' | b'_' | b'L' | b'M' | b'g') =>
         {
             let shade = match code {
                 b'd' | b'p' | b'l' => WOOD_1,
@@ -263,9 +305,10 @@ pub fn build(frame: &mut Frame, rows: &[&str], x: i32, y: i32, size: i32, look: 
                 b'S' => WOOD_3,
                 _ => VIOLET_2,
             };
-            frame.rect(x, y, size, (size / 8).max(1), colour(shade));
+            paint(0, 0, size, (size / 8).max(1), shade);
         }
-    });
+        _ => {}
+    }
 }
 
 /// Add the light of a completed, lit map. Call after painting the surroundings.
