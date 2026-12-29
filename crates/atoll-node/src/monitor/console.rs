@@ -16,6 +16,14 @@ use crate::runtime::CONSOLE_BATCH;
 /// Up to one batch of valid lines after `after`, oldest first. Files with an
 /// invalid line are removed without delivery.
 pub(super) fn pending(directory: &Path, after: Option<&Path>) -> Vec<(PathBuf, String)> {
+    pending_with(directory, after, |path| fs::read(path))
+}
+
+fn pending_with(
+    directory: &Path,
+    after: Option<&Path>,
+    read: impl Fn(&Path) -> std::io::Result<Vec<u8>>,
+) -> Vec<(PathBuf, String)> {
     let Ok(files) =
         atoll_control::server_privacy::pending_commands(directory, SystemTime::now(), false)
     else {
@@ -29,10 +37,13 @@ pub(super) fn pending(directory: &Path, after: Option<&Path>) -> Vec<(PathBuf, S
         if lines.len() == CONSOLE_BATCH {
             break;
         }
-        // Spool files appear atomically, so a read error is transient.
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue;
+        // Offering a later file advances the cursor past this one forever.
+        let bytes = match read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => break,
         };
+        let text = std::str::from_utf8(&bytes).unwrap_or_default();
         let line = text.trim_end_matches('\n');
         if console_command(line).is_ok_and(|normalized| normalized == line) {
             lines.push((path, line.to_owned()));
@@ -81,6 +92,27 @@ mod tests {
         assert!(pending_commands(dir.path(), SystemTime::now(), true)?.is_empty());
         assert!(pending(dir.path(), None).is_empty());
         assert_eq!(console_after(dir.path()), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn transient_read_keeps_later_lines_behind_the_first() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let now = atoll_types::Timestamp::now();
+        crate::access::spool(dir.path(), 1, "say first", now)?;
+        crate::access::spool(dir.path(), 2, "list", now)?;
+        let first = dir.path().join("console/00000000000000000001.cmd");
+        let lines = pending_with(dir.path(), None, |path| {
+            if path == first.as_path() {
+                Err(std::io::Error::other("temporary read failure"))
+            } else {
+                fs::read(path)
+            }
+        });
+        assert!(lines.is_empty());
+        let next = pending(dir.path(), None);
+        let texts: Vec<_> = next.iter().map(|(_, line)| line.as_str()).collect();
+        assert_eq!(texts, ["say first", "list"]);
         Ok(())
     }
 

@@ -522,6 +522,34 @@ async fn a_server_that_ends_before_its_turn_does_not_reject_the_release() {
 }
 
 #[tokio::test]
+async fn late_activation_cannot_beat_the_next_controller_pass() {
+    use atoll_control::{Boundary, Change, Heartbeat};
+    use std::time::Duration;
+
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let (f, _) = ready(&host).await;
+    let candidate = publish(&host, &f, "late");
+    pass(&host).await;
+    let rollout = &group(&host, &f).await["rollout"];
+    assert_eq!(rollout["strategy"], "live");
+    let start: Timestamp = serde_json::from_value(rollout["switching_since"].clone()).unwrap();
+    let limit = rollout["settings"]["limits"]["max_startup_seconds"]
+        .as_u64()
+        .unwrap();
+    let deadline = start.checked_add(Duration::from_secs(limit)).unwrap();
+    let poll = f.node.poll(&host).await;
+    let ack: Heartbeat = serde_json::from_value(heartbeat(&f, &poll, candidate)).unwrap();
+    let scope = Boundary::Node(f.network, f.node.credential);
+    host.store
+        .write(|tx| Ok(ack.preview(tx, &host.store, scope, deadline)?.commit(tx)?))
+        .unwrap();
+    let state = group(&host, &f).await;
+    assert_eq!(state["rollout"]["status"], "rolling_back");
+    assert_eq!(state["rollout"]["failure"]["gate"], "startup");
+}
+
+#[tokio::test]
 async fn a_missing_restore_drains_only_that_generation_and_releases_the_group() {
     use atoll_control::{AdvanceRollout, Boundary, Change, RolloutStatus, SlotState};
     use std::time::Duration;

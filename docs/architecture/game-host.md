@@ -521,12 +521,14 @@ checks the generation, slot, assigned component, game name and version.
 For queued matches it records the confirmed roster when sending Start.
 On direct arenas the operator's `game place` and `game start` commands
 authorize the roster. Control cannot independently verify attendance there.
-Pending results need that start history. A match that already ran under a
-version without it gets its record at the first step of the queue after the
-upgrade, but a result that arrives earlier is refused.
+Pending results need that start history. After an upgrade, the queue can
+rebuild a missing start record from a running round. The node retries
+delivery while the matching lease is active. Without that roster, control
+cannot accept the round. Files already in `data/refused` stay there.
 
-`game.results.list` returns the records newest first with group, instance and
-generation, filtered by group or game. `game.results.best` reads each player's
+`game.results.list` scans the network's results and returns up to 256 records,
+newest first, with group, instance and generation. You can filter by group
+or game. `game.results.best` reads each player's
 best round total of one statistic of a game over every stored round that
 finished (never an aborted one), lowest first by default or highest with `order = highest`; the parkour example
 records its run times this way (`best_ticks`). Both need `players.read`,
@@ -535,6 +537,8 @@ grant it counts only in the exact network scope, not installation-wide.
 Delegated tokens, agent tokens among them, cannot read results at all, because
 player grants are removed from every delegated credential. Because the records
 live in control, a best time survives restarts of the arena that played it.
+The [game_results policy](privacy.md#game-results) limits how long results
+and starts are kept. Control removes erased contributions from delayed reports.
 
 The lobby parkour runs as a game on an arena match, not on the lobby: the
 game host and its driver require an arena configuration, which owns matches,
@@ -690,7 +694,3 @@ the assigning group's kind, regardless of the game's name.
   settings of its manifest. Locale references are not used, and a game that was
   not scaffolded keeps the settings of its staged manifest.
 - Live state migration between builds (GM-009).
-- Results have no retention period, and a round still on a node while a player
-  is erased arrives later with the player in it. See
-  [player privacy](privacy.md#game-results), which also covers winners known
-  only by name.

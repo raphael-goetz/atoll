@@ -191,6 +191,17 @@ fn room() -> RoomPolicy {
 }
 
 #[test]
+fn configured_room_hosts_must_be_canonical() {
+    let mut rule = room();
+    rule.host.push('.');
+    let policy = QueuePolicy {
+        rooms: vec![rule],
+        ..Default::default()
+    };
+    assert!(policy.validate().is_err());
+}
+
+#[test]
 fn a_late_menu_renewal_restores_only_the_original_ticket_during_grace() {
     let rule = room();
     let (a, now) = clock(QueuePolicy {
@@ -375,6 +386,28 @@ fn countdown_shortens_cancels_then_closes_before_a_late_join_and_times_out() {
     assert_eq!(a.queue_position(first, true), Err(SeatError::Expired));
     assert_eq!(a.queue_position(pending, true).unwrap().rank, Some(1));
     assert!(join(4).is_ok());
+}
+
+#[test]
+fn edge_recovery_keeps_grace_when_the_roster_also_expires() {
+    let rule = room();
+    let (a, now) = clock(QueuePolicy {
+        rooms: vec![rule.clone()],
+        ..Default::default()
+    });
+    let keys = [1, 2].map(|id| a.enqueue(player(id), &rule.host, &[]).unwrap());
+    for at in [0, 10, 20, 40] {
+        now.store(at, SeqCst);
+        a.queue_positions(&keys.map(|key| (key, true))).unwrap();
+    }
+    let before = a.inspect_queues().unwrap();
+    assert_eq!(before.rooms[&rule.group].locked.len(), 2);
+    now.store(70, SeqCst);
+    a.recover_local_edge().unwrap();
+    assert_eq!(a.inspect_queues().unwrap().retained, 2);
+    a.enqueue(player(1), &rule.host, &[]).unwrap();
+    let after = a.inspect_queues().unwrap();
+    assert_eq!(after.tickets[0].ticket, before.tickets[0].ticket);
 }
 
 #[test]

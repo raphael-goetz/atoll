@@ -90,7 +90,7 @@ pub(crate) fn remove(path: &Path) -> io::Result<()> {
 /// The result files of one assigned arena.
 pub(crate) struct Outbox {
     pub instance: InstanceId,
-    pub generation: u64,
+    pub generation: Option<u64>,
     pub dir: PathBuf,
 }
 
@@ -118,11 +118,17 @@ impl Outbox {
         Fut: Future<Output = Result<ResultsReceipt, ApiError>>,
     {
         let batch = self.batch();
-        if batch.is_empty() {
+        let Some((_, first)) = batch.first() else {
             return Ok(());
-        }
+        };
+        // Without a launch, use the seal. Control still checks every key.
+        let generation = |record: &GameRecord| {
+            self.generation
+                .or_else(|| record.origin().map(|(_, g)| g))
+                .unwrap_or_default()
+        };
         let records = batch.iter().map(|(_, record)| record.clone()).collect();
-        match submit(self.instance, self.generation, records).await {
+        match submit(self.instance, generation(first), records).await {
             Ok(receipt) => {
                 self.stored(&receipt, batch.iter().map(|(path, _)| path.as_path()));
                 return Ok(());
@@ -137,7 +143,7 @@ impl Outbox {
         }
         // One record spoils the report. Find it by submitting each alone.
         for (path, record) in batch {
-            match submit(self.instance, self.generation, vec![record]).await {
+            match submit(self.instance, generation(&record), vec![record]).await {
                 Ok(receipt) => self.stored(&receipt, [path.as_path()]),
                 Err(error) if error.code == ErrorCode::InvalidInput => {
                     self.refuse(&path, "invalid report");
@@ -232,7 +238,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         Outbox {
             instance: InstanceId::generate(),
-            generation: 1,
+            generation: Some(1),
             dir,
         }
     }
