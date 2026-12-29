@@ -25,7 +25,8 @@ pub(super) fn arena() -> Element {
             }
             div { class: "pair",
                 div { class: "stack",
-                    p { "Pick a template and set the rules. Bots test each update before players get it." }
+                    p { class: "static", "In Studio you can change the rules of these three games." }
+                    p { class: "live", "Try a rule here. Bots play this demo on the page." }
                     div { class: "game stack panel",
                         div { class: "choices", role: "group", aria_label: "Game", "data-one": "",
                             for (n, (name, picture)) in templates.into_iter().enumerate() {
@@ -66,7 +67,6 @@ pub(super) fn arena() -> Element {
                     div { class: "live score",
                         strong { "data-tell": "arena:score", aria_live: "polite", aria_atomic: "true", "Red 0 · Blue 0" }
                         span { "data-tell": "arena:state" }
-                        span { "This match runs in your browser." }
                     }
                 }
             }
@@ -96,7 +96,10 @@ pub(super) fn workshop() -> Element {
             div { class: "workbench pair",
                 div { class: "easel",
                     {view("workshop", "half", "0.5")}
-                    p { class: "live held", "data-tell": "workshop:held", aria_live: "polite", aria_atomic: "true" }
+                    p { class: "live held",
+                        strong { "data-tell": "workshop:item", "A sword with a bright blue blade." }
+                        span { "data-tell": "workshop:held", aria_live: "polite", aria_atomic: "true", "Paint a square to try it." }
+                    }
                 }
                 div { class: "stack",
                     h2 { "Make things players have never seen" }

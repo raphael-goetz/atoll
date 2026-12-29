@@ -11,8 +11,7 @@ use crate::{
 };
 
 pub(crate) const REPOSITORY: &str = "https://github.com/raphael-goetz/atoll";
-pub(crate) const INTRO: &str =
-    "Atoll is one free program for your proxy, lobby, games and the web app that runs them all.";
+pub(crate) const INTRO: &str = "Host your community’s lobby and games on one computer. Manage them in Studio, Atoll’s web app.";
 
 pub(crate) fn repository(publish: Option<&Publish>) -> &str {
     publish

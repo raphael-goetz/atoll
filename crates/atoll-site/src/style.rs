@@ -82,7 +82,6 @@ pub(crate) const CSS: &str = r#"
 .site :is(.still,canvas) { position:absolute; inset:0; width:100%; height:100%; image-rendering:pixelated; object-fit:cover }
 .site :not([data-live])>canvas,.site [data-live]>.still { visibility:hidden }
 .site .figure { width:calc(var(--w,88) * var(--px)); height:calc(var(--h,80) * var(--px)); position:absolute; z-index:2 }
-.site .figure canvas { inset:0!important; width:100%!important; height:100%!important }
 .site .figure .still { object-fit:contain; object-position:bottom }
 .banner { position:relative; display:grid; place-items:center; text-align:center; padding:16px 18%; min-height:144px }
 .banner h2 { max-width:21ch }
@@ -92,11 +91,11 @@ pub(crate) const CSS: &str = r#"
 
 /* Header and the six-scene picture selector */
 .site .topbar { position:sticky; top:0; z-index:10; background:var(--black); border-bottom:4px solid var(--sea) }
-.topbar .wide,.topbar .links { display:flex; gap:24px; align-items:center }
+.topbar .wide,.topbar .links { display:flex; flex-wrap:wrap; gap:24px; align-items:center }
 .topbar .wide { padding-block:8px 12px; min-height:72px }
 .topbar .links { margin-inline:24px auto }
-.topbar :is(.links a,.github) { color:var(--foam); font-weight:600; text-decoration:none; font-size:1rem }
-.topbar :is(.links a,.github):hover { color:var(--sun); text-decoration:underline }
+.topbar .links a { color:var(--foam); font-weight:600; text-decoration:none; font-size:1rem; overflow-wrap:normal }
+.topbar .links a:hover { color:var(--sun); text-decoration:underline }
 .site .opening { padding-top:24px }
 .site .intro { display:grid; grid-template-columns:1.6fr 1fr; align-items:center; gap:24px; margin-bottom:20px }
 .site .intro h1 { font-size:clamp(3.5rem,5.8vw,4.875rem); letter-spacing:-.01em; line-height:.9; text-wrap:initial }
@@ -104,8 +103,10 @@ pub(crate) const CSS: &str = r#"
 .welcome { display:grid; gap:16px }
 .site .welcome p { line-height:1.4 }
 .site .welcome .note { font-size:.875rem }
+.site .welcome .note a { display:inline }
+.site .topbar .links a { min-block-size:44px }
 .stage { position:relative }
-.stage .hero { width:100%; max-height:max(40vw,56svh) }
+.stage .hero { width:100%; max-height:clamp(280px,100svh - 344px,560px) }
 .stage .frame { padding:12px; --pane:#4F3094; --edge-light:#DEAFF3 }
 .site .playback { position:absolute; display:flex; gap:8px; top:28px; right:28px }
 .site .playback .key { padding:8px; width:44px; height:44px }
@@ -143,17 +144,19 @@ pub(crate) const CSS: &str = r#"
 .site .terminal code { display:inline-block; position:relative; font-weight:700 }
 .terminal code::after { content:""; position:absolute; width:.65ch; height:1em; top:.25em; background:var(--ice); margin-left:.3ch }
 .site .terminal samp { color:var(--foam) }
-.site .services,.site .stats,.site .legend { display:grid; gap:16px; grid-template-columns:repeat(4,minmax(0,1fr)); margin-top:24px }
+.site .services,.site .stats,.site .legend { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); margin-top:24px }
 .services dt,.desk h3 { display:flex; gap:12px; align-items:center; font:400 2rem/1 var(--font-display); margin-bottom:12px }
 .services svg,.desk h3 svg { color:var(--ice) }
 .services dd { color:var(--muted) }
 
 /* The match, the workbench and the map camera */
-.site .choices { flex-wrap:nowrap; align-items:stretch }
-.site .template { flex:1; position:relative; isolation:isolate; display:grid; justify-items:center; gap:8px;
+.site .choices { flex-wrap:wrap; align-items:stretch }
+.site .template { flex:1 1 4.5rem; position:relative; isolation:isolate; display:grid; justify-items:center; gap:8px;
   padding:12px 4px; background:var(--sea); color:var(--foam); font:400 1.75rem/1 var(--font-display) }
+html:not([data-world=on]) .site .template { background:var(--sea); color:var(--foam); padding:8px 0 }
+html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
 .site .template .key { position:absolute; inset:0; width:100%; height:100%; z-index:-1 }
-.site .template:has([aria-pressed=true]) { color:var(--ink) }
+[data-world=on] .site .template:has([aria-pressed=true]) { color:var(--ink) }
 .site .template span { pointer-events:none }
 .site .template .item { width:48px; height:48px }
 .site .rule { display:none; align-items:center; gap:12px; justify-content:space-between; flex-wrap:wrap; font-weight:600 }
@@ -173,7 +176,8 @@ pub(crate) const CSS: &str = r#"
 .publish [data-value="3"] svg { border:0; color:#8AD3B1 }
 .site .score { flex-wrap:wrap; align-items:center; gap:4px 16px; line-height:1.4; font-variant-numeric:tabular-nums }
 .score strong { color:var(--sun); font-weight:600 }
-.score span:last-child { color:var(--muted); margin-left:auto }
+.score span:last-child { color:var(--muted) }
+.site #workshop { margin-top:148px }
 .site .workbench { color:var(--black); background:#F69D41; padding:var(--space); position:relative;
   box-shadow:inset 4px 4px #FCEAA3,inset -4px -8px #A84E2A }
 .site .workbench h2 { font-size:clamp(2.75rem,4.5vw,4.25rem); text-shadow:0 4px #FDD48F; text-wrap:initial }
@@ -184,7 +188,8 @@ pub(crate) const CSS: &str = r#"
 .site [data-paint] { position:absolute; z-index:2; touch-action:none; cursor:crosshair; background:transparent; min-width:0; min-height:0 }
 .site .held { position:relative; justify-content:center; text-align:center; width:fit-content; margin:-16px auto 0;
   background:var(--black); border:4px double var(--lavender); padding:8px 12px; color:var(--sun); font:400 1.5rem/1 var(--font-display) }
-.site .held:empty { display:none }
+.site .held { align-items:center; flex-wrap:wrap; gap:4px 12px; max-width:100% }
+.held span { font:400 .875rem/1.35 var(--font-body); color:var(--foam) }
 .site .paintbox { color:var(--foam); flex-direction:column; gap:16px; padding:16px; --pane:var(--ink) }
 .paintbox .swatches { display:grid; grid-template-columns:repeat(14,minmax(0,1fr)); gap:4px }
 .site .swatches button { background:var(--paint); position:relative; height:36px; border:2px solid #FFF7E380;
@@ -290,7 +295,7 @@ pub(crate) const CSS: &str = r#"
 .legend .frame { align-self:center }
 
 /* Soil, command fields and the last harbour */
-.site .ground { margin-top:128px; position:relative; isolation:isolate; padding:72px 40px 48px; color:var(--foam) }
+.site .ground { margin-top:144px; position:relative; isolation:isolate; padding:72px 40px 48px; color:var(--foam) }
 .site .terrain { position:absolute; inset:0; z-index:-1; clip-path:var(--notches) }
 .ground .figure { --px:2px; --w:80; --h:76; right:4%; bottom:calc(100% - 32px) }
 .ground .stack { max-width:860px; padding:var(--space); background:#300F2F; margin:auto; border:4px solid #DDA175; box-shadow:0 8px #5C3326 }
@@ -305,7 +310,7 @@ pub(crate) const CSS: &str = r#"
 .site #questions summary { justify-content:space-between; padding-block:16px; font-size:var(--copy) }
 .site #questions p { margin-bottom:20px }
 .site .thanks { margin-top:32px; color:var(--muted) }
-.site #dawn { position:relative; padding-bottom:64px }
+.site #dawn { position:relative; padding-bottom:136px }
 .site .farewell { display:flex; align-items:center; gap:var(--space); flex-wrap:wrap }
 .site .farewell p { flex:1 1 24ch }
 .site .farewell .ui-game-frame { font-size:1.875rem; padding:12px 24px }
@@ -330,12 +335,31 @@ pub(crate) const CSS: &str = r#"
 .site .preview h1 { font-size:84px }
 .site .preview h1 span { display:block }
 
+/* A root-relative container also responds to text-only zoom. */
+html { container:page / inline-size }
+@container page (width < 60rem) {
+  .site .topbar .links { order:1; width:100%; justify-content:space-between; margin:4px 0 0 }
+  .site .topbar .brand { margin-right:auto }
+  .site .pair,.site .intro { grid-template-columns:minmax(0,1fr) }
+  .site .desk { grid-template-columns:repeat(auto-fit,minmax(min(18rem,100%),1fr)) }
+  .site .desk .servers { grid-column:auto }
+  .site .intro h1 { font-size:clamp(3rem,8vw,4.5rem) }
+}
+@container page (width < 30rem) {
+  .site .topbar .links { gap:8px 12px }
+  .site .topbar .links a { font:400 1.25rem/1 var(--font-display) }
+  .site .topbar .wide { gap:8px }
+}
+@container page (width < 20rem) {
+  .site .topbar { position:relative }
+  .site :is(.intro h1,h2) { font-size:2rem }
+  .site .services,.site .stats { grid-template-columns:minmax(0,1fr) }
+}
 @media (width < 72rem) {
   .site { --gutter:32px; --space:24px; --pad:20px; --copy:1rem; --air:80px }
   .topbar :is(.wide,.links) { gap:16px }
   .topbar .links { margin-left:8px }
   .site .intro { grid-template-columns:1.45fr 1fr }
-  .site .welcome .note { font-size:.8125rem }
   .site .intro h1 { font-size:5.8vw }
   .site .actions :is(.key,.ui-game-frame) { padding-inline:12px; font-size:1.625rem }
   .site .services dt { font-size:1.75rem }
@@ -366,7 +390,8 @@ pub(crate) const CSS: &str = r#"
   .site .captions { width:340px }
   .site .choices { gap:4px }
   .site .template { font-size:1.5rem }
-  .site .banner .figure { --px:2px }
+  .site .banner .figure { --px:2px; left:-24px }
+  .site .banner .figure:last-child { left:auto; right:-24px }
   .site .workbench .figure { left:0; --px:2px }
   .site .map-tools { gap:8px }
   .site .chat .figure { --px:2px }
@@ -377,41 +402,42 @@ pub(crate) const CSS: &str = r#"
   .site .pair,.site .desk { grid-template-columns:minmax(0,1fr) }
   .site .pair { gap:24px }
   .site .topbar .links { gap:4px 12px; flex-wrap:wrap; justify-content:space-between }
-  .topbar .links a { font:400 1.375rem/1 var(--font-display); min-block-size:32px; min-inline-size:0 }
+  .topbar .links a { font:400 1.375rem/1 var(--font-display); min-block-size:44px; min-inline-size:0 }
   .site .topbar .brand { gap:8px }
   .site .topbar .ui-wordmark { width:80px }
-  .site .topbar .ui-game-frame { font-size:1.5rem; padding:4px 12px; min-block-size:40px }
-  .site .opening { padding-top:24px }
+  .site .topbar .ui-game-frame { font-size:1.5rem; padding:4px 12px; min-block-size:44px }
+  .site .opening { padding-top:16px }
   .site .intro { text-align:left; justify-items:start; gap:16px; margin-bottom:20px }
   .site .intro h1 { font-size:clamp(3rem,13.2vw,4.5rem); line-height:.86 }
   .site .welcome { justify-items:start }
-  .site .welcome .note { font-size:.875rem }
   .site .actions :is(.key,.ui-game-frame) { font-size:1.5rem; min-block-size:44px }
   .site .actions { justify-content:flex-start; gap:8px }
   .site .playback { top:16px; right:16px; gap:4px }
-  .site .playback .key { width:36px; min-inline-size:36px; height:36px; min-block-size:36px; padding:4px }
+  .site .playback .key { width:44px; height:44px; padding:4px }
   .stage .frame { padding:8px }
-  .site .selector { margin-top:-24px; flex-direction:column; gap:8px; align-items:center }
-  .site .belt { gap:4px; max-width:100%; justify-content:center }
-  .site .slot { width:clamp(40px,11.5vw,56px) }
+  .site .selector { margin-top:8px; flex-direction:column; gap:8px; align-items:center }
+  .site .belt { gap:4px; padding:4px 2px; max-width:100%; justify-content:center }
+  .site .slot { width:clamp(44px,11.5vw,56px) }
   .site .captions { width:min(100%,372px); text-align:center; padding:12px }
   .site .captions p { font-size:.875rem; margin-inline:auto }
   .slot:nth-child(-n+2) .tip { left:0 }
   .slot:nth-last-child(-n+2) .tip { right:0 }
+  .site #arena { margin-top:112px }
   .site .banner { padding:0; min-height:0; margin-bottom:8px }
-  .site .banner .figure,.site .band .banner .figure { --px:1px; bottom:calc(100% - 8px); left:-16px }
+  .site .banner .figure,.site .band .banner .figure { --px:1px; bottom:calc(100% + 4px); left:-16px }
   .site .banner .figure:last-child,.site .band .banner .figure:last-child { left:auto; right:-16px }
-  .site .band .banner { margin-top:32px }
+  .site .band .banner { margin-top:64px }
   .site .services { gap:8px; margin-top:16px }
   .site .services dt { font-size:1.625rem; gap:8px; flex-direction:column; align-items:start }
   .site .services dd { font-size:.875rem }
   .site .terminal pre { padding:12px }
   .site .stack { gap:16px }
+  .site #workshop { margin-top:88px }
   .site .workbench { padding:16px }
   .site .workbench .figure { --px:1px; left:auto; right:0; bottom:calc(100% - 16px) }
   .site .workbench .stack { display:contents }
   .workbench .easel { grid-row:4 }
-  .site .score span:last-child { width:100% }
+  .site .score { order:-1; justify-content:space-between }
   .site .map-tools .key { width:44px; padding:4px }
   .site .band { padding-block:32px }
   .site .chat { margin-top:120px }
@@ -422,18 +448,17 @@ pub(crate) const CSS: &str = r#"
   .site .legend { grid-template-columns:minmax(0,1fr) }
   .site .legend li { padding:0 }
   .site .legend button { min-block-size:36px }
-  .site .ground { padding:56px 12px 20px; margin-top:108px }
+  .site .ground { padding:56px 12px 20px; margin-top:140px }
   .site .ground .stack { padding:12px }
   .site .command { padding:12px }
   .site .command code { font-size:.875rem }
   .site .farewell { gap:16px; flex-direction:column; align-items:flex-start }
   .site .farewell p { flex:auto }
-  .site #dawn { padding-bottom:84px }
+  .site #dawn { padding-bottom:96px }
   .site .foot-links .brand { width:100% }
 }
 @media (width < 25rem) {
   .site .topbar .wide { gap:8px }
-  .site .topbar .github { font-size:.875rem }
   .site .topbar .ui-wordmark { width:64px }
   .site .topbar .ui-game-frame { font-size:1.375rem; padding:4px 8px }
   .site .topbar .links a { font-size:1.25rem }
