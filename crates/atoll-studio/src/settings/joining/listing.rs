@@ -92,8 +92,12 @@ struct Form {
 
 impl Form {
     fn new(state: &State) -> Self {
-        let mine = state.around.mine.clone();
-        let text = state.now.text();
+        Self::begin(&state.now, &state.around)
+    }
+
+    fn begin(now: &Published, around: &Around) -> Self {
+        let mine = around.mine.clone();
+        let text = now.text();
         let rich = text.is_err();
         let lines = mine.as_ref().and_then(|change| change.lines.clone());
         let [name, second] = match text {
@@ -101,13 +105,13 @@ impl Form {
             Err(()) => Default::default(),
         };
         let mut form = Self {
-            from: state.now.clone(),
+            from: now.clone(),
             name,
             second,
             rich,
             picture: None,
             mine,
-            replaces: state.around.replaces.clone(),
+            replaces: around.replaces.clone(),
             start: None,
             moved: false,
         };
@@ -121,7 +125,13 @@ impl Form {
         if self.from.pins() == state.now.pins() {
             return None;
         }
-        let mut next = Self::new(state);
+        // A refresh may also discover a draft from another tab. Only opening
+        // the form afresh can choose to start from that draft.
+        let mut next = if self.replaces == state.around.replaces {
+            Self::new(state)
+        } else {
+            Self::begin(&state.now, &Around::default())
+        };
         // Our own publication, whose answer came late, is no surprise.
         let picture = self
             .picture
@@ -467,16 +477,7 @@ pub(super) fn Listing() -> Element {
         if matches!(*run.peek(), Some(Run::Active(_))) {
             return;
         }
-        // A failed press can leave its own draft. The next one replaces it.
-        let failed = matches!(*run.peek(), Some(Run::Ended(Err(_))));
-        let next = form.peek().as_ref().and_then(|form| {
-            form.follow(&state).or_else(|| {
-                (failed && form.replaces != state.around.replaces).then(|| Form {
-                    replaces: state.around.replaces.clone(),
-                    ..form.clone()
-                })
-            })
-        });
+        let next = form.peek().as_ref().and_then(|form| form.follow(&state));
         if let Some(next) = next {
             form.set(Some(next));
         }

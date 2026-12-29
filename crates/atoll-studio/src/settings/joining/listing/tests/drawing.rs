@@ -197,6 +197,15 @@ fn a_form_keeps_typed_work_and_knows_its_own_publication() {
     assert_eq!((&*kept.name, &*kept.second), ("Pier", "Open"));
     assert!(kept.moved && kept.picture == typed.picture);
     assert_eq!(kept.order(20, false).seen, next.now.pins());
+
+    // A refresh also discovers a new draft in another tab.
+    let mut elsewhere = next;
+    elsewhere.around.replaces.push("other".into());
+    elsewhere.around.mine = Some(Change {
+        lines: Some(["Beach".into(), "Visit".into()]),
+        icon: None,
+    });
+    assert_eq!(typed.follow(&elsewhere), Some(kept));
 }
 
 #[test]
