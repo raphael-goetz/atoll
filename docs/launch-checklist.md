@@ -26,8 +26,11 @@ Review the pre-alpha source and any later binary release separately.
   screenshots. Check redistribution rights and remove private material,
   credentials, player data and local build output.
 - [ ] Run [the source inventory check](development/ci.md#build-a-release-archive)
-  with `cargo xtask source-inventory` on the final commit before publication.
-  Review the actual content and rights of changed assets before updating pins.
+  with `cargo xtask source-inventory HEAD` on the final commit before publication.
+  Review the content and rights of changed assets before updating pins.
+  Inspect the [site pictures](development/site.md#for-developers) and
+  [banner](../design/banner.md) even when the check passes. The inventory
+  accepts these by path.
 - [ ] Publish only the reviewed snapshot as a single initial commit on
   `main` at [the public repository](https://github.com/raphael-goetz/atoll).
   Check the author metadata, branch and tag list, issue tracker and visible
@@ -41,7 +44,9 @@ Review the pre-alpha source and any later binary release separately.
   fork builds. Protect `main` and release tags. Check a fork pull request
   and confirm the intended jobs run with read-only permissions.
 - [ ] From a fresh public clone, follow the quickstart, open Studio and join
-  the lobby with Java Edition 26.4.1. Check the README picture and links.
+  the lobby with Java Edition 26.4.1. Check the README links and both the
+  animated and reduced-motion versions of the banner. For the repository's
+  social preview, use [the 1280 × 640 image](../design/social.png).
   Run [CI](development/ci.md) and `cargo xtask docs` on the public revision.
 - [ ] Update [status](STATUS.md) and [roadmap step 100](ROADMAP.md) with the
   checks actually completed. Keep [bot measurements](architecture/benchmarks.md#thirty-minutes)

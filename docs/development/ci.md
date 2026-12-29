@@ -184,10 +184,16 @@ Before building, `dist --release` checks the committed source tree against
 [the asset inventory](../../packaging/assets.toml). To run just that check,
 use `cargo xtask source-inventory`. It reads both files and rules from
 `HEAD`, ignoring local edits. Supply a full commit ID after the command to
-review that revision instead. Each file needs an approved rule. For pinned
-data, pictures, fonts, recordings and examples, the Git object ID must match
-too. Review any change and its redistribution terms before recording the new
-ID from `git ls-tree HEAD -- <path>`. A directory ID covers all its contents.
+review that revision instead. Each file needs an approved rule.
+
+The inventory matches [site artwork](site.md#for-developers), the Tide
+palette and the banner by path. Inspect changed pictures for third-party
+material and private details. A passing path check cannot do this for you.
+
+For vendor data, compatibility tables, fonts, the slide deck, the sound
+fixture and SDK examples, the Git object ID must also match. Review any
+change and its redistribution terms before recording the new ID from
+`git ls-tree HEAD -- <path>`. A directory ID covers all its contents.
 
 The Studio bundle, game components and final archive members have separate
 rules. Before archiving, the task runs each staged binary with `--version`.
