@@ -203,6 +203,11 @@ It checks the replacement’s objects before deleting manifests. Missing or
 damaged objects cannot displace the last sound copy. Unreadable generations
 block object collection until they are repaired.
 
+The `backup.prune` plan counts retained readable manifests and their objects
+in `bytes_kept`. Shared objects count once. Unreadable generations can keep
+more space in use. Check `last_prune.bytes_held` in `backup.status` after
+the run for the measured total.
+
 If `max_bytes` would be exceeded, Atoll measures the complete incoming
 generation. It keeps objects that the new generation reuses, and counts only
 space that deleting the replaced generations can actually release. Chunks
