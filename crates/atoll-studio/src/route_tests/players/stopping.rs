@@ -657,7 +657,7 @@ async fn answer_appeal(another_pending: bool) {
     let page = settle(&mut dom, "the decided appeal", |html| {
         html.contains("Taken back</strong>")
             && if another_pending {
-                html.contains(">Keep the mute<")
+                html.contains("Wrong chat") && html.contains(">Keep the mute<")
             } else {
                 !html.contains("appeal-decide")
             }
@@ -665,8 +665,8 @@ async fn answer_appeal(another_pending: bool) {
     .await;
     assert!(page.contains("Welcome back"));
     if another_pending {
-        assert!(page.contains("Wrong chat"));
-        assert!(!page.contains("Believable"));
+        assert!(!page.contains("value=\"Believable\""));
+        assert!(!page.contains("value=\"Welcome back\""));
         assert!(!ready(&page, "appeal-decide"));
     }
     assert_eq!(
