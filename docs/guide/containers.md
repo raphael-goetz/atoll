@@ -32,6 +32,10 @@ archive with its `.sha256` file. Run these commands on the Linux host.
    old `.env`, move it out of the checkout and restrict it to mode `0600`.
    Replace credentials and keys that entered a commit or build context.
 
+   If the archive is elsewhere, add `ATOLL_DIST=` with its folder to
+   `"$settings"`. Docker sees that whole folder, so keep only archives
+   and checksums there.
+
 4. Create the owner account. The command builds the image first, then asks for
    a password with at least 12 characters.
 
@@ -78,18 +82,27 @@ To close it, remove the firewall rules and repeat step 5 without the extra file.
 
 ## Reset the owner's password
 
-Stop the container before resetting the password. This disconnects players.
+Stopping Atoll disconnects players. Run one line at a time in
+`packaging/container`. Use the same Compose files you used to start it.
+Wait for the password reset to finish before starting Atoll again.
+
+**For friends**, keep both files on every line.
 
 ```sh
-docker compose --env-file "$settings" stop atoll
-docker compose --env-file "$settings" run --rm atoll auth reset-password owner --data-dir /var/lib/atoll/control
+docker compose --env-file "$settings" -f compose.yaml -f friends.yaml stop atoll
+docker compose --env-file "$settings" -f compose.yaml -f friends.yaml run --rm atoll auth reset-password owner --data-dir /var/lib/atoll/control
+docker compose --env-file "$settings" -f compose.yaml -f friends.yaml up -d atoll
 ```
 
-Restart with the command from step 5 for local play or step 10 for friends.
+**For this machine only**, use just `compose.yaml`.
 
-If the archive is in another folder, add a line `ATOLL_DIST=` with that folder
-to `"$settings"`. Docker sees that whole folder, so keep only archives and
-checksums there.
+```sh
+docker compose --env-file "$settings" -f compose.yaml stop atoll
+docker compose --env-file "$settings" -f compose.yaml run --rm atoll auth reset-password owner --data-dir /var/lib/atoll/control
+docker compose --env-file "$settings" -f compose.yaml up -d atoll
+```
+
+Sign in to Studio as `owner` with the new password.
 
 ## Where your data is
 
@@ -105,13 +118,30 @@ keeps it. Adding `--volumes` deletes it, and with it your network.
    sudo install -d -m 0700 -o 65532 -g 65532 /srv/atoll-backups
    ```
 
-2. In `compose.yaml`, add a line under `volumes:` of the service `atoll`:
+2. In `compose.yaml`, find the `atoll` service. Keep the existing volume
+   and add the backup folder beneath it. The two entries should line up.
 
    ```yaml
-       - /srv/atoll-backups:/var/lib/atoll/backups
+       volumes:
+         - atoll-data:/var/lib/atoll
+         - /srv/atoll-backups:/var/lib/atoll/backups
    ```
 
-3. Repeat step 5 or 10 above to apply the mount. This disconnects players.
+3. Recreate the container to mount the disk. This disconnects players.
+   Run **only the command matching your setup**.
+
+   For friends, keep both files.
+
+   ```sh
+   docker compose --env-file "$settings" -f compose.yaml -f friends.yaml up -d atoll
+   ```
+
+   For this machine only, keep just the base file.
+
+   ```sh
+   docker compose --env-file "$settings" -f compose.yaml up -d atoll
+   ```
+
 4. [Set up backups](backups.md) with `/var/lib/atoll/backups`. That's the
    path inside the container. Check that the files appear on the other disk.
 
@@ -131,50 +161,106 @@ The folder `packaging/container` has one Dockerfile for each part of Atoll:
 | `node.Dockerfile` | The experimental node agent, with `atoll node run` | The tokens of the machine and its `node.toml` |
 | `proxy.Dockerfile` | The proxy that players join, `atoll-proxy` | Its settings at `/etc/atoll/proxy.toml` |
 
-To test registration with the parts running separately, use the private
-settings file from step 3 above. These permissions assume Linux Docker without
-user remapping.
+Use the private settings file from [Start the network](#start-the-network).
+These permissions assume Linux Docker without user remapping. Stop the
+all-in-one container if it is using port 25565. The split setup has its
+own data and owner account.
 
-1. Prepare the two settings files, certificate chain and key in a private
-   folder outside the checkout. From that folder, install them for the
-   container user. Compose mounts the settings and TLS secrets read-only.
+### Start control first
+
+1. Prepare a TLS certificate chain and key in a private folder outside
+   the checkout. The certificate must cover `control` and `localhost`.
+   Both the node and the computer used to sign in must trust it.
+2. From that folder, install the files for the container user.
 
    ```sh
    sudo install -d -m 0700 /etc/atoll/container /etc/atoll/container/tls
-   sudo install -o 65532 -g 65532 -m 0400 node.toml proxy.toml /etc/atoll/container/
    sudo install -o 65532 -g 65532 -m 0400 fullchain.pem privkey.pem /etc/atoll/container/tls/
    ```
 
-   Return to `packaging/container`. The control certificate must be trusted by
-   the node and cover `control` as well as `localhost`.
-2. Create the owner account. This network has its own data.
+3. Return to `packaging/container`. Create the owner once, before the
+   first start.
 
    ```sh
    docker compose --env-file "$settings" --profile split run --build --rm control auth bootstrap --data-dir /var/lib/atoll/control
    ```
 
-3. In a private editor, add `ATOLL_NODE_TOKEN` and `ATOLL_ENROLLMENT_TOKEN`
-   to `"$settings"`, one `NAME=value` per line. Anyone with Docker access
-   can read the node environment. Keep Compose configuration output private.
-4. Start the parts. The standalone proxy has its own settings and data.
-   Compose publishes it only on the host's loopback address.
+4. Start only the control service.
 
    ```sh
-   docker compose --env-file "$settings" --profile split up --build -d control node proxy
+   docker compose --env-file "$settings" --profile split up -d control
    ```
 
-5. After activation, remove `ATOLL_ENROLLMENT_TOKEN` from the file and
-   recreate the node to clear the old environment.
+5. On the host, sign in as `owner` at `https://localhost:8443`. Wait until
+   you can sign in before continuing.
+
+### Register the node
+
+1. Use [the control operations](../../crates/atoll-control/README.md#operations)
+   to create a network with `network.create` and an environment such as
+   `dev` with `environment.create`.
+2. Follow [Provision a host](../../crates/atoll-node/README.md#provision-a-host)
+   to create two node tokens with `token.create`. One is for enrollment
+   and one is for ongoing use.
+3. Run `node.register` with the two token IDs. Keep the secret values
+   out of the registration.
+4. Save `node.toml` in your private folder. Use the network ID, the new
+   node ID and the same environment as in the registration.
+5. In a private editor, put the regular secret in `ATOLL_NODE_TOKEN` and
+   the enrollment secret in `ATOLL_ENROLLMENT_TOKEN` in `"$settings"`.
+   Use one `NAME=value` per line. Anyone with Docker access can read
+   the node environment. Keep Compose configuration output private.
+
+### Create the proxy key once
+
+1. In the private folder, create `proxy.toml`. This [proxy configuration](../../crates/atoll-proxy/README.md#configuration)
+   listens inside the container and stores the key on its data volume.
+   Compose exposes the game port only on the host's loopback address.
+
+   ```toml
+   [proxy]
+   listen = "0.0.0.0:25565"
+   online_mode = true
+   secret_file = "/var/lib/atoll/proxy/forwarding.secret"
+   ```
+
+2. Install both settings files. Compose mounts them read-only.
+
+   ```sh
+   sudo install -o 65532 -g 65532 -m 0400 node.toml proxy.toml /etc/atoll/container/
+   ```
+
+3. Return to `packaging/container`. Generate the key once on the
+   `proxy-data` volume. Skip this step if the key already exists.
+   The command refuses to overwrite a key.
+
+   ```sh
+   docker compose --env-file "$settings" --profile split run --build --rm proxy --config /etc/atoll/proxy.toml --generate-secret
+   ```
+
+### Start the node and proxy
+
+1. Leave control running and start the other two services.
+
+   ```sh
+   docker compose --env-file "$settings" --profile split up --build -d node proxy
+   ```
+
+2. Check the registered node with `node.list`. After enrollment,
+   `enrollment_id` changes to `null`. Only then remove
+   `ATOLL_ENROLLMENT_TOKEN` from the settings file.
+3. Recreate just the node to clear the old environment.
 
    ```sh
    docker compose --env-file "$settings" --profile split up -d --force-recreate --no-deps node
    ```
 
-[Provision a host](../../crates/atoll-node/README.md#provision-a-host) and the
-[proxy settings](../../crates/atoll-proxy/README.md#configuration) say what goes
-into the files.
+This checks registration. The standalone proxy above has no game server
+to send players to. For a playable lobby, use [the all-in-one container](#start-the-network).
 
-To build one image without Compose, run this in the folder of the source code:
+## Build a single image
+
+Run this in the folder of the source code.
 
 ```sh
 docker build -f packaging/container/up.Dockerfile \

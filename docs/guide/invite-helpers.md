@@ -106,17 +106,21 @@ Tokens that you made for programs go on working.
 ## I forgot my password
 
 Ask somebody who runs the network for a new one, as above. If you are the first
-or the only owner, choose a new one on the computer that runs Atoll:
+or the only owner, choose a new one on the computer that runs Atoll.
+
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
+In an unpacked archive, replace `atoll` with `./atoll`.
 
 1. Stop Atoll.
 2. Run this. It asks for the new password twice and does not show it.
 
    ```sh
-   ./atoll auth reset-password owner
+   atoll auth reset-password owner
    ```
 
    Use your own sign-in name if it is not `owner`, and the same `--data-dir` as
-   for `atoll up`.
+   when you started the server.
 3. Start Atoll and sign in.
 
 On a server with systemd, the commands are:

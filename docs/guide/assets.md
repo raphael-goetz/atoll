@@ -72,14 +72,18 @@ A network has 512 MiB including pending assets and up to 4,096 library paths.
 
 ## From the command line
 
-Replace `your-sign-in-name`. Without `--handle` you sign in as `owner`. Replace
-`net_...` with the ID from `atoll ops call network.list`. If that is refused,
-ask the owner for the ID.
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
 
-```sh
-atoll auth login --handle your-sign-in-name
-atoll ops upload lantern.bbmodel --path mynetwork:models/lantern.bbmodel --scope '{"network":"net_..."}'
-```
+1. Replace `your-sign-in-name` and run `atoll auth login --handle your-sign-in-name`.
+   Without `--handle`, you sign in as `owner`.
+2. Run `atoll ops call network.list`. Copy the network ID for `net_...`
+   below. If you cannot list networks, ask the owner for the ID.
+3. Use your own file and library path in this example.
+
+   ```sh
+   atoll ops upload lantern.bbmodel --path mynetwork:models/lantern.bbmodel --scope '{"network":"net_..."}'
+   ```
 
 Atoll guesses from the name of the file what it is for. To say it yourself, add
 for example `--as item_texture`. `--replace` replaces a file. This command

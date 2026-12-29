@@ -1,4 +1,4 @@
-# Troubleshooting
+# Fix common problems
 
 Use the message in the terminal or in Minecraft to find the next check.
 Start with the section that matches where you got stuck.
@@ -16,6 +16,10 @@ For more detail, start with `RUST_LOG=info` before your usual command.
 Keep detailed logs private. Add `--json` if a program reads the output.
 
 ## Startup and ports
+
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
+`cargo run --locked -p atoll -- up`. Keep any options that follow.
 
 | Message or symptom | Cause | Fix |
 |---|---|---|

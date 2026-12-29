@@ -29,6 +29,9 @@ The server starts now. It stops after 30 minutes without players by default.
 
 ## Prepare the command line
 
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
+
 In [a terminal](terminal.md), replace `your-sign-in-name` with your own
 sign-in name. Without `--handle` you sign in as `owner`. Run one command at
 a time. Replace `<network>` before you run the third one.

@@ -56,6 +56,9 @@ Survival and development servers also support [automatic spawning](../architectu
 
 ## Without Studio
 
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
+
 [Sign in](terminal.md#sign-in-and-run-an-operation). Replace `net_...` with
 your network ID and the example names with the ones in your model. The JSON
 below includes a melee attack and a drop, unlike the harmless test above.

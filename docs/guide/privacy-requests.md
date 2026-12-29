@@ -1,69 +1,81 @@
 # Answer a privacy request
 
-At the end, a player has a copy of their data, or Atoll has erased it. The
-simplest way is to do this as **Owner**. Another person needs two roles for the
-network: **Privacy**, and **Support** or **Moderator** to open the players. With
-these roles a person can export. Only an **Owner** can erase. If Studio asks
-this person for a network, see [Your role is for one
-network](invite-helpers.md#your-role-is-for-one-network).
+You'll get a private archive to send to a player or erase the data
+Atoll can remove. Some evidence and older backups can remain.
 
-First make sure that the request comes from the person who plays this character.
+**You need** an **Owner** account to complete either task in Studio.
+For export alone, **Privacy** plus **Support** or **Moderator** lets
+someone open the player's details and make the archive. For a character
+linked to a staff sign-in, privacy access must cover **All networks**.
+
+First verify that the request comes from the person who plays the
+character. Check the [network](invite-helpers.md#your-role-is-for-one-network)
+and player before you continue.
 
 ## Give a player their data
 
-1. In Studio, open **Players** and choose the player.
+1. In **Players**, choose the player.
 2. Open **Personal data**.
-3. Choose the reason, then **Export**.
-4. Read what will happen and confirm.
-5. Keep this page open until you have the file. If you close it, you have to
-   export again. Wait until it shows **Download archive**.
-6. Choose **Download archive** and send the file to the player in a safe way.
+3. Under **Reason**, select **Verified request from the player**.
+4. Choose **Export**.
+5. Check the details and choose **Export personal data**.
+6. Keep the page open until you can choose **Download archive**.
+7. Check your browser's downloads for `player-data.zip`.
 
-Only you can download the archive, and only for 24 hours if you did not change
-that time.
+**It worked if you have the ZIP file.** Send it privately to the
+verified player. Only the requester can download it from Atoll, by
+default for 24 hours. If Studio loses the progress update, choose
+**Check progress**. Closing the page can mean starting a new export.
 
 ## Erase a player's data
 
-You cannot undo this. The player is disconnected.
+> **Careful.** Erasure disconnects the player and cannot be undone. For
+> a linked staff account it can also delete the sign-in, roles, access
+> tokens and unfinished drafts across all networks. Owner accounts are
+> protected.
 
-1. In Studio, open **Players** and choose the player.
+If game servers run on other machines, [prepare those machines first](../architecture/privacy.md#nodes-on-separate-hosts).
+
+1. In **Players**, choose the player.
 2. Open **Personal data**.
-3. Choose the reason, then **Erase**.
-4. Read what will happen and confirm.
-5. Wait until the page says `Erasure finished.`
+3. Under **Reason**, select **Verified request from the player**.
+4. Choose **Erase**.
+5. Review the effects on every network before choosing **Erase personal data**.
+6. Wait for the result. If Studio loses track, choose **Check progress**.
 
-**Older backups still hold the data, normally for up to 30 days. Tell the player
-so.** The period is **Backups before erasure** in [Data
-retention](#choose-how-long-atoll-keeps-records).
+**It worked if Studio says “Erasure finished.”** The player can join
+again. Tell them that older managed backups can still hold their data,
+normally for up to 30 days after erasure. Check **Backups before erasure**
+under [Data retention](#choose-how-long-atoll-keeps-records).
 
-If it stays at 99 percent, a running server still holds the player's world data.
-Open **Servers** and choose the server that the player used last. In its menu,
-choose **Let players finish, then stop**. A new one starts by itself. The player
-can join again when the erasure is done.
+Atoll can keep evidence under a hold and the information needed to
+enforce an active ban. If the player was a lobby operator, restart the
+lobby.
 
-If the backup folder cannot be written, the erasure stops. A character that is
-linked to the account of an **Owner** cannot be erased.
+## If erasure stops
 
-Atoll keeps what it needs to enforce a running ban, without the text that
-names the player. If the player was an operator in the lobby, restart the lobby.
-
-If your game servers run on other machines, [prepare those machines
-first](../architecture/privacy.md#nodes-on-separate-hosts).
+- At 99%, a running server may still have the player's world open.
+  Under **Servers**, find the server they used. When it is safe to
+  stop, choose **Let players finish, then stop** from its menu.
+- Check that Atoll can write to the backup folder.
+- If the account is protected or your access covers only one network,
+  check the account and permissions before trying again.
 
 ## Choose how long Atoll keeps records
 
-You need the role **Owner**. The periods apply to all networks of this
-installation.
+Use an **Owner** account for **All networks**. The periods apply to the
+whole installation.
 
 1. Open **Settings**, **This installation**, then **Data retention**.
 2. Look at **Eligible for cleanup**. It shows what the saved periods will
    delete next.
-3. Change the periods and choose **Save periods**.
-4. Compare the old and new periods, then confirm.
+3. Change the periods.
+4. Choose **Save periods**.
+5. Compare the old and new values before choosing **Save retention periods**.
 
 A shorter period can delete records for good within a minute. For private
 messages, 0 means that Atoll keeps none. A higher number later does not bring
-them back: somebody has to [switch them on for the
+them back. Somebody has to [switch them on for the
 channel](../architecture/privacy.md#chat-history) again.
 
 ## Review what is kept for a reason
@@ -72,8 +84,13 @@ A hold protects a record from being deleted, for example during an open case.
 **Retention holds** on the same page lists them, the next review first.
 
 - To keep a record longer, choose the reason and a date within one year, then
-  **Review renewal**.
-- To let it go, choose **Review release**. End a running ban first.
+  **Review renewal** → **Renew hold**.
+- To let it go, end any active ban first. Choose **Review release** → **Release hold**.
 
 [Player privacy and audit retention](../architecture/privacy.md) lists every
 kind of data that Atoll keeps, and the operations for programs.
+
+## Next
+
+- [Set up backups](backups.md) explains how older copies expire.
+- [Restore a backup](restore.md) covers erasures after the backup date.

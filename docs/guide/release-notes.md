@@ -1,7 +1,13 @@
-# Release notes
+# Check the release notes
 
 Check which settings and player accounts need attention when you update.
 These notes cover the pre-alpha builds labelled `0.0.0`.
+
+**You need** access to the computer running Atoll.
+
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
+`cargo run --locked -p atoll -- up`. Keep any options that follow.
 
 1. Run `atoll --version` to see the source revision, if recorded.
 2. Read the sections below that apply to your network.

@@ -80,12 +80,15 @@ teach the rules to anyone who comes within four blocks.
 
 ### Make the forecourt
 
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
+
 1. [Make, test and publish Ghost House](ghost-house.md#start-a-game).
    Build and publish its Java pack. Open the game with
    [`game.launch`](open-a-game.md) and wait for its rollout to finish.
    The example below uses the game key `manor`.
 2. Use the same network and a staff session. Its selected lobby must be
-   read-only and follow a Kraken environment (`dev` with `atoll up`).
+   read-only and follow a Kraken environment (`dev` for the default lobby).
    Leave a port and enough memory for a replacement lobby.
    If necessary, launch the game with `"replicas":0` to start the arena
    on demand.

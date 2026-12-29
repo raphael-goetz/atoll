@@ -68,7 +68,7 @@ minute per approval, or 10 for console operations. Both limits can change.
 | `This action is not enabled on this network.` | [Approve the operation](#approve-an-operation), or allow the value that the button asks for. In a live environment, a button cannot run an operation that staff must confirm. |
 | `Please wait a moment before you do that again.` | Wait. One player did this too often. |
 | `Too many players are doing this right now.` | Allow more runs per minute in the approval. |
-| `That did not work.` | Read the log of `atoll up`. It names the operation. |
+| `That did not work.` | Read the log in the terminal where you started Atoll. It names the operation. |
 | `This kit needs the server resource pack.` | The player has to accept the resource pack. |
 | `You can get this kit again in … seconds.` | Wait, or change **Cooldown seconds** in the kit. |
 | `There is not enough room in your inventory for this kit.` | The player has to make room. |

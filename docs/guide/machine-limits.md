@@ -57,6 +57,10 @@ If it still waits, check both limits and look for **No new servers** on the mach
 
 ## Without Studio
 
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
+`cargo run --locked -p atoll -- up`. Keep any options that follow.
+
 [Sign in](terminal.md#sign-in-and-run-an-operation). Run one command at a time.
 Use `network.list` to replace `<network>` and `node.list` to replace `<node>`.
 These example limits reserve half a core and 256 MiB from eight cores and

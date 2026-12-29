@@ -4,9 +4,11 @@ You'll sign in, find your network and check which address players can use.
 An operation is a named task, such as looking up the network's address.
 
 **You need** [Atoll running](quickstart.md) and a Studio sign-in. In an
-unpacked archive, replace `atoll` with `./atoll`. For a source build, run
-commands from the repository and replace `atoll` with
-`cargo run --locked -p atoll --`.
+unpacked archive, replace `atoll` with `./atoll`.
+
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
+`cargo run --locked -p atoll -- up`. Keep any options that follow.
 
 ## Sign in and run an operation
 

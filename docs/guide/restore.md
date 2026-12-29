@@ -27,6 +27,10 @@ systemd server, first complete [installation steps 1 to 5](installation.md#insta
 
 ## Check the backup
 
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
+`cargo run --locked -p atoll -- up`. Keep any options that follow.
+
 1. List the backups. Replace the folder with yours.
 
    ```sh

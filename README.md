@@ -16,9 +16,18 @@ desktop computer. Try a fresh world and keep backups of anything you care about.
 ## Run from source
 
 You need Linux or macOS, Git, [Rust via rustup](https://rustup.rs/) and a
-Minecraft account to join. Storage is built in. You don't need a separate
-database, containers or a paid service. There is no binary release yet.
-Run these commands in a terminal.
+Minecraft account to join. Install a C compiler and linker first.
+
+- On macOS, run `xcode-select --install`.
+- On Debian or Ubuntu, install `build-essential`.
+- On Fedora, install `gcc`, `binutils` and `glibc-devel`.
+
+Storage is built in. You don't need a separate database, containers or a
+paid service. There is no binary release yet.
+
+`cargo xtask studio` installs `wasm-bindgen` from `wasm-bindgen-cli` in
+`~/.cargo/bin` if the version in `Cargo.lock` is missing there. This can
+replace another version. Run these commands in a terminal.
 
 ```sh
 git clone https://github.com/raphael-goetz/atoll

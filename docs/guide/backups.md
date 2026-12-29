@@ -46,6 +46,9 @@ close the dialog.
 
 ## Without a browser
 
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
+
 1. Connect a USB stick or another disk for the key. Create the key.
 
    ```sh

@@ -4,8 +4,8 @@ You'll build a game on your computer, test it with bots and upload the
 code to a development game. Each match runs its own copy of your compiled
 Rust code, called a WebAssembly component.
 
-**You need** Rust with the `wasm32-wasip2` target and the `atoll` command
-on your path. To upload, [make a Capture game](make-a-game.md) with the key
+**You need** Rust with the `wasm32-wasip2` target and the Atoll program.
+To upload, [make a Capture game](make-a-game.md) with the key
 `hill` and [sign in](terminal.md#sign-in-and-run-an-operation).
 
 > **Careful.** Only build projects you trust. A Rust build can run code with
@@ -13,6 +13,11 @@ on your path. To upload, [make a Capture game](make-a-game.md) with the key
 > the project on the server.
 
 ## Build your first project
+
+These commands run in your own game folder. If you followed the source
+quickstart, replace `atoll` with the full path to the program, usually
+`target/debug/atoll` inside the Atoll source folder. From an archive,
+use the full path to its `atoll` file. Keep using that path after `cd hill`.
 
 1. Start a project in a new folder.
 
