@@ -54,8 +54,9 @@ Only this computer can connect by default. Before opening the game to
   and [set up encrypted backups](docs/guide/backups.md).
 
 Plan on **one machine**. A second node can register but cannot run a server yet.
-Survival has no travel to the Nether or the End. Bedrock clients and Java
-plugins are unsupported. Check the [known issues](docs/STATUS.md#known-issues-and-follow-ups)
+Survival has no travel to the Nether or the End. Bedrock clients cannot join.
+Atoll does not run Java plugins and has no plans to support them.
+Check the [known issues](docs/STATUS.md#known-issues-and-follow-ups)
 before trusting Atoll with a world or player data.
 
 ## Pumpkin and Paper
