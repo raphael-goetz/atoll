@@ -236,6 +236,17 @@ async fn a_failed_write_keeps_the_carrier_the_data_and_the_revision() -> Result 
     let world = Arc::clone(&engine.server.worlds.load()[0]);
     let lamp = block(LAMP)?;
     check(&runtime, &world, &lamp);
+    // The second edit fails. The first stays and the third never runs.
+    let at = [11, 10, 4];
+    let place = (at, Some(lamp));
+    let result = engine
+        .set_custom_blocks(vec![place.clone(), place, (at, None)])
+        .await;
+    assert!(matches!(
+        result,
+        Err(BlockEditError::Rejected(BlockMutationError::NoChange))
+    ));
+    assert!(engine.placed_blocks().iter().any(|b| b.position == at));
     engine.shutdown().await?;
     Ok(())
 }

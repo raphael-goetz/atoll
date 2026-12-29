@@ -485,8 +485,8 @@ impl RunningEngine {
     /// commits its sidecar cell and physical carrier together like a player
     /// edit and reaches viewers in the same tick. Edits play no sounds and
     /// drop nothing. A placement overwrites the vanilla block in the cell.
-    /// Edits apply in order and stop at the first rejected one, which is
-    /// returned with its index. Chunks must be loaded.
+    /// Edits before the first rejection stay committed. The error gives
+    /// only the reason for rejection. Chunks must be loaded.
     pub async fn set_custom_blocks(
         &self,
         edits: Vec<([i32; 3], Option<LogicalBlockState>)>,
