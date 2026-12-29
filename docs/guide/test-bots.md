@@ -1,15 +1,14 @@
 # Try your network with test bots
 
-At the end, players that are programs walk and chat on your network, and you see
-them in Studio. You need no Minecraft. You need the source code of Atoll, Rust
-and [an unpacked Atoll](quickstart.md) on your computer.
+You'll see two test players in Studio and tell them to walk and chat.
+They run on your computer without a Minecraft client.
 
-The bots have no Minecraft account. So they can join only a network that you
-start with `--offline-dev`. Such a network accepts only players from the same
-computer. Do not use it for real players.
+**You need** Rust, the Atoll source code and [an unpacked Atoll archive](quickstart.md#start-from-an-archive).
+For a game template alone, use [Studio's built-in tests](make-a-game.md) instead.
 
-To test a game with bots, you do not need this page. Open the game in **Games**
-and let Studio [test it](make-a-game.md).
+> **Careful.** Bots have no Minecraft accounts. The test network uses
+> `--offline-dev`, which accepts any name from this computer. Use a fresh
+> data folder, separate from your real network.
 
 ## Start the bots
 
@@ -19,32 +18,39 @@ and let Studio [test it](make-a-game.md).
    cargo build -p atoll-testkit --bin atoll-bots
    ```
 
-2. Stop every other Atoll on this computer: it uses the same ports. Go into the
-   folder with the program `atoll`. Create an owner account for a test network
-   in a folder of its own, then start the network.
+2. Check that the [default ports](terminal.md#use-other-ports) are free.
+3. In the folder with the unpacked program, create the owner for a new test
+   network. Choose a different folder if `atoll-bot-test` already exists.
 
    ```sh
    ./atoll auth bootstrap --data-dir "$HOME/atoll-bot-test"
+   ```
+
+4. Start that network from the same folder.
+
+   ```sh
    ./atoll up --offline-dev --data-dir "$HOME/atoll-bot-test"
    ```
 
-3. Open a second terminal in the folder of the source code. Start two bots.
+5. In a second terminal, open the source folder. Use a fresh command file.
+   If `commands.txt` already exists, choose another name throughout.
 
    ```sh
    touch commands.txt
    target/debug/atoll-bots --names Staff1,Player1 --commands commands.txt
    ```
 
-4. Open Studio at `http://127.0.0.1:8080/` and sign in as `owner`. Under
-   **Players**, both bots are online.
+6. Open Studio at `http://127.0.0.1:8080/` and sign in as `owner`.
 
-If your network has its own resource pack, add `--packs accept` in step 3.
+**It worked if Staff1 and Player1 both appear online under Players.**
+
+If your network has its own resource pack, add `--packs accept` in step 5.
 Without it, the bots cannot stay.
 
 ## Tell the bots what to do
 
 Open a third terminal in the same folder. Add one line to `commands.txt` for
-each thing that a bot shall do.
+each action.
 
 ```sh
 echo 'Player1 say Hello' >> commands.txt
@@ -67,7 +73,7 @@ echo 'Player1 wander' >> commands.txt
 The second terminal shows what each bot sees, one line for each event:
 
 ```text
-21:04:11.532 Player1 chat {"sender":null,"text":"<Staff1> Hello"}
+21:04:11.532 Staff1 chat {"sender":null,"text":"<Player1> Hello"}
 ```
 
 ## Stop the bots
@@ -76,8 +82,11 @@ The second terminal shows what each bot sees, one line for each event:
 echo 'quit' >> commands.txt
 ```
 
-Delete the file with `rm commands.txt` before you start the bots again.
-Otherwise they repeat every line.
+Stop the test network with Ctrl-C in its terminal. Use a new command file
+for the next run. The bots replay every line already in the file, including
+`quit`.
 
-The [test bot reference](../development/test-bots.md) has all options, commands
-and events. It also shows how to check furniture, menus and published content.
+## Next
+
+- [Test bot reference](../development/test-bots.md) lists commands and events for menus, furniture and content.
+- [Make a game](make-a-game.md) tests whether bots can win a round.

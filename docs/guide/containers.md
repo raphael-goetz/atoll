@@ -1,9 +1,10 @@
 # Run Atoll in containers
 
-At the end, Atoll runs in a container on your Linux server and players can
-join. You need Docker with Compose, a Linux archive with its `.sha256`
-file, and the source code of Atoll. There are no finished images to download
-yet, so you build one.
+You'll build an image and run Atoll in one Linux container. Players can
+connect once you've set the joining rules and opened the game ports.
+
+**You need** Docker with Compose, Atoll's source code and a personal Linux
+archive with its `.sha256` file. Run these commands on the Linux host.
 
 ## Start the network
 
@@ -38,7 +39,7 @@ yet, so you build one.
    docker compose --env-file "$settings" run --build --rm atoll auth bootstrap --data-dir /var/lib/atoll/control
    ```
 
-5. Start Atoll on loopback. Keep the game and pack ports closed in the firewall.
+5. Start Atoll for this machine only. Keep the game and pack ports closed in the firewall.
    If you used an earlier example, remove any `command` override for `atoll`.
 
    ```sh
@@ -52,32 +53,39 @@ yet, so you build one.
    docker compose --env-file "$settings" logs -f atoll
    ```
 
-7. Check that Minecraft shows `127.0.0.1:25565` with the Java version.
-   [Open Studio](installation.md#open-studio) and save [who can join](who-can-join.md).
+7. Check the Minecraft line in the log for `127.0.0.1:25565` and the Java
+   version. You can't join from another machine at this point.
+8. [Open Studio](installation.md#open-studio) and save [who can join](who-can-join.md).
    The default lets everyone in unless banned. For a private game choose
    **Only people I invite** and add your players.
-8. When ready, restart with the extra file. It sets `--friends` for both
+9. [Set up chat rules](moderation.md#before-you-invite-players).
+10. When ready, restart with the extra file. It sets `--friends` for both
    the game and the resource packs. Studio stays on loopback.
 
    ```sh
    docker compose --env-file "$settings" -f compose.yaml -f friends.yaml up -d atoll
    ```
 
-9. Check the latest start in the logs for TCP ports 25565 and 8081. Now allow
-   those ports in the host and provider firewalls for your players. Leave
-   Studio's port 8080 closed. Connect Minecraft to the server address.
+11. Check the latest start in the logs for TCP ports 25565 and 8081.
+12. Allow those ports in the host and provider firewalls. Keep 8080 closed.
+13. Join the server address with Minecraft Java Edition 26.4.1.
+
+**It worked if you reach the lobby from another computer.** If you can
+only join locally, check that you included `friends.yaml` when starting.
 
 Use the same two `-f` options for later `up` commands to keep remote play on.
 To close it, remove the firewall rules and repeat step 5 without the extra file.
 
-If you forget the password of the owner, choose a new one while Atoll is
-stopped:
+## Reset the owner's password
+
+Stop the container before resetting the password. This disconnects players.
 
 ```sh
 docker compose --env-file "$settings" stop atoll
 docker compose --env-file "$settings" run --rm atoll auth reset-password owner --data-dir /var/lib/atoll/control
-docker compose --env-file "$settings" up -d
 ```
+
+Restart with the command from step 5 for local play or step 10 for friends.
 
 If the archive is in another folder, add a line `ATOLL_DIST=` with that folder
 to `"$settings"`. Docker sees that whole folder, so keep only archives and
@@ -88,13 +96,13 @@ checksums there.
 The network is in the volume `atoll-data`. `docker compose --env-file "$settings" down`
 keeps it. Adding `--volumes` deletes it, and with it your network.
 
-**Backups in the usual folder are in the same volume and go with it.** Put them
-on another disk:
+> **Careful.** Removing the volume also deletes backups stored inside it.
+> Put backups on another disk before you need to replace a volume.
 
 1. Create a folder on that disk and give it to the user of the container.
 
    ```sh
-   install -d -m 0700 -o 65532 -g 65532 /srv/atoll-backups
+   sudo install -d -m 0700 -o 65532 -g 65532 /srv/atoll-backups
    ```
 
 2. In `compose.yaml`, add a line under `volumes:` of the service `atoll`:
@@ -103,9 +111,9 @@ on another disk:
        - /srv/atoll-backups:/var/lib/atoll/backups
    ```
 
-3. Run `docker compose --env-file "$settings" up -d`. This disconnects all players.
-4. [Set up backups](backups.md) with the folder `/var/lib/atoll/backups`. The
-   container can write to no other folder.
+3. Repeat step 5 or 10 above to apply the mount. This disconnects players.
+4. [Set up backups](backups.md) with `/var/lib/atoll/backups`. That's the
+   path inside the container. Check that the files appear on the other disk.
 
 ## One container per part
 
@@ -178,3 +186,8 @@ docker build -f packaging/container/up.Dockerfile \
 Each build checks the archive against its `.sha256` file. The containers run
 without root rights. With Compose they also cannot write outside
 `/var/lib/atoll` and `/tmp`, and have no extra capabilities.
+
+## Next
+
+- [Set up backups](backups.md) saves the network to the mounted disk.
+- [Troubleshooting](troubleshooting.md) helps with ports and startup failures.

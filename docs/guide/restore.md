@@ -1,29 +1,29 @@
 # Restore a backup
 
-At the end, your network runs again from a backup. You need
+You'll check a backup, restore it into a new folder and sign in before
+players return. The original data stays separate.
 
-- the folder with the backups, or a copy of it,
-- the recovery key, such as `atoll-recovery-3fa2c1d0.key`. The commands below
-  call it `atoll-recovery.key`,
-- the same version of Atoll or a newer one.
+**You need** the complete backup folder, its recovery key and a compatible
+version of Atoll that can replay later deletions. Use the same version
+or a newer compatible one. The commands call the key `atoll-recovery.key`.
+If it's in a password manager, save its one line in a private file.
 
-If your key is in a password manager, paste its one line into a file with that
-name.
-
-Atoll restores into a new folder. Your old data stays where it is until you
-move it. On a new server, first do steps 1 to 5 of the
-[installation](installation.md).
-
-If Studio still runs, it writes the commands for you: open **Settings**, **This
-installation**, **Kept backups**, then **How to restore**.
+If Studio is available, **Settings** → **This installation** → **Kept backups**
+→ **How to restore** gives you commands for a specific backup. On a new
+systemd server, first complete [installation steps 1 to 5](installation.md#install-as-a-systemd-service).
 
 ## Before you start
 
-1. Copy the folder with the backups to a safe place. Copy all of it.
-2. Keep players out until you have checked the result. On a server, close port
-   25565 in the firewall.
-3. Stop Atoll: press Ctrl-C and wait until it has ended, or run
+1. Keep players out until you've checked the result. Close public access to
+   the game and resource pack ports, including any custom ports.
+2. Stop Atoll. Press Ctrl-C and wait for it to exit, or run
    `sudo systemctl stop atoll.service`.
+3. Copy the entire backup folder to a safe place, including the latest
+   `erasures.json`. This file records which player data must stay deleted.
+
+> **Careful.** An old copy can pass its checks even if it lacks recent
+> deletions. Compare [separate copies](../architecture/backups.md#copies-of-a-repository)
+> with your records before anyone gets access.
 
 ## Check the backup
 
@@ -40,8 +40,13 @@ installation**, **Kept backups**, then **How to restore**.
      --recovery-key /media/offline/atoll-recovery.key --verify-only
    ```
 
-Go on only if the command ends without an error and `worlds` lists the worlds
-you expect. If the check fails, try the next older backup.
+**It worked if the check finishes without errors and `generation` matches
+the ID you chose.** `worlds` counts saved worlds. `erasures_to_replay` counts
+later deletions to apply. If a copy is damaged, try an older one. If the
+key or deletion list fails verification, find the right files first.
+
+For a check only, stop here. To restore, choose one of the methods below.
+Use a new or empty destination without symbolic links.
 
 ## Restore on your own computer
 
@@ -82,8 +87,9 @@ The service account `atoll` must be able to read the key and own the result.
    sudo rm /run/atoll-restore.key
    ```
 
-3. Put the new folder in the place of the old one. On a new server, skip the
-   first command.
+3. Continue only after a successful restore. Check that `control-before-restore`
+   doesn't exist. Put the new folder in place of the old one. On a new server
+   without a `control` folder, skip the first command.
 
    ```sh
    sudo mv -T /var/lib/atoll/control /var/lib/atoll/control-before-restore
@@ -109,15 +115,24 @@ The service account `atoll` must be able to read the key and own the result.
 4. Look at the access tokens of your programs. A token that you withdrew or
    replaced after the backup is valid in its old form again.
    [Replace it](../architecture/backups.md#credentials-after-a-restore).
-5. If you deleted data of a player after the backup, Atoll deletes it again
-   before anybody can sign in. You need to do nothing.
+5. Check the restore report's `erasures_staged` against your records. Atoll
+   applies these deletions before sign-in. Account for any later decisions
+   missing from an offline copy before allowing access.
 6. If you keep data of a player longer than usual for a reason, check that
    [within 24 hours](../architecture/backups.md#backups-after-a-restore).
 7. **Backups are paused.** Open **Settings**, **This installation** and choose
    **Reconnect backups**. Choose a new, empty folder.
-8. Let players in again.
+8. Check **Last backup** for the new destination.
+9. Restore player access only after checking worlds, credentials and deletions.
+
+**It worked if the lobby and your saved worlds open, old access is removed
+and backups are running again.**
 
 ## If something does not work
+
+If restoration stopped halfway, inspect the target before retrying. It can
+already contain a complete restore. If startup stopped while applying
+deletions, fix the reported cause and restart with the same target.
 
 | You see | Do this |
 | --- | --- |
@@ -128,3 +143,8 @@ The service account `atoll` must be able to read the key and own the result.
 Never open the restored folder with an older version of Atoll.
 [How a restore works](../architecture/backups.md#how-a-restore-works) explains
 the rest.
+
+## Next
+
+- [Set up backups](backups.md) keeps new saves separate from the restore source.
+- [Answer a privacy request](privacy-requests.md) explains how to check retained player data.

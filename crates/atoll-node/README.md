@@ -100,7 +100,7 @@ The heartbeat says `service_secrets` if the agent can do this. A node without it
 cannot take a template with secrets. The signal covers the agent only: an older
 server executable that the template pins can still reject the startup message.
 Use TLS for a remote control connection and restrict access to the host.
-See [service secrets](../../docs/guide/make-a-game.md#give-a-game-a-service-secret)
+See [service secrets](../../docs/guide/game-rules.md#give-a-game-a-service-secret)
 for rotation, deletion and stale generations.
 
 ## Launch and recovery

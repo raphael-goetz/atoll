@@ -1,23 +1,31 @@
-# Name and picture in the server list
+# Add a name and picture to the server list
 
-At the end, players see your own name and picture when they add your address in
-Minecraft. You need the role **Administrator** or **Owner**, and a PNG picture
-if you want one.
+Friends will see your two lines of text and a small picture when Minecraft
+checks your server address.
 
-1. In Studio, open **Settings**, then **Joining**. Under **In the server list**
-   you see your network as the game shows it now.
-2. Choose **Add a name and a picture**. If there is an entry already, the button
-   says **Change name and picture**.
-3. Type a name and a second line. **Choose a picture** takes a PNG of less than
-   16 MiB. Studio cuts it to a square and makes it 64 by 64 pixels.
-4. Choose **Show it to players**. Studio checks the entry, publishes it to `dev`
-   and waits until players see it.
+**You need** an **Administrator** or **Owner** account to publish directly.
+For a picture, use a PNG up to 16 MiB.
 
-The page then says **Players see this now.** Unfinished changes of your other
-content stay where they are.
+1. Open **Settings** → **Joining** in Studio.
+2. Under **In the server list**, choose **Add a name and a picture**.
+   For an existing entry, choose **Change name and picture**.
+3. Fill in **Name**. You can add a **Second line**.
+4. Select **Choose a PNG picture** if you want an icon. Studio crops it to a
+   square and scales it to 64 × 64 pixels.
+5. Check the preview and any warning about restarting servers.
+6. Choose **Show it to players** if offered. Studio checks and publishes this
+   entry separately from other unfinished changes.
 
-If you may not publish, or if `dev` needs approvals, the button says **Ask for
-approval**, and the result leads to the review.
+**It worked if you see “Players see this now.”** Refresh the multiplayer list
+in Minecraft to check both lines. If the network is closed or offline, check
+again when it opens.
+
+## If Studio asks for a review
+
+- **Ask for approval** sends the change to a reviewer. This happens if you
+  can't publish or the destination requires approval.
+- **Check it and open the review** takes you to the final confirmation for a
+  live destination. Follow **Open the review** to finish publishing.
 
 ## What else you can change
 
@@ -35,3 +43,8 @@ but players do not see it any more.
 Lobbies take the change while people play. The very first publication of a
 network starts its lobby again, and servers with a map or a match are replaced,
 as with other content. The page says so before you press the button.
+
+## Next
+
+- [Choose who can join](who-can-join.md) explains the message during maintenance.
+- [Go back to an earlier version](content-versions.md) restores a previous entry.
