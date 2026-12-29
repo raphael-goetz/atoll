@@ -44,6 +44,10 @@ Look under **Mine** for your conversations and **Done** for ended ones.
 To take a conversation before answering, choose **More actions** →
 **I’ll take it**. This option is hidden when you work alone.
 
+Send or clear your reply before changing filters. If you open another
+inbox item with an unfinished reply, choose **Cancel** to keep writing.
+Unsent replies stay in this tab only. Reloading or signing out loses them.
+
 ## Work with your team
 
 Under **More actions**, **Release** lets a colleague take over.
