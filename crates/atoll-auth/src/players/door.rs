@@ -267,7 +267,7 @@ fn network(ctx: &Context) -> Result<NetworkId, ApiError> {
         .and_then(|id| id.parse().ok())
         .ok_or_else(|| {
             ApiError::new(ErrorCode::Forbidden, "Choose a network to see who can join")
-                .with_guidance("Select a network. network.list shows them.")
+                .with_guidance("Select a network. network.directory shows them.")
         })
 }
 
