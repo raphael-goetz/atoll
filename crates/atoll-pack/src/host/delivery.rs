@@ -52,14 +52,39 @@ impl PublicBaseUrl {
     /// machine could guess. A stranger chose it: use the result for that
     /// connection only, and only a DNS name or an IP address is taken from it.
     /// Everything else gets `arrived`, the address the connection came in on.
-    pub fn for_player(typed: &str, arrived: IpAddr, port: u16) -> Self {
-        let host = typed_host(typed).unwrap_or_else(|| literal(arrived));
+    /// Behind a router that is an address at home. It would tell a player
+    /// outside about this network and lead nowhere from there, so only a
+    /// `player` in the same network reads it.
+    pub fn for_player(typed: &str, player: IpAddr, arrived: IpAddr, port: u16) -> Self {
+        let host = typed_host(typed).unwrap_or_else(|| {
+            if at_home(arrived) && !at_home(player) {
+                // RFC 2606: no network ever has this name.
+                "unknown.invalid".into()
+            } else {
+                literal(arrived)
+            }
+        });
         Self(format!("http://{host}:{port}"))
     }
 
     /// Immutable URL for the full ZIP, independent of release and session.
     pub fn pack_url(&self, digest: BlobId) -> String {
         format!("{}/packs/{digest}.zip", self.0)
+    }
+}
+
+/// Whether an address means something only on this computer or near it.
+fn at_home(address: IpAddr) -> bool {
+    match address.to_canonical() {
+        IpAddr::V4(v4) => {
+            let [first, second, ..] = v4.octets();
+            // 100.64.0.0/10 is shared between customers of one provider.
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || (first == 100 && second & 0xc0 == 64)
+        }
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
     }
 }
 
@@ -191,7 +216,8 @@ mod tests {
     #[test]
     fn a_player_is_sent_to_the_name_they_typed_only_if_it_is_one() {
         let arrived: IpAddr = "192.168.1.20".parse().unwrap();
-        let base = |typed: &str| PublicBaseUrl::for_player(typed, arrived, 8081).0;
+        let near: IpAddr = "192.168.1.31".parse().unwrap();
+        let base = |typed: &str| PublicBaseUrl::for_player(typed, near, arrived, 8081).0;
         for (typed, host) in [
             ("play.example.org", "play.example.org"),
             ("Play.Example.org.", "play.example.org"),
@@ -239,9 +265,40 @@ mod tests {
         ] {
             assert_eq!(base(typed), "http://192.168.1.20:8081", "{typed:?}");
         }
-        let v6 = PublicBaseUrl::for_player("", "2001:db8::9".parse().unwrap(), 8081);
+        let v6 = PublicBaseUrl::for_player("", near, "2001:db8::9".parse().unwrap(), 8081);
         assert_eq!(v6.0, "http://[2001:db8::9]:8081");
         // What comes out is always a valid base with exactly this host.
         assert_eq!(v6.0.parse::<PublicBaseUrl>().unwrap(), v6);
+    }
+
+    #[test]
+    fn a_player_outside_does_not_learn_the_address_at_home() {
+        let offer = |player: &str, arrived: &str| {
+            let [player, arrived] = [player, arrived].map(|ip| ip.parse().unwrap());
+            PublicBaseUrl::for_player("a_b.example.org", player, arrived, 8081)
+        };
+        for player in ["203.0.113.7", "2001:db8::7", "::ffff:203.0.113.7"] {
+            for home in [
+                "192.168.1.20",
+                "10.0.0.4",
+                "100.64.3.2",
+                "fd00::4",
+                "fe80::1",
+            ] {
+                let base = offer(player, home);
+                assert_eq!(base.0, "http://unknown.invalid:8081", "{player} {home}");
+                assert_eq!(base.0.parse::<PublicBaseUrl>().unwrap(), base);
+            }
+            // A public address is no secret, and it works.
+            assert_eq!(offer(player, "198.51.100.4").0, "http://198.51.100.4:8081");
+        }
+        for (player, arrived) in [
+            ("192.168.1.31", "192.168.1.20"),
+            ("127.0.0.1", "127.0.0.1"),
+            ("::ffff:192.168.1.31", "::ffff:192.168.1.20"),
+        ] {
+            let host = arrived.trim_start_matches("::ffff:");
+            assert_eq!(offer(player, arrived).0, format!("http://{host}:8081"));
+        }
     }
 }

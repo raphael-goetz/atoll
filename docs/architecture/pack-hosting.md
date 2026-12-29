@@ -70,7 +70,9 @@ and the length of a whole transfer
 
 Each player gets a pack address made of the host name they typed and the pack
 port. The proxy accepts a valid DNS name or an IP address of up to 253
-characters. For anything else it uses the address the connection came in on.
+characters. For anything else it uses the address the connection came in on. If
+that one is private and the player is not in the same network, the offer has a
+name that leads nowhere instead.
 The name is used only for that player's own offer. `--pack-base-url` takes
 precedence over this.
 

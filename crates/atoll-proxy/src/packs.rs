@@ -85,10 +85,10 @@ impl PackConfig {
 
     /// The download address of one connection. The name comes from a stranger,
     /// so the result stays with that connection and is never cached here.
-    pub(crate) fn base_for(&self, typed: &str, arrived: IpAddr) -> PublicBaseUrl {
+    pub(crate) fn base_for(&self, typed: &str, player: IpAddr, arrived: IpAddr) -> PublicBaseUrl {
         self.player_port.map_or_else(
             || self.base.clone(),
-            |port| PublicBaseUrl::for_player(typed, arrived, port),
+            |port| PublicBaseUrl::for_player(typed, player, arrived, port),
         )
     }
 

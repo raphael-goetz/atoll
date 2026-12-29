@@ -458,7 +458,7 @@ impl Proxy {
         let packs = self
             .packs
             .as_ref()
-            .map(|packs| packs.base_for(&host, arrived));
+            .map(|packs| packs.base_for(&host, ip, arrived));
 
         let profile = match self.authenticate(&mut client).await {
             Ok(profile) => profile,
