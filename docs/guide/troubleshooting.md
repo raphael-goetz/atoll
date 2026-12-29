@@ -51,7 +51,7 @@ with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
 | <a id="my-friend-cannot-join"></a>A friend cannot reach your network | Atoll is not open to other computers, or a firewall, the router or the provider is in the way. | Go through [If a friend cannot join](friends.md#my-friend-cannot-join). |
 | A friend reads "This network is private" or "This network is closed right now" | Only invited people or only the team can join. | Open **Settings**, **Joining** in Studio and invite the friend's Minecraft name, or let everyone in. See [Who can join](who-can-join.md). |
 | A player sees "The connection to the server was interrupted" | No server could take the player, the client timed out or it sent an invalid packet. | Look for `Proxy ends a player's connection` in the log. Check the cause, `step` and server. See [connection logs](#connection-logs). |
-| A player sees "The server could not load your saved data" | The player's file or advancements exist on the server, but cannot be read or are damaged. The login is refused so that no save replaces them. | See [A player file cannot be read](#a-player-file-cannot-be-read). |
+| A player sees "The server could not load your saved data" | The server could not read the player's data or finish saving it at logout. | See [A player file cannot be read](#a-player-file-cannot-be-read). |
 | A player sees "Your previous session is still closing" | The same player is still connected, or their last save has not finished after ten seconds. The server lets nobody in before that save. | Try again. If it stays, check the disk and the log for a save that hangs. |
 | A player waits in an empty world | No server is free or the proxy can't reach the service that assigns places. | Check **Servers** and [connection logs](#connection-logs). The proxy retries automatically. |
 | A player tries to join a game and returns to the lobby | The queue may be closed or full. The player might still have another place. | Look for `A queue refused a player, trying the lobby`. Check the queues and active rounds at that time. The line alone doesn't tell you why. |
@@ -103,8 +103,16 @@ The world folder of a server under `atoll up` is
 a UUID, the account's identifier. It only holds up to 1,000 recent profiles. The files in the world folder are `players/data/<uuid>.dat` and
 `players/advancements/<uuid>.json`.
 
-If the cause is a permission or a disk error, fix it. The player can join again
-without a restart. If the file is damaged, work in this order:
+If the log said `Failed to save player on disconnect` when the player left,
+the server exhausted its retries. It refuses that player until restart and
+reports a failed checkpoint. Fix the storage problem and check the saved inventory
+before reopening the server. A restart can load an older inventory and
+cannot recover changes that never reached disk.
+
+For a read error, fix the permission or disk problem and retry without a
+restart. Two entries for the same inventory or ender chest slot also count
+as damage, even if they use different numbers for the same equipment slot.
+If the file is damaged, work in this order:
 
 1. **Save a good copy first, while the server still runs.** A world keeps only
    its two newest checkpoints, and stopping the server writes another one. Look
