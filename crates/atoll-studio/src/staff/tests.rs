@@ -219,6 +219,40 @@ async fn inbox_fixture(store: &Store) -> (Served, PlayerRef) {
 }
 
 #[tokio::test]
+async fn privacy_staff_can_export_but_only_owners_see_erase_in_studio() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (host, reference) = inbox_fixture(&store).await;
+    let path = crate::player::permalink(host.network, reference);
+    let helper = host.staff("helper", "supporter").await;
+    let accounts = host
+        .owner
+        .read::<Vec<serde_json::Value>>("account.list", &json!({}))
+        .await
+        .unwrap()
+        .output;
+    let id = &accounts
+        .iter()
+        .find(|row| row["handle"] == "helper")
+        .unwrap()["id"];
+    change(
+        &host.owner,
+        "role.assign",
+        json!({
+            "account_id":id,"role":"duty.privacy","scope":{"network":host.network}
+        }),
+    )
+    .await;
+    let staff = render(&helper, &path, "player-privacy-reason").await;
+    assert!(staff.contains(">Export<") && staff.contains("Only an Owner can erase"));
+    assert!(!staff.contains(">Erase<"));
+    let owner = render(&host.owner, &path, "player-privacy-reason").await;
+    assert!(owner.contains(">Export<") && owner.contains(">Erase<"));
+    assert!(!owner.contains("Only an Owner can erase"));
+    host.server.abort();
+}
+
+#[tokio::test]
 async fn offline_inbox_profiles_do_not_need_identity_access_or_expose_private_visits() {
     use crate::route_tests::{interact, settle};
     use dioxus_history::{History, MemoryHistory};

@@ -135,7 +135,7 @@ fn describe(role: &str, whole: bool) -> Option<(&'static str, &'static str)> {
         ),
         "duty.privacy" => (
             "Privacy",
-            "Exports and erases the data of players. Erasing can’t be undone.",
+            "Exports player data. Only an Owner can erase it in Studio.",
         ),
         "duty.identity" => (
             "Identity reviewer",

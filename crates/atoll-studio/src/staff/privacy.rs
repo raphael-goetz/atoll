@@ -22,6 +22,16 @@ pub(crate) fn Privacy(
     let can = |op| offers(&workspace.catalog.read(), op);
     let mut reason = use_signal(String::new);
     let mut change = use_signal(|| None::<Proposal>);
+    use_effect(move || {
+        let current = workspace.catalog.read();
+        if change
+            .peek()
+            .as_ref()
+            .is_some_and(|p| !offers(&current, p.operation))
+        {
+            change.set(None);
+        }
+    });
     if !can("privacy.export") && !can("privacy.erase") {
         return rsx! {};
     }
@@ -62,12 +72,14 @@ pub(crate) fn Privacy(
                     if can("privacy.erase") {
                         Button { label: "Erase", disabled: reason().is_empty() || change.read().is_some() || job.read().is_some(),
                             variant: ButtonVariant::Destructive, on_press: move |_| prepare(true) }
+                    } else {
+                        p { "Only an Owner can erase personal data in Studio." }
                     }
                 }
                 if let Some(receipt) = job() {
                     Progress { receipt, on_finish: move |_| { job.set(None); reason.set(String::new()); } }
                 }
-                if let Some(proposal) = change() {
+                if let Some(proposal) = change().filter(|proposal| can(proposal.operation)) {
                     Change { explanation: if proposal.destructive {
                         "Atoll will end sessions and erase eligible data. Retained evidence can remain. Erasure cannot be undone."
                     } else { "Atoll will prepare a private archive. Only you can download it before it expires." },

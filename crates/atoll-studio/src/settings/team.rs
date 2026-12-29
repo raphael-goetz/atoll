@@ -60,7 +60,7 @@ fn role_words(role: &str) -> String {
         "duty.evidence" => "Evidence reviewer · reads preserved evidence",
         "duty.sanctions" => "Sanctions · applies penalties to players",
         "duty.appeals" => "Player appeals · decisions also require permission to apply penalties",
-        "duty.privacy" => "Privacy · exports and erases player data",
+        "duty.privacy" => "Privacy · exports player data and requests erasure",
         "duty.identity" => "Identity reviewer · checks player identities",
         "duty.links" => "Account reviewer · checks linked players",
         "duty.social" => "Social moderator · sees who is online and can hide players",
@@ -468,7 +468,7 @@ mod tests {
             ("duty.evidence", "evidence"),
             ("duty.sanctions", "penalties"),
             ("duty.appeals", "appeals"),
-            ("duty.privacy", "erases player data"),
+            ("duty.privacy", "exports player data"),
         ] {
             let text = role_words(role);
             assert!(text.contains(wording) && !text.contains("duty."), "{text}");

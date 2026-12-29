@@ -17,6 +17,18 @@ use crate::{Palette, integrations::settings::InstallationClient, passwords, work
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct SignedIn(pub Option<String>);
 
+/// Studio asks the same person to plan and confirm erasure. The raw API
+/// catalog also includes operations that need a separate reviewer.
+pub(super) fn studio_catalog(
+    mut operations: Vec<OperationDescriptor>,
+    can_erase: bool,
+) -> Vec<OperationDescriptor> {
+    if !can_erase {
+        operations.retain(|op| op.name != "privacy.erase");
+    }
+    operations
+}
+
 // The HttpOnly cookie is shared across tabs. A replacement must also drop
 // the other tabs' old principal, sockets, operation reviews and private data.
 #[cfg(target_arch = "wasm32")]
@@ -120,7 +132,7 @@ pub(super) fn Gate(
                         typed.set(Zeroizing::new(String::new()));
                     }
                     choose.set(session.choose_password);
-                    catalog.set(session.operations);
+                    catalog.set(studio_catalog(session.operations, session.can_erase));
                     notice.set(None);
                     access.set(ReadState::Ready(()));
                 }
