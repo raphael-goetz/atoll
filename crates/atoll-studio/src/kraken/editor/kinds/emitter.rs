@@ -114,10 +114,11 @@ fn Hearing(place: Value, area: Value) -> Element {
         .find(|(kind, _)| area["kind"] == *kind)
         .map_or("", |(_, name)| *name);
     let at = &area["position"];
+    let overhead = rsx! { Overhead { key:"{place}", place:place.clone() } };
     rsx! {
         aside { class:"ce-preview-column k-stack",aria_label:"Where players hear the sound",
             h3 { "{location}" }
-            Overhead { key:"{place}",place:place.clone() }
+            {overhead}
             if let Some(radius)=area["radius"].as_f64().filter(|n|(1.0..=256.).contains(n)){
                 // The thumbnail is cropped, so a circle over it would claim
                 // a scale that we do not know. Draw the range separately.

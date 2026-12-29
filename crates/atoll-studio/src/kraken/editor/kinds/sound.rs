@@ -168,7 +168,9 @@ fn Sound(page: Page) -> Element {
             if count>1 { h3 { "Recording {index+1} of {count}" } }
             Preview { variant:variant.clone() }
             if !subtitle.is_empty() { p { "{subtitle}" } }
-            if !saved.id.is_empty() { crate::kraken::explorer::SoundSources { id:saved.id.clone() } }
+            if !saved.id.is_empty() {
+                crate::kraken::explorer::Sources { id:saved.id.clone(),family:KIND.schema,heading:"Where it plays" }
+            }
         }
         Fields { writable,
             if variant["source"]["kind"]=="event" {
