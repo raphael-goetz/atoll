@@ -32,7 +32,7 @@ pub(super) fn measurements(single: bool) -> Element {
                         }
                     }
                     p { class: "note",
-                        "One round with bots in flat worlds on a desktop computer, {COMPARISON_DATE}. With {FEWER_BOTS} bots the gap was smaller."
+                        "One round with bots in flat worlds on a desktop computer, {COMPARISON_DATE}. With {FEWER_BOTS} bots, Atoll used {FEWER_ATOLL_MS} ms and Paper with Velocity used {FEWER_PAPER_MS} ms."
                     }
                     if !single {
                         a { href: "numbers.html", "How we measured" Icon { glyph: Glyph::ArrowRight } }
@@ -178,10 +178,6 @@ fn questions() -> Element {
             "You can make a game from a template in Studio. To write entirely new rules, use Rust.",
         ),
         (
-            "How do friends join?",
-            "Add --friends to the last command to let people on your home network join. For friends elsewhere, you’ll also need to set up your router.",
-        ),
-        (
             "Are backups automatic?",
             "First choose Set up backups in Studio and save the recovery key somewhere safe. Then start the schedule.",
         ),
@@ -193,6 +189,14 @@ fn questions() -> Element {
     rsx! {
         div { id: "questions", class: "panel",
             h3 { "Questions" }
+            details {
+                summary { "How do friends join?" Icon { glyph: Glyph::ChevronDown, size: 20 } }
+                p {
+                    "In Studio, choose who can join under Settings → Joining. Stop Atoll with Ctrl-C. Restart with "
+                    code { "cargo run --locked -p atoll -- up --friends" }
+                    ". Share the home network address it prints. Friends outside your home also need you to set up your router."
+                }
+            }
             for (question, answer) in questions {
                 details {
                     summary { "{question}" Icon { glyph: Glyph::ChevronDown, size: 20 } }

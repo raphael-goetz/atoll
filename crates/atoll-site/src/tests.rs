@@ -117,7 +117,7 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert!(home.contains("data-view=\"title\"") && !home.contains("<canvas"));
     assert_eq!(home.matches("data-variant=\"game\"").count(), 3);
     assert!(home.contains("<header") && home.contains("<nav") && home.contains("<footer"));
-    assert!(home.contains(READY) && home.contains("--friends"));
+    assert!(home.contains(READY) && home.contains("cargo run --locked -p atoll -- up --friends"));
     for file in [
         "index.html",
         "preview.html",
@@ -232,7 +232,8 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
     check_document(&html);
     assert!(!html.contains("rel=\"stylesheet\""));
     // The handout cannot link to the method, so it carries the main limits.
-    assert!(html.contains("bots in flat worlds") && html.contains("the gap was smaller"));
+    assert!(html.contains("bots in flat worlds"));
+    assert!(html.contains(&format!("With {FEWER_BOTS} bots, Atoll used {FEWER_ATOLL_MS} ms")));
     assert!(
         attributes(&html, "href=\"").all(|href| href.starts_with('#')
             || href.starts_with("data:")
@@ -278,7 +279,7 @@ fn chart_uses_the_same_scale_and_load_figures_include_their_units() {
     let html = page::render(Page::Home, None, None).unwrap();
     assert!(html.contains("CPU time per bot per second, including each proxy. Lower is better."));
     assert!(html.contains(&format!(
-        "One round with bots in flat worlds on a desktop computer, {COMPARISON_DATE}. With {FEWER_BOTS} bots the gap was smaller."
+        "One round with bots in flat worlds on a desktop computer, {COMPARISON_DATE}. With {FEWER_BOTS} bots, Atoll used {FEWER_ATOLL_MS} ms and Paper with Velocity used {FEWER_PAPER_MS} ms."
     )));
     for value in [ATOLL_MS, PAPER_MS] {
         assert!(html.contains(&format!("{value} ms")));
