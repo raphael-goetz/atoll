@@ -1540,6 +1540,28 @@ impl FurnitureRuntime {
         }
     }
 
+    /// Scan the smaller set in a world with many distant pieces. Never hold
+    /// state while looking up chunks because a world write takes the chunk
+    /// lock first. Keep the usual comparison order.
+    fn comparison_candidates(&self, world: &World) -> Vec<(i32, i32)> {
+        let pending = lock(&self.state).waiting.len();
+        let loaded = &world.level.loaded_chunks;
+        // Counting loaded chunks alone takes a lock on every map shard.
+        if pending <= 64 || pending <= loaded.len() {
+            return lock(&self.state).waiting.iter().copied().collect();
+        }
+        let mut candidates: Vec<_> = loaded
+            .iter()
+            .map(|entry| (entry.key().x, entry.key().y))
+            .collect();
+        {
+            let state = lock(&self.state);
+            candidates.retain(|chunk| state.waiting.contains(chunk));
+        }
+        candidates.sort_unstable();
+        candidates
+    }
+
     /// Bring chunks that were loaded since the last tick in line with the
     /// records. Costs nothing once every such chunk was seen.
     fn compare(&self) {
@@ -1550,8 +1572,7 @@ impl FurnitureRuntime {
         let Some(world) = self.world.upgrade() else {
             return;
         };
-        let waiting: Vec<_> = lock(&self.state).waiting.iter().copied().collect();
-        for (x, z) in waiting {
+        for (x, z) in self.comparison_candidates(&world) {
             let probe = BlockPos::new(x * 16, world.dimension.min_y, z * 16);
             if world.get_block_state_id_if_loaded(&probe).is_none() {
                 continue;

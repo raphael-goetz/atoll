@@ -1068,6 +1068,30 @@ async fn refused_turn(rotation: Rotation) -> Result {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn distant_furniture_does_not_delay_or_expand_the_loaded_chunk_pass() -> Result {
+    let dir = tempfile::tempdir()?;
+    let f = Fixture::start(dir.path()).await?;
+    let runtime = runtime(&f.engine)?;
+    {
+        let _changes = runtime.begin()?;
+        let (world, _) = runtime.place_of_change()?;
+        let mut state = lock(&runtime.state);
+        state.waiting.extend((10_000..12_000).map(|x| (x, 0)));
+        state.waiting.insert((0, 0));
+        drop(state);
+        assert_eq!(runtime.comparison_candidates(&world), [(0, 0)]);
+    }
+    let active = Arc::clone(&runtime);
+    until(&f.engine, "loaded chunk compared", &[], move |_| {
+        !lock(&active.state).waiting.contains(&(0, 0))
+    })
+    .await?;
+    assert_eq!(lock(&runtime.state).waiting.len(), 2_000);
+    f.engine.shutdown().await?;
+    Ok(())
+}
+
 /// Removed pieces leave cells behind that the records name until the terrain
 /// is saved. That list stays short, and what left it is free in saved terrain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
