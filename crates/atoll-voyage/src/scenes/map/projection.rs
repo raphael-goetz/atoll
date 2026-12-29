@@ -20,13 +20,13 @@ pub(super) fn island(
     renderer: &mut Renderer,
     orbit: &Orbit,
 ) {
-    let (w, h) = (f.w() as f32, f.h() as f32);
+    let w = f.w() as f32;
     let at = l.at;
-    let phase = smooth(span(at, 0.55, 0.85));
-    let demo = smooth(span(at, 0.55, 0.67)) * smooth(span(at, 0.85, 0.73));
-    let slice = orbit.cut.map_or(demo * 0.72, |cut| cut as f32 / 100.) * (1. - l.flight);
+    let phase = smooth(span(at, 0.51, 0.87));
+    let demo = smooth(span(at, 0.54, 0.65)) * smooth(span(at, 0.86, 0.75));
+    let slice = orbit.cut.map_or(demo * 0.72, |cut| cut as f32 / 100.);
     let cut = (40. - 32. * slice).round() as u8;
-    let build = span(at, 0.1, 0.4);
+    let build = super::course(at) / 40.;
     let built = 40. * build;
     let tint = [BLUE_11, BLUE_16, SKY_4, SKY_6, SKY_9, SKY_10].map(|i| i | GLOW);
     let reveal = (l.colour < 1.).then_some(Reveal {
@@ -43,39 +43,16 @@ pub(super) fn island(
         reveal,
         time: l.time,
     };
-    let top = if l.wide {
-        h * 0.075
-    } else if l.compact {
-        h * 0.29
-    } else {
-        h * 0.24
-    };
-    let room = (l.table as f32 - top - 7. - 150. * l.flight * l.flight).max(60.);
     let inspect = smooth(span(slice, 0.28, 0.72));
-    let scale = (room / 45. * (1. + 0.21 * inspect)).min(w / 49.) * (0.76 + 0.24 * smooth(build));
+    let room = (l.table - 7) as f32;
+    let scale = (room / 46.5 * (1. + 0.13 * inspect)).min((w - 6.) / 50.);
     let yaw = 0.47 + (build - 1.) * 0.57 + phase * TAU + orbit.angle;
-    let yaw = (yaw * 128.).round() / 128.;
-    let pitch = lerp(0.35 + smooth(slice / 0.75) * 0.52, 0.11, l.flight);
-    let centre = [
-        lerp(
-            l.x as f32,
-            w * if l.compact { 0.66 } else { 0.85 },
-            l.flight,
-        ),
-        lerp(
-            top + room * 0.52 + wave(l.time, 4.6) * 1.6,
-            h * 0.34,
-            l.flight,
-        ),
-    ];
-    let focus = [24.5, 17. - 10. * slice, 24.5];
-    let target = std::array::from_fn(|i| lerp(focus[i], LANTERN[i], l.flight));
     let camera = Camera {
-        target,
-        centre,
-        scale: scale * (1. + l.flight.powi(2) * 5.8),
-        yaw,
-        pitch,
+        target: [24.5, lerp(18.5, 10., inspect), 24.5],
+        centre: [l.x as f32, 4. + room * 0.535 + wave(l.time, 4.6) * 1.25],
+        scale,
+        yaw: (yaw * 128.).round() / 128.,
+        pitch: 0.35 + inspect * 0.52,
     };
     renderer.draw(f, model, camera, style);
     super::well::assemble(f, l, renderer, built);
@@ -98,10 +75,10 @@ pub(super) fn island(
         let [x, y] = renderer.project(PORTAL);
         f.lamp(x, y, 16, (100. + 35. * wave(l.time, 2.1)) as u8);
     }
-    if l.colour > 0.3 && cut >= 15 && l.flight < 0.6 {
+    if l.colour > 0.3 && cut >= 15 {
         people(f, renderer, l.time);
     }
-    if l.flight < 0.6 {
+    if !l.compact {
         let t = l.time;
         for i in 0..15 {
             let age = (t * 0.4 + i as f32 * 0.293).fract();
