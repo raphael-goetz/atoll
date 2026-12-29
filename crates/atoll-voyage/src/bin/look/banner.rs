@@ -114,13 +114,14 @@ impl Poster {
         };
         let scale = self.scale;
         self.word.draw(time.rem_euclid(PERIOD), |x, y, colour| {
-            // Shorten the body of each tile by one row in the wide README.
-            // Retain every joint, the grass tips and the bottom bevel.
+            // Five rows of grass sit above ten eight-row courses. Omit the
+            // fourth row of each course on the README, preserving the joints.
             let y = if scale == 3 {
-                if (5..85).contains(&y) && (y - 5) % 8 == 3 {
+                let body = y.saturating_sub(5).min(80);
+                if body % 8 == 3 {
                     return;
                 }
-                y - y.min(85).saturating_sub(1) / 8
+                y - (body + 4) / 8
             } else {
                 y
             };

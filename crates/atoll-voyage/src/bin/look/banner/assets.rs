@@ -1,6 +1,10 @@
 //! Checks for the pictures that travel without the browser program.
 use super::{BANNER, BLACK, Image, PERIOD, Poster, Result, WHITE, picture};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 #[test]
 fn the_stills_match_the_opening_frame_at_each_public_size() -> Result<()> {
@@ -49,6 +53,36 @@ fn check_layout(image: &Image) {
     assert_eq!(left, w - right);
     assert_eq!(top, h - bottom);
     assert!(top >= 48 && cap >= foot + 32);
+    check_glyphs(image, cap, bottom);
+}
+
+// Fractional scaling of a whole line can give the same letter different
+// shapes in different words. Compare the rendered glyphs, including counters.
+fn check_glyphs(image: &Image, top: usize, bottom: usize) {
+    let columns: Vec<_> = (0..image.width).collect();
+    let painted = |x: usize| (top..bottom).any(|y| image.pixels[y * image.width + x] == WHITE);
+    let mut glyphs = columns
+        .chunk_by(|&a, &b| painted(a) == painted(b))
+        .filter(|run| painted(run[0]));
+    let mut seen = BTreeMap::new();
+    for ch in "Make Minecraft networks affordable again"
+        .chars()
+        .filter(|&ch| ch != ' ')
+    {
+        let run = glyphs.next().expect("missing slogan glyph");
+        let bits: Vec<_> = (top..bottom)
+            .flat_map(|y| {
+                run.iter()
+                    .map(move |x| image.pixels[y * image.width + x] == WHITE)
+            })
+            .collect();
+        if let Some(first) = seen.get(&ch) {
+            assert!(first == &bits, "inconsistent shape for {ch}");
+        } else {
+            seen.insert(ch, bits);
+        }
+    }
+    assert!(glyphs.next().is_none());
 }
 
 #[test]
@@ -73,6 +107,23 @@ fn all_lighting_phases_fit_one_gif_palette() {
         });
     }
     assert!(palette.len() <= 256, "loop needs {} colours", palette.len());
+}
+
+#[test]
+fn only_turf_and_lamplight_carry_colour() {
+    let word = super::letters::Word::new();
+    for frame in 0..64 {
+        word.draw(frame as f32 * 0.1, |x, y, [r, g, b, _]| {
+            if x.abs_diff(100).pow(2) + y.abs_diff(57).pow(2) < 440 {
+                return; // Warm light reaches the underside of the t.
+            }
+            if r == g && g == b {
+                assert!(matches!(r, 0x1c..=0x37 | 150..=250));
+            } else {
+                assert!(y < 45 && g > b, "unexpected tint at {x},{y}");
+            }
+        });
+    }
 }
 
 #[test]
