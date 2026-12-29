@@ -191,6 +191,21 @@ fn room() -> RoomPolicy {
 }
 
 #[test]
+fn a_room_host_must_match_the_address_after_normalization() {
+    let mut policy = QueuePolicy {
+        rooms: vec![room()],
+        ..Default::default()
+    };
+    policy.rooms[0].host.push('.');
+    assert!(policy.validate().is_err());
+    policy.rooms[0].host.pop();
+    let group = policy.rooms[0].group;
+    let (a, _) = clock(policy);
+    a.enqueue(player(1), "PLAY.EXAMPLE.", &[]).unwrap();
+    assert_eq!(a.inspect_queues().unwrap().tickets[0].room, Some(group));
+}
+
+#[test]
 fn a_late_menu_renewal_restores_only_the_original_ticket_during_grace() {
     let rule = room();
     let (a, now) = clock(QueuePolicy {
