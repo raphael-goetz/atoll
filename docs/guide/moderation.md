@@ -1,7 +1,10 @@
 # Moderate chat and players
 
-At the end, you can answer reports, warn, mute, kick and ban. You need the role
-**Moderator** in the network. All pages are in Studio.
+You'll review a report in Studio, decide what to do and leave a record
+the rest of the team can check.
+
+**You need** the **Moderator** role on the network or **Owner** access.
+Ask the owner to [give you access](#who-can-moderate) if needed.
 
 ## Before you invite players
 
@@ -11,33 +14,8 @@ so Minecraft's report screen has no signed messages to attach. Tell players
 to use `/report <player> <reason>` and agree who will check
 [Players, Inbox](#answer-a-report).
 
-As the **Owner**, [sign in at the terminal](terminal.md#sign-in-and-run-an-operation).
-Run `atoll ops call network.list` and replace `<id>` with your network ID.
-First read the current rules and the top-level `revision`.
-
-```sh
-atoll ops call chat.config.get --scope '{"network":"<id>"}'
-```
-
-On a new network the revision is 0. This example masks messages containing
-“sample phrase” in all channels that use the `default` filter. Replace the
-phrase with one you want to filter. **The list replaces all rules in that
-filter.** If rules exist, keep the ones you need and use the current revision.
-
-```sh
-atoll ops call chat.config.update --scope '{"network":"<id>"}' --review --input '{
-  "expected_revision": 0,
-  "change": {"filter": {"name": "default", "rules": [
-    {"matcher": {"pattern": "sample phrase"}, "action": "mask"}
-  ]}}
-}'
-```
-
-Read the plan and type `apply` to confirm. Check the rules again. Try the
-phrase in the lobby and check that the whole message becomes `***`. The first
-matching rule wins. [Test more rules](../architecture/chat.md#configure-and-inspect)
-with `chat.filter.evaluate`. A list of phrases can miss abuse and mask harmless
-messages.
+Ask a member of the team to [set up a chat filter](#set-up-a-chat-filter)
+if you want Atoll to hide certain messages.
 
 <a id="add-a-moderator"></a>
 ## Who can moderate
@@ -46,9 +24,10 @@ An **Owner** [invites somebody](invite-helpers.md#invite-somebody) and chooses
 **Moderator**. If the person has a sign-in already, the owner [adds the
 role](invite-helpers.md#change-what-somebody-may-do).
 
-A moderator can set mutes and bans of up to 30 days. Studio offers 7 days at
-most. Only an **Owner** can set one for ever, and only an **Owner** can lift
-it. A ban of more than ten years counts as one for ever. Moderators read [support
+By default, moderators can set mutes and bans of up to 30 days.
+Studio offers timed choices up to 7 days. Only an **Owner** can use
+**For ever** or lift a permanent ban or mute. A duration over 3,653
+days needs the same authority, but still has an end date. Moderators read [support
 conversations](support.md) but cannot answer them. For that, they also need the
 role **Support**.
 
@@ -61,9 +40,11 @@ address](invite-helpers.md#your-role-is-for-one-network).
 1. Open **Players** and type a name into **Find a player**.
 2. Choose the player.
 3. Choose **Kick, mute or ban**.
-4. Choose the action, the length and a reason. The player sees the reason.
-5. Choose the button, such as **Mute for 10 minutes**, read what will happen and
-   confirm.
+4. Choose an action under **What**.
+5. For a mute or ban, set **How long**.
+6. Fill in **Reason shown to the player**.
+7. Choose the matching button, such as **Mute for 10 minutes**.
+8. Check the name and effect before you confirm.
 
 Each decision belongs to a report, so others can see why it was made. If there
 is none, Studio writes one with the same reason and closes it.
@@ -90,21 +71,27 @@ with "(former name)".
 3. **Now** ends it at once. Choose a later time to make it shorter instead.
 4. The reason is filled in, and only the team sees it. Confirm.
 
-Moderators cannot take back their own decision. Somebody else has to do it. An
-**Owner** can, so that a network with one person on its team can correct a
-mistake. The history and the audit log say so.
+Ask a different moderator to reverse a decision you made. An **Owner**
+can reverse their own decision while no appeal is waiting. The history
+and audit log record who made the change.
 
 ## Answer a report
 
-Players report somebody in the game with `/report <player> <reason>`. Atoll
-keeps the last public messages that the reporter saw.
+Players type `/report <player> <reason>` in the game. Atoll can attach
+up to eight recent public messages by that player delivered to the
+reporter. A report can arrive without messages.
 
-1. Open **Players**, then **Inbox**.
-2. Choose the report and read it.
-3. Choose **Kick, mute or ban**, or **Close report**. Closing asks for a reason
-   that only the team sees and fills in "Nothing wrong".
+1. Open **Players** → **Inbox**.
+2. Choose the report and check its evidence.
+3. Choose **Kick, mute or ban** to act, or **Close report** to finish
+   without a punishment.
+4. When closing, check **Why (only the team sees it)**. Replace the
+   suggested reason if needed.
+5. Confirm with **Close report**.
 
-Your answer takes the report by itself. If the player was punished but the
+**It worked if the closed report appears under Done.**
+
+Answering a report assigns it to you. If the player was punished but the
 report is still open, **Close report** offers that decision. In a team, **More
 actions**, then **I’ll take it** shows the others that you work on a report.
 **Mine** shows the reports that you took, **Done** the closed ones.
@@ -121,27 +108,31 @@ A player with a mute can appeal in the game with `/appeal` and a reason, such as
 `/appeal I did not spam`. Appeals are in the **Inbox** too. A banned player
 cannot appeal through Atoll yet, so tell them another way to reach you.
 
-1. Open the appeal. You can decide it only if you took no part in the decision.
-2. Choose to keep, shorten or end the ban or mute.
-3. Write a reason for the staff and an answer to the player.
-4. Confirm.
+1. Open the appeal. Only someone outside the original decision can decide it.
+2. Under **Your answer**, choose **Keep the mute**, **Take back the mute**
+   or, if offered, **Shorten the mute**.
+3. If you shorten it, set **Time left from now**.
+4. Fill in **Why (only the team sees it)**.
+5. Write an **Answer to the player**.
+6. Review and confirm your choice.
 
-After an appeal, somebody else always decides, also when the first decision came
-from an owner.
+The player can check the answer with `/appeal status`.
 
 ## Change what a moderator may do
 
-1. Open **Settings**, **Team**, then **Staff and limits**.
-2. Choose the moderator.
-3. Enter 1 as the rank. Ranks have no effect on players yet.
-4. Set the longest mute or ban in hours. Under **Kinds**, type the actions they
-   may use, such as `warn, mute`. The others are `kick`, `ban` and `confine`.
-5. Choose **Review entry** and confirm.
+1. As an **Owner** or **Administrator**, open **Settings** → **Team** →
+   **Staff and limits**.
+2. Choose a staff member other than yourself.
+3. Set **Rank (1 to 999)**. Use 1 for the default rank.
+4. Set **Longest mute or ban (hours)**.
+5. Under **Kinds**, type allowed actions, such as `warn, mute`. Other
+   choices are `kick`, `ban` and `confine`. Leaving it empty allows all kinds.
+6. Leave **May act on address ranges** off unless this person should be
+   able to ban a whole range of IP addresses.
+7. Choose **Review entry**.
+8. Check the limits and choose **Save staff entry**.
 
-Nobody can change their own entry. To ban a whole range of IP addresses, a
-person needs a permission in this entry, which a second **Owner** or
-**Administrator** gives. [Staff
-directory](../architecture/cases.md#staff-directory) has all the rules.
+[Staff directory](../architecture/cases.md#staff-directory) has all the rules.
 
 ## When a moderator leaves
 
@@ -151,19 +142,54 @@ their reports and appeals.
 
 ## Known limit
 
-Atoll does not know yet which player belongs to a moderator. So a moderator can
+A staff link does not protect a character from moderation. Rank alone
+does not stop someone from acting on another moderator's character.
+Ask someone else to handle a case involving your own character.
 
-- lift or shorten the punishment of their own player, if somebody else set it,
-- decide the appeal of their own player,
-- punish the player of another moderator, whatever the ranks are.
-
-Agree in the team that nobody handles their own player. `audit.query` in the
+`audit.query` in the
 **Developer console** names who set, lifted and decided what. It needs the role
 **Auditor**, **Administrator** or **Owner** for all networks.
+
+## Set up a chat filter
+
+1. As **Owner**, **Administrator** or **Developer**, [sign in at the terminal](terminal.md#sign-in-and-run-an-operation).
+2. Run `atoll ops call network.list` or ask the owner for the network ID.
+3. Replace `<id>` with that ID and read the current rules. Look for
+   `revision` at the top level of the reply.
+
+   ```sh
+   atoll ops call chat.config.get --scope '{"network":"<id>"}'
+   ```
+
+4. Start with this example for a new network. Replace the sample phrase.
+   If rules exist, include those you want to keep and change
+   `expected_revision` to the current number. **This replaces every rule
+   in the default filter.**
+
+   ```sh
+   atoll ops call chat.config.update --scope '{"network":"<id>"}' --review --input '{
+     "expected_revision": 0,
+     "change": {"filter": {"name": "default", "rules": [
+       {"matcher": {"pattern": "sample phrase"}, "action": "mask"}
+     ]}}
+   }'
+   ```
+
+5. Read the plan and type `apply` to confirm.
+6. Try the phrase in a lobby channel that uses the `default` filter.
+   The whole message should become `***`.
+
+The first matching rule wins. A list can miss abuse or hide harmless
+messages. [Test more rules](../architecture/chat.md#configure-and-inspect)
+with `chat.filter.evaluate`.
 
 ## Without a browser
 
 [Moderate from a program](../architecture/cases.md#moderate-from-a-program)
-names the operations and their order. To give players their data, erase it or
-set how long Atoll keeps records, see [Answer a privacy
-request](privacy-requests.md).
+lists the operations in order.
+
+## Next
+
+- [Answer players](support.md) covers private requests for help.
+- [Get notifications in Discord](notifications.md) alerts your team to new reports.
+- [Answer a privacy request](privacy-requests.md) explains how long records stay.
