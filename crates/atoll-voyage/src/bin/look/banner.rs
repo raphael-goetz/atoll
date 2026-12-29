@@ -17,19 +17,26 @@ pub(crate) fn preview(args: &[String]) -> Result<()> {
         return Ok(());
     }
     let opts = Options::read(&args[1..])?;
+    if opts
+        .out
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
+    {
+        return Err("look writes PNGs. See design/banner.md to encode a looping GIF".into());
+    }
     let social = args[0] == "social";
     if social && opts.film > 1 {
         return Err("social cards are single images, use banner for a film".into());
     }
-    let size = match (
-        social,
-        args.iter().any(|a| a == "--size"),
-        opts.sizes.as_slice(),
-    ) {
-        (true, true, [(1200, 630)]) => (1200, 630),
-        (true, false, _) | (true, true, [(1280, 640)]) => (1280, 640),
-        (true, _, _) => return Err("social size must be 1280x640 or 1200x630".into()),
-        (false, false, _) | (false, true, [(1280, 400)]) => BANNER,
+    let request = args
+        .iter()
+        .any(|a| a == "--size")
+        .then_some(opts.sizes.as_slice());
+    let size = match (social, request) {
+        (true, Some([(1200, 630)])) => (1200, 630),
+        (true, None | Some([(1280, 640)])) => (1280, 640),
+        (true, _) => return Err("social size must be 1280x640 or 1200x630".into()),
+        (false, None | Some([(1280, 400)])) => BANNER,
         _ => return Err("banner size must be 1280x400".into()),
     };
     let mut sheet = Sheet::default();
@@ -107,7 +114,7 @@ impl Poster {
         } else {
             (4, image.height / 2 - 246)
         };
-        let left = (image.width - 260 * scale) / 2;
+        let left = (image.width - letters::WIDTH * scale) / 2;
         self.word.draw(time.rem_euclid(PERIOD), |x, y, colour| {
             stamp(&mut image, left + x * scale, top + y * scale, scale, colour);
         });

@@ -3,6 +3,7 @@ use super::PERIOD;
 use atoll_tide::{Font, Frame, GLOW, Ink, ease::wave, ink::*};
 use atoll_voyage::world::blocks;
 
+pub(super) const WIDTH: usize = 260;
 const TOP: i32 = 8;
 const HOOK: i32 = 102;
 pub(super) struct Word(Frame);
@@ -15,7 +16,7 @@ impl Word {
         for ch in ["A", "t", "o", "l", "l"] {
             pen += mask.text(Font::Big, pen, 0, ch, WHITE_1) + spacing;
         }
-        let mut word = Frame::new(260, 96);
+        let mut word = Frame::new(WIDTH as i32, 96);
         // A stepped extrusion, one hard shadow down and to the right.
         // Work from the back so an inner corner never cuts its neighbour.
         for depth in (0..=6).rev() {
@@ -170,6 +171,7 @@ fn lit(ink: Ink, x: i32, y: i32, flame: f32, sweep: f32) -> [u8; 3] {
     rgb
 }
 
+// A few light levels keep the whole loop within one lossless GIF palette.
 fn mix(from: [u8; 3], to: [u8; 3], amount: u8, steps: u8) -> [u8; 3] {
     std::array::from_fn(|i| {
         ((u16::from(from[i]) * u16::from(steps - amount) + u16::from(to[i]) * u16::from(amount))

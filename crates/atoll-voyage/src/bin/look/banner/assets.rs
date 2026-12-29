@@ -1,6 +1,6 @@
 //! Checks for the pictures that travel without the browser program.
 use super::{BANNER, FOAM, NIGHT, PERIOD, Poster, Result, SUN, picture};
-use std::{fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path};
 
 #[test]
 fn the_stills_match_the_opening_frame_at_each_public_size() -> Result<()> {
@@ -45,6 +45,30 @@ fn only_the_wordmark_moves_and_the_loop_repeats() -> Result<()> {
 }
 
 #[test]
+fn all_lighting_phases_fit_one_gif_palette() {
+    let word = super::letters::Word::new();
+    let mut palette = BTreeSet::from([NIGHT, FOAM, SUN, [0; 4]]);
+    for frame in 0..64 {
+        word.draw(frame as f32 * 0.1, |_, _, colour| {
+            palette.insert(colour);
+        });
+    }
+    assert!(palette.len() <= 256, "loop needs {} colours", palette.len());
+}
+
+#[test]
+fn reject_unsupported_layouts_and_mislabeled_images() {
+    for args in [
+        ["banner", "--size", "170x230"],
+        ["social", "--size", "1280x400"],
+        ["social", "--film", "2"],
+        ["banner", "--out", "loop.gif"],
+    ] {
+        assert!(super::preview(&args.map(String::from)).is_err());
+    }
+}
+
+#[test]
 fn page_icons_have_their_public_sizes_and_no_transparent_gaps() -> Result<()> {
     let site = Path::new(env!("CARGO_MANIFEST_DIR")).join("../atoll-site/pictures");
     for (name, side) in [
@@ -69,7 +93,11 @@ fn readme_pairs_the_loop_with_a_reduced_motion_still() -> Result<()> {
     assert!(gif.starts_with(b"GIF89a") && (10..400_000).contains(&gif.len()));
     assert_eq!(&gif[6..8], &1280u16.to_le_bytes());
     assert_eq!(&gif[8..10], &400u16.to_le_bytes());
-    assert!(gif.windows(11).any(|name| name == b"NETSCAPE2.0"));
+    let repeat_forever = b"NETSCAPE2.0\x03\x01\x00\x00";
+    assert!(
+        gif.windows(repeat_forever.len())
+            .any(|data| data == repeat_forever)
+    );
     let readme = fs::read_to_string(root.join("README.md"))?;
     let picture = readme
         .split_once("<picture>")
