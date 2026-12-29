@@ -21,9 +21,9 @@ impl Definition {
 
     /// Offer an entry that a save just made.
     pub(super) fn learn(&mut self, family: &str, id: &str, name: &str) {
-        self.staged.insert(id.to_owned());
         let rows = self.targets.entry(family.to_owned()).or_default();
         if !rows.iter().any(|row| row.id == id) {
+            self.staged.insert(id.to_owned());
             rows.push(Choice::new(id, name));
         }
     }

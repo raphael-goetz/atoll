@@ -31,6 +31,18 @@ async fn chest_edits_keep_the_item_and_action_in_a_single_draft() {
     })
     .await;
 
+    // The first route created the settings. Keep editing without reopening
+    // the menu, so its real network reference has to validate immediately.
+    interact(&mut dom, &at("/pages/0/slots/0/label"), Some("Explore"));
+    saved(&mut dom, "the next edit after making a route", |html| {
+        html.contains("Explore")
+    })
+    .await;
+    let updated = desk.made("atoll.menu").await;
+    assert_eq!(
+        updated["payload"]["pages"][0]["slots"][0]["label"]["packaged"],
+        "Explore"
+    );
     interact(&mut dom, "kr-copy-cell", None);
     press_key(&mut dom, "kr-cell-13", Key::ArrowRight);
     interact(&mut dom, "kr-cell-14", None);
@@ -57,7 +69,7 @@ async fn chest_edits_keep_the_item_and_action_in_a_single_draft() {
     assert_eq!(page["rows"], 3);
     let mut expected = page["slots"][0].clone();
     assert_eq!(expected["index"], 13);
-    assert_eq!(expected["label"]["packaged"], "Survival");
+    assert_eq!(expected["label"]["packaged"], "Explore");
     assert_eq!(expected["item"], item["id"]);
     assert_eq!(expected["action"]["kind"], "transfer");
     expected["index"] = json!(8);

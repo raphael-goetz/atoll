@@ -589,19 +589,24 @@ impl Editing {
             };
             made.fill(payload);
             self.body.write().settle(&made);
-            match &made {
+            let target = match &made {
                 settle::Made::Route {
                     group,
                     network,
                     route,
-                } => self.atlas.learn(network, route, group),
-                settle::Made::Entry { wish, id } => {
-                    if let Some((family, name)) = settle::wished_entry(wish) {
-                        let mut definition = (**self.definition.peek()).clone();
-                        definition.learn(family, id, name);
-                        self.definition.set(Rc::new(definition));
-                    }
+                } => {
+                    self.atlas.learn(network, route, group);
+                    // The first route may have created the network settings.
+                    // Validate the next edit against them without a reload.
+                    Some((references::SETTINGS, network, "Network settings"))
                 }
+                settle::Made::Entry { wish, id } => {
+                    settle::wished_entry(wish).map(|(family, name)| (family, id, name))
+                }
+            };
+            if let Some((family, id, name)) = target {
+                let mut definition = self.definition.write();
+                Rc::make_mut(&mut definition).learn(family, id, name);
             }
         }
     }
