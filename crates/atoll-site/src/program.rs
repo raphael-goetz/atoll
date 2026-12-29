@@ -112,7 +112,7 @@ mod tests {
         assert!(home.ends_with("</script></body>") && home.contains("integrity=\"sha384-"));
         assert_eq!(mime(&format!("voyage/{wasm}.gz")), Some("application/wasm"));
         assert!(mime("voyage/voyage-../x.js").is_none());
-        assert!(mime("voyage/title-wide.png").is_none());
+        assert!(mime("voyage/title-hero.png").is_none());
         Ok(())
     }
 }
