@@ -448,6 +448,10 @@ impl Uploads {
     /// Remove expired uploads and collect upload bytes nothing pins. Skips
     /// collection while any upload is in flight. Returns removed records.
     pub fn sweep(&self, store: &Store) -> Result<usize, ApiError> {
+        self.sweep_inner(store, false)
+    }
+
+    fn sweep_inner(&self, store: &Store, background: bool) -> Result<usize, ApiError> {
         let now = Timestamp::now();
         let (removed, live) = store.write(|tx| {
             let mut expired = Vec::new();
@@ -483,9 +487,16 @@ impl Uploads {
             let _ = maps.discard_upload(&scope, id);
         }
         if self.streams() == 0 {
-            upload_blobs(store)?
-                .gc(&live, self.limits().grace)
-                .map_err(|_| unavailable())?;
+            let collected = store
+                .blobs()
+                .uploads()
+                .and_then(|blobs| blobs.gc(&live, self.limits().grace));
+            if collected.is_err() {
+                if !background {
+                    return Err(unavailable());
+                }
+                tracing::warn!("Upload file cleanup failed and will retry on the next sweep");
+            }
         }
         Ok(removed)
     }
@@ -1368,7 +1379,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry
         .maintenance
         .push(Box::new(move |store: &Store, _: Timestamp| {
-            uploads.sweep(store).map(|_| ())
+            uploads.sweep_inner(store, true).map(|_| ())
         }));
     Ok(())
 }
