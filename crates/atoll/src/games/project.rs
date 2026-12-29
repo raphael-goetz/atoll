@@ -379,25 +379,61 @@ fn read_component(dir: &Path) -> Result<Vec<u8>, ApiError> {
     fs::read(path).map_err(|_| invalid("Cannot read the component"))
 }
 
-/// Compile with the cargo of the person who runs this. Its output goes to the
-/// error stream, so the result stays readable for scripts.
+fn reports_game(output: impl io::BufRead, dir: &Path) -> io::Result<bool> {
+    let manifest = dir.join("Cargo.toml");
+    let expected = component(dir);
+    let mut found = false;
+    for line in output.split(b'\n') {
+        let line = line?;
+        let Ok(msg) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        found |= msg["reason"] == "compiler-artifact"
+            && msg["manifest_path"].as_str().map(Path::new) == Some(manifest.as_path())
+            && msg["filenames"].as_array().is_some_and(|files| {
+                files
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|s| Path::new(s) == expected)
+            });
+    }
+    Ok(found)
+}
+
+/// Compile with the author's Cargo. Keep diagnostics on stderr and read
+/// artifact messages to distinguish this build from an old game.wasm.
 fn build(dir: &Path) -> Result<Value, ApiError> {
     read_project(dir)?;
     let dir = fs::canonicalize(dir).map_err(|_| invalid("Cannot open the project"))?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    let status = Process::new(cargo)
+    let mut child = Process::new(cargo)
         .args(["build", "--release", "--lib", "--target", "wasm32-wasip2"])
         .arg("--target-dir")
         .arg(dir.join("target"))
         .current_dir(&dir)
-        .stdout(Stdio::from(io::stderr()))
-        .status()
+        .arg("--message-format=json-render-diagnostics")
+        .stdout(Stdio::piped())
+        .spawn()
         .map_err(|_| {
             ApiError::new(ErrorCode::Unavailable, "Cannot run cargo")
                 .with_guidance("Install Rust from rustup.rs, with the target wasm32-wasip2.")
         })?;
+    let report = child
+        .stdout
+        .take()
+        .map(|s| reports_game(io::BufReader::new(s), &dir))
+        .transpose();
+    let status = child
+        .wait()
+        .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Cannot wait for cargo"))?;
     if !status.success() {
         return Err(invalid("The game does not compile"));
+    }
+    if report
+        .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Cannot read the Cargo build report"))?
+        != Some(true)
+    {
+        return Err(invalid("Cargo did not report game.wasm for this project"));
     }
     let bytes = read_component(&dir)?;
     Ok(json!({
@@ -499,6 +535,27 @@ fn push_input(key: &str, digest: BlobId, project: &Project) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_project_artifact_counts_even_on_a_cached_build() {
+        let dir = Path::new("hill");
+        let artifact = |root: &Path, file: &Path| {
+            json!({
+                "reason": "compiler-artifact",
+                "manifest_path": root.join("Cargo.toml"),
+                "filenames": [file], "fresh": true,
+            })
+        };
+        let other = Path::new("other");
+        let mut lines = format!(
+            "{}\n{}\n",
+            artifact(other, &component(dir)),
+            artifact(dir, &component(other))
+        );
+        assert!(!reports_game(lines.as_bytes(), dir).unwrap());
+        lines.push_str(&artifact(dir, &component(dir)).to_string());
+        assert!(reports_game(lines.as_bytes(), dir).unwrap());
+    }
 
     #[test]
     fn a_project_has_the_template_the_sdk_and_a_suite() {
