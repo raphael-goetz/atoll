@@ -334,7 +334,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     };
 
     // Subscribe before the first snapshot so no concurrent heartbeat is missed.
-    let changes = store.subscribe_from(store.read(|tx| tx.outbox_tail())?);
+    let changes = DirectoryChanges::new(&store)?;
     let mut node = Node::start(&seed, api).await?;
     let mut server = tokio::spawn(async move { axum::serve(http, router).await });
     let catalog = atoll_pack::host::PackHost::new(store.clone());
@@ -568,6 +568,38 @@ async fn local_inventory(
     }))
 }
 
+struct DirectoryChanges {
+    store: atoll_store::Store,
+    events: Subscription,
+}
+
+impl DirectoryChanges {
+    fn new(store: &atoll_store::Store) -> Result<Self, ApiError> {
+        Ok(Self {
+            store: store.clone(),
+            events: store.subscribe_from(store.read(|tx| tx.outbox_tail())?),
+        })
+    }
+
+    /// Wait for a change and report whether the cached policy needs a refresh.
+    async fn policy_dirty(&mut self) -> Result<bool, ApiError> {
+        let event = self
+            .events
+            .recv()
+            .await?
+            .ok_or_else(|| unavailable("Control event stream stopped"))?;
+        let tail = self.store.read(|tx| tx.outbox_tail())?;
+        if event.seq < tail {
+            // Both snapshots read current state. Subscribe again first so
+            // concurrent commits remain visible, then refresh both since
+            // any skipped notification could be a policy publication.
+            self.events = self.store.subscribe_from(tail);
+            return Ok(true);
+        }
+        Ok(event.topic == Applied::TOPIC && event.payload["operation"] == "routing.policy.publish")
+    }
+}
+
 #[expect(clippy::too_many_arguments, reason = "the one loop that joins them")]
 async fn supervise(
     registry: &Registry,
@@ -575,7 +607,7 @@ async fn supervise(
     node: &mut Node,
     status: &mut Status,
     mut publisher: DirectoryPublisher,
-    mut changes: Subscription,
+    mut changes: DirectoryChanges,
     guests: &build::Guests,
     mut worlds: tokio::sync::watch::Receiver<Vec<atoll_build::HostedServer>>,
 ) -> Result<(), ApiError> {
@@ -691,9 +723,8 @@ async fn supervise(
         // for committed changes instead of continuously auditing idle reads.
         tokio::select! {
             result = node.wait() => result?,
-            event = changes.recv() => {
-                let event = event?.ok_or_else(|| unavailable("Control event stream stopped"))?;
-                if event.topic == Applied::TOPIC && event.payload["operation"] == "routing.policy.publish" {
+            dirty = changes.policy_dirty() => {
+                if dirty? {
                     // Always reload the latest head. Replayed notifications can
                     // skip revisions but cannot roll back a newer directory.
                     let active = publication(registry, seed).await?;
@@ -758,6 +789,28 @@ async fn drain(registry: &Registry, seed: &Seed, node: &mut Node) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn one_directory_refresh_covers_a_burst_and_keeps_policy_updates() -> anyhow::Result<()> {
+        use atoll_store::{Store, WriteTransaction};
+
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let mut changes = DirectoryChanges::new(&store)?;
+        let publish = json!({"operation":"routing.policy.publish"});
+        store.write(|tx| {
+            tx.append("other", ())?;
+            tx.append(Applied::TOPIC, &publish)?;
+            tx.append("other", ())
+        })?;
+        let wait = Duration::from_secs(5);
+        assert!(timeout(wait, changes.policy_dirty()).await??);
+        store.write(|tx| tx.append("other", ()))?;
+        assert!(!timeout(wait, changes.policy_dirty()).await??);
+        store.write(|tx| tx.append(Applied::TOPIC, publish))?;
+        assert!(timeout(wait, changes.policy_dirty()).await??);
+        Ok(())
+    }
 
     #[test]
     fn insights_close_disconnected_local_players_after_a_bundled_restart() -> anyhow::Result<()> {
