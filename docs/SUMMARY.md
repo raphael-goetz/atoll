@@ -53,7 +53,7 @@
 - [Set up backups](guide/backups.md)
 - [Restore a backup](guide/restore.md)
 - [Update Atoll](guide/upgrades.md)
-- [Restart without losing players](guide/restart.md)
+- [Restart a server](guide/restart.md)
 - [Use Atoll in a terminal](guide/terminal.md)
 - [Troubleshooting](guide/troubleshooting.md)
 - [Release notes](guide/release-notes.md)
