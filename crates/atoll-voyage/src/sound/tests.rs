@@ -1,0 +1,115 @@
+use super::*;
+
+#[test]
+fn no_sustained_minor_seconds_even_when_layers_overlap() {
+    // All tonal parts can meet during a transition. Compare the events the
+    // conductor actually emits, including tails from the preceding cycle.
+    let mut held = Vec::new();
+    let mut clashes = Vec::new();
+    for now in 0..(41 * 48) {
+        let bar = now / 48 % 40;
+        let tick = (now % 48) as u8;
+        held.retain(|&(_, _, end)| end > now);
+        score::play(bar, tick, |part, pitch, length, _, _| {
+            if matches!(part, Part::Kick | Part::Rim | Part::Brush | Part::Whale) {
+                return;
+            }
+            let end = now + usize::from(length);
+            for &(other, key, until) in &held {
+                if matches!(pitch.abs_diff(key) % 12, 1 | 11) && end.min(until) - now > 6 {
+                    clashes.push((bar + 1, tick, part, pitch, other, key, end.min(until) - now));
+                }
+            }
+            held.push((part, pitch, end));
+        });
+        assert!(held.len() <= 28);
+    }
+    assert!(clashes.is_empty(), "bar, tick, voices, ticks: {clashes:?}");
+}
+
+#[test]
+fn silence_stays_silent_and_master_has_headroom() {
+    let mut space = Space::new();
+    for frame in 0..RATE {
+        assert_eq!(space.process([0.0; 2], frame as f32 / HZ, 0.0), [0.0; 2]);
+    }
+    for i in -10_000..=10_000 {
+        assert!(space::limit(i as f32 / 100.0).abs() <= 0.9);
+    }
+}
+
+#[test]
+fn scrolling_starts_on_beats_and_retargets_without_a_jump() {
+    let mut player = Player::new("title");
+    player.sample();
+    player.scene("dawn");
+    for _ in 1..BAR / 4 {
+        player.sample();
+    }
+    assert_eq!(player.faders.current, MIX[0]);
+    player.sample();
+    assert_eq!(player.faders.scene, 8);
+    for _ in 1..BAR {
+        player.sample();
+    }
+    let before = player.faders.current;
+    assert!((before[6] - 0.5).abs() < 0.0001);
+    player.scene("deep");
+    player.scene("map");
+    player.sample();
+    assert_eq!(player.faders.from, before);
+    for _ in 1..BAR * 2 {
+        player.sample();
+    }
+    for (actual, expected) in player.faders.current.into_iter().zip(MIX[4]) {
+        assert!((actual - expected).abs() < 0.0001);
+    }
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn full_voyage_meets_at_the_seam_without_dc_or_clipping() {
+    let mut next = wav::capture("all");
+    let start = next();
+    let mut last = start;
+    let mut sums = start.map(f64::from);
+    let mut peak = 0.0_f32;
+    for _ in 1..TOTAL {
+        last = next();
+        for (sum, value) in sums.iter_mut().zip(last) {
+            assert!(value.abs() <= 0.9);
+            peak = peak.max(value.abs());
+            *sum += f64::from(value);
+        }
+    }
+    assert!(peak > 0.1);
+    for sum in sums {
+        assert!((sum / f64::from(TOTAL)).abs() < 0.00001);
+    }
+    assert_eq!(start.map(pcm), last.map(pcm));
+    assert_eq!(last, next());
+
+    fn pcm(value: f32) -> i16 {
+        (value * 32767.0).round() as i16
+    }
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn every_cue_has_short_distinct_variants_and_soft_edges() {
+    for kind in wav::CUES {
+        let mut last = Vec::new();
+        for seed in 971_331..971_335 {
+            let mut cue = Cue::new(kind, seed, 0.075, 0.0);
+            let audio: Vec<_> = (0..cue.length()).map(|_| cue.sample()).collect();
+            assert!(cue.done());
+            assert!(audio.len() < RATE as usize * 4 / 5, "{kind:?}");
+            assert_eq!(audio.first(), Some(&0.0));
+            assert_eq!(audio.last(), Some(&0.0));
+            assert!(audio.iter().any(|v| v.abs() > 0.005), "{kind:?}");
+            assert!(audio.iter().all(|v| v.abs() <= 0.25), "{kind:?}");
+            assert_ne!(audio, last, "{kind:?}");
+            last = audio;
+        }
+    }
+}
