@@ -1,6 +1,8 @@
 //! Palette, pixel drawing and lamplight for the Atoll voyage.
 
 pub mod ease;
+mod effects;
+pub use effects::ramp_swap;
 mod font;
 mod frame;
 mod screen;
