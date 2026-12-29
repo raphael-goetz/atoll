@@ -44,14 +44,41 @@ pub(super) fn draw(f: &mut Frame, t: f32, at: f32, dx: i32, dy: i32) -> (i32, i3
     meadow(f, t, cx, ground, stride);
     for (i, strip) in strips.into_iter().enumerate() {
         let x = cx + (i as i32 - 2) * stride;
-        // First light comes from low on the left. The shadows break in steps
-        // at the fringe of the turf and stop before the exposed earth.
         let half = stride / 4;
-        f.rect(x - half + 4, ground + 2, 2 * half + 5, 2, LEAF_2);
-        f.rect(x - half, ground, 2 * half + 4, 2, LEAF_1);
-        f.draw(strip.at(pose(i, t, at - TURN[i])), x, ground - 1);
+        for j in 0..stride / 4 {
+            let u = x - half + j * 3 / 2;
+            let colour = if j < 2 { LEAF_1 } else { LEAF_3 };
+            f.rect(u, ground + j, 2 * half + 3, 1, colour);
+        }
+        let frame = pose(i, t, at - TURN[i]);
+        if i == 2 && frame < 4 {
+            scarf(f, x, ground, stride, frame, t);
+        }
+        f.draw(strip.at(frame), x, ground - 1);
     }
     (cx + perch, ground)
+}
+
+// The loose end catches the same gust as the green cape and tucks in
+// behind the scarf knot when the traveller turns.
+fn scarf(f: &mut Frame, x: i32, ground: i32, stride: i32, frame: usize, t: f32) {
+    let size = if stride == 28 { 3 } else { 2 };
+    let knot = ground - stride / 3 - i32::from(frame == 1);
+    let links = if stride < 20 { 4 } else { 5 };
+    let length = links - (frame as i32 - 1).max(0);
+    for j in 0..length {
+        let lift = wave(t - j as f32 * 0.13, 2.8) * j as f32 * 0.55;
+        let y = knot + 1 - lift.round() as i32;
+        let u = x - (j + 1) * size;
+        f.rect(u, y, size, size + 1, RED_2);
+        f.rect(
+            u,
+            y,
+            size,
+            size - 1,
+            if j == links - 2 { WOOD_5 } else { RED_7 },
+        );
+    }
 }
 
 fn meadow(f: &mut Frame, t: f32, cx: i32, ground: i32, stride: i32) {
@@ -67,7 +94,27 @@ fn meadow(f: &mut Frame, t: f32, cx: i32, ground: i32, stride: i32) {
         22 => (&["*", "ggggggggggg"], cx - 80),
         _ => (&["ggggggg"], cx - 48),
     };
-    blocks::build(f, rows, left, ground + 16, 16, &blocks::Look::default());
+    // A foreshortened top face gives the low morning sun room to cast long
+    // shadows. Leave the fringe and exposed ends of the grass blocks intact.
+    let (start, tiles, top) = match stride {
+        28 => (cx - 80, 12, 5),
+        22 => (left, 11, 3),
+        _ => (left, 7, 2),
+    };
+    blocks::build(
+        f,
+        rows,
+        left,
+        ground + top + 16,
+        16,
+        &blocks::Look::default(),
+    );
+    for i in 0..tiles {
+        let x = start + 16 * i;
+        f.rect(x, ground, 16, top, LEAF_7);
+        f.rect(x, ground, 15, 1, LEAF_8);
+        f.rect(x + 3 + (i * 3) % 10, ground + top - 1, 3, 1, LEAF_6);
+    }
     // The buds sit below the hands, even during the turn.
     for i in [-2, -1, 0, 1] {
         let x = cx + i * stride + stride / 2;
