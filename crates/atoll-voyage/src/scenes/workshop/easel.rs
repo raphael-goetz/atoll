@@ -200,8 +200,9 @@ pub(super) fn draw(f: &mut Frame, l: Layout, input: &Input<'_>, e: &Editor) {
     } else if let Some((x, y)) = e.tip {
         let cx = r.x + x * n + n / 2;
         let cy = r.y + y * n + n / 2;
-        f.line(cx - n / 2, cy, cx + n / 2, cy, TEAL_3 | GLOW);
-        f.line(cx, cy - n / 2, cx, cy + n / 2, TEAL_3 | GLOW);
+        let c = e.brush_ink() | GLOW;
+        f.line(cx - n / 2, cy, cx + n / 2, cy, c);
+        f.line(cx, cy - n / 2, cx, cy + n / 2, c);
         f.rect(cx - 1, cy - 1, 3, 3, WHITE_2 | GLOW);
     }
     slots(f, l, input, e);

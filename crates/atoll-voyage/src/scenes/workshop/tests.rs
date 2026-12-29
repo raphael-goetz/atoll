@@ -303,3 +303,28 @@ fn every_sample_and_paint_slot_can_be_picked_directly() {
         }
     }
 }
+
+#[test]
+fn the_demo_brush_predicts_each_new_pixel_and_leaves_the_sample_intact() {
+    let mut scene = Workshop::new();
+    let sword = Picture::item(0);
+    for i in 1..=31 {
+        let mut predicted = scene.edit.paper;
+        if let Some((x, y)) = scene.edit.tip {
+            let colour = scene.edit.brush_ink();
+            assert_ne!(colour, 0);
+            assert_eq!(colour, sword.get(x, y));
+            assert_eq!(predicted.get(x, y), 0);
+            predicted.0[(y * 16 + x) as usize] = colour;
+        }
+        scene.step(
+            &Input {
+                time: (i as f32 + 0.01) / 10.,
+                ..Input::default()
+            },
+            &mut Out::new(),
+        );
+        assert_eq!(scene.edit.paper, predicted);
+    }
+    assert_eq!(scene.edit.paper, sword);
+}

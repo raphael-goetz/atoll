@@ -1,6 +1,6 @@
 //! A wall of violet brick behind the carpenter's oak fittings.
 
-use super::{Layout, window};
+use super::{Layout, art, window};
 use crate::world::blocks::{self, Look};
 use atoll_tide::{Frame, GLOW, Ink, Rng, ease::wave, ink::*};
 
@@ -74,7 +74,8 @@ pub(super) fn draw(f: &mut Frame, l: Layout, t: f32) {
         blocks::build(f, SHELVES, start, ground, 16, &look);
         blocks::build(f, &["ML ", "V  ", "V  "], start, beam + 48, 16, &look);
         blocks::build(f, BENCH, (w / 16 - 4) * 16, ground, 16, &look);
-        dragon(f, start + 31, ground - 32, t);
+        let toy = (start + 30).min(l.artist - 41).max(19);
+        dragon(f, toy, ground - 32, t);
         cat(f, l.frames.right() - 21, l.frames.y, t);
         sparkle(f, start + 24, ground - 10, t);
         sparkle(f, start + 52, ground - 14, t + 2.);
@@ -201,40 +202,22 @@ fn lamp(f: &mut Frame, x: i32, y: i32, sway: i32, t: f32, big: bool) {
 }
 
 fn dragon(f: &mut Frame, x: i32, y: i32, t: f32) {
-    let phase = t.rem_euclid(13.7);
-    let gap = if (8.0..9.5).contains(&phase) {
-        (wave(phase - 8., 3.).max(0.) * 4.) as i32
-    } else {
-        0
+    // The wooden jaw catches briefly at the top of its travel.
+    let phase = t.rem_euclid(13.7) - 8.;
+    let open = match phase {
+        0.0..0.18 | 1.24..1.42 => 1,
+        0.18..0.39 | 1.08..1.24 => 2,
+        0.39..1.08 => 3,
+        _ => 0,
     };
-    for (dx, dy, w, h, c) in [
-        (-11, -8, 17, 8, RED_1),
-        (-10, -8, 14, 6, ORANGE_2),
-        (-13, -13, 9, 8, ORANGE_1),
-        (-13, -13, 8, 2, GOLD_1),
-        (-11, -11, 6, 3, ORANGE_2),
-        (-7, -10, 4, 5, ORANGE_3),
-        (-12, -9, 2, 4, ORANGE_3),
-        (-15, -4, 5, 3, ORANGE_1),
-        (-16, -6, 2, 5, ORANGE_2),
-        (-4, -10, 8, 5, ORANGE_3),
-        (1, -14, 5, 12, ORANGE_2),
-        (0, -17 - gap, 13, 7, ORANGE_1),
-        (0, -17 - gap, 12, 6, ORANGE_3),
-        (2, -20 - gap, 2, 4, GOLD_2),
-        (5, -20 - gap, 2, 4, GOLD_1),
-        (7, -15 - gap, 2, 2, BLUE_1),
-        (11, -14 - gap, 1, 1, RED_2),
-        (5, -10 - gap, 7, gap, PINK_1),
-        (5, -10, 7, 2, ORANGE_3),
-        (-9, -2, 5, 2, ORANGE_3),
-        (2, -2, 5, 2, ORANGE_3),
-    ] {
-        f.rect(x + dx, y + dy, w, h, c);
-    }
-    if gap > 1 {
-        f.rect(x + 7, y - 15 - gap, 2, 1, ORANGE_3);
-        f.rect(x + 7, y - 11, 4, 1, RED_8);
+    f.draw(art::TOY.at(open), x, y - 1);
+    if (0.62..1.3).contains(&phase) {
+        let age = phase - 0.62;
+        let u = x + 17 + (age * 11.) as i32;
+        let v = y - 14 - (age * 12.) as i32;
+        let r = i32::from(age < 0.54);
+        f.rect(u - r, v, r * 2 + 1, 1, GOLD_2 | GLOW);
+        f.rect(u, v - r, 1, r * 2 + 1, WHITE_2 | GLOW);
     }
 }
 
