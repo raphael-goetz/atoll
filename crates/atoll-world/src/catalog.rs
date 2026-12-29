@@ -184,6 +184,16 @@ impl MapStore {
     /// trusted upload handler sees a filesystem path. The operation takes this
     /// opaque handle and consumes it atomically with the new catalog entry.
     pub fn stage_upload(&self, scope: &str, prepared: &Prepared) -> Result<UploadId> {
+        self.stage_upload_with(scope, prepared, |_, _| Ok(()))
+    }
+
+    /// Commit the caller's expiry record together with the upload pin.
+    pub fn stage_upload_with(
+        &self,
+        scope: &str,
+        prepared: &Prepared,
+        attach: impl FnOnce(&mut WriteTx, UploadId) -> atoll_store::Result<()>,
+    ) -> Result<UploadId> {
         let id = UploadId::generate();
         let objects = self.upload_objects(prepared.id())?;
         // A job can checkpoint at each integer percentage below 100. Keep
@@ -205,7 +215,7 @@ impl MapStore {
                 .unwrap_or_default();
             uploads.insert(id, prepared.id());
             tx.put(UPLOADS, scope, &uploads, None)?;
-            Ok(())
+            attach(tx, id)
         })?;
         Ok(id)
     }
@@ -260,6 +270,14 @@ impl MapStore {
     pub fn discard_upload(&self, scope: &str, id: UploadId) -> Result<()> {
         self.store.write(|tx| Ok(remove_upload(tx, scope, id)?))?;
         Ok(())
+    }
+
+    /// Drop an expired pin, allowing for an import that consumed it.
+    pub fn expire_upload(tx: &mut WriteTx, scope: &str, id: UploadId) -> Result<()> {
+        match remove_upload(tx, scope, id) {
+            Err(WorldError::NotFound) => Ok(()),
+            result => result,
+        }
     }
 
     /// Insert a new map with a single main branch in the caller's transaction.
@@ -851,6 +869,22 @@ mod tests {
         ));
         maps.discard_upload("a", upload).unwrap();
         assert!(store.read(|tx| tx.get(CHECKS, &upload)).unwrap().is_none());
+    }
+
+    #[test]
+    fn failed_expiry_registration_rolls_back_the_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store::open(dir.path()).unwrap();
+        let maps = MapStore::new(db);
+        let world = maps.stage_new(Generator::Flat).unwrap();
+        let mut attempted = None;
+        let result = maps.stage_upload_with("test", &world, |_, id| {
+            attempted = Some(id);
+            Err(atoll_store::Error::Exhausted)
+        });
+        assert!(result.is_err());
+        let check = maps.check_upload("test", attempted.unwrap(), None);
+        assert!(matches!(check, Err(WorldError::NotFound)));
     }
 
     #[test]
