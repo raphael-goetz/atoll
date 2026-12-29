@@ -82,6 +82,28 @@ pub(super) fn paint(f: &mut Frame, island: Island, t: f32) {
         lit: island.lit(),
         swap,
     };
+    // Flowers and low shrubs ride up with the turf while the stone is still
+    // dripping. Roof foliage waits for the walls that support it.
+    if let Some(line) = roof.last() {
+        let unbuilt = line
+            .bytes()
+            .enumerate()
+            .filter(|&(_, ch)| ch != b' ')
+            .skip(shown);
+        for (col, ch) in unbuilt {
+            if ground_cover(ch) {
+                let age = (island.phase - 0.46 - 0.005 * col as f32) * 4.;
+                blocks::place(
+                    f,
+                    char::from(ch),
+                    left + col as i32 * size,
+                    grass,
+                    size,
+                    age,
+                );
+            }
+        }
+    }
     light::local(f, island, t);
     blocks::build(f, roof, left, grass, size, &look);
     blocks::cast_with(f, roof, left, grass, size, &look);
@@ -96,6 +118,9 @@ pub(super) fn paint(f: &mut Frame, island: Island, t: f32) {
                 }
                 used += 1;
                 if used == shown + 1 {
+                    if row == 0 && ground_cover(ch) {
+                        return;
+                    }
                     let x = left + col as i32 * size;
                     let y = grass - row as i32 * size;
                     blocks::place(f, char::from(ch), x, y, size, progress.fract() * 0.30);
@@ -105,6 +130,10 @@ pub(super) fn paint(f: &mut Frame, island: Island, t: f32) {
             }
         }
     }
+}
+
+fn ground_cover(code: u8) -> bool {
+    matches!(code, b'*' | b'L' | b'M')
 }
 
 // Underwater stone keeps its tile pattern, but loses the sunlit peach edges.

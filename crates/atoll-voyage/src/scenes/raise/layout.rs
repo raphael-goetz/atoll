@@ -1,6 +1,6 @@
 //! The same three foreground landmarks and two distant islets in every frame.
 
-use super::plans::{LARGE, MEDIUM, Plan, SMALL};
+use super::plans::{self, Plan};
 use atoll_tide::ease::{smooth, span};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,18 +103,12 @@ impl Layout {
     }
 
     pub(super) fn new(w: i32, h: i32, at: f32) -> Self {
-        // With fewer than fifteen cells across, frame the whole group from
+        // With fewer than sixteen cells across, frame the whole group from
         // farther away. No art is resampled between native tile sizes.
-        let size = if w < 120 || h < 104 { 4 } else { 8 };
+        let size = if w < 128 || h < 96 { 4 } else { 8 };
         let cols = w / size;
         let rows = h / size;
-        let plans = if cols >= 40 && rows >= 23 {
-            LARGE
-        } else if cols >= 23 && rows >= 18 {
-            MEDIUM
-        } else {
-            SMALL
-        };
+        let plans = plans::for_grid(cols, rows, size);
         let margin =
             ((cols - plans[..3].iter().map(|plan| plan.columns()).sum::<i32>()) / 6).max(1);
         let x2 = margin * size + plans[2].columns() * size / 2;
@@ -162,7 +156,15 @@ mod tests {
 
     #[test]
     fn all_five_plans_use_known_tiles_and_match_their_cliff_width() {
-        for plan in [SMALL, MEDIUM, LARGE].into_iter().flatten() {
+        for plan in [
+            plans::SMALL,
+            plans::MEDIUM,
+            plans::LARGE,
+            plans::for_grid(40, 20, 8),
+        ]
+        .into_iter()
+        .flatten()
+        {
             for rows in [plan.roof, plan.cliff, plan.root] {
                 for &line in rows {
                     assert_eq!(line.len() as i32, plan.columns(), "{line}");
@@ -179,7 +181,7 @@ mod tests {
     fn the_grid_keeps_roofs_and_crystal_tips_inside_the_frame() {
         // Both sides of the breakpoints for block size and building plan.
         for w in [
-            110, 119, 120, 130, 159, 160, 183, 184, 200, 319, 320, 400, 480,
+            110, 127, 128, 130, 159, 160, 183, 184, 200, 319, 320, 400, 480,
         ] {
             for h in 80..=270 {
                 let view = Layout::new(w, h, 1.);

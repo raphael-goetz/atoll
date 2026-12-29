@@ -16,6 +16,37 @@ impl Plan {
     }
 }
 
+/// Keep the wider shore on shallow cards. Removing a storey and the top
+/// course of leaves buys room for the water without shrinking the gate.
+pub(super) fn for_grid(cols: i32, rows: i32, size: i32) -> [Plan; 5] {
+    if cols >= 40 && rows >= 23 {
+        LARGE
+    } else if size == 8 && cols >= 40 && rows >= 20 {
+        let mut plans = LARGE;
+        plans[0].roof = &LARGE[0].roof[1..];
+        plans[0].root = &LARGE[0].root[..5];
+        plans[1].roof = &[
+            "   uuu   ",
+            "  uuuuu  ",
+            "   GoG   ",
+            "  _____  ",
+            "   uuu   ",
+            "   www   ",
+            "  wwEww L",
+            " *uwDwuLM",
+        ];
+        plans
+    } else if cols >= 23 && rows >= 17 {
+        let mut plans = MEDIUM;
+        if rows == 17 {
+            plans[1].roof = &MEDIUM[1].roof[1..];
+        }
+        plans
+    } else {
+        SMALL
+    }
+}
+
 pub(super) const LARGE: [Plan; 5] = [
     // The arch is a clear cyan rectangle even when the lamp is dark.
     Plan {
@@ -56,7 +87,7 @@ pub(super) const LARGE: [Plan; 5] = [
             "   uuu   ",
             "   www   ",
             "  wwEww L",
-            " *uwDwuLf",
+            " *uwDwuLM",
         ],
         cliff: &["ggggggggg", "mdsdsddmV", "sbbscbss ", " csbcbs  "],
         root: &[
@@ -94,7 +125,7 @@ pub(super) const MEDIUM: [Plan; 5] = [
     },
     Plan {
         roof: &[
-            "  t  ", " uuu ", " GoG ", "_____", " wow ", " uuu ", " wEw ", "*wDw*",
+            "  t  ", " uuu ", " GoG ", "_____", " wow ", " uuu ", " wEw ", "*wDwL",
         ],
         cliff: &["ggggg", "vdmsV", " scs "],
         root: &[" svc ", " xcb ", "  x  ", "  s  "],
@@ -115,7 +146,7 @@ pub(super) const SMALL: [Plan; 5] = [
         root: &[" cbx ", "  x  ", "  s  "],
     },
     Plan {
-        roof: &[" u ", "GoG", "___", " w ", "uDu"],
+        roof: &[" u ", "GoG", "___", " w ", "wD*"],
         cliff: &["ggg", "cbs"],
         root: &["vsb", " x ", " c "],
     },
