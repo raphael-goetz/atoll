@@ -146,7 +146,7 @@ fn lines(doc: &Value) -> Vec<Line> {
             item: stack.and_then(|row| row["item"].as_str().map(str::to_owned)),
             count: stack.and_then(|row| row["quantity"].as_u64()).unwrap_or(1),
             label: None,
-            hint: gear(at).map_or("", |(_, name, _)| name),
+            hint: gear(at).map(|(_, _, slot)| grid::Hint::Gear(slot)),
         }
     };
     let mut lines = vec![Line {

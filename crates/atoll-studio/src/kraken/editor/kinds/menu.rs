@@ -179,11 +179,17 @@ fn lines(form: &Form, page: &Value, p: usize, turns: &Arrows) -> Vec<Line> {
                 .map(|at| {
                     let index = position(page, at);
                     let (name, hint) = if turns.previous == Some(at) {
-                        (format!("{}, previous page arrow", cell_name(at)), "←")
+                        (
+                            format!("{}, previous page arrow", cell_name(at)),
+                            Some(grid::Hint::Previous),
+                        )
                     } else if turns.next == Some(at) {
-                        (format!("{}, next page arrow", cell_name(at)), "→")
+                        (
+                            format!("{}, next page arrow", cell_name(at)),
+                            Some(grid::Hint::Next),
+                        )
                     } else {
-                        (cell_name(at), "")
+                        (cell_name(at), None)
                     };
                     Cell {
                         at,

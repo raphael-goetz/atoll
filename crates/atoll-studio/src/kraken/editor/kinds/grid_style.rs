@@ -2,12 +2,14 @@ r#"
 .ce-editor:is([data-kind="atoll.menu"],[data-kind="atoll.kit"]) {
     grid-template-columns:minmax(0,3fr) minmax(0,2fr);
 }
+.ce-editor[data-kind="atoll.menu"] .ce-preview-column > .ui-tabs { display:flex; flex-direction:column }
+.ce-editor[data-kind="atoll.menu"] .ce-preview-column > .ui-tabs > .ui-tablist { order:1 }
 .ce-chest {
     display:grid; grid-template-columns:minmax(0,1fr); gap:.5rem;
     color:#25252b; background:#c9c9cd; border:4px solid; border-color:#fafafa #535359 #535359 #fafafa;
     padding:clamp(.375rem,1.25cqi,1rem);
 }
-.ce-chest-title,.ce-inventory-label { font:400 1.375rem/1.1 var(--font-display); color:inherit; text-align:start }
+.ce-chest-title,.ce-inventory-label { font:400 1.375rem/1.1 var(--font-game,var(--font-display)); color:inherit; text-align:start }
 .ce-chest-title { padding:0; border:0; background:none; cursor:pointer; overflow-wrap:anywhere; min-block-size:2rem }
 .ce-board { display:grid; grid-template-columns:minmax(0,1fr); gap:2px }
 .ce-inventory-label:not(:first-child) { margin-block-start:.75rem }
@@ -26,19 +28,19 @@ r#"
 .ce-cell-art { position:absolute; inset:8%; display:grid; place-items:center; pointer-events:none; overflow:hidden }
 .ce-cell-art :is(.k-picture,canvas,.ui-icon) { inline-size:100%; block-size:100%; max-inline-size:100%; image-rendering:pixelated }
 .ce-cell-art .ui-icon { inline-size:78%; block-size:78% }
-.ce-cell-hint { font:600 .75rem/1 var(--font-body); overflow-wrap:anywhere }
+.ce-cell-hint { inset:14%; color:#36363e }
 .ce-count { position:absolute; inset-inline-end:0; inset-block-end:0; padding:0 .15rem; background:#202028; color:white; font:400 1.125rem/1 var(--font-display) }
 .ce-hover {
     display:none; position:absolute; z-index:20; inset-block-start:90%; inset-inline-start:0;
     background:#140d20; border:2px solid #986dc6; color:#fff; padding:.5rem .75rem;
     inline-size:max-content; max-inline-size:min(15rem,450%); overflow-wrap:anywhere;
-    font:400 1rem/1.4 var(--font-body);
+    font:400 1rem/1.4 var(--font-game,var(--font-body)); pointer-events:none;
 }
 .ce-square:nth-child(n+6) .ce-hover { inset-inline-start:auto; inset-inline-end:0 }
 .ce-square:hover .ce-hover,.ce-square:has(:focus-visible) .ce-hover { display:block }
 .ce-chest:has([data-held=true]) .ce-hover { display:none }
 .ce-inventory { min-inline-size:0; padding:.25rem }
-.ce-inventory .ce-chest { min-inline-size:19.5rem }
+.ce-inventory .ce-chest { min-inline-size:16.5rem }
 .ce-chest .ui-field-help { color:#303037 }
 .ce-opener { display:inline-flex; align-items:center; gap:.25rem }
 .ce-opener .ce-cell-art { position:static; inline-size:1.75rem; block-size:1.75rem }
@@ -48,7 +50,7 @@ r#"
     .ce-editor:is([data-kind="atoll.menu"],[data-kind="atoll.kit"]) { grid-template-columns:minmax(0,1fr) }
     .ce-cell { border-width:2px }
 }
-@container kraken (max-width:21rem) {
+@container kraken (max-width:17.5rem) {
     .ce-inventory { overflow-x:auto }
 }
 @media (forced-colors:active) {

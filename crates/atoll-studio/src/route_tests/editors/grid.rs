@@ -162,6 +162,8 @@ async fn a_kit_keeps_stack_identity_and_rejects_equipment_and_size_that_do_not_f
     let html = create(&mut dom, &history, "kit", "Travel").await;
     assert_control_references(&html);
     assert!(html.contains("Armour and off hand") && html.contains("Hotbar"));
+    assert_eq!(html.matches("ce-cell-art ce-cell-hint").count(), 5);
+    assert!(html.contains("Head, Empty") && html.contains("Off hand, Empty"));
     assert!(!html.contains("kitentry_") && !html.contains("Cooldown seconds"));
     let first = desk.made("atoll.kit").await;
     let mut expected = first["payload"]["entries"][0].clone();

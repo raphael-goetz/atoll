@@ -1,5 +1,6 @@
 //! A chest and a player inventory share the same keyboard and drag gestures.
 //! Their contents stay in the document, including everything a picture omits.
+use atoll_content::EquipmentSlot;
 use atoll_ui::{Button, ButtonVariant, Glyph, Icon};
 use dioxus::{html::Modifiers, prelude::*};
 use serde_json::Value;
@@ -19,7 +20,34 @@ pub(super) struct Cell {
     pub item: Option<String>,
     pub label: Option<String>,
     pub count: u64,
-    pub hint: &'static str,
+    pub hint: Option<Hint>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Hint {
+    Gear(EquipmentSlot),
+    Previous,
+    Next,
+}
+
+impl Hint {
+    /// Shapes fit a narrow cell without squeezing a word into nine columns.
+    /// The full name remains on the button and in the editing panel.
+    fn draw(self) -> Element {
+        let outline = match self {
+            Self::Previous => "M1 8l6-6v4h8v4H7v4z",
+            Self::Next => "M15 8L9 2v4H1v4h8v4z",
+            Self::Gear(EquipmentSlot::Head) => "M2 5h2V3h8v2h2v8h-3V8H5v5H2z",
+            Self::Gear(EquipmentSlot::Chest) => "M1 4h2V2h3v3h4V2h3v2h2v4h-3v6H4V8H1z",
+            Self::Gear(EquipmentSlot::Legs) => "M3 2h10v12H9V7H7v7H3z",
+            Self::Gear(EquipmentSlot::Feet) => "M3 4h4v9H1v-3h2zM9 4h4v6h2v3H9z",
+            Self::Gear(EquipmentSlot::OffHand) => "M2 2h12v8h-2v2h-2v2H6v-2H4v-2H2z",
+            Self::Gear(_) => return rsx! {},
+        };
+        rsx! { svg { view_box:"0 0 16 16",width:"100%",height:"100%",shape_rendering:"crispEdges",
+            path {fill:"currentColor",d:outline}
+        } }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -313,7 +341,12 @@ pub(super) fn Grid(
                     "Empty".into()
                 }
             });
-        let mut description = format!("{}, {item}", cell.name);
+        let hint = cell.hint.filter(|_| !filled);
+        let mut description = if matches!(hint, Some(Hint::Previous | Hint::Next)) {
+            cell.name.clone()
+        } else {
+            format!("{}, {item}", cell.name)
+        };
         if cell.count > 1 {
             description.push_str(&format!(" × {}", cell.count));
         }
@@ -323,7 +356,7 @@ pub(super) fn Grid(
         rsx! {
             div { key:"{at}", role:"gridcell", class:"ce-square",
                 button { id:"kr-cell-{at}", r#type:"button", class:"ce-cell",
-                    aria_label:description, aria_pressed:((cursor.selected)()==Some(at)).to_string(),
+                    aria_label:description, title:hint.map(|_|cell.name.clone()), aria_pressed:((cursor.selected)()==Some(at)).to_string(),
                     tabindex:if at==active {"0"} else {"-1"},
                     draggable:if writable && filled {"true"} else {"false"},
                     "data-held":(cursor.lifted)().is_some_and(|lift|lift.from==at).to_string(),
@@ -350,7 +383,9 @@ pub(super) fn Grid(
                     if let Some(id) = &cell.item {
                         span { class:"ce-cell-art", aria_hidden:"true", IconFor { item:id.clone() } }
                         if cell.count>1 { span { class:"ce-count", "{cell.count}" } }
-                    } else if !cell.hint.is_empty() { span { class:"ce-cell-hint", "{cell.hint}" } }
+                    } else if let Some(hint)=hint {
+                        span {class:"ce-cell-art ce-cell-hint",aria_hidden:"true",{hint.draw()}}
+                    }
                 }
                 if filled {
                     span { class:"ce-hover", aria_hidden:"true",
@@ -465,7 +500,7 @@ mod tests {
                     item: None,
                     label: None,
                     count: 0,
-                    hint: "",
+                    hint: None,
                 })
                 .collect(),
         };
