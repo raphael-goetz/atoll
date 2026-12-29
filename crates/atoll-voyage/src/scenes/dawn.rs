@@ -63,9 +63,9 @@ pub(super) fn distance(f: &mut Frame, v: &View) {
         let y = v.horizon + 3 + (i * 11) % (v.h / 8).max(1);
         f.rect(x, y, 18 + i * 9 % 42, 1, PINK_11);
     }
-    for i in 0..if v.wide { 2 } else { 1 } {
-        let x = v.w - if v.wide { 40 - i * 23 } else { 28 };
-        let y = if v.wide {
+    for i in 0..if v.wide() { 2 } else { 1 } {
+        let x = v.w - if v.wide() { 40 - i * 23 } else { 28 };
+        let y = if v.wide() {
             (v.horizon - 57).max(12) + i * 13
         } else {
             (v.horizon / 5).max(11)
@@ -107,9 +107,10 @@ fn kite(f: &mut Frame, t: f32, x: i32, y: i32, lilac: bool) {
 pub(super) fn fleet(f: &mut Frame, v: &View, near: bool) {
     // Leave open water around the foreground group. The little sails pass
     // under the bridge rail in depth, the larger ones on the seaward side.
-    let boats: &[(i32, i32, u32)] = match (v.wide, v.small, near) {
+    let boats: &[(i32, i32, u32)] = match (v.wide(), v.small(), near) {
         (true, _, true) => &[(8, 84, 2), (74, 73, 1), (92, 83, 3)],
         (true, _, false) if v.h >= 220 => &[(42, 57, 1), (56, 55, 0)],
+        (_, _, true) if v.channel() => &[(12, 78, 2), (88, 77, 1)],
         (_, true, true) => &[(75, 64, 2)],
         (_, false, true) => &[(83, 69, 2)],
         _ => &[],
@@ -118,7 +119,7 @@ pub(super) fn fleet(f: &mut Frame, v: &View, near: bool) {
         let phase = v.t + i as f32 * 7.;
         let x = v.w * px / 100 + (wave(phase, 42.1) * v.w as f32 * 0.024) as i32;
         let y = v.h * py / 100 + (wave(phase, 2.1) * 1.2) as i32;
-        let big = near && v.wide;
+        let big = near && v.wide();
         dinghy(f, x, y, kind, big);
         let half = if big { 10 } else { 6 };
         for j in 1..=6 {
@@ -169,9 +170,13 @@ fn dinghy(f: &mut Frame, x: i32, y: i32, kind: u32, big: bool) {
 pub(super) fn foreground(f: &mut Frame, v: &View, at: f32) {
     let (x, y) = friends::draw(f, v.t, at, v.drift.0, v.drift.1);
     let approach = smooth(span(at, 0.44, 0.64));
-    let bird = if v.wide { folk::tern } else { folk::tern_small };
+    let bird = if v.wide() {
+        folk::tern
+    } else {
+        folk::tern_small
+    };
     if at > 0.63 {
-        let size = if v.wide { 10 } else { 4 };
+        let size = if v.wide() { 10 } else { 4 };
         let reach = (span(at, 0.63, 0.67) * size as f32) as i32;
         f.rect(x - reach / 2, y, reach, 1, LEAF_1);
         f.rect(x - reach / 2 + 2, y + 1, reach, 1, LEAF_3);
@@ -185,11 +190,11 @@ pub(super) fn foreground(f: &mut Frame, v: &View, at: f32) {
         // banking into the wind. The final breast height matches Bird::Land.
         let distance = approach * (0.36 + 0.64 * approach);
         let turn = span(approach, 0.58, 1.);
-        let bank = wave(turn, 2.) * if v.wide { 29. } else { 9. };
+        let bank = wave(turn, 2.) * if v.wide() { 29. } else { 9. };
         let cx = mix(start.0, x, distance) + bank.round() as i32;
         let cy = mix(
             start.1,
-            y - if v.wide { 14 } else { 8 },
+            y - if v.wide() { 14 } else { 8 },
             smooth(span(approach, 0.15, 1.)),
         );
         let mode = if v.t.rem_euclid(5.2) > 3.6 || at > 0.56 {

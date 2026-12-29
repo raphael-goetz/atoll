@@ -57,11 +57,16 @@ fn cards_open_above_the_water_and_keep_the_beacon_in_frame() {
     for (w, h) in [
         (110, 80),
         (130, 110),
-        (175, 124),
         (176, 125),
+        (187, 137),
+        (188, 138),
         (200, 150),
-        (339, 153),
+        (287, 151),
+        (288, 152),
         (340, 154),
+        (359, 181),
+        (360, 182),
+        (232, 126),
         (400, 190),
         (480, 80),
         (480, 270),
@@ -80,7 +85,7 @@ fn cards_open_above_the_water_and_keep_the_beacon_in_frame() {
                     assert!(x >= radius && x + radius < w && y > radius);
                     assert!(v.gate.1 + 2 * v.block() < h);
                     let (x, y) = v.boat();
-                    let half = if v.small { 21 } else { 33 };
+                    let half = if v.small() { 21 } else { 33 };
                     assert!(x >= half && x + half < w && y + 2 < h);
                 }
             }

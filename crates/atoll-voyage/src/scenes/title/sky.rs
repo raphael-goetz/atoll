@@ -79,25 +79,26 @@ pub(super) fn draw(f: &mut Frame, v: &View) {
             f,
             w - 34 + distance,
             base - 3,
-            usize::from(v.wide),
+            usize::from(v.wide()),
             day,
             true,
         );
-    } else if h < 91 || w < 260 {
-        let bottom = (h - 6).min(h * 4 / 5 + 3);
+    } else if h < 67 || w < 260 {
+        let bottom = (h - 9).min(h * 4 / 5 + 3);
         let x = w - w / 5 - 80;
         bank(f, CREST, x + distance, bottom);
         bank(f, ROLL, x - 8 + (wave(v.t, 43.) * 7.) as i32, bottom + 9);
     } else {
-        let x = if w >= 320 {
-            w * 79 / 100 - 208
-        } else {
-            w - 160
-        };
-        let base = base.max(if w >= 320 { 82 } else { 48 }).min(h - 5);
-        bank(f, CROWN, x + distance, base - 4);
+        let x = w * 79 / 100 - 208;
+        let base = base.max(82).min(h - 5);
         let drift = (wave(v.t, 48.) * 10.) as i32 + v.drift.0 / 4;
-        bank(f, SHELF, x - 36 + drift, base + 3);
+        if h >= 86 {
+            bank(f, CROWN, x + distance, base - 4);
+            bank(f, SHELF, x - 36 + drift, base + 3);
+        } else {
+            bank(f, CREST, x + 124 + distance, base - 14);
+            bank(f, SHELF, x - 8 + drift, base + 3);
+        }
         bank(f, FRONT, x + 32 + (wave(v.t, 31.) * 9.) as i32, base + 5);
     }
     sky::sun(f, v.sun, sun_y, radius);
@@ -150,7 +151,7 @@ fn glints(f: &mut Frame, v: &View) {
         .into_iter()
         .enumerate()
     {
-        if v.small && i % 2 == 0 {
+        if v.small() && i % 2 == 0 {
             continue;
         }
         let x = v.w * px / 100 + v.drift.0 / 6;

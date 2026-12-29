@@ -115,17 +115,17 @@ pub(super) fn mirror(f: &mut Frame, v: &View, (x, y): Point, width: i32, depth: 
 // Little flat facets pass through the reflected sun. Stagger the peaks so a
 // change of camera never triggers a simultaneous flash across the water.
 pub(super) fn glitter(f: &mut Frame, v: &View) {
-    let n = if v.small {
+    let n = if v.small() {
         7
-    } else if v.wide {
+    } else if v.wide() {
         18
     } else {
         11
     };
     let band = (v.h - v.horizon).max(1);
-    let half = if v.small {
+    let half = if v.small() {
         7
-    } else if v.wide {
+    } else if v.wide() {
         22
     } else {
         13

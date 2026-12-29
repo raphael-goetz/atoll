@@ -28,10 +28,14 @@ pub(super) fn far(f: &mut Frame, v: &View) {
     let (cx, cy) = v.castle;
     let (gx, gy) = v.gate;
     let (wx, wy) = v.yard;
-    if !v.small || v.w >= 176 {
+    if v.channel() {
+        crossing(f, (gx, gy - 8), (wx, wy - 8), 4);
+        return;
+    }
+    if v.arena() {
         crossing(f, (gx, gy), (cx, cy), 4);
     }
-    if !v.wide {
+    if !v.wide() {
         return;
     }
     crossing(f, (cx, cy), (wx, wy), 4);
@@ -148,8 +152,8 @@ pub(super) fn front(f: &mut Frame, v: &View) {
     let (gx, gy) = v.gate;
     let (wx, wy) = v.yard;
     let (dx, dy) = v.drift;
-    if !v.wide {
-        if v.small {
+    if !v.wide() {
+        if v.small() {
             return;
         }
         let y = gy + 8;

@@ -138,9 +138,9 @@ impl Scene for Harbour {
             f,
             &v,
             (v.sun, v.horizon),
-            if v.small {
+            if v.small() {
                 6
-            } else if v.wide {
+            } else if v.wide() {
                 16
             } else {
                 10
@@ -152,7 +152,7 @@ impl Scene for Harbour {
         if v.dawn {
             dawn::distance(f, &v);
             dawn::fleet(f, &v, false);
-        } else if !input.calm && v.wide {
+        } else if !input.calm && v.wide() {
             whale(f, &v);
         }
         ring::far(f, &v);
@@ -180,7 +180,7 @@ impl Scene for Harbour {
             dawn::foreground(f, &v, if input.calm { 0.5 } else { input.at });
         } else {
             let (bx, by) = v.boat();
-            boat::draw(f, v.t, bx, by);
+            boat::draw(f, v.t, bx, by, v.small());
             tern(f, &v, input.calm);
             if !input.calm && input.side != Side::Middle {
                 surf::draw(f, &v, water);
@@ -216,14 +216,14 @@ fn tern(f: &mut Frame, v: &View, calm: bool) {
     };
     let x = mix(-25, v.w + 25, if returning { p } else { 1.0 - p });
     let air = wave(v.t, 5.9) * 0.035 + wave(v.t, 12.4) * 0.046;
-    let y = ((if v.wide { 0.20 } else { 0.29 } + air) * v.horizon as f32).round() as i32;
-    let y = y.max(if v.wide { 16 } else { 8 });
+    let y = ((if v.wide() { 0.20 } else { 0.29 } + air) * v.horizon as f32).round() as i32;
+    let y = y.max(if v.wide() { 16 } else { 8 });
     let act = if calm || v.t.rem_euclid(3.9) < 2.7 {
         Bird::Glide
     } else {
         Bird::Flap
     };
-    if returning || v.w < 230 || v.small {
+    if returning || v.w < 230 || v.small() {
         crate::folk::tern_small(f, act, v.t, x, y, !returning);
     } else {
         crate::folk::tern(f, act, v.t, x, y, true);
