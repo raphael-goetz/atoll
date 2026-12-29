@@ -125,9 +125,10 @@ pub(crate) fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
         .unwrap_or_else(|| panic!("missing control {id}"));
     let (name, data): (&str, Box<dyn Any>) = match value {
         Some(value) => (
-            if ["-type", "-kind", "tern-model", "tern-draft"]
-                .iter()
-                .any(|end| id.ends_with(end))
+            if id.starts_with("role-where-")
+                || ["-type", "-kind", "tern-model", "tern-draft"]
+                    .iter()
+                    .any(|end| id.ends_with(end))
                 || [
                     "ce-appearance",
                     "ce-mob",
