@@ -40,10 +40,13 @@ Check CI separately on the public revision.
 - **Moderation with one question**. A kick, a mute and a ban are one dialog each. A mute can cover every chat,
   and the player reads where, how long and why. Bans and mutes have a list with a way back. Messages, reports
   and appeals share one inbox. [Moderation](guide/moderation.md).
-- **A landing page, not online**. `cargo xtask site` draws a page with pictures of Studio, the measurements
-  and a press kit. With `--publish` it checks the operator's details, adds the imprint and the privacy notice
-  in English and German, and writes a zip file for any static host. [The landing page](development/site.md).
-- **23 new pages in the guide**, each about one job. [Contents](SUMMARY.md).
+- **A landing page, not online**. `cargo xtask site` builds a page with a moving block world, small demos to
+  try, the measurements and a press kit. With `--publish` it checks the operator's details, adds the imprint
+  and the privacy notice in English and German, and writes a zip file for any static host.
+  [The landing page](development/site.md).
+- **The guide as part of the page**. The same command turns the guide into 41 web pages with a start page
+  and a search that runs in the browser. Without WebAssembly the pages still show the whole text.
+- **30 new pages in the guide**, each about one job. [Contents](SUMMARY.md).
 - **Example game**. The scaffolder creates a map, game code, assets and bots that exercise both a win and a
   loss. Bots played consecutive rounds. Visuals and audio still need a real client check. See the
   [example walkthrough](guide/ghost-house.md).
@@ -54,7 +57,7 @@ Check CI separately on the public revision.
   lobby, and rounds in progress can finish. `game.get` shows the development server and the live one side by
   side. A development game that went to sleep is started again by the next player who joins its waiting room.
   Players who wait read what they are waiting for, in English or German, and keep the resource pack they have
-  already loaded. [Let players in](guide/make-a-game.md#let-players-in).
+  already loaded. [Let players in](guide/open-a-game.md).
 - **A lobby on a map of its own**. A lobby can run a reviewed map with its lighting. `lobby.scaffold` prepares
   the map and a draft. The plan names the affected lobby groups. Players see the changes after publication.
   [Lead players to a game](guide/lobby.md).
@@ -67,7 +70,7 @@ Check CI separately on the public revision.
   hurt whom, keep somebody alive at the last hit and let them watch. It hears of clicks, hits, falls and item
   use. Each of these is a grant that the game's manifest has to ask for, with a limit for each tick. Older
   components run unchanged. [Give players something to
-  do](guide/make-a-game.md#give-players-something-to-do). [Limits of a match](architecture/game-host.md).
+  do](guide/game-rules.md#give-players-something-to-do). [Limits of a match](architecture/game-host.md).
 - **More room for servers on one machine**. `atoll up` measures the machine now: all processor threads and
   70% of the memory count for planning, at least enough for a lobby, two games and the replacement of one of
   them. Until now every machine had the same 2.3 GB, so a lobby could no longer be updated once two games ran
@@ -190,7 +193,7 @@ Check CI separately on the public revision.
   production and deleting one need a staff member's confirmation. `secret.list` shows which running
   servers still hold an old value, and the servers' logs mask exact values. `token.rotate` replaces the
   bearer of a node or an API client without a new registration. The
-  [guide](guide/make-a-game.md#give-a-game-a-service-secret) shows the whole way. Checked by tests only; no
+  [guide](guide/game-rules.md#give-a-game-a-service-secret) shows the whole way. Checked by tests only; no
   bundled game uses a secret. [Limits](#other-limits-and-follow-ups).
 - **A way back after an upgrade that changes a world (97, part)**. When a new server version rewrites a
   world so that the old version cannot read it, the node keeps the world's last checkpoint from before.
@@ -295,7 +298,7 @@ Check CI separately on the public revision.
   first, and a rollback returned to the first. A game whose hill is out of reach failed at
   playability and could not be published. A Ring game was made, tested and deployed in the browser
   alone. A fault found on the way is fixed: an arena map with more than 100 objects never reached
-  its server. The [guide](guide/make-a-game.md) has the commands and the
+  its server. The [guide](guide/open-a-game.md#on-the-command-line) has the commands and the
   [game host page](architecture/game-host.md) the limits of a test.
   [Limits](#other-limits-and-follow-ups).
 - **Tern drafts mobs, checks drafts and can be cancelled (96)**. In the Draft mode of
