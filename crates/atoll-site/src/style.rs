@@ -64,8 +64,8 @@ pub(crate) const CSS: &str = r#"
 .scene:has(.figure) { margin-top:120px }
 
 /* The first picture crosses the viewport, fading into the title. */
-.intro { text-align:center; position:relative; z-index:2; padding-top:40px; pointer-events:none }
-.intro :is(a,button) { pointer-events:auto }
+.opening { display:flex; flex-direction:column; min-height:calc(clamp(640px,100svh,1100px) - var(--layout-bar)) }
+.intro { text-align:center; position:relative; z-index:2; padding-top:clamp(8px,25svh - 184px,96px) }
 .intro h1 { text-wrap:initial }
 .site .welcome .note { max-inline-size:none }
 .intro .promise { display:block }
@@ -75,11 +75,11 @@ pub(crate) const CSS: &str = r#"
 .welcome .actions { justify-content:center; gap:16px }
 .welcome .ui-btn { min-width:152px; min-height:52px }
 .site .welcome .ui-game-frame { --game-depth:4px; min-height:56px }
-.stage { position:relative; margin-top:-80px }
-.stage .hero { height:570px; mask-image:linear-gradient(transparent 16%,var(--canvas) 34% 84%,transparent) }
-.playback { position:absolute; top:104px; right:max(24px,50% - 560px); display:flex; gap:8px }
+.stage { position:relative; flex:1 0 240px; margin-top:-44px }
+.site .stage .hero { position:absolute; inset:auto 0 0; height:min(100%,var(--sky,570px)); mask-image:linear-gradient(transparent 6%,var(--canvas) 18% 84%,transparent) }
+.playback { position:absolute; z-index:1; bottom:60px; right:max(24px,50% - 560px); display:flex; gap:8px }
 .site [aria-pressed=false] .waves,.site [aria-pressed=true] .mute { display:none }
-.selector { position:absolute; inset:auto 0 16px; display:grid; justify-items:center; text-align:center; gap:4px }
+.selector { position:absolute; inset:auto 0 0; display:grid; justify-items:center; text-align:center; gap:4px }
 .site .belt { display:flex; background:var(--scrim); padding:4px; width:min(368px,100% - 16px) }
 .belt .ui-item-slot { --slot-size:60px; flex:1; aspect-ratio:1; height:auto; background:var(--scrim); border-color:var(--edge) }
 .belt :is(input,button) { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; pointer-events:auto }
@@ -90,23 +90,27 @@ pub(crate) const CSS: &str = r#"
 }
 .belt .ui-item-slot:focus-within { outline:2px solid var(--focus)!important; outline-offset:4px!important; z-index:2 }
 .tip { display:none }
-.captions strong { position:absolute; inset:auto 0 calc(100% + 8px); font:400 1.875rem/1 var(--font-display); color:var(--text); text-shadow:var(--shadow-pixel-text) }
-.site .captions a { display:inline-flex; gap:8px; align-items:center; min-height:44px; padding:0 12px; background:var(--scrim); color:var(--text); font-size:.875rem; text-decoration:none }
+.captions strong { position:absolute; inset:auto 0 calc(100% + 8px); font:400 1.875rem/1 var(--font-display); color:var(--text); text-shadow:3px 3px var(--canvas) }
+.site .captions a { display:flex; gap:8px; align-items:center; min-height:44px; padding:0 12px; background:var(--scrim); color:var(--text); font-size:.875rem; text-decoration:none }
 .captions a:hover { text-decoration:underline }
 [data-picture]:not(:first-child),[data-caption]:not(:first-child) { display:none }
 @supports selector(:has(input:checked)) {
   .site [data-picture],.site [data-caption] { display:none }
 }
+@media (height < 1020px) { .stage { --sky:480px } }
 @media (height < 900px) {
-  .stage .hero { height:450px }
+  .stage { --sky:450px }
   .intro { padding-top:16px }
   .welcome { margin-top:12px; gap:12px }
 }
-@media (height < 760px) {
-  .stage .hero { height:420px }
+@media (height < 850px) { .stage { --sky:420px } }
+@media (height < 780px) {
+  .stage { --sky:360px }
   .intro { padding-top:8px }
   .welcome { margin-top:8px; gap:8px }
 }
+
+@media (height < 710px) { .stage { --sky:300px } }
 
 /* Alternating editorial rows share an edge with the header and footer. */
 .site .pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:center; gap:80px }
@@ -277,17 +281,17 @@ pub(crate) const CSS: &str = r#"
   .site .ui-stats-band dd { font-size:3.125rem }
   .topbar .links,.site .figure { display:none }
   .topbar .wide { grid-template-columns:1fr auto; gap:8px }
-  .stage .hero { height:300px }
+  .stage { --sky:300px; margin-top:-20px; flex-basis:204px }
+  .intro { margin-block:auto }
+  @media (height >= 800px) { .stage { --sky:360px } }
+  @media (height >= 960px) { .stage { --sky:480px } }
   .site .scene:has(.figure) { margin-top:0 }
-  .stage { margin-top:-36px }
   .intro { padding-top:28px }
   .welcome { margin-top:16px; gap:16px }
   .site .welcome p:first-child { font-size:1.0625rem; line-height:1.65 }
   .welcome .actions { gap:8px }
   .welcome .ui-btn { min-width:0; padding-inline:12px }
   .welcome .ui-game-frame { padding-inline:0 }
-  .playback { top:48px }
-  .selector { bottom:0 }
   .site .pair,.site .legend { grid-template-columns:minmax(0,1fr); gap:24px }
   .pair>.story { display:contents }
   .pair>.story>.ui-reveal { order:-3 }
@@ -300,6 +304,15 @@ pub(crate) const CSS: &str = r#"
   .site .ui-bento-card[data-wide] { grid-column:1 }
   .site #questions { margin-top:48px }
   .site .ui-footer { padding-block:48px }
+}
+@media (width < 40rem) {
+  .playback { bottom:160px }
+}
+@media (height < 760px) and (width <= 48rem) {
+  .intro { padding-top:8px }
+  .welcome { margin-top:8px; gap:8px }
+  .site .welcome p:first-child { font-size:1rem; line-height:1.5 }
+  .site .intro h1 { font-size:2.5rem }
 }
 @media (width <= 30rem) {
   .intro h1 span { display:block }
@@ -314,7 +327,7 @@ pub(crate) const CSS: &str = r#"
 @media (width < 22rem) {
   .site h1 { font-size:2.5rem }
   .welcome .ui-btn,.welcome .ui-game-face { --control-padding:8px; min-height:44px }
-  .welcome .explore { padding-inline:8px }
+  .welcome .explore { padding-inline:4px; gap:4px }
 }
 @media print {
   .site,.site * { background:Canvas!important; color:CanvasText!important }
