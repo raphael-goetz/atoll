@@ -24,6 +24,7 @@ pub(super) struct Controls {
     destinations: Vec<Destination>,
     swatches: Vec<(String, i32, Element)>,
     buttons: Vec<(usize, Element)>,
+    radios: Vec<(usize, HtmlInputElement)>,
     hover: i32,
     focused: i32,
 }
@@ -223,15 +224,18 @@ fn say(host: &Rc<Host>, el: Element) -> Result<()> {
     })
 }
 
-fn show(p: &mut Player, index: usize, calm: bool) -> Result<()> {
+fn show(p: &mut Player, index: usize) -> Result<()> {
     for v in p.views.iter_mut().filter(|v| v.stage) {
         v.select(index);
+        v.element.set_attribute("data-view", SCENES[index])?;
         if let Some(group) = v.element.closest("[data-stage-group]")? {
             group.set_attribute("data-now", SCENES[index])?;
         }
-        if calm && let Some(img) = v.element.query_selector("img.still")? {
-            img.set_attribute("src", &format!("voyage/{}-hero.png", SCENES[index]))?;
-        }
+    }
+    // CSS uses the checked radio to choose a still before the first frame,
+    // after a failed draw and when a visitor switches to reduced motion.
+    for (n, radio) in &p.controls.radios {
+        radio.set_checked(*n == index);
     }
     for (n, el) in &p.controls.buttons {
         pressed(el, *n == index)?;
@@ -250,8 +254,20 @@ fn stage(host: &Rc<Host>, root: &Element) -> Result<()> {
             .controls
             .buttons
             .push((i, el.clone()));
-        let calm = host.calm.clone();
-        host.listen(&el, "click", move |p, _| show(p, i, calm.matches()))
+        host.listen(&el, "click", move |p, _| show(p, i))
+    })?;
+    let mut checked = None;
+    each(root, "[data-stage-group] input[name=picture]", |el| {
+        let radio: HtmlInputElement = el.clone().dyn_into()?;
+        let name = radio.value();
+        if let Some(i) = SCENES.iter().position(|&s| s == name) {
+            if radio.checked() {
+                checked = Some(Subject::Scene(i));
+            }
+            host.player.borrow_mut().controls.radios.push((i, radio));
+            host.listen(&el, "change", move |p, _| show(p, i))?;
+        }
+        Ok(())
     })?;
     let initial = host
         .player
@@ -260,10 +276,9 @@ fn stage(host: &Rc<Host>, root: &Element) -> Result<()> {
         .iter()
         .find(|v| v.stage)
         .map(|v| v.subject);
-    if let Some(Subject::Scene(i)) = initial {
-        show(&mut host.player.borrow_mut(), i, false)?;
+    if let Some(Subject::Scene(i)) = checked.or(initial) {
+        show(&mut host.player.borrow_mut(), i)?;
     }
-    let calm = host.calm.clone();
     host.listen(&host.doc, "keydown", move |p, e| {
         let key: KeyboardEvent = e.dyn_into()?;
         if modified(&key)
@@ -284,7 +299,7 @@ fn stage(host: &Rc<Host>, root: &Element) -> Result<()> {
             && let Some(&(index, _)) = p.controls.buttons.get(n - 1)
         {
             key.prevent_default();
-            show(p, index, calm.matches())?;
+            show(p, index)?;
         }
         Ok(())
     })
@@ -332,31 +347,49 @@ fn pointer(host: &Rc<Host>, element: &HtmlElement, index: usize) -> Result<()> {
         "pointercancel",
         "pointerleave",
     ] {
-        host.listen(element,event,move |p,e:Event| {
-            let e:PointerEvent=e.dyn_into()?;
-            if !e.is_primary() {return Ok(());}
-            let v=&mut p.views[index];
-            match event {
-                "pointercancel"=>{v.pointer=Default::default();return Ok(());}
-                "pointerleave"=>{if !v.pointer.down {v.pointer.point=None;}return Ok(());}
-                "pointerup"=>{v.pointer.down=false;return Ok(());}
-                "pointerdown" if e.button()!=0=>return Ok(()),
-                _=>{}
-            }
-            if let Some(target)=e.target().and_then(|e|e.dyn_into::<Element>().ok())
-                && target.closest("button:not([data-paint]),a,input,select,textarea,summary,label,[contenteditable]")?.is_some() {
+        host.listen(element, event, move |p, e: Event| {
+            let e: PointerEvent = e.dyn_into()?;
+            if !e.is_primary() {
                 return Ok(());
             }
-            let rect=v.element.get_bounding_client_rect();
-            let x=f64::from(e.client_x()-v.element.client_left())-rect.left();
-            let y=f64::from(e.client_y()-v.element.client_top())-rect.top();
-            if v.grid.scale>0.0 {v.pointer.point=Some(v.grid.point(x,y));}
-            if event=="pointerdown" {
-                v.pointer.down=true;
-                v.pointer.tap=true;
+            let v = &mut p.views[index];
+            match event {
+                "pointercancel" => {
+                    v.pointer = Default::default();
+                    return Ok(());
+                }
+                "pointerleave" => {
+                    if !v.pointer.down && !v.pointer.tap {
+                        v.pointer.point = None;
+                    }
+                    return Ok(());
+                }
+                "pointerup" => {
+                    v.pointer.down = false;
+                    return Ok(());
+                }
+                "pointerdown" if e.button() != 0 => return Ok(()),
+                _ => {}
+            }
+            const OTHER_CONTROLS: &str =
+                "button:not([data-paint]),a,input,select,textarea,summary,label,[contenteditable]";
+            if let Some(target) = e.target().and_then(|e| e.dyn_into::<Element>().ok())
+                && target.closest(OTHER_CONTROLS)?.is_some()
+            {
+                return Ok(());
+            }
+            let rect = v.element.get_bounding_client_rect();
+            let x = f64::from(e.client_x() - v.element.client_left()) - rect.left();
+            let y = f64::from(e.client_y() - v.element.client_top()) - rect.top();
+            // The very first tap may be what wins an unmeasured box a slot.
+            // Convert it into scene pixels only after fitting that box.
+            v.pointer.point = Some((x, y));
+            if event == "pointerdown" {
+                v.pointer.down = true;
+                v.pointer.tap = true;
                 // The browser still owns vertical touch scrolling. Pointer
                 // capture merely keeps a horizontal drag alive off the edge.
-                let _=v.element.set_pointer_capture(e.pointer_id());
+                let _ = v.element.set_pointer_capture(e.pointer_id());
             }
             Ok(())
         })?;
