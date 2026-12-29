@@ -93,9 +93,12 @@ pub(super) fn Mix(form: Form, path: String) -> Element {
 }
 
 #[component]
-fn Alternatives(form: Form, mut selected: Signal<usize>) -> Element {
+fn Alternatives(form: Form, mut selected: Signal<usize>, index: usize) -> Element {
     let mut body = form.body;
     let mut linking = use_signal(|| false);
+    let follow = use_callback(move |next: Option<usize>| {
+        selected.set(next.unwrap_or_else(|| index.saturating_sub(1)));
+    });
     let add = use_callback(move |source: Value| {
         let mut rows = body.peek().payload["variants"]
             .as_array()
@@ -127,7 +130,7 @@ fn Alternatives(form: Form, mut selected: Signal<usize>) -> Element {
     };
     rsx! {
         Group { title:"Recordings the game can choose",
-            Rows { form:form.clone(),path:"/variants",names:names(&at(&form,""),"/variants","Recording"),least:1,row }
+            Rows { form:form.clone(),path:"/variants",names:names(&at(&form,""),"/variants","Recording"),least:1,row,follow:(index,follow) }
             crate::library::AssetField { id:form.id("/variants/add"),label:"Add a recording",field:"/sound",inline_upload:true,value:Value::Null,
                 on_select:move |asset:Value|add.call(json!({"kind":"file","asset":asset})) }
             Button { label:"Link another sound",on_press:move |_|linking.set(true) }
@@ -186,7 +189,7 @@ fn Sound(page: Page) -> Element {
                 hint:"Use a translation key from the pack. Leave blank for no subtitle.",
                 on_edit:move |text:String|if text.is_empty(){body.write().remove("","subtitle")}else{body.write().set("/subtitle",json!(text))} }
             MoreOptions { form:form.clone(),paths:vec!["/variants".to_owned()],
-                Alternatives { form,selected }
+                Alternatives { form,selected,index }
             }
         }
     }

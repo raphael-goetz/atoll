@@ -360,11 +360,13 @@ async fn a_welcome_scene_adds_a_camera_move_and_starts_on_arrival() {
     select(&mut dom, "ce-scene-add", "camera");
     interact(&mut dom, "ce-cue-add", None);
     interact(&mut dom, &at("/tracks/1/cues/1/tick"), Some("3.25"));
+    interact(&mut dom, &format!("{}-up-1", at("/tracks")), None);
     interact(
         &mut dom,
-        &at("/tracks/1/cues/1/value/position/0"),
+        &at("/tracks/0/cues/1/value/position/0"),
         Some("-3"),
     );
+    interact(&mut dom, &format!("{}-down-0", at("/tracks")), None);
     interact(&mut dom, "ce-track-0", None);
     select(&mut dom, &at("/starts/arrival"), "always");
     saved(&mut dom, "the skippable arrival scene", |html| {
@@ -432,12 +434,19 @@ async fn changing_one_volume_keeps_the_rest_of_a_hand_written_sound() {
         html.contains("Recording 1 of 2")
     })
     .await;
-    drop(dom);
     expected["variants"][0]["volume"] = json!(0.29);
     assert_eq!(desk.made("atoll.sound").await["payload"], expected);
     let drafts = desk.drafts().await;
     assert_eq!(drafts[0]["changes"].as_array().unwrap().len(), 1);
     assert_eq!(drafts[0]["edit_version"], 2);
+    interact(&mut dom, &format!("{}-down-0", at("/variants")), None);
+    saved(&mut dom, "the same recording in second place", |html| {
+        html.contains("Recording 2 of 2") && html.contains(&at("/variants/1/volume"))
+    })
+    .await;
+    drop(dom);
+    expected["variants"].as_array_mut().unwrap().swap(0, 1);
+    assert_eq!(desk.made("atoll.sound").await["payload"], expected);
     desk.server.abort();
 }
 

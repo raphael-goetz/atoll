@@ -200,8 +200,11 @@ fn AddTrack(form: Form, mut cursor: Cursor) -> Element {
 }
 
 #[component]
-fn Order(form: Form, mut cursor: Cursor) -> Element {
+fn Order(form: Form, mut cursor: Cursor, t: usize, c: usize) -> Element {
     let tracks = at(&form, "/tracks");
+    let follow = use_callback(move |next: Option<usize>| {
+        cursor.set(next.map_or((t.saturating_sub(1), 0), |index| (index, c)));
+    });
     let labels = rows(&tracks)
         .iter()
         .enumerate()
@@ -217,7 +220,7 @@ fn Order(form: Form, mut cursor: Cursor) -> Element {
     rsx! {
         Group { title:"Track order",
             p { class:"ui-field-help","When two things happen at the same time, the top track goes first." }
-            Rows { form,path:"/tracks",names:labels,row,least:1 }
+            Rows { form,path:"/tracks",names:labels,row,least:1,follow:(t,follow) }
         }
     }
 }
@@ -249,7 +252,7 @@ fn Scene(page: Page) -> Element {
             AddTrack { form:form.clone(),cursor }
             MoreOptions { form:form.clone(),paths:paths(KIND.more),
                 starts::Starts { form:form.clone() }
-                Order { form,cursor }
+                Order { form,cursor,t,c }
             }
         }
     }
