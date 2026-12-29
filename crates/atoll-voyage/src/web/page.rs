@@ -67,50 +67,59 @@ pub(super) fn copies(
         status.set_attribute("role", "status")?;
         status.set_attribute("aria-atomic", "true")?;
         let window = window.clone();
-        let latest = Rc::new(Cell::new(0_u32));
+        // Keep one pair of callbacks for the life of each button. Wait for
+        // the browser's answer before accepting a second clipboard write.
+        let pending = Rc::new(Cell::new(false));
+        let timer = Rc::new(Cell::new(None));
+        let clear = status.clone();
+        let clear = Closure::<dyn FnMut()>::new(move || clear.set_text_content(None));
+        let (busy, done) = (pending.clone(), status.clone());
+        let (clock, handle) = (window.clone(), timer.clone());
+        let success = Closure::<dyn FnMut(JsValue)>::new(move |_| {
+            busy.set(false);
+            if code_card {
+                done.set_text_content(Some("Copied"));
+                handle.set(
+                    clock
+                        .set_timeout_with_callback_and_timeout_and_arguments_0(
+                            clear.as_ref().unchecked_ref(),
+                            2000,
+                        )
+                        .ok(),
+                );
+            } else {
+                done.set_text_content(Some("Copied."));
+            }
+        });
+        let (busy, command, rejected) = (pending.clone(), source.clone(), status.clone());
+        let failure = Closure::<dyn FnMut(JsValue)>::new(move |_| {
+            busy.set(false);
+            select_command(&command, &rejected);
+        });
         listen(&button, "click", move || {
+            if pending.get() {
+                return Ok(());
+            }
             let Some(text) = source.text_content() else {
                 return Ok(());
             };
-            // A second click supersedes both an outstanding write and its
-            // delayed feedback. Keep indentation in multi-line code cards.
-            let turn = latest.get().wrapping_add(1);
-            latest.set(turn);
+            if let Some(id) = timer.take() {
+                window.clear_timeout_with_handle(id);
+            }
             status.set_text_content(None);
             let clipboard = window.navigator().clipboard();
             if clipboard.is_undefined() || clipboard.is_null() {
                 select_command(&source, &status);
-                return Ok(());
-            }
-            let write = clipboard.write_text(if code_card {
-                text.trim_end_matches('\n')
             } else {
-                text.trim()
-            });
-            let (source, status) = (source.clone(), status.clone());
-            let (window, latest) = (window.clone(), latest.clone());
-            js_sys::futures::spawn_local(async move {
-                let copied = write.await.is_ok();
-                if latest.get() != turn {
-                    return;
-                }
-                if !copied {
-                    select_command(&source, &status);
-                } else if code_card {
-                    status.set_text_content(Some("Copied"));
-                    let clear = Closure::once_into_js(move || {
-                        if latest.get() == turn {
-                            status.set_text_content(None);
-                        }
-                    });
-                    let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-                        clear.unchecked_ref(),
-                        2000,
-                    );
+                pending.set(true);
+                // Preserve indentation in code copied into an editor.
+                let text = if code_card {
+                    text.trim_end_matches('\n')
                 } else {
-                    status.set_text_content(Some("Copied."));
-                }
-            });
+                    text.trim()
+                };
+                let _ = clipboard.write_text(text).then2(&success, &failure);
+            }
             Ok(())
         })
     })
