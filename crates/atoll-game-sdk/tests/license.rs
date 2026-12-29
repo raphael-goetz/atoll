@@ -28,16 +28,50 @@ const PERMISSIVE: [&str; 10] = [
     "Zlib",
 ];
 
-/// Whether an SPDX expression can be satisfied with permissive licenses only:
-/// an `OR` needs one permissive side, an `AND` needs all.
+/// Check the SPDX subset used by the SDK. AND binds more tightly than OR.
+/// Consume both operands even when the first one decides the result.
 fn permissive(expression: &str) -> bool {
-    let normalized = expression.replace('/', " OR ").replace(['(', ')'], " ");
-    normalized.split(" OR ").any(|alternative| {
-        alternative
-            .split(" AND ")
-            .map(|term| term.split_whitespace().collect::<Vec<_>>().join(" "))
-            .all(|term| PERMISSIVE.contains(&term.as_str()))
-    })
+    let normalized = expression
+        .replace('/', " OR ")
+        .replace('(', " ( ")
+        .replace(')', " ) ");
+    let mut tokens = normalized.split_whitespace().peekable();
+    alternatives(&mut tokens) == Some(true) && tokens.next().is_none()
+}
+
+type Tokens<'a> = std::iter::Peekable<std::str::SplitWhitespace<'a>>;
+
+fn alternatives(tokens: &mut Tokens<'_>) -> Option<bool> {
+    let mut allowed = conjunction(tokens)?;
+    while tokens.next_if_eq(&"OR").is_some() {
+        allowed |= conjunction(tokens)?;
+    }
+    Some(allowed)
+}
+
+fn conjunction(tokens: &mut Tokens<'_>) -> Option<bool> {
+    let mut allowed = term(tokens)?;
+    while tokens.next_if_eq(&"AND").is_some() {
+        allowed &= term(tokens)?;
+    }
+    Some(allowed)
+}
+
+fn term(tokens: &mut Tokens<'_>) -> Option<bool> {
+    match tokens.next()? {
+        "(" => {
+            let allowed = alternatives(tokens)?;
+            tokens.next_if_eq(&")")?;
+            Some(allowed)
+        }
+        ")" | "AND" | "OR" | "WITH" => None,
+        license if tokens.next_if_eq(&"WITH").is_some() => {
+            let exception =
+                tokens.next_if(|word| !matches!(*word, "(" | ")" | "AND" | "OR" | "WITH"))?;
+            Some(PERMISSIVE.contains(&format!("{license} WITH {exception}").as_str()))
+        }
+        license => Some(PERMISSIVE.contains(&license)),
+    }
 }
 
 #[test]
@@ -47,6 +81,15 @@ fn the_expression_check_rejects_copyleft() {
         "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
     ));
     assert!(permissive("(MIT OR Apache-2.0) AND Unicode-3.0"));
+    assert!(permissive("MIT/Apache-2.0"));
+    assert!(permissive("MIT OR GPL-3.0-only AND LGPL-2.1-only"));
+    assert!(permissive("MIT AND (GPL-3.0-only OR (ISC AND Zlib))"));
+    assert!(!permissive("(MIT OR Apache-2.0) AND GPL-3.0-only"));
+    assert!(!permissive("GPL-3.0-only AND (BSD-2-Clause OR MIT)"));
+    assert!(!permissive("MIT OR (Apache-2.0 AND ISC"));
+    assert!(!permissive("MIT OR"));
+    assert!(!permissive("MIT OR GPL-3.0-only WITH )"));
+    assert!(!permissive("MIT WITH unknown-exception"));
     assert!(permissive("GPL-3.0-only OR MIT"));
     assert!(!permissive("GPL-3.0-only"));
     assert!(!permissive("MIT AND LGPL-2.1-or-later"));
