@@ -1,6 +1,13 @@
+use std::{borrow::Cow, io::Cursor};
+
 use pumpkin_data::packet::{
     PacketId,
     clientbound::{config, login},
+};
+use pumpkin_nbt::{
+    Error as NbtError,
+    deserializer::{NbtDataSource, NbtReadHelperJava},
+    tag::NbtTag,
 };
 use pumpkin_protocol::{
     Property,
@@ -10,7 +17,7 @@ use pumpkin_protocol::{
 use pumpkin_util::text::TextComponent;
 use uuid::Uuid;
 
-use crate::{CURRENT_MC_VERSION, WireError, decode, packs, play::component, read_varint};
+use crate::{WireError, decode, packs, play::component, read_varint};
 
 /// Server responses during offline login.
 #[derive(Debug, PartialEq, Eq)]
@@ -78,6 +85,34 @@ fn count(input: &mut &[u8]) -> Result<usize, WireError> {
     usize::try_from(read_varint(input)?).map_err(|_| WireError::Invalid("negative list length"))
 }
 
+// Pumpkin lets an unexpected EOF stand in for a compound's end tag. A framed
+// registry must include every end tag, even when the last child ends in zero.
+struct RegistryNbt<'a>(Cursor<&'a [u8]>);
+
+impl<'a> NbtDataSource<'a> for RegistryNbt<'a> {
+    fn read_u8(&mut self) -> Result<u8, NbtError> {
+        self.0
+            .read_u8()
+            .map_err(|_| NbtError::Incomplete(std::io::Error::other("missing registry NBT byte")))
+    }
+
+    fn read_bytes(&mut self, buf: &mut [u8]) -> Result<(), NbtError> {
+        self.0.read_bytes(buf)
+    }
+
+    fn seek_relative(&mut self, offset: i64) -> Result<(), NbtError> {
+        NbtDataSource::seek_relative(&mut self.0, offset)
+    }
+
+    fn read_string(&mut self, len: usize) -> Result<Cow<'a, str>, NbtError> {
+        self.0.read_string(len)
+    }
+
+    fn read_byte_array(&mut self, len: usize) -> Result<Cow<'a, [i8]>, NbtError> {
+        self.0.read_byte_array(len)
+    }
+}
+
 /// Configuration packets needed to enter play on an offline Java server.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ConfigPacket {
@@ -125,13 +160,14 @@ pub fn decode_config(mut input: &[u8]) -> Result<ConfigPacket, WireError> {
             let _registry = input.get_str_borrowed().map_err(WireError::codec)?;
             for _ in 0..count(&mut input)? {
                 let _entry = input.get_str_borrowed().map_err(WireError::codec)?;
-                if input.get_bool().map_err(WireError::codec)?
-                    && input
-                        .get_nbt(&CURRENT_MC_VERSION)
-                        .map_err(WireError::codec)?
-                        .is_none()
-                {
-                    return Err(WireError::Invalid("missing registry data"));
+                if input.get_bool().map_err(WireError::codec)? {
+                    let mut source = RegistryNbt(Cursor::new(input));
+                    let tag = NbtTag::deserialize(&mut NbtReadHelperJava::new(&mut source))
+                        .map_err(WireError::codec)?;
+                    if matches!(tag, NbtTag::End) {
+                        return Err(WireError::Invalid("missing registry data"));
+                    }
+                    input = &input[source.0.position() as usize..];
                 }
             }
             ConfigPacket::RegistryData
@@ -215,6 +251,10 @@ mod tests {
         assert!(decode_config(&packet).is_err());
         packet.push(1);
         assert!(decode_config(&packet).is_err());
+        packet.extend([10, 10, 0, 0, 0]); // only the nested compound has ended
+        assert!(decode_config(&packet).is_err());
+        packet.push(0);
+        assert_eq!(decode_config(&packet)?, ConfigPacket::RegistryData);
         Ok(())
     }
 

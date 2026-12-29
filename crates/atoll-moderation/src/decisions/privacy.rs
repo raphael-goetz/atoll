@@ -428,7 +428,10 @@ fn eligible(
                     && !crate::appeals::for_sanction(tx, key.0, key.1)?
                         .iter()
                         .any(|a| {
-                            a.pending() || a.verdict.as_ref().is_some_and(|v| v.decided_at > cutoff)
+                            // A legacy direct lift left no terms for an appeal
+                            // verdict. It must not extend sanction retention.
+                            (a.pending() && current(&row.value).is_some())
+                                || a.verdict.as_ref().is_some_and(|v| v.decided_at > cutoff)
                         })
             }
             Protection::Pending => current(&row.value).is_none_or(|r| !mandatory(&r, now)),

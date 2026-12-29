@@ -634,18 +634,24 @@ async fn answer_appeal(another_pending: bool) {
     let (case, sanction) = ban_for_appeal(&job, another_pending).await;
     file_in_game(&job, sanction, "It was my brother");
     job.host.applied();
+    if !another_pending {
+        // The case can load even when the first workspace refresh is busy.
+        job.host.refuse(&["network.join"]);
+    }
     let mut dom = job.show(
         &job.host.owner,
         &format!("/support?network={}&case={case}", job.network),
     );
-    // Two people share this work, so one can say that they are on it.
+    // The menu is visible even while disconnected. Its trigger becomes
+    // available when the workspace can accept changes.
     settle(&mut dom, "the appeal and its answers", |html| {
-        html.contains("report-actions")
+        ready(html, "report-actions-trigger")
             && html.contains("It was my brother")
             && html.contains(">Keep the ban<")
             && html.contains(">Take back the ban<")
     })
     .await;
+    assert!(job.host.busy.lock().unwrap().is_empty());
     interact(&mut dom, "appeal-outcome", Some("uphold"));
     let form = dioxus::ssr::render(&dom);
     assert!(!form.contains("appeal-allow-another") && !form.contains("with the code"));

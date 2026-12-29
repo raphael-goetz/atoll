@@ -122,8 +122,9 @@ service account, which is excluded and can never decide.
 An owner may take back a decision of their own
 ([Staff directory](cases.md#staff-directory)), but not while an appeal against
 it is pending. To lift a contested sanction, another moderator must decide
-the appeal. A separate revocation is refused. If an earlier version allowed
-a separate revocation, review the case history before deciding the appeal.
+the appeal. If an earlier cleanup deleted the case, nobody can claim it.
+Independent staff can then use `sanction.revoke` with the usual grants.
+This lifts the sanction without recording an appeal verdict.
 
 A reduction or lift is an ordinary `sanction.reduce` or `sanction.revoke`
 decision in the same transaction. It appends to the sanction history and
@@ -152,9 +153,11 @@ is registered as the `appeals` source of the
 | Pending appeal | Until decision or appellant erasure | Closed by a decision or settled by erasure |
 | Decided appeal with statement and response | `audit` days from the decision | Deleted with its index entry |
 
-Routine cleanup keeps the sanction while the appeal is pending and
-through the retention period for its verdict. An upgrade cannot recover
-records already deleted by an earlier cleanup.
+Routine cleanup keeps the sanction while the appeal can still be decided
+and through the retention period for its verdict. A separate revocation
+leaves no restriction to review. The revoked sanction follows its ordinary
+retention period even if the appeal still shows as pending. The appeal
+record follows the rules above.
 
 Erasing an appellant settles any pending appeal and closes its case in the
 same transaction. This leaves enforcement unchanged. The appeal and index

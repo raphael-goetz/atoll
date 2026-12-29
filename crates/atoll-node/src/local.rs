@@ -409,6 +409,19 @@ impl Processes {
         for key in finished {
             self.helpers.remove(&key);
         }
+        // After reconciliation a directory without a launch has no writer.
+        // Forget it only on a confirmed empty listing. A failed read retries.
+        if !self.restored {
+            self.pending_results.retain(|id, dir| {
+                self.result_sources.contains_key(id)
+                    || !matches!(
+                        crate::outbox::in_directory(dir, |path| Ok(fs::read_dir(path)?
+                            .next()
+                            .is_none())),
+                        Ok(true)
+                    )
+            });
+        }
         Ok(())
     }
 
@@ -811,7 +824,9 @@ mod tests {
         assert_eq!(p.result_outboxes().len(), 1);
         p.finish_restore()?;
         drop((p, lease));
-        let (p, _lease) = Processes::open(root.path(), "control", &config)?;
+        let (mut p, _lease) = Processes::open(root.path(), "control", &config)?;
+        p.reap()?;
+        assert_eq!(p.result_outboxes().len(), 1);
         crate::outbox::drain(
             &p.result_outboxes(),
             |instance, generation, rows| async move {
@@ -824,6 +839,9 @@ mod tests {
         )
         .await?;
         assert!(!file.exists());
+        p.reap()?;
+        assert!(p.result_outboxes().is_empty());
+        assert!(dir.is_dir());
         Ok(())
     }
 

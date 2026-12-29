@@ -319,9 +319,14 @@ pub(super) fn use_refresh(
                 let allowed =
                     network.is_some() && crate::insights::offers(&catalog.peek(), "network.join");
                 if join.due(allowed) {
-                    let address = client
-                        .read::<JoinAddress>("network.join", &serde_json::json!({}))
-                        .await;
+                    // This read also gates changes while the page opens. It
+                    // competes with the page's own reads for the same slots.
+                    let address = reads::patient(async || {
+                        client
+                            .read::<JoinAddress>("network.join", &serde_json::json!({}))
+                            .await
+                    })
+                    .await;
                     match address {
                         Ok(response) => {
                             if live.peek().join.as_ref() != Some(&response.output) {

@@ -129,6 +129,9 @@ pub(super) fn Answer(
 ) -> Element {
     let length = value.encode_utf16().count();
     let locked = suspended || blocked.is_some();
+    // A claim can change while we type. Keep the draft editable so it can
+    // be cleared, but never let a blocked conversation send it.
+    let disabled = suspended || (blocked.is_some() && value.is_empty());
     let can_send = !pending && !locked && length <= LIMIT && !value.trim().is_empty();
     let draft = value.clone();
     let send = move |()| {
@@ -151,7 +154,7 @@ pub(super) fn Answer(
                 },
                 TextArea {
                     id: "support-reply", label: "Reply", value, rows: 2, max_length: LIMIT,
-                    counter: length >= 900, disabled: locked, read_only: pending, on_edit,
+                    counter: length >= 900, disabled, read_only: pending, on_edit,
                     placeholder: "Write a reply…", error,
                     hint: blocked.unwrap_or_else(|| "Enter sends. Shift+Enter adds a line.".into()),
                 }
@@ -175,6 +178,27 @@ mod tests {
     use atoll_moderation::support;
     use atoll_store::{Storage, Store};
     use atoll_types::{Scope, TicketId, Timestamp, players::PlayerRef};
+
+    #[test]
+    fn a_lost_claim_allows_clearing_the_draft_but_not_sending_it() {
+        use crate::route_tests::{interact, ready};
+        let mut dom = VirtualDom::new(|| {
+            let mut draft = use_signal(|| "Checking now".to_owned());
+            rsx! {
+                Answer { value: draft(), pending: false, suspended: false,
+                    blocked: "Another operator has this conversation".to_owned(),
+                    on_edit: move |text| draft.set(text), on_send: |_| {} }
+            }
+        });
+        dom.rebuild_in_place();
+        let page = dioxus::ssr::render(&dom);
+        assert!(ready(&page, "support-reply"));
+        assert!(!ready(&page, "support-reply-send"));
+        interact(&mut dom, "support-reply", Some(""));
+        let cleared = dioxus::ssr::render(&dom);
+        assert!(!cleared.contains("Checking now"));
+        assert!(!ready(&cleared, "support-reply"));
+    }
 
     #[test]
     fn reply_counter_uses_the_same_units_as_the_field_limit() {

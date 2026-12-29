@@ -178,12 +178,21 @@ mod tests {
         assert!(!cells[0].active);
         engine.shutdown().await?;
 
-        let engine = Engine::start(config).await?;
+        let engine = Engine::start(config.clone()).await?;
         assert!(install(&engine, Some(&pinned), None)?);
         let restored = engine.placed_blocks();
         assert_eq!(restored.len(), 1);
         assert!(restored[0].active);
         assert_eq!(restored[0].logical, cells[0].logical);
+        engine.load_chunk(0, 0, true).await?;
+        engine
+            .set_custom_blocks(vec![(at, None)])
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        engine.shutdown().await?;
+
+        let engine = Engine::start(config).await?;
+        assert!(!install(&engine, None, None)?);
         engine.shutdown().await?;
         Ok(())
     }

@@ -529,8 +529,10 @@ renames it into the instance's `data/results`. The node agent submits them with
 32 records and 176 KiB, and deletes each file once control stored it. If
 control refuses a report as invalid, the node submits its records one at a
 time and moves a record that is refused alone to `data/refused` with an error
-in its log. Other errors keep the files for the next tick; the remaining
-instances still report. The arena seals its instance ID and
+in its log. A backup can capture a round from an arena created after the
+store snapshot. If the restored node has no matching assignment, control
+refuses that round as invalid. Other errors keep the files for the next
+tick. The remaining instances still report. The arena seals its instance ID and
 generation into the record key, because match numbers start again in every
 server process. Control stores every record once under its key
 (`control.game_results`), so a resubmission after a lost response or a crash
