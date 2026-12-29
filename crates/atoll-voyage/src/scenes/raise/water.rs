@@ -23,7 +23,7 @@ pub(super) fn surface(f: &mut Frame, island: Island, cut: i32, time: f32) {
     let surge = peak * (1. - smooth(span(p, 0.24, 0.4)));
     let radius = (w as f32 * (0.25 + 0.23 * peak) * smooth(span(p, 0., 0.12))) as i32;
     if surge > 0. && radius > 0 {
-        let h = (w as f32 * 0.34 * surge).round() as i32;
+        let h = ((w as f32 * 0.34).max(2. * island.size as f32) * surge).round() as i32;
         dome(f, island, radius, h, t);
     }
     let pour = smooth(span(p, 0.24, 0.36)) * (1. - smooth(span(p, 0.56, 0.9)));
@@ -64,7 +64,7 @@ fn dome(f: &mut Frame, island: Island, radius: i32, height: i32, t: f32) {
     let cols = island.plan.columns();
     let y = island.water;
     let rows = ((height + s / 2) / s).max(1);
-    let mut rng = Rng::new(0x543a);
+    let gleam = ((wave(t, 3.2) + 1.) * 1.5).round() as i32;
     for col in 0..cols {
         let x = island.left() + col * s;
         if (x + s / 2 - island.x).abs() > radius {
@@ -74,23 +74,37 @@ fn dome(f: &mut Frame, island: Island, radius: i32, height: i32, t: f32) {
         let roof = y - rows.min(edge) * s;
         for yy in (roof..y).step_by(s as usize) {
             let surface = yy == roof;
-            let c = if surface && col < cols / 2 {
-                SKY_8
-            } else if surface {
-                BLUE_18
-            } else if rng.unit() > 0.5 {
-                BLUE_13
-            } else {
-                BLUE_15
+            // A slant of light refracts through successive square steps.
+            let depth = (yy - roof) / s;
+            let c = match (depth, col < cols / 2) {
+                (0, true) => SKY_8,
+                (0, false) => BLUE_18,
+                (1, true) => BLUE_18,
+                (_, true) | (1, false) => BLUE_15,
+                _ => BLUE_12,
             };
             f.rect(x, yy, s, s, c);
-            f.rect(x + s - 1, yy + 1, 1, s - 1, BLUE_11);
-            f.rect(x, yy + s - 1, s - 1, 1, BLUE_10);
+            f.rect(
+                x + s - 1,
+                yy + 1,
+                1,
+                s - 1,
+                if surface { BLUE_17 } else { BLUE_11 },
+            );
+            f.rect(
+                x,
+                yy + s - 1,
+                s - 1,
+                1,
+                if surface { BLUE_15 } else { BLUE_10 },
+            );
             if surface {
                 f.rect(x, yy, s, 2, TEAL_3 | GLOW);
                 f.rect(x, yy, s, 1, SKY_10 | GLOW);
                 if col == cols / 3 {
-                    f.rect(x + 1, yy + 1, s - 2, s / 2, WHITE_3 | GLOW);
+                    f.rect(x, yy + 1, s - 1, s / 2 + 1, SKY_10 | GLOW);
+                    f.rect(x + gleam / 2, yy + 1, s / 2, s / 2, WHITE_3 | GLOW);
+                    f.rect(x + s, yy + 1, s / 2, 2, SKY_10 | GLOW);
                     f.lamp(x + s / 2, yy, s * 2, 170);
                 }
                 if edge <= rows {
@@ -99,7 +113,15 @@ fn dome(f: &mut Frame, island: Island, radius: i32, height: i32, t: f32) {
                 }
             } else {
                 let v = ((wave(t + col as f32, 2.4) + 1.) * 1.5) as i32;
-                f.rect(x + 1, yy + v, s / 2, 1, BLUE_19);
+                let fleck = if col + depth == cols / 3 + 1 {
+                    SKY_9
+                } else {
+                    BLUE_19
+                };
+                f.rect(x + 1, yy + v, s / 2, 1, fleck);
+                if fleck == SKY_9 {
+                    f.rect(x + 2, yy + v + 1, 2, 2, SKY_10 | GLOW);
+                }
             }
         }
     }
@@ -132,20 +154,22 @@ fn falls(f: &mut Frame, island: Island, cut: i32, t: f32, amount: f32) {
         f.rect(x, start, 1, depth, SKY_10 | GLOW);
         f.rect(x + s - 1, start, 1, depth, BLUE_18);
         for lane in 0..3 {
-            let speed = 26. + 7. * lane as f32;
+            let speed = 26. + 7. * lane as f32 + 3. * n as f32;
             let shift = n as f32 * 3. + lane as f32 * 5.;
             let offset = (t * speed + shift).rem_euclid(17.) as i32;
             for dy in (offset..depth).step_by(17) {
                 f.rect(
                     x + lane * s / 3,
                     start + dy,
-                    1,
+                    if lane == 1 && s == 8 { 2 } else { 1 },
                     (depth - dy).min(2 + dy / 8),
                     SKY_10 | GLOW,
                 );
             }
         }
-        f.rect(x - 1, start, s + 2, 1, WHITE_3 | GLOW);
+        f.rect(x - 1, start, s + 2, 2, SKY_9 | GLOW);
+        f.rect(x - 1, start, s, 1, WHITE_3 | GLOW);
+        f.lamp(x + s / 2, start, s + 2, (150. * flow) as u8);
         froth(f, x + s / 2, y, s / 2 + 2, flow, t + n as f32);
         sea::shine(f, x + s / 2, y + 1, s / 2 + 1, cut - y - 1, SKY_9, t);
     }
@@ -156,28 +180,35 @@ fn froth(f: &mut Frame, x: i32, y: i32, width: i32, amount: f32, t: f32) {
     for _ in 0..width * 2 {
         let dx = rng.range(-width - 4, width + 5);
         let rise = (rng.unit() + t * 1.83).fract();
-        let h = (rng.unit() * 5. * amount * (4. * rise * (1. - rise))) as i32;
+        let h = (rng.unit() * 7. * amount * (4. * rise * (1. - rise))) as i32;
         let edge = dx.abs() > width - 4;
         let r = if edge { h } else { h / 2 };
         f.rect(x + dx, y - r, 2, r + 1, SKY_9 | GLOW);
-        f.rect(x + dx, y - r, 2, 1, WHITE_3 | GLOW);
+        f.rect(x + dx, y - r, 2, if r > 1 { 2 } else { 1 }, WHITE_3 | GLOW);
     }
 }
 
 fn jets(f: &mut Frame, island: Island, t: f32, burst: f32) {
     let mut rng = Rng::new(319);
     for dir in [-1, 1] {
-        for _ in 0..30 {
+        for i in 0..(island.width() / 3).clamp(9, 30) {
             let p = (t * (1. + rng.unit() * 0.7) + rng.unit()).fract();
             let peak = burst * (0.04 + rng.unit() * 0.33);
             let dx = island.width() as f32 * (0.34 + p * (0.12 + rng.unit() * 0.26));
             let dy = island.width() as f32 * peak * 4. * p * (1. - p);
             let xx = island.x + dir * dx.round() as i32;
             let yy = island.water - dy.round() as i32;
-            if p < 0.43 {
-                f.rect(xx, yy, 2, 2, SKY_9 | GLOW);
+            let r = if p < 0.45 || i % 4 == 0 { 2 } else { 1 };
+            f.rect(
+                xx,
+                yy,
+                r,
+                r,
+                if i % 3 == 0 { WHITE_3 } else { SKY_9 } | GLOW,
+            );
+            if r == 2 {
+                f.set(xx, yy, WHITE_3 | GLOW);
             }
-            f.set(xx, yy, WHITE_3 | GLOW);
         }
     }
 }

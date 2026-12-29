@@ -47,8 +47,8 @@ pub(super) fn paint(f: &mut Frame, island: Island, t: f32) {
         .flat_map(|r| r.bytes())
         .filter(|&b| b != b' ')
         .count();
-    let progress = smooth(span(island.phase, 0.55, 0.81));
-    let shown = (count as f32 * progress).round() as usize;
+    let progress = count as f32 * smooth(span(island.phase, 0.60, 0.81));
+    let shown = progress as usize;
     let look = Look {
         time: t,
         shown,
@@ -57,8 +57,9 @@ pub(super) fn paint(f: &mut Frame, island: Island, t: f32) {
     };
     blocks::build(f, roof, left, grass, size, &look);
     blocks::cast_with(f, roof, left, grass, size, &look);
-    if shown > 0 && shown < count {
-        // A little flash travels with the newest block, including in reverse.
+    if progress.fract() > 0. {
+        // The fractional cell is the one still moving. Scroll gives its age
+        // so the pop and the chips also run backwards without any history.
         let mut used = 0;
         for (row, line) in roof.iter().rev().enumerate() {
             for (col, ch) in line.bytes().enumerate() {
@@ -66,12 +67,11 @@ pub(super) fn paint(f: &mut Frame, island: Island, t: f32) {
                     continue;
                 }
                 used += 1;
-                if used == shown {
+                if used == shown + 1 {
                     let x = left + col as i32 * size;
-                    let y = grass - (row as i32 + 1) * size;
-                    f.rect(x, y, size, 1, GOLD_3 | GLOW);
-                    f.rect(x + size - 2, y - 3, 2, 2, WOOD_8 | GLOW);
-                    f.lamp(x + size / 2, y, size * 2, 220);
+                    let y = grass - row as i32 * size;
+                    blocks::place(f, char::from(ch), x, y, size, progress.fract() * 0.30);
+                    f.lamp(x + size / 2, y - size / 2, size, 150);
                     return;
                 }
             }

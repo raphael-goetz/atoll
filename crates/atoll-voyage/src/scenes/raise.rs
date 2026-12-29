@@ -77,9 +77,9 @@ impl Scene for Raise {
         let view = Layout::new(frame.w(), frame.h(), at);
         backdrop(frame, &view, at, t);
         self.sea.band(frame, view.horizon, view.cut, sky::BLUE, t);
-        if at < 0.38 {
+        if at < 0.39 {
             let r = (frame.w() / 22).clamp(6, 16) as f32;
-            let half = (r * (1. - smooth(span(at, 0.22, 0.38)))) as i32;
+            let half = (r * (1. - smooth(span(at, 0.30, 0.39)))) as i32;
             if half > 0 {
                 sea::shine(
                     frame,
@@ -155,12 +155,12 @@ fn backdrop(f: &mut Frame, view: &Layout, at: f32, t: f32) {
     if w >= 240 {
         sky::cloud(f, w / 4 - drift / 2, y * 3 / 5, 0, sky::BLUE, true);
     }
-    let light = 1. - smooth(span(at, 0.20, 0.4));
+    let light = 1. - smooth(span(at, 0.275, 0.438));
     if light > 0. {
         let x = w / 6;
         let r = (w / 22).clamp(6, 16);
-        let top = y - r / 3 + ((1. - light) * (r * 3) as f32) as i32;
-        sky::sun(f, x, top, r);
+        let center = y - 2 * r / 3 + ((1. - light) * (r * 3) as f32) as i32;
+        sky::sun(f, x, center, r);
     }
 }
 
@@ -257,7 +257,7 @@ mod tests {
             let at = if n == 0 {
                 0.
             } else {
-                [0.31, 0.59, 0.652, 0.72, 0.80][n - 1]
+                [0.31, 0.61, 0.652, 0.72, 0.80][n - 1]
             };
             let input = Input {
                 at,

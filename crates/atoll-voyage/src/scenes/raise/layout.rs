@@ -22,7 +22,7 @@ const ORDER: [Place; 5] = [Gate, Lighthouse, Arena, Store, Workshop];
 // and the arena is pushing up a swell. The two far builds overlap at the end.
 const LIFTS: [(f32, f32); 5] = [
     (0.12, 0.335),
-    (0.28, 0.65),
+    (0.23, 0.69),
     (0.445, 0.69),
     (0.515, 0.745),
     (0.59, 0.8),
