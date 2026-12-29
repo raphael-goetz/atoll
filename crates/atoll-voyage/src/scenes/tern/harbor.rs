@@ -1,7 +1,7 @@
 //! Distant block settlements linked by light travelling across the water.
 use std::f32::consts::TAU;
 
-use super::{View, actor::IGNITION, mix, ramp};
+use super::{View, flight::IGNITION, mix, ramp};
 use crate::{
     art::tern as art,
     world::{blocks, fx, sea, sky},
@@ -83,20 +83,26 @@ impl Ring {
     fn count(&self) -> usize {
         if self.small { 4 } else { 6 }
     }
+
     pub(super) fn target(&self) -> (i32, i32) {
         self.node(1)
     }
+
     fn node(&self, i: usize) -> (i32, i32) {
         let (u, v): (i32, i32) = if self.small {
             [(0, -8), (8, 0), (0, 8), (-8, 0)][i % 4]
         } else {
             [(0, -8), (7, -7), (6, 7), (0, 8), (-6, 7), (-7, -7)][i % 6]
         };
-        (
-            self.x + self.size * ((u * self.rx + u.signum() * 4 * self.size) / (8 * self.size)),
-            self.y + self.size * ((v * self.ry + v.signum() * 4 * self.size) / (8 * self.size)),
-        )
+        // Offsets are eighths of the radius. Round to the nearest tile
+        // in either direction so both sides of the circuit stay symmetric.
+        let snap = |value: i32| {
+            let half = 4 * self.size;
+            self.size * ((value + value.signum() * half) / (2 * half))
+        };
+        (self.x + snap(u * self.rx), self.y + snap(v * self.ry))
     }
+
     fn trace(&self, i: usize) -> [(i32, i32); 4] {
         let (x, y) = self.node(i);
         let (xx, yy) = self.node(i + 1);
