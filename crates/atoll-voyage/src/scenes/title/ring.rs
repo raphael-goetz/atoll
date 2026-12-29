@@ -7,7 +7,22 @@ use crate::{
     folk::{Act, Person, person_small},
     world::blocks::{self, Look},
 };
-use atoll_tide::{Frame, ink::*};
+use atoll_tide::{Frame, Ink, ink::*, ramp_swap};
+use std::sync::LazyLock;
+
+// The undersides reflect violet water. Only the handrail catches direct sun.
+static OAK: LazyLock<[Ink; 256]> = LazyLock::new(|| {
+    ramp_swap(
+        &[PINK_1, WOOD_1, WOOD_2, WOOD_3, WOOD_5],
+        &[INDIGO_1, PINK_1, RED_2, WOOD_3, WOOD_5],
+    )
+});
+static SHADE: LazyLock<[Ink; 256]> = LazyLock::new(|| {
+    ramp_swap(
+        &[PINK_1, WOOD_1, WOOD_2, WOOD_3, WOOD_5],
+        &[INDIGO_1, VIOLET_1, PINK_1, PINK_3, RED_3],
+    )
+});
 
 pub(super) fn far(f: &mut Frame, v: &View) {
     let (cx, cy) = v.castle;
@@ -38,31 +53,40 @@ pub(super) fn far(f: &mut Frame, v: &View) {
 
 fn crossing(f: &mut Frame, (x, y): Point, (u, v): Point, s: i32) {
     let count = ((u - x) / s).max(1);
-    let look = Look::default();
+    let look = Look {
+        swap: Some(&OAK),
+        ..Look::default()
+    };
+    let shade = Look {
+        swap: Some(&SHADE),
+        ..Look::default()
+    };
     for i in 0..count {
         let px = x + i * s;
         let py = y + mix(0, (v - y) / s, i as f32 / count as f32) * s;
-        let rows: &[&str] = if i % 3 == 0 {
-            &["f", "_", "l"]
-        } else {
-            &["f", "_", " "]
-        };
-        blocks::build(f, rows, px, py + 2 * s, s, &look);
-        if i % 3 == 0 {
-            f.rect(px, py + s / 2, s, s / 2, WOOD_2);
-            f.rect(px - 1, py + s * 2, s + 2, 1, VIOLET_10);
+        // A short rail at each end frames the open gangway.
+        if i % 4 == 0 || i == count - 1 {
+            blocks::build(f, &["f"], px, py, s, &look);
         }
+        if i % 4 == 0 {
+            blocks::build(f, &["l"], px, py + s + s / 2, s, &shade);
+            f.rect(px - 1, py + s + s / 2, s + 2, 1, VIOLET_10);
+            f.rect(px + 1, py + s + s / 2 + 2, s - 1, 1, INDIGO_7);
+        }
+        blocks::build(f, &["_"], px, py + s, s, &look);
+        f.rect(px, py, s - 1, 1, WOOD_5);
     }
 }
 
 fn patch(f: &mut Frame, v: &View, (x, y): Point, flower: bool) {
     let rows = if flower {
-        [" *  ", "gggg", " mc "]
+        [" * ", "ggg", " m "]
     } else {
         [" LL ", "gggg", " cm "]
     };
-    blocks::build(f, &rows, x - 16, y + 16, 8, &Look::default());
-    lagoon::mirror(f, v, (x, y + 16), 23, 12);
+    let width = rows[1].len() as i32 * 8;
+    blocks::build(f, &rows, x - width / 2, y + 16, 8, &Look::default());
+    lagoon::mirror(f, v, (x, y + 16), width / 2, 11);
 }
 
 fn walk(f: &mut Frame, v: &View, left: i32, right: i32, y: i32, index: u32) {
@@ -70,6 +94,23 @@ fn walk(f: &mut Frame, v: &View, left: i32, right: i32, y: i32, index: u32) {
     let p = (t / 17.4).fract();
     let x = mix(left, right, 1. - (2. * p - 1.).abs());
     person_small(f, &Person::nth(index), Act::Walk, t, x, y, p > 0.5);
+}
+
+fn light(f: &mut Frame, v: &View, x: i32, y: i32) {
+    let look = Look {
+        lit: v.open > 0.72,
+        swap: Some(&OAK),
+        ..Look::default()
+    };
+    let rows = &["__", "ln"];
+    blocks::build(f, rows, x, y, 8, &look);
+    f.rect(x + 2, y - 13, 4, 5, PINK_1);
+    f.rect(x + 2, y - 13, 1, 5, WOOD_3);
+    f.rect(x + 11, y - 13, 2, 6, PINK_1);
+    blocks::cast_with(f, rows, x, y, 8, &look);
+    if look.lit {
+        lagoon::shine(f, v, (x + 12, y + 5), 3, 18, lagoon::Light::Lamp);
+    }
 }
 
 pub(super) fn front(f: &mut Frame, v: &View) {
@@ -86,42 +127,35 @@ pub(super) fn front(f: &mut Frame, v: &View) {
         walk(f, v, left + 3, left + 28, y, 1);
         return;
     }
-    let left = (gx - 80 + dx / 2).max(6);
-    let y = gy + if v.dawn { 24 } else { 32 } + dy / 2;
-    let first = (left + 40, y - 8);
-    let mid = (left + 120, y);
-    let end = (left + 184, y - 8);
-    let chain = [
-        (left, gy + 8),
-        first,
-        (left + 72, y),
-        mid,
-        (left + 160, y),
-        end,
-        (wx - 44, wy + 8),
-    ];
-    crossing(f, (left, gy + 8), (gx - 36, gy + 8), 8);
-    for pair in chain.windows(2) {
-        crossing(f, pair[0], pair[1], 8);
+    // A wide, low centre span lets the gate's reflection through. Both
+    // flights change level behind the islets so the steps stay connected.
+    let left = (gx - 72 + dx / 2).max(8);
+    let y = gy + 32 + dy / 2;
+    let first = (left + 16, y - 8);
+    let pier = (left + 56, y);
+    let last = (left + 160, y);
+    let inlet = ((left + 160 + wx - 52) / 2, y - 8);
+    crossing(f, (left, gy + 8), (gx - 40, gy + 8), 8);
+    crossing(f, (left, gy + 8), first, 8);
+    crossing(f, first, pier, 8);
+    crossing(f, pier, last, 8);
+    crossing(f, last, inlet, 8);
+    crossing(f, inlet, (wx - 42, wy + 8), 8);
+    patch(f, v, first, false);
+    patch(f, v, pier, true);
+    patch(f, v, last, false);
+    if inlet.0 > last.0 + 25 {
+        patch(f, v, inlet, true);
     }
-    patch(f, v, first, true);
-    patch(f, v, mid, false);
-    patch(f, v, end, true);
-    walk(f, v, left + 72, left + 104, y, 0);
+    light(f, v, left + 64, y);
+    light(f, v, left + 136, y);
+    walk(f, v, left + 82, left + 130, y, 1);
     if v.dawn {
-        walk(f, v, left + 136, left + 160, y, 3);
-    }
-    let look = Look {
-        lit: v.open > 0.72,
-        ..Look::default()
-    };
-    for x in [left + 64, left + 152] {
-        let rows = &["pp", "ln"];
-        blocks::build(f, rows, x, y, 8, &look);
-        blocks::cast_with(f, rows, x, y, 8, &look);
+        walk(f, v, left + 24, left + 39, y - 8, 3);
+        walk(f, v, left + 82, left + 130, y, 4);
     }
     if wx + 76 < v.w {
-        crossing(f, (wx + 36, wy + 8), (wx + 76, wy + 16), 8);
-        patch(f, v, (wx + 60, wy + 16), true);
+        crossing(f, (wx + 48, wy + 8), (wx + 72, wy + 16), 8);
+        patch(f, v, (wx + 64, wy + 16), true);
     }
 }

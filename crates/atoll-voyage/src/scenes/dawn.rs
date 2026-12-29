@@ -64,9 +64,9 @@ pub(super) fn distance(f: &mut Frame, v: &View) {
         f.rect(x, y, 18 + i * 9 % 42, 1, PINK_11);
     }
     for i in 0..if v.wide { 2 } else { 1 } {
-        let x = v.w - if v.wide { 40 - i * 23 } else { 18 };
+        let x = v.w - if v.wide { 40 - i * 23 } else { 22 };
         let y = if v.wide {
-            v.horizon - 48 + i * 14
+            v.horizon - 57 + i * 13
         } else {
             v.horizon / 3
         };
@@ -105,8 +105,8 @@ pub(super) fn fleet(f: &mut Frame, v: &View, near: bool) {
     // Leave open water around the foreground group. The little sails pass
     // under the bridge rail in depth, the larger ones on the seaward side.
     let boats: &[(i32, i32, u32)] = match (v.wide, v.small, near) {
-        (true, _, true) => &[(19, 82, 2), (78, 82, 1), (94, 76, 3)],
-        (true, _, false) => &[(43, 59, 1), (56, 57, 0)],
+        (true, _, true) => &[(8, 84, 2), (74, 73, 1), (92, 83, 3)],
+        (true, _, false) => &[(42, 56, 1), (56, 54, 0)],
         (_, true, true) => &[(75, 64, 2)],
         (_, false, true) => &[(83, 69, 2)],
         _ => &[],
@@ -169,10 +169,10 @@ pub(super) fn foreground(f: &mut Frame, v: &View, at: f32) {
     let bird = if v.wide { folk::tern } else { folk::tern_small };
     if at < 0.64 {
         let start = (
-            v.w * 54 / 100 + (wave(v.t, 12.) * v.w as f32 * 0.07) as i32,
+            v.w * 41 / 100 + (wave(v.t, 12.) * v.w as f32 * 0.05) as i32,
             v.h / 6 + (wave(v.t, 5.4) * v.h as f32 * 0.035) as i32,
         );
-        let cx = mix(start.0, x, approach) + (wave(approach, 2.) * v.w as f32 * 0.125) as i32;
+        let cx = mix(start.0, x, approach) + (wave(approach, 2.) * v.w as f32 * 0.064) as i32;
         let cy = mix(
             start.1,
             y - if v.wide { 14 } else { 6 },
@@ -183,7 +183,7 @@ pub(super) fn foreground(f: &mut Frame, v: &View, at: f32) {
         } else {
             Bird::Glide
         };
-        bird(f, mode, v.t, cx, cy, true);
+        bird(f, mode, v.t, cx, cy, approach > 0.87);
     } else if at < 0.69 {
         bird(f, Bird::Land, span(at, 0.64, 0.69) * 0.39, x, y, true);
     } else {
