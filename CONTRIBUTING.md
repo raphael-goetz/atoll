@@ -79,5 +79,5 @@ changes or a decision to close.
 Submit work you have the right to share under the [license of the part you
 change](README.md#license). Contributions to the three dual-licensed libraries
 must be available under both options. There is no separate contributor
-agreement. Include provenance and terms for third-party material. Leave game
-assets, server archives and private worlds out of the repository.
+agreement. Include provenance and terms for third-party material. Leave
+Minecraft assets, server archives and private worlds out of the repository.

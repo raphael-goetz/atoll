@@ -1,6 +1,6 @@
 # Atoll
 
-Atoll is a free, open-source way to make games and run a Minecraft Java Edition network.
+Atoll is a free, open-source platform for making games and running a Minecraft Java Edition network.
 One Rust program starts a lobby, a proxy, game servers and Studio, the web app
 where you manage them. You can start with a parkour course, let bots try it,
 then open it to friends without writing code.
@@ -16,7 +16,8 @@ desktop computer. Try a fresh world and keep backups of anything you care about.
 ## Run from source
 
 You need Linux or macOS, Git, [Rust via rustup](https://rustup.rs/) and a
-Minecraft account to join. There is no binary release to download yet.
+Minecraft account to join. Storage is built in. You don't need a separate
+database, containers or a paid service. There is no binary release yet.
 Run these commands in a terminal.
 
 ```sh

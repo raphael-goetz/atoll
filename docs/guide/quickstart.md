@@ -21,9 +21,7 @@ cargo run --locked -p atoll -- up
 The first build downloads tools, dependencies and
 [server data](../../crates/atoll-server/README.md#build-inputs-and-offline-test).
 Leave the terminal open and [choose your password](#stand-in-your-own-lobby).
-On later starts, run the last command in the same folder. In the rest of this
-guide, replace `./atoll` with `cargo run --locked -p atoll --` when running
-from source.
+On later starts, run the last command in the same folder.
 
 ## Start from an archive
 
@@ -85,7 +83,13 @@ Now open `http://127.0.0.1:8080/` in your browser and sign in as `owner`.
    everyone with the address can. [Who can join](who-can-join.md) shows how to
    let in only people you invite.
 2. Go to the terminal and press Ctrl-C. Wait until Atoll has ended.
-3. Start it again, now open to other computers.
+3. Start it again, now open to other computers. From source, run
+
+   ```sh
+   cargo run --locked -p atoll -- up --friends
+   ```
+
+   From an archive, run
 
    ```sh
    ./atoll up --friends
