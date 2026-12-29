@@ -178,6 +178,25 @@ fn ground_shadows_never_brighten_a_material_or_dull_a_light() {
 }
 
 #[test]
+fn fragments_fit_the_original_tile_exactly_at_impact() {
+    for size in [4, 8, 16] {
+        let mut f = Frame::new(size, size);
+        for code in CODES.chars() {
+            let Some(sprite) = tile(code, size) else {
+                panic!("missing tile")
+            };
+            f.clear(0);
+            break_block(&mut f, code, 0, size, size, 0.);
+            for y in 0..size {
+                for x in 0..size {
+                    assert_eq!(f.get(x, y), sprite.get(x, y), "{code} at {size}px");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn placement_overshoots_one_pixel_and_chips_use_the_original_ink() {
     let mut f = Frame::new(64, 64);
     for (time, top) in [(0.15, 23), (0.31, 24)] {
