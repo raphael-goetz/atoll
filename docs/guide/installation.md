@@ -26,9 +26,9 @@ The macOS archives are not notarized. If macOS blocks a download, leave its
 protections on and [build from source you trust](quickstart.md#start-from-source).
 
 On Linux, compare the version from `ldd --version` with
-`requirements.glibc` in the unpacked `manifest.json`. This is the oldest
-version of the Linux system library the build requires. The value depends
-on where you built the archive.
+`requirements.glibc` in the unpacked `manifest.json`. Your server needs
+at least that version of glibc, a Linux system library. A personal archive
+built on a newer Linux system may need a version newer than 2.35.
 
 ## Verify a download
 
@@ -56,14 +56,25 @@ shows the version.
 
 ## Build an archive from source
 
-Install Git and [Rust with rustup](https://rustup.rs/). If you already have
-the source, run just the last command from its root. Local changes are fine.
+Install the [source build tools](quickstart.md#start-from-source). If you
+already have the source, run just the last command from its folder.
+Local changes are fine.
 
 ```sh
 git clone https://github.com/raphael-goetz/atoll
 cd atoll
 cargo xtask dist
 ```
+
+If your server has glibc 2.35, use this last command instead.
+
+```sh
+cargo xtask dist --max-glibc 2.35
+```
+
+This checks both programs and stops if either requires a newer glibc.
+If the check fails, rebuild on Linux with glibc 2.35 or earlier for the
+same kind of processor. The option only checks compatibility.
 
 > **Careful.** Keep this archive on your own machines. It contains Minecraft
 > data outside Atoll's license. The build lists the open
