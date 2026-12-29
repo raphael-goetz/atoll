@@ -342,16 +342,42 @@ fn create(dir: &Path, template: Template) -> Result<Value, ApiError> {
     .into_iter()
     .chain(SDK.map(|(path, text)| (path, text.to_owned())))
     .chain(modules.iter().map(|&(path, text)| (path, text.to_owned())));
+    let files = write_project(dir, written)?;
+    Ok(json!({"template": template.name(), "files": files}))
+}
+
+fn write_project(
+    dir: &Path,
+    written: impl IntoIterator<Item = (&'static str, String)>,
+) -> Result<Vec<&'static str>, ApiError> {
+    let parent = dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(unwritable)?;
+    let stage = tempfile::tempdir_in(parent).map_err(unwritable)?;
     let mut files = Vec::new();
     for (path, text) in written {
-        let to = dir.join(path);
+        let to = stage.path().join(path);
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent).map_err(unwritable)?;
         }
         fs::write(to, text).map_err(unwritable)?;
         files.push(path);
     }
-    Ok(json!({"template": template.name(), "files": files}))
+    // On Linux and macOS tempfile uses a no-replace rename. If the
+    // filesystem cannot publish the directory exclusively, fail closed.
+    tempfile::TempPath::try_from_path(stage.path())
+        .map_err(unwritable)?
+        .persist_noclobber(dir)
+        .map_err(|error| match error.error.kind() {
+            io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty => {
+                ApiError::new(ErrorCode::Conflict, "This directory exists. Name a new one")
+            }
+            _ => unwritable(error.error),
+        })?;
+    let _ = stage.keep();
+    Ok(files)
 }
 
 fn component(dir: &Path) -> PathBuf {
@@ -555,6 +581,24 @@ mod tests {
         assert!(!reports_game(lines.as_bytes(), dir).unwrap());
         lines.push_str(&artifact(dir, &component(dir)).to_string());
         assert!(reports_game(lines.as_bytes(), dir).unwrap());
+    }
+
+    #[test]
+    fn project_failure_and_competing_publish_are_safe() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("hill");
+        let bad = [("a", "first".into()), ("a/b", "second".into())];
+        assert!(write_project(&dir, bad).is_err());
+        assert!(!dir.exists());
+        fs::create_dir(&dir).unwrap();
+        let empty = write_project(&dir, [("a", "loser".into())]);
+        assert_eq!(empty.unwrap_err().code, ErrorCode::Conflict);
+        assert!(fs::read_dir(&dir).unwrap().next().is_none());
+        fs::remove_dir(&dir).unwrap();
+        write_project(&dir, [("a", "winner".into())]).unwrap();
+        let loser = write_project(&dir, [("a", "loser".into())]);
+        assert_eq!(loser.unwrap_err().code, ErrorCode::Conflict);
+        assert_eq!(fs::read(dir.join("a")).unwrap(), b"winner");
     }
 
     #[test]

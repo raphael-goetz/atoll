@@ -64,7 +64,7 @@ const RETIRED: &str = "discord.accounts discord.codes discord.links discord.play
 const WRITERS: &[(&str, usize, &str)] = &[
     ("atoll/src/backup.rs", 1, "backup key"),
     ("atoll/src/games/mod.rs", 2, "isolated trial"),
-    ("atoll/src/games/project.rs", 1, "guest starter"),
+    ("atoll/src/games/project.rs", 2, "guest starter"),
     ("atoll/src/session.rs", 3, "local login"),
     ("atoll/src/up/seed.rs", 1, "bootstrap"),
     ("atoll/src/up/status.rs", 1, "health"),
