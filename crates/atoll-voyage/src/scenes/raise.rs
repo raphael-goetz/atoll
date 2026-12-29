@@ -43,10 +43,6 @@ impl Scene for Raise {
 
     fn step(&mut self, input: &Input<'_>, out: &mut Out) {
         let at = progress(input);
-        let count = risen(at);
-        if self.last.map(risen) != Some(count) {
-            out.tell("risen", count.to_string());
-        }
         if input.calm {
             self.sea = Sea::default();
         } else {
@@ -64,7 +60,7 @@ impl Scene for Raise {
             if let Some(prev) = self.last {
                 if (0..5).any(|i| stage(prev, i) < 0.26 && stage(at, i) >= 0.26) {
                     out.sound(Sound::Splash);
-                } else if risen(prev) < count {
+                } else if risen(prev) < risen(at) {
                     out.sound(Sound::Lamp);
                 } else if prev < 0.93 && at >= 0.93 {
                     out.sound(Sound::Chime);
@@ -202,10 +198,9 @@ mod tests {
                 ..Input::default()
             };
             scene.step(&input, &mut out);
-            assert_eq!(out.messages, [("risen", n.to_string())]);
+            assert_eq!(risen(at), n);
             out.clear();
             scene.step(&input, &mut out);
-            assert!(out.messages.is_empty());
             assert!(out.sounds.is_empty());
         }
     }
