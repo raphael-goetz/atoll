@@ -50,10 +50,9 @@ pub(super) fn annotations() -> Source {
             )
         },
         erase: |tx, who, limits, _| {
-            if limits.account_only() {
-                return Ok(());
+            if !limits.account_only() {
+                assist::erase(tx, who.subject.network, who.reference)?;
             }
-            assist::erase(tx, who.subject.network, who.reference)?;
             if let Some(id) = who.account {
                 assist::erase_staff(tx, id)?;
             }
@@ -182,6 +181,15 @@ mod tests {
 
     #[test]
     fn annotation_deadlines_and_staff_erasure_apply_before_the_next_case_sweep() {
+        check_staff_erasure(false);
+    }
+
+    #[test]
+    fn account_only_replay_removes_staff_attribution() {
+        check_staff_erasure(true);
+    }
+
+    fn check_staff_erasure(account_only: bool) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let network = NetworkId::generate();
@@ -244,9 +252,15 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+        let key = store.erasure_key().unwrap();
         store
             .write(|tx| {
-                let limits = Retention::load(tx, now)?;
+                let mut limits = Retention::load(tx, now)?;
+                if account_only {
+                    limits.record_holds(&key);
+                    let decisions = limits.decisions(tx)?;
+                    limits = Retention::replay(tx, now, limits.policy, &key, decisions, true)?;
+                }
                 (source.erase)(tx, staff, &limits, JobId::generate())?;
                 Ok(())
             })
