@@ -398,3 +398,52 @@ async fn the_code_reaches_one_ban_one_inbox_entry_and_only_the_public_answer() {
         assert!(!html.contains(private));
     }
 }
+
+#[test]
+fn the_answer_explains_whether_the_player_can_send_more() {
+    fn show(status: &Status, german: bool) -> String {
+        page::render(
+            german,
+            Screen::Ban {
+                code: "XXXX-XXXX-XXXX",
+                status,
+                invalid: None,
+            },
+        )
+    }
+
+    let mut status = Status {
+        network: "play.example.org".into(),
+        reason: "Broken blocks".into(),
+        expires_at: None,
+        active: true,
+        can_file: false,
+        round: 2,
+        pending: false,
+        answer: Some((Ruling::Uphold, "We checked the time.".into())),
+    };
+    let declined = show(&status, false);
+    assert!(declined.contains("Appeal declined") && declined.contains("We checked the time."));
+    assert!(declined.contains("No end date") && !declined.contains("<textarea"));
+    assert!(show(&status, true).contains("Einspruch abgelehnt"));
+
+    let end = Timestamp::now()
+        .checked_add(Duration::from_secs(3600))
+        .unwrap();
+    status.expires_at = Some(end);
+    status.answer = Some((Ruling::Reduce { expires_at: end }, "Wann genau?".into()));
+    status.can_file = true;
+    let invited = show(&status, true);
+    assert!(invited.contains("Einspruch angenommen") && invited.contains("Wann genau?"));
+    assert!(invited.contains("verkürzt") && invited.contains(&end.to_string()));
+    assert!(invited.contains("Du kannst erneut Einspruch einlegen."));
+    assert!(invited.contains("name=\"round\" value=\"2\"") && invited.contains("<textarea"));
+
+    // After retention removes the reply, checking again must not look
+    // like a pending case or an invitation.
+    status.can_file = false;
+    status.answer = None;
+    let closed = show(&status, false);
+    assert!(closed.contains("You can’t send another appeal with this code."));
+    assert!(!closed.contains("<form") && !closed.contains("Waiting for an answer"));
+}

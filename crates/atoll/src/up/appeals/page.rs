@@ -228,8 +228,13 @@ fn ban(text: Text, code: &str, status: &Status, invalid: Option<&str>) -> (&'sta
         body += &format!(
             r#"<section class="ui-stack"><h2>{heading}</h2><p dir="auto">{answer}</p></section>"#
         );
+    } else if status.active && !status.can_file {
+        body += text(
+            "<p>You can’t send another appeal with this code.</p>",
+            "<p>Mit diesem Code kannst du keinen weiteren Einspruch einlegen.</p>",
+        );
     }
-    if status.active {
+    if status.active && (status.pending || status.can_file || status.answer.is_some()) {
         let code = escape(code);
         body += &format!(
             r#"<form action="/appeal" method="post" autocomplete="off"><input type="hidden" name="code" value="{code}">"#
