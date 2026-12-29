@@ -16,15 +16,12 @@
 mod assets;
 mod cast;
 mod letters;
+mod skyline;
 mod water;
 
 use super::{Image, Result, args::Options, contact::Sheet, write};
 use atoll_tide::{Font, Frame, GLOW, Mood, Screen, ink::*};
-use atoll_voyage::{
-    Input, Side,
-    scenes::title,
-    world::{blocks, sky},
-};
+use atoll_voyage::{Input, Side, scenes::title, world::blocks};
 
 const WIDTH: i32 = 480;
 const HEIGHT: i32 = 200;
@@ -119,14 +116,7 @@ impl Poster {
         };
         harbour.draw(&mut wide, &input);
         let mut plate = Frame::new(WIDTH, 214);
-        sky::gradient(&mut plate, HORIZON, sky::DUSK);
-        sky::stars(&mut plate, HORIZON, sky::DUSK, 4.);
-        sky::cloud(&mut plate, 385, 94, 2, sky::DUSK, false);
-        sky::cloud(&mut plate, 295, 86, 1, sky::DUSK, false);
-        sky::cloud(&mut plate, 135, 80, 0, sky::DUSK, false);
-        sky::sun(&mut plate, 227, 49, 11);
-        plate.rect(201, 56, 21, 2, WOOD_5);
-        plate.rect(211, 60, 34, 1, WOOD_8);
+        skyline::dusk(&mut plate);
         // Keep only the two shore silhouettes. The crane, citadel and skiff
         // are behind the type in this view and would fill its counters.
         let mut take = |left, right, top, bottom, dx, dy| {
@@ -186,8 +176,10 @@ impl Poster {
         let inset = self.inset;
         f.clear(0);
         water::ocean(f, &self.plate, t, inset);
+        skyline::stars(f, t);
         water::lighthouse(f, t, inset);
         self.lettering.draw(f, t);
+        water::glitter(f, t);
         water::boat(f, t, inset);
         let height = if self.social { 214 } else { HEIGHT as usize };
         let mut image = Image {

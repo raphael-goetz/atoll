@@ -7,7 +7,7 @@ use atoll_voyage::{
 };
 
 pub(super) fn ocean(f: &mut Frame, plate: &Frame, t: f32, inset: i32) {
-    let phase = wave(t, PERIOD);
+    let phase = wave(t, PERIOD) + 0.36 * wave(t + 0.31, PERIOD / 3.);
     sea::Sea::default().draw(f, HORIZON, sky::DUSK, 3. + phase);
     for y in 0..119 {
         for x in 0..WIDTH {
@@ -21,19 +21,18 @@ pub(super) fn ocean(f: &mut Frame, plate: &Frame, t: f32, inset: i32) {
     for (x, y, r, c) in [
         (43 + inset, 115, 5, GOLD_2),
         (87 + inset, 115, 6, SKY_9),
-        (227, HORIZON, 12, GOLD_3),
+        (super::skyline::SUN, HORIZON, 10, GOLD_3),
         (413 - inset, 119, 4, GOLD_2),
         (445 - inset, 119, 4, GOLD_2),
     ] {
         sea::shine(f, x, y, r, 71, c, phase);
     }
     bridges(f, t, inset);
-    glitter(f, t);
 }
 
 fn bridges(f: &mut Frame, t: f32, inset: i32) {
     let look = blocks::Look::default();
-    for (x, y, n) in [(0, 126, 4), (12, 134, 3), (20, 142, 5)] {
+    for (x, y, n) in [(0, 126, 2), (8, 134, 3), (24, 142, 4)] {
         for i in 0..n {
             let at = x + i * 8 + inset;
             blocks::build(f, &["f", "_"], at, y, 8, &look);
@@ -45,7 +44,16 @@ fn bridges(f: &mut Frame, t: f32, inset: i32) {
     }
     let lawn = inset + 45;
     blocks::build(f, &["  * ", "gggg", " mc "], lawn, 151, 8, &look);
-    sea::foam(f, lawn + 16, 151, 9, t);
+    sea::foam(f, lawn + 16, 151, 9, wave(t, PERIOD / 2.));
+    let reflection = wave(t, PERIOD) * 3.;
+    for d in 0..9 {
+        let drift = (wave(t - d as f32 * 0.22, PERIOD / 2.) * 4.).round() as i32;
+        let at = lawn + drift + reflection.round() as i32;
+        if d % 3 != 2 {
+            f.rect(at + 7, 152 + d, 18, 1, INDIGO_1);
+        }
+        f.rect(at + 10, 152 + d, 7, 1, VIOLET_8);
+    }
     for x in (104 + inset..400 - inset).step_by(12) {
         let y = 95 + ((x - 241_i32).abs() / 54) * 3;
         blocks::build(f, &["fff", "___", " l "], x, y + 4, 4, &look);
@@ -56,14 +64,14 @@ fn bridges(f: &mut Frame, t: f32, inset: i32) {
     }
 }
 
-fn glitter(f: &mut Frame, t: f32) {
-    for i in 0..18 {
+pub(super) fn glitter(f: &mut Frame, t: f32) {
+    for i in 0..23 {
         let p = (t * 2. / PERIOD + i as f32 * 0.39).fract();
         if p > 0.26 {
             continue;
         }
         let x = 9 + (i * 79) % 465;
-        let y = 155 + (i * 31) % 41;
+        let y = 151 + (i * 31) % 40;
         let r = (3. * (p * 12.).sin()).round() as i32;
         let ink = if i % 3 == 0 { GOLD_3 } else { SKY_10 };
         f.rect(x - r, y, r * 2 + 1, 1, ink | GLOW);
@@ -71,29 +79,55 @@ fn glitter(f: &mut Frame, t: f32) {
     }
 }
 
+// A compressed upside-down impression. Each facet has a fixed location
+// but samples across and down the letter as a long swell lifts it.
 pub(super) fn mirror(f: &mut Frame, word: &Frame, x: i32, y: i32, t: f32) {
-    let mut rng = Rng::new(401);
-    for d in 0..50 {
-        let p = d as f32 / 50.;
-        let u = wave(t + d as f32 * 0.28, PERIOD / 2.);
-        let slip = (u * (1. + p * 5.)).round() as i32 + rng.range(-2, 3);
-        let row = 82 - d * 8 / 5;
+    let mut random = Rng::new(401);
+    for depth in 0..52 {
+        let near = depth as f32 / 52.;
+        let swell = wave(t - depth as f32 * 0.18, PERIOD / 2.);
+        let slip = random.range(-1, 2) + (swell * (1. + near * 4.)).round() as i32;
         let mut a = 0;
         while a < word.w() {
-            let len = rng.range(4, 17);
-            if rng.unit() > p * 0.82 + 0.07 * u {
-                for i in a..a + len {
+            let run = random.range(6, 23);
+            let phase = random.unit() * PERIOD;
+            let crest = wave(phase + t, PERIOD / 3.);
+            let row = 82 - depth * 3 / 2 + (crest * near * 4.).round() as i32;
+            let offset = slip + (4. * near * crest).round() as i32;
+            let open = random.unit() + crest * 0.22;
+            if open > 0.13 + near * 0.72 || depth < 2 {
+                let light = crest * 0.5 + 0.5 * swell + 0.3 * open - near;
+                for i in a..a + run {
                     let ink = match word.get(i, row) {
                         0 => continue,
-                        INDIGO_1 | VIOLET_2 => INDIGO_3,
-                        VIOLET_14 | VIOLET_17 => INDIGO_11,
-                        _ if p < 0.44 => VIOLET_14,
-                        _ => VIOLET_8,
+                        INDIGO_1 | INDIGO_3 | INDIGO_7 | VIOLET_3 | VIOLET_8 => INDIGO_3,
+                        _ if depth < 2 => INDIGO_1,
+                        _ if light > 0.85 => VIOLET_18,
+                        _ if light > 0.52 => VIOLET_17,
+                        _ if light > 0.04 => VIOLET_14,
+                        _ if light > -0.5 => VIOLET_8,
+                        _ => INDIGO_7,
                     };
-                    f.set(x + i + slip, y + d, ink);
+                    f.set(x + i + offset, y + depth, ink);
                 }
             }
-            a += len;
+            a += run;
+        }
+    }
+    // A band of foam clings to the foot of each stem, including both
+    // feet of the A. Keep the centre dark for the contact shadow.
+    for i in 1..word.w() {
+        if word.get(i, 82) == 0 || word.get(i - 1, 82) != 0 {
+            continue;
+        }
+        let crest = wave(t + i as f32 * 0.26, PERIOD / 3.);
+        let u = x + i;
+        let w = 6 + (3. * crest).round() as i32;
+        f.rect(u - w / 2, y - 1, w, 1, VIOLET_19);
+        f.rect(u - 4, y, 11, 1, INDIGO_13);
+        f.rect(u + 2, y + 2, w, 1, VIOLET_17);
+        if crest > 0.45 {
+            f.rect(u - 1, y - 2, 3, 1, SKY_10 | GLOW);
         }
     }
 }
