@@ -68,9 +68,11 @@ fn diver(frame: &mut Frame, s: &Swimmer, i: usize, view: &View, flash: bool) {
         5..=6 => {
             block(-2, kick, 1, 1, trim);
             block(-1, 0, 2, 2, suit);
+            block(-1, -1, 1, 1, trim);
             block(0, -1, 3, 3, skin);
             block(0, -1, 3, 1, hair);
             block(0, 0, 1, 1, if size == 6 { hair } else { trim });
+            block(1, 0, 1, 1, WHITE_2);
             block(2, 0, 1, 1, INDIGO_1);
             if size == 6 {
                 block(2, 1, 2, 1, skin);
@@ -80,15 +82,16 @@ fn diver(frame: &mut Frame, s: &Swimmer, i: usize, view: &View, flash: bool) {
             let b = tilt.signum();
             block(-3, kick - b, 2, 1, trim);
             block(-3, 1 - kick - b, 2, 1, WOOD_3);
-            block(-2, -b, 3, 2, suit);
+            block(-2, -b, 3, 3, suit);
             block(-1, -1, 2, 1, trim);
             block(0, b - 2, 4, 4, skin);
             block(0, b - 2, 4, 1, hair);
             block(0, b - 1, 1, 2, hair);
+            block(1, b - 1, 1, 1, hair);
             block(2, b, 1, 1, WHITE_2);
             block(3, b, 1, 1, INDIGO_1);
             if size >= 8 {
-                block(2, b + 1, 3, 1, skin);
+                block(1, b + 2, 4, 1, skin);
             }
             if size >= 9 {
                 block(-4, kick - b, 1, 1, trim);
@@ -120,19 +123,58 @@ fn diver(frame: &mut Frame, s: &Swimmer, i: usize, view: &View, flash: bool) {
     }
 }
 
+// Little wakes catch light between neighbours in the same lane. They
+// break naturally when a hand separates the swimmers.
+fn wakes(frame: &mut Frame, view: &View, school: &School) {
+    if !(0.14..0.54).contains(&view.at) {
+        return;
+    }
+    let reach = (view.size.x * 0.047).clamp(5.0, 18.0);
+    for ids in [0..68, 68..134, 134..200] {
+        let start = ids.start;
+        for i in ids.clone() {
+            let j = if i + 2 < ids.end {
+                i + 2
+            } else if start != 0 {
+                start + i % 2
+            } else {
+                continue;
+            };
+            let a = school.swimmers[i].p;
+            let b = school.swimmers[j].p;
+            let delta = b - a;
+            if delta.length() > reach {
+                continue;
+            }
+            let (x, y) = a.pixel();
+            let (xx, yy) = b.pixel();
+            let ripple = (view.t * 0.26 - i as f32 / 66.0).rem_euclid(1.0);
+            let ink = if ripple < 0.064 { SKY_8 } else { BLUE_17 };
+            frame.line(x, y, xx, yy, ink);
+        }
+    }
+}
+
 pub(super) fn draw(frame: &mut Frame, view: &View, school: &School, pulse: &Pulse) {
+    wakes(frame, view, school);
     for layer in 0..4 {
         for (i, s) in school.swimmers.iter().enumerate() {
             if ((s.depth * 4.0) as usize).min(3) != layer {
                 continue;
             }
             let brightness = pulse.intensity(i);
+            let glint = (view.t * 0.26 - i as f32 / 66.0).rem_euclid(1.0) < 0.035;
             let flash = brightness > 0.1;
             let (x, y) = s.p.pixel();
             if s.depth > 0.42 {
-                frame.lamp(x, y, 7, 30);
+                frame.lamp(
+                    x,
+                    y,
+                    if glint { 9 } else { 6 },
+                    if glint { 105 } else { 28 },
+                );
             }
-            diver(frame, s, i, view, flash);
+            diver(frame, s, i, view, flash || glint);
             if flash {
                 frame.lamp(x, y, 10, (144.0 * brightness) as u8);
                 frame.set(x, y - 2, WHITE_3 | GLOW);

@@ -81,10 +81,11 @@ fn hundreds(view: &View, i: usize) -> Point {
         _ => (1.0, i - 134, 66),
     };
     let lane = if n % 2 == 0 { -1.0 } else { 1.0 };
-    let u = (n as f32 + 0.5) / count as f32;
+    let drift = 0.36 * (view.t * 1.6 + n as f32 * 0.08 + digit).sin();
+    let u = (n as f32 + 0.5 + drift) / count as f32;
     let width = view.size.x * 0.241;
     let height = (width * 1.5).min(view.size.y * 0.73);
-    let gap = (width * 0.067).clamp(1.7, 4.7);
+    let gap = (width * 0.055).clamp(1.65, 3.65);
     let p = stroke(digit < 0.0, u);
     let d = stroke(digit < 0.0, u + 0.011) - stroke(digit < 0.0, u - 0.011);
     let normal = Point::new(-d.y * height, d.x * width);
@@ -233,7 +234,7 @@ pub(super) fn goal(view: &View, i: usize) -> Target {
     } else {
         let shape = Target {
             p: hundreds(view, i),
-            depth: 0.69 + 0.13 * (phase * 1.31).sin(),
+            depth: 0.72 + 0.15 * (phase * 1.31).sin(),
         };
         let one = Target {
             p: single(view, STEM[i]),
