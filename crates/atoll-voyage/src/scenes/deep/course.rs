@@ -217,7 +217,7 @@ fn spiral(view: &View, i: usize) -> Target {
     };
     let top = view.center.y - view.size.y * 0.36;
     let height = if right { 2.0 * b } else { b };
-    let bottom = view.pearl.y - lerp(2.0, height + (b * 0.9).min(11.0), split);
+    let bottom = view.pearl.y - lerp(0.65 * b + 1.0, height + (b * 0.9).min(11.0), split);
     let spread = lane * (2.5 + depth * 3.0) * (view.size.y / 140.0).clamp(0.45, 1.0);
     Target {
         p: Point::new(
@@ -262,5 +262,6 @@ pub(super) fn goal(view: &View, i: usize) -> Target {
     };
     aim.p = aim.p
         + jitter * (0.85 + 2.0 * (1.0 - write + release)) * (view.size.x / 230.0).clamp(0.45, 1.0);
+    aim.p.y = aim.p.y.min(view.pearl.y - 4.0);
     aim
 }
