@@ -9,7 +9,7 @@ use std::{
 
 use atoll_auth::players::console::{DIRECTORY, DIRECTORY_TOPIC, DirectoryEvent};
 use atoll_ops::{Applied, Context, Principal, PrincipalKind, chat, jobs::JobEvent, support};
-use atoll_store::{Event, EventStream, Storage};
+use atoll_store::{Event, EventStream, ReadTransaction, Storage};
 use atoll_types::{
     ApiError, EventAck, EventEnvelope, EventFrame, EventSubscription, EventTicket, OperationId,
 };
@@ -248,6 +248,18 @@ async fn stream(api: &Api, ticket: &Ticket, socket: &mut WebSocket) -> Result<()
         return chat_stream(api, ticket, socket).await;
     }
     let mut after = ticket.subscription.after;
+    if after != 0 {
+        let store = api.store.clone();
+        let tail = tokio::task::spawn_blocking(move || store.read(|tx| tx.outbox_tail()))
+            .await
+            .map_err(|_| internal())??;
+        if after > tail {
+            return Err(ApiError::new(
+                atoll_types::ErrorCode::Conflict,
+                "The saved cursor is past the end of event history. Refresh and subscribe from zero",
+            ));
+        }
+    }
     let mut stream = api.store.subscribe_from(after);
     let mut pending = VecDeque::new();
     let mut recheck = interval(Duration::from_millis(250));

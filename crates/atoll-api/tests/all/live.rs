@@ -645,6 +645,21 @@ async fn production_job_rechecks_the_reviewers_session_before_publication() {
 }
 
 #[tokio::test]
+async fn durable_replay_reports_a_cursor_ahead_of_the_store() {
+    let host = Host::new(Limits::default()).await;
+    increment(&host.owner).await;
+    let tail = host.store.read(|tx| tx.outbox_tail()).unwrap();
+    let mut stale = host.owner.events(Increment::NAME, tail + 1).await.unwrap();
+    let error = timeout(WAIT, stale.recv()).await.unwrap().unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+
+    let mut live = host.owner.events(Increment::NAME, tail).await.unwrap();
+    increment(&host.owner).await;
+    let event = timeout(WAIT, live.recv()).await.unwrap().unwrap();
+    assert!(event.cursor > tail);
+}
+
+#[tokio::test]
 async fn live_and_replay_are_ordered_scoped_and_stable() {
     let host = Host::new(Limits::default()).await;
     let client = Client::new(&host.url)
