@@ -220,3 +220,42 @@ fn shoreline(f: &mut Frame, x: i32, y: i32, look: &Look, light: &Light) {
         blocks::cast_with(f, &["n"], x + u * 16, bottom - 24, 16, look);
     }
 }
+
+#[test]
+fn village_proofs_keep_calm_frames_still_at_every_size() {
+    use atoll_tide::Screen;
+    let mut screen = Screen::new();
+    for (w, h) in [
+        (100, 80),
+        (130, 110),
+        (200, 150),
+        (400, 190),
+        (170, 230),
+        (195, 422),
+        (480, 270),
+        (640, 460),
+    ] {
+        let mut frame = Frame::new(w, h);
+        for at in [0., 0.5, 1.] {
+            let mut proof = |time, calm| {
+                let input = Input {
+                    time,
+                    calm,
+                    at,
+                    ..Input::default()
+                };
+                Village.draw(&mut frame, &input);
+                let mut rgba = vec![0; (w * h * 4) as usize];
+                screen.show(&frame, &Village.mood(&input), &mut rgba);
+                rgba
+            };
+            let first = proof(0., false);
+            assert!(first.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+            assert!(
+                first == proof(1.25, true),
+                "motion in calm proof at {w}×{h}"
+            );
+            assert!(first != proof(1.25, false), "frozen water at {w}×{h}");
+        }
+    }
+}
