@@ -16,41 +16,37 @@ static TIMBER: LazyLock<[Ink; 256]> = LazyLock::new(|| {
     )
 });
 const CRANE: &[&str] = &[
-    "ppppppp", "     _l", "      l", "      l", "      l", "      l", "      l", "p     l",
+    "ppppppp", "     _l", "      l", "      l", "      l", "      l", "      l", "      l",
 ];
 const STONE: &[&str] = &["wwwb", "wwwb"];
 const COURSE: &[&str] = &["wwwb"];
 
-fn mast(f: &mut Frame, x: i32, y: i32, look: &Look) {
-    blocks::build(
-        f,
-        CRANE,
-        x - 60,
-        y,
-        S,
-        &Look {
-            swap: Some(&TIMBER),
-            ..*look
-        },
-    );
+fn mast(f: &mut Frame, x: i32, y: i32, height: i32, look: &Look) {
+    let wood = Look {
+        swap: Some(&TIMBER),
+        ..*look
+    };
+    blocks::build(f, &CRANE[..(height / S) as usize], x - 60, y, S, &wood);
+    blocks::build(f, &["p"], x - 60, y, S, &wood);
+    let boom = y - height;
     // The hoist runs on a brass rail. Metal straps bind the mast to the boom.
-    f.rect(x - 60, y - 64, 54, 1, WOOD_5);
-    f.rect(x - 60, y - 57, 48, 1, RED_1);
-    f.rect(x - 60, y - 58, 48, 1, ORANGE_3);
+    f.rect(x - 60, boom, 54, 1, WOOD_5);
+    f.rect(x - 60, boom + 7, 48, 1, RED_1);
+    f.rect(x - 60, boom + 6, 48, 1, ORANGE_3);
     for dx in [-60, -14] {
-        f.rect(x + dx, y - 65, 3, 10, VIOLET_2);
-        f.rect(x + dx, y - 65, 2, 8, RED_3);
-        f.rect(x + dx, y - 65, 2, 2, GOLD_2);
+        f.rect(x + dx, boom - 1, 3, 10, VIOLET_2);
+        f.rect(x + dx, boom - 1, 2, 8, RED_3);
+        f.rect(x + dx, boom - 1, 2, 2, GOLD_2);
     }
-    for dy in [-55, -34, -9] {
-        f.rect(x - 13, y + dy, 10, 4, VIOLET_1);
-        f.rect(x - 13, y + dy, 8, 2, RED_3);
-        f.rect(x - 12, y + dy, 2, 2, WOOD_5);
+    for band in [boom + 9, y - height / 2 - 2, y - 9] {
+        f.rect(x - 13, band, 10, 4, VIOLET_1);
+        f.rect(x - 13, band, 8, 2, RED_3);
+        f.rect(x - 12, band, 2, 2, WOOD_5);
     }
 }
 
-pub(super) fn draw(f: &mut Frame, t: f32, x: i32, y: i32, look: &Look) {
-    mast(f, x, y, look);
+pub(super) fn draw(f: &mut Frame, t: f32, x: i32, y: i32, height: i32, look: &Look) {
+    mast(f, x, y, height, look);
     blocks::build(f, STONE, x - 44, y, S, look);
     blocks::build(f, &["h", "h", "h"], x - 12, y, S, look);
     // The hoist shuttles between the supply lift and the next open cell.
@@ -84,15 +80,16 @@ pub(super) fn draw(f: &mut Frame, t: f32, x: i32, y: i32, look: &Look) {
     let load = pulley - (1.6 * sway).round() as i32;
     let lift = smooth(span(p, 0.02, 0.19)) - smooth(span(p, 0.88, 1.0));
     let drop = smooth(span(p, 0.55, 0.68)) - smooth(span(p, 0.71, 0.8));
-    let high = lerp(-8.0, -40.0, lift);
+    let high = lerp(-8.0, (24 - height).min(-26) as f32, lift);
     let bottom = y + lerp(high, -16.0, drop).round() as i32;
 
-    f.line(pulley, y - 56, load, bottom - 10, PINK_1);
-    f.rect(pulley - 4, y - 61, 8, 7, VIOLET_1);
-    f.rect(pulley - 3, y - 60, 6, 5, RED_3);
-    f.rect(pulley - 2, y - 60, 4, 4, ORANGE_3);
+    let rail = y - height + 4;
+    f.line(pulley, rail + 4, load, bottom - 10, PINK_1);
+    f.rect(pulley - 4, rail - 1, 8, 7, VIOLET_1);
+    f.rect(pulley - 3, rail, 6, 5, RED_3);
+    f.rect(pulley - 2, rail, 4, 4, ORANGE_3);
     let tooth = ((pulley - pallet + bottom - y) / 3).rem_euclid(2);
-    f.rect(pulley - 2 + tooth, y - 60, 2, 2, GOLD_3);
+    f.rect(pulley - 2 + tooth, rail, 2, 2, GOLD_3);
     f.rect(load - 1, bottom - 12, 2, 4, WOOD_1);
     f.rect(load - 4, bottom - 10, S, 2, RED_2);
     f.rect(load - 3, bottom - 10, 5, 1, ORANGE_3);
@@ -144,7 +141,7 @@ mod tests {
     fn four_stones_then_a_seamless_return_to_the_pallet() {
         let render = |phase: f32| {
             let mut f = Frame::new(64, 72);
-            draw(&mut f, (phase - 2.2) * 11.6, 60, 68, &Look::default());
+            draw(&mut f, (phase - 2.2) * 11.6, 60, 68, 64, &Look::default());
             f
         };
         for count in 0..4 {

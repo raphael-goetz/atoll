@@ -37,7 +37,10 @@ pub(crate) const CSS: &str = r#"
 
 /* Keep navigation centred independently of button width. */
 .brand { display:flex; gap:8px; align-items:center; width:fit-content; color:var(--text) }
-.topbar { position:sticky; top:0; z-index:10; background:var(--scrim) }
+.topbar { position:sticky; top:0; z-index:10; background:var(--canvas); container-type:scroll-state }
+@container scroll-state(stuck:top) {
+  .topbar .wide::after { content:""; position:absolute; inset:auto 0 0; border-bottom:1px solid var(--border) }
+}
 .topbar .wide { display:grid; grid-template-columns:1fr auto 1fr; min-height:72px; align-items:center; gap:16px }
 .topbar .ui-btn { justify-self:end }
 .topbar .links { display:flex; gap:28px }
