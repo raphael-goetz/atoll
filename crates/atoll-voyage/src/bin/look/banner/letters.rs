@@ -4,9 +4,13 @@ use atoll_tide::{Font, Frame, GLOW, Ink, ease::wave, ink::*};
 use atoll_voyage::world::blocks;
 
 pub(super) const WIDTH: usize = 256;
-const RASTER: i32 = 260;
+pub(super) const HEIGHT: usize = 90;
+const LEFT: i32 = 2;
+const TOP_MARGIN: i32 = 3;
+const RASTER: i32 = WIDTH as i32 + 2 * LEFT;
 const TOP: i32 = 8;
 const HOOK: i32 = 102;
+
 pub(super) struct Word {
     // Greys are direct intensities. Only turf and the lantern use the colour palette.
     stone: Frame,
@@ -96,25 +100,36 @@ impl Word {
         let flame = 0.6 * wave(t, PERIOD / 5.) + 0.4 * wave(t + 0.12, PERIOD / 11.);
         // At either end of the loop the highlight is well clear of the type.
         let sweep = (t - 1.) * 82. - 32.;
-        for y in 3..93 {
-            for x in 2..258 {
+        for y in TOP_MARGIN..TOP_MARGIN + HEIGHT as i32 {
+            for x in LEFT..LEFT + WIDTH as i32 {
                 let colour = accents.get(x, y);
                 let grey = self.stone.get(x, y);
                 let [r, g, b] = if colour != 0 {
-                    let rgb = RGB[usize::from(colour & !GLOW)];
-                    if colour & GLOW != 0 {
-                        mix(rgb, [255, 149, 36], ((1. - flame) * 2.).round() as u8, 12)
-                    } else {
-                        rgb
-                    }
+                    accent(colour, flame)
                 } else if grey != 0 {
                     lit(grey, x, y, flame, sweep)
                 } else {
                     continue;
                 };
-                put((x - 2) as usize, (y - 3) as usize, [r, g, b, 255]);
+                put(
+                    (x - LEFT) as usize,
+                    (y - TOP_MARGIN) as usize,
+                    [r, g, b, 255],
+                );
             }
         }
+    }
+}
+
+fn accent(ink: Ink, flame: f32) -> [u8; 3] {
+    let rgb = RGB[usize::from(ink & !GLOW)];
+    let green = RGB[usize::from(LEAF_7)];
+    match ink {
+        // Keep the sunlit edge of the turf green against the white stone.
+        LEAF_8 => mix(green, RGB[usize::from(WHITE_3)], 3, 10),
+        LEAF_7 => mix(green, RGB[usize::from(LEAF_4)], 4, 10),
+        _ if ink & GLOW != 0 => mix(rgb, [255, 149, 36], ((1. - flame) * 2.).round() as u8, 12),
+        _ => rgb,
     }
 }
 
@@ -169,10 +184,12 @@ fn lit(grey: u8, x: i32, y: i32, flame: f32, sweep: f32) -> [u8; 3] {
         let light = ((440 - radius) as f32 * (1. + 0.21 * flame) / 100.).round() as u8;
         return mix([grey; 3], [255, 174, 66], light, 10);
     }
+    if grey <= 0x37 {
+        return [grey; 3];
+    }
     let offset = (x as f32 + y as f32 * 0.4 - sweep).abs();
     let glint = (4. - offset / 6.).ceil() as u8;
-    let strength = if grey <= 0x37 { 1 } else { 3 };
-    [grey.saturating_add(glint * strength).min(250); 3]
+    [grey.saturating_add(glint * 3).min(250); 3]
 }
 
 // A few light levels keep the whole loop within one lossless GIF palette.

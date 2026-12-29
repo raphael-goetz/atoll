@@ -41,8 +41,9 @@ magick preview.png -strip -define png:exclude-chunks=all crates/atoll-site/pictu
 ## Slogan
 
 `banner-slogan.png` is a one-bit impression of the [page’s Jersey 10](fonts/README.md).
-The renderer rounds cell edges to whole pixels at each size. To refresh
-the mask, render at 224 pixels per em so one type cell occupies exactly 12 pixels.
+The renderer fits each letter to whole pixels before it spaces the words.
+Repeated letters keep the same shape. To refresh the mask, render at
+224 pixels per em so one type cell occupies exactly 12 pixels.
 Use the bundled font, FontTools with Brotli, HarfBuzz and ImageMagick.
 
 ```sh

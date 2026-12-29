@@ -72,14 +72,13 @@ impl Poster {
         };
         let banner = (width, height) == BANNER;
         let (scale, rows, em, gap) = if banner {
-            (3, 80, 50, 32)
+            (3, letters::HEIGHT - 10, 50, 32)
         } else {
-            (4, 90, 70, 47)
+            (4, letters::HEIGHT, 70, 47)
         };
         let span = letters::WIDTH * scale;
         let left = (width - span) / 2;
         // Jersey 10 has 1,400 units per em and 75 units per native cell.
-        // Round cell boundaries, keeping both ends flush with the wordmark.
         let mask = picture::read(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../design/banner-slogan.png"),
         )?;
@@ -89,10 +88,10 @@ impl Poster {
         let line_height = (em * mask.height * 75 + 700) / 1400;
         let top = (height - rows * scale - gap - line_height) / 2;
         let line = height - top - line_height;
+        let columns = slogan_columns(&mask, span)?;
         for y in 0..line_height {
             let v = (2 * y + 1) * mask.height / (2 * line_height);
-            for x in 0..span {
-                let u = (2 * x + 1) * mask.width / (2 * span);
+            for (x, &u) in columns.iter().enumerate() {
                 if mask.pixels[v * mask.width + u][0] == 0 {
                     ground.pixels[(line + y) * width + left + x] = WHITE;
                 }
@@ -132,4 +131,30 @@ impl Poster {
         });
         image
     }
+}
+
+// Snap each glyph separately so repeated letters have identical stems and
+// counters. Absorb the remaining width in the four word spaces.
+fn slogan_columns(mask: &Image, span: usize) -> Result<Vec<usize>> {
+    let blank = |x: usize| (0..mask.height).all(|y| mask.pixels[y * mask.width + x][0] != 0);
+    let source: Vec<_> = (0..mask.width).collect();
+    let mut columns = Vec::with_capacity(span);
+    let mut spaces = Vec::new();
+    for run in source.chunk_by(|&a, &b| blank(a) == blank(b)) {
+        if run.len() > 1 && blank(run[0]) {
+            spaces.push((columns.len(), run[0]));
+            continue;
+        }
+        // Bias half-pixel advances down slightly to leave air between words.
+        let width = (run.len() * span + mask.width / 3) / mask.width;
+        columns.extend((0..width).map(|x| run[(2 * x + 1) * run.len() / (2 * width)]));
+    }
+    if spaces.len() != 4 || columns.len() >= span {
+        return Err("expected a five-word slogan that fits the wordmark".into());
+    }
+    let slack = span - columns.len();
+    for (i, (at, space)) in spaces.into_iter().enumerate().rev() {
+        columns.splice(at..at, std::iter::repeat_n(space, (slack + i) / 4));
+    }
+    Ok(columns)
 }
