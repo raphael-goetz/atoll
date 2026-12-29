@@ -433,6 +433,35 @@ fn run(game: &mut GameMatch, players: &[Uuid], ticks: usize) {
 }
 
 #[test]
+fn returning_finisher_keeps_their_place_and_run_count() -> Result {
+    let host = parkour("2")?;
+    let mut game = host.create_match(1, 1, "parkour")?;
+    let [a, b] = [1, 2].map(Uuid::from_u128);
+    game.player_joined(a, "P1");
+    game.player_joined(b, "P2");
+    assert!(game.start_round());
+    run(&mut game, &[a], 5);
+    run(&mut game, &[a], 7);
+    game.player_left(a);
+    game.player_joined(a, "P1");
+    run(&mut game, &[b], 6);
+    run(&mut game, &[b], 9);
+    assert!(!game.round_active());
+    let record = game.take_unsettled().pop().ok_or("no round")?;
+    assert_eq!(record.stats[&a]["runs"], 2);
+    let result = record.result.ok_or("no result")?;
+    assert_eq!(result.winner_player, Some(a));
+    assert_eq!(result.placements.len(), 2);
+    assert!(game.start_round());
+    game.tick();
+    assert!(
+        game.round_active(),
+        "a new round starts with no completed runs"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_parkour_player_who_leaves_early_keeps_the_best_time() -> Result {
     let host = parkour("3")?;
     let mut game = host.create_match(1, 1, "parkour")?;
