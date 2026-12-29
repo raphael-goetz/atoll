@@ -575,6 +575,32 @@ fn a_failed_delivery_makes_the_next_start_choose_another_variant() {
 }
 
 #[test]
+fn arena_delivery_does_not_depend_on_an_editor_only_parent() {
+    let world = TestWorld::managed();
+    let metadata = world.maps.metadata(world.base.id()).unwrap();
+    let release = world.deploy(&metadata, None);
+    world.damage(world.base.id());
+    let pick = world
+        .resolve_arena(&[channel(&release)], &roster(2))
+        .unwrap();
+    let instance = world.pin(&pick);
+    assert!(world.maps.verify(pick.revision).is_err());
+    assert!(
+        world
+            .maps
+            .validate_release(pick.revision, &world.profile)
+            .is_err()
+    );
+    let objects = world
+        .maps
+        .arena_objects(instance, 1, pick.revision)
+        .unwrap();
+    let dest = world.root.path().join("copy");
+    let (starts, _) = MapStore::restore_arena(pick.revision, objects, &dest).unwrap();
+    assert_eq!(starts.len(), metadata.spawns.len());
+}
+
+#[test]
 fn failed_verification_restore_and_late_spawns_never_open_admission() {
     let world = TestWorld::new();
     let original = world.maps.metadata(world.base.id()).unwrap();

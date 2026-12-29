@@ -382,9 +382,11 @@ impl MapStore {
                 column.check(dim, &chunk)?;
             }
         }
-        self.verify_objects(revision)?;
         if releasing {
+            self.verify_objects(revision)?;
             self.check_arena_size(revision)?;
+        } else {
+            self.verify_snapshot(revision, &manifest)?;
         }
         Ok(())
     }
