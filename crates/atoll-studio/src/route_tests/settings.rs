@@ -653,6 +653,9 @@ async fn the_owner_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
     interact(&mut dom, "tern-settings-start", None);
 
     interact(&mut dom, "tern-settings-kind", Some("remote"));
+    let budget = dioxus::ssr::render(&dom);
+    assert!(budget.contains("Provider charges can exceed this budget"));
+    assert!(budget.contains("Zero blocks remote requests"));
     interact(&mut dom, "tern-settings-endpoint", Some(fake.endpoint()));
     interact(&mut dom, "tern-settings-model", Some("fake-remote"));
     interact(&mut dom, "tern-settings-key", Some(MARKER));
