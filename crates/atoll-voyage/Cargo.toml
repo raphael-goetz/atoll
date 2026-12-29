@@ -19,6 +19,12 @@ path = "src/web/boot.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "voyage-reader"
+path = "src/web/read.rs"
+test = false
+bench = false
+
 [dependencies]
 atoll-tide.workspace = true
 
@@ -37,7 +43,7 @@ web-sys = { workspace = true, features = [
     "HtmlElement", "HtmlImageElement", "HtmlInputElement", "ImageData",
     "IntersectionObserver", "IntersectionObserverInit", "IntersectionObserverEntry", "ResizeObserver", "KeyboardEvent",
     "Location", "MediaQueryList", "MouseEvent", "Node", "NodeList", "Performance",
-    "PointerEvent", "Selection", "Window", "console",
+    "PointerEvent", "Response", "Selection", "Window", "console",
 ] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 png.workspace = true
