@@ -221,7 +221,10 @@ pub fn backend(packet: &[u8], in_play: bool) -> Result<BackendPacket, WireError>
             decode_config(packet)?;
             Ok(BackendPacket::KnownPacks)
         }
-        (false, cb::config::REGISTRY_DATA) => Ok(BackendPacket::Registry),
+        (false, cb::config::REGISTRY_DATA) => {
+            decode_config(packet)?;
+            Ok(BackendPacket::Registry)
+        }
         (false, cb::config::FINISH_CONFIGURATION) => Ok(BackendPacket::Finish),
         _ => Ok(BackendPacket::Other),
     }
@@ -588,6 +591,17 @@ mod tests {
                 Err(WireError::Invalid("reserved pack gate channel"))
             ));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn registry_bodies_are_checked_after_the_opener() -> Result<(), WireError> {
+        let packet = &crate::limbo::configuration()?[1];
+        assert_eq!(backend(packet, false)?, BackendPacket::Registry);
+        assert!(backend(&packet[..packet.len() - 1], false).is_err());
+        let mut trailing = packet.clone();
+        trailing.push(0);
+        assert!(backend(&trailing, false).is_err());
         Ok(())
     }
 
