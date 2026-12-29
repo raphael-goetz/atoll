@@ -45,7 +45,7 @@ pub(super) const CSS: &str = r#"
 .topic summary { align-items:center; justify-content:space-between; color:var(--accent); gap:12px }
 .topic :is(a,summary):hover { color:var(--text); text-decoration:underline }
 .dev-links { display:flex; align-items:center; gap:12px 32px; flex-wrap:wrap; border-top:1px solid var(--border); padding-top:40px }
-.dev-links h2 { font-size:2.5rem; margin:0 auto 0 0 }
+.dev-links h2 { display:flex; align-items:center; gap:16px; font-size:2.5rem; margin:0 auto 0 0 }
 .dev-links a,.improve { gap:8px; min-height:44px }
 
 /* Navigation and outline */
@@ -112,7 +112,7 @@ pub(super) const CSS: &str = r#"
 /* Guide chapters */
 .prose { font:400 1rem/1.75 var(--font-body); color:var(--edge-strong); overflow-wrap:anywhere; display:flow-root }
 .prose :is(h1,h2,h3,h4,h5,h6,.old-anchor) { scroll-margin-block-start:96px }
-.prose :is(h1,h2,h3,h4,h5,h6):target,.old-anchor:target+* { background:var(--selected); outline:4px solid var(--selected) }
+.prose :is(h1,h2,h3,h4,h5,h6):target,.prose :is(p,li,td):has(>.old-anchor:target) { background:var(--selected); outline:4px solid var(--selected) }
 .site .prose h1 { font-size:3.75rem; line-height:.97; margin-top:16px }
 .prose h1+p { font:var(--type-lead); color:var(--muted); text-wrap:pretty }
 .prose :where(ul,ol,blockquote) { margin:0; padding-left:24px }
@@ -144,7 +144,6 @@ pub(super) const CSS: &str = r#"
 .prose .callout>svg { position:absolute; left:16px; top:20px; color:var(--ink) }
 .needs svg { position:absolute; left:0; top:2px }
 .prose .callout>svg+p { margin:0 }
-.prose p:has(>.old-anchor:only-child) { margin:0; line-height:0 }
 .doc-table { overflow-x:auto; max-width:100%; margin-block:24px; overscroll-behavior-inline:contain }
 .doc-table table { width:100%; border-collapse:collapse; text-align:left; font-size:.9375rem; line-height:1.6 }
 .doc-table :is(td,th) { min-width:9rem; padding:12px 16px; vertical-align:top; border:1px solid var(--border) }
