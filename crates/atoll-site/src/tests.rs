@@ -183,6 +183,9 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert_eq!(fonts.len(), 3);
     assert!(!css.contains("fonts/notosansmono/") && !path.join("fonts/notosansmono").exists());
     assert!(css.len() <= 60_000);
+    // A partial selector at the end of one excerpt would swallow the next.
+    assert!(css.contains("\n.ui-media-frame{"));
+    assert!(!css.contains(".ui-item-slot:disabled"));
     for url in fonts {
         assert!(fs::read(path.join(url))?.starts_with(b"wOF2"));
         assert!(path.join(url).with_file_name("OFL.txt").exists());

@@ -97,8 +97,10 @@ fn stylesheet(root: &Path, files: &mut Files, issues: &mut Vec<String>) -> Resul
             ".ui-field-box[data-trailing]",
         ),
         (".ui-slider {\n    --thumb-size", ".ui-slider[data-invalid]"),
-        (".ui-item-slot {", ".ui-item-art {"),
-        (".ui-media-frame {", ".ui-carousel {"),
+        // The hotbar uses a div around a button and radio. The slot itself
+        // never takes button states. Studio's frame holds a still picture.
+        (".ui-item-slot {", ".ui-item-slot:enabled:hover"),
+        (".ui-media-frame {", ".ui-media-frame > video"),
         (
             ":is(.ui-field,.ui-row-selector) input.ui-check {",
             ".ui-check[type=radio]::before",
