@@ -1,26 +1,23 @@
 //! Three cloud banks, the last stars and the sun reflected through the haze.
 use super::camera::View;
 use crate::art::title;
-use atoll_tide::{Frame, GLOW, How, Ink, Rng, ease::wave, ink::*};
+use atoll_tide::{
+    Frame, GLOW, How, Ink, Rng, bayer,
+    ease::{span, wave},
+    ink::*,
+};
 
 const EVENING: &[(i32, Ink)] = &[
     (0, INDIGO_6),
-    (19, VIOLET_3),
-    (36, VIOLET_5),
-    (53, VIOLET_7),
-    (68, PINK_4),
+    (18, VIOLET_3),
+    (39, VIOLET_5),
+    (58, VIOLET_7),
+    (69, PINK_4),
     (77, PINK_6),
-    (84, PINK_7),
-    (93, RED_8),
+    (85, PINK_7),
+    (94, RED_8),
 ];
-const MORNING: &[(i32, Ink)] = &[
-    (0, VIOLET_17),
-    (9, VIOLET_19),
-    (40, PINK_10),
-    (59, PINK_11),
-    (79, RED_10),
-    (91, WOOD_7),
-];
+const MORNING: &[(i32, Ink)] = &[(0, VIOLET_19), (43, PINK_11), (77, RED_10), (91, WOOD_7)];
 
 pub(super) fn draw(f: &mut Frame, v: &View) {
     let (w, h) = (v.w, v.horizon);
@@ -30,20 +27,23 @@ pub(super) fn draw(f: &mut Frame, v: &View) {
     for &(p, ink) in &stops[1..] {
         let y = h * p / 100;
         f.rect(0, y, w, h - y, ink);
-        // Long, soft scallops in the bands run parallel to the distant shore.
+        // Stagger the edge in short horizontal clusters. The top of the sky
+        // stays quiet behind the heading while the light builds at the rim.
         for x in 0..w {
-            let bow = (x - w / 3).abs() * 12 / w;
-            let height = bow * bow / 8 + random.range(0, 2);
-            f.rect(x, y - height, 1, height, ink);
+            let bow = (x - w / 3).abs() * 15 / w;
+            let roll = (wave((x / 5) as f32 + p as f32, 35.6) * 1.6) as i32;
+            let height = 2 + bow * bow / 8 + roll + random.range(0, 2);
+            let top = y - height;
+            f.rect(x, top, 1, height, ink);
+            for d in 1..=4 {
+                if bayer(x / 2, top - d) < (14 - d * 3) as u8 {
+                    f.set(x, top - d, ink);
+                }
+            }
         }
     }
     if v.dawn {
-        for (start, width) in [(-66, 22), (-32, 6), (-21, 12), (6, 34), (64, 8)] {
-            let end = start + h;
-            for x in start..start + width {
-                f.line(x, h / 2, x + end - start, h, WOOD_7);
-            }
-        }
+        rays(f, v);
     } else {
         for i in 0..17 {
             let x = random.range(w * 2 / 5, w) + v.drift.0 / 5;
@@ -59,10 +59,28 @@ pub(super) fn draw(f: &mut Frame, v: &View) {
         }
     }
     clouds(f, v);
+    // Narrow strands of high-altitude vapour catch the last low light.
+    for i in 0..26 {
+        let u = random.range(-18, w);
+        let width = random.range(4, 27);
+        let row = h - random.range(3, (h / 5).max(4));
+        let x = u + (wave(v.t + i as f32, 41.0) * 9.) as i32;
+        let ink = if v.dawn {
+            WOOD_7
+        } else if row < h - 12 {
+            PINK_7
+        } else {
+            RED_8
+        };
+        f.rect(x, row, width, 1, ink);
+        if i % 3 == 0 {
+            f.rect(x + width / 3, row - 1, width / 2, 1, ink);
+        }
+    }
     let radius = if v.dawn { 10 } else { 13 };
     let x = v.sun;
     let y = h - if v.dawn { 5 } else { 0 };
-    f.lamp(x, y, 54, 208);
+    f.lamp(x, y, if v.dawn { 78 } else { 63 }, 216);
     for row in y - radius..h {
         let half = (radius * radius - (row - y) * (row - y)).isqrt();
         f.rect(
@@ -79,6 +97,29 @@ pub(super) fn draw(f: &mut Frame, v: &View) {
         let width = random.range(4, 17);
         if (px - x).abs() > radius || i % 3 == 0 {
             f.rect(px, py, width, 1, if v.dawn { WOOD_8 } else { WOOD_5 });
+        }
+    }
+}
+
+fn rays(f: &mut Frame, v: &View) {
+    let h = v.horizon;
+    for (offset, width, reach) in [
+        (-58, 24, 0.42),
+        (-21, 7, 0.57),
+        (-6, 13, 0.51),
+        (18, 26, 0.48),
+        (64, 8, 0.62),
+    ] {
+        let start = (h as f32 * reach) as i32;
+        let end = (v.sun + offset + h * 2 / 3).max(1);
+        for y in start..h {
+            let p = span(y as f32, start as f32, h as f32);
+            let x = (end as f32 * p) as i32 + offset;
+            let n = (width as f32 * (0.5 + p)) as i32;
+            let strength = (p.min(1. - p) * 190.) as u8;
+            for u in x.max(0)..(x + n).min(v.w) {
+                f.light(u, y, strength);
+            }
         }
     }
 }
@@ -106,16 +147,16 @@ fn clouds(f: &mut Frame, v: &View) {
     let distance = drift(56.7, 10.0);
     let low = drift(34.1, 13.0);
     let front = drift(23.8, 11.0);
-    let base = h * 82 / 100;
+    let base = h * 81 / 100;
     if !v.dawn {
         f.draw_with(&title::WISP, w / 3 + distance, base + 7, &how);
     }
-    f.draw_with(&title::CIRRUS, w * 3 / 4 + distance, base - 10, &how);
+    f.draw_with(&title::CIRRUS, w * 3 / 4 + distance, base - 4, &how);
     if v.dawn {
-        f.draw_with(&title::THUNDERHEAD, w + 83 + low, base + 2, &how);
+        f.draw_with(&title::THUNDERHEAD, w + 49 + low, base + 1, &how);
         f.draw_with(&title::WISP, w / 2 + front, base + 6, &how);
     } else {
-        let x = if v.tall { w + 65 } else { w * 7 / 10 };
+        let x = if v.tall { w + 40 } else { w * 7 / 10 };
         f.draw_with(&title::THUNDERHEAD, x + low, base, &how);
     }
     f.draw_with(&title::WISP, w - 25 + front, base + 2, &how);
