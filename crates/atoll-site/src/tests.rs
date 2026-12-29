@@ -811,6 +811,7 @@ fn the_rendered_site_is_audited_before_it_can_be_installed() -> Result<()> {
 #[test]
 fn sections_share_the_same_vertical_insets_on_every_screen() {
     let screen = crate::style::CSS.split("@media print").next().unwrap();
+    let screen = format!("{screen}\n{}", crate::docs::EVENING_CSS);
     let mut insets = Vec::new();
     for rule in screen.split('}') {
         let Some((selector, declarations)) = rule.rsplit_once('{') else {
@@ -832,6 +833,7 @@ fn sections_share_the_same_vertical_insets_on_every_screen() {
                 "deep",
                 "chart",
                 "build",
+                "docs",
                 "questions",
             ]
             .iter()

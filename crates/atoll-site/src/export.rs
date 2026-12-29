@@ -122,14 +122,24 @@ fn stylesheet(root: &Path, files: &mut Files, issues: &mut Vec<String>) -> Resul
     css.push_str(press::CSS);
     css.push_str(numbers::CSS);
     css.push_str(notices::CSS);
+    // The shared sheets put their explanatory comments between rules.
+    // Leave those in the sources, including when a comment spans lines.
+    let mut parts = css.split("/*");
+    let mut rules = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (_, rest) = part.split_once("*/").context("unfinished CSS comment")?;
+        rules.push('\n');
+        rules.push_str(rest);
+    }
     // Line boundaries keep adjacent selectors and values separate.
-    Ok(css
+    Ok(rules
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join("\n")
         .replace("; ", ";")
+        .replace(";\n", ";")
         .replace(" {", "{")
         .replace(" }", "}"))
 }
