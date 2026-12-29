@@ -22,9 +22,9 @@ pub(super) fn island(
 ) {
     let w = f.w() as f32;
     let at = l.at;
-    let phase = smooth(span(at, 0.51, 0.87));
+    let phase = smooth(span(at, 0.53, 0.89));
     let demo = smooth(span(at, 0.54, 0.65)) * smooth(span(at, 0.86, 0.75));
-    let slice = orbit.cut.map_or(demo * 0.72, |cut| cut as f32 / 100.);
+    let slice = orbit.cut.map_or(demo * 0.69, |cut| cut as f32 / 100.);
     let cut = (40. - 32. * slice).round() as u8;
     let built = super::course(at);
     let build = built / 40.;
@@ -41,18 +41,18 @@ pub(super) fn island(
         reveal,
         time: l.time,
     };
-    let inspect = smooth(span(slice, 0.28, 0.72));
+    let inspect = smooth(span(slice, 0.28, 0.69));
     let room = (l.table - 7).max(1) as f32;
     let underground = smooth(span(slice, 0.80, 0.97));
     let scale = (room / 46.5 * (1. + 0.13 * inspect + 0.15 * underground))
         .min((w - 6.) / (48. - 6. * underground));
-    let yaw = 0.47 + (build - 1.) * 0.57 + phase * TAU + orbit.angle;
+    let yaw = -0.34 + (build - 1.) * 0.57 + phase * TAU + orbit.angle;
     let mut camera = Camera {
         target: [24.5, lerp(18.5, 10., inspect) - 3. * underground, 24.5],
         centre: [l.x as f32, 4. + room * 0.535],
         scale,
         yaw: (yaw * 128.).round() / 128.,
-        pitch: 0.35 + inspect * 0.52,
+        pitch: 0.37 + inspect * 0.60 - underground * 0.1,
     }
     .framed(model, cut, [4., 5., w - 4., l.table as f32 - 5.]);
     // Float by whole pixels. A subpixel translation would resample
