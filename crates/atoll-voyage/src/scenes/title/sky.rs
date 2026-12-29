@@ -37,6 +37,22 @@ const FRONT: &[&str] = &[
     "SSSS      SSS",
 ];
 
+// On a small card the crest still needs a sunlit side and a storm side.
+// Cropping the long bank would leave just its flat skirt.
+const CREST: &[&str] = &[
+    "         YOOR",
+    "       YOORRSS",
+    "    YOOORRSSPPPP",
+    "  YOORSSSPPPMMMPPP",
+    "ORRRSSPPPMMMMMMM",
+];
+const ROLL: &[&str] = &[
+    "         ORR     RS",
+    "      OORSSSPRRRSSPP",
+    "  ORRSSPPPPPPPMPPMMM",
+    "RSSSPPP   PPP",
+];
+
 pub(super) fn draw(f: &mut Frame, v: &View) {
     let (w, h) = (v.w, v.horizon);
     let day = if v.dawn { sky::DAWN } else { sky::DUSK };
@@ -44,6 +60,8 @@ pub(super) fn draw(f: &mut Frame, v: &View) {
     sky::stars(f, h, day, v.t);
     if v.dawn {
         rays(f, v);
+    } else {
+        glints(f, v);
     }
     let distance = v.drift.0 / 5 + (wave(v.t, 63.) * 7.) as i32;
     let base = h * 4 / 5;
@@ -61,10 +79,15 @@ pub(super) fn draw(f: &mut Frame, v: &View) {
             f,
             w - 34 + distance,
             base - 3,
-            usize::from(w >= 200),
+            usize::from(v.wide),
             day,
             true,
         );
+    } else if h < 91 || w < 260 {
+        let bottom = (h - 6).min(h * 4 / 5 + 3);
+        let x = w - w / 5 - 80;
+        bank(f, CREST, x + distance, bottom);
+        bank(f, ROLL, x - 8 + (wave(v.t, 43.) * 7.) as i32, bottom + 9);
     } else {
         let x = if w >= 320 {
             w * 79 / 100 - 208
@@ -72,19 +95,10 @@ pub(super) fn draw(f: &mut Frame, v: &View) {
             w - 160
         };
         let base = base.max(if w >= 320 { 82 } else { 48 }).min(h - 5);
-        if h >= 91 {
-            bank(f, CROWN, x + distance, base - 4);
-        }
+        bank(f, CROWN, x + distance, base - 4);
         let drift = (wave(v.t, 48.) * 10.) as i32 + v.drift.0 / 4;
-        if h >= 62 {
-            bank(f, SHELF, x - 36 + drift, base + 3);
-        }
-        bank(
-            f,
-            FRONT,
-            if h < 62 { w - 96 } else { x + 32 } + (wave(v.t, 31.) * 9.) as i32,
-            base + 5,
-        );
+        bank(f, SHELF, x - 36 + drift, base + 3);
+        bank(f, FRONT, x + 32 + (wave(v.t, 31.) * 9.) as i32, base + 5);
     }
     sky::sun(f, v.sun, sun_y, radius);
     // A long thin streamer crosses the lower edge of the sun.
@@ -131,6 +145,33 @@ fn bank(f: &mut Frame, rows: &[&str], left: i32, bottom: i32) {
     }
 }
 
+fn glints(f: &mut Frame, v: &View) {
+    for (i, (px, py)) in [(8, 19), (31, 12), (37, 38), (53, 18), (65, 9)]
+        .into_iter()
+        .enumerate()
+    {
+        if v.small && i % 2 == 0 {
+            continue;
+        }
+        let x = v.w * px / 100 + v.drift.0 / 6;
+        let y = v.horizon * py / 100;
+        let twinkle = wave(v.t + i as f32 * 2.7, 4.7 + i as f32 * 0.43);
+        if twinkle > 0.82 {
+            f.rect(x - 1, y, 3, 1, VIOLET_17);
+            f.rect(x, y - 1, 1, 3, VIOLET_17);
+        }
+        f.set(
+            x,
+            y,
+            if twinkle > 0.4 {
+                WHITE_1 | GLOW
+            } else {
+                VIOLET_14
+            },
+        );
+    }
+}
+
 fn rays(f: &mut Frame, v: &View) {
     let h = v.horizon;
     for (offset, width, reach) in [
@@ -146,6 +187,16 @@ fn rays(f: &mut Frame, v: &View) {
             let n = (width as f32 * (0.5 + p)) as i32;
             let strength = (p.min(1. - p) * 190.) as u8;
             for u in x.max(0)..(x + n).min(v.w) {
+                if strength > 30 && v.w >= 170 {
+                    let light = match f.get(u, y) {
+                        VIOLET_19 => PINK_11,
+                        PINK_11 => WOOD_7,
+                        RED_10 => WOOD_7,
+                        WOOD_7 => WOOD_6,
+                        other => other,
+                    };
+                    f.set(u, y, light);
+                }
                 f.light(u, y, strength);
             }
         }

@@ -66,9 +66,9 @@ pub(super) fn distance(f: &mut Frame, v: &View) {
     for i in 0..if v.wide { 2 } else { 1 } {
         let x = v.w - if v.wide { 40 - i * 23 } else { 22 };
         let y = if v.wide {
-            v.horizon - 57 + i * 13
+            (v.horizon - 57).max(12) + i * 13
         } else {
-            v.horizon / 3
+            (v.horizon / 5).max(11)
         };
         kite(f, v.t + i as f32 * 0.4, x, y, i != 0);
     }
@@ -106,7 +106,7 @@ pub(super) fn fleet(f: &mut Frame, v: &View, near: bool) {
     // under the bridge rail in depth, the larger ones on the seaward side.
     let boats: &[(i32, i32, u32)] = match (v.wide, v.small, near) {
         (true, _, true) => &[(8, 84, 2), (74, 73, 1), (92, 83, 3)],
-        (true, _, false) => &[(42, 56, 1), (56, 54, 0)],
+        (true, _, false) if v.h >= 220 => &[(42, 57, 1), (56, 55, 0)],
         (_, true, true) => &[(75, 64, 2)],
         (_, false, true) => &[(83, 69, 2)],
         _ => &[],
