@@ -21,6 +21,7 @@ struct Books {
     limits: Limits,
     pricing: Pricing,
     ledger: Mutex<Ledger>,
+    stall_until: Option<Instant>,
 }
 
 impl Books {
@@ -33,12 +34,16 @@ impl Books {
                 completion_micros_per_1k: 1000,
             },
             ledger: Mutex::default(),
+            stall_until: None,
         }
     }
 }
 
 impl Meter for Books {
     fn reserve(&self, estimate: Estimate) -> Result<Reservation, MeterError> {
+        if let Some(end) = self.stall_until {
+            std::thread::sleep(end.saturating_duration_since(Instant::now()));
+        }
         Ok(self
             .ledger
             .lock()
@@ -211,6 +216,21 @@ async fn the_key_is_sent_only_as_a_header_and_never_echoed() {
     // A rejected request may be charged and is never repeated.
     assert_eq!(requests.len(), 1);
     assert!(books.ledger.lock().unwrap().uncertain_micros > 0);
+}
+
+#[tokio::test]
+async fn a_slow_reservation_expires_before_dispatch() {
+    let fake = FakeProvider::start([Reply::Answer(VALID.into())])
+        .await
+        .unwrap();
+    let client = client(&fake, ProviderKind::Local);
+    let mut books = Books::new(ProviderKind::Local, Limits::default());
+    let end = Instant::now() + Duration::from_millis(100);
+    books.stall_until = Some(end);
+    let result = run(&client, &books, &books.limits, prompt(), end, |_| Ok(())).await;
+    assert!(matches!(result, Err(TurnError::Deadline(_))));
+    assert!(fake.requests().is_empty());
+    assert_eq!(*books.ledger.lock().unwrap(), Ledger::default());
 }
 
 #[tokio::test]
