@@ -66,8 +66,8 @@ impl Artist {
             job.side = view.side;
             job.at = view.at;
             job.time = view.time;
-            job.dt = tick.dt;
-            job.paused = tick.paused;
+            job.paused = tick.paused || !view.visible();
+            job.dt = if job.paused { 0.0 } else { tick.dt };
             job.cost = tick.debug.then_some(tick.cost);
             job.pointer = view.pointer;
             job.commands.clone_from(&view.commands);
@@ -277,7 +277,10 @@ impl Renderer {
                 dt: job.dt,
                 at: job.at,
                 side: job.side,
-                calm: false,
+                // A zero time step freezes a match, including its trial.
+                // The arena's calm path finishes a requested test in one
+                // step. Other scenes keep their exact frozen pose.
+                calm: job.paused && name == "arena",
                 said: &said,
                 pointer,
                 down: job.pointer.down,
