@@ -475,6 +475,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn guide_names_required_scale_fields() {
+        let registry = atoll_auth::registry().unwrap();
+        let op = registry.descriptor_by_tool("group_scale").unwrap();
+        let section = GUIDE.split_once("## Arguments").unwrap().1;
+        let args = section.split_once("## Reads").unwrap().0;
+        for field in required(op) {
+            assert!(args.contains(&format!("`{field}`")), "missing {field}");
+        }
+        assert!(args.contains("`expires_at`"));
+    }
+
+    #[test]
     fn view_paths_are_unambiguous_and_decode_reserved_characters() {
         for (i, a) in VIEWS.iter().enumerate() {
             for b in &VIEWS[i + 1..] {
