@@ -370,3 +370,30 @@ fn the_actors_leave_every_cell_clear_during_the_celebration_and_swing() {
         }
     }
 }
+
+#[test]
+fn rapid_palette_changes_continue_from_the_visible_slot_and_calm_skips_the_slide() {
+    let mut scene = Workshop::new();
+    step(&mut scene, &[("colour", 12)]);
+    scene.step(
+        &Input {
+            dt: 0.05,
+            ..Input::default()
+        },
+        &mut Out::new(),
+    );
+    let partial = scene.edit.selection(false).0;
+    assert!((0.1..11.9).contains(&partial));
+    step(&mut scene, &[("colour", 1)]);
+    assert!((scene.edit.selection(false).0 - partial).abs() < 0.001);
+    scene.step(
+        &Input {
+            calm: true,
+            said: &[("colour", 8)],
+            ..Input::default()
+        },
+        &mut Out::new(),
+    );
+    assert_eq!(scene.edit.selection(true), (8., 0.));
+    assert_eq!(scene.edit.selection(false), (8., 0.));
+}
