@@ -1582,7 +1582,11 @@ impl Play<'_> {
         if mode != Relay::Playing || self.target.server.is_none() {
             return None;
         }
-        self.proxy.commands.as_ref()?.run(self.id, command).await
+        let work = self.proxy.commands.as_ref()?.run(self.id, command);
+        match timeout(self.proxy.patience(), work).await {
+            Ok(reply) => reply,
+            Err(_) => Some("Command timed out. Its outcome is unknown.".into()),
+        }
     }
 
     fn german(&self) -> bool {

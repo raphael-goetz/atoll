@@ -145,9 +145,10 @@ pub trait AdmissionPolicy: Send + Sync {
 /// those of its build worlds. They never reach a backend.
 pub trait LocalCommands: Send + Sync + 'static {
     /// Answer a command, given without its slash. `None` leaves it to the
-    /// other handlers. Answer quickly: the player's connection waits. Send
-    /// later news with [`SwitchHandle::tell`], and never await a move of the
-    /// same player here.
+    /// other handlers. The listener drops the future after one quarter of
+    /// the login timeout or three seconds, whichever comes first. The command
+    /// stays local on timeout. Send later news with [`SwitchHandle::tell`],
+    /// and never await a move of the same player here.
     fn run<'a>(
         &'a self,
         player: Uuid,

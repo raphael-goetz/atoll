@@ -49,6 +49,9 @@ impl LocalCommands for Builds {
         command: &'a str,
     ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
         Box::pin(async move {
+            if command == "build wait" {
+                return std::future::pending().await;
+            }
             let rest = command.strip_prefix("build ")?;
             Some(format!("{player} {rest}"))
         })
@@ -487,6 +490,25 @@ async fn a_player_who_reconnects_at_once_waits_for_their_old_session() -> Result
         assert!(reason.contains("previous connection"), "{reason}");
         network.client.send(actions::login_acknowledged()?).await?;
         assert_eq!(network.client.receive().await?, edge::known_packs()?);
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn a_stalled_command_releases_the_relay() -> Result {
+    timeout(DEADLINE, async {
+        let mut network = Network::start().await?;
+        network
+            .client
+            .send(actions::command("/build wait")?)
+            .await?;
+        assert_eq!(
+            network.client.receive().await?,
+            limbo::status("Command timed out. Its outcome is unknown.")?
+        );
+        network.client.send(actions::chat_ack(1)?).await?;
+        assert_eq!(network.old.receive().await?, actions::chat_ack(1)?);
         Ok(())
     })
     .await?
