@@ -107,6 +107,8 @@ web-sys = "0.3.107"
 
 # Studio, content and game components.
 atoll-ui = { path = "crates/atoll-ui" }
+atoll-tide = { path = "crates/atoll-tide" }
+atoll-voyage = { path = "crates/atoll-voyage" }
 atoll-content = { path = "crates/atoll-content" }
 atoll-mapgen = { path = "crates/atoll-mapgen" }
 atoll-mapview = { path = "crates/atoll-mapview" }
