@@ -46,7 +46,7 @@ pub(crate) fn home(publish: Option<&Publish>, single: bool) -> Element {
             {controls::workshop()}
             studio::StudioTour { single }
             controls::Map {}
-            {studio::conversation()}
+            {studio::conversation(single)}
             {landing::measurements(single)}
             {landing::chart()}
             {landing::dawn(repo, single)}

@@ -81,6 +81,7 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert!(home.contains("href=\"#chart\"") && home.contains("Works today"));
     assert_eq!(home.matches("<section").count(), 14);
     assert!(home.contains("href=\"docs/index.html\"") && home.contains("Your first evening"));
+    assert!(home.contains("href=\"docs/tern.html#use-your-own-ai-client\""));
     assert!(home.find("id=\"docs\"") < home.find("id=\"questions\""));
     assert_eq!(home.matches("<details").count(), 12);
     assert!(home.contains("Coming next") && home.contains("Can I use Paper plugins?"));
@@ -262,6 +263,7 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
     // The handout cannot link to the method, so it carries the main limits.
     assert!(html.contains("bots in flat worlds"));
     assert!(html.contains(&format!("{}/blob/main/docs/SUMMARY.md", page::REPOSITORY)));
+    assert!(html.contains("through MCP"));
     assert!(!html.contains("href=\"docs/"));
     assert!(html.contains(&format!(
         "With {FEWER_BOTS} bots, Atoll used {FEWER_ATOLL_MS} ms"
