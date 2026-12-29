@@ -122,10 +122,19 @@ pub(super) fn play(bar: usize, tick: u8, mut note: impl FnMut(Part, u8, u8, f32,
         note(Bass, root + 12, 12, 0.58, 0.0);
     }
 
-    // Fingerpicking alternates thumbs. Leave room at cadences for the bell.
+    // At dusk the upper strings sketch the bird's rising fourth, just as
+    // the master comes up. Answer from the other side four bars later.
     let turn = if bar % 3 == 1 { high } else { middle };
     match tick {
         0 => note(Strings, root + 12, 31, 1.0, -0.25),
+        6 if bar == 0 => note(Strings, A4, 17, 0.79, -0.31),
+        12 if bar == 0 => note(Strings, D5, 23, 0.84, 0.26),
+        23 if bar == 0 => note(Strings, FS4, 20, 0.63, -0.18),
+        30 if bar == 0 => note(Strings, FS5, 17, 0.47, 0.54),
+        _ if bar == 0 => {}
+        9 if bar == 4 => note(Strings, A4, 17, 0.72, 0.38),
+        15 if bar == 4 => note(Strings, D5, 20, 0.68, -0.34),
+        18 if bar == 4 => {}
         9 => note(Strings, turn, 22, 0.77, 0.25),
         18 if !home => note(Strings, low + 12, 23, 0.66, -0.4),
         27 if bar.is_multiple_of(2) => note(Strings, high, 20, 0.74, 0.45),
@@ -135,6 +144,8 @@ pub(super) fn play(bar: usize, tick: u8, mut note: impl FnMut(Part, u8, u8, f32,
     }
     match tick {
         6 if bar.is_multiple_of(2) => note(Glass, high + 12, 42, 0.88, 0.5),
+        31 if bar.is_multiple_of(4) => note(Glass, low + 12, 17, 0.58, -0.39),
+        15 if bar % 4 == 1 => note(Glass, high + 12, 27, 0.55, 0.12),
         24 if bar % 2 == 1 => note(Glass, middle + 12, 24, 0.74, -0.45),
         36 if home => note(Glass, low + 12, 12, 0.62, 0.25),
         _ => {}
