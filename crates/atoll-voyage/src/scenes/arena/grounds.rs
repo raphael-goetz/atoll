@@ -132,12 +132,29 @@ fn stand(f: &mut Frame, v: &View, arena: &Arena, side: usize) {
     } else {
         &ROCK[side]
     };
-    blocks::build(f, base, left, y + 64, 16, &look);
+    blocks::build(
+        f,
+        base,
+        left,
+        y + 64,
+        16,
+        &Look {
+            swap: Some(&super::stones::MOONLIT),
+            ..look
+        },
+    );
     blocks::cast(f, base, left, y + 64, 16);
     let finishing = arena.play.game == Game::Parkour && side == 1;
     let tower = if finishing { &KEEP[1..] } else { &KEEP[..] };
     blocks::build(f, tower, x - 24, y, 16, &look);
     blocks::cast(f, tower, x - 24, y, 16);
+    // Warm light leaking through the open gate and across its stone sill.
+    f.rect(x - 5, y - 19, 10, 19, ORANGE_2);
+    f.rect(x - 4, y - 18, 8, 18, GOLD_1 | GLOW);
+    f.rect(x - 3, y - 17, 5, 17, GOLD_2 | GLOW);
+    f.rect(x - 3, y - 17, 1, 17, GOLD_3 | GLOW);
+    f.rect(x - 6, y - 1, 12, 1, WOOD_8 | GLOW);
+    f.lamp(x, y - 8, 20, 180);
     let carrier = arena
         .play
         .bots

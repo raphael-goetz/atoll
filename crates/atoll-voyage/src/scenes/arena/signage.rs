@@ -108,6 +108,11 @@ fn teams(f: &mut Frame, x: i32, y: i32, large: bool, m: &Match) {
             }
         }
         if flap <= 2 {
+            if large {
+                // Preserve both block edges but keep the mortar from
+                // showing through the open counter of a score digit.
+                f.rect(left + 3, top + 2, width - 6, h - 5, colors[2]);
+            }
             let font = if large { Font::Big } else { Font::Small };
             digits(f, cx, y + (15 - font.height()) / 2, m.score[side], font);
         }
@@ -140,7 +145,7 @@ fn plate(f: &mut Frame, left: i32, y: i32, w: i32) {
 fn race(f: &mut Frame, x: i32, y: i32, large: bool, m: &Match) {
     let half = if large { 56 } else { 40 };
     plate(f, x - half, y, 32);
-    digits(f, x - half + 7, y + 5, m.rule, Font::Small);
+    digits(f, x - half + 6, y + 5, m.rule, Font::Small);
     letter(
         f,
         x - half + 20,

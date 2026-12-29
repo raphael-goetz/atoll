@@ -89,6 +89,13 @@ impl Arena {
             let size = usize::from(large && i != 0 && i != 1);
             sky::cloud(f, x, bank + 1, size, sky::NIGHT, i % 2 == 0);
         }
+        let line = v.floor + 7;
+        f.rect(0, line, f.w(), v.water - line, INDIGO_12);
+        for y in line - 3..line + 2 {
+            for x in ((y & 1)..f.w()).step_by(2) {
+                f.set(x, y, if y < line { INDIGO_12 } else { INDIGO_9 });
+            }
+        }
         headlands(f, v);
         self.sea.draw(f, v.water, sky::NIGHT, v.clock);
         sea::glitter(f, moon_x, v.water, r + 4, GOLD_2, v.clock);

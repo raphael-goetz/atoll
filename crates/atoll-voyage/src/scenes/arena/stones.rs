@@ -2,9 +2,27 @@
 //! cube onto whole columns, meeting at a vertical edge under the footlights.
 
 use crate::world::blocks;
-use atoll_tide::{Frame, GLOW, ease, ink::*};
+use atoll_tide::{Frame, GLOW, How, Ink, ease, ink::*};
 
 use super::{Arena, UPDATE, bot::DT, play::Plank, view::View};
+
+// Keep the playable faces a shade brighter than the same materials in
+// the stands. The cool outline separates them from the gold light pools.
+pub(super) const MOONLIT: [Ink; 256] = {
+    let mut swap = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        swap[i] = i as Ink;
+        i += 1;
+    }
+    swap[LEAF_4 as usize] = LEAF_6;
+    swap[LEAF_7 as usize] = LEAF_7 | GLOW;
+    swap[WOOD_1 as usize] = PINK_1;
+    swap[VIOLET_6 as usize] = VIOLET_8;
+    swap[VIOLET_11 as usize] = VIOLET_16;
+    swap[VIOLET_17 as usize] = VIOLET_19;
+    swap
+};
 
 pub(super) fn draw(f: &mut Frame, v: &View, arena: &Arena) {
     if let Some(p) = arena.play.plank {
@@ -98,14 +116,22 @@ fn face(f: &mut Frame, which: char, x: i32, y: i32, width: i32) {
         return;
     };
     if width == 16 {
-        f.draw(sprite, x + 8, y + 15);
+        f.draw_with(
+            sprite,
+            x + 8,
+            y + 15,
+            &How {
+                swap: Some(&MOONLIT),
+                ..How::default()
+            },
+        );
     } else {
         for col in 0..width {
             let u = (col * 16 + 8) / width;
             for row in 0..16 {
                 let ink = sprite.get(u, row);
                 if ink != 0 {
-                    f.set(x + col, y + row, ink);
+                    f.set(x + col, y + row, MOONLIT[ink as usize]);
                 }
             }
         }
