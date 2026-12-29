@@ -209,6 +209,7 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
         .subcommand(with_modes(
             Command::new("call")
                 .about("Call an operation by name")
+                .after_help("On a host, a top-level network_id in the input selects that network unless you pass --scope.")
                 .arg(arg!(<name> "Dotted operation name"))
                 .arg(arg!(--input <JSON> "Inline JSON, @file or - for stdin").default_value("{}"))
                 .arg(arg!(--cursor <HANDLE> "Continue a remote read").conflicts_with_all(["plan", "apply", "review"]))
@@ -401,7 +402,10 @@ async fn execute(
             .ok_or_else(|| invalid("Missing JSON input"))?;
         let input = read_input(raw)?;
         if let Some(remote) = remote {
-            return remote.invoke(name, args, make_call(args, input)?).await;
+            return remote
+                .for_input(matches, &input)
+                .invoke(name, args, make_call(args, input)?)
+                .await;
         }
         if args.get_flag("review")
             || args.contains_id("idempotency-key")

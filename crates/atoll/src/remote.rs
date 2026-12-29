@@ -9,7 +9,7 @@ use std::{
 
 use atoll_client::Client;
 use atoll_ops::Call;
-use atoll_types::{ApiError, CallRequest, Cursor, ErrorCode, Mode, Plan};
+use atoll_types::{ApiError, CallRequest, Cursor, ErrorCode, Mode, NetworkId, Plan, Scope};
 use clap::{Arg, ArgMatches, Command, arg};
 use serde_json::Value;
 
@@ -173,7 +173,7 @@ pub(super) async fn left_out(args: &ArgMatches, listed: &Value) -> Option<String
     }
     let client = Remote::from_args(args).ok()??.client;
     let input = serde_json::json!({});
-    let Ok(networks) = client.read::<Vec<Value>>("network.list", &input).await else {
+    let Ok(networks) = client.read::<Vec<Value>>("network.directory", &input).await else {
         return Some(
             "Operations that need a network are not listed. Add --scope '{\"network\":\"<network ID>\"}' to see them".into(),
         );
@@ -284,6 +284,18 @@ impl Remote {
             credential: explicit(args),
             staff_session,
         }))
+    }
+
+    /// Only `ops call` infers a scope. Keep the same boundary for the entire
+    /// request, including review and apply. The host checks the caller's grant.
+    pub(super) fn for_input(mut self, args: &ArgMatches, input: &Value) -> Self {
+        if option(args, "scope").is_none()
+            && let Some(raw) = input.get("network_id").and_then(Value::as_str)
+            && let Ok(id) = raw.parse::<NetworkId>()
+        {
+            self.client = self.client.with_scope(Scope::Network(id));
+        }
+        self
     }
 
     pub(super) async fn catalog(&self) -> Result<Value, ApiError> {
