@@ -1,9 +1,11 @@
 # Inventory of everything a release archive carries or embeds, with its
 # provenance and redistribution terms (PL-038). `cargo xtask dist` refuses to
 # package a file that no approved entry matches, and lists unapproved entries
-# as blocking diagnostics. Patterns match archive paths (`archive`) or files
-# in the embedded Studio bundle (`studio`); `*` matches within one path
-# segment and a trailing `/**` matches everything below a directory.
+# as blocking diagnostics. Scopes are independent: archive members, Studio
+# files, game components and the committed source tree. A star matches within
+# one segment, a trailing /** matches a directory and its contents, and
+# dir/**/*.rs matches Rust source at any depth under dir. Source object IDs
+# bind a file or complete subtree to the reviewed Git contents.
 #
 # ADR-0012 covers Atoll's own work. The three MIT OR Apache-2.0 libraries
 # carry both texts beside their manifests. Dependencies, fonts and game data
@@ -16,6 +18,146 @@ patterns = ["atoll", "atoll-proxy"]
 provenance = "Compiled from this repository at the revision in manifest.json"
 license = "GPL-3.0-only"
 redistribution = "GPL-3.0-only with corresponding source; see SOURCE.md"
+approved = true
+
+[[asset]]
+id = "game-components"
+scope = "game"
+patterns = ["capture.wasm", "ring.wasm", "parkour.wasm", "ghost-house.wasm"]
+provenance = "SDK examples built for wasm32-wasip2 by cargo xtask games"
+license = "MIT OR Apache-2.0"
+redistribution = "Include both SDK license texts and the example dependency notices"
+approved = true
+
+[[asset]]
+id = "sdk-examples"
+scope = "source"
+provenance = "SDK reference games and fixtures, including original Ghost House models, textures and eleven synthesized recordings documented in examples/ghost-house/look/README.md"
+license = "MIT OR Apache-2.0"
+redistribution = "Keep the SDK license texts and artwork provenance"
+approved = true
+[asset.objects]
+"crates/atoll-game-sdk/examples" = "e81da2a241caf16aa4fa6f49b66028c5a693f3e8"
+
+[[asset]]
+id = "generated-compatibility-tables"
+scope = "source"
+provenance = "Material defaults from Pumpkin items.json and measured glyph widths, documented in crates/atoll-content/tests/all/materials.rs and crates/atoll-content/data/README.md"
+license = "Compatibility data subject to the source material's terms"
+redistribution = "Only the derived tables for interoperability. Retain the data notice and measurement instructions"
+approved = true
+[asset.objects]
+"crates/atoll-content/data/ascii_columns.json" = "2307e338dfd7264820cf9dfe511b7c2caed6c7b7"
+"crates/atoll-content/data/unicode_columns.bin" = "b0250ec22ad35d1c688c7c3528d2806122b43f02"
+"crates/atoll-content/src/items/materials.json" = "1598842ad1323819ea047e9366a16dba6ae20fcc"
+
+[[asset]]
+id = "pumpkin-source-data"
+scope = "source"
+provenance = "Vendored Pumpkin compatibility data, mappings, conventional tags, translations, images and test fixtures at the pin in docs/adr/0002-pumpkin-integration.md"
+license = "Separate terms in vendor/pumpkin/assets/NOTICE.md, including Mojang data, MIT mappings and Apache-2.0 / MIT tags"
+redistribution = "Retain upstream attribution and Geyser license. Exclude the downloaded server archive and extracted datapack"
+approved = true
+[asset.objects]
+"vendor/pumpkin/assets" = "3d85957b363b4e9dc5ad643c5d9f705c72f55a22"
+"vendor/pumpkin/crates/pumpkin-util/assets" = "425c5ad88be5a5d7e7e1558e0c8f336fdfdffbe9"
+
+[[asset]]
+id = "public-illustrations"
+scope = "source"
+provenance = "Atoll site drawings, Studio screenshots and sharing card described in docs/development/site.md, and the repository illustration"
+license = "GPL-3.0-only for Atoll work, separate font terms"
+redistribution = "Use public examples only, retain font licenses"
+approved = true
+[asset.objects]
+"crates/atoll-site/src/art.rs" = "61a72167ca4866d236829f8bfa5e824d3ff05470"
+"crates/atoll-site/pictures" = "a8be6214338e7d5763b83866a1850629cb5207d7"
+"design/network.svg" = "28c2c5fb84d82e097857763adbab1b27b3eff74c"
+
+[[asset]]
+id = "presentation"
+scope = "source"
+provenance = "Atoll presentation and slide images described in pitch/README.md"
+license = "GPL-3.0-only for Atoll work"
+redistribution = "Part of the source documentation"
+approved = true
+[asset.objects]
+"pitch/atoll-pitch-deck.pdf" = "bbe06bd1913646dfbdd44b888577aa9e93c530ec"
+"pitch/slides" = "e48bc404e3c2c446fa035b197cbed26b927ecd84"
+
+[[asset]]
+id = "sound-fixture"
+scope = "source"
+provenance = "Original mono silence documented in crates/atoll-pack/src/assets/sound.rs"
+license = "GPL-3.0-only"
+redistribution = "Part of the pack test suite"
+approved = true
+[asset.objects]
+"crates/atoll-pack/tests/fixtures/short.ogg" = "7bac8aba8a05314e8a1d676bd393441095969e7a"
+
+[[asset]]
+id = "font-sources"
+scope = "source"
+provenance = "Font subsets and their licenses in design/fonts/README.md"
+license = "OFL-1.1"
+redistribution = "Include each font's OFL.txt"
+approved = true
+[asset.objects]
+"design/fonts" = "5e24371ac6d26fb419e11a4e449f08dfb91a1f50"
+
+[[asset]]
+id = "public-libraries"
+scope = "source"
+patterns = [
+    "crates/atoll-game-sdk/**/*.rs", "crates/atoll-game-sdk/wit/*.wit",
+    "crates/atoll-types/**/*.rs", "crates/atoll-client/**/*.rs",
+    "crates/atoll-types/tests/schemas.json", "crates/*/LICENSE-APACHE", "crates/*/LICENSE-MIT",
+]
+provenance = "Public Rust libraries and the game contract in the crate map"
+license = "MIT OR Apache-2.0"
+redistribution = "Keep both license texts with each library"
+approved = true
+
+[[asset]]
+id = "pumpkin-code"
+scope = "source"
+patterns = [
+    "vendor/pumpkin/**/*.rs", "vendor/pumpkin/**/*.wit", "vendor/pumpkin/**/*.toml",
+    "vendor/pumpkin/**/*.md", "vendor/pumpkin/**/*.lock", "vendor/pumpkin/**/*.yml",
+    "vendor/pumpkin/**/*.h", "vendor/pumpkin/**/*.c", "vendor/pumpkin/**/*.mjs",
+    "vendor/pumpkin/**/*.nix", "vendor/pumpkin/**/.gitignore", "vendor/pumpkin/**/LICENSE*",
+    "vendor/pumpkin/.devcontainer/devcontainer.json", "vendor/pumpkin/.dockerignore",
+    "vendor/pumpkin/.editorconfig", "vendor/pumpkin/.envrc", "vendor/pumpkin/.gitmodules",
+    "vendor/pumpkin/.github/CODEOWNERS", "vendor/pumpkin/.github/scripts/ci_packages.py",
+    "vendor/pumpkin/.github/scripts/worldgen_header_parity.sh", "vendor/pumpkin/Dockerfile",
+    "vendor/pumpkin/egg-pumpkin.json",
+]
+provenance = "Pumpkin sources and tools with patches recorded in vendor/PATCHES.md"
+license = "GPL-3.0-only with separate plugin API and WIT licenses"
+redistribution = "Retain the upstream licenses and patch history"
+approved = true
+
+[[asset]]
+id = "platform-source"
+scope = "source"
+patterns = [
+    "crates/**/*.rs", "xtask/**/*.rs", "crates/**/*.md", "docs/**/*.md", "*.md",
+    "vendor/PATCHES.md", "pitch/README.md", "packaging/*.md", "LICENSE", ".gitignore",
+    ".cargo/config.toml", ".github/**/*.yml", ".github/**/*.md", "Cargo.lock", "Cargo.toml",
+    "clippy.toml", "deny.toml", "deny-permissive.toml", "rust-toolchain.toml", "rustfmt.toml",
+    "xtask/Cargo.toml", "crates/*/Cargo.toml", "crates/*/*.example.toml", "docs/book.toml",
+    "packaging/assets.toml", "packaging/container/*.Dockerfile", "packaging/container/.dockerignore",
+    "packaging/container/compose.yaml", "packaging/container/friends.yaml", "packaging/systemd/*.service",
+    "packaging/systemd/atoll.env", "packaging/systemd/control.env", "packaging/systemd/node.env",
+    "packaging/systemd/atoll.sysusers", "packaging/licenses/Apache-2.0.txt", "packaging/licenses/MIT.txt",
+    "design/tokens.json", "design/tokens.css", "design/specimen.html", "docs/api/openapi.json",
+    "docs/architecture/benchmarks/*.jsonl", "docs/architecture/benchmarks/*.json",
+    "crates/atoll-ui/tests/snapshots/*.html", "crates/atoll-content/tests/schemas.json",
+    "crates/atoll-import/tests/fixtures/versions.json", "crates/atoll-pack/tests/fixtures/compiler.json",
+]
+provenance = "Atoll platform, build configuration, documentation, tests, generated schemas and design tokens"
+license = "GPL-3.0-only for Atoll work, included license texts retain their own terms"
+redistribution = "Ship the corresponding source with the platform license"
 approved = true
 
 [[asset]]

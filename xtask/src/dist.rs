@@ -163,6 +163,27 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
     output(Command::new("git").arg("-C").arg(root).args(args))
 }
 
+/// Review exactly the committed source and rules, independently of a build.
+pub(crate) fn source_inventory(root: &Path, revision: &str) -> Result<Inventory> {
+    ensure!(
+        revision == "HEAD"
+            || (revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit())),
+        "supply a full Git commit ID"
+    );
+    let commit = git(
+        root,
+        &["rev-parse", "--verify", &format!("{revision}^{{commit}}")],
+    )?;
+    let inventory = Inventory::parse(&git(
+        root,
+        &["show", &format!("{commit}:packaging/assets.toml")],
+    )?)?;
+    let listing = git(root, &["ls-tree", "-r", "-t", "-z", "--full-tree", &commit])?;
+    let count = inventory.check_source(&listing)?;
+    println!("Checked {count} source files at {commit}");
+    Ok(inventory)
+}
+
 fn output(command: &mut Command) -> Result<String> {
     let result = command
         .stderr(Stdio::inherit())
@@ -194,7 +215,7 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
     let rustc = output(Command::new("rustc").arg("-V").current_dir(root))?;
     let version = workspace_version(root)?;
     // Fail on inventory problems before the slow build.
-    let inventory = Inventory::load(root)?;
+    let inventory = source_inventory(root, &source.revision)?;
 
     tokens::run(&root.join("design"), true)?;
     studio::build(root)?;
@@ -207,6 +228,11 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
         .collect();
 
     let games = crate::games::build(root)?;
+    let components = games
+        .iter()
+        .map(|game| game["file"].as_str().context("missing game file"))
+        .collect::<Result<Vec<_>>>()?;
+    inventory.admit(Scope::Game, components)?;
     let (command, built) = build(root, cross.then_some(target.as_str()), &source)?;
     let name = format!("atoll-{version}-{target}");
     let mut files = Files::default();
