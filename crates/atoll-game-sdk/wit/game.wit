@@ -206,6 +206,7 @@ interface stats {
 
     /// Add `delta` to a statistic of 1 to 32 lowercase letters, digits or `_`.
     /// Returns the player's new total in this match.
+    /// Only valid during a round, including its closing callback.
     add-stat: func(player: player-id, stat: string, delta: s64) -> result<s64, host-error>;
 }
 

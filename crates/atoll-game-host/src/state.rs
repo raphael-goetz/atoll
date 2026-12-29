@@ -79,6 +79,7 @@ pub(crate) struct MatchData {
     pub(crate) departing: Vec<String>,
     pub(crate) tick: u64,
     pub(crate) round_active: bool,
+    pub(crate) closing_round: bool,
     /// Due tick and insertion order, then timer ID and tag.
     pub(crate) timers: Timers,
     pub(crate) next_timer: u32,
@@ -107,6 +108,13 @@ impl MatchData {
             .iter()
             .find(|(_, member)| member.uuid == uuid)
             .map(|(handle, _)| *handle)
+    }
+
+    /// Closing callbacks can still contribute to the record about to be sealed.
+    pub(crate) fn begin_round_end(&mut self) {
+        self.round_active = false;
+        self.closing_round = true;
+        self.finish = None;
     }
 
     /// Forget what the current round counted. A restart seals it elsewhere.
@@ -610,6 +618,9 @@ impl kits::Host for MatchState {
 impl stats::Host for MatchState {
     fn add_stat(&mut self, player: u32, stat: String, delta: i64) -> Result<i64, HostError> {
         self.call(Some(Capability::Stats))?;
+        if !self.data.round_active && !self.data.closing_round {
+            return Err(HostError::InvalidArgument);
+        }
         let handle = player;
         let player = self.member(handle)?;
         let since = self

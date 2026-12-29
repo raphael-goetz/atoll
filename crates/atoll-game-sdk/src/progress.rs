@@ -16,6 +16,7 @@ use crate::{
 
 /// Add `delta` to a player's statistic (1 to 32 lowercase letters, digits or
 /// `_`). Returns the player's new total in this match.
+/// Only valid during a round, including its closing callback.
 pub fn add_stat(player: PlayerId, stat: &str, delta: i64) -> Result<i64, HostError> {
     stats::add_stat(player, stat, delta)
 }
