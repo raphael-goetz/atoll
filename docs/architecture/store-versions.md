@@ -39,6 +39,7 @@ afterwards.
 | `moderation.unresolved-cases-v1` | `rollback` | Adds open and claimed cases that have not changed for a long time to the index that the case list reads. |
 | `players.recent-visits-v1` | `requires_restore` | Records the last visit of each player once, in batches, for the player list. The previous version would not keep these records up to date. |
 | `auth.temporary-passwords-v1` | `requires_restore` | Records which passwords somebody else made, and when they end. The previous version would treat them as permanent. Existing passwords stay as they are. |
+| `auth.staff-recipients-v1` | `requires_restore` | Indexes staff who can reply or moderate by network, in batches of 100 accounts. Older hosts would leave stale references after role changes or account erasure. |
 
 Upgrade game nodes before they submit delayed results. A node now stamps
 each round when it ends. After the controller retires its first set of

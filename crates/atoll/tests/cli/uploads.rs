@@ -6,18 +6,7 @@ use atoll_client::Client;
 use atoll_types::{NetworkId, Scope};
 use serde_json::{Value, json};
 
-use super::{command, credentials, start_server};
-
-async fn change(client: &Client, name: &str, input: Value) -> Value {
-    let plan = client.plan(name, &input).await.unwrap();
-    client
-        .clone()
-        .confirm(&plan.digest)
-        .apply::<Value>(name, &input, plan.plan_id, None)
-        .await
-        .unwrap()
-        .output
-}
+use super::{change, command, credentials, start_server};
 
 /// An incompressible texture of about 4 MiB, several CLI parts long.
 fn noise_png() -> Vec<u8> {

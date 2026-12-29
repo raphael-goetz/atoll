@@ -552,6 +552,9 @@ fn a_program_that_knows_no_temporary_passwords_cannot_open_the_store() {
     let store = atoll_store::Store::open(dir.path()).unwrap();
     let plan = atoll_auth::STORE_MIGRATIONS;
     store.run_migrations(plan).unwrap();
-    assert_eq!(plan.last().unwrap().id, "auth.temporary-passwords-v1");
-    assert!(store.run_migrations(&plan[..plan.len() - 1]).is_err());
+    let before = plan
+        .iter()
+        .position(|m| m.id == "auth.temporary-passwords-v1")
+        .unwrap();
+    assert!(store.run_migrations(&plan[..before]).is_err());
 }

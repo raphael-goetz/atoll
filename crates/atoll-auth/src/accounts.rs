@@ -2,6 +2,7 @@
 
 pub(crate) mod passwords;
 pub(crate) mod privacy;
+pub(crate) mod recipients;
 
 use atoll_ops::{
     Context, Preview, PrincipalKind,
@@ -79,7 +80,7 @@ fn create(
         password_made_by: temporary.map(|password| password.maker),
     };
     tx.put(HANDLES, &account.handle, &id, Some(0))?;
-    tx.put(ACCOUNTS, &id, &account, Some(0))?;
+    recipients::save(tx, &account, 0)?;
     tx.put(PASSWORDS, &id, &hash.to_owned(), Some(0))?;
     let mut ids = tx.get(DIRECTORY, &())?.map(|v| v.value).unwrap_or_default();
     ids.push(id);
@@ -220,15 +221,11 @@ impl atoll_ops::moderation_staff::StaffAccounts for crate::Authenticator {
     }
 
     fn moderates(&self, network: NetworkId, account: AccountId) -> Result<bool, ApiError> {
-        self.holds(
-            network,
-            account,
-            &["moderation.read", "moderation.sanction"],
-        )
+        self.holds(network, account, recipients::Duty::Moderation)
     }
 
     fn supports(&self, network: NetworkId, account: AccountId) -> Result<bool, ApiError> {
-        self.holds(network, account, &["support.read", "support.respond"])
+        self.holds(network, account, recipients::Duty::Support)
     }
 }
 
@@ -238,7 +235,7 @@ impl crate::Authenticator {
         &self,
         network: NetworkId,
         account: AccountId,
-        wanted: &[&str],
+        duty: recipients::Duty,
     ) -> Result<bool, ApiError> {
         Ok(self.store.read(|tx| {
             let Some(row) = tx.get(ACCOUNTS, &account)? else {
@@ -249,7 +246,7 @@ impl crate::Authenticator {
             }
             let scope = Scope::Network(network);
             let grants = roles::grants(tx, &row.value.assignments, Some(&scope))?;
-            Ok(wanted.iter().all(|grant| grants.contains(*grant)))
+            Ok(duty.held(&grants))
         })?)
     }
 }
@@ -296,7 +293,7 @@ impl Change<DisableAccount> for Service {
     ) -> Result<AccountId, ApiError> {
         let mut row = account(tx, input.account_id)?;
         row.value.state = AccountState::Disabled;
-        tx.put(ACCOUNTS, &input.account_id, &row.value, Some(row.version))?;
+        recipients::save(tx, &row.value, row.version)?;
         Ok(input.account_id)
     }
 
@@ -306,11 +303,50 @@ impl Change<DisableAccount> for Service {
 }
 
 impl Query<ListRoles> for Service {
-    fn query(&self, ctx: &Context, _: ListRoles) -> Result<Vec<Role>, ApiError> {
-        global_staff(ctx)?;
+    fn query(&self, ctx: &Context, input: ListRoles) -> Result<Vec<Role>, ApiError> {
+        let actor = global_staff(ctx)?;
         self.0
             .store
-            .read(|tx| Ok(roles::roles(tx)?))
+            .read(|tx| {
+                let all = roles::roles(tx)?;
+                let Some(selection) = input.assignable else {
+                    return Ok(all);
+                };
+                let scope = selection.network.map(Scope::Network);
+                let grants =
+                    roles::grants(tx, &account(tx, actor)?.value.assignments, scope.as_ref())?;
+                let target = selection.account_id.map(|id| account(tx, id)).transpose()?;
+                let mut available = Vec::new();
+                for role in all {
+                    let role = roles::at_scope(role, scope.as_ref());
+                    if !role.capabilities.is_subset(&grants) {
+                        continue;
+                    }
+                    if let Some(person) = &target {
+                        let person = &person.value;
+                        if person.state != AccountState::Active
+                            || person
+                                .assignments
+                                .iter()
+                                .any(|a| a.scope == scope && a.role == role.name)
+                        {
+                            continue;
+                        }
+                        // A temporary password is also known to its maker.
+                        // Use the same restriction as the actual assignment.
+                        if let Err(error) =
+                            passwords::check_maker(tx, person, &role, scope.as_ref())
+                        {
+                            if error.code == ErrorCode::Conflict {
+                                continue;
+                            }
+                            return Err(error.into());
+                        }
+                    }
+                    available.push(role);
+                }
+                Ok(available)
+            })
             .map_err(Into::into)
     }
 }
@@ -423,7 +459,7 @@ impl Change<AssignRole> for Service {
         } else {
             row.value.assignments.push(grant);
         }
-        tx.put(ACCOUNTS, &input.account_id, &row.value, Some(row.version))?;
+        recipients::save(tx, &row.value, row.version)?;
         Ok(input.account_id)
     }
 

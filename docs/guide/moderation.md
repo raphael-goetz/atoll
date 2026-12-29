@@ -32,7 +32,7 @@ conversations](support.md) but cannot answer them. For that, they also need the
 role **Support**.
 
 <a id="your-role-is-for-one-network"></a>
-If Studio asks you for a network, use the [full invitation address](invite-helpers.md#your-role-is-for-one-network).
+If you moderate several networks, choose one in the header.
 
 ## Warn, mute, kick or ban
 
@@ -129,15 +129,21 @@ The player can check the answer with `/appeal status`.
 
 1. As an **Owner** or **Administrator**, open **Settings** → **Team** →
    **Staff and limits**.
-2. Choose a staff member other than yourself.
-3. Set **Rank (1 to 999)**. Use 1 for the default rank.
-4. Set **Longest mute or ban (hours)**.
-5. Under **Kinds**, type allowed actions, such as `warn, mute`. Other
+2. Under **Staff member**, choose another moderator by name. The list
+   includes only people who can handle reports and take action in this
+   network. New moderators must choose their own password first.
+3. Set **Longest mute or ban (hours)**.
+4. Under **Kinds**, type allowed actions, such as `warn, mute`. Other
    choices are `kick`, `ban` and `confine`. Leaving it empty allows all kinds.
-6. Leave **May act on address ranges** off unless this person should be
+5. Leave **May act on address ranges** off unless this person should be
    able to ban a whole range of IP addresses.
-7. Choose **Review entry**.
-8. Check the limits and choose **Save staff entry**.
+6. Choose **Review entry**.
+7. Check the limits and choose **Save staff entry**.
+
+Studio keeps an existing rank and uses the role default for a new entry.
+You can see the rank under **Technical details**.
+If a display name matches a sign-in name or looks like an email address,
+you see **Staff member**. A short code distinguishes identical names.
 
 [Staff directory](../architecture/cases.md#staff-directory) has all the rules.
 
@@ -163,7 +169,7 @@ From source, run commands in the `atoll` folder. Replace the first `atoll`
 with `cargo run --locked -p atoll --`.
 
 1. As **Owner**, **Administrator** or **Developer**, [sign in at the terminal](terminal.md#sign-in-and-run-an-operation).
-2. Run `atoll ops call network.list` or ask the owner for the network ID.
+2. Run `atoll ops call network.directory` and copy the network ID.
 3. Replace `<id>` with that ID and read the current rules. Look for
    `revision` at the top level of the reply.
 

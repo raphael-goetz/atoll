@@ -186,9 +186,40 @@ as the change is applied. Every `account.password.change` gives the session a
 new secret, in the cookie of the answer. The command line does not keep it, so
 run `atoll auth login` again.
 
-The same discovery tells somebody whose role is for single networks which ones
-the session may read: `X-Atoll-Networks` holds their IDs, separated by commas.
-Studio opens the only one by itself and offers several by name.
+Call `network.directory` with `{}` to get only the IDs and names of networks
+you may read. Studio opens a single network and offers several by name.
+Without a scope, a staff session sees the networks covered by its roles.
+An API token needs `network.read` and is limited to the networks its issuer can
+still read within the token's scope. For this read alone, a token with no
+scope in the request uses its stored scope. An explicit scope still applies.
+The host derives `network.discover` from that read access. It cannot be
+delegated separately. No access means a refusal, even if the request names
+a network that does not exist.
+
+The older `X-Atoll-Networks` header still lists IDs from a staff session's
+individual network roles when the client asks for its handle. To read budgets
+with `network.list`, select one of your networks or use a role for all networks.
+In a network scope, the same session discovery sets `X-Atoll-Can-Erase: 1`
+for an Owner who can confirm erasure. Studio hides **Erase** without that
+signal. The host still checks the plan and the approval before erasure.
+
+Two reads take `{}` in a staff session scoped to one network. Each returns
+only `id` and `display_name` for active staff who have chosen their own
+password. Both reject API tokens and agents. The responder list calls the
+caller `You` if they can reply. The limits list excludes the caller. A name
+containing `@` or matching `You` or the sign-in name appears as `Staff member`.
+
+| Read | Caller needs | Listed staff need in this network |
+| --- | --- | --- |
+| `support.responders` | `support.assign` | `support.read` and `support.respond` |
+| `moderation.staff.candidates` | `moderation.staff` | `moderation.read` and `moderation.sanction` |
+
+For staff with installation-wide `auth.admin`, `role.list` with `{}` still
+lists every role. Pass `{"assignable":{"network":"<id>"}}` to see which
+roles you can give there. Omit `network` inside `assignable` for all networks.
+Include `account_id` inside `assignable` for an existing sign-in to exclude
+roles already held there and roles blocked by a temporary password.
+`role.assign` checks the rights again when planning and applying.
 
 For cookie-authenticated POSTs, send the configured Origin and the `csrf`
 value from `GET /v1/session/csrf` in `X-Atoll-CSRF`. This proof changes with
@@ -626,6 +657,15 @@ Set `ATOLL_SERVER` to the API origin and supply `ATOLL_TOKEN` or
 `--token` flags override the corresponding variables. Prefer the environment
 to keep credentials out of process arguments. Without a configured server,
 the CLI uses its limited local context.
+
+In a terminal, `atoll auth login` asks for a sign-in name. Press Enter for
+`owner` or pass `--handle` to skip the prompt. With piped input the first
+line is still the password and the default name is `owner`.
+
+Use `atoll ops call network.directory` to look up IDs by name. Remote
+`atoll ops call` selects the network named by a top-level `network_id`
+in the input. An explicit `--scope` takes precedence. Calls without either
+keep their original scope.
 
 ```sh
 atoll ops list

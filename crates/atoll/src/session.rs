@@ -183,7 +183,7 @@ pub(super) fn commands() -> [Command; 3] {
             Command::new("login")
                 .about("Sign in to a running host and remember the session for later commands")
                 .after_help("Enter the password at the hidden prompt, or pipe it as one line on stdin. Without --server or ATOLL_SERVER this signs in to http://127.0.0.1:8080. The session ends after 30 minutes without use or 12 hours in total.")
-                .arg(arg!(--handle <HANDLE> "Staff login handle").default_value("owner"))
+                .arg(arg!(--handle <HANDLE> "Sign-in name (prompt in a terminal, owner with piped input)"))
                 .arg(arg!(--"second-factor" "Also ask for a second-factor code, or read it from the second line of stdin")),
             server,
         ),
@@ -243,6 +243,25 @@ fn overriding() -> Option<&'static str> {
         .find(|name| variable(name).is_some())
 }
 
+fn sign_in_name(
+    handle: Option<&str>,
+    interactive: bool,
+    ask: impl FnOnce(&str) -> io::Result<String>,
+) -> Result<String, ApiError> {
+    if let Some(name) = handle {
+        return Ok(name.to_owned());
+    }
+    // Piped input starts with the password, even when no name was supplied.
+    if interactive {
+        let name = ask("Sign-in name [owner]: ")
+            .map_err(|_| invalid("Cannot read the sign-in name from the terminal"))?;
+        if !name.trim().is_empty() {
+            return Ok(name.trim().to_owned());
+        }
+    }
+    Ok("owner".into())
+}
+
 async fn login(matches: &ArgMatches, args: &ArgMatches) -> Result<Value, ApiError> {
     let path = file()?;
     // A damaged or exposed file must not block the sign-in that replaces it,
@@ -262,9 +281,15 @@ async fn login(matches: &ArgMatches, args: &ArgMatches) -> Result<Value, ApiErro
             )
         })?,
     };
-    let handle = args
-        .get_one::<String>("handle")
-        .ok_or_else(|| invalid("Missing handle"))?;
+    let terminal = Term::stderr();
+    let handle = sign_in_name(
+        args.get_one::<String>("handle").map(String::as_str),
+        io::stdin().is_terminal() && terminal.is_term(),
+        |label| {
+            terminal.write_str(label)?;
+            terminal.read_line()
+        },
+    )?;
     let mut input = json!({"handle": handle, "password": bootstrap::secret(&format!("Password for {handle} at {server}: "))?});
     if args.get_flag("second-factor") {
         input["second_factor"] = json!(bootstrap::secret("Second-factor code: ")?);
@@ -501,6 +526,27 @@ pub(super) fn prompt(label: &str) -> Result<String, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_terminal_without_a_handle_asks_for_a_sign_in_name() {
+        for (answer, expected) in [("", "owner"), (" builder ", "builder")] {
+            let name = sign_in_name(None, true, |label| {
+                assert_eq!(label, "Sign-in name [owner]: ");
+                Ok(answer.into())
+            });
+            assert_eq!(name.unwrap(), expected);
+        }
+        assert!(sign_in_name(None, true, |_| Err(io::Error::other("closed"))).is_err());
+        let skip =
+            |_: &str| -> io::Result<String> { panic!("the first input line is the password") };
+        assert_eq!(sign_in_name(None, false, skip).unwrap(), "owner");
+        for interactive in [true, false] {
+            assert_eq!(
+                sign_in_name(Some("builder"), interactive, skip).unwrap(),
+                "builder"
+            );
+        }
+    }
 
     fn session(token: &str) -> Session {
         Session {

@@ -1216,6 +1216,391 @@ async fn a_session_learns_the_networks_of_its_own_roles_and_no_other() {
 }
 
 #[tokio::test]
+async fn network_pickers_reveal_only_active_staff_with_the_requested_duty() {
+    let host = Host::new(Limits::default()).await;
+    let here = NetworkId::generate();
+    let elsewhere = NetworkId::generate();
+    let create = async |handle: &str, display: &str, role: &str, network: NetworkId| {
+        let password = OperationId::generate().to_string();
+        let id = host
+            .approved(
+                "account.create",
+                json!({
+                    "handle":handle,"display_name":display,"password":password
+                }),
+            )
+            .await;
+        let grant = json!({"account_id":id,"role":role,"scope":{"network":network}});
+        host.approved("role.assign", grant.clone()).await;
+        (id, password, grant)
+    };
+    let activate = |handle: &str, password: &str| {
+        host.auth.reset_password(handle, password).unwrap();
+        let session = host.auth.login(handle, password, "fixture").unwrap();
+        Client::new(&host.url).unwrap().cookie(session.token)
+    };
+    let (reviewer, password, mut grant) = create("reviewer", "Watch", "moderator", here).await;
+    let moderator = activate("reviewer", &password);
+    let (answerer, password, _) = create("answerer", "Desk", "supporter", here).await;
+    let (_, other, _) = create("unrelated", "Other", "supporter", elsewhere).await;
+    activate("unrelated", &other);
+    let readers = "support.responders";
+    let moderators = "moderation.staff.candidates";
+    let read = async |client: &Client, op: &str| {
+        client.read::<Value>(op, &json!({})).await.map(|p| p.output)
+    };
+    let local = |client: &Client| client.clone().with_scope(Scope::Network(here));
+    let owner = local(&host.owner);
+    let self_id = host
+        .auth
+        .authenticate(&host.session, PrincipalKind::Staff, None)
+        .unwrap()
+        .id;
+    let myself = json!({"id":self_id,"display_name":"You"});
+    // A temporary password can only be used to choose a new one.
+    assert_eq!(read(&owner, readers).await.unwrap(), json!([myself]));
+    let helper = activate("answerer", &password);
+    let choices = json!([{"id":answerer,"display_name":"Desk"}]);
+    let eligible = read(&owner, readers).await.unwrap();
+    let eligible = eligible.as_array().unwrap();
+    assert_eq!(eligible.len(), 2);
+    assert!(eligible.contains(&myself) && eligible.contains(&choices[0]));
+    assert_eq!(
+        read(&owner, moderators).await.unwrap(),
+        json!([{"id":reviewer,"display_name":"Watch"}])
+    );
+    let shown = read(&local(&moderator), readers).await.unwrap();
+    assert!(shown.as_array().unwrap().contains(&choices[0]));
+    assert_eq!(shown.as_array().unwrap().len(), 2); // The global owner can answer too.
+    assert!(!shown.to_string().contains("answerer"));
+    // The owner's display name differs from the handle only in case.
+    assert!(
+        shown
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["display_name"] == "Staff member")
+    );
+    let denied = async |client: &Client, op: &str| {
+        let mut error = read(client, op).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden);
+        error.details["trace_id"] = Value::Null;
+        error
+    };
+    let anonymous = Client::new(&host.url).unwrap();
+    let token = anonymous
+        .clone()
+        .bearer(host.delegate(&["support.assign", "moderation.staff"]).await);
+    for op in [readers, moderators] {
+        assert_eq!(
+            read(&anonymous, op).await.unwrap_err().code,
+            ErrorCode::Unauthorized
+        );
+        denied(&host.owner, op).await;
+        denied(&local(&token), op).await;
+        denied(&local(&helper), op).await;
+        let wrong = moderator.clone().with_scope(Scope::Network(elsewhere));
+        let missing = moderator
+            .clone()
+            .with_scope(Scope::Network(NetworkId::generate()));
+        assert_eq!(denied(&wrong, op).await, denied(&missing, op).await);
+    }
+    denied(&local(&moderator), moderators).await;
+    grant["remove"] = json!(true);
+    host.approved("role.assign", grant).await;
+    denied(&local(&moderator), readers).await;
+    assert_eq!(read(&owner, moderators).await.unwrap(), json!([]));
+    host.approved("account.disable", json!({"account_id":answerer}))
+        .await;
+    assert_eq!(read(&owner, readers).await.unwrap(), json!([myself]));
+    assert_eq!(
+        read(&local(&helper), readers).await.unwrap_err().code,
+        ErrorCode::Unauthorized
+    );
+}
+
+#[tokio::test]
+async fn studio_erasure_confirmation_follows_the_owner_role_in_this_network() {
+    let host = Host::new(Limits::default()).await;
+    let password = OperationId::generate().to_string();
+    let id = host
+        .approved(
+            "account.create",
+            json!({
+                "handle":"helper","display_name":"Helper","password":password
+            }),
+        )
+        .await;
+    let here = NetworkId::generate();
+    let grant = json!({"account_id":id,"role":"owner","scope":{"network":here}});
+    host.approved("role.assign", grant.clone()).await;
+    let login = || {
+        let session = host.auth.login("helper", &password, "fixture").unwrap();
+        Client::new(&host.url).unwrap().cookie(session.token)
+    };
+    let can = async |client: Client| client.discover_session().await.unwrap().can_erase;
+    assert!(!can(login().with_scope(Scope::Network(here))).await);
+    host.auth.reset_password("helper", &password).unwrap();
+    let session = login();
+    assert!(!can(session.clone()).await);
+    assert!(
+        !can(session
+            .clone()
+            .with_scope(Scope::Network(NetworkId::generate())))
+        .await
+    );
+    let scoped = session.with_scope(Scope::Network(here));
+    assert!(can(scoped.clone()).await);
+    let mut remove = grant;
+    remove["remove"] = json!(true);
+    host.approved("role.assign", remove).await;
+    assert!(!can(scoped).await);
+}
+
+#[tokio::test]
+async fn role_choices_follow_the_giver_the_network_and_the_temporary_password() {
+    let host = Host::new(Limits::default()).await;
+    let password = OperationId::generate().to_string();
+    let actor = host
+        .approved(
+            "account.create",
+            json!({
+                "handle":"manager","display_name":"Manager","password":password
+            }),
+        )
+        .await;
+    host.approved("role.assign", json!({"account_id":actor,"role":"admin"}))
+        .await;
+    host.auth.reset_password("manager", &password).unwrap();
+    let session = host.auth.login("manager", &password, "fixture").unwrap();
+    let manager = Client::new(&host.url).unwrap().cookie(session.token);
+    let input = json!({"handle":"helper","display_name":"Helper","password":OperationId::generate().to_string()});
+    let plan = manager.plan("account.create", &input).await.unwrap();
+    let helper = manager
+        .clone()
+        .confirm(&plan.digest)
+        .apply::<Value>("account.create", &input, plan.plan_id, None)
+        .await
+        .unwrap()
+        .output;
+    let network = NetworkId::generate();
+    let roles = async |client: &Client, input: Value| {
+        client
+            .read::<Vec<Value>>("role.list", &input)
+            .await
+            .unwrap()
+            .output
+    };
+    let has = |list: &[Value], name: &str| list.iter().any(|r| r["name"] == name);
+    assert!(has(&roles(&manager, json!({})).await, "supporter"));
+    let invitation = json!({"assignable":{"network":network}});
+    let choices = roles(&manager, invitation.clone()).await;
+    assert!(!has(&choices, "supporter") && !has(&choices, "owner"));
+    assert!(has(&choices, "builder") && has(&choices, "admin"));
+    assert!(has(
+        &roles(&host.owner, invitation.clone()).await,
+        "supporter"
+    ));
+    let access = json!({"assignable":{"network":network,"account_id":helper}});
+    assert!(!has(&roles(&host.owner, access.clone()).await, "supporter"));
+
+    // The maker has now received the missing rights in just this network.
+    let assignment = json!({"account_id":actor,"role":"supporter","scope":{"network":network}});
+    host.approved("role.assign", assignment).await;
+    assert!(has(&roles(&manager, invitation).await, "supporter"));
+    assert!(!has(
+        &roles(&manager, json!({"assignable":{}})).await,
+        "supporter"
+    ));
+    assert!(has(&roles(&host.owner, access.clone()).await, "supporter"));
+    let grant = json!({"account_id":helper,"role":"supporter","scope":{"network":network}});
+    host.approved("role.assign", grant).await;
+    assert!(!has(&roles(&host.owner, access).await, "supporter"));
+}
+
+#[tokio::test]
+async fn network_directory_never_confers_installation_access_or_reveals_other_networks() {
+    let host = Host::new(Limits::default()).await;
+    let create = async |name: &str| {
+        let output = host
+            .approved(
+                "network.create",
+                json!({
+                    "name":name, "budget":{"cpu_millis":1000,"memory_mib":1024}
+                }),
+            )
+            .await;
+        serde_json::from_value::<NetworkId>(output["id"].clone()).unwrap()
+    };
+    let reef = create("reef").await;
+    let private = create("private").await;
+    let password = OperationId::generate().to_string();
+    let account = host
+        .approved(
+            "account.create",
+            json!({
+                "handle":"helper", "display_name":"Helper", "password":password
+            }),
+        )
+        .await;
+    let login = || {
+        let session = host.auth.login("helper", &password, "fixture").unwrap();
+        Client::new(&host.url).unwrap().cookie(session.token)
+    };
+    let directory = async |client: &Client| {
+        client
+            .read::<Value>("network.directory", &json!({}))
+            .await
+            .map(|page| page.output)
+    };
+    let anonymous = Client::new(&host.url).unwrap();
+    assert_eq!(
+        directory(&anonymous).await.unwrap_err().code,
+        ErrorCode::Unauthorized
+    );
+    assert_eq!(
+        directory(&login()).await.unwrap_err().code,
+        ErrorCode::Forbidden
+    );
+    host.auth.reset_password("helper", &password).unwrap();
+    let helper = login();
+    let refused = async |client: &Client| {
+        let mut error = directory(client).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden);
+        error.details["trace_id"] = Value::Null;
+        error
+    };
+    let stranger = refused(&helper).await;
+    let mut role = json!({"account_id":account,"scope":{"network":reef},"role":"viewer"});
+    host.approved("role.assign", role.clone()).await;
+    let one = json!([{"id":reef,"name":"reef"}]);
+    assert_eq!(directory(&helper).await.unwrap(), one);
+    // This person may issue tokens, but has no installation-wide read grant.
+    host.approved(
+        "role.create",
+        json!({"name":"issuer","capabilities":["auth.tokens"]}),
+    )
+    .await;
+    host.approved("role.assign", json!({"account_id":account,"role":"issuer"}))
+        .await;
+    let input = json!({"kind":"api","label":"catalog","scope":{"network":reef},
+        "capabilities":["network.read"],
+        "expires_at":Timestamp::now().checked_add(Duration::from_secs(600)).unwrap()});
+    let plan = helper.plan("token.create", &input).await.unwrap();
+    let issued = helper
+        .clone()
+        .confirm(&plan.digest)
+        .apply::<Value>("token.create", &input, plan.plan_id, None)
+        .await
+        .unwrap()
+        .output;
+    let token = anonymous.clone().bearer(issued["token"].as_str().unwrap());
+    assert_eq!(directory(&token).await.unwrap(), one);
+    assert!(
+        matches!(helper.read::<Value>("network.list", &json!({})).await,
+        Err(error) if error.code == ErrorCode::Forbidden)
+    );
+    for outside in [private, NetworkId::generate()] {
+        let client = helper.clone().with_scope(Scope::Network(outside));
+        assert_eq!(refused(&client).await, stranger);
+    }
+    let second = json!({"account_id":account,"scope":{"network":private},"role":"builder"});
+    host.approved("role.assign", second.clone()).await;
+    assert_eq!(
+        directory(&helper).await.unwrap().as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        directory(&helper.clone().with_scope(Scope::Network(reef)))
+            .await
+            .unwrap(),
+        one
+    );
+    host.approved(
+        "role.assign",
+        json!({"remove":true,"account_id":account,
+        "scope":second["scope"],"role":"builder"}),
+    )
+    .await;
+    assert_eq!(directory(&helper).await.unwrap(), one);
+    role["remove"] = json!(true);
+    host.approved("role.assign", role).await;
+    assert_eq!(refused(&helper).await, stranger);
+    refused(&token).await;
+    host.approved("account.disable", json!({"account_id":account}))
+        .await;
+    assert_eq!(
+        directory(&helper).await.unwrap_err().code,
+        ErrorCode::Unauthorized
+    );
+    assert_eq!(
+        directory(&token).await.unwrap_err().code,
+        ErrorCode::Unauthorized
+    );
+}
+
+#[tokio::test]
+async fn network_directory_respects_the_tokens_own_audience_ceiling_scope_and_revocation() {
+    let host = Host::new(Limits::default()).await;
+    let create = async |name: &str| {
+        let network = host
+            .approved(
+                "network.create",
+                json!({
+                    "name":name,"budget":{"cpu_millis":1000,"memory_mib":1024}
+                }),
+            )
+            .await;
+        serde_json::from_value::<NetworkId>(network["id"].clone()).unwrap()
+    };
+    let own = create("harbor").await;
+    let other = create("lagoon").await;
+    let issued = async |grant: &str| {
+        host.approved(
+            "token.create",
+            json!({
+                "kind":"api","label":"directory","scope":{"network":own},"capabilities":[grant],
+                "expires_at":Timestamp::now().checked_add(Duration::from_secs(600)).unwrap()
+            }),
+        )
+        .await
+    };
+    let api = |issued: &Value| {
+        Client::new(&host.url)
+            .unwrap()
+            .bearer(issued["token"].as_str().unwrap())
+    };
+    let read = async |client: &Client| {
+        client
+            .read::<Value>("network.directory", &json!({}))
+            .await
+            .map(|page| page.output)
+    };
+    let blind = api(&issued("system.read").await);
+    assert_eq!(read(&blind).await.unwrap_err().code, ErrorCode::Forbidden);
+    let token = issued("network.read").await;
+    let client = api(&token);
+    assert_eq!(
+        read(&client).await.unwrap(),
+        json!([{"id":own,"name":"harbor"}])
+    );
+    assert!(
+        matches!(client.read::<Value>("network.list", &json!({})).await,
+        Err(error) if error.code == ErrorCode::Forbidden)
+    );
+    for outside in [other, NetworkId::generate()] {
+        let wrong = client.clone().with_scope(Scope::Network(outside));
+        assert_eq!(read(&wrong).await.unwrap_err().code, ErrorCode::Forbidden);
+    }
+    host.approved("token.revoke", json!({"token_id":token["id"]}))
+        .await;
+    assert_eq!(
+        read(&client).await.unwrap_err().code,
+        ErrorCode::Unauthorized
+    );
+}
+
+#[tokio::test]
 async fn an_ended_session_is_unauthorized_before_its_browser_proof_is_checked() {
     let host = Host::new(Limits::default()).await;
     let post = async || {

@@ -1,6 +1,7 @@
 //! Store a hash index for lookup and a separate, fixed-length verifier. A
 //! delegated credential is always resolved against the live staff account.
 
+mod networks;
 pub(crate) mod privacy;
 
 use std::{collections::BTreeSet, time::Duration};
@@ -322,7 +323,11 @@ impl Credential {
         }
         let issuer = account(tx, self.issuer)?.value;
         let Some(delegation) = &self.delegation else {
-            return Ok((session_grants(tx, &issuer, scope, now)?, String::new()));
+            let mut grants = session_grants(tx, &issuer, scope, now)?;
+            if issuer.password_expires_at.is_none() {
+                networks::discover(tx, &issuer, scope, &mut grants)?;
+            }
+            return Ok((grants, String::new()));
         };
         if issuer.state != AccountState::Active {
             return Err(denied());
@@ -349,6 +354,12 @@ impl Credential {
         let mut policy_revision = String::new();
         if mcp || delegation.kind == TokenKind::Agent {
             policy_revision = agent::restrict(tx, scope, &mut grants)?;
+        }
+        if !mcp
+            && delegation.kind == TokenKind::Api
+            && delegation.capabilities.contains("network.read")
+        {
+            networks::discover(tx, &issuer, scope, &mut grants)?;
         }
         Ok((grants, policy_revision))
     }
@@ -812,29 +823,6 @@ impl Authenticator {
     /// another one before the host does anything else for it.
     pub fn must_choose_password(&self, principal: &Principal) -> bool {
         principal.kind() == PrincipalKind::Staff && principal.allows(CHOOSE_PASSWORD)
-    }
-
-    /// The networks that this staff session may read through a role for just
-    /// them. A role for the whole installation reads `network.list` instead.
-    pub fn session_networks(&self, principal: &Principal) -> Result<BTreeSet<NetworkId>, ApiError> {
-        let mut networks = BTreeSet::new();
-        if principal.kind() != PrincipalKind::Staff {
-            return Ok(networks);
-        }
-        let id = principal.id.parse().map_err(|_| denied())?;
-        self.store.read(|tx| {
-            let account = account(tx, id)?.value;
-            for scope in account.assignments.iter().filter_map(|a| a.scope.as_ref()) {
-                let grants = session_grants(tx, &account, Some(scope), Timestamp::now())?;
-                if let Scope::Network(network) = scope
-                    && grants.contains("network.read")
-                {
-                    networks.insert(*network);
-                }
-            }
-            Ok(())
-        })?;
-        Ok(networks)
     }
 
     /// Exchange a password for a session in a trusted local client. The

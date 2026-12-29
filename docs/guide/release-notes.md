@@ -27,6 +27,11 @@ if a server stays offline.
 
 ### For everybody
 
+- **Back up before updating.** Atoll builds a list of who can answer
+  conversations or moderate in each network. Older versions cannot open
+  the updated store. To go back, [restore a compatible backup](../architecture/store-versions.md)
+  from before the update.
+
 - **Open changes of your content need a new review.** The message is "This
   submission is from before the upgrade". Change and save the content in Studio,
   then submit it again. Choose **Request review** if approval is required.

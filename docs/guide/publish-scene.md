@@ -43,13 +43,13 @@ are in degrees.
 From source, run commands in the `atoll` folder. Replace the first `atoll`
 with `cargo run --locked -p atoll --`.
 
-1. Replace `your-sign-in-name` and sign in.
+1. Sign in with your own name.
 
    ```sh
-   atoll auth login --handle your-sign-in-name
+   atoll auth login
    ```
 
-2. Run `atoll ops call network.list`. Copy the network ID for `<network>` below.
+2. Run `atoll ops call network.directory`. Copy the network ID for `<network>` below.
 3. Create a draft. Keep the `draft_id` and `edit_version` from the reply.
 
    ```sh

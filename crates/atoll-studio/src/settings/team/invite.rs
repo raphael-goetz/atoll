@@ -4,7 +4,7 @@
 //! repeated apply of the same plan returns the first receipt, which is why a
 //! second try cannot create a second account.
 use super::super::private;
-use super::{Account, Role, directory, password as handed, roles, scope_name};
+use super::{Account, directory, password as handed, roles, scope_name};
 use crate::{
     instances::{failure, read},
     networks::Network,
@@ -223,7 +223,6 @@ fn role_failure(error: &ApiError) -> String {
 pub(super) fn Invite(
     client: Signal<Client>,
     people: Vec<Account>,
-    roles: Vec<Role>,
     /// `true` when the list of people may have changed.
     on_close: EventHandler<bool>,
 ) -> Element {
@@ -265,6 +264,7 @@ pub(super) fn Invite(
         // A list that couldn't be read is not an installation without networks.
         networks.first().map(|n| Some(Scope::Network(n.id)))
     };
+    let (roles, note) = roles::use_offers(client, &chosen, None, networks.len() == 1);
     let (first, more) = roles::cards(&roles, &chosen.clone().flatten(), several);
     let card = first
         .iter()
@@ -475,6 +475,7 @@ pub(super) fn Invite(
         on_close.call(changed);
     };
     let mut finish = close;
+    let offered = card.is_some();
     let advance = move |_| {
         problem.set(None);
         match step() {
@@ -495,7 +496,7 @@ pub(super) fn Invite(
                     }));
                     return;
                 };
-                if role.peek().is_empty() {
+                if !offered {
                     problem.set(Some(general("Choose what this person may do.")));
                     return;
                 }
@@ -570,8 +571,8 @@ pub(super) fn Invite(
                 if several {
                     Where { networks:networks.clone(), value:target, problem, error:at(Field::Where) }
                 }
-                if roles.is_empty() {
-                    p { role:"alert", "Couldn’t load the roles. Close this and try again." }
+                if let Some(message) = note {
+                    p { role:"status", "{message}" }
                 }
                 Cards { cards:first, role, problem }
                 if !more.is_empty() {

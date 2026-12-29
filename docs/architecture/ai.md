@@ -124,9 +124,11 @@ operation appears without changes to `atoll-mcp`. Tool metadata carries
 inputs. For a name collision with `mode`, `plan_id`, `approval_token` or
 `cursor`, use the advertised `input` wrapper. Discovery is filtered and named
 invocation checks authority again. Credential exchanges, one-time secret
-results and the staff approval control stay out of MCP. Annotations describe
-risk and retry behavior. Enforcement happens in Rust at the registry and
-transaction boundaries.
+results and the staff approval control stay out of MCP. The network chooser
+(`network.directory`) and staff pickers (`support.responders` and
+`moderation.staff.candidates`) are also unavailable to MCP and Tern.
+Annotations describe risk and retry behavior. Enforcement happens in Rust at
+the registry and transaction boundaries.
 
 | Resource | Authorized contents |
 | --- | --- |

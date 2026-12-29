@@ -24,6 +24,11 @@ A conversation stays with an owner who loses the role or whose account is
 disabled. It is visible under **Open**, and someone with `support.assign` can
 give it to a colleague.
 
+In one network, a staff session with `support.assign` can read
+`support.responders`. It lists the account reference and display name of
+each active colleague who can read and answer conversations there and has
+finished choosing a password. Studio excludes the current responder.
+
 ## States
 
 | State | Meaning | Next |
@@ -37,8 +42,8 @@ give it to a colleague.
 | Closed | Ended | Reopen |
 
 Studio only offers the actions that the account can use now. The operations
-are `support.list`, `support.get`, `support.claim`, `support.assign`,
-`support.release`, `support.wait`, `support.escalate`, `support.resolve`,
+are `support.list`, `support.get`, `support.claim`, `support.responders`,
+`support.assign`, `support.release`, `support.wait`, `support.escalate`, `support.resolve`,
 `support.close`, `support.reopen`, `support.reply`, `support.note.add` and
 `support.note.list`. Players have `support.send` and `support.mine`.
 

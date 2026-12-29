@@ -48,6 +48,7 @@ pub const STORE_MIGRATIONS: &[StoreMigration] = &[
     migrations::UNRESOLVED_CASES,
     players::visits::FILL,
     accounts::passwords::FENCE,
+    accounts::recipients::FILL,
 ];
 
 /// The installation catalog with control-plane and identity operations.
@@ -378,6 +379,7 @@ mod tests {
                 "moderation.unresolved-cases-v1",
                 "players.recent-visits-v1",
                 "auth.temporary-passwords-v1",
+                "auth.staff-recipients-v1",
             ]
         );
     }
