@@ -97,9 +97,8 @@ impl Comparison {
                     } else {
                         vec![(false, content(text).to_owned())]
                     };
-                    let ending = other
-                        .filter(|value| ending(value) != ending(text))
-                        .map(|_| ending(text));
+                    let eol = ending(text);
+                    let ending = (other.map_or("LF", ending) != eol).then_some(eol);
                     Line {
                         number,
                         spans,
@@ -360,6 +359,23 @@ mod tests {
         );
         assert_eq!(added[1].spans, [(false, "extra".into())]);
         assert_eq!((removed[0].number, added[1].number), (2, 3));
+    }
+
+    #[test]
+    fn unpaired_lines_expose_nondefault_endings() {
+        for (text, label) in [
+            ("a", Some("No newline")),
+            ("a\r\n", Some("CRLF")),
+            ("a\n", None),
+        ] {
+            for (before, after) in [("", text), (text, "")] {
+                let diff = Comparison::new(before, after);
+                let Block::Edit { removed, added } = &diff.blocks[0] else {
+                    panic!("expected an edit")
+                };
+                assert_eq!(removed.iter().chain(added).next().unwrap().ending, label);
+            }
+        }
     }
 
     #[test]
