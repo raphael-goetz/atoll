@@ -55,6 +55,7 @@ cannot discharge them.
 | --- | --- |
 | Backups are not configured or are disabled | Configure or enable them |
 | The latest run or the setup failed, or no backup has completed yet | Read the message. Atoll tries again at the next interval |
+| The last completed backup is missing from the readable catalogue | Check the mount, verify the remaining copy and take a new backup |
 | The newest backup is older than twice the interval | Look for a failed run or a stopped host |
 | Retained generations exceed the storage limit | Keep fewer generations or raise `max_bytes` |
 | Atoll could not check one or more generations | Preserve the manifests. Check the mount, permissions and referenced objects. Verify a separate recovery copy with its key. Cleanup and privacy erasure may be delayed |

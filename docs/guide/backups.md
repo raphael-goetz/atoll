@@ -89,10 +89,10 @@ with `cargo run --locked -p atoll --`.
    atoll ops call backup.status
    ```
 
-   Wait until `last_success` shows an `id` and a recent `created_at`,
-   and `generations` is at least 1. If `last_success` is `null`, read
-   `last_failure` and `unsatisfied`. Fix any problem they name and
-   check the status again.
+   Read `last_failure` and `unsatisfied` even after a successful run.
+   A copy can disappear later. Fix any reported problem and check again.
+   Continue when `last_success` shows an `id` and a recent `created_at`,
+   and `generations` is at least 1.
 
 8. Replace `<id>` with that backup's ID to check its stored files.
 
