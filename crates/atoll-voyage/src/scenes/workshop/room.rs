@@ -61,10 +61,12 @@ pub(super) fn draw(f: &mut Frame, l: Layout, t: f32) {
         f.lamp(start + 42, ground - 65, 85, 115);
         f.lamp(w - 32, ground - 36, 53, 92);
     } else if !l.stacked {
-        let base = if w >= 180 { ground - 48 } else { ground - 32 };
         blocks::build(f, &["ML", "V "], 0, beam + 32, 16, &look);
-        if w >= 180 {
-            blocks::build(f, &[" k", "B_"], 0, base, 16, &look);
+        if l.artist >= 100 {
+            blocks::build(f, SHELVES, 16, ground, 16, &look);
+            dragon(f, 46, ground - 32, t);
+        } else if w >= 180 {
+            blocks::build(f, &[" k", "B_"], 0, ground - 48, 16, &look);
         }
     }
     window::draw(f, l, t);
@@ -73,8 +75,10 @@ pub(super) fn draw(f: &mut Frame, l: Layout, t: f32) {
         l.grid.x - 32
     } else if l.wide {
         (l.grid.x - 6 + l.frames.right()) / 2
-    } else {
+    } else if l.stacked {
         (l.grid.x / 2).max(10)
+    } else {
+        l.artist.max(10)
     };
     let lamp_y = if l.wide {
         beam + 39

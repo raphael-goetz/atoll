@@ -9,6 +9,11 @@ use atoll_tide::{
 };
 
 const LANDED: f32 = 0.58;
+const PICKUP: f32 = 2.48;
+
+pub(super) fn in_hand(age: f32) -> bool {
+    !(LANDED..PICKUP).contains(&age)
+}
 
 fn pedestal(w: i32, l: Layout) -> (i32, i32) {
     if l.stacked {
@@ -72,9 +77,6 @@ pub(super) fn held(
     t: f32,
     pause: f32,
 ) {
-    if (LANDED..2.48).contains(&age) {
-        return;
-    }
     let l = scene.layout;
     let scale = if l.wide { 2 } else { 1 };
     let turn = match pause {
@@ -84,8 +86,13 @@ pub(super) fn held(
         _ => 0,
     };
     let swing = arc(pause, 2.8, 3.46);
-    let bottom = hy - 3 - (wave(t, 2.9) * 1.5).round() as i32 - (swing * 6.) as i32;
-    let center = hx - scale * 2 - (swing * 5.) as i32;
+    let bottom = hy - 3 - (wave(t, 2.9) * 1.5).round() as i32 - (swing * 3.) as i32;
+    let center = hx - scale * 2;
+    let center = if l.stacked {
+        center
+    } else {
+        center.max(l.grid.right() + 8 * scale + 1)
+    };
     let mut pose = Projection {
         center,
         bottom,
@@ -106,7 +113,7 @@ pub(super) fn held(
         }
         twinkle(f, pose.center - 6, pose.bottom + 3, 1);
     } else if age < 3. {
-        let u = span(age, 2.48, 3.);
+        let u = span(age, PICKUP, 3.);
         if u < 0.5 {
             pose.scale = 1;
         }

@@ -2,7 +2,11 @@
 
 use std::collections::VecDeque;
 
-use atoll_tide::{Ink, Rect, ink::*};
+use atoll_tide::{
+    Ink, Rect,
+    ease::{lerp, smooth, span},
+    ink::*,
+};
 
 use super::{Layout, art};
 use crate::{Input, Out, Sound};
@@ -76,8 +80,8 @@ impl Picture {
 pub(super) struct Editor {
     pub paper: Picture,
     pub colour: usize,
-    pub previous_colour: usize,
-    pub colour_age: f32,
+    slide_from: f32,
+    colour_age: f32,
     pub selected: Option<i32>,
     pub mirror: bool,
     pub cursor: Cell,
@@ -97,7 +101,7 @@ impl Editor {
         let mut editor = Self {
             paper: Picture::EMPTY,
             colour: 0,
-            previous_colour: 0,
+            slide_from: 0.,
             colour_age: 1.,
             selected: Some(0),
             mirror: false,
@@ -120,6 +124,18 @@ impl Editor {
         self.last = None;
         self.drawing = false;
         self.saved = false;
+    }
+
+    // Sample the current position when a second tap interrupts the slide.
+    // Only the height bounces, so a long jump never frames the wrong pot.
+    pub(super) fn selection(&self, calm: bool) -> (f32, f32) {
+        let progress = if calm {
+            1.
+        } else {
+            span(self.colour_age, 0., 0.22)
+        };
+        let x = lerp(self.slide_from, self.colour as f32, smooth(progress));
+        (x, 4. * progress * (1. - progress))
     }
 
     fn remember(&mut self) {
@@ -176,7 +192,7 @@ impl Editor {
         self.end_stroke();
         match (name, value) {
             ("colour", 0..=12) => {
-                self.previous_colour = self.colour;
+                self.slide_from = self.selection(false).0;
                 self.colour = value as usize;
                 self.colour_age = 0.;
             }
@@ -292,6 +308,9 @@ impl Editor {
         }
         if !input.down {
             self.end_stroke();
+        }
+        if input.calm {
+            self.colour_age = 1.;
         }
         if self.demo {
             self.demonstrate(if input.calm {

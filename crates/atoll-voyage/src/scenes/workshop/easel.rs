@@ -1,11 +1,7 @@
 //! A framed sheet, six miniature samples and a belt of enamel colours.
 
 use super::{Editor, Input, Layout, art, editor::PAINT};
-use atoll_tide::{
-    Frame, GLOW, Ink, Rect,
-    ease::{out_back, span},
-    ink::*,
-};
+use atoll_tide::{Frame, GLOW, Ink, Rect, ink::*};
 
 fn frame(f: &mut Frame, l: Layout) {
     let r = l.grid;
@@ -108,15 +104,9 @@ fn slots(f: &mut Frame, l: Layout, input: &Input<'_>, e: &Editor) {
             }
         }
     }
-    let p = if input.calm {
-        1.
-    } else {
-        span(e.colour_age, 0., 0.22)
-    };
-    let start = e.previous_colour as f32;
-    let slide = (start + (e.colour as f32 - start) * out_back(p)).clamp(0., 12.);
+    let (slide, lift) = e.selection(input.calm);
     let x = r.x + (slide * n as f32).round() as i32;
-    let y = r.y - (3. * 4. * p * (1. - p)).round() as i32;
+    let y = r.y - (lift * (n / 3).min(3) as f32).round() as i32;
     for d in 0..=1 {
         let c = if d == 0 {
             WHITE_3 | GLOW
@@ -181,7 +171,14 @@ pub(super) fn draw(f: &mut Frame, l: Layout, input: &Input<'_>, e: &Editor) {
     }
     if e.mirror {
         for y in (r.y..r.bottom()).step_by(4) {
-            f.rect(r.x + r.w / 2, y, 1, 2, GOLD_2 | GLOW);
+            for row in [y, y + 1] {
+                if e.paper.get(8, (row - r.y) / n) == 0 {
+                    f.set(r.x + r.w / 2, row, GOLD_2 | GLOW);
+                }
+            }
+        }
+        for y in [r.y - 2, r.bottom()] {
+            f.rect(r.x + r.w / 2 - 1, y, 3, 2, GOLD_2 | GLOW);
         }
     }
     if let Some((x, y)) = cursor {

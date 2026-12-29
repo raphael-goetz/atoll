@@ -62,15 +62,6 @@ impl Layout {
         let grid = grid(w, h);
         let stacked = h > w + 35;
         let wide = w >= 300 && h >= 154 && !stacked;
-        let head = if wide {
-            32
-        } else if stacked {
-            24
-        } else if w >= 180 {
-            22
-        } else {
-            14
-        };
         let cx = grid.x + grid.w / 2;
         let pitch = if wide {
             ((grid.w + 23) / 13).min(15)
@@ -101,12 +92,26 @@ impl Layout {
         } else {
             (h - 9).max(pots.bottom() + 1).min(h - 3)
         };
+        let head = if wide {
+            32
+        } else if stacked {
+            // A whole item and a jumping visitor must fit below the belt.
+            ((feet - pots.bottom() - 12) / 2).min(w / 6).clamp(14, 24)
+        } else if w >= 180 {
+            22
+        } else {
+            14
+        };
         let (artist, customer) = if stacked {
-            (w / 2 - 47, w / 2 + 49)
+            let inset = head * 5 / 6 + 3;
+            ((w / 2 - 47).max(inset), (w / 2 + 49).min(w - inset))
         } else if wide {
             ((grid.x - 37).max(21), (grid.right() + 71).min(w - 26))
         } else if w >= 180 {
-            ((grid.x / 2).max(13), (grid.right() + 40).min(w - 17))
+            (
+                (grid.x / 2).max(grid.x - 38),
+                (grid.right() + 40).min(w - 20),
+            )
         } else {
             (((grid.x - 3) / 2).max(8), w - 13)
         };
