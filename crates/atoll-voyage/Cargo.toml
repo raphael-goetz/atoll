@@ -16,3 +16,6 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 atoll-tide.workspace = true
 
+[build-dependencies]
+atoll-tide.workspace = true
+png.workspace = true
