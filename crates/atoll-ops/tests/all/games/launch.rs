@@ -574,6 +574,37 @@ async fn players_read_a_new_name_only_after_the_next_launch() {
 }
 
 #[tokio::test]
+async fn retention_keeps_the_publication_of_an_unopened_game() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    let first = f.change("game.publish", json!({"key":"hill"})).await;
+    f.change("game.scaffold", ring()).await;
+    f.test("arena").await;
+    f.change("game.publish", json!({"key":"arena"})).await;
+
+    let policy = json!({"keep_releases":1, "keep_revisions":1});
+    let plan = f
+        .read("kraken.retention.plan", json!({"policy":policy}))
+        .await;
+    assert!(
+        !plan["releases"]
+            .as_array()
+            .unwrap()
+            .contains(&first["release_id"])
+    );
+    f.change(
+        "kraken.retention.apply",
+        json!({"policy":policy,"digest":plan["digest"]}),
+    )
+    .await;
+    let opened = f.change(LAUNCH, json!({"key":"hill","replicas":0})).await;
+    assert_eq!(opened["release_id"], first["release_id"]);
+}
+
+#[tokio::test]
 async fn a_later_launch_and_rollback_reuse_the_route_and_do_not_need_old_timelines() {
     let f = Fixture::new().await;
     f.servers(false).await;

@@ -292,6 +292,18 @@ fn records(
         .unwrap_or_default())
 }
 
+/// Launch and rollback use the recorded release even if a newer one carries the same game.
+pub(super) fn retained_releases(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> Result<BTreeSet<ReleaseId>, ApiError> {
+    Ok(records(tx, network)?
+        .into_values()
+        .flat_map(|game| game.published)
+        .map(|publication| publication.release_id)
+        .collect())
+}
+
 fn record(tx: &impl ReadTransaction, network: NetworkId, key: &str) -> Result<Record, ApiError> {
     records(tx, network)?
         .remove(key)
