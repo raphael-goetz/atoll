@@ -50,8 +50,40 @@ fn tint(c: Ink, day: f32) -> Ink {
     }
 }
 
-const PLANS: [&Sprite; 3] = [&SEALED, &COFFEE, &BRIDGE];
-const ETCHINGS: [&Sprite; 3] = [&GATE_PLAN, &MILL_PLAN, &BRIDGE_PLAN];
+const PLANS: [&Sprite; 3] = [&SEALED, &CRANE, &BRIDGE];
+const ETCHINGS: [&Sprite; 3] = [&GATE_PLAN, &CRANE_PLAN, &BRIDGE_PLAN];
+
+/// The pulley and deck are painted into each plan. Sample the moving layer
+/// inside the same revealed squares so the load can never show through fog.
+struct Hoist {
+    cargo: &'static Sprite,
+    pulley: Point,
+    top: i32,
+}
+
+impl Hoist {
+    fn new(miniature: bool, t: f32) -> Self {
+        let (cargo, pulley, travel) = if miniature {
+            (&CARGO_PLAN, (20, 7), 3)
+        } else {
+            (&CARGO, (52, 15), 8)
+        };
+        // Ease the load onto the planks, hold, then wind it up for another run.
+        let phase = t.rem_euclid(7.5);
+        let down = smooth(span(phase, 0.6, 4.7)) - smooth(span(phase, 5.6, 7.5));
+        let top = pulley.1 + (down * travel as f32).round() as i32;
+        Self { cargo, pulley, top }
+    }
+
+    fn ink(&self, x: i32, y: i32) -> Ink {
+        let (cx, cy) = self.pulley;
+        if x == cx && (cy..self.top).contains(&y) {
+            return VIOLET_19;
+        }
+        self.cargo
+            .get(x - cx + (self.cargo.w() - 1) / 2, y - self.top)
+    }
+}
 
 pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, focus: &[f32; 9]) {
     let a = map.area;
@@ -73,6 +105,7 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
     // Three complete little drawings fit in the unrolled strip on the small
     // cards. The larger plans are reserved for a deliberate list selection.
     let miniature = map.small && selected.is_none();
+    let hoist = Hoist::new(miniature, t);
     let beam = if miniature { 23 } else { 42 };
     for y in (0..f.h()).step_by(size as usize) {
         let v = (y - map.area.y - map.offset.1 / 4 + 29 + (wave(t, 12.7) * 5.0) as i32)
@@ -146,10 +179,10 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
                 }
                 for j in 0..size {
                     for k in 0..size {
-                        let c = sprite.get(
-                            (x + k - cx).div_euclid(scale) + sprite.w() / 2,
-                            (y + j - cy).div_euclid(scale) + sprite.h() / 2,
-                        );
+                        let sx = (x + k - cx).div_euclid(scale) + sprite.w() / 2;
+                        let sy = (y + j - cy).div_euclid(scale) + sprite.h() / 2;
+                        let load = if i == 1 { hoist.ink(sx, sy) } else { 0 };
+                        let c = if load == 0 { sprite.get(sx, sy) } else { load };
                         if c != 0 {
                             f.set(x + k, y + j, c);
                         }
@@ -190,9 +223,17 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
             mark(f, cx, cy, i, map.mini);
         }
     }
-    if let (p, 1.0) = lamp.trail[0] {
-        f.lamp(p.0, p.1, 38, 235);
-        f.draw(&LANTERN, p.0 + 5, p.1 + 11);
+    if let ((x, y), 1.0) = lamp.trail[0] {
+        f.lamp(x, y, 38, 235);
+        // Lift the lantern above the hook as the pointer approaches the
+        // downloads stamp. Otherwise the handle hides the arrow on the box.
+        let (cx, cy) = sites[1];
+        let d = (x - cx).abs().max((y - cy).abs()) as f32;
+        let reach = if miniature { 22.0 } else { 42.0 };
+        let lift = smooth(span(d, reach, reach * 0.5));
+        let lx = (x + 5 + (lift * 9.0) as i32).min(a.right() - 6);
+        let ly = y + 11 - (lift * reach) as i32;
+        f.draw(&LANTERN, lx, ly);
     }
 }
 
@@ -205,8 +246,8 @@ fn mark(f: &mut Frame, x: i32, y: i32, i: usize, mini: bool) {
             " ###### ",
         ],
         1 => [
-            "      ##", "   #####", "   #    ", "####### ", " #####  ", "####### ", "##   ## ",
-            "####### ",
+            "   ##   ", "   ##   ", "   ##   ", " ###### ", "  ####  ", "   ##   ", "#      #",
+            "########",
         ],
         _ => [
             " #      ", " ###    ", " #  #   ", " #   ###", " #   #  ", "####### ", " #   #  ",
@@ -226,6 +267,30 @@ fn mark(f: &mut Frame, x: i32, y: i32, i: usize, mini: bool) {
                         ink,
                     );
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_cables_reach_the_crate_and_stop_at_the_deck() {
+        for (miniature, plan, deck) in [(true, &CRANE_PLAN, 19), (false, &CRANE, 49)] {
+            let raised = Hoist::new(miniature, 0.0);
+            let landed = Hoist::new(miniature, 5.0);
+            let (x, y) = landed.pulley;
+            assert!(raised.top < landed.top);
+            assert_eq!(Hoist::new(miniature, 7.5).top, raised.top);
+            assert_ne!(plan.get(x, deck), 0);
+            assert_ne!(landed.ink(x, deck - 1), 0);
+            assert_eq!(landed.ink(x, deck), 0);
+            for tick in 0..=75 {
+                let hoist = Hoist::new(miniature, tick as f32 * 0.1);
+                assert!((raised.top..=landed.top).contains(&hoist.top));
+                assert!((y..=hoist.top).all(|row| hoist.ink(x, row) != 0));
             }
         }
     }

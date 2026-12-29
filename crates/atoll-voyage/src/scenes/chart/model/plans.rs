@@ -39,7 +39,7 @@ const TOWER: &[&str] = &[
     " uuuuuwuu  ",
     " lwolwDww *",
 ];
-const MILL: &[&str] = &[
+const FARM: &[&str] = &[
     "      r    ",
     "     rrr   ",
     "    rrrrr  ",
@@ -67,7 +67,7 @@ const SHORT_TOWER: &[&str] = &[
     " Lu uuwuu  ",
     " lwolwDww *",
 ];
-const SITES: [&[&str]; 6] = [GATE, ARENA, TOWN, TOWER, MILL, PORT];
+const SITES: [&[&str]; 6] = [GATE, ARENA, TOWN, TOWER, FARM, PORT];
 
 // On the shortest cards use five-storey silhouettes and a single foundation
 // course. The masonry and people stay at the same scale as on the big chart.
