@@ -8,7 +8,11 @@ pub(crate) const CSS: &str = r#"
 @media (width >= 1024px) { .site { --section-space:104px } }
 .site :is(.ui-section,.wrap) { padding-block:var(--section-space) }
 .site .ui-section-content { gap:56px }
-.site :is(section,#load,#questions,#main,#status) { scroll-margin-block-start:72px }
+.site :where(section,#load,#main,#status) { scroll-margin-block-start:var(--layout-bar) }
+.site .voyage>.ui-section { scroll-margin-block-start:calc(var(--layout-bar) + 32px - var(--section-space)) }
+@media (prefers-reduced-motion:no-preference) {
+  html:has(a:focus) { scroll-behavior:smooth }
+}
 .site .ui-skip:focus { position:fixed; z-index:12; left:12px; top:12px; padding:12px; background:var(--canvas) }
 .site :where(h1,h2,h3,.ui-footer-heading,.ui-stats-band dd) { font:400 3.125rem/1 var(--font-display); color:var(--text); text-wrap:balance }
 .site h1 { font-size:5rem; line-height:.9 }
@@ -19,9 +23,16 @@ pub(crate) const CSS: &str = r#"
 .site :where(.ui-section-lead,.ui-section-copy,.voyage p,.comparison figcaption) {
   font:400 1.0625rem/1.647 var(--font-body); max-inline-size:46ch; color:var(--muted); text-wrap:pretty
 }
+.site .ui-section-lead,.site .farewell p { font-weight:500 }
 .site .voyage .note { font-size:.875rem; line-height:1.45 }
 .site .note a,.site .thanks a { display:inline; color:inherit }
 .site .ui-btn { white-space:normal }
+.site .ui-game-face { text-shadow:none }
+.site input { caret-color:var(--text) }
+.site .farewell .ui-btn { min-height:48px; padding-inline:24px }
+.site :is(.topbar a,.ui-item-slot,summary,.legend button) { transition:color var(--motion-base),border-color var(--motion-base),background-color var(--motion-base) }
+.site :is(#questions,.paintbox) summary:is(:hover,:focus-visible) { color:var(--text); background:var(--raised) }
+.site :is(#questions,.paintbox) summary:active,.belt .ui-item-slot:active { background:var(--action-pressed); color:var(--on-action) }
 .site .ui-btn-text>span { white-space:normal; overflow:visible }
 .site summary { list-style:none; cursor:pointer }
 .site summary::-webkit-details-marker { display:none }
@@ -72,7 +83,7 @@ pub(crate) const CSS: &str = r#"
 .site .welcome .note { max-inline-size:none }
 .intro .promise { display:block }
 .welcome { display:grid; justify-items:center; gap:16px; margin-top:16px }
-.site .welcome p:first-child { font:var(--type-lead); max-width:46ch; text-wrap:balance }
+.site .welcome p:first-child { font:var(--type-lead); font-weight:500; max-width:46ch; text-wrap:balance }
 .welcome .actions,.tools,.choices,.publish,.rule,.score { display:flex; flex-wrap:wrap; align-items:center; gap:12px }
 .welcome .actions { justify-content:center; gap:16px }
 .welcome .ui-btn { min-width:152px; min-height:52px }
@@ -279,7 +290,7 @@ pub(crate) const CSS: &str = r#"
 .farewell { display:grid; justify-items:center; text-align:center; gap:20px }
 .site .farewell p { color:var(--text); text-wrap:balance }
 .shore { position:relative; overflow:hidden; isolation:isolate; background:var(--canvas) }
-.site .ui-footer { background:none; padding-block:80px 48px }
+.site .ui-footer { font-size:1rem; line-height:1.5; background:none; padding-block:80px 48px }
 .site .sea-still { position:absolute; inset:auto 0 0; object-fit:cover; object-position:bottom; height:240%; z-index:-1; image-rendering:pixelated;
   filter:brightness(.15); mask-image:linear-gradient(transparent 86%,var(--canvas)) }
 .legal-links { display:grid }
@@ -356,6 +367,7 @@ pub(crate) const CSS: &str = r#"
   .site h1 { font-size:2.5rem }
   .welcome .ui-btn,.welcome .ui-game-face { --control-padding:8px; min-height:44px }
   .welcome .explore { padding-inline:4px; gap:4px }
+  .site .choices { gap:8px }
 }
 @media print {
   .site,.site * { background:Canvas!important; color:CanvasText!important }
