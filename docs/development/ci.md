@@ -161,8 +161,10 @@ From the repository root, run
 cargo xtask dist
 ```
 
-Use a clean Git checkout for distribution. The source archive contains
-`HEAD`, so local edits would be missing from the source delivered to users.
+Build releases only from the reviewed public revision. The task requires a
+clean Git checkout, checks it again after building and archives the recorded
+commit. For an extracted source archive, use the
+[binary build instructions](../guide/installation.md#build-the-programs-from-a-source-archive-without-git).
 The task builds Studio and the game templates, then the release binaries for the host with
 the revision and commit date compiled in, and writes to `target/dist`:
 

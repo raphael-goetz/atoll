@@ -53,7 +53,9 @@ shows the version.
 ## Build an archive from source
 
 Install Git and [Rust with rustup](https://rustup.rs/). If you already have
-a clean Git checkout, run just the last command from its root.
+a clean Git checkout, run just the last command from its root. To reproduce a
+specific release, first check out the exact revision in its `SOURCE.md`.
+`cargo xtask dist` refuses staged changes, local edits and untracked files.
 
 ```sh
 git clone https://github.com/raphael-goetz/atoll
@@ -66,6 +68,23 @@ on the same kind of computer as the one that built it. For a Linux server, build
 on Linux. Copy the archive and checksum to the server and
 [verify them](#verify-a-download). Developers find the details in [Build a release
 archive](../development/ci.md#build-a-release-archive).
+
+### Build the programs from a source archive without Git
+
+An extracted source archive has no Git history. From its root, with Rust
+installed, build the programs for this machine.
+
+```sh
+cargo xtask studio
+cargo xtask games
+cargo build --locked --release -p atoll -p atoll-proxy --features atoll/embed-studio,atoll/embed-games
+```
+
+With the default Cargo settings, look in `target/release` for `atoll` and
+`atoll-proxy`. This builds the programs with unknown revision and date. To
+include the release metadata, use the build line from the binary archive's
+`SOURCE.md` for the last command. Creating distribution archives requires the
+matching clean Git checkout.
 
 ## Install as a systemd service
 
