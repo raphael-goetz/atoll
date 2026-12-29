@@ -302,6 +302,8 @@ async fn a_kit_keeps_its_released_stacks_through_use_a_move_and_a_return() -> Re
         .await?;
     let mut bot = join(&server, id, "Keeper").await?;
     let player = bot.uuid();
+    // Without it, the server takes the helmet off again on the next tick.
+    server.set_player_permission(player, "port:item.crown", true);
     let wand = items::id(1)?;
     let crown = items::id(4)?;
     let held = server.describe_item(wand, 1)?;
@@ -397,10 +399,9 @@ async fn a_kit_keeps_its_released_stacks_through_use_a_move_and_a_return() -> Re
         }
     })
     .await??;
-    assert_eq!(
-        server.inventory(player)?.get(&usize::from(slot)),
-        Some(&held)
-    );
+    let later = server.inventory(player)?;
+    assert_eq!(later.get(&usize::from(slot)), Some(&held));
+    assert_eq!(later.get(&39), Some(&worn));
     bot.disconnect().await?;
     timeout(WAIT, async {
         while server.match_info(id)?.players != 0 {
@@ -410,6 +411,7 @@ async fn a_kit_keeps_its_released_stacks_through_use_a_move_and_a_return() -> Re
     })
     .await??;
     let back = join(&server, id, "Keeper").await?;
+    server.set_player_permission(player, "port:item.crown", true);
     boundary(&server, id, move |ctx, _| {
         ctx.equip_in_match(
             id,
