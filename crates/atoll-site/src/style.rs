@@ -10,7 +10,7 @@ pub(crate) const CSS: &str = r#"
 .site :where(h1,h2,h3,.ui-footer-heading,.ui-stats-band dd) { font:400 3.125rem/1 var(--font-display); color:var(--text); text-wrap:balance }
 .site h1 { font-size:5rem; line-height:.9 }
 .site :is(h3,.ui-footer-heading) { font-size:1.875rem }
-.site .ui-stats-band dd { font-size:3.75rem }
+.site .ui-stats-band dd { font-size:5rem }
 .site :is(.ui-btn,.ui-game-face,.ui-tag) { font:400 1rem/1.25 var(--font-pixel); text-transform:uppercase; letter-spacing:var(--tracking-label) }
 .site .ui-tag { padding:2px 8px }
 .site :where(.ui-section-lead,.ui-section-copy,.voyage p,.comparison figcaption) {
@@ -227,7 +227,10 @@ pub(crate) const CSS: &str = r#"
 .chat .plan { display:flex; align-items:center; gap:16px; padding:16px; background:var(--raised) }
 
 /* Figures and comparison */
+.site .ui-stats-band { padding-block:16px }
 .site .ui-stats-band .ui-section-container { width:100% }
+.site .ui-stats-band dl { gap:24px; text-align:start; grid-template-columns:repeat(3,minmax(0,1fr)) }
+.comparison { align-self:start }
 .comparison dl { display:grid; gap:16px }
 .comparison dl div { display:grid; grid-template-columns:1fr auto; align-items:center; gap:8px 12px }
 .comparison dd { font:400 1.875rem/1 var(--font-display) }
