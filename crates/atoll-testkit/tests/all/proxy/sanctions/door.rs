@@ -182,7 +182,7 @@ async fn a_closed_network_says_so_sends_people_home_and_opens_by_itself() -> Res
         let edge = Gateway::start(config, &key, vec![route("lobby", server)]).await?;
         let mut guest = edge.connect("Guest").await?;
         let mut visitor = edge.connect("Visitor").await?;
-        invite(&control, &["Guest"]).await?;
+        invite(&control, &["Guest", "Friend"]).await?;
         shows(&edge, "Test lobby").await?;
 
         // A change alone ends nobody's visit.
@@ -198,17 +198,20 @@ async fn a_closed_network_says_so_sends_people_home_and_opens_by_itself() -> Res
 
         // Whoever is taken off the list plays on, also in another game.
         // Only the way back in is closed.
-        let name = json!({"name": "guest"});
-        confirmed(
-            &control.registry,
-            &control.staff,
-            "network.guest.remove",
-            name,
-        )
-        .await?;
-        edge.rejected("Guest", PRIVATE).await;
+        for name in ["guest", "friend"] {
+            confirmed(
+                &control.registry,
+                &control.staff,
+                "network.guest.remove",
+                json!({ "name": name }),
+            )
+            .await?;
+        }
+        edge.rejected("Friend", PRIVATE).await;
         guest.command("/play").await?;
         said(&mut guest, "No game is open right now.").await?;
+        leave(&edge, server, guest).await?;
+        edge.rejected("Guest", PRIVATE).await;
         invite(&control, &["Guest"]).await?;
 
         set(&control, json!({"access": "team"})).await?;

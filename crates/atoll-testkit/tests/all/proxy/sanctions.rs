@@ -435,9 +435,10 @@ impl Gateway {
     }
 
     async fn rejected(&self, name: &str, message: &str) {
-        assert!(
-            matches!(self.connect(name).await, Err(BotError::Disconnected(reason)) if reason == message)
-        );
+        match self.connect(name).await {
+            Err(BotError::Disconnected(reason)) => assert_eq!(reason, message, "{name}"),
+            other => panic!("{name} was not refused: {:?}", other.map(|_| "connected")),
+        }
     }
 
     async fn transfer_rejected(&self, name: &str, message: &str) -> Result {
