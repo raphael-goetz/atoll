@@ -272,6 +272,25 @@ fn say(host: &Rc<Host>, el: Element) -> Result<()> {
         }
     }
     if SCENES[i] == "map" && key == "cut" {
+        if let Some(track) = el.closest(".ui-slider")? {
+            let track: HtmlElement = track.dyn_into()?;
+            let reading = track
+                .next_element_sibling()
+                .filter(|node| node.matches(".ui-slider-reading").unwrap_or(false));
+            let input: HtmlInputElement = el.clone().dyn_into()?;
+            host.listen(&el, "input", move |_, _| {
+                let value = input.value();
+                input.set_attribute("aria-valuenow", &value)?;
+                track.style().set_property(
+                    "--slider-high",
+                    &(input.value_as_number() / 100.).to_string(),
+                )?;
+                if let Some(reading) = &reading {
+                    reading.set_text_content(Some(&value));
+                }
+                Ok(())
+            })?;
+        }
         host.listen(&el, "change", |p, _| {
             if let Some(status) = &p.controls.map_status {
                 status.remove_attribute("aria-busy")?;

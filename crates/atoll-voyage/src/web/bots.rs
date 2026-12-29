@@ -83,6 +83,7 @@ pub(super) struct Field {
     min: i32,
     max: i32,
     active: i32,
+    steps: Vec<(bool, Element)>,
 }
 
 impl Field {
@@ -92,7 +93,7 @@ impl Field {
         let id = format!("rule-{key}-hint");
         note.set_id(&id);
         note.set_class_name("note");
-        note.set_attribute("role", "alert")?;
+        note.set_attribute("role", "status")?;
         note.set_attribute("hidden", "")?;
         input.set_attribute("aria-describedby", &id)?;
         let rule = input
@@ -106,6 +107,13 @@ impl Field {
             return Err("invalid rule range".into());
         }
         let active = input.default_value().parse().map_err(|_| "rule value")?;
+        let mut steps = Vec::new();
+        if let Some(parent) = input.closest(".ui-number, .stepper")? {
+            each(&parent, ":scope > button", |button| {
+                steps.push((steps.is_empty(), button));
+                Ok(())
+            })?;
+        }
         Ok(Self {
             input,
             note,
@@ -113,6 +121,7 @@ impl Field {
             min,
             max,
             active,
+            steps,
         })
     }
 
@@ -139,6 +148,15 @@ impl Field {
         };
         if commit {
             self.input.set_value(&value.to_string());
+        }
+        self.input
+            .set_attribute("aria-valuenow", &value.to_string())?;
+        for (lower, button) in &self.steps {
+            if value == if *lower { self.min } else { self.max } {
+                button.set_attribute("disabled", "")?;
+            } else {
+                button.remove_attribute("disabled")?;
+            }
         }
         let changed = self.active != value;
         self.active = value;

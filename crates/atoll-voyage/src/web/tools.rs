@@ -85,14 +85,19 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
             Ok(())
         })
     })?;
-    each(&root, "button[data-step]", |button| {
-        let delta = button
-            .get_attribute("data-step")
-            .and_then(|s| s.parse::<i32>().ok())
-            .unwrap_or(1);
+    each(&root, "button[data-step], .ui-number > button", |button| {
         let Some(parent) = button.parent_element() else {
             return Ok(());
         };
+        let first = parent.query_selector(":scope > button")?;
+        let delta = button
+            .get_attribute("data-step")
+            .and_then(|s| s.parse::<i32>().ok())
+            .unwrap_or(if first.as_ref() == Some(&button) {
+                -1
+            } else {
+                1
+            });
         let Some(input) = parent.query_selector("input[type=number]")? else {
             return Ok(());
         };
