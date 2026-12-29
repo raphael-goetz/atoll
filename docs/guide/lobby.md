@@ -26,7 +26,7 @@ who wants to play joins with their own `/play`.
 
 `/play` names only games that are open to that player: a closed game, one in
 another environment and one they are banned from are missing. It lists the games
-opened with [`game.launch`](make-a-game.md#let-players-in) or in Studio, not
+opened with [`game.launch`](open-a-game.md#let-players-in) or in Studio, not
 other waiting rooms. A new name of a game reaches players when you open that
 version. Staff who are hidden or watch a player are not counted.
 
@@ -66,7 +66,7 @@ teach the rules to anyone who comes within four blocks.
 
 1. [Make, test and publish Ghost House](ghost-house.md#start-a-game).
    Build and publish its Java pack. Open the game with
-   [`game.launch`](make-a-game.md) and wait for its rollout to finish.
+   [`game.launch`](open-a-game.md) and wait for its rollout to finish.
    The example below uses the game key `manor`.
 2. Use the same network and a staff session. Its selected lobby must be
    read-only and follow a Kraken environment (`dev` with `atoll up`).

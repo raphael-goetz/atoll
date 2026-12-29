@@ -44,7 +44,7 @@ Request the `secrets` capability and list names in the game manifest's
 the value. Debug output hides it. Keep the value out of settings, errors,
 logs and player-facing messages. If the deployment omits the name or a
 local test has no credential, the call returns `HostError::Denied`.
-See [deployment grants](../../docs/guide/make-a-game.md#give-a-game-a-service-secret).
+See [deployment grants](../../docs/guide/game-rules.md#give-a-game-a-service-secret).
 
 ## Standard library
 

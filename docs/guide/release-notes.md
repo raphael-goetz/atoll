@@ -65,7 +65,7 @@ or that has another type. Correct the settings.
 
 - Set old secrets again. Those that `secret.list` shows with `network_id: null`
   reach no server.
-  1. [Set the secret again](make-a-game.md#give-a-game-a-service-secret) in its
+  1. [Set the secret again](game-rules.md#give-a-game-a-service-secret) in its
      network.
   2. Remove the old one with `secret.delete` for the whole installation, with
      `"unbound": true` and no `network_id`.

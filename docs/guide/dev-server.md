@@ -139,6 +139,6 @@ atoll ops call group.scale --review --input \
 ```
 
 To try a new version of a game while the server runs, see [Try a
-build](make-a-game.md#try-a-build-without-restarting-the-server). [Development
+build](game-rules.md#try-a-build-without-restarting-the-server). [Development
 sessions](../architecture/distros.md#development-sessions) has the limits and
 the details.

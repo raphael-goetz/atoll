@@ -5,7 +5,7 @@ game. The menu can also show how many players are online, start a server and
 give a kit.
 
 You need the role **Administrator** in the network, and a game that is
-[open to players](make-a-game.md#let-players-in).
+[open to players](open-a-game.md#let-players-in).
 
 ## Set it up
 
