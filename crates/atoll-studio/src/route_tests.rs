@@ -15,6 +15,7 @@ use atoll_store::{Storage, Store};
 use atoll_types::{OperationId, TokenId};
 use dioxus::dioxus_core::{AttributeValue, DynamicNode, ElementId, Event, NoOpMutations, VNode};
 use dioxus_history::{History, MemoryHistory};
+use futures_util::FutureExt;
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, time::timeout};
 
@@ -156,6 +157,11 @@ pub(crate) fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
     let event = Event::new(Rc::new(PlatformEventData::new(data)) as Rc<dyn Any>, true);
     dom.runtime().handle_event(name, event, target);
     dom.render_immediate(&mut NoOpMutations);
+    // A browser also runs the effects of this render, and draws what they
+    // change, before a person can press anything else.
+    while dom.wait_for_work().now_or_never().is_some() {
+        dom.render_immediate(&mut NoOpMutations);
+    }
 }
 
 /// Press a key on a mounted element.
