@@ -95,7 +95,8 @@ does not know it and lets everybody in.
 `network.access.get` and `network.guest.list` read, `network.access.set`,
 `network.guest.add` and `network.guest.remove` change. Changing and the list
 need `network.write`, which the administrator, developer and owner roles have.
-When somebody last joined is shown only with `players.read`.
+When somebody last joined is shown only with `players.read`. An agent or an API
+token can prepare a new setting or an invitation, but a person has to confirm it.
 
 ```sh
 ./atoll ops call network.guest.add --review --scope '{"network":"<id>"}' \

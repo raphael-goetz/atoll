@@ -14,6 +14,8 @@ struct Bench {
     auth: Authenticator,
     store: Store,
     registry: Registry,
+    /// The owner's Studio session.
+    token: String,
     owner: AccountId,
     staff: Context,
     network: NetworkId,
@@ -37,6 +39,7 @@ impl Bench {
             registry: crate::registry().unwrap(),
             auth,
             store,
+            token,
             owner,
             staff,
             network,
@@ -126,16 +129,24 @@ impl Bench {
     }
 
     async fn change(&self, name: &str, input: Value) -> Result<Value, ApiError> {
-        let plan = self.plan(name, input.clone()).await?;
-        let call = Call {
+        self.change_as(&self.staff, name, input).await
+    }
+
+    /// Plan and apply. The caller confirms the plan as well as it can.
+    async fn change_as(&self, who: &Context, name: &str, input: Value) -> Result<Value, ApiError> {
+        let mut call = Call {
             input,
-            mode: Mode::Apply,
-            plan_id: Some(plan.plan_id),
+            mode: Mode::Plan,
+            plan_id: None,
         };
-        let ctx = self
-            .staff
-            .fresh()
-            .with_approval(&plan, &self.staff.principal);
+        let plan = self
+            .registry
+            .dispatch(&who.fresh(), name, call.clone())
+            .await?;
+        let plan: Plan = serde_json::from_value(plan).unwrap();
+        call.mode = Mode::Apply;
+        call.plan_id = Some(plan.plan_id);
+        let ctx = who.fresh().with_approval(&plan, &who.principal);
         self.registry.dispatch(&ctx, name, call).await
     }
 
@@ -368,6 +379,46 @@ async fn the_plan_counts_who_could_not_come_back_and_warns_the_person_who_closes
     let plan = plan.unwrap();
     assert_eq!(plan.impact.changes["you_can_join"], true);
     assert!(plan.impact.warnings.is_empty());
+}
+
+/// Who may join is a permission. A script or an assistant can prepare a
+/// change, and a person applies it.
+#[tokio::test]
+async fn a_token_cannot_open_the_network_or_let_somebody_in_on_its_own() {
+    let b = Bench::new();
+    b.set(json!({"access": "team"})).await;
+    let everywhere = b.auth.context(
+        b.auth
+            .authenticate(&b.token, PrincipalKind::Staff, None)
+            .unwrap(),
+    );
+    for kind in ["api", "agent"] {
+        let expires = Timestamp::now().checked_add(Duration::from_secs(3600));
+        let scope = Scope::Network(b.network);
+        let input = json!({"kind": kind, "label": kind, "scope": scope,
+            "capabilities": ["network.write"], "expires_at": expires});
+        let issued = b.change_as(&everywhere, "token.create", input).await;
+        let kind = match kind {
+            "api" => PrincipalKind::Api,
+            _ => PrincipalKind::Agent,
+        };
+        let secret = issued.unwrap()["token"].as_str().unwrap().to_owned();
+        let token = b
+            .auth
+            .context(b.auth.authenticate(&secret, kind, Some(scope)).unwrap());
+        for (name, input) in [
+            (
+                "network.access.set",
+                json!({"access": "everyone", "send_home": false}),
+            ),
+            ("network.guest.add", json!({"names": ["Stranger"]})),
+        ] {
+            let error = b.change_as(&token, name, input).await.unwrap_err();
+            assert_eq!(error.code, ErrorCode::Forbidden, "{name}");
+            assert_eq!(error.message, "Staff approval required", "{name}");
+        }
+    }
+    assert!(b.refused(2, "Stranger"));
 }
 
 /// Between two proxies a person has no visit that anybody could end.

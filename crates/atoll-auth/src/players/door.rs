@@ -417,6 +417,8 @@ fn caller_joins(
 }
 
 impl Mutation for Set {
+    // Who may join is a permission: ADR-0011 leaves it to a person.
+    const HUMAN_CONFIRMATION: bool = true;
     // People come and go between the plan and the change.
     const REPORTED: &'static [&'static str] = &["online_refused"];
 
@@ -695,6 +697,7 @@ fn number(count: usize) -> u32 {
 }
 
 impl Mutation for Add {
+    const HUMAN_CONFIRMATION: bool = true;
     const KEYED_FINGERPRINT: bool = true;
 
     fn preview(
