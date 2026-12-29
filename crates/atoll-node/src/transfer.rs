@@ -407,7 +407,7 @@ impl Transfer {
     // A map goes to this instance's own directory, not to the cache.
     async fn map(&self, control: &Control, work: &Work) -> Result<(), Error> {
         if let Some(digest) = work.manifest.map
-            && matches!(work.manifest.distro.as_str(), "arena" | "dev")
+            && matches!(work.manifest.distro.as_str(), "lobby" | "arena" | "dev")
         {
             let objects: Vec<String> = control.list(NODE_MAP, &self.request(work, digest)).await?;
             fs::create_dir_all(&self.directory)?;

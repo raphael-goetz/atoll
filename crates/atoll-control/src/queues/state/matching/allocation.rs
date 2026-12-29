@@ -32,21 +32,19 @@ impl Round<'_> {
         ledger: &Ledger,
         roster: Vec<Participant>,
     ) -> Result<Option<Lease>, ApiError> {
-        if book
-            .entries
-            .values()
-            .any(|t| t.room.is_none() && t.waiting(self.now))
-        {
-            return Ok(None);
-        }
         let mut targets = Vec::new();
         let mut unplayable = None;
         let pressure = ledger.pressure(&[], self.now);
         let snapshot = Snapshot::load(tx, self.network)?;
+        let from_menu = book.has_menu_ticket(&roster);
+        // A ready replacement can still fail its gates. Allocate only on
+        // the revision whose room is serving, including during a rollback.
+        let group = snapshot.desired.group(self.room.group)?;
         for instance in self.instances {
             let a = &instance.assignment;
             if instance.retiring
                 || !self.accepting(instance)
+                || (group.kind == GroupKind::Arena && a.revision != group.revision)
                 || book.leases.values().any(|lease| {
                     lease.view.instance == a.id
                         && (!lease.arena() || lease.view.phase != MatchPhase::Running)
@@ -57,6 +55,16 @@ impl Round<'_> {
             let Some(runtime) = instance.serving_runtime(self.now) else {
                 continue;
             };
+            if from_menu
+                && !crate::live::menu_game_open(
+                    tx,
+                    self.desired,
+                    self.room.group,
+                    Some(a.revision),
+                )?
+            {
+                continue;
+            }
             // Only arena matches have a game host. Say so instead of leaving
             // the players to wait for a match that would run no game.
             if !(matches!(instance.group_kind, Some(GroupKind::Arena | GroupKind::Dev))
@@ -152,9 +160,11 @@ impl Round<'_> {
         if game.is_none() {
             book.failures.remove(&self.room.group);
         }
+        let players = roster.len() as u32;
         Ok(Some(Lease {
             game,
             game_sequence: None,
+            finished: false,
             revision: a.revision,
             existing_slots: instance
                 .serving_runtime(self.now)
@@ -174,19 +184,19 @@ impl Round<'_> {
                 slot: None,
                 phase: MatchPhase::Preparing,
                 deadline: after(self.now, self.rules.prepare_seconds),
-                players: self.rules.seats(),
+                players,
                 reason: None,
             },
         }))
     }
 
-    fn route(&self, dest: &Replica) -> RouteRequest {
+    fn route(&self, dest: &Replica, players: usize) -> RouteRequest {
         RouteRequest {
             purpose: Purpose::PartyMove,
             host: self.room.host.clone(),
             group: Some(dest.group.clone()),
             instance: Some(dest.replica.clone()),
-            party_size: self.rules.seats(),
+            party_size: players as u32,
             ..Default::default()
         }
     }
@@ -200,7 +210,11 @@ impl Round<'_> {
     ) -> bool {
         let seconds = self.now.into_jiff().as_second().max(0) as u64;
         self.policy
-            .evaluate(&self.route(dest), std::slice::from_ref(projected), seconds)
+            .evaluate(
+                &self.route(dest, roster.len()),
+                std::slice::from_ref(projected),
+                seconds,
+            )
             .selected
             .is_some()
             && roster.iter().all(|p| {
@@ -235,15 +249,20 @@ impl Round<'_> {
                         .claims(self.now)
                         .any(|(c, _)| c.target == dest.target())))
             || !self.allowed(tx, &dest, &dest, &lease.roster)
-            || book
-                .entries
-                .values()
-                .any(|t| t.room.is_none() && t.waiting(self.now))
         {
             return Ok(false);
         }
         let members: Vec<_> = lease.roster.iter().map(|p| p.member).collect();
         let mut limits = limits::load(tx, self.network)?.limits;
+        if let Some(head) = book.lobby_head(self.lobby, self.now) {
+            head.protect(
+                &mut limits,
+                ledger,
+                self.policy,
+                self.replicas.iter().map(|r| (r, true)),
+                Some((tx, self.network)),
+            );
+        }
         if dest.release.is_some() {
             limits.hold_seconds = limits
                 .hold_seconds
@@ -253,7 +272,7 @@ impl Round<'_> {
         let Ok(mut claims) = ledger.allocate(
             Allocation {
                 members: &members,
-                route: &self.route(&dest),
+                route: &self.route(&dest, members.len()),
                 policy: self.policy,
                 replica: &dest,
                 includes_local: true,
@@ -293,6 +312,12 @@ impl Round<'_> {
                 .get_mut(&claim.member.player)
                 .ok_or_else(|| crate::conflict("Missing waiting ticket"))?;
             lease.view.deadline = claim.expires_at;
+            // The final arrival can take the entire hold window. Reserve
+            // enough time for Start to be acknowledged or rolled back.
+            ticket.expires = ticket.expires.max(after(
+                claim.expires_at,
+                self.rules.prepare_seconds + self.grace,
+            ));
             ticket.offer = Some(Offer {
                 request: RequestId::generate(),
                 claim,

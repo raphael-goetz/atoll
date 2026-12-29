@@ -50,6 +50,8 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+atoll-store.workspace = true
+atoll-world.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]

@@ -18,12 +18,16 @@ use subtle::ConstantTimeEq;
 
 use crate::{
     Account, AccountState, Authenticator, Issued, Scope, Service, Source, TokenInfo, TokenKind,
-    accounts::{ACCOUNTS, HANDLES, PASSWORDS, account, validate_scope},
+    accounts::{ACCOUNTS, HANDLES, PASSWORDS, account, passwords, validate_scope},
     agent, denied, forbidden, global_staff, invalid, password, preview, record_exchange, roles,
 };
 
 const IDLE: Duration = Duration::from_secs(30 * 60);
+/// Everybody shares one writer, so a request does not note its use each time.
+const USE_NOTED: Duration = Duration::from_secs(60);
 const ABSOLUTE: Duration = Duration::from_secs(12 * 60 * 60);
+/// Held only by a session that began with a temporary password.
+pub(crate) const CHOOSE_PASSWORD: &str = "auth.choose_password";
 const CREDENTIALS: Table<TokenId, Credential> = Table::new("auth.credentials", 1);
 const BY_HASH: Table<[u8; 32], TokenId> = Table::new("auth.by_hash", 1);
 const INVENTORY: Table<AccountId, Vec<TokenId>> = Table::new("auth.inventory", 1);
@@ -194,10 +198,34 @@ fn staff_grants(
     }
     // Only an explicitly scoped node credential can exercise these.
     grants.retain(|grant| !node_grant(grant));
+    // Marks a session that has to choose a password. No role can carry it.
+    grants.remove(CHOOSE_PASSWORD);
+    grants.insert("auth.password".into());
     grants.insert("auth.logout".into());
     if scope.is_some() {
         grants
             .retain(|g| g == "auth.logout" || !(g.starts_with("auth.") || g.starts_with("audit.")));
+    }
+    Ok(grants)
+}
+
+/// What a session may do. One that began with a temporary password can only
+/// choose another one or sign out, whatever the roles of the account are.
+fn session_grants(
+    tx: &impl ReadTransaction,
+    account: &Account,
+    scope: Option<&Scope>,
+    now: Timestamp,
+) -> Result<BTreeSet<String>, ApiError> {
+    if account.state != AccountState::Active || account.password_expires_at.is_none() {
+        return staff_grants(tx, account, scope);
+    }
+    if !passwords::usable(account, now) {
+        return Err(denied());
+    }
+    let mut grants = BTreeSet::from([CHOOSE_PASSWORD.into(), "auth.logout".into()]);
+    if scope.is_none() {
+        grants.insert("auth.password".into());
     }
     Ok(grants)
 }
@@ -294,7 +322,7 @@ impl Credential {
         }
         let issuer = account(tx, self.issuer)?.value;
         let Some(delegation) = &self.delegation else {
-            return Ok((staff_grants(tx, &issuer, scope)?, String::new()));
+            return Ok((session_grants(tx, &issuer, scope, now)?, String::new()));
         };
         if issuer.state != AccountState::Active {
             return Err(denied());
@@ -352,6 +380,13 @@ impl Credential {
             self.expires_at = expiry(now, IDLE)?.min(expiry(self.created_at, ABSOLUTE)?);
         }
         Ok(())
+    }
+
+    /// Whether the stored use is so old that this one has to be written.
+    fn use_due(&self, now: Timestamp) -> bool {
+        self.last_used
+            .and_then(|last| now.duration_since(last))
+            .is_none_or(|age| age >= USE_NOTED)
     }
 
     fn info(self) -> Option<TokenInfo> {
@@ -567,13 +602,14 @@ impl Authenticator {
         kind: PrincipalKind,
         scope: Option<Scope>,
     ) -> Result<Principal, ApiError> {
-        self.snapshot(credential, kind, scope)
+        self.snapshot(credential, kind, scope, false)
             .map_err(|error| self.failure("auth.authenticate", OperationId::generate(), error))
     }
 
     /// Authenticate a management request and correlate an early credential
     /// failure with the response trace. Remote agents require an exact scope.
     /// Snapshot reads do not refresh credential usage or session deadlines.
+    /// A host with request limits checks those first, then [Self::note_use].
     pub fn authenticate_request(
         &self,
         credential: &str,
@@ -585,7 +621,7 @@ impl Authenticator {
         let result = if kind == PrincipalKind::Agent && scope.is_none() {
             Err(denied())
         } else if snapshot {
-            self.snapshot(credential, kind, scope)
+            self.snapshot(credential, kind, scope, kind == PrincipalKind::Agent)
         } else {
             self.authenticate_for(credential, kind, scope, kind == PrincipalKind::Agent)
         };
@@ -601,14 +637,21 @@ impl Authenticator {
         credential: &str,
         kind: PrincipalKind,
         scope: Option<Scope>,
+        mcp: bool,
     ) -> Result<Principal, ApiError> {
         validate_scope(scope.as_ref())?;
+        if kind == PrincipalKind::Node
+            && let Some(local) = self.local_node.get()
+            && bool::from(local.verifier.ct_eq(&verifier(credential)))
+        {
+            return local.principal(scope.as_ref());
+        }
         self.store
             .read(|tx| {
                 let row = resolve(tx, credential, kind)?;
                 Ok(row
                     .value
-                    .principal(&self.store, tx, scope, Timestamp::now(), false)?)
+                    .principal(&self.store, tx, scope, Timestamp::now(), mcp)?)
             })
             .map_err(Into::into)
     }
@@ -620,22 +663,37 @@ impl Authenticator {
         scope: Option<Scope>,
         mcp: bool,
     ) -> Result<Principal, ApiError> {
-        validate_scope(scope.as_ref())?;
-        if kind == PrincipalKind::Node
-            && let Some(local) = self.local_node.get()
-            && bool::from(local.verifier.ct_eq(&verifier(credential)))
-        {
-            return local.principal(scope.as_ref());
+        let principal = self.snapshot(credential, kind, scope, mcp)?;
+        self.note_use(&principal)?;
+        Ok(principal)
+    }
+
+    /// Note that a credential was used, which also keeps its session alive.
+    /// Call this once a request passed its limits. It writes at most once a
+    /// minute for each credential, and nothing for one that has ended since.
+    pub fn note_use(&self, principal: &Principal) -> Result<(), ApiError> {
+        let Some(id) = principal.credential() else {
+            return Ok(());
+        };
+        let due = |row: &Credential, now| {
+            row.revoked_at.is_none() && row.expires_at > now && row.use_due(now)
+        };
+        if !self.store.read(|tx| {
+            let row = tx.get(CREDENTIALS, &id)?;
+            Ok(row.is_some_and(|row| due(&row.value, Timestamp::now())))
+        })? {
+            return Ok(());
         }
         self.store
             .write(|tx| {
-                let mut row = resolve(tx, credential, kind)?;
                 let now = Timestamp::now();
-                let principal = row.value.principal(&self.store, tx, scope, now, mcp)?;
-                row.value.touch(now)?;
-                let c = row.value;
-                tx.put(CREDENTIALS, &c.id, &c, Some(row.version))?;
-                Ok(principal)
+                if let Some(mut row) = tx.get(CREDENTIALS, &id)?
+                    && due(&row.value, now)
+                {
+                    row.value.touch(now)?;
+                    tx.put(CREDENTIALS, &id, &row.value, Some(row.version))?;
+                }
+                Ok(())
             })
             .map_err(Into::into)
     }
@@ -750,6 +808,35 @@ impl Authenticator {
             .map_err(|e| self.failure("auth.rotate", request_id, e.into()))
     }
 
+    /// Whether this session began with a temporary password and has to choose
+    /// another one before the host does anything else for it.
+    pub fn must_choose_password(&self, principal: &Principal) -> bool {
+        principal.kind() == PrincipalKind::Staff && principal.allows(CHOOSE_PASSWORD)
+    }
+
+    /// The networks that this staff session may read through a role for just
+    /// them. A role for the whole installation reads `network.list` instead.
+    pub fn session_networks(&self, principal: &Principal) -> Result<BTreeSet<NetworkId>, ApiError> {
+        let mut networks = BTreeSet::new();
+        if principal.kind() != PrincipalKind::Staff {
+            return Ok(networks);
+        }
+        let id = principal.id.parse().map_err(|_| denied())?;
+        self.store.read(|tx| {
+            let account = account(tx, id)?.value;
+            for scope in account.assignments.iter().filter_map(|a| a.scope.as_ref()) {
+                let grants = session_grants(tx, &account, Some(scope), Timestamp::now())?;
+                if let Scope::Network(network) = scope
+                    && grants.contains("network.read")
+                {
+                    networks.insert(*network);
+                }
+            }
+            Ok(())
+        })?;
+        Ok(networks)
+    }
+
     /// Exchange a password for a session in a trusted local client. The
     /// registered login operation also accepts an optional second-factor proof.
     pub fn login(&self, handle: &str, password: &str, source: &str) -> Result<Issued, ApiError> {
@@ -786,7 +873,8 @@ impl Authenticator {
             let Some(id) = tx.get(HANDLES, &handle)? else {
                 return Ok(None);
             };
-            if account(tx, id.value)?.value.state != AccountState::Active {
+            let found = account(tx, id.value)?.value;
+            if found.state != AccountState::Active || !passwords::usable(&found, Timestamp::now()) {
                 return Ok(None);
             }
             Ok(tx.get(PASSWORDS, &id.value)?.map(|hash| (id.value, hash)))
@@ -813,14 +901,15 @@ struct Verified {
 
 fn begin_session(tx: &mut WriteTx, verified: &Verified) -> Result<Issued, ApiError> {
     let mut row = account(tx, verified.id)?;
+    let now = Timestamp::now();
     if row.value.state != AccountState::Active
+        || !passwords::usable(&row.value, now)
         || tx
             .get(PASSWORDS, &verified.id)?
             .is_none_or(|hash| hash.version != verified.revision)
     {
         return Err(denied());
     }
-    let now = Timestamp::now();
     row.value.last_login = Some(now);
     tx.put(ACCOUNTS, &verified.id, &row.value, Some(row.version))?;
     Credential {
@@ -917,6 +1006,85 @@ fn revoke(tx: &mut WriteTx, id: TokenId) -> Result<TokenId, ApiError> {
     let mut row = tx.get(CREDENTIALS, &id)?.ok_or_else(denied)?;
     row.value.revoked_at = Some(Timestamp::now());
     tx.put(CREDENTIALS, &id, &row.value, Some(row.version))?;
+    Ok(id)
+}
+
+fn end(tx: &mut WriteTx, selected: impl Fn(&Credential) -> bool) -> Result<(), ApiError> {
+    let mut ids = Vec::new();
+    tx.visit(CREDENTIALS, |id, row| {
+        if row.value.revoked_at.is_none() && selected(&row.value) {
+            ids.push(id);
+        }
+        Ok(())
+    })?;
+    for id in ids {
+        revoke(tx, id)?;
+    }
+    Ok(())
+}
+
+/// End the selected staff sessions, by account and session. Tokens for
+/// programs stay.
+pub(super) fn end_sessions(
+    tx: &mut WriteTx,
+    selected: impl Fn(AccountId, TokenId) -> bool,
+) -> Result<(), ApiError> {
+    end(tx, |c| c.delegation.is_none() && selected(c.issuer, c.id))
+}
+
+pub(super) fn end_tokens(tx: &mut WriteTx, issuer: AccountId) -> Result<(), ApiError> {
+    end(tx, |c| c.delegation.is_some() && c.issuer == issuer)
+}
+
+/// Give a session a new secret. A copy of the old one no longer signs anybody
+/// in, and connections that were opened with it end.
+pub(super) fn renew_session(tx: &mut WriteTx, id: TokenId) -> Result<Issued, ApiError> {
+    let mut row = tx.get(CREDENTIALS, &id)?.ok_or_else(denied)?;
+    remove_lookups(tx, |other| *other == id)?;
+    row.value.issue(tx, row.version)
+}
+
+/// The names of this account's tokens that still work, oldest first.
+pub(super) fn active_tokens(
+    tx: &impl ReadTransaction,
+    issuer: AccountId,
+) -> Result<Vec<String>, ApiError> {
+    let now = Timestamp::now();
+    let mut active = Vec::new();
+    for id in tx
+        .get(INVENTORY, &issuer)?
+        .map(|r| r.value)
+        .unwrap_or_default()
+    {
+        let Some(row) = tx.get(CREDENTIALS, &id)? else {
+            continue;
+        };
+        if row.value.revoked_at.is_none()
+            && row.value.expires_at > now
+            && let Some(delegation) = row.value.delegation
+        {
+            active.push(delegation.label);
+        }
+    }
+    Ok(active)
+}
+
+/// The caller's own signed-in session. Work that outlives its session and
+/// delegated credentials have none.
+pub(super) fn live_session(
+    tx: &impl ReadTransaction,
+    principal: &Principal,
+    account: AccountId,
+) -> Result<TokenId, ApiError> {
+    let id = principal.credential().ok_or_else(denied)?;
+    let row = tx.get(CREDENTIALS, &id)?.ok_or_else(denied)?.value;
+    if row.issuer != account
+        || row.delegation.is_some()
+        || principal.generation() != Some(generation(&row.verifier))
+    {
+        return Err(denied());
+    }
+    row.grants(tx, None, Timestamp::now(), false)?;
     Ok(id)
 }
 
@@ -1190,6 +1358,85 @@ mod tests {
                 .unwrap()
                 .allows(NODE_ASSIGNMENTS)
         );
+    }
+
+    #[test]
+    fn a_use_is_written_once_a_minute_and_never_for_an_unknown_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let auth = Authenticator::new(store.clone());
+        let password = OperationId::generate().to_string();
+        auth.bootstrap("owner", "Owner", &password).unwrap();
+        let login = auth.login("owner", &password, "fixture").unwrap();
+        let version = || {
+            let row = store.read(|tx| tx.get(CREDENTIALS, &login.id));
+            row.unwrap().unwrap().version
+        };
+        let authenticate = |token: &str| auth.authenticate(token, PrincipalKind::Staff, None);
+        let issued = version();
+        let principal = authenticate(&login.token).unwrap();
+        assert_eq!(version(), issued + 1);
+        for _ in 0..3 {
+            authenticate(&login.token).unwrap();
+        }
+        assert_eq!(version(), issued + 1);
+        // A minute later the next use counts again and keeps the session alive.
+        let long_ago = Timestamp::now().checked_sub(USE_NOTED).unwrap();
+        store
+            .write(|tx| {
+                let mut row = tx.get(CREDENTIALS, &login.id)?.unwrap().value;
+                row.touch(long_ago)?;
+                tx.put(CREDENTIALS, &login.id, &row, None)
+            })
+            .unwrap();
+        auth.note_use(&principal).unwrap();
+        assert_eq!(version(), issued + 3);
+
+        // While somebody else holds the writer, an invented token is refused.
+        let invented = format!(
+            "{}{}",
+            prefix(PrincipalKind::Staff).unwrap(),
+            "0".repeat(64)
+        );
+        store
+            .write(|_| {
+                let refused = auth.snapshot(&invented, PrincipalKind::Staff, None, false);
+                assert_eq!(refused.err().unwrap().code, ErrorCode::Unauthorized);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// The host writes a use after the request was let in. A new password can
+    /// come in between.
+    #[test]
+    fn a_late_use_brings_no_session_back_that_a_new_password_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let auth = Authenticator::new(store.clone());
+        let password = || OperationId::generate().to_string();
+        let first = password();
+        auth.bootstrap("owner", "Owner", &first).unwrap();
+        let login = auth.login("owner", &first, "fixture").unwrap();
+        let session = || auth.snapshot(&login.token, PrincipalKind::Staff, None, false);
+        let principal = session().unwrap();
+        let ended = store
+            .write(|tx| {
+                let mut row = tx.get(CREDENTIALS, &login.id)?.unwrap().value;
+                row.touch(Timestamp::now().checked_sub(USE_NOTED).unwrap())?;
+                tx.put(CREDENTIALS, &login.id, &row, None)
+            })
+            .and_then(|_| {
+                auth.reset_password("owner", &password()).unwrap();
+                store.read(|tx| tx.get(CREDENTIALS, &login.id))
+            })
+            .unwrap()
+            .unwrap();
+        assert!(ended.value.revoked_at.is_some());
+        auth.note_use(&principal).unwrap();
+        let row = store.read(|tx| tx.get(CREDENTIALS, &login.id)).unwrap();
+        assert_eq!(row.unwrap().version, ended.version);
+        assert_eq!(session().err().unwrap().code, ErrorCode::Unauthorized);
     }
 
     #[test]

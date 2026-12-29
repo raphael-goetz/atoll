@@ -793,6 +793,13 @@ impl TrackedEntity {
     fn apply_visibility(&self, player: &Arc<Player>, chunk: Vector2<i32>, visible: bool) {
         // Vanilla isChunkTracked: never spawn before the chunk packet.
         if visible
+            && self.entity.get_player().is_none_or(|subject| {
+                subject
+                    .world()
+                    .player_policy
+                    .get()
+                    .is_none_or(|policy| policy.visible_to(subject, player))
+            })
             && player
                 .chunk_sender
                 .lock()
@@ -1115,6 +1122,14 @@ impl TrackedEntity {
             }
         }
 
+        if player.client.java().is_some()
+            && let Some(subject) = self.entity.get_player()
+            && let Some(policy) = subject.world().player_policy.get()
+            && policy.glowing_to(subject, player)
+            && let Some(data) = self.player_flags(true)
+        {
+            enqueue(data);
+        }
         let entity = self.entity.get_entity();
         self.send_pairing_passengers(viewer, entity);
         let vehicle = entity
@@ -1124,6 +1139,68 @@ impl TrackedEntity {
             .and_then(|v| v.as_ref()?.upgrade());
         if let Some(vehicle) = vehicle {
             self.send_pairing_passengers(viewer, vehicle.get_entity());
+        }
+    }
+
+    fn player_flags(&self, outline: bool) -> Option<Bytes> {
+        let mut flags = self.entity.get_entity().flags.load(Relaxed);
+        if outline {
+            flags |= 1 << crate::entity::Flag::Glowing as u8;
+        }
+        let mut buf = Vec::new();
+        Metadata::new(
+            pumpkin_data::tracked_data::entity::DATA_SHARED_FLAGS_ID,
+            flags,
+        )
+        .write(&mut buf, &CURRENT_MC_VERSION)
+        .ok()?;
+        buf.put_u8(255);
+        let packet = CSetEntityMetadata::new(self.entity_id.into(), buf.into());
+        JavaClient::serialize_packet_for_version(&packet, CURRENT_MC_VERSION).ok()
+    }
+
+    /// Update one existing Java pairing after a host changes a private outline.
+    /// As at spawn, a queued packet dies with this particular pairing.
+    pub fn refresh_player_flags(&self, player: &Player) {
+        let Some(subject) = self.entity.get_player() else {
+            return;
+        };
+        let Some(client) = player.client.java() else {
+            return;
+        };
+        let seen = self.seen_by.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(viewer) = seen.get(&player.gameprofile.id) else {
+            return;
+        };
+        if viewer.player.entity_id() != player.entity_id() {
+            return;
+        }
+        let outline = subject
+            .world()
+            .player_policy
+            .get()
+            .is_some_and(|policy| policy.glowing_to(subject, player));
+        if let Some(data) = self.player_flags(outline) {
+            self.enqueue_java_pairing(client, viewer, data, None);
+        }
+    }
+
+    /// Ordinary metadata, for example sprinting, can replace the whole
+    /// shared flags byte. Reapply just the privately added bit afterwards.
+    pub(crate) fn refresh_outlines(&self, world: &World) {
+        let (Some(policy), Some(subject)) = (world.player_policy.get(), self.entity.get_player())
+        else {
+            return;
+        };
+        let seen = self.seen_by.read().unwrap_or_else(PoisonError::into_inner);
+        let data = OnceCell::new();
+        for viewer in seen.values() {
+            if let Some(client) = viewer.player.client.java()
+                && policy.glowing_to(subject, &viewer.player)
+                && let Some(packet) = data.get_or_init(|| self.player_flags(true))
+            {
+                self.enqueue_java_pairing(client, viewer, packet.clone(), None);
+            }
         }
     }
 
@@ -1691,6 +1768,12 @@ impl TrackedEntity {
 
         let _transition = self.lock_pairing_transitions();
         let mut viewers = self.seen_by.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(subject) = self.entity.get_player()
+            && let Some(policy) = subject.world().player_policy.get()
+            && !policy.visible_to(subject, player)
+        {
+            return None;
+        }
         if self.retired.load(Relaxed) || self.entity.get_entity().is_removed() {
             return None;
         }

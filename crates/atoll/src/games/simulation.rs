@@ -1,10 +1,13 @@
 //! A round without a server: the bots walk through empty space, tick by tick,
 //! so equal input gives equal effects.
 
+mod interaction;
+
 use std::collections::BTreeMap;
 
 use atoll_game_host::{Effect, EndReason, GameHost, GameMatch, MatchError, MatchStatus};
 use atoll_ops::games::{Act, Moment, MomentKind, Part, Scenario, Step, clip};
+use interaction::{Arena, Body, describe_action, describe_cue, describe_input};
 use uuid::Uuid;
 
 /// Longest simulated round.
@@ -57,14 +60,32 @@ pub(super) struct Round {
     pub(super) digest: blake3::Hash,
 }
 
-/// The messages one bot received.
+/// The messages and current display targets of one bot.
 #[derive(Default)]
 pub(super) struct Ears {
+    pub(super) props: BTreeMap<u8, (String, [f64; 3])>,
     messages: Vec<String>,
     read: usize,
 }
 
 impl Ears {
+    /// Compare target poses, not the current frame of a client interpolation.
+    pub(super) fn sees_prop(&self, slot: u8, item: Option<&str>, at: Option<[f64; 3]>) -> bool {
+        match (self.props.get(&slot), item) {
+            (None, None) => at.is_none(),
+            (Some((seen, target)), Some(expected)) => {
+                seen == expected
+                    && at.is_none_or(|point| {
+                        target
+                            .iter()
+                            .zip(point)
+                            .all(|(a, b)| (a - b).abs() <= 0.001)
+                    })
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn push(&mut self, text: &str) {
         if self.messages.len() < MESSAGES {
             self.messages.push(clip(text));
@@ -90,6 +111,7 @@ struct Bot {
     uuid: Uuid,
     name: String,
     at: [f64; 3],
+    body: Body,
     ears: Ears,
     chosen: bool,
     /// Where it walks to.
@@ -106,33 +128,40 @@ struct Script<'a> {
     left: u32,
 }
 
-impl Script<'_> {
-    /// Whether the bots only have to hear something next.
+impl<'a> Script<'a> {
+    /// Whether the next step only checks output already on the client.
     fn listens(&self) -> bool {
         let next = self.steps.get(self.at);
-        next.is_some_and(|step| matches!(step.act, Act::Hear { .. }))
+        next.is_some_and(|step| matches!(step.act, Act::Hear { .. } | Act::SeeProp { .. }))
     }
 
     /// Go on for one tick.
-    fn advance(&mut self, bots: &mut [Bot]) {
+    fn advance(&mut self, bots: &mut [Bot], active: bool) -> Option<&'a Act> {
         while let Some(step) = self.steps.get(self.at) {
             if !self.begun {
                 self.begun = true;
-                for bot in &mut *bots {
-                    bot.chosen = step.told.as_ref().is_none_or(|text| bot.ears.told(text));
+                for (index, bot) in bots.iter_mut().enumerate() {
+                    let is_target =
+                        matches!(step.act, Act::Hit { target } if usize::from(target) == index + 1);
+                    bot.chosen =
+                        !is_target && step.told.as_ref().is_none_or(|text| bot.ears.told(text));
                     if let Act::Walk { to } = &step.act {
                         bot.goal = to.position(self.settings).filter(|_| bot.chosen);
                     }
                     bot.listens = bot.chosen && matches!(step.act, Act::Hear { .. });
                 }
+                // The live driver has no work to await on an empty selection.
+                if !bots.iter().any(|bot| bot.chosen) {
+                    self.at += 1;
+                    self.begun = false;
+                    continue;
+                }
                 if let Act::Wait { ticks } = step.act {
                     self.left = ticks;
                 }
             }
-            let mut walked = false;
             let done = match &step.act {
                 Act::Walk { .. } => {
-                    walked = true;
                     for bot in &mut *bots {
                         bot.walk();
                     }
@@ -146,9 +175,23 @@ impl Script<'_> {
                     }
                     bots.iter().all(|bot| !bot.listens)
                 }
+                Act::SeeProp { slot, item, at } => {
+                    let destination = at.as_ref().and_then(|p| p.position(self.settings));
+                    bots.iter()
+                        .filter(|bot| bot.chosen)
+                        .all(|bot| bot.ears.sees_prop(*slot, item.as_deref(), destination))
+                }
                 Act::Wait { .. } => {
                     self.left = self.left.saturating_sub(1);
                     self.left == 0
+                }
+                Act::UseItem { .. } | Act::UseBlock { .. } | Act::Hit { .. } => {
+                    if !active {
+                        return None;
+                    }
+                    self.at += 1;
+                    self.begun = false;
+                    return Some(&step.act);
                 }
             };
             if done {
@@ -156,18 +199,41 @@ impl Script<'_> {
                 self.begun = false;
             }
             // Walking and waiting take the tick.
-            if !done || walked || matches!(step.act, Act::Wait { .. }) {
-                return;
+            if !done || !matches!(step.act, Act::Hear { .. } | Act::SeeProp { .. }) {
+                return None;
             }
         }
+        None
     }
 }
 
 impl Bot {
+    const SPAWN: [f64; 3] = [0.5, 64.0, 0.5];
+
+    fn new(index: usize) -> Self {
+        let name = name(index);
+        Self {
+            uuid: offline_uuid(&name),
+            name,
+            at: Self::SPAWN,
+            body: Body::default(),
+            ears: Ears::default(),
+            chosen: false,
+            goal: None,
+            listens: false,
+        }
+    }
+
     fn walk(&mut self) {
+        if self.held() {
+            return;
+        }
         let Some(goal) = self.goal else { return };
         let way: [f64; 3] = std::array::from_fn(|i| goal[i] - self.at[i]);
         let distance = way[0].hypot(way[1]).hypot(way[2]);
+        if distance > 0.0 {
+            self.body.look = way.map(|axis| axis / distance);
+        }
         if distance <= PACE {
             self.at = goal;
             self.goal = None;
@@ -184,6 +250,7 @@ pub(super) struct Timeline {
     pub(super) part: Part,
     pub(super) moments: Vec<Moment>,
     pub(super) room: usize,
+    diagnostics: std::collections::VecDeque<usize>,
 }
 
 impl Timeline {
@@ -191,7 +258,38 @@ impl Timeline {
         Self {
             part,
             moments: Vec::new(),
+            diagnostics: Default::default(),
             room,
+        }
+    }
+
+    fn diagnostic_slots(&self) -> usize {
+        self.room.saturating_sub(16).min(8)
+    }
+
+    /// Keep a rolling tail even if ordinary observations and transitions
+    /// have already filled their own parts of the report.
+    pub(super) fn diagnostic(&mut self, tick: u64, line: &str) {
+        let reserve = self.diagnostic_slots();
+        if reserve == 0 {
+            return;
+        }
+        if self.diagnostics.len() == reserve
+            && let Some(old) = self.diagnostics.pop_front()
+        {
+            self.moments.remove(old);
+            for index in &mut self.diagnostics {
+                *index -= 1;
+            }
+        }
+        if self.moments.len() < self.room {
+            self.diagnostics.push_back(self.moments.len());
+            self.moments.push(Moment {
+                part: self.part,
+                tick,
+                kind: MomentKind::Message,
+                text: clip(format!("Game log: {line}")),
+            });
         }
     }
 
@@ -201,6 +299,7 @@ impl Timeline {
         } else {
             self.room.saturating_sub(8)
         };
+        let full = full.saturating_sub(self.diagnostic_slots() - self.diagnostics.len());
         if self.moments.len() < full {
             self.moments.push(Moment {
                 part: self.part,
@@ -227,6 +326,16 @@ fn describe(bots: &[Bot], effect: &Effect) -> (MomentKind, String) {
             .map_or("somebody", |bot| bot.name.as_str())
     };
     match effect {
+        Effect::Present(cue) => describe_cue(bots, cue),
+        Effect::Player(action) => describe_action(bots, action),
+        Effect::RoundEnded => (
+            MomentKind::Player,
+            "restored controls and world rules".into(),
+        ),
+        Effect::Clear(player) => (
+            MomentKind::Player,
+            format!("cleared effects for {}", player.as_ref().map_or("all", who)),
+        ),
         Effect::Broadcast { text } => (MomentKind::Message, format!("to all: {text}")),
         Effect::Message { player, text } => {
             (MomentKind::Message, format!("to {}: {text}", who(player)))
@@ -261,12 +370,24 @@ fn describe(bots: &[Bot], effect: &Effect) -> (MomentKind, String) {
 fn receive(
     game: &mut GameMatch,
     bots: &mut [Bot],
+    arena: &mut Arena,
     tick: u64,
     digest: &mut blake3::Hasher,
     timeline: &mut Timeline,
-) {
+) -> Result<(), Fault> {
+    for line in game.take_log() {
+        timeline.diagnostic(tick, &line);
+    }
     for effect in game.take_effects() {
         digest.update(format!("{tick} {effect:?}\n").as_bytes());
+        // The lab runs without a release sound registry. Do not let a bot
+        // satisfy a hear step with an event a stock client will never play.
+        if let Effect::Present(atoll_game_host::Presentation::Play { name, .. }) = &effect
+            && !atoll_pumpkin::game_sound(name)
+        {
+            timeline.diagnostic(tick, &format!("Dropped sound {name}"));
+            continue;
+        }
         let (kind, text) = describe(bots, &effect);
         timeline.note(tick, kind, text);
         match &effect {
@@ -286,9 +407,10 @@ fn receive(
                     bot.goal = None;
                 }
             }
-            _ => {}
+            _ => arena.apply(bots, tick, &effect)?,
         }
     }
+    Ok(())
 }
 
 /// Play one round of `game` with the bots of `scenario` doing `steps`.
@@ -302,20 +424,9 @@ pub(super) fn play(
     timeline: &mut Timeline,
 ) -> Result<Round, Fault> {
     let mut game = host.create_match(1, seed, game).map_err(Fault::start)?;
-    let mut bots: Vec<Bot> = (0..usize::from(scenario.players))
-        .map(|index| {
-            let name = name(index);
-            Bot {
-                uuid: offline_uuid(&name),
-                name,
-                at: [0.5, 64.0, 0.5],
-                ears: Ears::default(),
-                chosen: false,
-                goal: None,
-                listens: false,
-            }
-        })
-        .collect();
+    let mut arena = Arena::default();
+    arena.attach(&mut game);
+    let mut bots: Vec<Bot> = (0..usize::from(scenario.players)).map(Bot::new).collect();
     let mut script = Script {
         steps,
         settings,
@@ -325,25 +436,54 @@ pub(super) fn play(
     };
     let mut digest = blake3::Hasher::new();
     for bot in &bots {
-        game.player_joined(bot.uuid, &bot.name);
-        game.set_position(bot.uuid, bot.at);
+        bot.join(&mut game);
     }
     game.tick();
-    receive(&mut game, &mut bots, 0, &mut digest, timeline);
+    receive(&mut game, &mut bots, &mut arena, 0, &mut digest, timeline)?;
     timeline.note(0, MomentKind::Transition, "round started");
     game.start_round();
     let mut tick = 0;
     loop {
-        receive(&mut game, &mut bots, tick, &mut digest, timeline);
+        receive(
+            &mut game,
+            &mut bots,
+            &mut arena,
+            tick,
+            &mut digest,
+            timeline,
+        )?;
         if let MatchStatus::Ended(reason) = game.status() {
             timeline.note(tick, MomentKind::Transition, reason.to_string());
             return Err(Fault::ended(reason));
         }
         let step = script.at;
-        script.advance(&mut bots);
+        if game.ready_for_input_batch()
+            && let Some(act) = script.advance(&mut bots, game.round_active())
+        {
+            let inputs = arena.inputs(&game, &mut bots, act, settings, tick);
+            for bot in &bots {
+                bot.snapshot(&mut game);
+            }
+            for input in game.inputs(inputs) {
+                timeline.note(tick, MomentKind::Input, describe_input(&bots, &input));
+            }
+            // An input can finish the round or trap before the following tick.
+            receive(
+                &mut game,
+                &mut bots,
+                &mut arena,
+                tick,
+                &mut digest,
+                timeline,
+            )?;
+            if let MatchStatus::Ended(reason) = game.status() {
+                timeline.note(tick, MomentKind::Transition, reason.to_string());
+                return Err(Fault::ended(reason));
+            }
+        }
         // A walk that ends the round takes the tick in which it is announced.
         if !game.round_active() && script.listens() {
-            script.advance(&mut bots);
+            let _ = script.advance(&mut bots, false);
         }
         if script.at != step {
             let text = format!("bots finished step {} of {}", script.at, steps.len());
@@ -358,8 +498,9 @@ pub(super) fn play(
                 limit: Some(format!("ticks: {TICKS}")),
             });
         }
-        for bot in &bots {
-            game.set_position(bot.uuid, bot.at);
+        for bot in &mut bots {
+            bot.auto_respawn();
+            bot.snapshot(&mut game);
         }
         game.tick();
         tick += 1;
@@ -378,6 +519,7 @@ pub(super) fn play(
     digest.update(format!("{records:?}").as_bytes());
     let winner = records
         .first()
+        .filter(|record| record.outcome == atoll_game_host::RoundOutcome::Finished)
         .and_then(|record| record.result.as_ref())
         .and_then(|result| result.winner.clone());
     let text = match &winner {
@@ -399,6 +541,36 @@ pub(super) fn play(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_without_an_actor_do_not_spend_a_virtual_tick() {
+        let steps = [
+            Step {
+                told: Some("guard".into()),
+                act: Act::Wait { ticks: 200 },
+            },
+            Step {
+                told: Some("runner".into()),
+                act: Act::Hit { target: 1 },
+            },
+            Step {
+                told: Some("runner".into()),
+                act: Act::UseItem { slot: 2 },
+            },
+        ];
+        let mut script = Script {
+            steps: &steps,
+            settings: &BTreeMap::new(),
+            at: 0,
+            begun: false,
+            left: 0,
+        };
+        let mut bots = [Bot::new(0), Bot::new(1)];
+        bots[0].ears.push("runner");
+        assert_eq!(script.advance(&mut bots, true), Some(&steps[2].act));
+        assert!(bots[0].chosen);
+        assert!(!bots[1].chosen);
+    }
 
     #[test]
     fn a_message_is_heard_once_and_in_order() {

@@ -262,6 +262,13 @@ async fn an_applied_plan_starts_one_run_and_a_replay_returns_its_receipt() {
     assert_eq!(f.started().await, [run]);
     assert_eq!(f.fake.prepared.lock().unwrap().last().unwrap().0, run);
 
+    // A replay can also reserve a run. Only that extra reservation is dropped.
+    let again = f.registry.dispatch(&user, "build.edit", call.clone()).await;
+    assert_eq!(again.unwrap(), output);
+    let extra = f.fake.prepared.lock().unwrap().last().unwrap().0;
+    assert_ne!(extra, run);
+    assert_eq!(*f.fake.cancelled.lock().unwrap(), [extra]);
+
     // The host refuses by now. The request still finds what it did.
     f.fake.refuse.store(true, SeqCst);
     let again = f.registry.dispatch(&user, "build.edit", call).await;
@@ -299,7 +306,40 @@ async fn a_changed_world_or_a_failed_commit_starts_nothing() {
     f.fail_audit.store(false, SeqCst);
     assert!(f.started().await.is_empty());
     // The failed ones make room at the host.
-    assert!(!f.fake.cancelled.lock().unwrap().is_empty());
+    let rejected = f.fake.prepared.lock().unwrap().last().unwrap().0;
+    assert!(f.fake.cancelled.lock().unwrap().contains(&rejected));
+}
+
+#[tokio::test]
+async fn a_cancel_with_a_failed_audit_leaves_the_run_in_progress() {
+    let f = Fixture::new();
+    let ctx = f.user();
+    let run = OperationId::generate();
+    let call = f
+        .plan(&ctx, "build.cancel", &json!({"run": run}))
+        .await
+        .unwrap();
+    f.fail_audit.store(true, SeqCst);
+    let error = f
+        .registry
+        .dispatch(&ctx, "build.cancel", call.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unavailable);
+    assert!(matches!(
+        f.fake.run(&ctx.principal, run).unwrap(),
+        RunState::Running { .. }
+    ));
+    f.fail_audit.store(false, SeqCst);
+    f.registry
+        .dispatch(&ctx, "build.cancel", call.clone())
+        .await
+        .unwrap();
+    f.registry
+        .dispatch(&ctx, "build.cancel", call)
+        .await
+        .unwrap();
+    assert_eq!(*f.fake.cancelled.lock().unwrap(), [run]);
 }
 
 #[tokio::test]
@@ -528,6 +568,13 @@ async fn an_export_enters_the_library_and_can_be_pasted() {
 
     let mut paste = fill();
     paste["edit"] = json!({"action": "schematic", "asset": path, "to": [0, 64, 0]});
+    // A caller who sees only selected entries has no access to the library.
+    use atoll_kraken::distribution::{ConsumerKind, Grant};
+    let reader = user
+        .fresh()
+        .with_service(Grant::new("translator", ConsumerKind::Studio, "dev"));
+    let refused = f.plan(&reader, "build.edit", &paste).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Forbidden);
     f.change(&user.fresh(), "build.edit", &paste).await.unwrap();
     let last = f.fake.prepared.lock().unwrap().last().cloned().unwrap().1;
     assert!(
@@ -670,6 +717,11 @@ async fn a_lost_session_is_given_up_and_the_branch_is_free_again() {
         .await
         .unwrap();
     let plan: Plan = serde_json::from_value(plan).unwrap();
+    let advice = plan.impact.recovery.join(" ");
+    assert!(
+        advice.contains("atoll ops import-world --from-build build/build-1/instance/world"),
+        "{advice}"
+    );
     call.mode = Mode::Apply;
     call.plan_id = Some(plan.plan_id);
     let reviewer = operator.principal.clone().authenticated(

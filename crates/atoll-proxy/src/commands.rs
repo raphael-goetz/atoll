@@ -185,6 +185,48 @@ mod tests {
     }
 
     #[test]
+    fn a_mute_of_every_chat_stops_all_chat_commands_and_no_others() {
+        use atoll_types::moderation::{
+            EVERY_CHANNEL, Explanation, Restriction, SanctionId, SanctionKind, SanctionScope,
+        };
+        let channels = BTreeMap::from([("auction".into(), "market".into())]);
+        let player = PlayerRef::generate();
+        let now = Timestamp::now();
+        let mute = Restriction {
+            id: SanctionId::generate(),
+            subject: player,
+            address: None,
+            address_exemptions: Default::default(),
+            scope: SanctionScope::Network,
+            kind: SanctionKind::Mute {
+                channels: [EVERY_CHANNEL.into()].into(),
+            },
+            starts_at: now,
+            expires_at: None,
+            explanation: Explanation::plain("Muted"),
+        };
+        let allowed = |command: &str| {
+            let context = CheckContext::new(player, check(command, &channels));
+            policy::evaluate([&mute], &context, now).allowed
+        };
+        for command in [
+            "say text",
+            "msg player text",
+            "r text",
+            "tm text",
+            "pc text",
+            "clan chat text",
+            "auction text",
+            "execute run auction text",
+        ] {
+            assert!(!allowed(command), "{command}");
+        }
+        for command in ["help", "support", "appeal", "party leave", "server lobby"] {
+            assert!(allowed(command), "{command}");
+        }
+    }
+
+    #[test]
     fn wrappers_cannot_hide_a_message_behind_an_argument_or_another_command() {
         let channels = BTreeMap::from([("auction".into(), "market".into())]);
         assert_eq!(

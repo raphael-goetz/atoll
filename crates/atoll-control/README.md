@@ -11,6 +11,7 @@ See the [API guide](../../docs/api/README.md) for authentication and scope heade
 | --- | --- | --- |
 | `network.read` | `network.list`, `environment.list`, `node.list`, `template.list`, `group.list`, `group.get`, `instance.list` | Installation or matching network. An exact group grant can get its group and list that group's instances. |
 | `network.write` | `network.create`, `environment.create`, `node.register`, `node.cordon`, `template.create`, `template.publish`, `group.create` | Installation or matching network. Network creation requires installation scope. |
+| `network.write` | `network.resources.set`, `node.resources.set`, `node.ports.set` | Installation or matching network. [Keep existing reservations covered](../../docs/guide/machine-limits.md). |
 | `network.write` | `group.deploy.begin`, `group.deploy.promote`, `group.deploy.cancel` | Installation or matching network. Protected deployments require `ops.production` approval. |
 | `network.write` | `group.rollout.begin`, `group.rollout.advance`, `group.rollout.rollback` | Installation or matching network. Protected steps, requested irreversible stops and checkpoint restores require `ops.production` approval. |
 | `network.write` and `maps.release` | `map.template.publish` | Installation or matching network, with release access to each source world and its protected regions. |
@@ -170,7 +171,7 @@ node agents. Do not roll out writable groups between those steps, including
 through automatic content updates. Wait for a current `world_recovery: true`
 heartbeat from each owner and start every persistent world on the serving
 revision. Each writer goes offline during its restart.
-[Verify the chosen backup with the recovery key](../../docs/guide/upgrades.md#steps)
+[Verify the chosen backup with the recovery key](../../docs/guide/restore.md#check-the-backup)
 before an irreversible change. Back up remote worlds separately.
 
 ```sh
@@ -238,7 +239,7 @@ If the rollout halts again, check `rollout.slots` in `group.get`.
 | `restore_failed` | Read the last transition in `instance.list`. Free space for two copies of the saved world, resolve a writer still holding the lock, or recover the exact saved checkpoint from a trusted copy. Then repeat step 3 |
 
 If the checkpoint or its host is lost, follow the
-[coordinated recovery procedure](../../docs/guide/upgrades.md#before-an-irreversible-upgrade).
+[coordinated recovery procedure](../../docs/architecture/store-versions.md#before-an-irreversible-upgrade).
 The installation backup does not contain remote worlds. Restore a remote
 node from its own backup together with the matching controller state.
 
@@ -346,6 +347,12 @@ these views without exposing player or session identities. Use
 }
 ```
 
+Set `announce_games` to `false` if a lobby should not tell arriving players
+which games are open. Set `player_commands` to `false` to leave `/play`,
+`/lobby` and `/hub` to the servers. Both are `true` by default, and the stored
+row holds them only when they are `false`. Without the commands, nothing is
+announced either.
+
 Leave `lobby` unset for ordinary policy-selected fallback. Set it to a
 player-counted lobby to publish ready waiting demand even at zero replicas.
 A mode selects a distinct game or arena group by exact host. Each room has
@@ -396,6 +403,8 @@ start, running and closure. An arena must acknowledge the assigned revision,
 map, generation and slot before any seat is offered. Each player receives an
 individual one-use offer for an already charged seat. The match starts only
 after all players have confirmed arrival and the runtime acknowledges start.
+Until then a confirmed arrival keeps the original ticket and cannot enter
+another mode. If startup fails, returning players keep their queue age.
 Cancellation invalidates outstanding offers immediately. Failed preparation
 releases unconfirmed holds, retains ambiguous arrivals for reconciliation,
 and closes the slot, including late successful creates. Reconnecting within
@@ -463,8 +472,14 @@ Occupancy can be zero or unknown. A zero connection limit advertises no seats.
 
 Use [map template publication](src/maps.rs) to append a template revision.
 Pass the usual publication input under `template` and omit `template.manifest.map`.
-The original `template.publish` still supports opaque snapshots. It rejects
-Atoll world manifests supplied directly as a digest.
+Direct map digests cannot supply the reviewed world a node needs.
+Use the `arena` distro or a `dev` server with match slots. The plan checks
+the delivery limits and requires 1 to 128 overworld starts. If the map still
+has Anvil regions, open it in Build, save it and publish the new revision.
+Build opens worlds from Minecraft 1.21.11 on. Open and save an older one in a
+newer Minecraft first and import it again. The refusal names the map and its
+release. A variant that is damaged or cannot be delivered is skipped with a
+warning in the log as long as another one fits.
 
 Set `sources` to an array of allowed map variants. Each entry has a `map` ID
 and a `selector` such as `{"channel":"production"}` or `{"release":"<release ID>"}`.

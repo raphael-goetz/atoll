@@ -7,10 +7,12 @@
 mod access;
 mod allocation;
 mod archive;
+mod blocks;
 mod catalog;
 pub mod chunk;
 mod comparison;
 mod delivery;
+pub mod manor;
 mod metadata;
 mod platform;
 pub mod player_files;
@@ -35,7 +37,7 @@ pub use region::{ChunkObject, RegionIndex};
 pub use release::*;
 pub use review::*;
 pub use snapshot::*;
-pub use tree::nearly_full;
+pub use tree::{anvil_archive, nearly_full};
 pub use validation::*;
 pub use workspace::*;
 
@@ -72,6 +74,9 @@ pub enum WorldError {
     /// Stale head, occupied lease, invalid generation or concurrent edit.
     #[error("map state changed or workspace is in use")]
     Conflict,
+    /// The selected source needs an offline bake before the writer can use it.
+    #[error("lobby lighting needs preparation")]
+    LightingRequired,
     /// A build session holds the branch. Only that session may change it.
     #[error("branch \"{branch}\" is open in a build session")]
     InUse {
@@ -98,6 +103,16 @@ pub enum WorldError {
         /// Relative path to the failing input.
         path: String,
         /// Invariant that failed.
+        reason: &'static str,
+    },
+    /// A released variant cannot be sent to the server of a match.
+    #[error("map \"{map}\" cannot start from {variant}: {reason}")]
+    Undeliverable {
+        /// Name of the map.
+        map: String,
+        /// The release or channel that selected the variant.
+        variant: String,
+        /// What is wrong and what helps.
         reason: &'static str,
     },
     /// A named object is missing, too large or damaged.
@@ -143,6 +158,22 @@ const SESSION: &str = "build_session";
 /// Detail that says that the session's last save has not finished.
 const UNSAVED: &str = "unsaved";
 
+impl WorldError {
+    /// The chunk that a world file broke in, if the error is about one.
+    pub fn chunk(&self) -> Option<[i32; 2]> {
+        let (Self::Nbt { path, .. } | Self::Invalid { path, .. }) = self else {
+            return None;
+        };
+        // The region reader labels every chunk as `region/r.0.0.mca[x,z]`.
+        let (x, z) = path
+            .strip_suffix(']')?
+            .rsplit_once('[')?
+            .1
+            .split_once(',')?;
+        Some([x.parse().ok()?, z.parse().ok()?])
+    }
+}
+
 fn invalid(path: impl Into<String>, reason: &'static str) -> WorldError {
     WorldError::Invalid {
         path: path.into(),
@@ -179,12 +210,24 @@ impl From<atoll_store::Error> for WorldError {
 
 impl From<WorldError> for ApiError {
     fn from(error: WorldError) -> Self {
+        if let WorldError::Nbt { .. } = &error
+            && let Some([x, z]) = error.chunk()
+        {
+            return Self::new(
+                ErrorCode::InvalidInput,
+                format!("The world cannot be read: chunk {x}, {z} is damaged or holds too much"),
+            );
+        }
         match error {
             WorldError::Forbidden => Self::new(ErrorCode::Forbidden, "Map access denied"),
             WorldError::NotFound => Self::new(ErrorCode::NotFound, "Map resource not found"),
             WorldError::Conflict => {
                 Self::new(ErrorCode::Conflict, "Map changed or workspace is in use")
             }
+            WorldError::LightingRequired => Self::new(
+                ErrorCode::Conflict,
+                "Lobby lighting needs preparation. Retry the operation.",
+            ),
             WorldError::InUse { branch } => {
                 let mut error = Self::new(
                     ErrorCode::Conflict,
@@ -219,7 +262,18 @@ impl From<WorldError> for ApiError {
                 error
             }
             WorldError::Store(e) => e.into(),
-            WorldError::Invalid { reason, .. } => Self::new(ErrorCode::InvalidInput, reason),
+            WorldError::Invalid { path, reason } => match path.strip_prefix("placements/") {
+                Some(name) => Self::new(
+                    ErrorCode::InvalidInput,
+                    format!("Placed model \"{name}\": {reason}"),
+                ),
+                None => Self::new(ErrorCode::InvalidInput, reason),
+            },
+            error @ WorldError::Undeliverable { .. } => {
+                // The text names no path, so it can start a sentence as it is.
+                let text = error.to_string();
+                Self::new(ErrorCode::InvalidInput, text.replacen("map", "Map", 1))
+            }
             WorldError::Metadata(_) | WorldError::Nbt { .. } | WorldError::Zip(_) => {
                 Self::new(ErrorCode::InvalidInput, "Invalid map input")
             }

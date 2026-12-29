@@ -121,7 +121,7 @@ impl ReloadInput {
         let mut publication = None;
         let (build, manifest, asks) = match (&self.key, self.revision) {
             (Some(key), None) => {
-                if kraken::network(ctx)? != network_id {
+                if super::network(ctx)? != network_id {
                     return Err(ApiError::new(
                         ErrorCode::Forbidden,
                         "Select this game's network",
@@ -135,6 +135,13 @@ impl ReloadInput {
                     return Err(conflict("Select this game's development server"));
                 }
                 let now = deploy::for_release(ctx, tx, key, &known)?;
+                if !now.items.is_empty()
+                    && deploy::content(ctx, tx, &now)? != assigned.content_release
+                {
+                    return Err(conflict(
+                        "The kit needs a different content release. Deploy the game again.",
+                    ));
+                }
                 if now.candidate.component != known.component {
                     return Err(conflict(
                         "Push the selected component with game.build.push first",

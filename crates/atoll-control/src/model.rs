@@ -289,6 +289,12 @@ pub struct Desired {
     /// Latest instruction for each managed arena. An old generation is never replayed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) arena_commands: BTreeMap<InstanceId, crate::ArenaCommand>,
+    /// Settings awaiting the same health gates as their arena revision.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) arena_launches: BTreeMap<GroupId, crate::rollout::ArenaLaunch>,
+    /// Settings of serving arena revisions, kept with their template history.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) arena_history: BTreeMap<GroupId, BTreeMap<u64, crate::rollout::ArenaLaunch>>,
     /// Only the last development instruction for each generation is offered.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) dev_commands: BTreeMap<InstanceId, crate::dev::DevDelivery>,
@@ -305,6 +311,8 @@ impl Desired {
             groups: BTreeMap::new(),
             assignments: BTreeMap::new(),
             arena_commands: BTreeMap::new(),
+            arena_launches: BTreeMap::new(),
+            arena_history: BTreeMap::new(),
             dev_commands: BTreeMap::new(),
         }
     }

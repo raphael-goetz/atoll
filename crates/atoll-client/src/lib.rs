@@ -16,7 +16,7 @@ mod transport;
 use std::{borrow::Cow, time::Duration};
 
 use atoll_types::{
-    ApiError, CallRequest, CallResponse, CsrfToken, Cursor, ErrorCode, Impact, Mode,
+    ApiError, CallRequest, CallResponse, CsrfToken, Cursor, ErrorCode, Impact, Mode, NetworkId,
     OperationDescriptor, OperationId, Page, Plan, PlanId, Scope,
 };
 use reqwest::{RequestBuilder, header::HeaderValue};
@@ -34,6 +34,20 @@ enum Auth {
     Cookie(String),
 }
 
+/// What the current session may call, and whose session it is.
+#[derive(Clone, Debug)]
+pub struct DiscoveredSession {
+    /// Every visible operation.
+    pub operations: Vec<OperationDescriptor>,
+    /// The sign-in name, for a staff session only.
+    pub handle: Option<String>,
+    /// The session began with a temporary password. The host refuses
+    /// everything except choosing another one and signing out.
+    pub choose_password: bool,
+    /// Networks that this session may read through a role for just them.
+    pub networks: Vec<NetworkId>,
+}
+
 /// A connection pool with one authentication method and optional target scope.
 /// The default is same-origin browser cookies on WASM and anonymous on native.
 /// Credentials are never included in a URL or transport error.
@@ -46,6 +60,7 @@ pub struct Client {
     confirmation: Option<String>,
     approval_token: Option<String>,
     timeout: Duration,
+    pause: Option<fn() -> bool>,
 }
 
 impl Client {
@@ -88,7 +103,23 @@ impl Client {
             confirmation: None,
             approval_token: None,
             timeout: Duration::from_secs(35),
+            pause: None,
         })
+    }
+
+    /// Defer reads and subscriptions while the caller is in the background.
+    /// The predicate runs before each page and reconnect. Waiting is outside
+    /// the request timeout and is cancelled by dropping the future. Plans and
+    /// writes are never queued.
+    pub fn pause_reads_while(mut self, paused: fn() -> bool) -> Self {
+        self.pause = Some(paused);
+        self
+    }
+
+    async fn wait_for_reads(&self) {
+        while self.pause.is_some_and(|paused| paused()) {
+            transport::sleep(1_000).await;
+        }
     }
 
     /// Use a delegated API credential and omit ambient cookies.
@@ -138,6 +169,7 @@ impl Client {
         &self,
         cursor: Option<&Cursor>,
     ) -> Result<Page<OperationDescriptor>, ApiError> {
+        self.wait_for_reads().await;
         let mut url = self.endpoint("/v1/operations");
         if let Some(cursor) = cursor {
             url.query_pairs_mut().append_pair("cursor", cursor.as_str());
@@ -147,19 +179,63 @@ impl Client {
 
     /// Collect all visible operations, following server-issued page handles.
     pub async fn discover(&self) -> Result<Vec<OperationDescriptor>, ApiError> {
-        let mut items = Vec::new();
-        let mut cursor = None;
-        loop {
-            let page = self.discover_page(cursor.as_ref()).await?;
+        self.finish_discovery(self.discover_page(None).await?).await
+    }
+
+    /// Restore the staff name alongside the catalog, without a second request.
+    /// Older hosts and non-session credentials return no handle.
+    pub async fn discover_session(&self) -> Result<DiscoveredSession, ApiError> {
+        if !self.uses_cookie() {
+            return Ok(DiscoveredSession {
+                operations: self.discover().await?,
+                handle: None,
+                choose_password: false,
+                networks: Vec::new(),
+            });
+        }
+        self.wait_for_reads().await;
+        let request = self
+            .http
+            .get(self.endpoint("/v1/operations"))
+            .header("x-atoll-include-handle", "1");
+        let response = self.send_response(request).await?;
+        let handle = response
+            .headers()
+            .get("x-atoll-handle")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let choose_password = response.headers().contains_key("x-atoll-choose-password");
+        let networks = response
+            .headers()
+            .get("x-atoll-networks")
+            .and_then(|value| value.to_str().ok())
+            .map(|ids| ids.split(',').filter_map(|id| id.parse().ok()).collect())
+            .unwrap_or_default();
+        let bytes = response.bytes().await.map_err(|_| unavailable())?;
+        let page = serde_json::from_slice(&bytes).map_err(|_| protocol())?;
+        Ok(DiscoveredSession {
+            operations: self.finish_discovery(page).await?,
+            handle,
+            choose_password,
+            networks,
+        })
+    }
+
+    async fn finish_discovery(
+        &self,
+        first: Page<OperationDescriptor>,
+    ) -> Result<Vec<OperationDescriptor>, ApiError> {
+        let mut items = first.items;
+        let mut cursor = first.next_cursor;
+        while let Some(next) = &cursor {
+            let page = self.discover_page(Some(next)).await?;
             items.extend(page.items);
-            if page.next_cursor.is_none() {
-                return Ok(items);
-            }
             if cursor == page.next_cursor {
                 return Err(protocol());
             }
             cursor = page.next_cursor;
         }
+        Ok(items)
     }
 
     /// Dispatch any operation and decode its output, retaining trace and paging
@@ -180,7 +256,14 @@ impl Client {
             return Err(invalid("Use a dotted operation name"));
         }
         let path = format!("/v1/operations/{operation}");
+        if call.mode == Mode::DryRun {
+            self.wait_for_reads().await;
+        }
         let mut request = self.post(&path, operation == "auth.login").await?;
+        // A tab can be hidden during the browser's proof request.
+        if call.mode == Mode::DryRun && self.uses_cookie() {
+            self.wait_for_reads().await;
+        }
         if call.mode == Mode::Apply
             && let Some(digest) = &self.confirmation
         {
@@ -342,6 +425,7 @@ impl Client {
             return Err(invalid("Use a 64-digit asset hash"));
         }
         let url = self.endpoint(&format!("/v1/assets/{hash}"));
+        self.wait_for_reads().await;
         self.send_raw(self.http.get(url)).await
     }
 
@@ -366,6 +450,12 @@ impl Client {
     }
 
     async fn send_raw(&self, request: RequestBuilder) -> Result<Vec<u8>, ApiError> {
+        let response = self.send_response(request).await?;
+        let bytes = response.bytes().await.map_err(|_| unavailable())?;
+        Ok(bytes.to_vec())
+    }
+
+    async fn send_response(&self, request: RequestBuilder) -> Result<reqwest::Response, ApiError> {
         let mut request = match &self.auth {
             Auth::Bearer(token) => request.bearer_auth(token),
             #[cfg(not(target_arch = "wasm32"))]
@@ -404,8 +494,8 @@ impl Client {
                 }
             })?;
         let status = response.status();
-        let bytes = response.bytes().await.map_err(|_| unavailable())?;
         if !status.is_success() {
+            let bytes = response.bytes().await.map_err(|_| unavailable())?;
             return Err(serde_json::from_slice(&bytes).unwrap_or_else(|_| {
                 if status.is_server_error() {
                     unavailable()
@@ -414,7 +504,7 @@ impl Client {
                 }
             }));
         }
-        Ok(bytes.to_vec())
+        Ok(response)
     }
 }
 

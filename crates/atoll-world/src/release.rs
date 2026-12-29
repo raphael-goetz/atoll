@@ -643,7 +643,7 @@ impl MapStore {
         };
         let old = before.map(|c| load(c.release)).transpose()?;
         let target = load(input.release)?;
-        self.validate_release(target.candidate.revision, &target.profile.profile)?;
+        self.validate_published(target.candidate.revision, &target.profile.profile)?;
         let mut history = before.map(|c| c.history.clone()).unwrap_or_default();
         if let Some(old) = &old {
             history.push(old.id);

@@ -152,6 +152,7 @@ impl Request for EditInput {
                         "Pasting a file of the asset library requires content.read",
                     ));
                 }
+                crate::kraken::unrestricted(ctx)?;
                 let store = &ctx.service::<WriteServices>()?.store;
                 let (hash, bytes) = assets::schematic(store, &ctx.principal.scope, asset)?;
                 (Some(hash), Some(Arc::new(bytes)))
@@ -328,8 +329,17 @@ impl<R: Request> Mutation for Start<R> {
             ));
         }
         tx.append(RUN_TOPIC, RunRequest { run })?;
-        claim.admitted.store(true, Ordering::Release);
         Ok(RunRef { run })
+    }
+
+    fn committed(&self, ctx: &Context) {
+        // Until the outbox entry is durable, dropping the prepared context
+        // must still release the host's reservation.
+        if let Ok(Admission(Ok(checked))) = ctx.service::<Admission>()
+            && let Some(claim) = &checked.claim
+        {
+            claim.admitted.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -395,7 +405,10 @@ impl ReadOperation for History {
 struct Cancel;
 
 /// Whether the run could still be stopped before the write transaction.
-struct Stoppable(Result<(), ApiError>);
+struct Stoppable {
+    run: OperationId,
+    checked: Result<(), ApiError>,
+}
 
 fn stoppable(ctx: &Context, run: OperationId) -> Result<(), ApiError> {
     match host(ctx)?.run(&ctx.principal, run)? {
@@ -420,9 +433,10 @@ impl Operation for Cancel {
 
 impl Mutation for Cancel {
     fn prepare(&self, ctx: &Context, input: &RunRef) -> Result<Context, ApiError> {
-        Ok(ctx
-            .clone()
-            .with_service(Stoppable(stoppable(ctx, input.run))))
+        Ok(ctx.clone().with_service(Stoppable {
+            run: input.run,
+            checked: stoppable(ctx, input.run),
+        }))
     }
 
     fn preview(
@@ -432,7 +446,7 @@ impl Mutation for Cancel {
         _: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         match ctx.service::<Stoppable>() {
-            Ok(Stoppable(result)) => result.clone()?,
+            Ok(prepared) => prepared.checked.clone()?,
             Err(_) => stoppable(ctx, input.run)?,
         }
         // The progress moves on between plan and apply and binds nothing.
@@ -446,11 +460,18 @@ impl Mutation for Cancel {
         })
     }
 
-    fn apply(&self, ctx: &Context, input: RunRef, _: &mut WriteTx) -> Result<RunRef, ApiError> {
-        // Only sets a flag. Should this transaction fail, the edit is taken
-        // back all the same, which its builder can repeat.
-        host(ctx)?.cancel(&ctx.principal, input.run)?;
+    fn apply(&self, _: &Context, input: RunRef, _: &mut WriteTx) -> Result<RunRef, ApiError> {
         Ok(input)
+    }
+
+    fn committed(&self, ctx: &Context) {
+        // The flag belongs to a live run. Setting it cannot be rolled back.
+        // A run that finishes first stays finished.
+        if let Ok(prepared) = ctx.service::<Stoppable>()
+            && let Err(error) = host(ctx).and_then(|host| host.cancel(&ctx.principal, prepared.run))
+        {
+            tracing::warn!(code = %error.code, "the live build run could no longer be cancelled");
+        }
     }
 }
 
@@ -664,7 +685,7 @@ impl Mutation for Abandon {
         let mut recovery = Vec::new();
         if session.kept {
             recovery.push(format!(
-                "The world stays in {}/instance/world in the data directory. As a ZIP it can be imported as a new map",
+                "Keep the stopped session's files. From the data directory, run atoll ops import-world --from-build {}/instance/world --name Recovered to import the blocks saved on disk as a separate map that only the person who runs this can open and share. Sharing needs the grant maps.release, which admins and owners have. Its access rules, protected regions, starts, objectives, markers and undo history are missing and have to be set again",
                 session.folder
             ));
         } else {

@@ -10,7 +10,7 @@ publish.workspace = true
 [features]
 default = ["lobby", "arena", "build", "survival", "dev"]
 lobby = []
-arena = []
+arena = ["atoll-pumpkin/dynamic-light"]
 build = ["atoll-pumpkin/construction"]
 survival = ["atoll-pumpkin/full"]
 dev = ["atoll-pumpkin/full"]

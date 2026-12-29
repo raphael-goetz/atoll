@@ -231,6 +231,165 @@ async fn overlay_survives_reopen_and_discard_restores_the_published_block() -> R
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unreadable_player_files_refuse_login_and_survive_a_checkpoint() -> Result {
+    let root = tempfile::tempdir()?;
+    let server = Engine::start(config(root.path().to_owned())).await?;
+    let players = root.path().join("world/players");
+    for (name, folder, extension, directory) in [
+        ("Progress", "advancements", "json", false),
+        ("Inventory", "data", "dat", false),
+        ("ReadError", "data", "dat", true),
+    ] {
+        let id = crate::arena::offline_uuid(name);
+        let path = players.join(folder).join(format!("{id}.{extension}"));
+        // A directory makes reads fail even if the runner can bypass mode bits.
+        if directory {
+            fs::create_dir(&path)?;
+        } else {
+            fs::write(&path, b"damaged")?;
+        }
+        let result = timeout(
+            WAIT,
+            Bot::connect(server.local_addr(), BotOptions::named(name)),
+        )
+        .await?;
+        let Err(BotError::Disconnected(reason)) = result else {
+            return Err(format!("expected a disconnect for {folder}/{extension}").into());
+        };
+        assert!(
+            reason.contains("could not load your saved data"),
+            "{reason}"
+        );
+        assert!(!reason.contains(&id.to_string()));
+        assert!(server.online_players().is_empty());
+        server.checkpoint().await?;
+        if directory {
+            fs::remove_dir(&path)?;
+        } else {
+            assert_eq!(fs::read(&path)?, b"damaged");
+        }
+    }
+    // Progress of another game version is intact. It is set aside, not refused.
+    let id = crate::arena::offline_uuid("Upgraded");
+    let progress = players.join(format!("advancements/{id}.json"));
+    let other = br#"{"DataVersion":1}"#;
+    fs::write(&progress, other)?;
+    let bot = Bot::connect(server.local_addr(), BotOptions::named("Upgraded")).await?;
+    server.checkpoint().await?;
+    bot.disconnect().await?;
+    assert_eq!(fs::read(&progress)?, other);
+    // Missing files still allow a new player to join and save normally.
+    let bot = join(&server).await?;
+    server.shutdown().await?;
+    assert!(players.join(format!("data/{}.dat", bot.uuid())).is_file());
+    Ok(())
+}
+
+/// A change of server and back is this fast. The last save may still be running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_who_comes_back_at_once_finds_what_they_left_with() -> Result {
+    let root = tempfile::tempdir()?;
+    let id = crate::arena::offline_uuid("Builder");
+    fs::create_dir(root.path().join("data"))?;
+    fs::write(
+        root.path().join("data/ops.json"),
+        format!(r#"[{{"uuid":"{id}","name":"Builder","level":4}}]"#),
+    )?;
+    let server = Engine::start(config(root.path().to_owned())).await?;
+    let mut bot = join(&server).await?;
+    for round in 1..=8_u8 {
+        let x = f64::from(round) + 0.5;
+        bot.command(&format!("tp @s {x} 90 0.5")).await?;
+        bot.wait_for(
+            |e| matches!(e, BotEvent::PositionSync { position, .. } if position[0] == x),
+            WAIT,
+        )
+        .await?;
+        bot.disconnect().await?;
+        bot = timeout(WAIT, async {
+            loop {
+                match Bot::connect(server.local_addr(), BotOptions::named("Builder")).await {
+                    // The server has not noticed yet that the old connection is gone.
+                    Err(BotError::Disconnected(_)) => sleep(Duration::from_millis(5)).await,
+                    back => return back,
+                }
+            }
+        })
+        .await??;
+        assert_eq!(server.online_players().len(), 1);
+        assert_eq!(bot.position()[0], x);
+    }
+    server.shutdown().await?;
+    Ok(())
+}
+
+/// A proxy sends a player to another server when it hears that this one stopped. Any
+/// other refusal ends the connection.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_login_that_waits_for_the_last_save_hears_that_the_server_stops() -> Result {
+    let root = tempfile::tempdir()?;
+    let id = crate::arena::offline_uuid("Builder");
+    let mut server = Engine::start(config(root.path().to_owned())).await?;
+    let bot = join(&server).await?;
+    // Opening a pipe for writing waits for a reader, so the last save hangs.
+    let new = root.path().join(format!("world/players/data/{id}.dat.new"));
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&new)
+            .status()?
+            .success()
+    );
+    bot.disconnect().await?;
+    let address = server.local_addr();
+    let refused = timeout(WAIT * 2, async {
+        loop {
+            let mut login = tokio::spawn(Bot::connect(address, BotOptions::named("Builder")));
+            // An early answer: the server has not noticed yet that the player left.
+            if timeout(Duration::from_secs(1), &mut login).await.is_err() {
+                server.request_stop();
+                return login.await;
+            }
+        }
+    })
+    .await;
+    // Let the save go on, also when the login was wrong. It fails and is tried again.
+    let released = root.path().join("released");
+    fs::rename(&new, &released)?;
+    let _reader = fs::File::options().read(true).write(true).open(released)?;
+    server.request_stop();
+    server.wait().await?;
+    let refused = refused??;
+    let Err(BotError::Disconnected(reason)) = refused else {
+        return Err("the login must be refused".into());
+    };
+    assert!(reason.contains("Server stopped"), "{reason}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unreadable_player_in_base_does_not_create_an_overlay_save() -> Result {
+    let root = tempfile::tempdir()?;
+    let (options, source, _) = published_world(root.path(), StorageMode::CopyOnWrite).await?;
+    let id = crate::arena::offline_uuid("Builder");
+    let relative = format!("players/data/{id}.dat");
+    let upper = options.data_dir.join("world").join(&relative);
+    let lower = source.join(relative);
+    fs::write(&lower, b"damaged")?;
+    let server = Engine::start(options).await?;
+    let login = timeout(
+        WAIT,
+        Bot::connect(server.local_addr(), BotOptions::named("Builder")),
+    )
+    .await?;
+    server.shutdown().await?;
+    assert!(matches!(login, Err(BotError::Disconnected(_))));
+    assert!(!upper.try_exists()?);
+    assert_eq!(fs::read(lower)?, b"damaged");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_player_write_fails_both_the_checkpoint_and_final_drain() -> Result {
     let root = tempfile::tempdir()?;
     let server = Engine::start(config(root.path().to_owned())).await?;

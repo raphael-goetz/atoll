@@ -4,6 +4,8 @@
 mod appeals;
 #[path = "sanctions/chat.rs"]
 mod chat;
+#[path = "sanctions/door.rs"]
+mod door;
 #[path = "sanctions/relay.rs"]
 mod relay;
 #[path = "sanctions/support.rs"]
@@ -69,6 +71,7 @@ struct Control {
     listeners: Vec<InstanceId>,
     cluster: Option<ClusterHandle>,
     partition: Arc<AtomicBool>,
+    lost_logins: Arc<AtomicU64>,
     registry: Registry,
     staff: Context,
     shutdown: oneshot::Sender<()>,
@@ -84,6 +87,17 @@ impl Control {
     async fn open<const N: usize>(
         root: &Path,
         shared: Option<Arc<dyn atoll_proxy::BackendDirectory>>,
+    ) -> Result<(Self, [EdgeConfig; N])> {
+        Self::open_with(root, shared, |_, _| {
+            atoll_control::admission::Authority::standalone()
+        })
+        .await
+    }
+
+    async fn open_with<const N: usize>(
+        root: &Path,
+        shared: Option<Arc<dyn atoll_proxy::BackendDirectory>>,
+        seats: impl FnOnce(Store, NetworkId) -> atoll_control::admission::Authority,
     ) -> Result<(Self, [EdgeConfig; N])> {
         let network = NetworkId::generate();
         let store = Store::open(root.join("control"))?;
@@ -148,40 +162,53 @@ impl Control {
         let cursor = first_cursor.clone();
         let (router, cluster) = match shared {
             Some(directory) => {
-                let (router, cluster) = cluster_authority(
-                    store,
-                    network,
-                    bindings,
-                    atoll_control::admission::Authority::standalone(),
-                    directory,
-                )?;
+                let seats = seats(store.clone(), network);
+                let (router, cluster) =
+                    cluster_authority(auth, store, network, bindings, seats, directory)?;
                 (router, Some(cluster))
             }
             None => (authority(store, network, bindings), None),
         };
         let partition = Arc::new(AtomicBool::new(false));
         let lost = partition.clone();
+        let lost_logins = Arc::new(AtomicU64::new(0));
+        let losses = lost_logins.clone();
         let router = router.layer(from_fn(move |request: Request, next: Next| {
             let cursor = cursor.clone();
+            let losses = losses.clone();
             let unavailable = lost.load(SeqCst);
             async move {
                 if unavailable {
                     return StatusCode::SERVICE_UNAVAILABLE.into_response();
                 }
-                if cursor.load(SeqCst) != u64::MAX || request.uri().path() != "/sanctions" {
+                if (cursor.load(SeqCst) != u64::MAX && losses.load(SeqCst) == 0)
+                    || request.uri().path() != "/sanctions"
+                {
                     return next.run(request).await;
                 }
                 let (parts, body) = request.into_parts();
                 let Ok(bytes) = to_bytes(body, 65536).await else {
                     return StatusCode::BAD_REQUEST.into_response();
                 };
-                if let Ok(input) = serde_json::from_slice::<Value>(&bytes)
-                    && let Some(after) = input["read"]["after"].as_u64()
-                {
-                    let _ = cursor.compare_exchange(u64::MAX, after, SeqCst, SeqCst);
+                let mut login = false;
+                if let Ok(input) = serde_json::from_slice::<Value>(&bytes) {
+                    if let Some(after) = input["read"]["after"].as_u64() {
+                        let _ = cursor.compare_exchange(u64::MAX, after, SeqCst, SeqCst);
+                    }
+                    login = input["login"].is_object();
                 }
-                next.run(Request::from_parts(parts, Body::from(bytes)))
-                    .await
+                let response = next
+                    .run(Request::from_parts(parts, Body::from(bytes)))
+                    .await;
+                if login
+                    && response.status().is_success()
+                    && losses
+                        .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                        .is_ok()
+                {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                response
             }
         }));
         let (shutdown, stop) = oneshot::channel();
@@ -198,6 +225,7 @@ impl Control {
                 listeners,
                 cluster,
                 partition,
+                lost_logins,
                 registry,
                 staff,
                 shutdown,
@@ -407,9 +435,10 @@ impl Gateway {
     }
 
     async fn rejected(&self, name: &str, message: &str) {
-        assert!(
-            matches!(self.connect(name).await, Err(BotError::Disconnected(reason)) if reason == message)
-        );
+        match self.connect(name).await {
+            Err(BotError::Disconnected(reason)) => assert_eq!(reason, message, "{name}"),
+            other => panic!("{name} was not refused: {:?}", other.map(|_| "connected")),
+        }
     }
 
     async fn transfer_rejected(&self, name: &str, message: &str) -> Result {
@@ -566,17 +595,19 @@ async fn warnings_and_kicks_follow_the_session_epoch() -> Result {
             .ok_or("missing reconnect")?;
         assert_eq!(same, player);
         assert_ne!(current, epoch);
+        // A kick for the old session is refused and changes nothing.
+        let old = decision(player, 2, SanctionKind::Kick { epoch }, "Old session");
+        let error = control
+            .issue(old)
+            .await
+            .err()
+            .ok_or("a kick for an old session was accepted")?;
+        assert!(
+            error.to_string().contains("has a new connection"),
+            "{error}"
+        );
         control
-            .issue(decision(
-                player,
-                2,
-                SanctionKind::Kick { epoch },
-                "Old session",
-            ))
-            .await?;
-        // A later marker proves the live receiver processed the old kick.
-        control
-            .issue(decision(player, 3, SanctionKind::Warn, "Current session"))
+            .issue(decision(player, 2, SanctionKind::Warn, "Current session"))
             .await?;
         next.wait_for(
             |event| {
@@ -616,12 +647,15 @@ async fn muted_routes_cannot_dispatch_and_expire_locally_during_an_outage() -> R
             .issue(decision(speaker, 0, direct, "Private chat muted"))
             .await?;
         edge.synced(1).await?;
+        let private = "You can’t write in private chat: Private chat muted";
+        // Once by itself, then for every attempt.
+        notice(&mut bot, private).await?;
         for alias in ["msg", "tell", "w", "minecraft:tell", "reply", "r"] {
             bot.command(&format!("/{alias} Listener forbidden")).await?;
-            notice(&mut bot, "Private chat muted").await?;
+            notice(&mut bot, private).await?;
         }
         bot.chat("/w Listener forbidden").await?;
-        notice(&mut bot, "Private chat muted").await?;
+        notice(&mut bot, private).await?;
         chat_echo(&mut bot, "public still works").await?;
 
         // Keep a known banned profile in the cache while the authority is down.
@@ -661,7 +695,15 @@ async fn muted_routes_cannot_dispatch_and_expire_locally_during_an_outage() -> R
         notice(&mut bot, "Unable to verify access").await?;
         for alias in ["trade", "pc", "clan chat"] {
             bot.command(&format!("/{alias} forbidden")).await?;
-            notice(&mut bot, "Chat suspended").await?;
+            let place = if alias == "trade" {
+                "the channel “game:trade”"
+            } else if alias == "pc" {
+                "party chat"
+            } else {
+                "clan chat"
+            };
+            let line = format!("You can’t write in {place} for 1 minute: Chat suspended");
+            notice(&mut bot, &line).await?;
         }
         timeout(WAIT, async {
             while edge.progress.status() != Status::Stale {
@@ -671,7 +713,11 @@ async fn muted_routes_cannot_dispatch_and_expire_locally_during_an_outage() -> R
         .await?;
         edge.rejected("Newcomer", "Unable to verify access").await;
         bot.chat("forbidden").await?;
-        notice(&mut bot, "Chat suspended").await?;
+        notice(
+            &mut bot,
+            "You can’t write in public chat for 1 minute: Chat suspended",
+        )
+        .await?;
         sleep(expiry.duration_since(Timestamp::now()).unwrap_or_default()).await;
         bot.chat("delivery restored").await?;
         // Inspect every message until the successful delivery, including
@@ -694,6 +740,101 @@ async fn muted_routes_cannot_dispatch_and_expire_locally_during_an_outage() -> R
         Ok(())
     })
     .await
+}
+
+/// The player gets the first world only after the resource pack. The ban does
+/// not wait for that, and a ban for another group changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ban_ends_a_player_who_is_still_loading() -> Result {
+    use atoll_pack::{host::PackHost, offer::Action};
+    use atoll_wire::packs::Status as Reply;
+
+    forwarded(async |server, key| {
+        let dir = tempfile::tempdir()?;
+        let (control, [config]) = Control::start::<1>(dir.path()).await?;
+        let store = Store::open(dir.path().join("packs"))?;
+        let mut lobby = route("lobby", server);
+        lobby.release = Some(super::packs::publish_base(&store, true)?.to_string());
+        let mut packs = PackConfig::new(PackHost::new(store), "test", Default::default());
+        let offers = Arc::new(AtomicU64::new(0));
+        let observed = offers.clone();
+        packs.observe = Some(Arc::new(move |event| {
+            if matches!(event.change, Change::Action(Action::Push(_))) {
+                observed.fetch_add(1, SeqCst);
+            }
+        }));
+        let edge = Gateway::start_with_packs(config, &key, vec![lobby], Some(packs)).await?;
+        let options = |delay| BotOptions {
+            pack_responses: vec![vec![Reply::Accepted, Reply::Loaded]],
+            pack_delay: delay,
+            ..BotOptions::named("Loading")
+        };
+        let bot = Bot::connect(edge.addr, options(Duration::ZERO)).await?;
+        let (player, _) = edge.switches.identity(bot.uuid()).ok_or("missing player")?;
+        let id = bot.uuid();
+        bot.disconnect().await?;
+        timeout(WAIT, async {
+            while edge.switches.identity(id).is_some() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        let mut elsewhere = decision(player, 0, SanctionKind::Ban, "Group unavailable");
+        elsewhere.scope = SanctionScope::Group(GroupId::generate());
+        control.issue(elsewhere).await?;
+        edge.synced(1).await?;
+        let mut login = tokio::spawn(Bot::connect(edge.addr, options(Duration::from_secs(60))));
+        timeout(WAIT, async {
+            while offers.load(SeqCst) < 2 {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        let early = timeout(Duration::from_millis(500), &mut login).await;
+        assert!(early.is_err(), "the other group's ban ended the login");
+        control
+            .issue(decision(player, 1, SanctionKind::Ban, "Access suspended"))
+            .await?;
+        match timeout(WAIT, login).await?? {
+            Err(BotError::Disconnected(reason)) => assert_eq!(reason, "Access suspended"),
+            Err(error) => return Err(error.into()),
+            Ok(_) => return Err("the banned player joined".into()),
+        }
+        edge.stop().await;
+        control.stop().await
+    })
+    .await
+}
+
+/// The player has lost the server and waits for a control plane that does not
+/// answer. A ban from that time ends them with its own text once it does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ban_from_the_silence_reaches_a_player_without_a_server() -> Result {
+    let dir = tempfile::tempdir()?;
+    let world = tempfile::tempdir()?;
+    let key = secret()?;
+    let server = forwarded_engine(world.path(), &key, Ipv4Addr::LOCALHOST.into()).await?;
+    let (control, [config]) = Control::start::<1>(dir.path()).await?;
+    let edge = Gateway::start(config, &key, vec![route("lobby", &server)]).await?;
+    let mut bot = edge.connect("Unanswered").await?;
+    let (player, _) = edge.switches.identity(bot.uuid()).ok_or("missing player")?;
+    control.partition.store(true, SeqCst);
+    timeout(Duration::from_secs(10), server.shutdown()).await??;
+    let ended = |event: &BotEvent| matches!(event, BotEvent::Disconnect { .. });
+    let early = bot.wait_for(ended, Duration::from_secs(2)).await;
+    assert!(matches!(early, Err(BotError::Timeout(_))), "{early:?}");
+    control
+        .issue(decision(player, 0, SanctionKind::Ban, "Access suspended"))
+        .await?;
+    let early = bot.wait_for(ended, Duration::from_secs(1)).await;
+    assert!(matches!(early, Err(BotError::Timeout(_))), "{early:?}");
+    control.partition.store(false, SeqCst);
+    match bot.wait_for(ended, Duration::from_secs(15)).await? {
+        BotEvent::Disconnect { reason } => assert_eq!(reason, "Access suspended"),
+        event => return Err(format!("unexpected {event:?}").into()),
+    }
+    edge.stop().await;
+    control.stop().await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1139,6 +1280,92 @@ async fn cross_proxy_commands_deliver_an_exact_offer_and_follow_a_confirmed_move
     control.stop().await?;
     first.shutdown().await?;
     second.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn two_idle_proxies_reconcile_after_a_store_failure_without_a_first_login() -> Result {
+    use atoll_control::admission::Authority;
+    use atoll_store::{Table, WriteTransaction};
+
+    const ROW: Table<NetworkId, Value> = Table::new("control.seats", 1);
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let routes = StaticDirectory::new(Vec::new())?;
+    let mut ledger = None;
+    let (control, [a, b]) =
+        Control::open_with::<2>(dir.path(), Some(Arc::new(routes)), |store, network| {
+            let seats = Authority::managed(store, network);
+            ledger = Some(seats.clone());
+            seats
+        })
+        .await?;
+    let network = a.network;
+    let ledger = ledger.ok_or("missing managed ledger")?;
+    let a = Gateway::open(a, &key, vec![], None, true).await?;
+    let b = Gateway::open(b, &key, vec![], None, true).await?;
+    let cluster = control.cluster.as_ref().ok_or("missing cluster")?;
+    assert_eq!(cluster.counts()?.total(), 0);
+
+    // Let an ordinary idle survey encounter an unreadable ledger row.
+    // No listener has an occupant who could trigger a nonempty renewal.
+    control.store.write(|tx| {
+        tx.put(ROW, &network, &Value::Null, None)?;
+        Ok(())
+    })?;
+    let wait = async |failed| {
+        timeout(Duration::from_secs(30), async {
+            while ledger.needs_reconciliation() != failed {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+    };
+    wait(true).await?;
+    assert!(ledger.available().is_err());
+    control.store.write(|tx| {
+        tx.delete(ROW, &network, None)?;
+        Ok(())
+    })?;
+    wait(false).await?;
+    ledger.available()?;
+    assert_eq!(cluster.counts()?.total(), 0);
+    a.stop().await;
+    b.stop().await;
+    control.stop().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn two_proxies_recover_and_cancel_lost_login_answers() -> Result {
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let lobby =
+        forwarded_engine(&dir.path().join("lobby"), &key, Ipv4Addr::LOCALHOST.into()).await?;
+    let routes = StaticDirectory::new(vec![route("first", &lobby)])?;
+    let (control, [a, b]) = Control::open::<2>(dir.path(), Some(Arc::new(routes))).await?;
+    let cluster = control.cluster.as_ref().ok_or("missing cluster")?;
+    let a = Gateway::open(a, &key, vec![], None, true).await?;
+    let b = Gateway::open(b, &key, vec![], None, true).await?;
+
+    // Only the HTTP answer disappears. Registration has already committed.
+    control.lost_logins.store(1, SeqCst);
+    let visitor = a.connect("Visitor").await?;
+    assert_eq!(control.lost_logins.load(SeqCst), 0);
+    wait_for_players(cluster, 1).await?;
+    control.lost_logins.store(2, SeqCst);
+    assert!(b.connect("Guest").await.is_err());
+    assert_eq!(control.lost_logins.load(SeqCst), 0);
+    wait_for_players(cluster, 1).await?;
+    let guest = a.connect("Guest").await?;
+    let friend = b.connect("Friend").await?;
+    wait_for_players(cluster, 3).await?;
+    drop((visitor, guest, friend));
+    wait_for_players(cluster, 0).await?;
+    a.stop().await;
+    b.stop().await;
+    control.stop().await?;
+    lobby.shutdown().await?;
     Ok(())
 }
 

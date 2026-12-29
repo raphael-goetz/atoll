@@ -1,5 +1,7 @@
 //! Append-only audit records with explicit, irreversible retention pruning.
 
+use std::ops::ControlFlow;
+
 use atoll_ops::{
     PrincipalKind,
     audit::{AuditQuery, AuditRow, Outcome},
@@ -19,6 +21,43 @@ pub(crate) const ROWS: Table<u64, AuditRow> = Table::new("auth.audit_rows", 1);
 // so the cost of a normal scan stays bounded by the retained history.
 const PRUNED_THROUGH: Table<(), u64> = Table::new("auth.audit_pruned_through", 1);
 const PRUNED: Table<u64, ()> = Table::new("auth.audit_pruned", 1);
+
+// Sequences of committed changes, newest first. Rows before the first indexed
+// one are still found, by the same bounded scan as every other filter.
+const CHANGES: Table<((), String), u64> = Table::new("auth.audit_changes", 1);
+const CHANGES_FROM: Table<(), u64> = Table::new("auth.audit_changes_from", 1);
+
+/// Events that nobody decided about: running nodes and the scheduler commit
+/// them, and the proxy reports what players do. A name that is missing here is
+/// shown as a change, so somebody notices it.
+const ROUTINE: &[&str] = &[
+    "group.reconcile",
+    "group.rollout.advance",
+    // The operation that started the job has its own row.
+    "job.publish",
+    "node.access",
+    "node.heartbeat",
+    "node.live",
+    "node.report",
+    "node.results",
+    // How an observation ended. Its start is on record as a change.
+    "observe.cancelled",
+    "observe.interrupted",
+    "observe.restored",
+    "observe.unrestored",
+    "player.activity",
+    "player.disconnect",
+    "player.linked_session",
+    "player.login",
+    "player.presence",
+    "player.profile",
+    "player.scene.arrival",
+    // What players do among themselves, such as a friend request.
+    "player.social",
+    "player.social_peer",
+    "player.transfer",
+    "privacy.retention.enforce",
+];
 
 // Bound work even for a sparse filter over a long history.
 const SCAN_BUDGET: u64 = 512;
@@ -53,6 +92,12 @@ pub(crate) fn append(tx: &mut WriteTx, mut row: AuditRow) -> Result<(), ApiError
         .ok_or(atoll_store::Error::Exhausted)?;
     tx.put(ROWS, &sequence, &row, Some(0))?;
     tx.put(HEAD, &(), &sequence, Some(head.map_or(0, |h| h.version)))?;
+    if tx.get(CHANGES_FROM, &())?.is_none() {
+        tx.put(CHANGES_FROM, &(), &sequence, Some(0))?;
+    }
+    if committed(&row) {
+        tx.put(CHANGES, &change_key(sequence), &sequence, Some(0))?;
+    }
     if let Some((network, id, fact)) = projection(&row) {
         insights::record(tx, network, id, row.timestamp, fact)?;
     }
@@ -92,6 +137,24 @@ fn projection(row: &AuditRow) -> Option<(NetworkId, [u8; 16], Fact)> {
     ))
 }
 
+fn change_key(sequence: u64) -> ((), String) {
+    ((), format!("{:016x}", !sequence))
+}
+
+// An agent surface also records its plans, which change nothing. Atoll draws
+// the picture of a saved map by itself, staff can also ask for one.
+fn committed(row: &AuditRow) -> bool {
+    row.outcome == Outcome::Success
+        && row.metadata.risk.is_some_and(|risk| risk != Risk::Read)
+        && row
+            .metadata
+            .request
+            .as_ref()
+            .is_none_or(|request| request.mode == Mode::Apply)
+        && !ROUTINE.contains(&row.operation.as_str())
+        && !(row.kind == PrincipalKind::Local && row.operation == "map.render")
+}
+
 fn floor(tx: &impl ReadTransaction) -> Result<u64, ApiError> {
     Ok(tx.get(PRUNED_THROUGH, &())?.map_or(0, |row| row.value))
 }
@@ -101,6 +164,7 @@ pub(crate) fn remove(tx: &mut WriteTx, sequence: u64) -> Result<(), ApiError> {
     if !tx.delete(ROWS, &sequence, None)? {
         return Ok(());
     }
+    tx.delete(CHANGES, &change_key(sequence), None)?;
     if floor(tx)?.checked_add(1) != Some(sequence) {
         tx.put(PRUNED, &sequence, &(), Some(0))?;
         return Ok(());
@@ -128,6 +192,7 @@ fn matches(row: &AuditRow, q: &AuditQuery) -> bool {
         && q.outcome.is_none_or(|v| v == row.outcome)
         && q.from.is_none_or(|v| v <= row.timestamp)
         && q.until.is_none_or(|v| row.timestamp < v)
+        && (q.changes != Some(true) || committed(row))
 }
 
 pub(crate) fn query(
@@ -161,10 +226,42 @@ pub(crate) fn query(
             .ok_or_else(|| ApiError::new(ErrorCode::InvalidInput, "Invalid audit cursor"))?,
     };
 
+    let continued = |next: u64| Cursor::new(format!("{next}.{fingerprint}"));
     let floor = floor(tx)?;
-    let stop = next.saturating_sub(SCAN_BUDGET).max(floor);
     let cutoff = crate::privacy::audit_cutoff(tx)?;
     let mut items = Vec::with_capacity(limit);
+    let indexed = tx.get(CHANGES_FROM, &())?.map_or(u64::MAX, |row| row.value);
+    if input.changes == Some(true) && next >= indexed {
+        let mut budget = SCAN_BUDGET;
+        let mut rest = None;
+        tx.visit_group_from(CHANGES, &(), Some(&change_key(next).1), |_, change| {
+            let sequence = change.value;
+            if budget == 0 {
+                rest = Some(sequence);
+                return Ok(ControlFlow::Break(()));
+            }
+            budget -= 1;
+            if let Some(row) = tx.get(ROWS, &sequence)?.map(|record| record.value)
+                && row.timestamp > cutoff
+                && matches(&row, &input)
+            {
+                if items.len() == limit {
+                    rest = Some(sequence);
+                    return Ok(ControlFlow::Break(()));
+                }
+                items.push(row);
+            }
+            Ok(ControlFlow::Continue(()))
+        })?;
+        // Changes from before the index are found by the scan below. Leave a
+        // full page as it is and look for them on the next one.
+        next = rest.unwrap_or(indexed - 1);
+        if rest.is_some() || items.len() == limit {
+            let next_cursor = (next > floor).then(|| continued(next));
+            return Ok(Page { items, next_cursor });
+        }
+    }
+    let stop = next.saturating_sub(SCAN_BUDGET).max(floor);
     while next > stop {
         let Some(record) = tx.get(ROWS, &next)? else {
             if tx.get(PRUNED, &next)?.is_none() {
@@ -185,7 +282,7 @@ pub(crate) fn query(
         }
         next -= 1;
     }
-    let next_cursor = (next > floor).then(|| Cursor::new(format!("{next}.{fingerprint}")));
+    let next_cursor = (next > floor).then(|| continued(next));
     Ok(Page { items, next_cursor })
 }
 
@@ -301,6 +398,130 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn changes_are_found_behind_any_number_of_reads_and_also_from_before_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let change = |name: &str| {
+            let mut row = event(Outcome::Success);
+            row.operation = name.into();
+            row.metadata.risk = Some(Risk::Write);
+            row
+        };
+        let mut read = event(Outcome::Success);
+        read.metadata.risk = Some(Risk::Read);
+        let mut plan = change("game.publish");
+        plan.metadata.request = Some(AuditRequest {
+            mode: Mode::Plan,
+            ..Default::default()
+        });
+        let mut denied = change("game.publish");
+        denied.outcome = Outcome::Denied;
+        let mut edge = change("player.transfer");
+        edge.kind = PrincipalKind::Server;
+        store
+            .write(|tx| {
+                append(tx, change("first"))?;
+                append(tx, read.clone())?;
+                // As an older version left them: rows without an index.
+                tx.delete(CHANGES, &change_key(1), None)?;
+                tx.delete(CHANGES_FROM, &(), None)?;
+                append(tx, change("second"))?;
+                for _ in 0..3 * SCAN_BUDGET {
+                    append(tx, read.clone())?;
+                }
+                append(tx, change("third"))?;
+                for row in [plan, denied, edge] {
+                    append(tx, row)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let page = |cursor, limit| {
+            let input = AuditQuery {
+                changes: Some(true),
+                limit: Some(limit),
+                cursor,
+                ..Default::default()
+            };
+            let page = store.read(|tx| Ok(query(tx, input)?)).unwrap();
+            let names: Vec<_> = page.items.into_iter().map(|row| row.operation).collect();
+            (names, page.next_cursor)
+        };
+        assert_eq!(
+            page(None, 10),
+            (vec!["third".into(), "second".into(), "first".into()], None)
+        );
+        let (names, next) = page(None, 1);
+        assert_eq!(names, ["third"]);
+        let (names, next) = page(next, 1);
+        assert_eq!(names, ["second"]);
+        assert_eq!(page(next, 1), (vec!["first".into()], None));
+
+        // A row that expired takes its index entry with it.
+        store
+            .write(|tx| {
+                remove(tx, 3)?;
+                assert!(tx.get(CHANGES, &change_key(3))?.is_none());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(page(None, 2).0, ["third", "first"]);
+    }
+
+    #[test]
+    fn a_staff_link_is_a_change_and_a_finished_job_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let shown = [
+            (PrincipalKind::Server, "player.link.staff"),
+            (PrincipalKind::Server, "player.unlink.staff"),
+            (PrincipalKind::Server, "player.link.discord"),
+            (PrincipalKind::Server, "player.unlink.discord"),
+            (PrincipalKind::Server, "privacy.replayed.self"),
+            (PrincipalKind::Server, "moderation.case.report"),
+            (PrincipalKind::Server, "moderation.appeal.file"),
+            (PrincipalKind::Server, "support.send"),
+            (PrincipalKind::Server, "something.new"),
+            (PrincipalKind::Node, "node.enroll"),
+            (PrincipalKind::Staff, "map.render"),
+        ];
+        let hidden = [
+            (PrincipalKind::Server, "player.login"),
+            (PrincipalKind::Server, "player.transfer"),
+            (PrincipalKind::Server, "player.disconnect"),
+            (PrincipalKind::Server, "player.activity"),
+            (PrincipalKind::Server, "player.presence"),
+            (PrincipalKind::Server, "player.social_peer"),
+            (PrincipalKind::Server, "privacy.retention.enforce"),
+            (PrincipalKind::Node, "node.heartbeat"),
+            (PrincipalKind::Local, "map.render"),
+            (PrincipalKind::Local, "job.publish"),
+            (PrincipalKind::Staff, "job.publish"),
+        ];
+        store
+            .write(|tx| {
+                for (kind, name) in shown.into_iter().chain(hidden) {
+                    let mut row = event(Outcome::Success);
+                    row.kind = kind;
+                    row.operation = name.into();
+                    row.metadata.risk = Some(Risk::Write);
+                    append(tx, row)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let input = AuditQuery {
+            changes: Some(true),
+            limit: Some(50),
+            ..Default::default()
+        };
+        let page = store.read(|tx| Ok(query(tx, input)?)).unwrap();
+        let mut names: Vec<_> = page.items.into_iter().map(|row| row.operation).collect();
+        names.reverse();
+        assert_eq!(names, shown.map(|(_, name)| name));
     }
 
     #[test]

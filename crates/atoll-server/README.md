@@ -119,7 +119,10 @@ schema = "atoll.message"
 
 The [loader](src/content.rs) supports Kraken's default JSON compiler profile
 and built-in presentation schemas. It checks the release of the compiled
-entry against the template pin. An unavailable or incompatible release or a
+entry against the template pin. On a managed node the first three fields come
+from the node. A template can still set `required_entry` and `schema`, both or
+neither. The server then does not start with a release that lacks this entry
+and refuses a live update to one. An unavailable or incompatible release or a
 required pack blocks readiness, as does a [staged game
 build](../../docs/architecture/game-host.md) that the arena rejects. Omit both
 the table and the release pin for a world without managed content.
@@ -404,7 +407,7 @@ Periodic checkpoints use `RunningEngine::background_checkpoint()`. The game
 continues during the initial copy and final verification. One tick flushes
 pending writes. A later tick flushes again, checks for changes and copies
 what remains. If the check and copy exceed their budget, the previous
-checkpoint stays current. See the [backup guide](../../docs/guide/upgrades.md#how-current-a-world-in-a-backup-is)
+checkpoint stays current. See the [backup guide](../../docs/architecture/backups.md#how-current-a-world-in-a-backup-is)
 for the schedule and limits.
 
 Each distinct checkpoint stores a full copy of the world or overlay. Allow

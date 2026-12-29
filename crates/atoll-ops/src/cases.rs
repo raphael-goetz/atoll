@@ -1,13 +1,18 @@
 //! Report and case operations. The network, reporter and staff identity come
 //! from authentication. Case references in input never grant evidence access.
 
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, LazyLock, Mutex, PoisonError},
+};
 
 use atoll_chat::evidence::History;
-use atoll_moderation::cases::{
-    self, Case, Edit, EventKind, Filed, Filing, Reporter, Resolution, Status,
+use atoll_moderation::{
+    cases::{self, Case, Edit, EventKind, Filed, Filing, Reporter, Resolution, Status},
+    stats,
 };
-use atoll_store::{ReadTransaction, Storage, WriteTx};
+use atoll_store::{ReadTransaction, Snapshot, Storage, WriteTx};
 use atoll_types::{
     AccountId, ApiError, CaseId, ErrorCode, NetworkId, Timestamp, chat::MessageId,
     players::PlayerRef,
@@ -22,6 +27,7 @@ use crate::{
     context::needs_network,
     encode,
     moderation_staff::{MANAGE, StaffAccounts},
+    scan::{self, scan},
 };
 
 const EVIDENCE: &str = "moderation.evidence";
@@ -298,6 +304,15 @@ struct Lookup {
 struct ListCases {
     #[serde(default)]
     status: Option<Status>,
+    /// Only cases assigned to the authenticated account.
+    #[serde(default)]
+    mine: bool,
+    /// Only cases about this player.
+    #[serde(default)]
+    subject: Option<PlayerRef>,
+    /// Start with the longest wait. An appeal starts a new wait.
+    #[serde(default)]
+    oldest_first: bool,
     #[schemars(range(min = 1, max = 100))]
     limit: u16,
 }
@@ -347,9 +362,8 @@ impl Operation for List {
     type Input = ListCases;
     type Output = Vec<CaseView>;
     const NAME: &'static str = "moderation.case.list";
-    const SUMMARY: &'static str = "List the newest cases";
-    const DESCRIPTION: &'static str =
-        "Optionally filter by status. Evidence is always withheld from listings.";
+    const SUMMARY: &'static str = "List moderation cases";
+    const DESCRIPTION: &'static str = "Filter by status, by player or by assignment to yourself. Newest first by default. Use oldest_first for the longest wait, counting from the appeal when reopened. Listings withhold evidence.";
     const RISK: Risk = Risk::Read;
     const CAPABILITY: &'static str = "moderation.read";
     const IDEMPOTENT: bool = true;
@@ -357,13 +371,79 @@ impl Operation for List {
 
 impl ReadOperation for List {
     async fn execute(&self, ctx: &Context, input: ListCases) -> Result<Vec<CaseView>, ApiError> {
-        let (network, _) = staff(ctx)?;
-        let services = ctx.service::<WriteServices>()?;
-        let found = services
-            .store
-            .read(|tx| Ok(cases::list(tx, network, input.status, input.limit)?))?;
-        Ok(found.into_iter().map(|case| view(case, false)).collect())
+        let (network, actor) = staff(ctx)?;
+        if !(1..=100).contains(&input.limit) {
+            return Err(ApiError::new(
+                ErrorCode::InvalidInput,
+                "Choose a limit from 1 to 100.",
+            ));
+        }
+        let limit = usize::from(input.limit);
+        let store = ctx.service::<WriteServices>()?.store.clone();
+        scan(store, move |tx, open| {
+            select(tx, network, actor, &input, limit, open)
+        })
+        .await
     }
+}
+
+fn select(
+    tx: &Snapshot,
+    network: NetworkId,
+    actor: AccountId,
+    input: &ListCases,
+    limit: usize,
+    open: &scan::Open,
+) -> Result<Vec<CaseView>, ApiError> {
+    // Select before limiting. A busy network must not crowd the oldest
+    // report or the reader's own cases out of the result. Keep only the
+    // bounded set of keys while scanning, never a copy of every snapshot.
+    let mut selected = std::collections::BTreeSet::new();
+    let mut consider = |case: &Case| {
+        if input.status.is_some_and(|s| s != case.status)
+            || (input.mine && case.assignee != Some(actor))
+            || input.subject.is_some_and(|subject| subject != case.subject)
+        {
+            return;
+        }
+        let since = if input.oldest_first {
+            case.timeline
+                .iter()
+                .rev()
+                .find_map(|event| {
+                    matches!(event.kind, EventKind::AppealFiled { .. }).then_some(event.at)
+                })
+                .unwrap_or(case.created_at)
+        } else {
+            case.created_at
+        };
+        selected.insert((since, case.id));
+        if selected.len() > limit {
+            if input.oldest_first {
+                selected.pop_last();
+            } else {
+                selected.pop_first();
+            }
+        }
+    };
+    match input.status {
+        Some(Status::Open | Status::Claimed) => {
+            cases::visit_unresolved(tx, network, &mut consider)?;
+        }
+        Some(Status::Resolved) | None => cases::visit(tx, network, |case| {
+            open.check()?;
+            consider(case);
+            Ok(())
+        })?,
+    }
+    let mut rows = Vec::with_capacity(selected.len());
+    for (_, id) in selected {
+        rows.push(view(cases::get(tx, network, id)?, false));
+    }
+    if !input.oldest_first {
+        rows.reverse();
+    }
+    Ok(rows)
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
@@ -707,11 +787,29 @@ impl Mutation for Reassign {
 #[serde(deny_unknown_fields)]
 struct SummaryInput {}
 
+// Every open Studio page asks for the summary several times a minute. Requests
+// share no service that outlives them, so keep the closed figures here.
+type Summaries = HashMap<(PathBuf, NetworkId), Arc<stats::Cache>>;
+static SUMMARIES: LazyLock<Mutex<Summaries>> = LazyLock::new(Mutex::default);
+
+/// The network comes from the caller, who may name one that does not exist.
+const MAX_SUMMARIES: usize = 256;
+
+fn kept(summaries: &mut Summaries, key: (PathBuf, NetworkId)) -> Arc<stats::Cache> {
+    if summaries.len() >= MAX_SUMMARIES
+        && !summaries.contains_key(&key)
+        && let Some(other) = summaries.keys().next().cloned()
+    {
+        summaries.remove(&other);
+    }
+    summaries.entry(key).or_default().clone()
+}
+
 struct Summary;
 
 impl Operation for Summary {
     type Input = SummaryInput;
-    type Output = atoll_moderation::stats::SupportSummary;
+    type Output = stats::SupportSummary;
     const NAME: &'static str = "moderation.support.summary";
     const SUMMARY: &'static str = "Count cases, appeals and support conversations";
     const DESCRIPTION: &'static str = "Returns counts by state, unresolved and resolution ages in seconds, case outcomes and appeal outcomes of the network, and how long support conversations waited for a first reply and for their end. Numbers only, no text or identities.";
@@ -725,16 +823,18 @@ impl ReadOperation for Summary {
         &self,
         ctx: &Context,
         _: SummaryInput,
-    ) -> Result<atoll_moderation::stats::SupportSummary, ApiError> {
+    ) -> Result<stats::SupportSummary, ApiError> {
         let (network, _) = staff(ctx)?;
-        let services = ctx.service::<WriteServices>()?;
-        Ok(services.store.read(|tx| {
-            Ok(atoll_moderation::stats::support(
-                tx,
-                network,
-                Timestamp::now(),
-            )?)
-        })?)
+        let data = ctx.service::<WriteServices>()?.store.data_dir().to_owned();
+        let cache = kept(
+            &mut SUMMARIES.lock().unwrap_or_else(PoisonError::into_inner),
+            (data, network),
+        );
+        let store = ctx.service::<WriteServices>()?.store.clone();
+        scan(store, move |tx, _| {
+            stats::support(tx, network, Timestamp::now(), &cache)
+        })
+        .await
     }
 }
 
@@ -748,4 +848,56 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_mutation(CaseEdit::<1>)?;
     registry.register_mutation(CaseEdit::<2>)?;
     registry.register_mutation(Reassign)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_with_closed_cases_stops_when_nobody_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = atoll_store::Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let filing = Filing {
+            statement: CaseId::generate(),
+            reporter: Reporter::Player(PlayerRef::generate()),
+            subject: PlayerRef::generate(),
+            reason: "Synthetic".into(),
+            evidence: vec![],
+            at: Timestamp::now(),
+        };
+        store
+            .write(|tx| Ok(cases::report(tx, network, filing)?))
+            .unwrap();
+        let input = ListCases {
+            status: None,
+            mine: false,
+            subject: None,
+            oldest_first: false,
+            limit: 5,
+        };
+        let list = |open| {
+            let open = scan::Open::new(open);
+            let actor = AccountId::generate();
+            store
+                .read(|tx| Ok(select(tx, network, actor, &input, 5, &open)?.len()))
+                .map_err(ApiError::from)
+        };
+        assert_eq!(list(true).unwrap(), 1);
+        assert_eq!(list(false).unwrap_err().code, ErrorCode::Unavailable);
+    }
+
+    #[test]
+    fn invented_networks_take_no_room_for_ever() {
+        let mut summaries = Summaries::default();
+        let key = (PathBuf::from("data"), NetworkId::generate());
+        for _ in 0..MAX_SUMMARIES * 2 {
+            kept(&mut summaries, (key.0.clone(), NetworkId::generate()));
+        }
+        assert_eq!(summaries.len(), MAX_SUMMARIES);
+        let first = kept(&mut summaries, key.clone());
+        assert!(Arc::ptr_eq(&first, &kept(&mut summaries, key)));
+        assert_eq!(summaries.len(), MAX_SUMMARIES);
+    }
 }

@@ -17,7 +17,8 @@ use atoll_control::{GamePlacement, GameRecord, GameStat, RoundEnd, StoredResult}
 use atoll_kraken::{DraftId, Kraken, ReviewDecision};
 use atoll_moderation::decisions::{NetworkPolicy, RoleLimits, configure};
 use atoll_ops::{
-    AuditEvent, AuditSink, Call, Context, Mode, Plan, PlanId, PrincipalKind, Registry, Risk,
+    AuditEvent, AuditSink, Authority, Call, Context, Mode, Plan, PlanId, Principal, PrincipalKind,
+    Registry, Risk,
     jobs::{Job, JobId, JobRef, State},
     moderation_staff::StaffAccounts,
     social::PlayerReferences,
@@ -229,6 +230,7 @@ impl Fixture {
             json!({"account_id":id, "role":"viewer"}),
         )
         .await;
+        host.auth.reset_password("sample", &password).unwrap();
         let account = host.auth.login("sample", &password, "fixture").unwrap();
         // An expired row awaiting its first policy sweep must never be copied
         // into a new export, even though its actor matches the subject.
@@ -242,6 +244,7 @@ impl Fixture {
                         delegation: None,
                         target: "staff".into(),
                         approved_by: None,
+                        own_decision: false,
                         scope: "local",
                         request_id: OperationId::generate(),
                         operation: "fixture.expired",
@@ -530,6 +533,20 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
     assert!(names.contains(&"OwnProfile".into()), "{names:?}");
     host.finish(&staff, erase).await;
     assert!(host.auth.player_context(&f.game).is_err());
+    // The enforcement hold retains an opaque reference. It must not recreate
+    // a player in the staff directory or leave a hole in the page.
+    let visible = host
+        .read(&staff, "player.list", json!({"limit":2}))
+        .await
+        .unwrap();
+    let names = visible["items"].as_array().unwrap();
+    assert_eq!(names.len(), 2);
+    assert!(
+        names
+            .iter()
+            .all(|row| row["reference"] != json!(f.reference))
+    );
+    assert!(visible["next_cursor"].is_null());
     assert!(
         host.read(&staff, "player.lookup", json!({"name":"OwnProfile"}))
             .await
@@ -1301,7 +1318,160 @@ fn round(number: u32, winner: &str, players: &[(&str, i64)]) -> StoredResult {
                 })
                 .collect(),
         },
+        concealed: 0,
     }
+}
+
+/// Grants that stay as they are.
+struct Granted;
+
+impl Authority for Granted {
+    fn check(
+        &self,
+        _: &Principal,
+        _: &str,
+        _: Option<&atoll_store::WriteTx>,
+    ) -> Result<(), ApiError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_public_message_names_no_hidden_recipient_to_readers_who_may_not_act() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::seed(&host).await;
+    let network = f.game.subject().network;
+    let mut pipeline = Pipeline::new(network, Configuration::default()).unwrap();
+    let message = Message {
+        sender: f.other,
+        route: Route::Public,
+        raw: "synthetic".into(),
+        origin: Origin::Unsigned,
+        client_timestamp: None,
+    };
+    let check = Check::Chat {
+        channel: message.route.channel().into(),
+    };
+    let sent = pipeline.dispatch(
+        &message,
+        &CheckContext::new(f.other, check),
+        Enforcement::Snapshot(&[]),
+        &Room([f.reference, f.other]),
+        Timestamp::now(),
+        |_| true,
+    );
+    let input = json!({"id":sent.record.id});
+    let staff = host
+        .staff(&f.owner, Some(network))
+        .with_service(pipeline.history());
+    let reader = Principal::new(
+        atoll_types::AccountId::generate().to_string(),
+        ["moderation.evidence"],
+    );
+    let mut reader = reader.authenticated(
+        PrincipalKind::Staff,
+        atoll_types::TokenId::generate(),
+        Granted,
+    );
+    reader.scope = format!("network:{network}");
+    let reader = host.auth.context(reader).with_service(pipeline.history());
+    let read = async |ctx| {
+        host.read(ctx, "chat.evidence.public", input.clone())
+            .await
+            .unwrap()
+    };
+    let shown = read(&reader).await;
+    assert!(shown.to_string().contains(&f.reference.to_string()));
+    let hide = json!({"target":f.reference, "hidden":true});
+    host.change(&staff, "social.hide", hide).await;
+    let hidden = read(&reader).await;
+    assert!(!hidden.to_string().contains(&f.reference.to_string()));
+    assert!(hidden.to_string().contains(&f.other.to_string()));
+    assert_eq!(hidden["dispatch"]["record"], shown["dispatch"]["record"]);
+    assert_eq!(read(&staff).await, shown);
+}
+
+#[tokio::test]
+async fn game_results_leave_hidden_people_out_for_readers_who_may_not_act() {
+    const OWN: &str = "00000000-0000-4000-8000-000000000001";
+    const OTHER: &str = "00000000-0000-4000-8000-000000000002";
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::seed(&host).await;
+    let network = f.game.subject().network;
+    let staff = host.staff(&f.owner, Some(network));
+    let rounds = [
+        round(1, "OwnProfile", &[(OWN, 70), (OTHER, 90)]),
+        round(2, "OtherProfile", &[(OTHER, 80)]),
+        round(3, "ownprofile", &[]),
+    ];
+    host.store
+        .write(|tx| {
+            for row in rounds {
+                tx.put(RESULTS, &(network, row.record.key.clone()), &row, None)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let hide = json!({"target":f.reference, "hidden":true});
+    host.change(&staff, "social.hide", hide).await;
+    let mut supporter = Principal::new(
+        atoll_types::AccountId::generate().to_string(),
+        ["players.read"],
+    )
+    .authenticated(
+        PrincipalKind::Staff,
+        atoll_types::TokenId::generate(),
+        Granted,
+    );
+    supporter.scope = format!("network:{network}");
+    let supporter = host.auth.context(supporter);
+
+    let list = json!({"network_id":network});
+    let best = json!({"network_id":network, "game":"parkour", "stat":"best_ticks"});
+    let all = host
+        .read(&staff, "game.results.list", list.clone())
+        .await
+        .unwrap();
+    assert!(all.to_string().contains(OWN) && all.to_string().contains("OwnProfile"));
+    let seen = host
+        .read(&supporter, "game.results.list", list)
+        .await
+        .unwrap();
+    let text = seen.to_string().to_ascii_lowercase();
+    assert!(
+        !text.contains(OWN) && !text.contains("ownprofile"),
+        "{text}"
+    );
+    for (number, winner, placed, concealed) in [
+        (1, "Hidden player", 1, json!(1)),
+        (2, "OtherProfile", 1, Value::Null),
+        (3, "Hidden player", 0, json!(1)),
+    ] {
+        let rows = seen.as_array().unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row["record"]["round"] == number)
+            .unwrap();
+        assert_eq!(row["record"]["winner"], winner);
+        assert_eq!(
+            row["record"]["placements"].as_array().unwrap().len(),
+            placed
+        );
+        assert_eq!(row["concealed"], concealed);
+    }
+    let ranked = host
+        .read(&staff, "game.results.best", best.clone())
+        .await
+        .unwrap();
+    assert_eq!(ranked[0]["player"], OWN);
+    let ranked = host
+        .read(&supporter, "game.results.best", best)
+        .await
+        .unwrap();
+    assert_eq!(ranked.as_array().unwrap().len(), 1);
+    assert_eq!(ranked[0]["player"], OTHER);
 }
 
 #[tokio::test]

@@ -875,13 +875,16 @@ fn checkpoint_verification_cannot_skip_unrestorable_entries() -> TestResult {
         Err(BackupError::DamagedSource(_))
     ));
     fs::remove_file(extra)?;
-    let invalid = root.join(OsStr::from_bytes(b"bad-\xff"));
-    fs::write(&invalid, b"data")?;
-    assert!(matches!(
-        checkpoint_digest(&root),
-        Err(BackupError::DamagedSource(_))
-    ));
-    fs::remove_file(invalid)?;
+    // APFS refuses to create such a name, so no checkpoint there can have one.
+    if !cfg!(target_os = "macos") {
+        let invalid = root.join(OsStr::from_bytes(b"bad-\xff"));
+        fs::write(&invalid, b"data")?;
+        assert!(matches!(
+            checkpoint_digest(&root),
+            Err(BackupError::DamagedSource(_))
+        ));
+        fs::remove_file(invalid)?;
+    }
     assert_eq!(checkpoint_digest(&root)?, digest);
     symlink(&root, root.join(".atoll"))?;
     assert!(matches!(

@@ -222,6 +222,9 @@ impl Authenticator {
         let (subject, staff) = if provider == LOCAL_PROVIDER {
             let principal =
                 self.authenticate(proof, PrincipalKind::Staff, Some(Scope::Network(network)))?;
+            if self.must_choose_password(&principal) {
+                return Err(failure());
+            }
             let session = StaffSession::new(&principal)?;
             (principal.id, Some(session))
         } else if provider == super::discord::PROVIDER {
@@ -430,7 +433,7 @@ fn start_state<'a>(
     let subject = resolve(tx, network, input.reference)?;
     let epoch = tx
         .get(LIVE, &subject)?
-        .map(|row| row.value)
+        .map(|row| row.value.session)
         .ok_or_else(|| conflict("Player must be connected"))?
         .epoch;
     check_proof(tx, &external.account, external.staff.as_ref())?;
@@ -664,6 +667,32 @@ pub(super) fn unlink(tx: &mut WriteTx, subject: Subject, provider: &str) -> Resu
     };
     unbind(tx, subject, link)?;
     Ok(true)
+}
+
+/// Whether a character is linked to this staff account.
+pub(crate) fn has_character(tx: &impl ReadTransaction, id: AccountId) -> Result<bool, ApiError> {
+    Ok(tx.get(STAFF_LINKS, &id)?.is_some())
+}
+
+/// End the link of this staff account's character, whoever plays it.
+pub(crate) fn unlink_staff(tx: &mut WriteTx, id: AccountId) -> Result<(), ApiError> {
+    let Some(row) = tx.get(STAFF_LINKS, &id)? else {
+        return Ok(());
+    };
+    let (subject, generation) = row.value;
+    let link = accounts(tx, subject)?.into_iter().find(|link| {
+        link.generation == generation
+            && matches!(local_id(&link.account), Ok(Some(found)) if found == id)
+    });
+    match link {
+        Some(link) => unbind(tx, subject, link),
+        // The other side is gone, for example after a restore. Such a link
+        // acts for nobody, but it would keep the person from a new one.
+        None => {
+            tx.delete(STAFF_LINKS, &id, Some(row.version))?;
+            Ok(())
+        }
+    }
 }
 
 impl Mutation for Confirm {

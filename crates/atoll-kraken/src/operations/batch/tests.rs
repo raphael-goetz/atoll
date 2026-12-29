@@ -4,6 +4,74 @@ use atoll_store::Store;
 type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn opening_a_complete_batch_creates_no_edit_or_duplicate_revision() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let cms = Kraken::new(store.clone(), NetworkId::generate());
+    let author = AccountId::generate();
+    let open = |id, actor| {
+        store.write(|tx| {
+            let batch = DraftBatch::load(tx, &cms, id)?;
+            Ok(batch.save_or_open(tx, &cms, Attribution::account(actor), BTreeMap::new())?)
+        })
+    };
+    let draft = open(None, author)?;
+    assert!(draft.changes.is_empty());
+    assert_eq!(draft.edit_version, 0);
+    assert_eq!(open(Some(draft.id), author)?, draft);
+    assert!(open(Some(draft.id), AccountId::generate()).is_err());
+    assert_eq!(cms.mutation_history(10, None)?.items.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_first_install_preview_checks_the_key_and_respects_installed_route_permissions() -> TestResult {
+    use crate::builtin::{BindingCatalog, DestinationKind, HOLOGRAM, HOLOGRAM_VERSION};
+
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let cms = Kraken::new(store.clone(), NetworkId::generate());
+    let id = ContentId::generate();
+    let key: ContentKey = "lobby:gate".parse()?;
+    let taken: ContentKey = "lobby:occupied".parse()?;
+    cms.register_schema(Schema::new("notice", 1, json!({"type": "string"})))?;
+    cms.create(taken.clone(), "notice", 1, json!("Existing"))?;
+    let sign = json!({
+        "locales": {"network_default":"en","required":[]},
+        "lines": [{"translations":{}, "packaged":"Inside: <destination_online:int>"}],
+        "destination": {"network":ContentId::generate(), "route":"play",
+            "empty":{"translations":{}, "packaged":"Empty"}}
+    });
+    let preview = |editor: &Kraken, key: ContentKey| {
+        store
+            .read(|tx| {
+                let batch = DraftBatch::load(tx, editor, None)?;
+                Ok(batch.preview_builtin(
+                    tx,
+                    editor,
+                    id,
+                    key,
+                    (HOLOGRAM, HOLOGRAM_VERSION),
+                    &sign,
+                )?)
+            })
+            .map_err(ApiError::from)
+    };
+    let first = preview(&cms, key.clone())?;
+    assert_eq!(preview(&cms, taken).unwrap_err().code, ErrorCode::Conflict);
+    assert!(cms.get_by_key(&key, None)?.is_none());
+    let mut catalog = BindingCatalog::default();
+    catalog
+        .actions_mut()
+        .set_permission(DestinationKind::Transfer, "routes.edit")?;
+    cms.register_builtins(&catalog)?;
+    assert!(preview(&cms, key.clone()).is_err());
+    let editor = cms.with_binding_permissions(["routes.edit"]);
+    assert_eq!(preview(&editor, key)?, first);
+    Ok(())
+}
+
+#[test]
 fn linked_entries_are_checked_together_and_stay_provisional() -> TestResult {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path())?;

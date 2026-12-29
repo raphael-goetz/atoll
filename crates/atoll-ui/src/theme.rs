@@ -177,18 +177,21 @@ pub fn UiRoot(#[props(default)] theme: Theme, children: Element) -> Element {
     }
 }
 
-pub(crate) const CSS: &str = r#"
+pub(crate) const PICKER_CSS: &str = r#"
 .ui-theme-picker { position:relative; display:inline-flex; align-items:center; max-inline-size:100%; margin-inline-start:auto; color:var(--text) }
 .ui-theme-picker > svg { position:absolute; pointer-events:none; inset-inline-start:var(--space-2) }
 .ui-theme-picker > svg:last-child { inset-inline:auto var(--space-2) }
 .ui .ui-theme-picker select { appearance:none; min-block-size:max(var(--size-md),var(--ui-target));
   padding-inline:calc(var(--space-4) + var(--icon-inline)); background:var(--raised);
   border:var(--stroke-hairline) solid var(--edge); border-radius:var(--radius-control);
-  font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase }
+  font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:none }
 .ui .ui-theme-picker select:is(:hover,.ui-preview-hover *) { border-color:var(--edge-strong) }
 .ui .ui-theme-picker select:is(:active,.ui-preview-press *) { background:var(--selected) }
 .ui .ui-theme-picker select:is(:focus-visible,.ui-preview-focus *) {
   outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset) }
+"#;
+
+pub(crate) const CSS: &str = r#"
 body.ui, body:has(.ui) { margin: 0; background: var(--canvas) }
 .ui, .ui *, .ui *::before, .ui *::after { box-sizing: border-box }
 /* A grid or flex item must not inherit its minimum from a table, SVG or
@@ -203,12 +206,10 @@ body.ui, body:has(.ui) { margin: 0; background: var(--canvas) }
 .ui .ui-display { font:var(--type-display); letter-spacing:var(--tracking-display) }
 .ui :where(h1) { font: var(--type-title); letter-spacing: var(--tracking-title) }
 .ui :where(h2) { font: var(--type-heading); letter-spacing: var(--tracking-heading) }
-.ui :where(h3) { font:var(--type-metric); letter-spacing:var(--tracking-metric) }
-.ui :where(h4) { font:var(--type-subhead); letter-spacing:var(--tracking-subhead) }
-.ui :where(h5) { font:400 1.5rem/0.875 var(--font-display) }
-.ui :where(h6) { font:400 1.25rem/1 var(--font-display) }
+.ui :where(h3) { font:var(--type-subhead); letter-spacing:var(--tracking-subhead) }
+.ui :where(h4,h5,h6) { font:var(--type-body); font-weight:600; letter-spacing:var(--tracking-body) }
 .ui :where(strong,summary) { font-weight:600 }
-.ui :where(button,thead th) { font: var(--type-label); letter-spacing: var(--tracking-label); text-transform:uppercase }
+.ui :where(button,thead th) { font: var(--type-label); letter-spacing: var(--tracking-label); text-transform:none }
 .ui :where(code,pre,samp,kbd,td[data-numeric=true]) { font: var(--type-code); letter-spacing: var(--tracking-code); text-transform:none }
 .ui :where(table,time,code,pre,output) { font-variant-numeric: tabular-nums }
 .ui :where(a) { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; display: inline-flex; align-items: center }
@@ -249,18 +250,17 @@ body.ui, body:has(.ui) { margin: 0; background: var(--canvas) }
 .ui-stack { display: flex; flex-direction: column; gap: var(--space-4); min-inline-size: 0 }
 .ui-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); min-inline-size: 0 }
 .ui-row > *, .ui-stack > *, .ui-grid > * { max-inline-size: 100% }
-.ui-caption { font: var(--type-caption); letter-spacing: var(--tracking-caption); color: var(--muted); font-variant-numeric: tabular-nums; text-transform:uppercase }
+.ui-caption { font: var(--type-caption); letter-spacing: var(--tracking-caption); color: var(--muted); font-variant-numeric: tabular-nums; text-transform:none }
 .ui kbd { border: var(--stroke-hairline) solid var(--border); padding: var(--space-half) var(--space-1h); border-radius: var(--radius-sm); background: var(--raised); color: var(--text) }
-.ui-eyebrow { font: var(--type-eyebrow); letter-spacing: var(--tracking-eyebrow); color: var(--muted); text-transform: uppercase }
+.ui-eyebrow { font: var(--type-eyebrow); letter-spacing: var(--tracking-eyebrow); color: var(--muted); text-transform: none }
 .ui-pixel-shadow { text-shadow:var(--shadow-pixel-text) }
 .ui-pixelated { image-rendering:pixelated }
 .ui-mark,.ui-wordmark,.ui-icon { flex: none; vertical-align: middle }
 .ui-icon[data-directional=true]:dir(rtl) { transform: scaleX(-1) }
 @media (width < 768px) {
   .ui .ui-display { font:var(--type-title); letter-spacing:var(--tracking-title) }
-  .ui :where(h1) { font:var(--type-heading); letter-spacing:var(--tracking-heading) }
-  .ui :where(h2) { font:var(--type-metric); letter-spacing:var(--tracking-metric) }
-  .ui :where(h3) { font:var(--type-subhead); letter-spacing:var(--tracking-subhead) }
+  .ui :where(h1),.ui .ui-page-head h1 { font:400 2.25rem/1 var(--font-display) }
+  .ui :where(h2) { font:var(--type-subhead); letter-spacing:var(--tracking-subhead) }
 }
 @media (pointer: coarse) {
   .ui { --ui-target: var(--size-lg) }

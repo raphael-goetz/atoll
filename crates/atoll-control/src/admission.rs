@@ -406,6 +406,21 @@ impl Authority {
         Ok(())
     }
 
+    /// When the edge last reported live players. After a restart this is the
+    /// best known end of the connections that the old process still had.
+    pub fn last_seen(&self) -> ResultSeat<Option<Timestamp>> {
+        match &*self.source {
+            Source::Managed(store, network) => store
+                .read(|tx| Ok(tx.get(EDGE_SEEN, network)?.map(|row| row.value)))
+                .map_err(|e| self.unavailable(e)),
+            Source::Standalone(state) => Ok(state
+                .lock()
+                .map_err(|_| SeatError::Unavailable)?
+                .inputs
+                .edge_seen),
+        }
+    }
+
     /// Update metrics and reap idle expiries. Avoid a store write while idle.
     pub fn refresh(&self) -> ResultSeat<()> {
         if !self.needs_reconciliation()

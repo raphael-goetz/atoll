@@ -1,7 +1,10 @@
 //! Chat across two proxy listeners that share one session authority.
 
 use atoll_moderation::cases::{self, Status};
-use atoll_types::chat::{Configuration, Outcome, Rejection};
+use atoll_types::{
+    chat::{Configuration, Outcome, Rejection},
+    moderation::EVERY_CHANNEL,
+};
 
 use super::{
     chat::{heard, move_to, publish, silent},
@@ -15,8 +18,8 @@ async fn social(bot: &mut Bot, command: &str) -> Result {
 
 // The sender's proxy refuses the attempt with the restriction notice and
 // records the sanction as the reason.
-async fn refused(bot: &mut Bot, edge: &Gateway) -> Result {
-    notice(bot, "Chat is unavailable.").await?;
+async fn refused(bot: &mut Bot, edge: &Gateway, place: &str) -> Result {
+    notice(bot, &format!("You can’t write in {place}: Chat muted")).await?;
     let (sender, _) = edge.switches.identity(bot.uuid()).ok_or("missing player")?;
     // Newest first.
     let records = edge.chat.as_ref().ok_or("missing chat")?.records();
@@ -245,21 +248,22 @@ async fn chat_crosses_proxies_with_restrictions_at_the_origin_and_audience_at_th
     assert!(open[0].evidence.iter().all(|s| open[0].intact(s)));
 
     // A muted sender is refused on either proxy before anything is relayed.
-    let muted = SanctionKind::Mute {
-        channels: ["public", "global"].map(String::from).into(),
-    };
-    for (revision, bot, edge) in [(0, &alpha, &a), (0, &bravo, &b)] {
+    // One mute names the chats, the other stands for all of them.
+    let named = ["public", "global"].map(String::from).into();
+    let every = [EVERY_CHANNEL.to_owned()].into();
+    for (channels, bot, edge) in [(named, &alpha, &a), (every, &bravo, &b)] {
         let (subject, _) = edge.switches.identity(bot.uuid()).ok_or("missing player")?;
+        let muted = SanctionKind::Mute { channels };
         control
-            .issue(decision(subject, revision, muted.clone(), "Chat muted"))
+            .issue(decision(subject, 0, muted, "Chat muted"))
             .await?;
     }
     a.synced(2).await?;
     b.synced(2).await?;
     alpha.command("/g muted on a").await?;
-    refused(&mut alpha, &a).await?;
+    refused(&mut alpha, &a, "global chat").await?;
     bravo.command("/g muted on b").await?;
-    refused(&mut bravo, &b).await?;
+    refused(&mut bravo, &b, "global chat").await?;
     member.command("/g marker four").await?;
     silent(&mut member, "muted on", "marker four").await?;
     silent(&mut staffer, "muted on", "marker four").await?;
@@ -481,17 +485,20 @@ async fn backend_chat_commands_pass_the_proxy_pipeline_once() -> Result {
         .await?;
     a.synced(1).await?;
     alpha.command("/me muted words").await?;
-    refused(&mut alpha, &a)
+    refused(&mut alpha, &a, "public chat")
         .await
         .map_err(|e| format!("muted /me refusal: {e}"))?;
     alpha.command("/say muted words").await?;
-    notice(&mut alpha, "Chat muted")
+    notice(&mut alpha, "You can’t write in public chat: Chat muted")
         .await
         .map_err(|e| format!("Chat muted: {e}"))?;
     alpha.command("/teammsg muted words").await?;
-    notice(&mut alpha, "Chat muted")
-        .await
-        .map_err(|e| format!("Chat muted: {e}"))?;
+    notice(
+        &mut alpha,
+        "You can’t write in the channel “team”: Chat muted",
+    )
+    .await
+    .map_err(|e| format!("Chat muted: {e}"))?;
     assert!(lobby.chat_as(alpha_id, "muted words").is_err());
     member.command("/me marker two").await?;
     alpha

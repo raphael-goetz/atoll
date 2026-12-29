@@ -44,8 +44,11 @@ impl Fixture {
         let mut schema = Schema::new("card", 1, json!({"type":"object"}));
         schema.references.insert("/target".into(), "card".into());
         cms.register_schema(schema).unwrap();
+        // Menus name operations of the control plane, as on a real host.
+        let mut ops = Registry::standard().unwrap();
+        atoll_ops::control::register(&mut ops).unwrap();
         Self {
-            ops: Registry::standard().unwrap(),
+            ops,
             store,
             network,
             cms,
@@ -614,6 +617,93 @@ async fn api_delegation_cannot_use_staff_drafts_and_validation_keeps_the_reviewe
     assert_eq!(json!(live.digest), before["digest"]);
 }
 
+#[tokio::test]
+async fn an_old_route_to_a_missing_group_does_not_stop_another_edit() {
+    let f = Fixture::new();
+    let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
+    staff
+        .change("kraken.schema.install_gameplay", json!({}))
+        .await;
+    // A release whose group disappeared later. This handle asks for no group.
+    let gone = atoll_types::GroupId::generate();
+    let settings = |routes: Value| json!({"routes": routes, "events": {}, "flags": {}});
+    let row = f
+        .cms
+        .create(
+            "hub:network".parse().unwrap(),
+            builtin::NETWORK_SETTINGS,
+            1,
+            settings(json!({"duel": gone, "race": gone})),
+        )
+        .unwrap();
+    let author = AccountId::generate();
+    let draft = f.cms.create_draft("dev", "Routes", author).unwrap();
+    let edits = [atoll_kraken::DraftEdit::Pin(row.reference())];
+    let draft = f
+        .cms
+        .save_draft(draft.id, draft.edit_version, &edits)
+        .unwrap();
+    let candidate = f.cms.submit_draft(draft.id, draft.edit_version).unwrap();
+    f.cms.publish(draft.id, candidate.digest, author).unwrap();
+
+    let opened = staff
+        .change(
+            "kraken.draft.create",
+            json!({"environment":"dev", "name":"One route less"}),
+        )
+        .await;
+    let id = &opened["draft_id"];
+    let patch = |expected: u64, edits: Value| json!({"draft_id": id, "expected": expected, "id": row.id, "edits": edits});
+    let removed = json!([{"remove": "/routes/race"}]);
+    staff.change("kraken.draft.patch", patch(0, removed)).await;
+    let check = |expected: u64| {
+        let input = json!({"draft_id": id, "expected": expected});
+        staff.inspect("kraken.draft.validate", input)
+    };
+    check(1).await.unwrap();
+    let other = atoll_types::GroupId::generate();
+    let moved = json!([{"path": "/routes/duel", "value": other}]);
+    staff.change("kraken.draft.patch", patch(1, moved)).await;
+    let error = check(2).await.unwrap_err();
+    assert_eq!(error.details["path"], "/routes/duel", "{error:?}");
+}
+
+#[tokio::test]
+async fn a_route_to_an_unknown_group_cannot_enter_review() {
+    let f = Fixture::new();
+    let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
+    staff
+        .change("kraken.schema.install_gameplay", json!({}))
+        .await;
+    let draft = staff
+        .change(
+            "kraken.draft.create",
+            json!({"environment":"dev", "name":"Routes"}),
+        )
+        .await;
+    let id = &draft["draft_id"];
+    let entry = staff
+        .change(
+            "kraken.draft.add",
+            json!({"draft_id":id, "expected":0, "key":"hub:network",
+                "schema":builtin::NETWORK_SETTINGS, "version":1,
+                "payload":{"routes":{"duel":atoll_types::GroupId::generate()}}}),
+        )
+        .await;
+    let input = json!({"draft_id":id, "expected":1});
+    for operation in ["kraken.review.request", "kraken.draft.validate"] {
+        let error = staff.inspect(operation, input.clone()).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert_eq!(error.details["id"], entry["entry_id"]);
+        assert_eq!(error.details["path"], "/routes/duel");
+    }
+    let draft = f
+        .cms
+        .draft(serde_json::from_value(id.clone()).unwrap())
+        .unwrap();
+    assert!(draft.candidate.is_none());
+}
+
 // A fresh installation: built-in schemas, and an author with only the grants
 // of the developer role.
 #[tokio::test]
@@ -646,8 +736,7 @@ async fn authors_can_bind_every_menu_action_except_rewards() {
                 0,
                 builtin::ITEM,
                 json!({
-                    "display_name": [{"text": "Ticket"}], "material": "minecraft:paper",
-                    "model": {"path": "hub:ticket.json", "hash": "1".repeat(64)}
+                    "display_name": [{"text": "Ticket"}], "material": "minecraft:paper"
                 }),
             ),
         )
@@ -739,7 +828,15 @@ async fn authors_can_bind_every_menu_action_except_rewards() {
         );
         author.change("kraken.draft.add", input).await;
     }
-    author.submit(id, 8).await;
+    let unknown = json!({"kind": "run_operation", "operation": "group.scal", "parameters": {}});
+    let input = add("hub:typo", 8, builtin::MENU, menu(unknown));
+    let error = author.inspect("kraken.draft.add", input).await.unwrap_err();
+    assert_eq!(error.details["path"], "/pages/0/slots/0/action/operation");
+    // Every action binds. This host has no groups, so the operation refuses
+    // the route, and the check of the actions runs without it.
+    let draft = serde_json::from_value(id.clone()).unwrap();
+    let cms = Kraken::new(f.store.clone(), f.network).with_binding_permissions(["cms.write"]);
+    cms.submit_draft(draft, 8).unwrap();
 }
 
 // The state of every host that installed the menu schema before this build.

@@ -1,10 +1,21 @@
 use std::time::Duration;
 
 use super::*;
-use atoll_control::queues::{Attachment, MatchPhase, run_once};
+use atoll_control::queues::{Attachment, Entrance, MatchPhase, run_once};
 use atoll_routing::matchmaking::Deferred;
 use atoll_social::{Change, commit, overview};
 use atoll_types::social::{FriendAction, FriendChange, InviteRequest, PartyAction};
+
+#[path = "matchmaking/finish.rs"]
+mod finish;
+
+#[path = "matchmaking/reconnect.rs"]
+mod reconnect;
+
+#[path = "matchmaking/skips.rs"]
+mod skips;
+#[path = "matchmaking/startup.rs"]
+mod startup;
 
 struct Room {
     host: Host,
@@ -15,48 +26,7 @@ struct Room {
 }
 
 impl Room {
-    async fn new(dir: &TempDir) -> Self {
-        Self::with_kind(dir, "arena", None).await
-    }
-
-    /// `game` is a component the group's template pins.
-    async fn with_kind(dir: &TempDir, kind: &str, game: Option<&[u8]>) -> Self {
-        let host = Host::open(dir);
-        let game = game.map(|bytes| host.store.blobs().put(bytes).unwrap());
-        let unit = if kind == "arena" {
-            "matches"
-        } else {
-            "exclusive_rounds"
-        };
-        let f = Fixture::with_game(
-            &host,
-            json!({"players":2,(unit):if kind=="arena" {2} else {1}}),
-            kind,
-            0,
-            game,
-        )
-        .await;
-        let network = f.network;
-        let op = host.operator();
-        assert_eq!(f.node.poll(&host).await["assignments"], json!([]));
-        let mut policy = f.group.clone();
-        policy["policy"] = json!({"ready_buffer":{"ready":0,"max":2}});
-        policy["counter"] = json!({"unit":unit,"idle_seconds":10});
-        op.change("group.scaling.set", policy).await;
-        op.change(
-            "queue.settings.set",
-            json!({
-                "network_id":network,"expected_revision":0,
-                "policy":{"rooms":[{
-                    "host":"play.example","group":f.group["group_id"],"minimum":2,
-                    "shorten_at":2,"capacity":2,"countdown_seconds":0,"short_seconds":0,
-                    "matchmaking":{"revision":1,"teams":1,"team_size":2,"prepare_seconds":10,
-                    "round_seconds":120,"capabilities":["java","velocity"]}
-                }]}
-            }),
-        )
-        .await;
-        let players = ["Leader", "Member"].map(|name| host.login(network, name));
+    fn form_party(host: &Host, network: NetworkId, players: [Member; 2]) {
         let [leader, member] = players.map(|p| p.reference.unwrap());
         let now = Timestamp::now();
         host.store
@@ -95,8 +65,79 @@ impl Room {
                 Ok(())
             })
             .unwrap();
+    }
+
+    async fn new(dir: &TempDir) -> Self {
+        Self::with_kind(dir, "arena", None).await
+    }
+
+    /// `game` is a component the group's template pins.
+    async fn with_kind(dir: &TempDir, kind: &str, game: Option<&[u8]>) -> Self {
+        Self::with_seats(dir, kind, game, 2).await
+    }
+
+    /// Every match takes two players. `seats` is the limit of the whole server.
+    async fn with_seats(dir: &TempDir, kind: &str, game: Option<&[u8]>, seats: u32) -> Self {
+        Self::start(dir, kind, game, seats, false).await
+    }
+
+    async fn start(dir: &TempDir, kind: &str, game: Option<&[u8]>, seats: u32, menu: bool) -> Self {
+        let host = Host::open(dir);
+        let game = game.map(|bytes| host.store.blobs().put(bytes).unwrap());
+        let unit = if kind == "arena" {
+            "matches"
+        } else {
+            "exclusive_rounds"
+        };
+        let f = Fixture::with_game(
+            &host,
+            json!({"players":seats,(unit):if kind=="arena" {2} else {1}}),
+            kind,
+            0,
+            game,
+        )
+        .await;
+        let network = f.network;
+        let op = host.operator();
+        assert_eq!(f.node.poll(&host).await["assignments"], json!([]));
+        let mut policy = f.group.clone();
+        policy["policy"] = json!({"ready_buffer":{"ready":0,"max":2}});
+        policy["counter"] = json!({"unit":unit,"idle_seconds":10});
+        op.change("group.scaling.set", policy).await;
+        op.change(
+            "queue.settings.set",
+            json!({
+                "network_id":network,"expected_revision":0,
+                "policy":{"rooms":[{
+                    "host":"play.example","group":f.group["group_id"],"minimum":2,
+                    "shorten_at":2,"capacity":2,"countdown_seconds":0,"short_seconds":0,
+                    "matchmaking":{"revision":1,"teams":1,"team_size":2,"prepare_seconds":10,
+                    "round_seconds":120,"capabilities":["java","velocity"]}
+                }]}
+            }),
+        )
+        .await;
+        let players = ["Leader", "Member"].map(|name| host.login(network, name));
+        Self::form_party(&host, network, players);
         let seats = admission::Authority::managed(host.store.clone(), network);
-        let keys = players.map(|p| seats.enqueue(p, "play.example", &[]).unwrap());
+        let keys = if menu {
+            let group = serde_json::from_value(f.group["group_id"].clone()).unwrap();
+            let enter = |member| {
+                seats.enqueue_at(member, &Entrance::Menu { group }, &[], Default::default())
+            };
+            let stale = Member {
+                epoch: atoll_types::players::SessionEpoch::generate(),
+                ..players[0]
+            };
+            assert!(matches!(enter(stale), Err(SeatError::Ineligible)));
+            assert!(seats.inspect_queues().unwrap().tickets.is_empty());
+            let (leader, position) = enter(players[0]).unwrap();
+            assert_eq!(position.menu_host.as_deref(), Some("play.example"));
+            let other = seats.enqueue(players[1], "play.example", &[]).unwrap();
+            [leader, other]
+        } else {
+            players.map(|p| seats.enqueue(p, "play.example", &[]).unwrap())
+        };
         seats.queue_positions(&keys.map(|key| (key, true))).unwrap();
         let forecast = op.read("group.scaling.plan", f.group.clone()).await;
         assert_eq!(forecast["forecast"]["queued"], 1);
@@ -136,14 +177,6 @@ impl Room {
             .await;
     }
     async fn report_ack(&self, ack: Option<Value>, state: Option<&str>, map: &str) {
-        let f = &self.f;
-        let snapshot = f.node.poll(&self.host).await;
-        let mut heartbeat = f.node.ready_heartbeat(&snapshot);
-        let runtime = &mut heartbeat["instances"][0]["runtime"];
-        runtime["capabilities"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!(atoll_control::ARENA_CAPABILITY));
         let matches: Vec<_> = state
             .into_iter()
             .map(|state| {
@@ -152,6 +185,17 @@ impl Room {
                 })
             })
             .collect();
+        self.report_matches(ack, json!(matches)).await;
+    }
+    async fn report_matches(&self, ack: Option<Value>, matches: Value) {
+        let f = &self.f;
+        let snapshot = f.node.poll(&self.host).await;
+        let mut heartbeat = f.node.ready_heartbeat(&snapshot);
+        let runtime = &mut heartbeat["instances"][0]["runtime"];
+        runtime["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(atoll_control::ARENA_CAPABILITY));
         runtime["arena"] = json!({"capacity":2,"matches":matches,"last_command":ack});
         f.node
             .client(&self.host)
@@ -187,6 +231,15 @@ impl Room {
 
     async fn collect(&self) -> Vec<atoll_routing::seats::Claim> {
         self.prepare().await;
+        if self.command().await["action"]["game"].is_object() {
+            self.report(Some(2), Some("ready")).await;
+            self.advance();
+        }
+        self.claims().await
+    }
+
+    /// The seats of both players in a prepared match.
+    async fn claims(&self) -> Vec<atoll_routing::seats::Claim> {
         assert_eq!(self.seats.inspect().unwrap().held, 2);
         let instances: Vec<Instance> = serde_json::from_value(
             self.host
@@ -238,6 +291,54 @@ impl Room {
         assert_eq!(claims[0].reservation, claims[1].reservation);
         claims
     }
+}
+
+#[tokio::test]
+async fn waiting_for_a_missing_lobby_does_not_stop_a_ready_arena() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::new(&dir).await;
+    let waiting = room.host.login(room.f.network, "Returning");
+    let lobby = room.seats.enqueue(waiting, "", &[]).unwrap();
+    assert!(!room.seats.queue_position(lobby, true).unwrap().room);
+
+    // The third player waits across both arena creation and seat allocation.
+    // This network has only an arena, so no lobby seat can be taken.
+    let claims = room.collect().await;
+    assert_eq!(claims.len(), 2);
+    assert!(
+        room.seats
+            .queue_position(lobby, true)
+            .unwrap()
+            .offer
+            .is_none()
+    );
+    let view = room.seats.inspect_queues().unwrap();
+    assert_eq!((view.queued, view.connecting), (1, 2));
+    assert_eq!(view.matches[0].phase, MatchPhase::Transferring);
+}
+
+#[tokio::test]
+async fn a_menu_and_an_address_scale_one_party_from_zero_and_cancellation_fences_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::start(&dir, "arena", None, 2, true).await;
+    let claims = room.collect().await;
+    // Both seats belong to one allocation. The lobby player changes their
+    // mind while the party member who joined by address is already dialing.
+    room.seats.redeem(&claims[1]).unwrap();
+    room.seats.leave_queue(room.keys[0], false).unwrap();
+    let (_, lobby) = room
+        .seats
+        .enqueue_with_position(room.players[0], "", &[])
+        .unwrap();
+    assert!(!lobby.room);
+    assert_eq!(
+        room.seats.confirm(&claims[1], claims[1].member.epoch),
+        Err(SeatError::Stale)
+    );
+    room.advance();
+    assert_eq!(room.seats.inspect().unwrap().held, 0);
+    assert_eq!(room.command().await["action"]["close"]["match_id"], 7);
+    assert!(room.seats.queue_position(room.keys[1], true).unwrap().room);
 }
 
 #[tokio::test]
@@ -440,7 +541,7 @@ async fn a_refused_game_names_its_reason_until_the_arena_runs_it() {
     );
     assert_eq!(deferred(), preparation);
 
-    // An arena that runs the game clears it, and only then seats players.
+    // An arena that runs the game seats players. The start of the round clears the reason.
     room.report(Some(4), Some("ready")).await;
     room.advance();
     assert_eq!(room.command().await["action"]["game"]["match_id"], 7);
@@ -448,7 +549,23 @@ async fn a_refused_game_names_its_reason_until_the_arena_runs_it() {
     room.report(Some(5), Some("ready")).await;
     room.advance();
     assert_eq!(room.seats.inspect().unwrap().held, 2);
-    assert!(room.seats.inspect_queues().unwrap().failures.is_empty());
+    assert_eq!(
+        room.seats.inspect_queues().unwrap().failures[&group].reason,
+        reason
+    );
+    for claim in room.claims().await {
+        room.seats.redeem(&claim).unwrap();
+        room.seats.confirm(&claim, claim.member.epoch).unwrap();
+    }
+    room.advance();
+    let start = room.command().await;
+    assert_eq!(start["sequence"], 6);
+    assert_eq!(start["action"]["start"]["match_id"], 7);
+    room.report(Some(6), Some("running")).await;
+    room.advance();
+    let view = room.seats.inspect_queues().unwrap();
+    assert_eq!(view.matches[0].phase, MatchPhase::Running);
+    assert!(view.failures.is_empty());
 }
 
 #[tokio::test]
@@ -627,4 +744,60 @@ async fn dense_allocation_fills_an_eligible_partial_arena_before_an_empty_peer()
     let leases = room.seats.inspect_queues().unwrap().matches;
     assert_eq!(leases.len(), 1);
     assert_eq!(json!(leases[0].instance), next["id"]);
+}
+
+#[tokio::test]
+async fn a_finished_round_leads_to_the_original_address_only_without_a_lobby() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::new(&dir).await;
+    let op = room.host.operator();
+    let network = room.f.network;
+    let game: atoll_types::GroupId =
+        serde_json::from_value(room.f.group["group_id"].clone()).unwrap();
+    // Each visitor finished a round, so no ticket is left.
+    let line = |name: &str| {
+        let (key, position) = room
+            .seats
+            .enqueue_at(
+                room.host.login(network, name),
+                &Entrance::Fallback {
+                    host: "play.example".into(),
+                },
+                &[],
+                Default::default(),
+            )
+            .unwrap();
+        room.seats.leave_queue(key, false).unwrap();
+        position.room.then_some(position.group).flatten()
+    };
+    assert_eq!(line("Without"), Some(game));
+
+    let mut template = room.f.template.clone();
+    template["template_id"] = op
+        .change(
+            "template.create",
+            json!({"network_id":network,"name":"entry"}),
+        )
+        .await["id"]
+        .clone();
+    template["manifest"]["distro"] = json!("lobby");
+    template["manifest"]["capacity"] = json!({"players":20});
+    op.change("template.publish", template.clone()).await;
+    let lobby = op
+        .change(
+            "group.create",
+            json!({
+                "network_id":network,"name":"entry","environment":"dev","kind":"lobby",
+                "template_id":template["template_id"],"revision":1,
+                "policy":{"fixed":{"replicas":0}}
+            }),
+        )
+        .await;
+    assert_eq!(line("Closed"), Some(game));
+
+    let target = json!({"network_id":network,"group_id":lobby["id"]});
+    let mut demand = target.clone();
+    demand["policy"] = json!({"ready_buffer":{"ready":0,"max":1}});
+    op.change("group.scaling.set", demand).await;
+    assert_eq!(line("Sleeping"), None);
 }

@@ -50,8 +50,8 @@ Content releases, packs and configuration may change between the revisions.
 A group following a Kraken environment can use `strategy: live`. The
 [compatibility rules](content-delivery.md#which-changes-are-live) apply to
 the whole release. When the group needs a replacement, `rollout.reason`
-explains why. The same reason appears in `node.live` and on Studio's
-Releases page.
+explains why. The same reason appears in `node.live` and in Studio under
+**Content**, **More actions**, **Versions**, **Servers using this version**.
 
 Live batches reuse each instance ID, generation, connection and writer.
 There is no surge, drain or checkpoint. Each slot waits for an authenticated
@@ -121,14 +121,18 @@ surge, because an old replica drains only after its replacement passed.
 Build and survival groups are upgraded in place. Start every persistent
 world on the serving revision first. Each world keeps a single writer.
 
-1. The old writer drains, coordinates its final player and chunk writes and
+1. The controller checks that the whole batch can restart. It reserves
+   each writer's port and the target startup peak through the handoff.
+   The old writer drains, finishes its player and chunk writes and
    publishes a checkpoint.
 2. Only after the node reports the old generation stopped with a verified
-   `saved` outcome does the next generation start, with the same instance ID,
-   port and host, on the target revision. The checkpoint generation and
-   digest are recorded in the slot. The controller checks port availability,
-   the full startup peak and placement constraints again. A blocked restart
-   waits for capacity on the original host.
+   `saved` outcome does the controller assign the next generation on the
+   same host with the same instance ID. It records the checkpoint generation
+   and digest in the slot and checks placement again. If another program
+   holds the port, the node waits up to 20 seconds from assignment before
+   asking for a spare on that host. This counts toward `max_startup_seconds`.
+   The integrated proxy follows a port change. Update any static proxy
+   configuration that still points to the old port.
 3. The owning node locks the stopped world, checks the writer generation
    and manifest, and compares the files of both the world and the
    checkpoint with the recorded digest. For `restore_required`, it keeps
@@ -173,7 +177,8 @@ Both a requested stop and the restore require `ops.production` approval
 in every environment. Wait for all draining writers to exit. Review and apply
 `group.rollout.rollback` on the halted group. **All world changes since
 the recorded checkpoints are lost.** The controller reserves the previous
-template on each original host and port. The node verifies the saved
+template on each original host, with the same 20-second preference for
+the writer's port as during an upgrade. The node verifies the saved
 checkpoint, stages the world and a new checkpoint copy, then exchanges the
 directories atomically. The writer generation counter never goes backwards.
 Only then does the node launch the old template. Scaling stays paused until
@@ -192,7 +197,7 @@ revision. After a completed irreversible rollout, use the
 while the recorded rollout, worlds and owners still match. Later rollouts
 carry the incompatible revisions forward. They reject a return to one of
 those revisions and to any other revision with the same runtime digest.
-To return to one, use the [coordinated backups](../guide/upgrades.md#before-an-irreversible-upgrade)
+To return to one, use the [coordinated backups](store-versions.md#before-an-irreversible-upgrade)
 taken before the upgrade.
 
 ## Limits

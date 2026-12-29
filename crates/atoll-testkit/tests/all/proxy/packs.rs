@@ -23,6 +23,8 @@ use super::*;
 mod items;
 #[path = "pack_sounds.rs"]
 mod sounds;
+#[path = "pack_waiting.rs"]
+mod waiting;
 
 const TARGET: Target = Target::Java26_4_1;
 const PROMPT: &str = "Load the island resources?";
@@ -186,6 +188,22 @@ async fn pop(bot: &mut Bot, play: bool, id: Uuid) -> Result {
     Ok(())
 }
 
+// The next world's first position bounds the packet trace, even on a slow client.
+async fn pack_changes_until_join(bot: &mut Bot) -> Result<Vec<BotEvent>> {
+    let mut changes = Vec::new();
+    bot.wait_for(
+        |event| {
+            if matches!(event, BotEvent::PackPop { .. } | BotEvent::PackPush { .. }) {
+                changes.push(event.clone());
+            }
+            matches!(event, BotEvent::Reconfigured { .. })
+        },
+        WAIT,
+    )
+    .await?;
+    Ok(changes)
+}
+
 async fn gate(
     server: &RunningEngine,
     bot: &Bot,
@@ -286,6 +304,53 @@ async fn configuration_confirms_the_hosted_zip_once_per_connection() -> Result {
         assert_eq!(events.activations(rejoined.uuid(), release), 2);
         rejoined.disconnect().await?;
         downloads.abort();
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_player_downloads_from_the_name_they_typed() -> Result {
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let release = publish_base(&store, true)?;
+        let digest = PackHost::new(store.clone())
+            .get("test", release, TARGET)?
+            .packs[0]
+            .pack
+            .blake3;
+        let (edge, _directory, _) = serve_with(
+            key,
+            &store,
+            vec![backend("lobby", server, release)],
+            "https://shared.example.org".parse()?,
+            WAIT,
+            |proxy, packs| {
+                packs.player_port = Some(8081);
+                proxy
+            },
+        )
+        .await?;
+        let join = async |name: &str, host: &str| -> Result<String> {
+            let options = BotOptions {
+                host: Some(host.into()),
+                ..script(name, vec![vec![Status::Loaded]])
+            };
+            let mut bot = Bot::connect(edge.addr, options).await?;
+            let url = push(&mut bot, false).await?.url.clone();
+            bot.disconnect().await?;
+            Ok(url)
+        };
+        let (first, second, third) = tokio::join!(
+            join("First", "Home.Example.org."),
+            join("Second", "203.0.113.7\0FML3\0"),
+            join("Third", "user@evil.example/x"),
+        );
+        let url = |host| format!("http://{host}:8081/packs/{digest}.zip");
+        assert_eq!(first?, url("home.example.org"));
+        assert_eq!(second?, url("203.0.113.7"));
+        assert_eq!(third?, url("127.0.0.1"));
         Ok(())
     })
     .await
@@ -1346,15 +1411,12 @@ async fn a_live_pin_must_match_routing_and_be_published_before_an_offer() -> Res
         let options = |name| script(name, vec![vec![Status::Loaded], vec![Status::Loaded]]);
         let mut restricted = Bot::connect(edge.addr, options("Pinned")).await?;
         let mut free = Bot::connect(edge.addr, options("Free")).await?;
-        let first = push(&mut restricted, false).await?;
+        push(&mut restricted, false).await?;
         let original = push(&mut free, false).await?;
         directory.replace(Snapshot::new(2, vec![backend("lobby", server, b)])?)?;
-        // The rejected pin never reaches the client. The proxy removes its
-        // previous stack during the safe reconfiguration into spectator limbo.
-        pop(&mut restricted, false, first.uuid).await?;
-        restricted
-            .wait_for(|e| matches!(e, BotEvent::Reconfigured { .. }), WAIT)
-            .await?;
+        // The rejected pin never reaches the client. The previously confirmed
+        // stack stays in place while the player waits in spectator limbo.
+        assert!(pack_changes_until_join(&mut restricted).await?.is_empty());
         assert!(
             !events
                 .all()
@@ -1362,16 +1424,14 @@ async fn a_live_pin_must_match_routing_and_be_published_before_an_offer() -> Res
                 .any(|e| e.player == pinned && e.offer.release == b)
         );
         pop(&mut free, true, original.uuid).await?;
-        let second = push(&mut free, true).await?;
+        push(&mut free, true).await?;
         gate(server, &free, |g| g.base_usable(b)).await?;
 
         directory.replace(Snapshot::new(
             3,
             vec![backend("lobby", server, unavailable)],
         )?)?;
-        pop(&mut free, false, second.uuid).await?;
-        free.wait_for(|e| matches!(e, BotEvent::Reconfigured { .. }), WAIT)
-            .await?;
+        assert!(pack_changes_until_join(&mut free).await?.is_empty());
         let result = Bot::connect(edge.addr, options("Missing")).await;
         assert!(matches!(result, Err(BotError::Disconnected(_))));
         assert!(!events.all().iter().any(|e| e.offer.release == unavailable));

@@ -272,7 +272,15 @@ impl MapStore {
     /// Run the publication checks against immutable inputs. A failure identifies
     /// a metadata field, dependency, region slot, chunk or exact unsafe block.
     pub fn validate_release(&self, revision: BlobId, profile: &ValidationProfile) -> Result<()> {
-        self.validate_gameplay(revision, None, profile)
+        self.validate_gameplay(revision, None, profile, true)
+    }
+
+    /// Check a published revision again before it is used. Requirements that
+    /// came later must not keep a map from starting that already runs, so a
+    /// placed model that a match cannot show is no failure here. The delivery
+    /// to a match has its own check of the size.
+    pub fn validate_published(&self, revision: BlobId, profile: &ValidationProfile) -> Result<()> {
+        self.validate_gameplay(revision, None, profile, false)
     }
 
     /// Validate unsaved editor metadata against the exact terrain and dependencies
@@ -283,7 +291,7 @@ impl MapStore {
         metadata: &MapMetadata,
         profile: &ValidationProfile,
     ) -> Result<()> {
-        self.validate_gameplay(revision, Some(metadata), profile)
+        self.validate_gameplay(revision, Some(metadata), profile, true)
     }
 
     fn validate_gameplay(
@@ -291,6 +299,7 @@ impl MapStore {
         revision: BlobId,
         draft: Option<&MapMetadata>,
         profile: &ValidationProfile,
+        releasing: bool,
     ) -> Result<()> {
         if profile.suite_version != MAP_SUITE_VERSION {
             return Err(invalid("suite_version", "unsupported map validation suite"));
@@ -319,6 +328,9 @@ impl MapStore {
         }
         let (manifest, map) = self.check_inventory(revision, &profile.target, draft)?;
         profile.check_metadata(&map)?;
+        if releasing {
+            self.check_pieces(&manifest, &map)?;
+        }
         let mut checks = BTreeMap::new();
         for (dim, x, z) in &profile.target.required {
             checks.insert((dim, *x, *z), Vec::new());
@@ -370,7 +382,11 @@ impl MapStore {
                 column.check(dim, &chunk)?;
             }
         }
-        self.verify_objects(revision)
+        self.verify_objects(revision)?;
+        if releasing {
+            self.check_arena_size(revision)?;
+        }
+        Ok(())
     }
 }
 
@@ -429,7 +445,7 @@ impl Column<'_> {
 // surfaces, partial blocks, fluids and hazards.
 fn safe_floor(block: &str) -> bool {
     let name = block.strip_prefix("minecraft:").unwrap_or(block);
-    !name.contains(':')
+    crate::blocks::block(name).is_some()
         && (matches!(
             name,
             "stone"
@@ -540,6 +556,32 @@ mod tests {
             maps.validate_release(needs_display.id(), &profile),
             "dependencies.capabilities/displays",
         );
+    }
+
+    #[test]
+    fn spawn_floors_must_exist_in_the_pinned_game() {
+        let (_temp, maps) = maps();
+        let (base, profile) = arena(&maps);
+        let metadata = maps.metadata(base.id()).unwrap();
+        let stage = |block| {
+            maps.stage_platform(&crate::Platform {
+                blocks: vec![crate::Cuboid {
+                    min: [0, 63, 0],
+                    max: [15, 63, 15],
+                    block,
+                }],
+                metadata: metadata.clone(),
+                spawn: [2, 64, 2],
+            })
+            .unwrap()
+            .id()
+        };
+        maps.validate_release(stage("minecraft:pale_oak_planks"), &profile)
+            .unwrap();
+        let unknown = stage("minecraft:cloud_planks");
+        let floor = "/spawns/s1/position/minecraft:overworld[2,63,2]";
+        rejects(maps.validate_draft(unknown, &metadata, &profile), floor);
+        rejects(maps.validate_release(unknown, &profile), floor);
     }
 
     #[test]
@@ -733,6 +775,21 @@ mod tests {
     }
 
     #[test]
+    fn a_map_that_no_match_can_load_is_refused_at_its_release() {
+        let (_temp, maps) = maps();
+        let (base, profile) = arena(&maps);
+        maps.validate_release(base.id(), &profile).unwrap();
+        let mut manifest = maps.manifest(base.id()).unwrap();
+        let level = manifest.files["level.dat"];
+        for n in 0..crate::ARENA_MAP_OBJECTS {
+            manifest.files.insert(format!("data/f{n}.dat"), level);
+        }
+        let revision = maps.put(&manifest).unwrap();
+        rejects(maps.validate_release(revision, &profile), "map");
+        maps.validate_published(revision, &profile).unwrap();
+    }
+
+    #[test]
     fn release_size_counts_shared_objects_once_and_omits_parent_history() {
         let (_temp, maps) = maps();
         let (base, _) = arena(&maps);
@@ -743,7 +800,10 @@ mod tests {
         let revision = maps.put(&manifest).unwrap();
         let index = manifest.regions["region/r.0.0.mca"];
         let chunk = maps.index(index).unwrap().slots[&0].blob;
-        let expected = [revision, manifest.metadata, level, index, chunk]
+        let expected = [revision, manifest.metadata, index, chunk]
+            .into_iter()
+            .chain(manifest.files.values().copied())
+            .collect::<std::collections::HashSet<_>>()
             .into_iter()
             .map(|id| maps.store.blobs().get(id).unwrap().len() as u64)
             .sum::<u64>();

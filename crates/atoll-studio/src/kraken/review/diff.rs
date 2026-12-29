@@ -1,9 +1,8 @@
 //! Always compare immutable pins through the semantic diff operation. For
 //! the first generation there is no left release, so use the draft overlay.
 
-use atoll_ui::{
-    Badge, Button, Card, Choice, CodeBlock, DiffMode, DiffView, Select, Tag, TagTone, TextField,
-};
+use atoll_ui::page::CopyField;
+use atoll_ui::{Button, ButtonVariant, Choice, CodeBlock, DiffMode, DiffView, Select, TextField};
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
@@ -23,7 +22,7 @@ fn label(row: &Value) -> &'static str {
     match text(row, "kind") {
         "revision" => "Revision",
         "key" => "Key",
-        "schema" => "Schema",
+        "schema" => "Type",
         "field" => "Field",
         "dependency" => "Reference",
         "dependent" => "Affected entry",
@@ -35,13 +34,11 @@ fn label(row: &Value) -> &'static str {
 
 fn change(number: usize, row: &Value, revision: &str) -> Element {
     let path = text(row, "path");
-    let id = row["id"].as_str().unwrap_or("Release");
     rsx! {
-        article { class: "kr-stack", aria_label: "{id} · {path}",
+        article { class: "kr-stack", aria_label: "Change {number}",
             div { class: "ui-row",
-                Tag { label: label(row), tone: TagTone::Blue }
-                code { "{path}" }
-                code { "{id}" }
+                span { class: "kr-subtle", {label(row)} }
+                if !path.is_empty() { span { {super::changes::field(path)} } }
             }
             if matches!(revision, "before" | "after") {
                 CodeBlock {
@@ -63,7 +60,7 @@ fn change(number: usize, row: &Value, revision: &str) -> Element {
 }
 
 #[component]
-fn Report(from: String, to: Value) -> Element {
+fn Report(from: String, to: Value, #[props(default)] check_only: bool) -> Element {
     let cms = use_context::<Cms>();
     let guard = try_consume_context::<super::ReviewPin>();
     let mut limit = use_signal(|| 25usize);
@@ -74,8 +71,14 @@ fn Report(from: String, to: Value) -> Element {
             if let Some(mut pin) = guard {
                 pin.compared.set(false);
             }
+            // The summary performs the same semantic comparison with a
+            // bounded page. Fetch every detail page only on explicit demand.
             let summary = cms.read("release.diff_summary", input.clone()).await?;
-            let rows = cms.pages("release.diff", input).await?;
+            let rows = if check_only {
+                Vec::new()
+            } else {
+                cms.pages("release.diff", input).await?
+            };
             super::verify(cms, guard).await?;
             if let Some(mut pin) = guard {
                 pin.compared.set(true);
@@ -85,30 +88,42 @@ fn Report(from: String, to: Value) -> Element {
     });
     let result = report.read();
     match result.as_ref() {
+        Some(Ok(_)) | None if check_only => rsx! {},
         Some(Ok((summary, rows))) => rsx! {
             div { class: "k-stack",
-                p { role: "status",
-                    {format!("{} added · {} changed · {} removed", summary["added"],summary["changed"],summary["removed"])}
+                if !rows.is_empty() {
+                    p { role: "status", {crate::kraken::release::change_counts(summary)} }
                 }
                 if summary["build_pending"] == true {
                     p { class: "ui-field-help", "Build outputs will be compared after submission." }
                 }
                 if rows.is_empty() { p { "No changes between these snapshots." } }
-                if let Some(counts) = summary["counts"].as_object() {
-                    div { class: "ui-row",
-                        for (name, count) in counts {
-                            Badge { key: "{name}", label: "{name} · {count}" }
+                if !rows.is_empty() {
+                    div { class: "kr-stack",
+                        Select { id: "kr-diff-version", label: "Show revision", value: revision(),
+                            options: vec![Choice::new("both", "Both revisions"), Choice::new("before", "Before"), Choice::new("after", "After")],
+                            on_select: move |v| revision.set(v) }
+                        for (index, row) in rows.iter().take(limit()).enumerate() { {change(index + 1, row, &revision.read())} }
+                        if rows.len() > limit() {
+                            Button { label: "Show more changes", on_press: move |_| limit += 25 }
+                        }
+                        crate::kraken::Diagnostics { label:"Compared fields",
+                            if let Some(counts) = summary["counts"].as_object() {
+                                for (name, count) in counts {
+                                    p { key: "{name}", "{name} · {count}" }
+                                }
+                            }
+                            for (index, row) in rows.iter().take(limit()).enumerate() {
+                                div { class: "ui-row",
+                                    strong { "Change {index + 1}" }
+                                    code { {text(row, "path")} }
+                                    if let Some(id) = row["id"].as_str() {
+                                        CopyField { label: "Content ID", value: id, compact: true }
+                                    }
+                                }
+                            }
                         }
                     }
-                }
-                if !rows.is_empty() {
-                    Select { id: "kr-diff-version", label: "Show revision", value: revision(),
-                        options: vec![Choice::new("both", "Both revisions"), Choice::new("before", "Before"), Choice::new("after", "After")],
-                        on_select: move |v| revision.set(v) }
-                }
-                for (index, row) in rows.iter().take(limit()).enumerate() { {change(index + 1, row, &revision.read())} }
-                if rows.len() > limit() {
-                    Button { label: "Show more changes", on_press: move |_| limit += 25 }
                 }
             }
         },
@@ -121,22 +136,24 @@ fn Report(from: String, to: Value) -> Element {
 }
 
 #[component]
-fn Initial(changes: Vec<Value>) -> Element {
+fn Initial(changes: Vec<Value>, #[props(default)] check_only: bool) -> Element {
     let mut guard = use_context::<super::ReviewPin>();
     use_effect(move || guard.compared.set(true));
+    if check_only {
+        return rsx! {};
+    }
     rsx! {
-        p { class: "ui-field-help", "No previous deployment. Inspect each proposed value in the saved preview." }
+        p { class: "ui-field-help", "First version" }
         for row in &changes {
-            div { class: "kr-stack",
-                div { class: "ui-row",
-                    if row["after"].is_null() {
-                        Tag { label: "Removed", tone: TagTone::Red }
-                        code { {text(&row["before"], "key")} }
-                    } else {
-                        Tag { label: "Added", tone: TagTone::Green }
-                        code { {text(&row["after"], "key")} }
-                        span { {format!("{} v{}", text(&row["after"], "schema"), row["after"]["schema_version"])} }
-                    }
+            p { {super::changes::label(row)} " · " {super::changes::description(row)} }
+        }
+        crate::kraken::Diagnostics { label:"Compared fields",
+            for row in &changes {
+                if row["after"].is_null() {
+                    code { {text(&row["before"], "key")} }
+                } else {
+                    code { {text(&row["after"], "key")} }
+                    span { {format!("{} v{}", text(&row["after"], "schema"), row["after"]["schema_version"])} }
                 }
                 for path in row["fields"].as_array().into_iter().flatten() {
                     code { {path.as_str().unwrap_or_default()} }
@@ -159,7 +176,11 @@ async fn histories(cms: Cms) -> Result<Vec<Choice>, atoll_types::ApiError> {
             let id = text(&row, "release_id");
             choices.push(Choice::new(
                 id,
-                format!("{environment} · Generation {} · {id}", row["generation"]),
+                format!(
+                    "{} · Version {}",
+                    crate::kraken::environment_label(environment),
+                    row["generation"]
+                ),
             ));
         }
     }
@@ -179,9 +200,9 @@ fn ReleaseSelect(
         use_signal(|| !selected().is_empty() && !options.iter().any(|o| o.id == selected()));
     let mut typed = use_signal(|| if custom() { selected() } else { String::new() });
     if options.is_empty() {
-        options.push(Choice::new("", "No retained releases here"));
+        options.push(Choice::new("", "No published versions here"));
     }
-    options.push(Choice::new("_custom", "Other retained release…"));
+    options.push(Choice::new("_custom", "Another version…"));
     rsx! {
         div { class: "kr-stack",
             Select {
@@ -193,13 +214,13 @@ fn ReleaseSelect(
                 },
             }
             if custom() {
-                TextField { id: "{id}-external", label: "Release ID", value: typed(),
+                TextField { id: "{id}-external", label: "Version ID", value: typed(),
                     on_edit: move |v| {
                         if let Some(mut pin) = guard { pin.compared.set(false); }
                         typed.set(v);
                         selected.set(String::new());
                     } }
-                Button { label: "Use this release", disabled: typed.read().trim().is_empty(),
+                Button { label: "Use this version", disabled: typed.read().trim().is_empty(),
                     on_press: move |_| selected.set(typed.read().trim().to_owned()) }
             }
         }
@@ -235,10 +256,10 @@ fn Pair(draft: String, baseline: String, changes: Vec<Value>, choices: Vec<Choic
     rsx! {
         div { class: "k-stack",
             if compare && choices.is_empty() {
-                p { "No releases yet. After publication you can compare generations across environments." }
+                p { "Publish your first version to compare it with another one." }
             }
             div { class: "k-grid",
-                ReleaseSelect { id: "kr-from", label: "Baseline", choices: options, selected: from }
+                ReleaseSelect { id: "kr-from", label: "Before", choices: options, selected: from }
                 if compare {
                     ReleaseSelect { id: "kr-to", label: "Compare with", choices, selected: to }
                 }
@@ -250,25 +271,54 @@ fn Pair(draft: String, baseline: String, changes: Vec<Value>, choices: Vec<Choic
                     Report { key: "{left}/{right}", from: left, to: right }
                 }
             } else {
-                p { class: "ui-field-help", "Choose retained releases to see the changes." }
+                p { class: "ui-field-help", "Choose two versions to compare." }
             }
         }
     }
 }
 
 #[component]
-pub(super) fn Comparison(draft: String, baseline: String, changes: Vec<Value>) -> Element {
+pub(in crate::kraken) fn Comparison(
+    draft: String,
+    baseline: String,
+    changes: Vec<Value>,
+) -> Element {
+    let mut expanded = use_signal(|| false);
+    let guard = try_consume_context::<super::ReviewPin>();
+    // Validate the exact baseline before enabling a vote or publication.
+    // The full version picker is optional. Its cross-environment history
+    // requests must not run when someone is reviewing a single new item.
+    rsx! {
+        Button { id: "kr-compare", label: "Compare versions", variant: ButtonVariant::Quiet,
+            expanded: expanded(), on_press: move |_| {
+                if let Some(mut pin) = guard { pin.compared.set(false); }
+                expanded.toggle();
+            } }
+        if expanded() {
+            Choices { draft, baseline, changes }
+        } else if !draft.is_empty() {
+            if baseline.is_empty() {
+                Initial { changes, check_only: true }
+            } else {
+                Report { from: baseline, to: json!({"draft":draft}), check_only: true }
+            }
+        }
+    }
+}
+
+#[component]
+fn Choices(draft: String, baseline: String, changes: Vec<Value>) -> Element {
     let cms = use_context::<Cms>();
     let mut history = use_resource(move || histories(cms));
     rsx! {
-        Card { title: if draft.is_empty() { "Compare releases" } else { "Semantic changes" },
+        div { class: "k-stack",
             match history.read().as_ref() {
                 Some(Ok(choices)) => rsx! { Pair { draft, baseline, changes, choices: choices.clone() } },
                 Some(Err(error)) => rsx! {
                     p { class: "ui-field-error", role: "alert", "{diagnostic(error)}" }
                     Button { label: "Retry history", on_press: move |_| history.restart() }
                 },
-                None => rsx! { p { role: "status", "Loading retained releases…" } },
+                None => rsx! { p { role: "status", "Loading versions…" } },
             }
         }
     }
@@ -303,7 +353,7 @@ mod tests {
         let html = dioxus::ssr::render(&dom);
         for value in [
             "Field",
-            "/payload/text/translations/de",
+            "Text (de)",
             "Before",
             "After",
             "null",

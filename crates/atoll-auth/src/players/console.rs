@@ -30,14 +30,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{
-    LIVE, PROFILES, REFERENCES, STAFF_LINKS, Subject, links, operations::network, random, resolve,
-    sessions, with_current_session,
+    LIVE, PROFILES, REFERENCES, STAFF_LINKS, Subject, links, missing,
+    operations::{self, network},
+    random, resolve, sessions, with_current_session,
 };
 use crate::{
     Authenticator, Service, conflict, credentials::privacy::StaffSession, denied, forbidden,
 };
 
-/// Outbox topic written on every login, transfer and disconnect. Carries the
+/// Outbox topic written on every login, transfer and disconnect of a person the
+/// directory shows, and when staff conceal somebody or end that. Carries the
 /// network only, never a player, so a subscriber learns just "refresh".
 pub const DIRECTORY_TOPIC: &str = "player.directory.changed";
 /// Operation name of the directory, also its live subscription.
@@ -94,6 +96,10 @@ struct DirectoryQuery {
 struct DirectoryEntry {
     reference: PlayerRef,
     name: String,
+    /// Somebody else has this name now. The person gets their new one when
+    /// they connect again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    former_name: bool,
     /// Current game server.
     server: InstanceId,
     online_since: Timestamp,
@@ -173,11 +179,12 @@ fn list(
     let mut live = Vec::new();
     tx.visit(LIVE, |subject: Subject, row| {
         if subject.network == network {
-            live.push((subject, row.value));
+            live.push((subject, row.value.session));
         }
         Ok(())
     })?;
     let mut players = Vec::new();
+    let as_of = Timestamp::now();
     for (subject, session) in live {
         let Some(profile) = tx.get(PROFILES, &subject)? else {
             continue;
@@ -190,12 +197,14 @@ fn list(
             || input.server.is_some_and(|s| s != route.backend)
             || input.proxy.is_some_and(|p| p != route.proxy)
             || input.world.as_ref().is_some_and(|w| *w != route.world)
+            || !profile.visible(tx, network)?
         {
             continue;
         }
         players.push(DirectoryEntry {
             reference: profile.reference,
             name: profile.profile.name,
+            former_name: profile.former_name,
             server: route.backend,
             online_since: session.started_at,
             actions: if observe {
@@ -217,7 +226,7 @@ fn list(
     Ok(Directory {
         players,
         total,
-        as_of: Timestamp::now(),
+        as_of,
         sessions,
     })
 }
@@ -235,7 +244,7 @@ impl atoll_ops::chat::Locator for Service {
         };
         Ok(tx
             .get(LIVE, &subject)?
-            .map(|row| row.value.destination.backend))
+            .map(|row| row.value.session.destination.backend))
     }
 }
 
@@ -266,7 +275,7 @@ fn staff_character(
     }
     let session = tx
         .get(LIVE, &subject)?
-        .map(|row| row.value)
+        .map(|row| row.value.session)
         .ok_or_else(|| ApiError::new(ErrorCode::Conflict, "Your staff character must be online"))?;
     Ok((subject, reference(tx, subject)?, session))
 }
@@ -336,6 +345,11 @@ fn start_checks(
         return Err(conflict("Stop the current observation first"));
     }
     let target = resolve(tx, subject.network, input.target.reference)?;
+    if atoll_social::concealed(tx, subject.network, input.target.reference)?
+        && !operations::finds(ctx)
+    {
+        return Err(missing());
+    }
     if sessions::current(tx, target, input.target.epoch)?.destination != input.target.destination {
         return Err(conflict("Player session or destination changed"));
     }
@@ -703,7 +717,7 @@ fn signal(
             let live = resolve(tx, subject.network, observation.player)
                 .ok()
                 .and_then(|player| tx.get(LIVE, &player).ok().flatten())
-                .map(|row| row.value);
+                .map(|row| row.value.session);
             match live {
                 Some(session)
                     if session.epoch == target && session.destination.backend == server =>
@@ -829,8 +843,8 @@ fn overdue(
             .transpose()?
             .flatten()
             .is_some_and(|row| {
-                row.value.epoch == observation.target
-                    && row.value.destination.backend == observation.destination
+                row.value.session.epoch == observation.target
+                    && row.value.session.destination.backend == observation.destination
             });
         if !current {
             return Ok(Some(Signal::TargetMoved));
@@ -867,7 +881,7 @@ impl Authenticator {
                         continue;
                     }
                 };
-                let Some(session) = tx.get(LIVE, &subject)?.map(|row| row.value) else {
+                let Some(session) = tx.get(LIVE, &subject)?.map(|row| row.value.session) else {
                     continue;
                 };
                 if session.destination.proxy == proxy {
@@ -980,7 +994,7 @@ impl Authenticator {
                 let subject = resolve(tx, network, staff)?;
                 let held = tx
                     .get(LIVE, &subject)?
-                    .is_some_and(|row| row.value.destination.proxy == proxy);
+                    .is_some_and(|row| row.value.session.destination.proxy == proxy);
                 let same = observe::load(tx, network, staff)?.is_some_and(|o| o.started == started);
                 if !held || !same {
                     return Ok(Vec::new());

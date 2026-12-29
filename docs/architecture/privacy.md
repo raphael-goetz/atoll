@@ -19,9 +19,11 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | What | Where | Purpose | Lifetime or cleanup | Handler |
 | --- | --- | --- | --- | --- |
 | Game UUID, name, prior names, profile, search indexes, bot logins | `players.profiles`, `names`, `references` | Identify a player within a network | Current profile, prior names for `history` | `players` |
-| Routes, connection times and epochs | `players.live`, `players.sessions`, proxy and server memory | Delivery, transfer and reconnect | Current route until disconnect or revocation, closed sessions for `history` | `players`, connection teardown |
+| First-visit scene IDs | `arrival_scenes` in `players.profiles` | Play each arrival scene once across the network | Exported and erased with the profile | `players` |
+| Routes, connection times and epochs | `players.live`, `players.sessions`, proxy and server memory | Delivery, transfer and reconnect | Current route until disconnect or revocation, previous epoch for the current move on the same proxy, closed sessions for `history` | `players`, connection teardown |
+| Order of the player list: start of the last visit and its end | `players.recent`, `players.visits` | Show a page of players without reading everybody's sessions | As long as a session is kept, replaced at the next visit | `players` |
 | Verified external identities, including Discord and staff | `players.links`, `external`, `accounts`, `pending`, `linked_sessions`, `staff_codes`, `discord_codes` | Ownership and login | Links until unlink, offers, staff codes and assertions 5 minutes, Discord codes 10 minutes | `players`, legacy unverified links removed by migration |
-| Staff handles, names, roles, password hashes, session fingerprints and indexes | `auth.accounts`, `handles`, `passwords`, `bootstrap`, `directory`, `credentials`, `by_hash`, `inventory` | Sign-in, authorization and recovery | Account lifetime, interactive sessions expire after 30 minutes idle or 12 hours total | `accounts`, `delegations` |
+| Staff handles, names, roles, password hashes and the end of a temporary password, session fingerprints and indexes | `auth.accounts`, `handles`, `passwords`, `bootstrap`, `directory`, `credentials`, `by_hash`, `inventory` | Sign-in, authorization and recovery | Account lifetime, a password that somebody else made works for 7 days, interactive sessions expire after 30 minutes idle or 12 hours total | `accounts`, `delegations` |
 | Scoped automation credentials and last use | `auth.credentials`, `auth.inventory`, `auth.by_hash` | Act with an account's delegated authority | Credential deadline, revocation or account erasure | `delegations`, `accounts` |
 | Staff observation target, return position and state | `moderation.observations` | Return the observer safely after a switch or restart | Until restoration, finished records follow `history`. Erasing a target initiates restoration | `players` |
 | Blocks, requests, friendships, parties, preferences, presence, session address selectors | `social.players`, `parties`, `deadlines`, `session_selectors` | Visibility, invitations and reconnect | Relationships until changed, invitations 60 seconds, reconnect grace 120 seconds, selectors for the session | `social` |
@@ -34,11 +36,13 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Tickets, posts, assignments, delivery and waiting indexes, notes and quotas | `support.*` and active connection memory | Continue a support conversation and hand it over | `messages` per post, `staff_notes` per note, `support` from end or last activity. Connection state ends on disconnect | `support` |
 | Model assessments, staff decisions and attempts | `moderation.assist.annotations`, `moderation.assist.attempts` | Advisory case triage | `annotations` or removal of the case | `assist_annotations` before `cases` |
 | Tern prompt, replies, in-flight work, token and cost totals | Studio and turn memory, `assistant.ledger`, `assistant.settings`, sealed key file | User-requested assistance and network budgets | Turn budget 180 seconds, view state until dismissed or session ends. Network totals and settings persist without an account or transcript | Turn teardown, `operations` and `kraken` for resulting plans and drafts |
-| Round placements, scores, winner, summary, reward statistics and retry identities | `control.game_results`, `retired_rounds`, `round_erasures`, game host memory | Results, standings and duplicate prevention | `game_results` for records and erasure selectors, then a network cutoff and opaque retry digests | `game_results` |
+| Round placements, scores, winner, summary, statistics, roster and retry identities | `control.game_results`, `game_starts`, `retired_rounds`, `round_erasures`, game host memory | Results, standings and duplicate prevention | `game_results` for records and erasure selectors, then a network cutoff and opaque retry digests | `game_results` |
 | Round files awaiting ingestion or refused | Instance `data/results/` and `data/refused/` | Reliable transfer to control | Until delivered or `game_results` from seal, file age for legacy rows | `world`, `game_results` on ingestion |
 | Commands, including item deliveries and rewards | `control.console`, generation `console/*.cmd`, server stdin | Deliver a command at most once per sequence | Command text for 60 seconds or until removed. Last 32 sequence records per instance retain rate and ordering data | `console`, node delivery |
 | Delivery acknowledgements | `item-deliveries-v1.json` | Deduplicate grants | Last 32 request IDs and statuses, no recipient or item text | Server delivery ring, `operations` for the request |
-| Menu, NPC and furniture clicks, live queue placeholders | Instance `data/clicks/`, `data/live.json`, control and node memory | Execute approved actions and show current positions | Clicks 10 seconds, also while one waits for the server's report on a new release. Snapshot 15 seconds, answers 60 seconds, action cooldown up to an hour | `world`, live exchange |
+| Menu, NPC and furniture clicks, first-visit requests, live queue placeholders | Instance `data/clicks/`, `data/live.json`, control and node memory | Execute approved actions, check first visits and show current positions | Clicks and requests 10 seconds, also while waiting for the server's report on a new release. Snapshot 15 seconds, answers 60 seconds, action cooldown up to an hour | `world`, live exchange |
+| Players who used `/pictures off` | Server memory | Skip automatic scenes, game pictures and lightning | Until `/pictures on` or server shutdown, including across reconnects | Server process |
+| Automatic scene timers and region membership | Server memory | Space out scenes for each viewer and detect crossings | Region membership lasts for the connection. The pause after playback lasts 200 ticks, including across reconnects to that server. | Server process |
 | Inventory, position, statistics and advancements | World `players/{data,stats,advancements}`, legacy `playerdata`, `stats`, `advancements`, save variants and checkpoints | Restore progress | Life of the save, delete the selected player's files on erasure | `world` |
 | World from before an upgrade, and the new digests of cleaned saves | Instance `data/rollout-checkpoint/`, `data/.tmp-rollout-v1-*`, `data/rollout-checkpoint.json` | Go back after an upgrade that changes the world format | Until the next such upgrade replaces the copy. Erasure removes the player from it, exports omit it. The digest list holds no player ID | `world` |
 | Furniture ownership and pending changes | World `atoll-furniture.json` and instance furniture pages | Placement rights and staff inspection | Until removal or erasure. Keep the piece and clear its owner | `world`, dedicated furniture listing |
@@ -53,7 +57,7 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Webhook creator, redacted event references and delivery outcomes | `webhooks.destinations`, `deliveries`, `pending`, cursor | Notify configured destinations, retry and investigate failures | Creator until erasure or destination removal. Terminal and abandoned inactive deliveries for `webhooks`. External copies belong to the recipient | `webhooks` |
 | Plans, approvals, job input, private event audiences and retry outputs | `ops.plans`, reviews, batches, consents, receipts, `ops.jobs*` | Confirmation, progress and retries | Plan deadline, staging up to one hour, terminal jobs and receipts for `history`. Keep up to 128 terminal jobs per principal plus unfinished work | `operations` |
 | Durable event stream | `__atoll.outbox` | Deliver changes in sequence | Store lifetime. Private events use an opaque event ID and a live receipt lookup. Upgrade removes old audience strings | `operations` and store migration |
-| Actor, scope, redacted target, grant failures, sensitive reads and outcomes | `auth.audit_rows`, head and pruning indexes | Accountability | `audit`, security or legal holds reviewed separately | `audit` |
+| Actor, scope, redacted target, grant failures, sensitive reads and outcomes | `auth.audit_rows`, head, change and pruning indexes | Accountability | `audit`, security or legal holds reviewed separately | `audit` |
 | Export sections, ZIP, job binding and access deadline | `privacy.files`, `blobs/private-exports/` | Resume and download an authenticated bundle | Job staging deadline, then `export_hours` or revocation. Collect unreachable bytes at sweep | `exports` |
 | Hold, reason, opaque record digest, review time and finite deadline | `privacy.holds` | Preserve required exceptions and remember deferred erasure | Through release or expiry and the owning handler's cleanup | Retention coordinator and named source |
 | Deferred erasure selectors and acknowledgements | `privacy.world_erasure`, `.atoll-privacy/` under managed instances | Survive an interrupted handoff | Until writer acknowledgement. Consumed markers lose their selector before collection | `world` |
@@ -77,7 +81,7 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | `privacy.download` | Original requester with current export authority in the same scope | Base64 ZIP and exclusive `expires_at` |
 | `privacy.retention.preview` | Global staff with `audit.retention`, without a selected scope | Policy, eligible counts and review queue |
 | `privacy.retention.change` | Global staff with `audit.retention` and human confirmation | Configure, renew or release |
-| `audit.query` | Global staff with `audit.read` | Filtered page of events |
+| `audit.query` | Global staff with `audit.read` | Filtered page of events. `changes: true` returns committed changes only, without looking at the reads between them |
 | `audit.export` | Global staff with `audit.export` | Machine-readable page with the same filters and continuation rules |
 
 A game connection alone has no management grants. Complete the verified
@@ -169,7 +173,7 @@ backups disabled, the configured repository must be writable. A failed
 prepare aborts erasure. After a crash the original store can reconcile
 `erasures.pending` against its committed deadline on the next scheduler run.
 Every backup refreshes the list. An offline restore cannot guess the outcome
-of a pending transaction. See [Restore](../guide/upgrades.md#restore) for
+of a pending transaction. See [Restore](backups.md#erasures-after-a-restore) for
 recovery and the limits of an explicit override.
 
 Restore stages the matching decisions in `backup.replay`. Before opening
@@ -329,10 +333,26 @@ same transaction updates leadership and the deadline index. The retention
 sweep applies the [invitation and reconnect deadlines](../../crates/atoll-social/README.md).
 Social outbox events contain no player references.
 
+## First-visit scenes
+
+For [scenes set to play once](../development/scenes.md#start-a-scene-automatically),
+the network records the scene ID before playback. The ID can appear even if
+the player skipped the scene or lost the connection. The `players` export
+lists up to 1,024 IDs in `players.profiles` under `arrival_scenes`. It omits
+this field when the list is empty. Erasing the profile clears the list in
+that network, so a returning player can see those scenes again.
+
+An embedded server playing unpublished scenes has no network profile for
+this purpose. It remembers the player and scene IDs in memory until shutdown.
+
 ## Game results
 
 The `game_results` source owns `control.game_results`, the rounds games
-played on arenas. The [result store](../../crates/atoll-control/src/results.rs)
+played on arenas. The `control.game_starts` table holds network-scoped
+player digests to check delayed reports. Erasure removes the player's digest.
+Queued rosters expire on result acceptance. The same retention period as
+results applies to outstanding starts and operator-managed rosters.
+The [result store](../../crates/atoll-control/src/results.rs)
 has the callbacks. An export lists the player's rounds with game, time, place,
 score and statistics, without other players. Erasure removes the player's
 place and statistics from every round of the network, and the round's winner
@@ -545,6 +565,13 @@ decision or an attempt to revive a released hold fails.
 Audit readers cannot change holds. Expired rows are hidden from ordinary
 audit inspection and export even while physical pruning is pending.
 The operation registry audits authorization failures and sensitive reads.
+When the same credential repeats a read with the same input within five
+minutes, Atoll checks the rights again but adds no second row. Another page,
+another search text, another file or another filter is another read and gets
+its own row. A chat stream or a server log that goes on, and the tiles of one
+map, count as one read. Refusals and changes always get a row, and so does each
+call of an agent, each downloaded privacy archive and each audit export.
+A page of the player list that shows exactly one person records that person.
 REST and MCP record refusals before dispatch with the request ID and a
 trusted operation or endpoint name. To bound anonymous writes, each
 authenticator limits anonymous and rate-limit refusal events to bursts of

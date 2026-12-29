@@ -1,7 +1,7 @@
 //! Map selectors are frozen in template revisions and resolved once per start.
 #![cfg(test)]
 
-#[path = "../../../atoll-world/tests/support/arena.rs"]
+#[path = "../../../atoll-world/tests/support/managed.rs"]
 mod fixture;
 
 use atoll_control::{
@@ -12,7 +12,7 @@ use atoll_control::{
 };
 use atoll_store::{BlobId, Storage, Store};
 use atoll_types::{
-    ApiError, ErrorCode, GroupId, NetworkId, NodeId, TemplateId, Timestamp, TokenId,
+    ApiError, ErrorCode, GroupId, Impact, NetworkId, NodeId, TemplateId, Timestamp, TokenId,
 };
 use atoll_world::{
     ChannelChange, Decision, MapId, MapReleaseId, MapSelector, MapSource, MapStore, MemoryRuntime,
@@ -23,6 +23,7 @@ use serde_json::json;
 const LOCAL: Boundary = Boundary::Installation;
 
 fn apply<C: Change>(store: &Store, scope: Boundary, change: C) -> Result<C::Output, ApiError> {
+    change.prepare_apply(store, scope);
     Ok(store.write(|tx| {
         let prepared = change.preview(tx, store, scope, Timestamp::now())?;
         Ok(prepared.commit(tx)?)
@@ -72,7 +73,7 @@ impl Scenario {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(temp.path()).unwrap();
         let maps = MapStore::new(store.clone());
-        let (base, mut profile) = fixture::arena(&store);
+        let (base, mut profile) = fixture::managed(&store);
         profile
             .target
             .dependencies
@@ -205,7 +206,7 @@ impl Scenario {
                 manifest: serde_json::from_value(json!({
                     "distro": "arena", "protocol": JAVA_PROTOCOL,
                     "runtime_digest": self.profile.runtime_digest,
-                    "configuration": self.store.blobs().put(b"config").unwrap(),
+                    "configuration": self.store.blobs().put(b"[server]").unwrap(),
                     "capacity": {"players": 4},
                     "resources": {
                         "steady": {"cpu_millis": 200, "memory_mib": 128},
@@ -226,7 +227,21 @@ impl Scenario {
         }
     }
 
+    fn plan(&self, template: &impl Change) -> Result<Impact, ApiError> {
+        self.store
+            .read(|tx| {
+                Ok(template
+                    .preview(tx, &self.store, LOCAL, Timestamp::now())
+                    .map(|prepared| prepared.impact))
+            })
+            .unwrap()
+    }
+
     fn group(&self, name: &str, revision: u64, replicas: u32) -> GroupId {
+        self.group_for(GroupKind::Arena, name, revision, replicas)
+    }
+
+    fn group_for(&self, kind: GroupKind, name: &str, revision: u64, replicas: u32) -> GroupId {
         apply(
             &self.store,
             LOCAL,
@@ -234,7 +249,7 @@ impl Scenario {
                 network_id: self.network_id,
                 name: name.into(),
                 environment: "production".into(),
-                kind: GroupKind::Arena,
+                kind,
                 template_id: self.template_id,
                 revision,
                 policy: Some(Policy::Fixed { replicas }),
@@ -250,6 +265,259 @@ impl Scenario {
 }
 
 #[test]
+fn a_lobby_node_can_fetch_the_planned_lighting_copy_but_not_its_source() {
+    let s = Scenario::new();
+    let base = s
+        .maps
+        .stage_lobby(&atoll_world::Platform {
+            spawn: [2, 64, 2],
+            metadata: s.maps.metadata(s.first).unwrap(),
+            blocks: vec![
+                atoll_world::Cuboid {
+                    min: [0, 63, 0],
+                    max: [15, 63, 15],
+                    block: "minecraft:stone",
+                },
+                atoll_world::Cuboid {
+                    min: [-1, 64, 2],
+                    max: [-1, 64, 2],
+                    block: "minecraft:torch",
+                },
+            ],
+        })
+        .unwrap();
+    // The west chunk has gone away but its torch still lights the floor.
+    let mut snapshot = s.maps.manifest(base.id()).unwrap();
+    snapshot
+        .regions
+        .retain(|name, _| name.ends_with("r.0.0.pump"));
+    snapshot.dependencies = s.profile.target.dependencies.clone();
+    let reviewed = s
+        .store
+        .blobs()
+        .put(&serde_json::to_vec(&snapshot).unwrap())
+        .unwrap();
+    let world = s.maps.verify(reviewed).unwrap();
+    let map = s
+        .store
+        .write(|tx| {
+            let map = s.maps.create(tx, "local", "Lobby", None, &world)?.id;
+            s.maps
+                .configure(tx, "local", "builder", map, None, &s.profile)?
+                .commit(tx)?;
+            Ok(map)
+        })
+        .unwrap();
+    let mut template = s.template(MapSelector::Release(publish(&s.store, map, reviewed)));
+    template.sources[0].map = map;
+    template.template.manifest.distro = "lobby".into();
+    let impact = s.plan(&template).unwrap();
+    let light = &impact.changes["lighting"];
+    assert_eq!(light["reviewed"], json!(reviewed));
+    assert!(light["action"].as_str().unwrap().contains("Bake"));
+    let digest: BlobId = serde_json::from_value(light["delivery"].clone()).unwrap();
+    assert_ne!(digest, reviewed);
+    assert!(s.store.blobs().get(digest).is_err());
+    let revision = apply(&s.store, LOCAL, template).unwrap().template.revision;
+    s.group_for(GroupKind::Lobby, "entrance", revision, 1);
+    let node = Boundary::Node(s.network_id, s.token);
+    let work = s
+        .store
+        .read(|tx| {
+            Ok(Poll {
+                network_id: s.network_id,
+                node_id: s.node_id,
+                after: 0,
+                world_recovery: true,
+            }
+            .query(tx, node)?
+            .assignments)
+        })
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(work.manifest.map, Some(digest));
+    assert_eq!(work.reviewed_map, Some(reviewed));
+    let live = s
+        .store
+        .read(|tx| Ok(atoll_control::live_instances(tx, node, s.network_id, s.node_id)?.0))
+        .unwrap();
+    // The control plane checks first visits against the same source the
+    // scene scheduler sees, even when the delivered graph has a new digest.
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].map, Some(reviewed));
+    let mut request = FetchArtifact {
+        network_id: s.network_id,
+        node_id: s.node_id,
+        instance_id: work.assignment.id,
+        generation: work.assignment.generation,
+        digest,
+    };
+    let root = request.fetch(&s.store, node).unwrap();
+    assert_eq!(BlobId::digest(&root), digest);
+    let objects = request.arena_objects(&s.store, node).unwrap();
+    assert!(objects.contains(&root));
+    assert!(s.store.blobs().get(digest).is_err());
+    request.digest = reviewed;
+    assert_eq!(
+        request.fetch(&s.store, node).unwrap_err().code,
+        ErrorCode::Forbidden
+    );
+    assert_eq!(
+        request.arena_objects(&s.store, node).unwrap_err().code,
+        ErrorCode::Forbidden
+    );
+}
+
+#[test]
+fn a_control_restart_prepares_the_lobby_map_before_replacing_a_crashed_server() {
+    // A new process has neither the previous plan's lighting nor the fixture's
+    // generated-world cache. Keep this independent of other tests in the suite.
+    const ROOT: &str = "ATOLL_TEST_COLD_CONTROL_STORE";
+    if let Some(root) = std::env::var_os(ROOT) {
+        let root = std::path::Path::new(&root);
+        let store = Store::open(root).unwrap();
+        let (report, token, reviewed, template): (Report, TokenId, BlobId, PublishMapTemplate) =
+            serde_json::from_slice(&std::fs::read(root.join("restart.json")).unwrap()).unwrap();
+        let node = Boundary::Node(report.network_id, token);
+        let poll = Poll {
+            network_id: report.network_id,
+            node_id: report.node_id,
+            after: 0,
+            world_recovery: true,
+        };
+        let generation = report.generation;
+        let instance = report.instance_id;
+        apply(&store, node, report).unwrap();
+        let replacement = store
+            .read(|tx| Ok(poll.query(tx, node)?.assignments))
+            .unwrap()
+            .into_iter()
+            .find(|work| work.assignment.id == instance)
+            .unwrap();
+        assert_eq!(replacement.assignment.generation, generation + 1);
+        assert_eq!(replacement.manifest.map, Some(reviewed));
+        // A second source is still cold. Publishing it must also prepare
+        // lighting without relying on the earlier process's plan.
+        assert_eq!(apply(&store, LOCAL, template).unwrap().template.revision, 2);
+        std::fs::write(root.join("restarted"), []).unwrap();
+        return;
+    }
+    let s = Scenario::new();
+    let mut template = s.template(MapSelector::Release(s.original));
+    template.template.manifest.distro = "lobby".into();
+    let revision = apply(&s.store, LOCAL, template).unwrap().template.revision;
+    s.group_for(GroupKind::Lobby, "entrance", revision, 1);
+    let node = Boundary::Node(s.network_id, s.token);
+    let assignment = s
+        .store
+        .read(|tx| {
+            Ok(Poll {
+                network_id: s.network_id,
+                node_id: s.node_id,
+                after: 0,
+                world_recovery: true,
+            }
+            .query(tx, node)?
+            .assignments
+            .remove(0)
+            .assignment)
+        })
+        .unwrap();
+    let report = |phase| Report {
+        network_id: s.network_id,
+        node_id: s.node_id,
+        instance_id: assignment.id,
+        generation: assignment.generation,
+        phase,
+        reason: "test".into(),
+        capacity: None,
+        map: None,
+        outcome: (phase == Phase::Failed).then_some(RuntimeOutcome::EngineFailed),
+        restart: phase == Phase::Failed,
+    };
+    apply(&s.store, node, report(Phase::Preparing)).unwrap();
+    apply(&s.store, node, report(Phase::Starting)).unwrap();
+    let mut next = s.template(MapSelector::Release(s.next));
+    next.template.manifest.distro = "lobby".into();
+    s.plan(&next).unwrap();
+    let state = (report(Phase::Failed), s.token, s.first, next);
+    let Scenario {
+        store,
+        maps,
+        _temp: temp,
+        ..
+    } = s;
+    drop((store, maps));
+    std::fs::write(
+        temp.path().join("restart.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "maps::a_control_restart_prepares_the_lobby_map_before_replacing_a_crashed_server",
+        ])
+        .env(ROOT, temp.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(temp.path().join("restarted").is_file());
+}
+
+#[test]
+fn automatic_lobby_start_pins_the_map_current_when_the_override_expires() {
+    use atoll_control::scaling::{SetScalingPolicy, run_once};
+
+    let s = Scenario::new();
+    let network_id = s.network_id;
+    let mut template = s.template(MapSelector::Channel("live".into()));
+    template.template.manifest.distro = "lobby".into();
+    let revision = apply(&s.store, LOCAL, template).unwrap().template.revision;
+    let group_id = s.group_for(GroupKind::Lobby, "entrance", revision, 0);
+    let now = Timestamp::now();
+    let expiry = now.checked_add(std::time::Duration::from_secs(1)).unwrap();
+    let pause = ScaleGroup {
+        network_id,
+        group_id,
+        replicas: 0,
+        expires_at: Some(expiry),
+    };
+    let policy = SetScalingPolicy {
+        network_id,
+        group_id,
+        policy: Policy::Fixed { replicas: 1 },
+        counter: None,
+        dev_idle_seconds: None,
+    };
+    s.store
+        .write(|tx| {
+            pause.preview(tx, &s.store, LOCAL, now)?.commit(tx)?;
+            policy.preview(tx, &s.store, LOCAL, now)?.commit(tx)?;
+            Ok(())
+        })
+        .unwrap();
+    s.point("live", s.next, 1, false);
+    assert!(run_once(&s.store, expiry).unwrap().is_empty());
+    let work = s
+        .store
+        .read(|tx| {
+            Ok(Poll {
+                network_id,
+                node_id: s.node_id,
+                after: 0,
+                world_recovery: true,
+            }
+            .query(tx, Boundary::Node(network_id, s.token))?
+            .assignments)
+        })
+        .unwrap();
+    assert_eq!(work.len(), 1);
+    assert_eq!(work[0].manifest.map, Some(s.second));
+}
+
+#[test]
 fn dev_map_requires_a_match_slot_before_publication() {
     let s = Scenario::new();
     let mut template = s.template(MapSelector::Release(s.original));
@@ -262,6 +530,138 @@ fn dev_map_requires_a_match_slot_before_publication() {
     valid.template.manifest.distro = "dev".into();
     valid.template.manifest.capacity.matches = 1;
     assert_eq!(apply(&s.store, LOCAL, valid).unwrap().template.revision, 1);
+}
+
+#[test]
+fn a_lobby_selects_only_variants_that_fit_its_configured_border() {
+    let s = Scenario::new();
+    let mut template = s.template(MapSelector::Release(s.original));
+    template.template.manifest.distro = "lobby".into();
+    // The first and last starts are three blocks apart. The player also
+    // needs room for their shoulders at the edge of the border.
+    let configured = |diameter: &str| {
+        let text = format!("[server.lobby]\nborder_diameter = {diameter}");
+        s.store.blobs().put(text.as_bytes()).unwrap()
+    };
+    template.template.manifest.configuration = configured("'7'");
+    assert!(s.plan(&template).is_err());
+    template.template.manifest.configuration = configured("7");
+    s.plan(&template).unwrap();
+    template.template.manifest.configuration = configured("6");
+    let refusal = s.plan(&template).unwrap_err();
+    assert!(refusal.message.contains("border"), "{refusal}");
+
+    let mut metadata = s.maps.metadata(s.second).unwrap();
+    metadata.spawns.get_mut("s4").unwrap().position.xyz = [4.5, 64., 3.5];
+    let fallback = s
+        .maps
+        .update_metadata("local", s.map, "main", s.second, &metadata)
+        .unwrap();
+    template.sources.push(MapSource {
+        map: s.map,
+        selector: MapSelector::Release(publish(&s.store, s.map, fallback)),
+    });
+    let impact = s.plan(&template).unwrap();
+    assert_eq!(
+        impact.changes["current_selection"]["revision"],
+        json!(fallback)
+    );
+    apply(&s.store, LOCAL, template).unwrap();
+}
+
+#[test]
+fn map_template_plans_explain_which_distro_accepts_a_map() {
+    let s = Scenario::new();
+    let mut template = s.template(MapSelector::Release(s.original));
+    template.template.manifest.distro = "lobby".into();
+    let impact = s.plan(&template).unwrap();
+    let light = &impact.changes["lighting"];
+    assert_eq!(light["reviewed"], json!(s.first));
+    assert_eq!(light["delivery"], json!(s.first));
+    assert!(light["action"].as_str().unwrap().contains("Reuse"));
+    assert_eq!(
+        apply(&s.store, LOCAL, template).unwrap().template.revision,
+        1
+    );
+    let mut template = s.template(MapSelector::Release(s.original));
+    template.template.manifest.distro = "limbo".into();
+    let error = s.plan(&template).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert_eq!(error.field_paths(), ["template.manifest.distro"]);
+    assert!(error.message.contains("arena"), "{error}");
+}
+
+#[test]
+fn map_template_plans_refuse_incompatible_anvil_and_keep_a_playable_fallback() {
+    let s = Scenario::new();
+    let (import, profile) = fixture::arena(&s.store);
+    let map = s
+        .store
+        .write(|tx| {
+            let map = s.maps.create(tx, "local", "Imported", None, &import)?.id;
+            s.maps
+                .configure(tx, "local", "builder", map, None, &profile)?
+                .commit(tx)?;
+            Ok(map)
+        })
+        .unwrap();
+    let release = publish(&s.store, map, import.id());
+    let mut template = s.template(MapSelector::Release(release));
+    template.sources[0].map = map;
+    let error = s.plan(&template).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    let variant = format!("Map \"Imported\" cannot start from release {release}");
+    for part in [&*variant, "Anvil", "1.21.11"] {
+        assert!(error.message.contains(part), "{error}");
+    }
+
+    template.sources.push(MapSource {
+        map: s.map,
+        selector: MapSelector::Release(s.original),
+    });
+    let impact = s.plan(&template).unwrap();
+    assert_eq!(
+        impact.changes["current_selection"]["revision"],
+        json!(s.first)
+    );
+}
+
+#[test]
+fn map_template_plans_check_the_node_spawn_limit_before_switching_a_channel() {
+    let s = Scenario::new();
+    let live = apply(
+        &s.store,
+        LOCAL,
+        s.template(MapSelector::Channel("live".into())),
+    )
+    .unwrap();
+    s.group("live", live.template.revision, 0);
+    let mut metadata = s.maps.metadata(s.second).unwrap();
+    let mut spectator = metadata.spawns["s1"].clone();
+    spectator.purpose = "spectator".into();
+    for i in metadata.spawns.len()..129 {
+        metadata
+            .spawns
+            .insert(format!("spectator{i}"), spectator.clone());
+    }
+    let next = s
+        .maps
+        .update_metadata("local", s.map, "main", s.second, &metadata)
+        .unwrap();
+    let release = publish(&s.store, s.map, next);
+    let change = ChannelChange {
+        map: s.map,
+        channel: "live".into(),
+        release,
+        expected_generation: 1,
+    };
+    let error = s
+        .store
+        .read(|tx| Ok(affected_groups(tx, &s.store, "local", &change)))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(error.message.contains("128"), "{error}");
 }
 
 #[test]
@@ -289,9 +689,17 @@ fn raw_digest_publication_cannot_bypass_review() {
         apply(&s.store, LOCAL, raw).unwrap_err().code,
         ErrorCode::InvalidInput
     );
-    let mut legacy = s.template(MapSelector::Release(s.original)).template;
-    legacy.manifest.map = Some(s.store.blobs().put(b"opaque snapshot").unwrap());
-    apply(&s.store, LOCAL, legacy).unwrap();
+}
+
+#[test]
+fn map_template_plans_refuse_opaque_pins_without_a_reviewed_world_to_fetch() {
+    let s = Scenario::new();
+    let mut raw = s.template(MapSelector::Release(s.original)).template;
+    raw.manifest.map = Some(s.store.blobs().put(b"opaque snapshot").unwrap());
+    let error = s.plan(&raw).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert_eq!(error.field_paths(), ["manifest.map"]);
+    assert!(error.message.contains("map.template.publish"), "{error}");
 }
 
 #[test]
@@ -417,6 +825,7 @@ fn allocation_tracks_the_channel_but_poll_fetch_and_readiness_follow_the_instanc
     };
     let first_work = poll().pop().unwrap();
     assert_eq!(first_work.map_id, Some(s.map));
+    assert_eq!(first_work.reviewed_map, None);
     let instance_id = first_work.assignment.id;
     let generation = first_work.assignment.generation;
     assert!(
@@ -506,20 +915,18 @@ fn allocation_tracks_the_channel_but_poll_fetch_and_readiness_follow_the_instanc
             ErrorCode::Conflict
         );
     }
-    // The test fixture is Anvil and only admissible to the memory adapter.
-    assert_eq!(
-        FetchArtifact {
-            network_id,
-            node_id,
-            instance_id,
-            generation,
-            digest: first
-        }
-        .arena_objects(store, node)
-        .unwrap_err()
-        .code,
-        ErrorCode::NotFound
-    );
+    let objects = FetchArtifact {
+        network_id,
+        node_id,
+        instance_id,
+        generation,
+        digest: first,
+    }
+    .arena_objects(store, node)
+    .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (starts, _) = MapStore::restore_arena(first, objects, &root.path().join("arena")).unwrap();
+    assert_eq!(starts.len(), 4);
     maps.prepare_instance(instance_id, generation, &mut MemoryRuntime::default())
         .unwrap();
     assert_eq!(
@@ -702,9 +1109,9 @@ fn matchmaking_keeps_the_rotated_assignment_pin_after_a_channel_rollback() {
     report(json!([]), json!(null));
     let settings:SetQueueSettings=serde_json::from_value(json!({
         "network_id":network,"expected_revision":0,"policy":{"rooms":[{
-            "host":"play.example","group":group,"minimum":1,"shorten_at":1,"capacity":1,
+            "host":"play.example","group":group,"minimum":1,"shorten_at":4,"capacity":4,
             "countdown_seconds":0,"short_seconds":0,
-            "matchmaking":{"revision":1,"teams":1,"team_size":1,"prepare_seconds":20,"round_seconds":120}
+            "matchmaking":{"revision":1,"teams":1,"team_size":4,"prepare_seconds":20,"round_seconds":120}
         }]}
     })).unwrap();
     apply(store, LOCAL, settings).unwrap();
@@ -743,5 +1150,6 @@ fn matchmaking_keeps_the_rotated_assignment_pin_after_a_channel_rollback() {
         seats.inspect_queues().unwrap().matches[0].phase,
         MatchPhase::Transferring
     );
+    assert_eq!(seats.inspect_queues().unwrap().matches[0].players, 1);
     assert!(seats.queue_position(ticket, true).unwrap().offer.is_some());
 }

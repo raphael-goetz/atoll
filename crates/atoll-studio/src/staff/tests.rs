@@ -7,7 +7,7 @@ use atoll_auth::{Authenticator, players::Subject};
 use atoll_chat::{Audience, Enforcement, Pipeline, Preference};
 use atoll_store::Store;
 use atoll_types::{
-    OperationId,
+    NetworkId, OperationId,
     chat::{Configuration, Message, Origin, Route as ChatRoute},
     moderation::{Check, CheckContext},
     players::{Destination, Profile},
@@ -15,6 +15,10 @@ use atoll_types::{
 use tokio::net::TcpListener;
 
 use super::*;
+use super::{
+    chat::{Filter, Line, Page, Reader},
+    observation::{proposal, stage_label},
+};
 use crate::route_tests::{change, open, sample_network};
 
 struct Everyone(Vec<PlayerRef>);
@@ -109,10 +113,9 @@ impl Served {
             json!({"account_id":account,"scope":{"network":self.network},"role":role}),
         )
         .await;
-        let token = Authenticator::new(self.store.clone())
-            .login(handle, &password, "fixture")
-            .unwrap()
-            .token;
+        let auth = Authenticator::new(self.store.clone());
+        auth.reset_password(handle, &password).unwrap();
+        let token = auth.login(handle, &password, "fixture").unwrap().token;
         Client::new(&self.base).unwrap().cookie(token)
     }
 
@@ -162,6 +165,187 @@ fn say(pipeline: &mut Pipeline, sender: PlayerRef, audience: &Everyone, text: &s
     assert!(sent.record.delivered > 0);
 }
 
+/// Use the same player in the live directory, public chat, a report and a ticket.
+pub(crate) async fn player_pages(
+    store: &Store,
+) -> (Client, NetworkId, PlayerRef, tokio::task::JoinHandle<()>) {
+    let (host, reference) = inbox_fixture(store).await;
+    (host.owner, host.network, reference, host.server)
+}
+
+async fn inbox_fixture(store: &Store) -> (Served, PlayerRef) {
+    use atoll_moderation::support;
+    use atoll_store::Storage;
+
+    let (host, mut pipeline) = serve(store).await;
+    let network = host.network;
+    host.join("Diver", "00000000-0000-4000-8000-000000000033");
+    let scoped = host
+        .owner
+        .clone()
+        .with_scope(atoll_types::Scope::Network(network));
+    let reference = scoped
+        .read::<PlayerRef>("player.lookup", &json!({"name":"Diver"}))
+        .await
+        .unwrap()
+        .output;
+    say(
+        &mut pipeline,
+        reference,
+        &Everyone(vec![reference, PlayerRef::generate()]),
+        "See you on the pier",
+    );
+    store
+        .write(|tx| {
+            support::send(
+                tx,
+                network,
+                reference,
+                OperationId::generate(),
+                "My boat is gone",
+                support::Via::Game,
+                Timestamp::now(),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    change(
+        &scoped,
+        "moderation.case.open",
+        json!({"subject":reference, "reason":"Check the pier"}),
+    )
+    .await;
+    (host, reference)
+}
+
+#[tokio::test]
+async fn offline_inbox_profiles_do_not_need_identity_access_or_expose_private_visits() {
+    use crate::route_tests::{interact, settle};
+    use dioxus_history::{History, MemoryHistory};
+    use std::rc::Rc;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (host, reference) = inbox_fixture(&store).await;
+    let network = host.network;
+    let owner = host
+        .owner
+        .clone()
+        .with_scope(atoll_types::Scope::Network(network));
+    let live = listing(&owner, "Diver", "").await.unwrap();
+    let epoch = live.players[0].session.as_ref().unwrap().epoch;
+    Authenticator::new(store.clone())
+        .player_disconnect(
+            Subject {
+                network,
+                player: "00000000-0000-4000-8000-000000000033".parse().unwrap(),
+            },
+            epoch,
+        )
+        .unwrap();
+    assert!(
+        listing(&owner, "Diver", "")
+            .await
+            .unwrap()
+            .players
+            .is_empty()
+    );
+    let moderator = host.staff("reviewer", "moderator").await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/support?network={network}"
+    )));
+    let mut dom = VirtualDom::new(crate::App)
+        .with_root_context(history)
+        .with_root_context(moderator);
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "the offline player in the Inbox", |s| {
+        s.contains("Diver") && s.contains("Check the pier")
+    })
+    .await;
+    let id = html
+        .split("id=\"")
+        .filter_map(|s| s.split_once('"').map(|(id, _)| id))
+        .find(|id| id.starts_with("open-player-"))
+        .unwrap();
+    interact(&mut dom, id, None);
+    let profile = settle(
+        &mut dom,
+        "the offline name, report and moderation action",
+        |s| {
+            s.contains("id=\"player-heading\"")
+                && s.contains(">Diver</h2>")
+                && s.contains("profile-sanction")
+                && s.contains("Last here")
+                && s.contains("Reported for Check the pier")
+        },
+    )
+    .await;
+    let case = profile
+        .split_once("id=\"open-case_")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let history = profile.split_once("class=\"players-history\"").unwrap().1;
+    assert!(history.contains(&format!("case=case_{case}")));
+    assert!(history.contains(">Reported for Check the pier</a>"));
+    assert!(!history.contains(">Open report<"));
+    interact(&mut dom, "profile-sanction", None);
+    let form = settle(&mut dom, "the next step for the open case", |s| {
+        s.contains("profile-review") && s.contains("Mute for 10 minutes")
+    })
+    .await;
+    assert!(form.contains("Open reports"));
+    assert!(
+        !form.contains("For ever"),
+        "the server refuses it to moderators"
+    );
+    let supporter = host.staff("answerer", "supporter").await;
+    let page = render(
+        &supporter,
+        &crate::player::permalink(network, reference),
+        "Last here",
+    )
+    .await;
+    assert!(page.contains("Diver"));
+    for hidden in [
+        "First seen",
+        "No visits",
+        "0 visits",
+        "profile-sanction",
+        "harbor_world",
+    ] {
+        assert!(!page.contains(hidden), "{hidden}");
+    }
+    host.server.abort();
+}
+
+#[tokio::test]
+async fn inbox_only_shows_work_the_reader_may_see() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (host, _) = inbox_fixture(&store).await;
+    let network = host.network;
+    let help = host.staff("helper", "supporter").await;
+    let lookup = host.staff("lookup", "duty.identity").await;
+
+    // A user following the old reports address can still reach their own
+    // queue. The report, its preview and its actions must be absent.
+    let path = format!("/reports?network={network}");
+    let visible = render(&help, &path, "support-reply-send").await;
+    assert!(visible.contains("My boat is gone"));
+    for hidden in ["Check the pier", "report-dismiss", "open-case_"] {
+        assert!(!visible.contains(hidden), "{hidden}");
+    }
+    let directory = render(&lookup, &format!("/players?network={network}"), "Diver").await;
+    assert!(!directory.contains(">Inbox<"));
+    let denied = render(&lookup, &path, "Inbox unavailable").await;
+    for hidden in ["inbox-show", "My boat is gone", "Check the pier"] {
+        assert!(!denied.contains(hidden), "{hidden}");
+    }
+    host.server.abort();
+}
+
 #[tokio::test]
 async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view() {
     let tmp = tempfile::tempdir().unwrap();
@@ -173,16 +357,11 @@ async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view
     let target = host.join("Mariner", "00000000-0000-4000-8000-0000000000d4");
     host.join("Lookout", "00000000-0000-4000-8000-0000000000d5");
 
-    // The owner reaches both pages through the shell's navigation entries.
+    // The legacy online route opens Players. The frame test also covers Chat in search.
     open(
         &host.owner,
         &format!("/overview?network={network}"),
-        &[
-            &format!("href=\"{players}\""),
-            &format!("href=\"{chat}\""),
-            ">Live players<",
-            ">Chat<",
-        ],
+        &[&format!("href=\"{players}\""), ">Players<"],
     )
     .await;
     let supporter = host.staff("helper", "supporter").await;
@@ -193,17 +372,17 @@ async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view
         &supporter,
         &players,
         &[
-            "Online players",
+            "player-directory",
             "Mariner",
             "Lookout",
-            "Live · 2 online",
+            "Find a player",
             &format!("href=\"{players}\""),
         ],
     )
     .await;
     let html = render(&supporter, &players, "Mariner").await;
     assert!(
-        !html.contains("Actions for"),
+        !html.contains("Kick, mute or ban"),
         "supporter must not see actions"
     );
     assert!(
@@ -214,24 +393,43 @@ async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view
     open(
         &supporter,
         &chat,
-        &["Chat stream unavailable", "moderation.chat"],
+        &["Chat unavailable", "Ask an administrator"],
     )
     .await;
     // A moderator sees the exact session and the observation actions.
-    let short_epoch = short(&target.session().epoch.to_string());
+    let scoped = host
+        .owner
+        .clone()
+        .with_scope(atoll_types::Scope::Network(network));
+    let reference = scoped
+        .read::<PlayerRef>("player.lookup", &json!({"name":"Mariner"}))
+        .await
+        .unwrap()
+        .output;
+    let profile = crate::player::permalink(network, reference);
+    let known = moderator
+        .clone()
+        .with_scope(atoll_types::Scope::Network(network))
+        .read::<serde_json::Value>("player.list", &json!({"reference":reference,"limit":1}))
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(known["items"][0]["visits"], json!(1), "{known}");
     open(
         &moderator,
-        &players,
+        &profile,
         &[
             "Mariner",
+            "Lookout",
             "harbor_world",
-            "Actions for Mariner",
-            short_epoch.as_str(),
-            "Last confirmed",
-            "Create link code",
+            ">Watch<",
+            "First seen",
         ],
     )
     .await;
+    let limited = render(&supporter, &profile, "class=\"players-profile\"").await;
+    assert!(!limited.contains("harbor_world") && !limited.contains("Kick, mute or ban"));
+    assert!(!limited.contains(&target.session().epoch.to_string()));
 
     // Approved public chat reaches the moderator's stream page.
     let audience = Everyone(vec![PlayerRef::generate(), PlayerRef::generate()]);
@@ -249,7 +447,7 @@ async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view
             "ahoy from the dock",
             "role=\"log\"",
             "chat-pause",
-            "Live · 1 messages",
+            "Hide system lines",
         ],
     )
     .await;
@@ -296,7 +494,7 @@ async fn applying_a_chat_filter_starts_the_stream_again_with_it() {
     note(dom.rebuild_to_vec().edits);
     let limit = std::time::Duration::from_secs(8);
     tokio::time::timeout(limit, async {
-        while !dioxus::ssr::render(&dom).contains("Live · 2 messages") {
+        while !dioxus::ssr::render(&dom).contains("nothing to see here") {
             dom.wait_for_work().await;
             note(dom.render_immediate_to_vec().edits);
         }
@@ -312,10 +510,12 @@ async fn applying_a_chat_filter_starts_the_stream_again_with_it() {
         dom.runtime().handle_event(name, event, ids[control]);
         dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
     };
-    fire(&mut dom, "input", "chat-player", wanted.to_string());
+    fire(&mut dom, "change", "chat-player", wanted.to_string());
     fire(&mut dom, "submit", "chat-apply", String::new());
     let filtered = tokio::time::timeout(limit, async {
-        while !dioxus::ssr::render(&dom).contains("Live · 1 messages") {
+        while !dioxus::ssr::render(&dom).contains("ahoy from the dock")
+            || dioxus::ssr::render(&dom).contains("nothing to see here")
+        {
             dom.wait_for_work().await;
             dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
         }
@@ -332,7 +532,7 @@ async fn render(client: &Client, path: &str, wait_for: &str) -> String {
     use std::rc::Rc;
     let history: Rc<dyn dioxus_history::History> =
         Rc::new(dioxus_history::MemoryHistory::with_initial_path(path));
-    let mut dom = VirtualDom::new(crate::App)
+    let mut dom = VirtualDom::new(crate::route_tests::DetailedApp)
         .with_root_context(history)
         .with_root_context(client.clone());
     dom.rebuild_in_place();
@@ -380,56 +580,27 @@ fn a_row_action_reviews_and_targets_the_exact_session_it_showed() {
         target: String::new(),
     };
     let without = entry(false, &["observe.spectate"]);
-    let listing = Listing {
-        players: vec![without.clone()],
-        total: 1,
-    };
-    assert!(directory_rows(&listing)[0].actions.is_empty());
-    assert!(pending(&without, "observe.spectate", scope.clone()).is_none());
-    let with = entry(true, &["observe.spectate", "observe.teleport", "unknown"]);
-    let rows = directory_rows(&Listing {
-        players: vec![with.clone()],
-        total: 1,
-    });
-    assert_eq!(rows[0].actions.len(), 2);
-    assert_eq!(rows[0].cells.len(), directory_columns(true).len());
-    let review = pending(&with, "observe.teleport", scope).unwrap();
+    assert!(proposal(&without, "observe.spectate", scope.clone()).is_none());
+    let with = entry(true, &["observe.teleport", "unknown"]);
+    assert!(proposal(&with, "observe.spectate", scope.clone()).is_none());
+    assert!(proposal(&with, "unknown", scope.clone()).is_none());
+    let draft = proposal(&with, "observe.teleport", scope).unwrap();
     let session = with.session.as_ref().unwrap();
-    assert_eq!(review.input["target"]["epoch"], json!(session.epoch));
+    assert_eq!(draft.input["target"]["epoch"], json!(session.epoch));
     assert_eq!(
-        review.input["target"]["destination"],
+        draft.input["target"]["destination"],
         json!(session.destination)
     );
-    assert_eq!(review.input["mode"], "teleport");
-    // The scope shown before confirmation names network, server, world and session.
-    assert_eq!(review.review.scope.network, "lagoon");
-    assert!(review.review.scope.target.contains("reef"));
+    assert_eq!(draft.input["mode"], "teleport");
+    assert_eq!(draft.scope.network, "lagoon");
+    assert!(draft.scope.target.contains("Diver"));
     assert!(
-        review
-            .review
+        draft
             .scope
             .target
-            .contains(&short(&session.epoch.to_string()))
-    );
-    assert!(
-        review
-            .review
-            .effect
             .contains("only after the destination server confirms")
     );
-    let html = dioxus::ssr::render_element(rsx! { Confirm { open: review.clone() } });
-    for shown in [
-        "lagoon",
-        "Current host",
-        "Diver on",
-        "reef",
-        "session ",
-        "Teleport Diver?",
-    ] {
-        assert!(html.contains(shown), "{shown} missing from {html}");
-    }
-    let stale = ApiError::new(ErrorCode::Conflict, "Player session or destination changed");
-    assert!(refusal(&stale).contains("Nothing was changed"));
+    assert!(!draft.scope.target.contains(&session.epoch.to_string()));
     assert_eq!(
         stage_label(&json!("awaiting_ready")),
         "Waiting for the destination server to confirm"
@@ -448,6 +619,8 @@ fn a_row_action_reviews_and_targets_the_exact_session_it_showed() {
 #[test]
 fn pause_keeps_the_reading_position_and_revocation_forgets_it() {
     let line = |cursor| Line {
+        id: atoll_types::chat::MessageId::generate(),
+        masked_by: None,
         cursor,
         at: Timestamp::now(),
         sender: PlayerRef::generate(),
@@ -533,11 +706,42 @@ fn pause_keeps_the_reading_position_and_revocation_forgets_it() {
     );
 }
 
-#[component]
-fn Confirm(open: Pending) -> Element {
-    rsx! {
-        ReviewDialog { id: "review", review: open.review.clone(), active: open.review.scope.clone(),
-            connection: atoll_ui::Connection::Connected, permitted: true,
-            on_confirm: |_| {}, on_dismiss: |_| {}, on_compare: |_| {} }
-    }
+#[test]
+fn the_mask_marker_requires_the_matching_delivery_and_an_actual_mask() {
+    use atoll_types::chat::{DeliveryRecord, MessageId, Outcome};
+    let now = Timestamp::now();
+    let mut report = DeliveryRecord {
+        id: MessageId::generate(),
+        at: now,
+        sender: PlayerRef::generate(),
+        channel: "public".into(),
+        configuration_revision: 2,
+        filter: "language".into(),
+        filter_revision: 1,
+        outcomes: vec![Outcome::Delivered],
+        delivered: 1,
+    };
+    let mut lines = [Line {
+        id: report.id,
+        sender: report.sender,
+        cursor: 1,
+        at: now,
+        channel: "public".into(),
+        texts: vec!["***".into()],
+        server: None,
+        masked_by: None,
+    }];
+    chat::annotate(&mut lines, &[report.clone()]);
+    assert!(lines[0].masked_by.is_none());
+    report.outcomes.push(Outcome::Transformed);
+    lines[0].id = MessageId::generate();
+    chat::annotate(&mut lines, &[report.clone()]);
+    assert!(lines[0].masked_by.is_none());
+    lines[0].id = report.id;
+    lines[0].texts[0] = "hello".into();
+    chat::annotate(&mut lines, &[report.clone()]);
+    assert!(lines[0].masked_by.is_none());
+    lines[0].texts[0] = "***".into();
+    chat::annotate(&mut lines, &[report]);
+    assert_eq!(lines[0].masked_by.as_deref(), Some("language"));
 }

@@ -164,7 +164,7 @@ impl Metrics {
             ProxyError::Refused(_) | ProxyError::Restricted(_) | ProxyError::Denied => {
                 (&self.denied, "denied")
             }
-            ProxyError::Cache => (&self.unavailable, "sanctions"),
+            ProxyError::Cache | ProxyError::Unverified => (&self.unavailable, "sanctions"),
             ProxyError::Io(_) | ProxyError::Wire(atoll_wire::WireError::Io(_)) => (&self.io, "io"),
             _ => (&self.protocol, "protocol"),
         };

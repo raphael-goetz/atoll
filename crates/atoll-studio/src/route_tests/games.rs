@@ -1,0 +1,380 @@
+//! Exercise the public steps through the router and a real template catalog.
+use super::*;
+use atoll_ops::games::{GameLab, GuestManifest, Lab, Progress, Runtime, Template, Trial};
+use atoll_types::ApiError;
+
+mod update;
+
+// Use the real registry, storage and game operations. No game worker is
+// started, so a successful automatic test must be visible as a queued job.
+struct Templates(atoll_store::BlobId);
+
+impl GameLab for Templates {
+    fn runtime(&self) -> Runtime {
+        Runtime {
+            pin: self.0,
+            version: "studio-test".into(),
+        }
+    }
+
+    fn component(&self, template: Template) -> Result<Vec<u8>, ApiError> {
+        Ok(template.name().as_bytes().to_vec())
+    }
+
+    fn check(&self, _: &GuestManifest, _: Vec<u8>) -> Result<Vec<String>, ApiError> {
+        Ok(vec![])
+    }
+
+    fn start(&self, _: OperationId, _: Trial) -> Result<(), ApiError> {
+        unreachable!("this fixture has no worker")
+    }
+
+    fn poll(&self, _: OperationId) -> Option<Progress> {
+        None
+    }
+    fn cancel(&self, _: OperationId) {}
+}
+
+pub(super) async fn with_templates(store: &Store) -> (Client, tokio::task::JoinHandle<()>) {
+    let lab = Templates(store.blobs().put(b"studio test runtime").unwrap());
+    let (client, server, _) = with_lab(store, Lab(std::sync::Arc::new(lab))).await;
+    (client, server)
+}
+
+async fn with_lab(store: &Store, lab: Lab) -> (Client, tokio::task::JoinHandle<()>, String) {
+    let auth = Authenticator::new(store.clone());
+    let password = OperationId::generate().to_string();
+    auth.bootstrap("owner", "Owner", &password).unwrap();
+    let session = auth.login("owner", &password, "fixture").unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let api = Api::new(atoll_auth::registry().unwrap(), store.clone())
+        .with_origin(base.clone())
+        .with_authenticator(auth)
+        .with_games(lab);
+    let service = api
+        .router()
+        .into_make_service_with_connect_info::<SocketAddr>();
+    let server = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+    let client = Client::new(&base).unwrap().cookie(session.token);
+    (client, server, base)
+}
+
+/// Shared step buttons have a visible title and no page-specific ID. Match
+/// the title, then dispatch to the nearest mounted click listener.
+fn press(dom: &mut VirtualDom, title: &str) {
+    use dioxus_html::{
+        PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
+    };
+    fn find(
+        dom: &VirtualDom,
+        node: &VNode,
+        title: &str,
+        parent: Option<ElementId>,
+    ) -> Option<ElementId> {
+        let button = node
+            .dynamic_attrs
+            .iter()
+            .enumerate()
+            .find_map(|(i, attrs)| {
+                if attrs.iter().any(|a| a.name == "onclick") {
+                    node.mounted_dynamic_attribute(i, dom)
+                } else {
+                    None
+                }
+            })
+            .or(parent);
+        for attrs in node.dynamic_attrs.iter() {
+            if attrs.iter().any(|a| {
+                a.name == "title" && matches!(&a.value,AttributeValue::Text(v) if v==title)
+            }) {
+                return button;
+            }
+        }
+        node.dynamic_nodes
+            .iter()
+            .enumerate()
+            .find_map(|(i, child)| match child {
+                DynamicNode::Component(c) => find(
+                    dom,
+                    c.mounted_scope(i, node, dom)?.try_root_node()?,
+                    title,
+                    button,
+                ),
+                DynamicNode::Fragment(children) => children
+                    .iter()
+                    .find_map(|child| find(dom, child, title, button)),
+                _ => None,
+            })
+    }
+    let id = find(dom, dom.base_scope().root_node(), title, None)
+        .unwrap_or_else(|| panic!("missing {title}"));
+    set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
+    dom.runtime()
+        .handle_event("click", Event::new(Rc::new(data) as Rc<dyn Any>, true), id);
+    dom.render_immediate(&mut NoOpMutations);
+}
+
+#[tokio::test]
+async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (client, server) = with_templates(&store).await;
+    let network = change(
+        &client,
+        "network.create",
+        json!({
+            "name":"pier", "budget":{"cpu_millis":1000,"memory_mib":1024}
+        }),
+    )
+    .await;
+    let network: NetworkId = serde_json::from_value(network["id"].clone()).unwrap();
+    let path = Route::games(Some(network), None).to_string();
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client.clone());
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "the empty gallery with templates ready", |html| {
+        html.contains("make your first game")
+            && html
+                .split('<')
+                .filter_map(|s| s.split_once('>'))
+                .any(|(tag, _)| tag.contains("id=\"game-new\"") && !tag.contains("disabled"))
+    })
+    .await;
+    assert!(!html.contains("game-name") && !html.contains("game-key"));
+    interact(&mut dom, "game-new", None);
+    let html = settle(&mut dom, "the template choices", |html| {
+        html.contains("Step 1 of 3")
+    })
+    .await;
+    for choice in [
+        "Ghost House",
+        "Capture",
+        "Ring",
+        "Parkour",
+        "1 to 16 players",
+        "2 to 16 players",
+    ] {
+        assert!(html.contains(choice), "missing {choice}");
+    }
+    press(&mut dom, "Next: name it");
+    settle(&mut dom, "the name step", |html| {
+        html.contains("Step 2 of 3")
+    })
+    .await;
+    interact(&mut dom, "game-name", Some("Night Watch"));
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("More options") && html.contains("night-watch"));
+    press(&mut dom, "Next: who plays");
+    interact(&mut dom, "game-needed", Some("8"));
+    interact(&mut dom, "game-places", Some("7"));
+    press(&mut dom, "Make the game");
+    assert!(dioxus::ssr::render(&dom).contains("no more than the number of places"));
+    press(&mut dom, "Back");
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("Step 2 of 3") && html.contains("Night Watch"));
+    press(&mut dom, "Next: who plays");
+    interact(&mut dom, "game-needed", Some("2"));
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("bots play it privately") && html.contains("until you open it"));
+    assert!(html.contains("Night Watch") && !html.contains("pier · Development"));
+    let scoped = client.clone().with_scope(Scope::Network(network));
+    assert_eq!(
+        scoped
+            .read::<Value>("game.list", &json!({}))
+            .await
+            .unwrap()
+            .output,
+        json!([])
+    );
+    press(&mut dom, "Make the game");
+    // A page that was just opened refuses every change until it is connected.
+    // It says so and keeps what was typed, so a person presses again.
+    for _ in 0..80 {
+        if !dioxus::ssr::render(&dom).contains("Reconnect and check") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        while dom.wait_for_work().now_or_never().is_some() {
+            dom.render_immediate(&mut NoOpMutations);
+        }
+        press(&mut dom, "Make the game");
+    }
+    // Applying a scaffold stages a world and validates its entries before
+    // the separate test can be admitted. Allow for a slow two-core host.
+    let result = timeout(Duration::from_secs(60), async {
+        loop {
+            let html = dioxus::ssr::render(&dom);
+            if html.contains("Waiting for a test server") && html.contains("Tested by bots") {
+                break html;
+            }
+            if html.contains("games-error")
+                || html.contains("Check the test again")
+                || html.contains("Game unavailable")
+                || html.contains("Check the report here")
+            {
+                break html;
+            }
+            dom.wait_for_work().await;
+            dom.render_immediate(&mut NoOpMutations);
+        }
+    })
+    .await;
+    let html = result.unwrap_or_else(|_| dioxus::ssr::render(&dom));
+    if !html.contains("Waiting for a test server") {
+        let visible = html
+            .rsplit("<main")
+            .next()
+            .unwrap_or_default()
+            .split("</main>")
+            .next()
+            .unwrap_or_default()
+            .split("<pre")
+            .next()
+            .unwrap_or_default()
+            .split('<')
+            .filter_map(|s| s.split_once('>').map(|(_, text)| text.trim()))
+            .filter(|text| !text.is_empty())
+            .take(55)
+            .collect::<Vec<_>>();
+        panic!("creation did not reach the queued test: {visible:?}");
+    }
+    assert_control_references(&html);
+    assert!(html.contains("Night Watch") && html.contains("Tested by bots"));
+    for label in [
+        "Made",
+        "Published",
+        "Open to players",
+        "Overview",
+        "Rules",
+        "Last rounds",
+        "Versions",
+    ] {
+        assert!(html.contains(label), "{label}");
+    }
+    let tabs = html
+        .split_once("class=\"ui-page-tabs\"")
+        .unwrap()
+        .1
+        .split_once("</nav>")
+        .unwrap()
+        .0;
+    assert!(!tabs.contains("tab=map") && !tabs.contains("tab=rounds"));
+    let path_for = |tab: &str| {
+        Route::Game {
+            network: Some(network.to_string()),
+            game_key: "night-watch".parse().unwrap(),
+            tab: Some(tab.into()),
+        }
+        .to_string()
+    };
+    for (tab, ready) in [
+        ("map", "Open map"),
+        ("rounds", "No player rounds yet"),
+        ("versions", "For players"),
+    ] {
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path_for(tab)));
+        let mut page = VirtualDom::new(App)
+            .with_root_context(history)
+            .with_root_context(client.clone());
+        page.rebuild_in_place();
+        let html = settle(&mut page, ready, |html| html.contains(ready)).await;
+        assert!(html.contains("Night Watch") && html.contains("game-more-trigger"));
+        let trigger = html
+            .split_once("id=\"game-more-trigger\"")
+            .unwrap()
+            .1
+            .split_once("</button>")
+            .unwrap()
+            .0;
+        assert!(html.contains("More actions for Night Watch"));
+        assert_eq!(trigger.matches("<svg").count(), 1);
+        assert!(!trigger.contains("ui-btn-text"));
+        assert!(!html.contains(">Change rules<"));
+        if tab == "map" {
+            assert!(!html.contains("No spawn or marker problems reported"));
+            assert!(html.contains("The picture of this map is being made."));
+            assert!(!html.contains("0 0 64 34"));
+            assert!(html.contains("Last rounds"));
+        } else if tab == "rounds" {
+            assert!(
+                html.contains("All rounds") && html.contains("Show rounds in your private copy")
+            );
+            interact(&mut page, "game-more-rounds", None);
+            assert!(dioxus::ssr::render(&page).contains("Last rounds"));
+        } else if tab == "versions" {
+            assert!(html.contains("Test with bots"));
+            assert!(!html.contains("Tested by bots"));
+            assert!(html.contains("Your private copy") && html.contains("Try it yourself"));
+            assert!(!html.contains("Deploy to development"));
+            interact(&mut page, "game-more-trigger", None);
+            let menu = dioxus::ssr::render(&page);
+            assert!(menu.contains("game-more-menu") && menu.contains(">Try it yourself<"));
+            assert!(!menu.contains(">Close for players<"));
+        }
+    }
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut gallery = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client.clone());
+    gallery.rebuild_in_place();
+    let html = settle(&mut gallery, "the new game card", |html| {
+        html.contains("Night Watch") && html.contains("Not open yet")
+    })
+    .await;
+    let card = html
+        .split_once("<article")
+        .unwrap()
+        .1
+        .split_once("</article>")
+        .unwrap()
+        .0;
+    assert!(card.contains("href=\"/games/night-watch") && card.contains("Night Watch"));
+    assert!(card.contains("<h2") && !card.contains("<h3"));
+    assert!(!card.contains("<button"));
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path_for("rules")));
+    let mut editor = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client);
+    editor.rebuild_in_place();
+    let html = settle(&mut editor, "the saved rules", |html| {
+        html.contains("More rules")
+    })
+    .await;
+    assert!(!html.contains("Unsaved changes"));
+    assert!(!html.contains("Tested by bots"));
+    let (main_rules, _) = html.split_once("More rules").unwrap();
+    assert!(main_rules.contains("How long") && !html.contains("id=\"game-name\""));
+    assert!(html.contains("Atoll decides") && !html.contains("Ghosts (0 picks"));
+    interact(
+        &mut editor,
+        "game-values-numbers-hide_seconds",
+        Some("1 min 0 s"),
+    );
+    let changed = dioxus::ssr::render(&editor);
+    assert_control_references(&changed);
+    assert!(changed.contains("Unsaved changes") && changed.contains("Default is 45 s"));
+    assert!(!changed.contains("id=\"game-test\""));
+    interact(
+        &mut editor,
+        "game-values-numbers-hide_seconds-default",
+        None,
+    );
+    assert!(!dioxus::ssr::render(&editor).contains("Unsaved changes"));
+    // Ghost House already uses the map's light. Re-selecting it isn't an edit.
+    interact(&mut editor, "game-light-kind", Some("map"));
+    assert!(!dioxus::ssr::render(&editor).contains("Unsaved changes"));
+    interact(&mut editor, "game-light-kind", Some("bright"));
+    assert!(dioxus::ssr::render(&editor).contains("Unsaved changes"));
+    interact(&mut editor, "game-reset", None);
+    assert!(!dioxus::ssr::render(&editor).contains("Unsaved changes"));
+    interact(&mut editor, "game-seed", Some("invalid"));
+    update::leave(&mut editor, "game-seed");
+    let html = dioxus::ssr::render(&editor);
+    assert!(html.contains("1 rule needs a look"));
+    assert_eq!(html.matches("Use a whole number").count(), 1);
+    server.abort();
+}

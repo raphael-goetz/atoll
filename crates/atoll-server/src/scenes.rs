@@ -15,6 +15,30 @@ use tokio::sync::mpsc::Sender;
 
 use crate::{actors, mobs::Content};
 
+/// Keep the same map for the whole generation, including content reloads.
+/// The metadata reader owns the rules for polygon edges and fractional feet.
+pub(crate) fn bind_map(
+    engine: &RunningEngine,
+    map: Option<&atoll_node::ArenaMap>,
+    reviewed: Option<atoll_store::BlobId>,
+) -> Result<()> {
+    if let Some(map) = map {
+        let regions = map.regions.clone();
+        engine.bind_scene_map(
+            reviewed
+                .context("missing scene map identity")?
+                .to_string()
+                .parse()?,
+            move |id, dimension, xyz| {
+                regions
+                    .get(id)
+                    .is_some_and(|region| region.contains_at(dimension, xyz))
+            },
+        );
+    }
+    Ok(())
+}
+
 fn cast(content: &Content) -> Result<BTreeMap<ContentId, ActorSpec>> {
     let mut cast = BTreeMap::new();
     for (key, scene) in content.mobs.scenes.values() {

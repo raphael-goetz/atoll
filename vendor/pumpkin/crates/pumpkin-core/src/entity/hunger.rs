@@ -33,7 +33,12 @@ impl HungerManager {
         let mut exhaustion = self.exhaustion.load();
         let mut timer = self.tick_timer.load();
 
-        let level_info = player.world().level_info.load();
+        let world = player.world();
+        let level_info = world.level_info.load();
+        let hunger = world
+            .player_policy
+            .get()
+            .is_none_or(|policy| policy.hunger());
         let difficulty = level_info.difficulty;
         let natural_regen = level_info.game_rules.natural_health_regeneration;
         let health = player.living_entity.health.load();
@@ -43,7 +48,7 @@ impl HungerManager {
         let mut heal_amount = 0.0;
         let mut damage_amount = 0.0;
 
-        if exhaustion > EXHAUSTION_COST {
+        if hunger && exhaustion > EXHAUSTION_COST {
             exhaustion -= EXHAUSTION_COST;
             if saturation > 0.0 {
                 saturation = (saturation - 1.0).max(0.0);
@@ -70,7 +75,7 @@ impl HungerManager {
                 timer = 0;
                 needs_sync = true;
             }
-        } else if level == 0 {
+        } else if hunger && level == 0 {
             timer += 1;
             if timer >= 80 {
                 timer = 0;
@@ -87,10 +92,12 @@ impl HungerManager {
             timer = 0;
         }
 
-        if needs_sync || timer != self.tick_timer.load() {
+        // Healing and hunger are independent. Do not charge a player for
+        // sprinting or healing while hunger was suspended.
+        if needs_sync || timer != self.tick_timer.load() || (!hunger && exhaustion != 0.0) {
             self.level.store(level);
             self.saturation.store(saturation);
-            self.exhaustion.store(exhaustion);
+            self.exhaustion.store(if hunger { exhaustion } else { 0.0 });
             self.tick_timer.store(timer);
         }
 

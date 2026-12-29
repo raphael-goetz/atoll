@@ -7,7 +7,9 @@ use atoll_types::OperationId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Dependencies, Generator, MapStore, Prepared, Result, WorldError};
+use crate::{Dependencies, Generator, MapAction, MapStore, Prepared, Result, WorldError};
+
+const MAIN: &str = "main";
 
 atoll_types::define_id!(MapId, "map");
 atoll_types::define_id!(UploadId, "upl");
@@ -289,6 +291,71 @@ impl MapStore {
         Ok(map)
     }
 
+    /// Whether [`Self::replace_world`] would put another world on the main
+    /// branch: it still has the `expected` one, nobody builds there at the
+    /// moment and the actor may edit it.
+    pub fn may_replace(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: &str,
+        actor: &str,
+        map: MapId,
+        expected: BlobId,
+    ) -> Result<bool> {
+        match head(tx, scope, map, MAIN) {
+            Ok(current) if current == expected => {}
+            Ok(_) | Err(WorldError::Conflict | WorldError::NotFound) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        if self.is_held(tx, scope, map, MAIN)? {
+            return Ok(false);
+        }
+        match self.authorize_map(tx, scope, map, actor, MapAction::Edit, expected) {
+            Ok(()) => Ok(true),
+            Err(WorldError::Forbidden) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Put a generated world on the main branch in place of the `expected` one, which
+    /// stays in every release that has it.
+    pub fn replace_world(
+        &self,
+        tx: &mut WriteTx,
+        scope: &str,
+        actor: &str,
+        map: MapId,
+        expected: BlobId,
+        next: &Prepared,
+    ) -> Result<()> {
+        if !self.may_replace(tx, scope, actor, map, expected)? {
+            return Err(WorldError::Conflict);
+        }
+        advance(tx, scope, map, MAIN, expected, next)
+    }
+
+    /// Visit live main heads for trusted host maintenance. This is a catalog
+    /// index, never a substitute for checking the reader of a derived object.
+    pub fn visit_main_heads(
+        tx: &impl ReadTransaction,
+        mut visit: impl FnMut(String, MapId, BlobId) -> atoll_store::Result<()>,
+    ) -> atoll_store::Result<()> {
+        tx.visit(MAPS, |(scope, map), record| {
+            if !record.value.archived
+                && let Some(&revision) = record.value.branches.get(MAIN)
+            {
+                visit(scope, map, revision)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Recheck a maintenance target inside the transaction publishing its
+    /// derived data. An archive or branch advance invalidates old work.
+    pub fn main_head(tx: &impl ReadTransaction, scope: &str, map: MapId) -> Result<BlobId> {
+        head(tx, scope, map, MAIN)
+    }
+
     /// List this scope's maps and all their branch heads in one snapshot.
     pub fn list(&self, scope: &str, include_archived: bool) -> Result<Vec<MapRecord>> {
         self.list_where(scope, include_archived, |_, _| Ok(true))
@@ -317,6 +384,12 @@ impl MapStore {
     /// Resolve a catalog entry within the caller's authorized scope.
     pub fn get(&self, scope: &str, map: MapId) -> Result<MapRecord> {
         Ok(self.store.read(|tx| Ok(record(tx, scope, map)?.value))?)
+    }
+
+    /// Check the catalog in the same snapshot as a proposed reuse of an
+    /// authorized publication. Archiving leaves the release itself intact.
+    pub fn is_archived(&self, tx: &impl ReadTransaction, scope: &str, map: MapId) -> Result<bool> {
+        Ok(record(tx, scope, map)?.value.archived)
     }
 
     /// Pin a pack, compiled registry and capabilities to a new child revision.
@@ -380,6 +453,9 @@ pub enum MapEdit {
         category: Option<String>,
         /// Scoped upload handle.
         upload: UploadId,
+        /// Whether only the person who imports it can use the map at first.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        restricted: Option<bool>,
     },
     /// Start a new independent map at the source branch's current revision.
     #[serde(rename = "clone")]
@@ -430,6 +506,17 @@ pub struct MapObservation {
     source: Option<BlobId>,
 }
 
+impl MapObservation {
+    /// Spawn over air in a scoped upload, if no terrain will fill the column.
+    /// Reads the staged world, so call this before taking the catalog writer.
+    pub fn empty_import_spawn(&self, maps: &MapStore) -> Result<Option<[i32; 3]>> {
+        match (self.map, self.source) {
+            (None, Some(revision)) => maps.empty_spawn(revision),
+            _ => Ok(None),
+        }
+    }
+}
+
 /// A validated edit plus any durable content prepared before the transaction.
 pub struct PreparedEdit {
     edit: MapEdit,
@@ -437,6 +524,7 @@ pub struct PreparedEdit {
     observed: MapObservation,
     policy_version: u64,
     snapshot: Option<Prepared>,
+    actor: Option<String>,
 }
 
 impl MapEdit {
@@ -448,6 +536,7 @@ impl MapEdit {
         maps: &MapStore,
         tx: &mut WriteTx,
         scope: &str,
+        actor: &str,
         check: UploadCheck,
     ) -> Result<MapRecord> {
         let Self::Import { upload, .. } = &self else {
@@ -465,6 +554,7 @@ impl MapEdit {
             observed,
             policy_version: 0,
             snapshot: Some(maps.prepared(revision, check.epoch)),
+            actor: Some(actor.to_owned()),
         }
         .commit(maps, tx)
     }
@@ -581,6 +671,7 @@ impl MapEdit {
             observed,
             policy_version,
             snapshot,
+            actor: actor.map(str::to_owned),
         })
     }
 }
@@ -609,6 +700,14 @@ impl PreparedEdit {
                 let created = maps.create(tx, scope, name, category.as_deref(), snapshot()?)?;
                 if let MapEdit::CloneMap { map, .. } = &self.edit {
                     crate::access::inherit_policy(tx, scope, *map, created.id)?;
+                }
+                if let MapEdit::Import {
+                    restricted: Some(true),
+                    ..
+                } = &self.edit
+                {
+                    let actor = self.actor.as_deref().ok_or(WorldError::Forbidden)?;
+                    crate::access::restrict_to(tx, scope, created.id, actor)?;
                 }
                 Ok(created)
             }
@@ -658,6 +757,7 @@ mod tests {
             .unwrap();
         let edit = MapEdit::Import {
             upload,
+            restricted: None,
             name: "Arena".into(),
             category: None,
         };
@@ -695,10 +795,11 @@ mod tests {
         let publish = |check| {
             let edit = MapEdit::Import {
                 upload,
+                restricted: None,
                 name: "Arena".into(),
                 category: None,
             };
-            store.write(|tx| Ok(edit.commit_upload(&maps, tx, "a", check)?))
+            store.write(|tx| Ok(edit.commit_upload(&maps, tx, "a", "builder", check)?))
         };
         assert!(publish(first).is_err());
         let (last, percent) = maps.check_upload("a", upload, Some(first)).unwrap();
@@ -766,6 +867,20 @@ mod tests {
         let next = maps
             .update_metadata("a", map.id, "main", main.id(), &metadata)
             .unwrap();
+        let live_heads = || {
+            store
+                .read(|tx| {
+                    let mut heads = Vec::new();
+                    MapStore::visit_main_heads(tx, |scope, id, revision| {
+                        assert_eq!(MapStore::main_head(tx, &scope, id)?, revision);
+                        heads.push((scope, id, revision));
+                        Ok(())
+                    })?;
+                    Ok(heads)
+                })
+                .unwrap()
+        };
+        assert_eq!(live_heads(), [("a".to_owned(), map.id, next)]);
         let archive = MapEdit::Archive {
             map: map.id,
             archived: true,
@@ -773,6 +888,7 @@ mod tests {
         .prepare(&maps, "a")
         .unwrap();
         store.write(|tx| Ok(archive.commit(&maps, tx)?)).unwrap();
+        assert!(live_heads().is_empty());
         assert!(matches!(
             maps.update_metadata("a", map.id, "main", next, &metadata),
             Err(WorldError::Conflict)

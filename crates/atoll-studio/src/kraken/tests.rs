@@ -14,13 +14,26 @@ use atoll_types::{ApiError, ErrorCode, Scope};
 use serde_json::{Value, json};
 
 use super::{Route, View, api::collect};
-use crate::route_tests::{change, open, serve_raw};
+use crate::route_tests::{change, interact, open, serve_raw, settle};
 
 #[test]
 fn routes_round_trip_without_carrying_a_draft_across_networks() {
     let n = atoll_types::NetworkId::generate();
     for view in [
         View::Explorer,
+        View::Types,
+        View::Kind {
+            schema: "atoll.item".into(),
+            version: 1,
+        },
+        View::New {
+            schema: "atoll.item".into(),
+            version: 1,
+        },
+        View::History {
+            id: "entry".into(),
+            draft: "draft".into(),
+        },
         View::Packs,
         View::Models,
         View::Designer {
@@ -77,8 +90,9 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     let staff = base.clone().with_scope(Scope::Network(n));
     let route = |view: View, env: &str| view.route(Some(n), env).to_string();
     let explorer = route(View::Explorer, "dev");
-    open(&base, "/operations/kraken", &["Choose a network"]).await;
-    open(&base, &explorer, &["Content explorer", "No schemas yet"]).await;
+    let setup = &["Add types to start", "Install built-in types", "Own types"];
+    open(&base, "/operations/kraken", setup).await;
+    open(&base, &explorer, setup).await;
     open(
         &base,
         &route(
@@ -88,15 +102,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
             },
             "dev",
         ),
-        &[
-            "Schema ID",
-            "Check compatibility",
-            "Add field",
-            "Schema definition",
-            "Copy",
-            "class=\"ui-fieldset\"",
-            "id=\"kr-definition-tab-inspect\"",
-        ],
+        &["New type", "Type key", "Check compatibility", "Type fields"],
     )
     .await;
 
@@ -106,20 +112,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         .await
         .unwrap();
     assert_eq!(schemas.len(), 23);
-    open(
-        &base,
-        &explorer,
-        &[
-            "atoll.message",
-            "Create entry",
-            "role=\"tree\"",
-            "aria-label=\"Content workflow\"",
-            "aria-label=\"Explorer actions\"",
-            "class=\"ui-game-face\"",
-            "aria-label=\"Entries rows\"",
-        ],
-    )
-    .await;
+    open(&base, &explorer, &["Nothing here yet", "kr-new", "Filter"]).await;
     let entry = |id: String, draft: String| View::Entry {
         schema: "atoll.message".into(),
         version: 1,
@@ -129,15 +122,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     open(
         &base,
         &route(entry(String::new(), String::new()), "dev"),
-        &[
-            "New entry",
-            "Entry key",
-            "Entry key · Use a lowercase namespace",
-            "Save draft",
-            "Release details",
-            "aria-label=\"Entry fields\"",
-            "aria-label=\"Release checks and actions\"",
-        ],
+        &["New text", "Technical details", "kr-entry-form"],
     )
     .await;
 
@@ -161,7 +146,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     open(
         &base,
         &route(entry(id.clone(), draft.clone()), "dev"),
-        &["hub:arrival", "Welcome aboard", "Compare and review"],
+        &["Arrival", "Welcome aboard", "Publish 1 change"],
     )
     .await;
     open(
@@ -169,11 +154,10 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         &explorer,
         &[
             "Arrival",
-            "hub:arrival",
-            "Draft",
-            "scope=\"row\"",
-            "name=\"kr-entries-selection\"",
-            "hub:arrival · Arrival",
+            "Screens and texts",
+            "Changed, not published",
+            "Publish 1 change",
+            "Find content",
         ],
     )
     .await;
@@ -186,24 +170,58 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         &["different environment"],
     )
     .await;
-    open(
-        &base,
-        &route(queue(&draft), "dev"),
-        &[
-            "Checks passed",
-            "Welcome aboard",
-            "Willkommen",
-            "Request review",
-            "Discussion",
-        ],
-    )
-    .await;
-    let requested = change(
-        &staff,
-        "kraken.review.request",
-        json!({"draft_id":draft,"expected":1}),
-    )
-    .await;
+    let mount = |view: View| {
+        use dioxus::prelude::VirtualDom;
+        use dioxus_history::{History, MemoryHistory};
+        use std::rc::Rc;
+        let history: Rc<dyn History> =
+            Rc::new(MemoryHistory::with_initial_path(route(view, "dev")));
+        let mut dom = VirtualDom::new(crate::App)
+            .with_root_context(history)
+            .with_root_context(base.clone());
+        dom.rebuild_in_place();
+        dom
+    };
+    {
+        let mut dom = mount(queue(&draft));
+        settle(&mut dom, "the option to preview the translation", |html| {
+            html.contains("kr-preview")
+        })
+        .await;
+        interact(&mut dom, "kr-preview", None);
+        let preview = settle(
+            &mut dom,
+            "the checked changes and both translations",
+            |html| {
+                [
+                    "Welcome aboard",
+                    "Willkommen",
+                    "Review and publish",
+                    "What players will see",
+                ]
+                .iter()
+                .all(|text| html.contains(text))
+                    && !html.contains("Checking the changes")
+                    && !html.contains("Waiting for the comparison")
+            },
+        )
+        .await;
+        assert!(!preview.contains("Who needs to review"));
+        interact(&mut dom, "kr-submit", None);
+        settle(
+            &mut dom,
+            "the final scope and plan before publishing",
+            |html| {
+                html.contains("What will happen") && html.contains("Servers and proxies can switch")
+            },
+        )
+        .await;
+        // Closing the page with a reviewed plan must leave players unaffected.
+    }
+    let unchanged = read(&staff, "environment.get", json!({"environment":"dev"})).await;
+    assert!(unchanged["active"].is_null());
+    let requested = read(&staff, "draft.get", json!({"draft_id":draft})).await;
+    assert!(requested["candidate"].is_string());
     let candidate = json!({"draft_id":draft,"candidate":requested["candidate"]});
     let mut comment = candidate.clone();
     comment["text"] = json!("Both locales checked.");
@@ -215,6 +233,16 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         &["Both locales checked.", "Changes requested", "Approve"],
     )
     .await;
+    let mut review = mount(queue(&draft));
+    settle(&mut review, "a comment on the current submission", |html| {
+        html.contains("kr-review-note")
+    })
+    .await;
+    interact(
+        &mut review,
+        "kr-review-note",
+        Some("Check the greeting again"),
+    );
     let approved = change(&staff, "kraken.review.approve", candidate.clone()).await;
     assert_eq!(approved["status"], "approved");
     let board = route(
@@ -227,11 +255,10 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         &base,
         &board,
         &[
-            "Review release",
-            "Approved drafts",
-            "Consumer delivery",
-            "aria-label=\"Publication\"",
-            "aria-current=\"step\"",
+            "What changed",
+            "Approved",
+            "What players will see",
+            "Publish to Development",
         ],
     )
     .await;
@@ -269,13 +296,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     open(
         &base,
         &route(queue(correction), "dev"),
-        &[
-            "/payload/text/translations/de",
-            "Before",
-            "After",
-            "Willkommen an Bord",
-            "class=\"ui-diff\"",
-        ],
+        &["Before", "After", "Willkommen an Bord", "Text (de)"],
     )
     .await;
 
@@ -302,24 +323,34 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         .unwrap();
     assert_eq!(consumers[0]["staged"], 1);
     assert_eq!(consumers[0]["active"], Value::Null);
-    open(
-        &base,
-        &route(
-            View::Release {
-                draft: String::new(),
+    let versions = View::Release {
+        draft: String::new(),
+    };
+    {
+        let mut dom = mount(versions.clone());
+        settle(
+            &mut dom,
+            "the published version and its failed delivery",
+            |html| {
+                [
+                    "Version 1",
+                    "Published by Owner",
+                    "Unsupported binding",
+                    "Servers using this version",
+                ]
+                .iter()
+                .all(|text| html.contains(text))
             },
-            "dev",
-        ),
-        &[
-            "Promote or restore",
-            "Review promotion",
-            "Unsupported binding",
-            "edge-test",
-            "aria-label=\"Promotion\"",
-            "aria-label=\"Consumers at desired generation\"",
-        ],
-    )
-    .await;
+        )
+        .await;
+        interact(&mut dom, "kr-version-1", None);
+        settle(
+            &mut dom,
+            "the selected version can be sent elsewhere",
+            |html| html.contains("Send to…"),
+        )
+        .await;
+    }
     let release = &published["release_id"];
     let transfer = change(
         &staff,
@@ -331,7 +362,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     open(
         &base,
         &route(queue(dest), "staging"),
-        &["Locked source", "Checks passed", "Welcome aboard"],
+        &["From a published version", "Welcome aboard"],
     )
     .await;
     let approved = change(
@@ -356,12 +387,28 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     .await
     .unwrap();
     assert!(compared.is_empty());
-    open(
-        &base,
-        &route(queue(""), "dev"),
-        &["Compare releases", "No changes between these snapshots."],
-    )
+    let mut kept_versions = mount(versions.clone());
+    settle(&mut kept_versions, "the version to keep", |html| {
+        html.contains("kr-version-1")
+    })
     .await;
+    interact(&mut kept_versions, "kr-version-1", None);
+    settle(&mut kept_versions, "the expanded version", |html| {
+        html.contains("Send to…")
+    })
+    .await;
+    {
+        let mut dom = mount(versions);
+        settle(&mut dom, "comparison offered on demand", |html| {
+            html.contains("Compare versions")
+        })
+        .await;
+        interact(&mut dom, "kr-compare", None);
+        settle(&mut dom, "identical content in both versions", |html| {
+            html.contains("No changes between these snapshots.")
+        })
+        .await;
+    }
     assert_eq!(
         read(
             &staff,
@@ -374,10 +421,23 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     open(
         &base,
         &route(View::Explorer, "staging"),
-        &["hub:arrival", "Published"],
+        &["Arrival", "Texts", "Staging"],
     )
     .await;
     server.abort();
+    let _ = server.await;
+    for (dom, expected) in [
+        (&mut review, "Check the greeting again"),
+        (&mut kept_versions, "Send to…"),
+    ] {
+        interact(dom, "kr-publish-options-trigger", None);
+        interact(dom, "kr-publish-options-menu-item-1", None);
+        let html = settle(dom, "the last successful review or version", |html| {
+            html.contains("Couldn’t refresh")
+        })
+        .await;
+        assert!(html.contains(expected), "{expected}");
+    }
 }
 
 #[tokio::test]
@@ -428,7 +488,7 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
     open(
         &base,
         &route,
-        &["Resource packs", "No releases or drafts here"],
+        &["Resource pack", "Save something in Content"],
     )
     .await;
     let created = change(
@@ -452,7 +512,7 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
     assert!(broken["summary"].is_null());
     assert_eq!(broken["diagnostics"][0]["entry"], id, "{broken}");
     let (rendered, link) = super::packs::render_draft(&broken, draft).unwrap();
-    assert!(rendered.contains("Fix draft entry"));
+    assert!(rendered.contains("href="));
     let fix = View::Entry {
         schema: "atoll.font".into(),
         version: 1,
@@ -463,7 +523,7 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
     open(
         &base,
         &fix.route(Some(n), "dev").to_string(),
-        &["port:board", "Save draft"],
+        &["Board", "Saved", "Publish 1 change"],
     )
     .await;
     change(
@@ -480,7 +540,7 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
         .output;
     assert!(checked["summary"]["bytes"].as_u64().unwrap() > 0);
     let (rendered, link) = super::packs::render_draft(&checked, draft).unwrap();
-    assert!(link.is_none() && rendered.contains("Verified preview"));
+    assert!(link.is_none() && rendered.contains("Ready to build"));
     assert_eq!(checked["edit_version"], 2);
     assert_eq!(checked["pinned"], false);
     assert_eq!(checked["profile"]["playable"], true);
@@ -496,7 +556,12 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
     open(
         &base,
         &route,
-        &["Resource packs", "Check pack", "Java 26.4.1", "Board font"],
+        &[
+            "Resource pack",
+            "Java 26.4.1",
+            "Board font",
+            "Ready to build",
+        ],
     )
     .await;
     let request = change(
@@ -524,6 +589,7 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
             .code,
         ErrorCode::NotFound
     );
+    open(&base, &route, &["Built privately", "Send to players"]).await;
     let live = change(&staff, "pack.publish", args.clone()).await;
     assert_eq!(live["manifest"], staged["manifest"]);
     let report = staff
@@ -542,10 +608,10 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
         &base,
         &route,
         &[
-            "Published downloads",
-            "Inspect published pack",
-            "Session applications",
-            "No proxy observer",
+            "Ready for players",
+            "Player downloads",
+            "No player reports are available",
+            "Download link",
         ],
     )
     .await;
@@ -597,8 +663,36 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
         .output;
     let (rendered, _) =
         super::packs::render_draft(&after, next["draft_id"].as_str().unwrap()).unwrap();
-    assert!(rendered.contains("Compared with") && rendered.contains("Modified"));
-    assert_eq!(after["summary"]["diff"]["base"], release);
-    assert!(after["summary"]["diff"]["modified"].as_u64().unwrap() > 0);
+    let diff = &after["summary"]["diff"];
+    assert_eq!(diff["base"], release);
+    let changed = diff["modified"].as_u64().unwrap();
+    assert!(changed > 0);
+    assert!(rendered.contains("Changes since the previous build"));
+    assert!(rendered.contains(&format!("{changed} changed")));
+    assert!(rendered.contains("Download size"));
+    assert!(!rendered.contains(release.as_str().unwrap()));
+
+    // Refreshing Build options must not discard the selected pack or its report.
+    use dioxus::prelude::VirtualDom;
+    use dioxus_history::{History, MemoryHistory};
+    use std::rc::Rc;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&route));
+    let mut dom = VirtualDom::new(crate::App)
+        .with_root_context(history)
+        .with_root_context(base);
+    dom.rebuild_in_place();
+    settle(&mut dom, "the published pack", |html| {
+        html.contains("Ready for players") && html.contains("No player reports are available")
+    })
+    .await;
     server.abort();
+    let _ = server.await;
+    interact(&mut dom, "kr-pack-refresh", None);
+    let stale = settle(&mut dom, "the last good pack report", |html| {
+        html.contains("Couldn’t refresh")
+    })
+    .await;
+    assert!(
+        stale.contains("Ready for players") && stale.contains("No player reports are available")
+    );
 }

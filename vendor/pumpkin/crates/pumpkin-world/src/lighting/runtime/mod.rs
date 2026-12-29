@@ -11,8 +11,9 @@ use {
     crossbeam::queue::SegQueue,
     pumpkin_config::lighting::LightingEngineConfig,
     pumpkin_data::{BlockDirection, BlockStateId},
-    rustc_hash::{FxBuildHasher, FxHashSet},
-    std::sync::Mutex,
+    pumpkin_util::math::vector2::Vector2,
+    rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet},
+    std::{collections::BTreeSet, sync::Mutex},
 };
 
 #[cfg(feature = "dynamic-light")]
@@ -31,6 +32,18 @@ const LIGHT_UPDATES_PER_PASS: i32 = 16_384;
 /// Vanilla `LightEngine.MIN_QUEUE_SIZE`, what `blockNodesToCheck` trims back to.
 #[cfg(feature = "dynamic-light")]
 const SEEN_RETAINED_CAPACITY: usize = 512;
+
+/// Sections written by a propagation pass, in packet order from the bottom of the chunk.
+/// A layer that was cleared still needs to be sent to clients holding the old light.
+#[cfg(feature = "dynamic-light")]
+#[derive(Default)]
+pub struct ChangedLightSections {
+    pub block: BTreeSet<usize>,
+    pub sky: BTreeSet<usize>,
+}
+
+#[cfg(feature = "dynamic-light")]
+pub type LightUpdates = FxHashMap<Vector2<i32>, ChangedLightSections>;
 
 /// A queued increase. Vanilla `LightEngine.QueueEntry` without the direction bits.
 #[cfg(feature = "dynamic-light")]
@@ -138,7 +151,7 @@ impl DynamicLightEngine {
 
     /// Vanilla `LightEngine.runLightUpdates`. One budgeted slice per tick so a sky
     /// refill into newly loaded chunks cannot dump the leftover onto the first `setBlock`.
-    pub fn drain_queued(&self, level: &Arc<Level>) {
+    pub fn drain_queued(&self, level: &Arc<Level>) -> LightUpdates {
         if !self.queues_empty() {
             let mut seen = self
                 .propagate_lock
@@ -165,6 +178,16 @@ impl DynamicLightEngine {
                 (&self.sky_decrease, Self::propagate_sky_light_decrease),
                 (&self.sky_increase, Self::propagate_sky_light_increase),
             );
+            // Invalidate once per affected chunk, including neighbours with no
+            // block change. Do this before the sender checks who already saw it.
+            for pos in cursor.changes.keys() {
+                if let Some(chunk) = level.loaded_chunks.get(pos) {
+                    chunk.section.invalidate_packet();
+                }
+            }
+            cursor.changes
+        } else {
+            LightUpdates::default()
         }
     }
 
@@ -194,12 +217,14 @@ impl DynamicLightEngine {
             if !ChunkCursor::write_light_at(chunk, cell, entry.level, true) {
                 return None;
             }
+            cursor.record_change(pos, cell, true);
             stored = entry.level;
         }
         (stored == entry.level).then_some((stored, state_id))
     }
 
     /// Runs `visit` for the six neighbours of `pos` that sit in a loaded chunk.
+    /// A true result records a write, including the final step of a flood at light level 1.
     ///
     /// Offset, resolve and skip stood in all four propagation loops. Vanilla treats a
     /// missing chunk as `Blocks.BEDROCK` (opaque); skipping it here means a write that
@@ -207,14 +232,17 @@ impl DynamicLightEngine {
     fn for_each_neighbor(
         cursor: &mut ChunkCursor,
         pos: &BlockPos,
-        mut visit: impl FnMut(&ChunkData, VerticalInChunk, BlockPos, BlockDirection),
+        block_light: bool,
+        mut visit: impl FnMut(&ChunkData, VerticalInChunk, BlockPos, BlockDirection) -> bool,
     ) {
         for dir in BlockDirection::all() {
             let neighbor_pos = pos.offset(dir.to_offset());
             let Some((chunk, cell)) = cursor.resolve(&neighbor_pos) else {
                 continue;
             };
-            visit(chunk, cell, neighbor_pos, dir);
+            if visit(chunk, cell, neighbor_pos, dir) {
+                cursor.record_change(&neighbor_pos, cell, block_light);
+            }
         }
     }
 

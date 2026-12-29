@@ -12,6 +12,14 @@ impl JavaClient {
         }
 
         let world = player.world();
+        if world
+            .player_policy
+            .get()
+            .is_some_and(|policy| policy.locked_slots(player) != 0)
+        {
+            player.sync_inventory_to_client();
+            return;
+        }
         let block = world.get_block(&pick_item.pos);
 
         if block.item_id == 0 {
@@ -68,6 +76,14 @@ impl JavaClient {
         pick_item: &SPickItemFromEntity,
     ) {
         let world = player.world();
+        if world
+            .player_policy
+            .get()
+            .is_some_and(|policy| policy.locked_slots(player) != 0)
+        {
+            player.sync_inventory_to_client();
+            return;
+        }
         let Some(target) = world.get_entity_or_part(pick_item.id.0) else {
             return;
         };

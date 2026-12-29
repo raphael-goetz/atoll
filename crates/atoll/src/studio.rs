@@ -1,7 +1,7 @@
 //! Studio shares the management origin. Snapshot files at startup so requests
 //! never touch the filesystem and a running index always keeps its own assets.
 
-use std::{fs, path::Path};
+use std::{collections::BTreeMap, fs, io::Read, path::Path};
 
 use atoll_types::{ApiError, ErrorCode};
 use axum::{
@@ -14,6 +14,8 @@ use axum::{
 
 #[path = "assets.rs"]
 mod assets;
+#[path = "studio_gzip.rs"]
+mod gzip;
 
 fn unavailable() -> ApiError {
     ApiError::new(
@@ -49,33 +51,113 @@ fn bundle(dir: Option<&Path>) -> Result<Vec<(String, Bytes)>, ApiError> {
         .collect()
 }
 
+#[derive(Clone)]
+struct Asset {
+    plain: Bytes,
+    gzip: Option<Bytes>,
+}
+
+impl Asset {
+    fn checked(plain: Bytes, gzip: Option<Bytes>) -> Result<Self, ApiError> {
+        // Validate the exact same bytes as the immutable URL, including
+        // the gzip trailer, without allocating a second copy of the WASM.
+        if let Some(encoded) = &gzip {
+            let mut reader = flate2::bufread::GzDecoder::new(encoded.as_ref());
+            let mut buffer = [0; 8192];
+            for chunk in plain.chunks(buffer.len()) {
+                let part = &mut buffer[..chunk.len()];
+                reader.read_exact(part).map_err(|_| unavailable())?;
+                if part != chunk {
+                    return Err(unavailable());
+                }
+            }
+            if reader.read(&mut buffer).map_err(|_| unavailable())? != 0
+                || !reader.into_inner().is_empty()
+            {
+                return Err(unavailable());
+            }
+        }
+        Ok(Self { plain, gzip })
+    }
+}
+
+// An explicit gzip preference takes precedence over a wildcard, including
+// when they arrive on separate header lines.
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    let mut wildcard = None;
+    let mut gzip = None;
+    for token in headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|line| line.to_str().ok())
+        .flat_map(|line| line.split(','))
+    {
+        let mut fields = token.split(';').map(str::trim);
+        let encoding = fields.next().unwrap_or_default();
+        let entry = if encoding.eq_ignore_ascii_case("gzip") {
+            &mut gzip
+        } else if encoding == "*" {
+            &mut wildcard
+        } else {
+            continue;
+        };
+        let allowed = fields.next().is_none_or(|parameter| {
+            let Some((key, value)) = parameter.split_once('=') else {
+                return false;
+            };
+            if !key.trim().eq_ignore_ascii_case("q") {
+                return false;
+            }
+            let value = value.trim();
+            let (whole, digits) = value.split_once('.').unwrap_or((value, ""));
+            digits.len() <= 3
+                && digits.bytes().all(|d| d.is_ascii_digit())
+                && match whole {
+                    "1" => digits.bytes().all(|d| d == b'0'),
+                    "0" => digits.bytes().any(|d| d != b'0'),
+                    _ => false,
+                }
+        }) && fields.next().is_none();
+        *entry = Some(entry.unwrap_or(true) && allowed);
+    }
+    gzip.or(wildcard).unwrap_or(false)
+}
+
 // Only the index varies by preference. Precompute the explicit choices so
 // the browser can paint the right canvas before fetching the WASM. Missing,
 // unknown and ambiguous cookies all use the default dark palette.
 #[derive(Clone)]
 struct ThemedIndex {
-    light: Bytes,
-    dark: Bytes,
-    system: Bytes,
+    light: Asset,
+    dark: Asset,
+    system: Asset,
 }
 
 impl ThemedIndex {
-    fn new(index: &[u8]) -> Result<Self, ApiError> {
-        let html = std::str::from_utf8(index).map_err(|_| unavailable())?;
+    fn new(index: &Asset) -> Result<Self, ApiError> {
+        let html = std::str::from_utf8(&index.plain).map_err(|_| unavailable())?;
+        let themed = |theme: &str| -> Result<Asset, ApiError> {
+            let plain = html.replacen("<html", &format!("<html data-theme=\"{theme}\""), 1);
+            let gzip = if index.gzip.is_some() {
+                gzip::smaller(plain.as_bytes())
+                    .map_err(|_| unavailable())?
+                    .map(Bytes::from)
+            } else {
+                None
+            };
+            Ok(Asset {
+                plain: plain.into(),
+                gzip,
+            })
+        };
         Ok(Self {
-            system: html
-                .replacen("<html", "<html data-theme=\"system\"", 1)
-                .into(),
-            light: html
-                .replacen("<html", "<html data-theme=\"light\"", 1)
-                .into(),
-            dark: html
-                .replacen("<html", "<html data-theme=\"dark\"", 1)
-                .into(),
+            system: themed("system")?,
+            light: themed("light")?,
+            dark: themed("dark")?,
         })
     }
 
-    fn select(&self, headers: &HeaderMap) -> Option<&Bytes> {
+    fn select(&self, headers: &HeaderMap) -> Option<&Asset> {
         let mut choices = headers
             .get_all(header::COOKIE)
             .iter()
@@ -105,16 +187,22 @@ pub(super) fn router(
     ))
     .map_err(|_| unavailable())?;
 
-    for (name, data) in bundle(dir)? {
-        let mime = assets::content_type(&name).ok_or_else(unavailable)?;
+    let files: BTreeMap<_, _> = bundle(dir)?.into_iter().collect();
+    for (name, plain) in files.iter().filter(|(name, _)| !name.ends_with(".gz")) {
+        let mime = assets::content_type(name).ok_or_else(unavailable)?;
+        let data = Asset::checked(plain.clone(), files.get(&format!("{name}.gz")).cloned())?;
         let mut headers = HeaderMap::new();
         let mut themes = None;
         let cache = if name == "index.html" {
-            headers.insert(header::VARY, HeaderValue::from_static("Cookie"));
+            headers.insert(
+                header::VARY,
+                HeaderValue::from_static("Cookie, Accept-Encoding"),
+            );
             themes = Some(ThemedIndex::new(&data)?);
             "no-cache"
         } else {
-            if !name.starts_with(&format!("studio-{}.", blake3::hash(&data))) {
+            headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+            if !name.starts_with(&format!("studio-{}.", blake3::hash(plain))) {
                 return Err(unavailable());
             }
             "public, max-age=31536000, immutable"
@@ -145,7 +233,16 @@ pub(super) fn router(
                 .as_ref()
                 .and_then(|index| index.select(&request))
                 .unwrap_or(&data);
-            let body = (headers.clone(), selected.clone());
+            let mut response_headers = headers.clone();
+            let bytes = if let Some(encoded) = &selected.gzip
+                && accepts_gzip(&request)
+            {
+                response_headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                encoded
+            } else {
+                &selected.plain
+            };
+            let body = (response_headers, bytes.clone());
             async move {
                 if denied {
                     StatusCode::FORBIDDEN.into_response()
@@ -162,11 +259,19 @@ pub(super) fn router(
                 "/overview",
                 "/insights",
                 "/queues",
+                "/machines",
                 "/games",
+                "/games/{key}",
                 "/chat",
                 "/players/live",
                 "/players",
                 "/support",
+                "/reports",
+                "/settings",
+                "/settings/appearance",
+                "/settings/joining",
+                "/settings/team",
+                "/settings/networks",
                 "/settings/tern",
                 "/settings/integrations",
                 "/settings/retention",

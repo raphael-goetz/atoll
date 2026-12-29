@@ -328,6 +328,18 @@ transaction. A banned player would need a linked web session, which no route
 creates yet, so they cannot appeal. See
 [appeals](../../docs/architecture/appeals.md).
 
+### `/play` and `/lobby` in game
+
+The [listener](src/session/games.rs) answers `/play`, `/lobby` and `/hub` while
+a player is on a server, and adds the first two to the command tree of every
+server. It leaves all three alone without a control plane or when the network
+sets `player_commands` to `false`, which arrives with the next survey.
+A session gets 20 of them a minute and 20 completions a second. `/play` moves a
+player as a menu does. [`/lobby`](src/session/lobby.rs) takes the fallback route
+and keeps the old world until a lobby is ready. The authority works on four lists
+of games at a time and refuses more with status 429, so a crowd in the lobby
+cannot hold up logins.
+
 ### Support in game
 
 `/support` runs in the same place, so it also works while muted or confined.
@@ -391,7 +403,9 @@ for [network sanctions](#network-sanctions).
    generation, occupancy and lease. Advance the directory revision on every
    policy or replica change.
 2. On a blocking worker, call
-   `sanctions::cluster_authority(store, network, bindings, seats, directory)`.
+   `sanctions::cluster_authority(auth.clone(), store, network, bindings, seats, directory)`.
+   Use the API's `Authenticator` so the listener that owns a player can
+   receive the menu clicks that the node delivers to `node.live`.
    Mount the returned router at the control root, replacing the plain
    sanctions router. Hold onto its `ClusterHandle`. Enroll a separate
    network-scoped server credential per listener as described above.
@@ -416,8 +430,17 @@ verified routing permissions and matchmaking facts. The host resolves
 candidate identity and capacity in its own directory, applies its current
 policy and checks managed sanctions and session ownership at the writer.
 
+Upgrade the authority and its listeners together. Before registering a
+login, the listener obtains an attempt ID from the authority. Only that
+listener can retry the registration or cancel it by ID if the answer is
+lost. The ID becomes the first session epoch. It cannot cancel a later
+visit or a move to a server. A lost migration answer is cancelled because
+its cookie can only be used once.
+
 Each listener normally reports confirmed inventory once per second in
-batches of 64. Admission stops locally after a failed authority exchange.
+batches of 64. An idle listener sends an empty inventory so that the
+authority can reconcile the seat ledger after a storage failure.
+Admission stops locally after a failed authority exchange.
 After 12 seconds without renewal the authority fences new commitments
 network-wide, retaining established sockets and their seats. An initial
 configuration can take up to 150 seconds before its first confirmed report.
@@ -560,8 +583,9 @@ Without listener dispatch, allowed signed commands pass through unchanged.
 
 Transport loss, interrupted configuration, the vanilla shutdown, full or
 timeout translations and Pumpkin's exact shutdown text `Server stopped`
-trigger fallback. A staff kick with that exact text is indistinguishable
-from [engine shutdown](../../vendor/pumpkin/crates/pumpkin-core/src/lib.rs).
+trigger fallback. In play, the arena's exact message `The match was reset or
+closed.` also triggers fallback. A staff kick with either exact message is
+indistinguishable from the corresponding server action.
 Other kicks in an attached session reach the client verbatim. Fallback tries
 at most three eligible lobbies in routing policy order, skipping failed generations.
 Each preparation gets at most three seconds or one quarter of the login
@@ -593,6 +617,12 @@ sends an immediate keepalive, checks its reply every ten seconds and updates
 the displayed position when it changes. Placement retries after one second,
 then after two, four and at most eight seconds. If a host installs an admission
 policy it must also implement `subscribe_limbo` to allow waiting without a backend.
+
+Players keep their resource packs in limbo if the client has confirmed
+every layer, including optional ones. Otherwise the proxy removes the whole
+stack on entry and retires its push IDs. When the player joins the next
+server, the proxy keeps matching layers from the bottom up and removes the
+rest before offering replacements. It clears the stack if the server has no pack.
 
 The [admission authority](../atoll-control/README.md#queue-admission-and-mode-selection)
 ranks attached tickets once per configured interval. The proxy batches their

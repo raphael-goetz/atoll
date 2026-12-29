@@ -83,6 +83,24 @@ interface types {
         signal(signal),
     }
 
+    /// The actual item name or content ID and hand slot (0–8 or 40).
+    record item-use { player: player-id, item: string, slot: u8 }
+    /// A block click may also report use of the held item.
+    record block-use { player: player-id, pos: block-pos }
+    /// Damage to health in points. The player is the victim.
+    record hit-info { player: player-id, attacker: option<player-id>, damage: f32 }
+    /// A lethal hit. The attacker is absent for hazards and departed players.
+    record down-info { player: player-id, attacker: option<player-id> }
+    /// Observations in capture order, delivered outside simulation. During
+    /// overload a lethal hit and down take priority over other players' input.
+    /// Older queued clicks and hits involving the victim are discarded.
+    variant input-event {
+        item-used(item-use),
+        block-used(block-use),
+        hit(hit-info),
+        down(down-info),
+    }
+
     /// Why the host refused a call. The match keeps running.
     enum host-error {
         /// The manifest did not request this capability or the host does not grant it.
@@ -169,7 +187,7 @@ interface kits {
     record kit-slot {
         /// Inventory slot: 0 to 8 hotbar, 9 to 35 main, 36 to 39 armor, 40 offhand.
         slot: u32,
-        /// Namespaced item ID, for example `minecraft:iron_sword`.
+        /// Vanilla item such as `minecraft:iron_sword` or a released content ID.
         item: string,
         /// Stack size from 1 to 99.
         count: u32,
@@ -178,6 +196,8 @@ interface kits {
     /// Replace a player's inventory with a kit at the next tick boundary.
     /// Slots must be distinct.
     equip: func(player: player-id, kit: string, slots: list<kit-slot>) -> result<_, host-error>;
+    /// Look up an optional item by release key. Absent without that content.
+    released-item: func(key: string) -> result<option<string>, host-error>;
 }
 
 /// Capability `stats`: per-player statistics, committed with the round's result.
@@ -213,6 +233,10 @@ interface results {
     /// Commit the result of the current round. Allowed once per round; the host
     /// writes it together with the round's statistics when the round ends.
     commit: func(outcome: round-result) -> result<_, host-error>;
+
+    /// Commit a winning team label even if a player has the same name.
+    /// Requires a winner and shares the same one-result limit as commit.
+    commit-team: func(outcome: round-result) -> result<_, host-error>;
 }
 
 /// Capability `figures`: NPCs and holograms of the release on this match's map.
@@ -235,6 +259,166 @@ interface secrets {
     /// Only names in both the game manifest and the server template are available.
     /// All other names give the same answer: denied.
     read: func(name: string) -> result<string, host-error>;
+}
+
+/// None for the audience means the match. None for the position means at each listener.
+interface sounds {
+    use types.{player-id, vec3, host-error};
+    enum category { master, music, %record, weather, block, hostile, neutral, player, ambient, voice }
+    /// Vanilla sound event or published key. Volume 0–4 and pitch 0.5–2.
+    record sound {
+        name: string,
+        at: option<vec3>,
+        volume: f32,
+        pitch: f32,
+        channel: category,
+    }
+    play: func(viewer: option<player-id>, clip: sound) -> result<_, host-error>;
+    /// Each omitted filter matches any value owned by this game.
+    stop: func(viewer: option<player-id>, name: option<string>, channel: option<category>) -> result<_, host-error>;
+}
+
+/// Omit the viewer to reach the match. A scene has priority over titles.
+interface screen {
+    use types.{player-id, host-error};
+    enum bar-color { pink, blue, red, green, yellow, purple, white }
+    /// Times are ticks. Each fade can last up to 1200, the hold up to 12000.
+    record title-card { text: string, subtitle: string, fade-in: u32, stay: u32, fade-out: u32 }
+    /// Progress is a fraction from zero to one.
+    record bar { text: string, color: bar-color, progress: f32 }
+    /// None releases the game's title.
+    title: func(viewer: option<player-id>, card: option<title-card>) -> result<_, host-error>;
+    /// Borrow the title for a released HUD key for 1–200 ticks. Viewers
+    /// without its pack or with pictures disabled see the fallback line.
+    picture: func(viewer: option<player-id>, hud: string, fallback: string, ticks: u32) -> result<_, host-error>;
+    /// An empty string releases the action bar.
+    action-bar: func(viewer: option<player-id>, text: string) -> result<_, host-error>;
+    /// Slots 0 through 3 are independent. None removes the bar.
+    boss-bar: func(viewer: option<player-id>, slot: u8, value: option<bar>) -> result<_, host-error>;
+}
+
+interface particles {
+    use types.{player-id, vec3, host-error};
+    /// RGB dust, 0x000000–0xffffff. Spread is 0–8 blocks. Use 1–32
+    /// samples in total, either at one point or along a line up to 128 blocks.
+    record dust { start: vec3, end: option<vec3>, count: u16, spread: f32, color: u32 }
+    show: func(viewer: option<player-id>, cloud: dust) -> result<_, host-error>;
+}
+
+interface condition {
+    use types.{player-id, vec3, host-error};
+    enum status { darkness, blindness, slowness, speed, invisibility, strength, weakness, regeneration, jump-boost, resistance, night-vision }
+    /// Two points per heart. Maximum is 1–1024. Set current above zero
+    /// and at most the maximum. Use combat interception for lethal hits.
+    record vitality { current: f32, maximum: f32 }
+    /// Use level 1–10 and up to 72000 ticks. Zero ticks removes the effect.
+    effect: func(player: player-id, kind: status, ticks: u32, level: u8) -> result<_, host-error>;
+    health: func(player: player-id) -> result<vitality, host-error>;
+    set-health: func(player: player-id, value: vitality) -> result<_, host-error>;
+    /// Restore a positive amount up to 1024 points, capped at maximum health.
+    heal: func(player: player-id, amount: f32) -> result<_, host-error>;
+    /// Set velocity in blocks per tick, from -3.9 to 3.9 on each axis.
+    push: func(player: player-id, velocity: vec3) -> result<_, host-error>;
+    /// Freeze movement until false or cleanup.
+    hold: func(player: player-id, still: bool) -> result<_, host-error>;
+}
+
+/// The subject and any named viewer must be different players in this match.
+interface visibility {
+    use types.{player-id, host-error};
+    /// None hides the body from everyone. Global and individual hides are independent.
+    hide: func(player: player-id, viewer: option<player-id>, hidden: bool) -> result<_, host-error>;
+    glow: func(player: player-id, viewer: player-id, glowing: bool) -> result<_, host-error>;
+}
+
+interface combat {
+    use types.{player-id, host-error};
+    /// Sides 0 through 15. Unassigned players are on side zero.
+    side: func(player: player-id, team: u8) -> result<_, host-error>;
+    /// A directional rule from attacking side to defending side. Initially true.
+    allow: func(%from: u8, to: u8, damage: bool) -> result<_, host-error>;
+    /// Also requires events and watching. Wait for watch or revive after a lethal hit.
+    intercept: func(enabled: bool) -> result<_, host-error>;
+}
+
+/// Optional export. The host delivers these only with the events grant.
+interface events {
+    use types.{input-event};
+    on-input: func(input: input-event);
+}
+
+interface watching {
+    use types.{player-id, vec3, host-error};
+    /// Change to a hidden spectator. False returns to the saved location.
+    watch: func(player: player-id, enabled: bool) -> result<_, host-error>;
+    /// Resume play with full health at this destination.
+    revive: func(player: player-id, at: vec3) -> result<_, host-error>;
+}
+
+interface world-view {
+    use types.{player-id, block-pos, vec3, host-error};
+    /// Read a loaded block. Unknown terrain gives invalid-argument.
+    block: func(pos: block-pos) -> result<u32, host-error>;
+    /// Resolve a vanilla state such as `minecraft:candle[candles=3,lit=true]`.
+    state: func(name: string) -> result<u32, host-error>;
+    /// Unit vector in the direction the player faces.
+    look: func(player: player-id) -> result<vec3, host-error>;
+    /// Sneaking, sprinting and the main-hand swing counter at the last
+    /// boundary. A simulation without motion samples returns none.
+    motion: func(player: player-id) -> result<option<tuple<bool, bool, u32>>, host-error>;
+    /// Clear ray of at most 32 blocks. Both endpoints must be passable.
+    line-clear: func(start: vec3, end: vec3) -> result<bool, host-error>;
+    /// Whether a moving arrow crossed a sphere this tick (radius 0..2).
+    arrow-crossed: func(centre: vec3, radius: f64) -> result<bool, host-error>;
+    /// Farthest clear point up to 32 blocks ahead. The standing player's
+    /// body must fit. Unloaded terrain stops the search. No floor is required.
+    free-way: func(start: vec3, direction: vec3, distance: f64) -> result<vec3, host-error>;
+}
+
+interface items {
+    use types.{player-id, host-error};
+    /// Prevent moving or dropping a slot in the kit layout, 0–40.
+    lock: func(player: player-id, slot: u8, locked: bool) -> result<_, host-error>;
+    /// Name a vanilla item or released content ID. Use up to 72000 ticks or zero to clear.
+    cooldown: func(player: player-id, item: string, ticks: u32) -> result<_, host-error>;
+}
+
+interface props {
+    use types.{player-id, vec3, host-error};
+    enum transform { head, fixed }
+    record body {
+        item: string,
+        at: vec3,
+        yaw: f32,
+        pitch: f32,
+        scale: f32,
+        full-bright: bool,
+        transform: transform,
+    }
+    /// Replace slot 0–31 with a vanilla item or a release content ID.
+    /// No viewer means the match. Scale is 0.1–8, angles are in degrees.
+    show: func(slot: u8, viewer: option<player-id>, value: body) -> result<_, host-error>;
+    /// Move on the client in 0–59 ticks. Zero snaps to the destination.
+    glide: func(slot: u8, to: vec3, yaw: f32, pitch: f32, ticks: u8) -> result<_, host-error>;
+    /// Removing an empty slot is harmless.
+    remove: func(slot: u8) -> result<_, host-error>;
+}
+
+interface rules {
+    use types.{vec3, host-error};
+    enum weather { clear, rain, thunder }
+    record restrictions {
+        no-hunger: bool,
+        no-healing: bool,
+        no-drops: bool,
+        no-breaking: bool,
+        no-placing: bool,
+    }
+    restrict: func(limits: restrictions) -> result<_, host-error>;
+    /// Fix the time (0–23999) and weather for this match.
+    sky: func(time: u32, climate: weather) -> result<_, host-error>;
+    /// A visual flash only. No damage, fire or terrain changes.
+    lightning: func(at: vec3) -> result<_, host-error>;
 }
 
 /// Lifecycle callbacks exported by every game, called in match order.
@@ -277,5 +461,21 @@ world game {
     import results;
     import figures;
     import secrets;
+    import sounds;
+    import screen;
+    import particles;
+    import condition;
+    import visibility;
+    import combat;
+    import watching;
+    import world-view;
+    import items;
+    import props;
+    import rules;
     export callbacks;
+}
+
+world interactive-game {
+    include game;
+    export events;
 }

@@ -2,11 +2,32 @@
 //! The client already owns CSRF, confirmation headers and retry identities.
 
 use atoll_client::Client;
-use atoll_types::{ApiError, CallRequest, ErrorCode, Impact, Page, Plan};
+use atoll_types::{ApiError, CallRequest, Cursor, ErrorCode, Impact, Page, Plan};
 use dioxus::prelude::ReadableExt;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Cms;
+
+/// One page serves both publication attribution and change ordering.
+#[derive(Deserialize, Clone, PartialEq)]
+pub(super) struct Evidence {
+    pub action: String,
+    pub target: String,
+    pub sequence: u64,
+    pub after: String,
+    pub actor: Value,
+    pub at: String,
+}
+
+// Draft IDs are strings and manifests contain integer numbers only. Sorting
+// the keys produces the same compact bytes as the audit writer.
+pub(super) fn evidence_key(value: &mut Value) -> String {
+    value.sort_all_objects();
+    blake3::hash(value.to_string().as_bytes())
+        .to_hex()
+        .to_string()
+}
 
 pub(crate) async fn collect(
     client: &Client,
@@ -16,29 +37,34 @@ pub(crate) async fn collect(
     if input.get("limit").is_none() {
         input["limit"] = json!(32);
     }
-    let mut call = CallRequest {
-        input,
-        ..CallRequest::default()
-    };
-    let mut rows = Vec::new();
-    loop {
-        let response = client.invoke::<Page<Value>>(name, &call).await?;
-        rows.extend(response.output.items);
-        let Some(next) = response.next_cursor else {
-            return Ok(rows);
-        };
-        if call.cursor.as_ref() == Some(&next) {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                "The list changed. Refresh and try again.",
-            ));
-        }
-        // Sparse filters may yield an empty page with a valid continuation.
-        call.cursor = Some(next);
-    }
+    crate::control::collect_pages(input, async |call| {
+        let response = client.invoke::<Page<Value>>(name, call).await?;
+        Ok(Page {
+            items: response.output.items,
+            next_cursor: response.next_cursor,
+        })
+    })
+    .await
 }
 
 impl Cms {
+    pub(super) async fn audit(self, cursor: Option<Cursor>) -> Result<Page<Evidence>, ApiError> {
+        let request = CallRequest {
+            input: json!({"limit":32}),
+            cursor,
+            ..CallRequest::default()
+        };
+        let response = self.result(
+            (self.session.client)()
+                .invoke::<Page<Evidence>>("kraken.history.audit", &request)
+                .await,
+        )?;
+        Ok(Page {
+            items: response.output.items,
+            next_cursor: response.next_cursor,
+        })
+    }
+
     pub(super) fn can(self, name: &str) -> bool {
         let name = format!("kraken.{name}");
         self.session.catalog.read().iter().any(|op| op.name == name)
@@ -151,20 +177,5 @@ impl Cms {
     pub(super) async fn write(self, name: &str, input: Value) -> Result<Value, ApiError> {
         let plan = self.plan(name, input.clone()).await?;
         self.save(name, input, plan).await
-    }
-
-    pub(super) async fn patch(
-        self,
-        input: Value,
-        expected_head: Option<u64>,
-    ) -> Result<Value, ApiError> {
-        let plan = self.plan("draft.patch", input.clone()).await?;
-        if plan.impact.changes["source"]["revision"].as_u64() != expected_head {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                "The entry changed. Compare the latest values before saving.",
-            ));
-        }
-        self.save("draft.patch", input, plan).await
     }
 }

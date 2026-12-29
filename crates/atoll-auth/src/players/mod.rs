@@ -10,6 +10,7 @@
 //!
 //! | Operation | Grant | Input |
 //! |---|---|---|
+//! | `player.list` | `players.read` | Optional name `prefix`, `limit` and `cursor` for retained visits, or one `reference` |
 //! | `player.lookup` | `players.read` | Current `name`, returns only a [PlayerRef] |
 //! | `player.resolve` | `players.identity` | One of `name`, `reference` or `player` (UUID) |
 //! | `player.history` | `players.identity` | `reference` |
@@ -41,13 +42,19 @@
 
 pub mod console;
 pub mod discord;
+mod door;
 pub mod game;
 mod insights;
 mod links;
+mod list;
 pub mod menus;
 mod operations;
+pub mod play;
 pub mod privacy;
 mod sessions;
+pub(crate) mod visits;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_ops::{
     Context, Mode, Principal, PrincipalKind, Risk,
@@ -66,15 +73,20 @@ use crate::{Authenticator, audit, conflict, invalid};
 
 use links::Pending;
 pub use links::{ExternalVerifier, LinkDecision, LinkedSession, VerifiedExternal};
+pub(crate) use links::{has_character, unlink_staff};
 pub(super) fn register(
     registry: &mut atoll_ops::Registry,
 ) -> Result<(), atoll_ops::RegistrationError> {
     operations::register(registry)?;
     console::register(registry)?;
     discord::register(registry)?;
+    door::register(registry)?;
     menus::register(registry)
 }
-pub use sessions::{PlayerSession, PresenceComponent, recover_edge_sessions, with_current_session};
+pub use door::{Arrival, Refusal};
+pub use sessions::{
+    LoginAttempt, PlayerSession, PresenceComponent, recover_edge_sessions, with_current_session,
+};
 
 /// Storage identity. A native Minecraft UUID is unique within one network.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -90,10 +102,27 @@ struct PlayerRecord {
     reference: PlayerRef,
     profile: Profile,
     history: IdentityHistory,
+    /// First visits belong to this player, across restarts and replicas.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    arrival_scenes: BTreeSet<atoll_types::ContentId>,
     /// An erased player came back under the reference a restriction had held.
     /// Older text may use names that this record no longer has.
     #[serde(default)]
     resumed: bool,
+    /// Somebody else has the name in `profile` now. This person keeps it for
+    /// display, marked as former, until they return under their new one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    former_name: bool,
+}
+
+// Keep the receipt on the open row only. Earlier installations stored a bare
+// Session here, and a login (even on the same proxy) carries no receipt.
+#[derive(Clone, Serialize, Deserialize)]
+struct LiveSession {
+    #[serde(flatten)]
+    session: Session,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transferred_from: Option<atoll_types::players::SessionEpoch>,
 }
 
 // Declare every player table here. The privacy inventory is generated from
@@ -112,15 +141,25 @@ macro_rules! player_tables {
 player_tables! {
     PROFILES: Subject => PlayerRecord = "profiles";
     NAMES: (NetworkId, String) => PlayerId = "names";
+    // Those who lost their name and have not returned since, see `former_key`.
+    FORMER: (NetworkId, String) => PlayerId = "former_names";
     REFERENCES: (NetworkId, PlayerRef) => PlayerId = "references";
-    LIVE: Subject => Session = "live";
+    LIVE: Subject => LiveSession = "live";
     SESSIONS: Subject => Vec<Session> = "sessions";
+    // Everybody with a retained visit, newest first, and where each one is.
+    RECENT: (NetworkId, visits::Slot) => visits::Recent = "recent";
+    VISITS: Subject => visits::Slot = "visits";
     LINKS: Subject => Vec<AccountLink> = "links";
     EXTERNAL: (NetworkId, ExternalAccount) => PlayerId = "external";
     STAFF_LINKS: AccountId => (Subject, LinkId) = "accounts";
     LINKED_SESSIONS: Subject => Vec<links::Grant> = "linked_sessions";
     PENDING: Subject => Pending = "pending";
     DISCORD_CODES: Subject => discord::Code = "discord_codes";
+    // Invited names in lower case, until their person joins. Then the account.
+    INVITED: (NetworkId, String) => door::Invitation = "invited";
+    GUESTS: (NetworkId, PlayerId) => door::Invitation = "guests";
+    // Whose current visit ends because the network no longer lets them in.
+    SENT_HOME: (NetworkId, PlayerId) => () = "sent_home";
 }
 
 fn missing() -> ApiError {
@@ -139,6 +178,10 @@ impl atoll_ops::social::Directory for crate::Service {
     ) -> Result<bool, ApiError> {
         Ok(tx.get(REFERENCES, &(network, player))?.is_some())
     }
+
+    fn visibility_changed(tx: &mut WriteTx, network: NetworkId) -> Result<(), ApiError> {
+        console::changed(tx, network)
+    }
 }
 
 impl atoll_ops::social::PlayerReferences for crate::Authenticator {
@@ -146,6 +189,25 @@ impl atoll_ops::social::PlayerReferences for crate::Authenticator {
         Ok(self
             .store
             .read(|tx| Ok(tx.get(REFERENCES, &(network, player))?.is_some()))?)
+    }
+
+    fn live_session(
+        &self,
+        network: NetworkId,
+        player: PlayerRef,
+        epoch: atoll_types::players::SessionEpoch,
+    ) -> Result<Option<atoll_types::players::SessionEpoch>, ApiError> {
+        Ok(self.store.read(|tx| {
+            let Some(row) = tx.get(REFERENCES, &(network, player))? else {
+                return Ok(None);
+            };
+            let player = row.value;
+            Ok(tx
+                .get(LIVE, &Subject { network, player })?
+                .map(|row| row.value)
+                .filter(|live| live.session.epoch == epoch || live.transferred_from == Some(epoch))
+                .map(|live| live.session.epoch))
+        })?)
     }
 
     fn names(
@@ -162,6 +224,35 @@ impl atoll_ops::social::PlayerReferences for crate::Authenticator {
             Ok(profile
                 .filter(|row| !row.value.resumed)
                 .map(|row| row.value.names()))
+        })?)
+    }
+
+    fn concealed(
+        &self,
+        network: NetworkId,
+        people: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, atoll_control::ConcealedPlayer>, ApiError> {
+        Ok(self.store.read(|tx| {
+            let mut hidden = BTreeMap::new();
+            for person in people {
+                let player = match person.parse() {
+                    Ok(player) => Some(player),
+                    Err(_) => tx
+                        .get(NAMES, &(network, person.to_ascii_lowercase()))?
+                        .map(|row| row.value),
+                };
+                let Some(player) = player else { continue };
+                if let Some(row) = tx.get(PROFILES, &Subject { network, player })?
+                    && !row.value.visible(tx, network)?
+                {
+                    let names = row.value.names();
+                    hidden.insert(
+                        person.clone(),
+                        atoll_control::ConcealedPlayer { player, names },
+                    );
+                }
+            }
+            Ok(hidden)
         })?)
     }
 }
@@ -186,6 +277,13 @@ fn resolve(
 }
 
 impl PlayerRecord {
+    // Staff may see offline players, but a concealed person stays out of the
+    // live directory, the list, their counts and their live events. An exact
+    // name still answers staff who have to act, see `operations::Lookup`.
+    fn visible(&self, tx: &impl ReadTransaction, network: NetworkId) -> Result<bool, ApiError> {
+        Ok(!atoll_social::concealed(tx, network, self.reference)?)
+    }
+
     /// Every retained name, including the current one.
     fn names(self) -> Vec<String> {
         let mut names: Vec<_> = self.history.names.into_iter().map(|p| p.value).collect();
@@ -205,13 +303,13 @@ pub(crate) fn known_names(
 
 fn observe<T: Eq>(periods: &mut Vec<Period<T>>, value: T, now: Timestamp) -> Result<(), ApiError> {
     if let Some(previous) = periods.last_mut() {
-        if previous.value == value {
+        if previous.value == value && previous.valid_until.is_none() {
             return Ok(());
         }
         if now < previous.valid_from {
             return Err(conflict("Profile observation predates current identity"));
         }
-        previous.valid_until = Some(now);
+        previous.valid_until.get_or_insert(now);
     }
     periods.push(Period {
         value,
@@ -219,6 +317,36 @@ fn observe<T: Eq>(periods: &mut Vec<Period<T>>, value: T, now: Timestamp) -> Res
         valid_until: None,
     });
     Ok(())
+}
+
+// Sorts with the names, so a search for the beginning of a name finds it too.
+fn former_key(subject: Subject, name: &str) -> (NetworkId, String) {
+    let name = name.to_ascii_lowercase();
+    (subject.network, format!("{name} {}", subject.player))
+}
+
+/// Mojang issues random identifiers and says at each login who has a name now.
+/// An installation without that check derives the identifier from the name, so
+/// there a second person with the same name proves nothing.
+fn verified(player: PlayerId) -> bool {
+    player.0.get_version_num() == 4
+}
+
+/// The name went to somebody else. Everything about this person hangs on their
+/// identifier and stays with them.
+fn lose_name(tx: &mut WriteTx, subject: Subject, now: Timestamp) -> Result<(), ApiError> {
+    let Some(row) = tx.get(PROFILES, &subject)? else {
+        return Ok(());
+    };
+    let mut record = row.value;
+    record.former_name = true;
+    if let Some(period) = record.history.names.last_mut() {
+        period.valid_until.get_or_insert(now.max(period.valid_from));
+    }
+    let key = former_key(subject, &record.profile.name);
+    tx.put(FORMER, &key, &subject.player, None)?;
+    tx.put(PROFILES, &subject, &record, Some(row.version))?;
+    self::record(tx, subject, "player.profile")
 }
 
 fn upsert(
@@ -244,11 +372,14 @@ fn upsert(
     let key = (network, profile.name.to_ascii_lowercase());
     let mut record = if let Some(row) = tx.get(PROFILES, &subject)? {
         let old = row.value;
-        if old.profile == profile {
+        if old.profile == profile && !old.former_name {
             return Ok(());
         }
         let previous = (network, old.profile.name.to_ascii_lowercase());
-        if previous != key {
+        if old.former_name {
+            // The row under the old name belongs to its new owner.
+            tx.delete(FORMER, &former_key(subject, &old.profile.name), None)?;
+        } else if previous != key {
             tx.delete(NAMES, &previous, None)?;
         }
         old
@@ -280,18 +411,24 @@ fn upsert(
             reference,
             profile: profile.clone(),
             history: IdentityHistory::default(),
+            arrival_scenes: Default::default(),
             resumed: held.is_some(),
+            former_name: false,
         }
     };
-    if tx
-        .get(NAMES, &key)?
-        .is_some_and(|row| row.value != subject.player)
+    if let Some(row) = tx.get(NAMES, &key)?
+        && row.value != subject.player
     {
-        return Err(conflict("Current player name already in use"));
+        if !verified(subject.player) {
+            return Err(conflict("Current player name already in use"));
+        }
+        let player = row.value;
+        lose_name(tx, Subject { network, player }, now)?;
     }
     observe(&mut record.history.names, profile.name.clone(), now)?;
     observe(&mut record.history.skins, profile.skin.clone(), now)?;
     record.profile = profile;
+    record.former_name = false;
     tx.put(NAMES, &key, &subject.player, None)?;
     tx.put(PROFILES, &subject, &record, None)?;
     Ok(())
@@ -351,7 +488,11 @@ fn record(tx: &mut WriteTx, subject: Subject, operation: &'static str) -> Result
     if matches!(
         operation,
         "player.login" | "player.transfer" | "player.disconnect"
-    ) {
+    ) && let Some(row) = tx.get(PROFILES, &subject)?
+        && row.value.visible(tx, subject.network)?
+    {
+        // An event about a concealed person would tell every reader of the
+        // directory that somebody came, moved or left whom they cannot see.
         console::changed(tx, subject.network)?;
     }
     Ok(())

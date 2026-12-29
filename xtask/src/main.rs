@@ -3,6 +3,7 @@
 mod dist;
 mod docs;
 mod games;
+mod ghost_look;
 mod inventory;
 #[cfg(test)]
 mod packaging;
@@ -34,6 +35,16 @@ fn main() -> Result<()> {
         ["games"] => {
             games::build(root)?;
         }
+        ["ghost-look", rest @ ..] => ghost_look::run(root, rest)?,
+        ["site", rest @ ..] => {
+            // Keep Dioxus out of the token generator's build graph, as for the gallery.
+            let status = Command::new(env!("CARGO"))
+                .args(["run", "--locked", "-p", "atoll-site", "--"])
+                .args(rest)
+                .status()
+                .context("running the static site renderer")?;
+            ensure!(status.success(), "site renderer exited with {status}");
+        }
         ["ui-gallery"] => {
             // Only the examples depend on atoll-ui. The token generator must
             // still build when the stylesheet embedded by atoll-ui is missing.
@@ -59,7 +70,7 @@ fn main() -> Result<()> {
         ["tokens"] => tokens::run(&root.join("design"), false)?,
         ["tokens", "--check"] => tokens::run(&root.join("design"), true)?,
         _ => bail!(
-            "usage: cargo xtask <tokens [--check] | ui-gallery | studio | games | dist [--target TRIPLE] [--out DIR] [--max-glibc X.Y] | docs | wasm-traces | bench [options] | --version>"
+            "usage: cargo xtask <tokens [--check] | ui-gallery | site [--single FILE | --publish FILE] | studio | games | ghost-look [--sounds | --sheet DIR] | dist [--target TRIPLE] [--out DIR] [--max-glibc X.Y] | docs | wasm-traces | bench [options] | --version>"
         ),
     }
     Ok(())

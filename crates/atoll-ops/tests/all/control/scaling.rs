@@ -45,6 +45,98 @@ async fn cold(host: &Host, f: &Fixture) {
     assert_eq!(f.node.poll(host).await["assignments"], json!([]));
 }
 
+// Two steady replicas fit, as does one steady replica and one startup.
+// Simultaneous cold starts would need 1,024 MiB.
+async fn cold_pair(host: &Host, failed: bool) -> Fixture {
+    let f = Fixture::with_replicas(host, json!({"players": 4}), "lobby", 2).await;
+    let op = host.operator();
+    let snapshot = f.node.poll(host).await;
+    for (index, a) in snapshot["assignments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        if failed && index == 0 {
+            f.node.report(host, a, "failed").await;
+        } else {
+            let mut stop = f.group.clone();
+            stop["instance_id"] = a["id"].clone();
+            stop["generation"] = a["generation"].clone();
+            op.change("instance.stop", stop).await;
+            f.node.report(host, a, "stopped").await;
+        }
+    }
+    op.change(
+        "node.resources.set",
+        json!({
+            "network_id": f.network, "node_id": f.node.id,
+            "capacity": {"cpu_millis": 1000, "memory_mib": 768},
+            "headroom": {"cpu_millis": 0, "memory_mib": 0}
+        }),
+    )
+    .await;
+    f
+}
+
+#[tokio::test]
+async fn only_automatic_recovery_starts_a_cold_group_in_batches() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = cold_pair(&host, false).await;
+    let op = host.operator();
+    for (name, input) in [
+        ("group.scale", f.scale(2)),
+        ("group.reconcile", f.group.clone()),
+    ] {
+        let review = op.plan(name, &input).await;
+        let error = op.apply(name, input, &review).await.unwrap_err();
+        assert!(atoll_control::is_placement_shortage(&error), "{error:?}");
+        assert!(!atoll_ops::is_stale_plan(&error));
+        assert_eq!(f.node.poll(&host).await["assignments"], json!([]));
+    }
+
+    // Both the pass that makes progress and the pass waiting for readiness
+    // report the shortage, without requesting the first generation twice.
+    let racing = op.plan("group.reconcile", &f.group).await;
+    let id: atoll_types::GroupId = serde_json::from_value(f.group["group_id"].clone()).unwrap();
+    for _ in 0..2 {
+        let errors = run_once(&host.store, Timestamp::now()).unwrap();
+        assert!(errors[&id].message.contains("256 MiB of memory left"));
+        let snapshot = f.node.poll(&host).await;
+        let batch = snapshot["assignments"].as_array().unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0]["generation"], 2);
+    }
+    // The local supervisor can lose this race to the controller. It must
+    // inspect the new assignments instead of treating it as a failed boot.
+    let stale = op
+        .apply("group.reconcile", f.group.clone(), &racing)
+        .await
+        .unwrap_err();
+    assert!(atoll_ops::is_stale_plan(&stale), "{stale:?}");
+    f.ready_replica(&host).await;
+    tick(&host, Timestamp::now());
+    let snapshot = f.node.poll(&host).await;
+    let batch = snapshot["assignments"].as_array().unwrap();
+    assert_eq!(batch.len(), 2);
+    assert!(batch.iter().all(|a| a["generation"] == 2));
+    assert_eq!(batch.iter().filter(|a| a["phase"] == "ready").count(), 1);
+}
+
+#[tokio::test]
+async fn a_partial_batch_cannot_bypass_failure_quarantine() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = cold_pair(&host, true).await;
+    let errors = run_once(&host.store, Timestamp::now()).unwrap();
+    let error = errors.values().next().unwrap();
+    assert!(error.message.contains("256 MiB of memory left"));
+    assert!(error.message.contains("Failed generation"));
+    assert!(!atoll_control::is_placement_shortage(error));
+    assert_eq!(f.node.poll(&host).await["assignments"], json!([]));
+}
+
 #[tokio::test]
 async fn an_old_development_group_cannot_restart_or_stall_a_production_node() {
     const DESIRED: Table<NetworkId, Value> = Table::new("control.desired", 1);
@@ -169,6 +261,61 @@ async fn dev_expiry_releases_capacity_and_survives_reconciliation_and_restart() 
 }
 
 #[tokio::test]
+async fn placement_explains_three_nodes_and_checks_the_network_first() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 0).await;
+    let op = host.operator();
+    let cpu = FakeNode::register(&host, f.network, "compute").await;
+    let memory = FakeNode::register(&host, f.network, "storage").await;
+    for (node, cpu_millis, memory_mib) in [(&cpu, 200, 4096), (&memory, 1000, 384)] {
+        op.change(
+            "node.resources.set",
+            json!({
+                "network_id": f.network, "node_id": node.id,
+                "capacity": {"cpu_millis": cpu_millis, "memory_mib": memory_mib},
+                "headroom": {"cpu_millis": 0, "memory_mib": 0}
+            }),
+        )
+        .await;
+        node.inventory(&host, json!({})).await;
+    }
+    let mut cordon = f.node.reference();
+    cordon["cordoned"] = json!(true);
+    op.change("node.cordon", cordon).await;
+    let input = f.scale(1);
+    let blocked = async || {
+        let plan = op.plan("group.scale", &input).await;
+        op.apply("group.scale", input.clone(), &plan)
+            .await
+            .unwrap_err()
+            .message
+    };
+    let message = blocked().await;
+    assert!(message.starts_with("Placement blocked:"));
+    for part in [
+        "node \"compute\" has 200 thousandths of a CPU left",
+        "node \"storage\" has 384 MiB of memory left",
+        "node \"local\" is cordoned",
+        "node.resources.set",
+    ] {
+        assert!(message.contains(part), "{message}");
+    }
+    op.change(
+        "network.resources.set",
+        json!({
+            "network_id": f.network, "budget": {"cpu_millis": 1000, "memory_mib": 600},
+            "headroom": {"cpu_millis": 0, "memory_mib": 128}
+        }),
+    )
+    .await;
+    let message = blocked().await;
+    assert!(message.starts_with("Placement blocked: this network has 472 MiB of memory left"));
+    assert!(message.contains("needs 512 MiB") && message.contains("network.resources.set"));
+    assert!(!message.contains("node \""));
+}
+
+#[tokio::test]
 async fn dev_placement_never_borrows_a_production_hosts_spare_budget() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
@@ -283,6 +430,106 @@ async fn calling_a_production_environment_dev_does_not_enable_development() {
             .field_paths(),
         ["environment"]
     );
+}
+
+#[tokio::test]
+async fn an_admission_queue_keeps_its_player_counter() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_capacity(&host, json!({"players":20,"custom":{"teams":4}})).await;
+    cold(&host, &f).await;
+    let op = host.operator();
+    let mut replacement = policy(&f, 0);
+    replacement["counter"]["unit"] = json!("teams");
+    op.preview("group.scaling.set", replacement.clone())
+        .await
+        .unwrap();
+    op.change(
+        "queue.settings.set",
+        json!({
+            "network_id": f.network, "expected_revision":0,
+            "policy":{"lobby":f.group["group_id"],"capacity":8}
+        }),
+    )
+    .await;
+    assert_eq!(
+        op.preview("group.scaling.set", replacement)
+            .await
+            .unwrap_err()
+            .field_paths(),
+        ["counter.unit"]
+    );
+    assert_eq!(plan(&host, &f).await["forecast"]["unit"], "players");
+}
+
+#[tokio::test]
+async fn queued_matches_get_another_arena_when_the_runtime_has_fewer_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_distro(&host, json!({"players":20,"matches":8}), "arena").await;
+    f.ready_replica(&host).await;
+    let snapshot = f.node.poll(&host).await;
+    let mut heartbeat = f.node.ready_heartbeat(&snapshot);
+    let runtime = &mut heartbeat["instances"][0]["runtime"];
+    runtime["capabilities"] = json!(["java", "velocity", atoll_control::ARENA_CAPABILITY]);
+    let matches: Vec<_> = (1..=4)
+        .map(|id| json!({"id":id,"map":"empty","revision":1,"state":"running","resets":0,"players":0}))
+        .collect();
+    runtime["arena"] = json!({"capacity":4, "matches":matches});
+    f.node
+        .client(&host)
+        .change(control::NODE_HEARTBEAT, heartbeat)
+        .await;
+    let mut scaling = policy(&f, 0);
+    scaling["counter"]["unit"] = json!("matches");
+    host.operator().change("group.scaling.set", scaling).await;
+    assert_eq!(plan(&host, &f).await["plan"]["target"], 1);
+    demand(
+        &host,
+        &f,
+        BTreeMap::from([(
+            ReservationId::generate(),
+            DemandTicket {
+                unit: "matches".into(),
+                units: 1,
+                stage: DemandStage::Queued,
+                expires_at: later(Timestamp::now(), 60),
+            },
+        )]),
+    );
+    let view = plan(&host, &f).await;
+    assert_eq!(view["forecast"]["occupied"], 4);
+    assert_eq!(view["forecast"]["queued"], 1);
+    assert_eq!(view["plan"]["target"], 2);
+    tick(&host, Timestamp::now());
+    assert_eq!(plan(&host, &f).await["forecast"]["starting"], 1);
+}
+
+#[tokio::test]
+async fn placement_drops_demand_that_expired_between_selection_and_the_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    cold(&host, &f).await;
+    let expires_at = Timestamp::now();
+    let selected_at = expires_at.checked_sub(Duration::from_millis(1)).unwrap();
+    demand(
+        &host,
+        &f,
+        BTreeMap::from([(
+            ReservationId::generate(),
+            DemandTicket {
+                unit: "players".into(),
+                units: 20,
+                stage: DemandStage::Reserved,
+                expires_at,
+            },
+        )]),
+    );
+    // The pass began with enough demand for one replica. By the time the
+    // writer runs, the ticket is no longer a reason to start one.
+    tick(&host, selected_at);
+    assert_eq!(f.node.poll(&host).await["assignments"], json!([]));
 }
 
 #[tokio::test]

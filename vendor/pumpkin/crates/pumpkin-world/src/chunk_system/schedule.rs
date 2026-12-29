@@ -1154,7 +1154,7 @@ impl GenerationSchedule {
         if let Err(tokio::sync::mpsc::error::SendError(WriteRequest::Chunks(chunks))) =
             self.io_write.blocking_send(WriteRequest::Chunks(chunks))
         {
-            super::worker_logic::release_chunk_writes(
+            super::worker_logic::fail_chunk_writes(
                 &self.io_lock,
                 chunks.iter().map(|(pos, _)| *pos),
             );

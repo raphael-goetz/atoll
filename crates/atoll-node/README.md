@@ -91,6 +91,9 @@ goes through standard input to the detached monitor and then to the server.
 The launch record retains only names. The monitor masks exact values in
 child logs, including matches split across reads. Neither pipe protects
 against a compromised host or a server that deliberately exports its input.
+The heartbeat says `service_secrets` if the agent can do this. A node without it
+cannot take a template with secrets. The signal covers the agent only: an older
+server executable that the template pins can still reject the startup message.
 Use TLS for a remote control connection and restrict access to the host.
 See [service secrets](../../docs/guide/make-a-game.md#give-a-game-a-service-secret)
 for rotation, deletion and stale generations.
@@ -101,7 +104,7 @@ Publish the server executable and UTF-8 TOML containing a `[server]` table
 through the [template workflow](../atoll-control/README.md). The node polls
 the v1 operation API about once per second and retries transient failures
 with a delay of up to 15 seconds. It starts with a full snapshot on every
-restart. A saved cursor fences rollback. A [restore](../../docs/guide/upgrades.md#restore)
+restart. A saved cursor fences rollback. A [restore](../../docs/guide/restore.md)
 leaves the cursor out and the file `restored` in its place. The node then
 matches its instance records with the first assignments. It removes every
 ended generation, with its logs, launch record and exit receipt, except those
@@ -115,10 +118,11 @@ keeps established processes running and waits for instructions before
 replacing failed children.
 
 - Each current and starting assignment counts against host headroom, memory,
-  CPU and its port range. The node checks for duplicate reservations and
-  probes the assigned port before launch. The server performs the final bind.
-  An unrelated process winning that race causes a failed start. Control
-  owns port selection, so the node never silently substitutes another port.
+  CPU and its port range. Before preparing a server, the node probes its
+  assigned port. If busy, it can propose a free port from its own pool.
+  Control checks for competing reservations, and the node waits for the
+  updated assignment before launch. The monitor probes again before spawn.
+  Another process can still take the port before the server binds it.
 - The agent fetches missing direct manifest pins through `node.artifact`.
   It verifies BLAKE3 before cache publication and on reuse. A damaged cache
   entry blocks launch. Inspect the failed digest, remove that entry while the
@@ -175,16 +179,19 @@ replacing failed children.
 - Drain and stop withdraw capacity and return a drain instruction on the
   runtime link. The child closes admission, allows connected players to
   leave, then shuts down and acknowledges the verified checkpoint or
-  discard. The monitor enforces `grace_ms` from its first stop observation
+  discard. Players have until three seconds before `grace_ms`. The monitor enforces `grace_ms` from its first stop observation
   even when the runtime stalls. It kills only its own child and waits for
   exit. The exit code or signal, last runtime sample and drain and save
   acknowledgements survive agent restarts in `status.json`. A forced stop
   without a checkpoint receipt leaves durability unconfirmed.
 - A crash report withdraws readiness and requests a fresh generation in the
-  same transaction. Control rechecks startup capacity and cordoning before
-  retaining the port. Retries wait one, two and four seconds by default,
-  doubling from `backoff_ms` up to one minute. The control ceiling is eight
-  retries. Exhaustion, a cordon, insufficient startup capacity or a bad pin
+  same transaction. Control rechecks startup capacity and cordoning.
+  A retry normally keeps the port. If the monitor reported `port_busy`,
+  control can assign a spare on that node. A failed canary or rollout
+  candidate still follows its rollback rules. Retries wait one, two and
+  four seconds by default, doubling from `backoff_ms` up to one minute.
+  Control allows at most eight retries.
+  Exhaustion, a cordon, insufficient startup capacity or a bad pin
   leaves the replica failed. Inspect `instance.list`, fix the cause and
   apply `group.reconcile` to restore desired capacity. Scale to zero to
   retire a group. Stopping the agent alone preserves its games.

@@ -16,10 +16,10 @@ use std::{
 };
 
 use atoll_content::{
-    PlaybackId, SoundCommand, SoundDirector, SoundError, SoundListener, SoundOrigin,
-    SoundPlacement, SoundRegistry, SoundRequest, SoundWork,
+    Key, PlaybackId, SoundChannel, SoundCommand, SoundDirector, SoundError, SoundListener,
+    SoundOrigin, SoundPlacement, SoundRegistry, SoundRequest, SoundWork,
 };
-use atoll_types::{PlayerId, ReleaseId, TemplateId};
+use atoll_types::{ContentId, PlayerId, ReleaseId, TemplateId};
 use pumpkin_core::{
     entity::player::Player,
     plugin::{
@@ -30,7 +30,7 @@ use pumpkin_core::{
     server::Server,
     world::World,
 };
-use pumpkin_data::sound::SoundCategory;
+use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_protocol::{
     ClientPacket, ConnectionState, IdOr, SoundEvent, VarInt,
     java::client::play::{CEntitySoundEffect, CSoundEffect, CStopSound},
@@ -40,6 +40,12 @@ use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use uuid::Uuid;
 
 use crate::{EngineError, MatchId, RunningEngine, arena::Arena};
+
+/// Does a stock client know this event without a release sound registry?
+pub fn game_sound(name: &str) -> bool {
+    let path = name.strip_prefix("minecraft:").unwrap_or(name);
+    !path.contains(':') && Sound::from_name(path).is_some()
+}
 
 /// Ticks a client gets to finish a respawn or a change of worlds.
 const SETTLE: u32 = 5;
@@ -119,6 +125,8 @@ struct Inner {
 
 struct State {
     release: Option<ReleaseId>,
+    /// Resolve game cues without walking the release on the tick thread.
+    by_name: HashMap<Key, ContentId>,
     director: SoundDirector,
     /// Everyone who could hear the release at the last tick.
     present: HashMap<PlayerId, Session>,
@@ -137,13 +145,15 @@ fn category(name: &str) -> SoundCategory {
 }
 
 fn send(player: &Player, packet: &impl ClientPacket) {
-    if let Some(java) = player.client.java() {
+    if crate::scenes::connected(player)
+        && let Some(java) = player.client.java()
+    {
         // A full queue closes the connection. Its leave event drops the viewer.
         let _ = java.try_send_packet(packet);
     }
 }
 
-fn deliver(player: &Player, command: &SoundCommand) {
+pub(crate) fn deliver(player: &Player, command: &SoundCommand) {
     match command {
         SoundCommand::Play {
             event,
@@ -217,7 +227,7 @@ impl Inner {
         let gate = java.pack_state.load();
         gate.as_deref()
             .and_then(|state| state.downcast_ref::<crate::PackGate>())
-            .map_or(self.direct_pack, |gate| gate.base_usable(release))
+            .map_or(self.direct_pack, |gate| crate::packs::usable(gate, release))
     }
 
     fn advance(&self, server: &Server) {
@@ -228,6 +238,7 @@ impl Inner {
             director,
             present,
             maps,
+            ..
         } = &mut *state;
         if director.registry().is_empty() {
             return;
@@ -299,11 +310,19 @@ impl Inner {
 }
 
 impl Sounds {
+    /// Follow a release with the very same sounds and emitters. Everything
+    /// that plays goes on, and every schedule keeps its next start.
+    pub fn repin(&self, release: ReleaseId) {
+        self.inner.state().release = Some(release);
+    }
+
     /// Stop the previous schedule at a content boundary. The hooks, clock
     /// and world bindings stay in place. Emitters wait for the viewer's pack.
     pub fn replace(&self, release: ReleaseId, registry: Arc<SoundRegistry>, seed: u64) {
+        let by_name = names(&registry);
         let mut state = self.inner.state();
         let stops = state.director.replace(registry, seed);
+        state.by_name = by_name;
         state.release = Some(release);
         state.present.clear();
         if let Some(server) = self.inner.server.upgrade() {
@@ -337,7 +356,39 @@ impl Sounds {
         Ok(id)
     }
 
-    pub(crate) fn end_scene_audio(&self, player: &Player, ids: Vec<PlaybackId>) {
+    // Keep resolution, the viewer's pack check and delivery on the same release.
+    pub(crate) fn play_in_match(
+        &self,
+        player: &Player,
+        name: &Key,
+        channel: SoundChannel,
+        origin: SoundOrigin,
+        volume: f32,
+        pitch: f32,
+    ) -> Option<PlaybackId> {
+        let mut state = self.inner.state();
+        if !self.inner.hears(player, state.release) {
+            return None;
+        }
+        let request = SoundRequest {
+            sound: *state.by_name.get(name)?,
+            channel,
+            origin,
+            volume,
+            pitch,
+            repeat: false,
+        };
+        let viewer = PlayerId(player.gameprofile.id);
+        // A shared event on the same slider cannot be stopped independently.
+        // As for scenes, leave an audible copy with its current owner.
+        let (id, commands) = state.director.play_scene(viewer, &request).ok()?;
+        for command in commands {
+            deliver(player, &command);
+        }
+        id
+    }
+
+    pub(crate) fn end_owned_audio(&self, player: &Player, ids: Vec<PlaybackId>) {
         let viewer = PlayerId(player.gameprofile.id);
         let mut state = self.inner.state();
         for command in state.director.stop_many_for(ids, viewer) {
@@ -479,7 +530,20 @@ impl Sounds {
     }
 }
 
-struct Hooks(Weak<Inner>);
+fn names(registry: &SoundRegistry) -> HashMap<Key, ContentId> {
+    registry
+        .sounds()
+        .map(|sound| (sound.key.clone(), sound.id))
+        .collect()
+}
+
+pub(crate) struct Hooks(Weak<Inner>);
+
+impl Hooks {
+    pub(crate) fn sounds(&self) -> Option<Sounds> {
+        self.0.upgrade().map(|inner| Sounds { inner })
+    }
+}
 
 impl EventRwHandler<ServerTickEndEvent> for Hooks {
     fn handle<'a>(
@@ -551,12 +615,16 @@ impl RunningEngine {
                 .map(|template| SoundPlacement::Template { template }),
             state: Mutex::new(State {
                 release: content.release,
+                by_name: names(&content.registry),
                 director: SoundDirector::new(content.registry, content.seed),
                 present: HashMap::new(),
                 maps: HashMap::new(),
             }),
         });
         let hooks = Arc::new(Hooks(Arc::downgrade(&inner)));
+        if let Some(arena) = &self.arena {
+            arena.presentation.set_sounds(Arc::clone(&hooks));
+        }
         let manager = &self.server.plugin_manager;
         manager.register_blocking::<PlayerLeaveEvent, _>(
             hooks.clone(),

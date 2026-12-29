@@ -1,0 +1,322 @@
+//! A version's publisher need not be the author of its changes. Join the
+//! network's authorized audit record to the exact committed manifest, never
+//! to a draft name, its owner or the order of two independent result sets.
+
+use std::{collections::BTreeMap, rc::Rc};
+
+use super::{
+    transfer::{Manifest, Transfer},
+    *,
+};
+use crate::{
+    kraken::api::{Evidence, evidence_key},
+    support::accounts,
+};
+use atoll_types::{CallRequest, Cursor, Page};
+
+#[derive(Default)]
+struct Publications {
+    by_manifest: BTreeMap<String, Evidence>,
+    next: Option<Cursor>,
+}
+
+impl Publications {
+    fn append(&mut self, page: Page<Evidence>) {
+        self.next = page.next_cursor;
+        for row in page.items {
+            if row.action == "kraken.release.publish" {
+                self.by_manifest.insert(row.after.clone(), row);
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Account {
+    id: String,
+    display_name: String,
+}
+
+type People = BTreeMap<String, String>;
+
+/// Staff accounts belong to the installation. Use the same signed-in client
+/// as the frame and make no directory request without its discovered grant.
+pub(in crate::kraken) async fn staff_names(
+    cms: Cms,
+    installation: Option<atoll_client::Client>,
+) -> Result<BTreeMap<String, String>, ApiError> {
+    let mut names = People::new();
+    let Some(client) = installation else {
+        return Ok(names);
+    };
+    let expired = |error: &ApiError| {
+        if error.code == ErrorCode::Unauthorized {
+            cms.session.expired.call(());
+        }
+    };
+    if !accounts::listed(&client).await.inspect_err(expired)? {
+        return Ok(names);
+    }
+    let mut call = CallRequest::default();
+    loop {
+        let response = client
+            .invoke::<Vec<Account>>("account.list", &call)
+            .await
+            .inspect_err(expired)?;
+        for account in response.output {
+            names.insert(account.id, account.display_name);
+        }
+        let Some(next) = response.next_cursor else {
+            return Ok(names);
+        };
+        if call.cursor.as_ref() == Some(&next) {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "The team changed. Try again.",
+            ));
+        }
+        call.cursor = Some(next);
+    }
+}
+
+fn publisher(evidence: &Evidence, people: &People) -> String {
+    match &evidence.actor {
+        actor if actor == "system" => "Published by Atoll".into(),
+        actor if actor == "redacted" => "Publisher removed".into(),
+        actor => actor["account"]
+            .as_str()
+            .and_then(|id| people.get(id))
+            .map_or_else(
+                || "Published by a staff member".into(),
+                |name| format!("Published by {name}"),
+            ),
+    }
+}
+
+#[component]
+pub(super) fn History(env: Environment, history: Vec<Deployment>) -> Element {
+    let cms = use_context::<Cms>();
+    let mut limit = use_signal(|| 5usize);
+    let expanded = use_signal(String::new);
+    let mut evidence = use_signal(Publications::default);
+    let can_audit = use_memo(move || cms.can("history.audit"));
+    let mut audit = use_resource(move || async move {
+        if can_audit() {
+            let cursor = evidence.peek().next.clone();
+            let page = cms.audit(cursor).await?;
+            evidence.write().append(page);
+        } else {
+            evidence.set(Publications::default());
+        }
+        Ok::<_, ApiError>(())
+    });
+    let directory = use_hook(crate::origin_client);
+    let mut staff = use_resource(move || {
+        let directory = directory.clone();
+        async move {
+            if can_audit() {
+                staff_names(cms, directory).await.map(Rc::new)
+            } else {
+                Ok(Rc::new(People::new()))
+            }
+        }
+    });
+    let names = staff
+        .read()
+        .as_ref()
+        .and_then(|s| s.as_ref().ok())
+        .cloned()
+        .unwrap_or_default();
+    let audit_failed = matches!(audit.read().as_ref(), Some(Err(_)));
+    let more = evidence.read().next.is_some();
+    let pending = audit.state().cloned() == UseResourceState::Pending;
+    rsx! {
+        section { class: "kr-versions", aria_label: "Published versions",
+            for release in history.iter().take(limit()) {
+                article { class: "kr-version kr-stack", key: "{release.release_id}",
+                    Version { env: env.clone(), release: release.clone(), evidence, names: names.clone(), expanded,
+                        parent_retained: release.parent.as_ref().is_some_and(|id| history.iter().any(|other| other.release_id == *id))
+                    }
+                }
+            }
+            if limit() < history.len() {
+                Button { label: "Show older versions", on_press: move |_| limit += 5 }
+            }
+            if audit_failed {
+                p { role: "alert", "Could not check who published these versions." }
+                Button { label: "Retry publisher details", on_press: move |_| audit.restart() }
+            } else if more && !expanded.read().is_empty() {
+                Button { label: "Look up earlier publishers", variant: ButtonVariant::Quiet,
+                    pending: pending.then(|| "Looking up publishers…".to_owned()), on_press: move |_| audit.restart() }
+            }
+            if matches!(staff.read().as_ref(), Some(Err(_))) {
+                p { role: "alert", "Staff names could not be loaded." }
+                Button { label: "Retry names", on_press: move |_| staff.restart() }
+            }
+        }
+    }
+}
+
+fn totals(release: &Deployment) -> String {
+    let contents = if release.entries == 1 {
+        "1 entry".into()
+    } else {
+        format!("{} entries", release.entries)
+    };
+    if release.parent.is_none() {
+        format!("First publication · {contents}")
+    } else {
+        format!("{contents} · Earlier version no longer available")
+    }
+}
+
+#[component]
+fn Version(
+    env: Environment,
+    release: Deployment,
+    mut expanded: Signal<String>,
+    parent_retained: bool,
+    evidence: Signal<Publications>,
+    names: Rc<People>,
+) -> Element {
+    let cms = use_context::<Cms>();
+    let selected = release.clone();
+    let mut result = use_resource(move || {
+        let release = selected.clone();
+        async move {
+            let mut raw = cms
+                .read("release.get", json!({"release_id":release.release_id}))
+                .await?;
+            let key = evidence_key(&mut raw);
+            let manifest: Manifest = decode(raw)?;
+            if manifest.deployment() != release || manifest.environment != cms.env {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "This version changed. Refresh before continuing.",
+                ));
+            }
+            Ok((Rc::new(manifest), key))
+        }
+    });
+    let view = result.read();
+    let (manifest, key) = match view.as_ref() {
+        Some(Ok(pair)) => pair,
+        Some(Err(error)) => {
+            return rsx! {
+                p { role: "alert", class: "ui-field-error", "{error.message}" }
+                Button { label: "Retry this version", on_press: move |_| result.restart() }
+            };
+        }
+        None => return rsx! { p { role: "status", "Loading version…" } },
+    };
+    let logs = evidence.read();
+    let attribution = logs.by_manifest.get(key);
+    let open = *expanded.read() == release.release_id;
+    let id = release.release_id.clone();
+    let generation = release.generation;
+    rsx! {
+        button { class: "ui-row kr-choice", id: "kr-version-{generation}", r#type: "button",
+            aria_expanded: open,
+            onclick: move |_| expanded.set(if open { String::new() } else { id.clone() }),
+            strong { "Version {generation}" }
+            if env.active.as_ref() == Some(&release.release_id) { span { "Current" } }
+            if let Some(record) = attribution {
+                span { class: "kr-subtle", {publisher(record, &names)} }
+                Ago { at: record.at.clone() }
+            } else if open {
+                span { class: "kr-subtle", "Publisher unavailable" }
+            }
+            atoll_ui::Icon { glyph: atoll_ui::Glyph::ChevronDown }
+        }
+        if open {
+            if parent_retained {
+                ChangeSummary { release: release.clone(), manifest: manifest.clone() }
+            } else {
+                p { {totals(&release)} }
+                if release.parent.is_none() && release.entries > 0 {
+                    p { class: "kr-subtle", {manifest.names(None)} }
+                }
+            }
+            Transfer { env, release, manifest: manifest.clone(),
+                publisher: attribution.and_then(|record| record.actor["account"].as_str()).map(str::to_owned) }
+        }
+    }
+}
+
+#[component]
+fn ChangeSummary(release: Deployment, manifest: Rc<Manifest>) -> Element {
+    let cms = use_context::<Cms>();
+    let mut result = use_resource(move || {
+        let input = json!({"from":release.parent, "to":{"release":release.release_id}, "limit":32});
+        async move { cms.read("release.diff", input).await }
+    });
+    match result.read().as_ref() {
+        Some(Ok(report)) => {
+            let summary = &report["summary"];
+            let names = manifest.names(Some(&report["items"]));
+            rsx! {
+                p { {change_counts(summary)} }
+                if !names.is_empty() { p { class: "kr-subtle", "{names}" } }
+            }
+        }
+        Some(Err(error)) => rsx! {
+            p { role: "alert", class: "ui-field-error", "{error.message}" }
+            Button { label: "Retry changes", on_press: move |_| result.restart() }
+        },
+        None => rsx! { p { role: "status", "Comparing with the previous version…" } },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publisher_comes_from_the_exact_publication_and_respects_erasure() {
+        let mut raw = json!({"release":"one","content":{"z":3,"a":1}});
+        let key = evidence_key(&mut raw);
+        assert_eq!(
+            key,
+            evidence_key(&mut json!({"content":{"a":1,"z":3},"release":"one"}))
+        );
+        assert_ne!(
+            key,
+            evidence_key(&mut json!({"content":{"a":1,"z":3},"release":"two"}))
+        );
+        let record = Evidence {
+            action: "kraken.release.publish".into(),
+            target: String::new(),
+            sequence: 1,
+            after: key.clone(),
+            actor: json!({"account":"owner"}),
+            at: String::new(),
+        };
+        let mut logs = Publications::default();
+        logs.append(Page {
+            items: vec![
+                record.clone(),
+                Evidence {
+                    action: "kraken.draft.patch".into(),
+                    actor: json!({"account":"editor"}),
+                    ..record.clone()
+                },
+            ],
+            next_cursor: None,
+        });
+        let people = People::from([("owner".into(), "Publisher".into())]);
+        assert_eq!(
+            publisher(&logs.by_manifest[&key], &people),
+            "Published by Publisher"
+        );
+        assert_eq!(
+            publisher(
+                &Evidence {
+                    actor: json!("redacted"),
+                    ..record
+                },
+                &people
+            ),
+            "Publisher removed"
+        );
+    }
+}

@@ -35,6 +35,29 @@ fn selection() -> Selection {
 }
 
 #[test]
+fn selected_blocks_find_overlapping_annotations_only_in_the_current_dimension() {
+    let source = arena();
+    let mut layers = source.layers.clone();
+    let mut spawn = Draft::new(Kind::Spawn, WORLD.into(), Some([-2, 64, 1]));
+    spawn.id = "start".into();
+    spawn.stage(&source, &mut layers).unwrap();
+    assert!(layers.at_block(Kind::Spawn, "start", WORLD, [-2, 64, 1]));
+    assert!(!layers.at_block(Kind::Spawn, "start", WORLD, [-2, 65, 1]));
+    assert!(layers.at_block(Kind::Marker, "flag", WORLD, [0, 65, 0]));
+    assert!(layers.at_block(Kind::Region, "safe", WORLD, [0, 65, 0]));
+    assert!(!layers.at_block(Kind::Region, "safe", "elsewhere", [0, 65, 0]));
+    layers.regions.get_mut("safe").unwrap().shape = Shape::Polygon {
+        vertices: vec![[-2, -2], [2, -2], [-2, 2]],
+        min_y: 64,
+        max_y: 66,
+    };
+    assert!(layers.at_block(Kind::Region, "safe", WORLD, [-1, 64, 0]));
+    assert!(layers.at_block(Kind::Region, "safe", WORLD, [-2, 65, -2]));
+    assert!(!layers.at_block(Kind::Region, "safe", WORLD, [1, 64, 1]));
+    assert!(!layers.at_block(Kind::Region, "safe", WORLD, [-1, 67, 0]));
+}
+
+#[test]
 fn marker_edit_preserves_read_only_shapes_rules_and_pinned_placements() {
     let mut original = document();
     original["regions"]["north"] = json!({
@@ -164,7 +187,7 @@ fn ListFixture() -> Element {
     let layers = use_signal(|| source.layers.clone());
     let initial = Draft::new(Kind::Spawn, WORLD.into(), None);
     rsx! {
-        EntryList { layers, writable: true, on_edit: |_| {}, on_delete: |_| {}, on_locate: |_| {} }
+        EntryList { layers, selected:(WORLD.to_owned(),[0,65,0]), writable: true, on_edit: |_| {}, on_delete: |_| {}, on_locate: |_| {} }
         Editor { initial, source, dimension: WORLD, layers, on_stage: |_| {}, on_cancel: |_| {} }
         DraftExport { selection: selection(), metadata: Rc::new(document()), layers }
     }
@@ -173,12 +196,13 @@ fn ListFixture() -> Element {
 #[test]
 fn nonvisual_list_and_fields_are_available_without_a_canvas() {
     let html = dioxus::ssr::render_element(rsx! { ListFixture {} });
+    assert_eq!(html.matches("At this block").count(), 2);
     for expected in [
         "Map markers, spawns and regions",
         "ui-tag-blue",
         "ui-tag-amber",
         "Edit marker flag",
-        "aria-label=\"Go to marker flag\"",
+        "id=\"map-entry-row-marker-flag\"",
         "aria-label=\"Delete region safe\"",
         "minecraft:overworld",
         "Yaw (degrees)",
@@ -191,12 +215,94 @@ fn nonvisual_list_and_fields_are_available_without_a_canvas() {
         "Stage spawn",
         "A surface preview cannot set a position",
         "Export JSON",
-        "Staged map.metadata.update input (JSON)",
+        "Unsaved map changes (JSON)",
         "capacity",
     ] {
         assert!(html.contains(expected), "missing {expected}");
     }
     assert!(!html.contains("<script>"));
+}
+
+#[test]
+fn only_the_chosen_markers_stand_on_the_map() {
+    let source = arena();
+    let mut layers = source.layers.clone();
+    let flag = layers.markers["flag"].clone();
+    for name in ["candle 1", "candle 2", "web"] {
+        let mut marker = flag.clone();
+        marker.label = name.into();
+        marker.position.xyz = [4.5, 64.5, 4.5];
+        layers.markers.insert(name.replace(' ', "_"), marker);
+    }
+    let ids = |group, opened, selected| {
+        visible(&layers, None, group, opened, selected)
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    assert!(ids(None, None, None).is_empty());
+    assert_eq!(ids(Some("candle"), None, None), ["candle_1", "candle_2"]);
+    let web = (Kind::Marker, "web".to_owned());
+    assert_eq!(ids(None, Some(&web), None), ["web"]);
+    let block = (WORLD.to_owned(), [0, 65, 0]);
+    assert_eq!(ids(None, None, Some(&block)), ["flag"]);
+    // What is not saved yet shows where it will stand.
+    assert_eq!(visible(&layers, Some(&source), None, None, None).len(), 3);
+}
+
+/// Effects run after the page is drawn.
+fn settle(dom: &mut VirtualDom, text: &str) {
+    for _ in 0..5 {
+        dom.process_events();
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+    }
+    let html = dioxus::ssr::render(dom);
+    assert!(html.contains(&format!("<i>{text}</i>")), "{text}: {html}");
+}
+
+#[test]
+fn a_hundred_markers_fold_into_their_names_and_a_search_finds_one() {
+    let mut dom = VirtualDom::new(|| {
+        let mut layers = arena().layers;
+        let flag = layers.markers["flag"].clone();
+        for number in 1..=21 {
+            let mut candle = flag.clone();
+            candle.label = format!("candle {number}");
+            candle.position.xyz = [f64::from(number), 64., 7.5];
+            layers.markers.insert(format!("candle_{number}"), candle);
+        }
+        let layers = use_signal(|| layers);
+        let mut shown = use_signal(String::new);
+        let mut circles = use_signal(BTreeSet::new);
+        rsx! {
+            i { "{circles.read().len()} circles" }
+            EntryList { layers, writable: true, on_edit: |_| {}, on_delete: |_| {}, on_show: move |ids| circles.set(ids),
+                on_locate: move |(_, at): (String, [f64; 3])| shown.set(format!("{at:?}")) }
+            output { "{shown}" }
+        }
+    });
+    dom.rebuild_in_place();
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains(">candle, 21</summary>"));
+    assert!(!html.contains("Edit marker candle_2"));
+    // Counting order, not the order of the letters.
+    let at = |html: &str, id: &str| html.find(&format!("row-marker-{id}\"")).unwrap();
+    assert!(at(&html, "candle_2") < at(&html, "candle_10"));
+
+    settle(&mut dom, "0 circles");
+    crate::route_tests::interact(&mut dom, "map-entry-group-marker-candle", None);
+    settle(&mut dom, "21 circles");
+
+    crate::route_tests::interact(&mut dom, "map-entry-search", Some("Candle 12"));
+    settle(&mut dom, "0 circles");
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("<summary") && !html.contains("row-marker-candle_2\""));
+    crate::route_tests::interact(&mut dom, "map-entry-row-marker-candle_12", None);
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("<output>[12.0, 64.0, 7.5]</output>"));
+    assert!(html.contains("Edit marker candle_12") && html.contains("Delete marker candle_12"));
+
+    crate::route_tests::interact(&mut dom, "map-entry-search", Some("lantern"));
+    assert!(dioxus::ssr::render(&dom).contains("Nothing has this name."));
 }
 
 #[test]
@@ -235,7 +341,8 @@ fn overlay_respects_dimension_and_height_clip() {
             ..Camera::default()
         };
         dioxus::ssr::render_element(rsx! {
-            Overlay { metadata: Rc::new(json!(arena().layers)), camera, aspect: 1.5, dimension: dimension.to_owned() }
+            Overlay { metadata: Rc::new(json!(arena().layers)), camera, aspect: 1.5, dimension: dimension.to_owned(),
+                shown: Rc::new(BTreeSet::from(["flag".to_owned()])) }
         })
     };
     let html = render(WORLD, None);
@@ -297,7 +404,7 @@ fn ConflictFixture(selection: Selection, current: String) -> Element {
 
 #[tokio::test]
 async fn reviewed_save_opens_the_new_revision_and_concurrent_drafts_survive_conflicts() {
-    use crate::route_tests::{open, serve_raw};
+    use crate::route_tests::{DetailedApp, interact, serve_raw, settle};
     use atoll_store::Store;
 
     let dir = tempfile::tempdir().unwrap();
@@ -333,11 +440,33 @@ async fn reviewed_save_opens_the_new_revision_and_concurrent_drafts_survive_conf
         revision: revision.clone(),
         ..selection.clone()
     };
-    open(
-        &client,
-        &next.route(None, None).to_string(),
-        &["West crossing", "Edit marker bridge", "Edit spawn gate"],
-    )
+    let history: Rc<dyn dioxus_history::History> = Rc::new(
+        dioxus_history::MemoryHistory::with_initial_path(next.route(None, None).to_string()),
+    );
+    let mut dom = VirtualDom::new(DetailedApp)
+        .with_root_context(history)
+        .with_root_context(client.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the markers tool", |html| {
+        html.contains("id=\"map-tool-markers\"")
+    })
+    .await;
+    // The names of places stay out of the way until somebody wants them.
+    interact(&mut dom, "map-tool-markers", None);
+    settle(&mut dom, "the saved marker", |html| {
+        [
+            "West crossing",
+            "map-entry-row-marker-bridge",
+            "map-entry-row-spawn-gate",
+        ]
+        .iter()
+        .all(|text| html.contains(text))
+    })
+    .await;
+    interact(&mut dom, "map-entry-row-spawn-gate", None);
+    settle(&mut dom, "the opened spawn", |html| {
+        html.contains("Edit spawn gate") && !html.contains("Edit marker bridge")
+    })
     .await;
 
     let apply_error = other.save(client.clone()).await.unwrap_err();

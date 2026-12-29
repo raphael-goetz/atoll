@@ -108,6 +108,7 @@ impl Change for ScheduleRollout {
         let observed = json!((&env, &policy));
         let baseline =
             policy.guard(tx, &scope, self.plan.clone(), self.candidate, actor.account)?;
+        cms.accept(&crate::publish::candidate(tx, scope.0, self.candidate)?)?;
         cms.verify(&baseline)?;
         Ok(prepare(scope.0, env, observed, policy, None))
     }

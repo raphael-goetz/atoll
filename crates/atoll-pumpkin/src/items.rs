@@ -251,6 +251,38 @@ fn classify(stack: &ItemStack) -> Classified {
     }
 }
 
+/// The identity a game receives after the item hook permits an interaction.
+/// A custom stack never impersonates its vanilla carrier.
+pub(crate) fn game_item_name(stack: &ItemStack) -> Option<String> {
+    match classify(stack) {
+        Classified::Vanilla => Some(format!("minecraft:{}", stack.item.registry_key)),
+        Classified::Custom {
+            identity,
+            inert: false,
+        } => Some(identity.id.to_string()),
+        Classified::Custom { inert: true, .. } | Classified::Malformed => None,
+    }
+}
+
+/// The match policy observes accepted uses of custom items, then stops the
+/// carrier from interacting with the block or being placed.
+pub(crate) fn vanilla_block_use(stack: &ItemStack) -> bool {
+    matches!(classify(stack), Classified::Vanilla)
+}
+
+/// Reuse exactly the release's canonical stack, including its identity tag.
+/// A missing ID must never produce the vanilla carrier.
+pub(crate) fn game_stack(release: Option<&Installed>, name: &str, count: u8) -> Option<ItemStack> {
+    if !(1..=99).contains(&count) {
+        return None;
+    }
+    if let Some(key) = name.strip_prefix("minecraft:") {
+        let item = Item::from_registry_key(key).filter(|item| item.id != Item::AIR.id)?;
+        return Some(ItemStack::new(count, item));
+    }
+    release?.stack(name.parse().ok()?, count).ok()
+}
+
 /// Mark a menu icon that borrows a custom item's model. It has no identity, so
 /// it counts as malformed and is never usable, and a client cannot create it.
 pub(crate) fn icon() -> CustomDataImpl {
@@ -691,6 +723,7 @@ pub(crate) struct Installed {
     release: Option<ReleaseId>,
     registry: Arc<ItemRegistry>,
     templates: BTreeMap<ContentId, ItemStack>,
+    by_key: BTreeMap<String, ContentId>,
     selectors: BTreeSet<String>,
 }
 
@@ -714,10 +747,12 @@ impl Installed {
         let locale =
             atoll_content::rich_text::normalize_locale(locale).ok_or(StackError::InvalidLocale)?;
         let mut templates = BTreeMap::new();
+        let mut by_key = BTreeMap::new();
         let mut selectors = BTreeSet::new();
         for item in registry.iter().filter(|item| wanted(item.id)) {
             let stack = registry.stack(item.id, 1, &locale)?;
             templates.insert(item.id, encode_inner(&registry, &locale, &stack, 0)?);
+            by_key.insert(item.key.to_string(), item.id);
             // Items without a model reserve nothing: their stacks carry no
             // item_model, and vanilla stacks of the material stay usable.
             if let Some(model) = &item.item_model {
@@ -728,8 +763,13 @@ impl Installed {
             release,
             registry,
             templates,
+            by_key,
             selectors,
         })
+    }
+
+    pub(crate) fn game_id(&self, key: &str) -> Option<String> {
+        self.by_key.get(key).map(ToString::to_string)
     }
 
     pub(crate) fn stack(&self, id: ContentId, count: u8) -> Result<ItemStack, StackError> {
@@ -748,12 +788,37 @@ impl Installed {
             .is_none_or(|item| item.item_model.is_some())
     }
 
+    /// Inventory and packet-only displays must use the gate of this socket.
+    pub(crate) fn has_pack(&self, player: &Player) -> bool {
+        player.world().server.upgrade().is_some_and(|server| {
+            server.pack_channel.get().is_none()
+                || self.release.is_some_and(|release| {
+                    crate::packs::on_connection(&server, player)
+                        .is_some_and(|gate| crate::packs::usable(&gate, release))
+                })
+        })
+    }
+
+    /// The release appearance and, for modeled items, its vanilla placeholder.
+    pub(crate) fn display_stacks(&self, id: ContentId) -> Option<(ItemStack, Option<ItemStack>)> {
+        let stack = self.stack(id, 1).ok()?;
+        let waiting = if self.needs_pack(id) {
+            let Classified::Custom { identity, .. } = classify(&stack) else {
+                return None;
+            };
+            Some(awaiting_pack(&stack, identity))
+        } else {
+            None
+        };
+        Some((stack, waiting))
+    }
+
     fn visible(&self, id: ContentId, server: &Server, player: Uuid) -> bool {
         !self.needs_pack(id)
             || server.pack_channel.get().is_none()
             || self.release.is_some_and(|release| {
                 crate::packs::current(server, PlayerId(player))
-                    .is_some_and(|gate| gate.base_usable(release))
+                    .is_some_and(|gate| crate::packs::usable(&gate, release))
             })
     }
 
@@ -811,6 +876,14 @@ pub(crate) struct Accepted {
 }
 
 impl ItemRuntime {
+    #[cfg(test)]
+    pub(crate) fn set_test_release(&self, release: Installed) {
+        *self
+            .registry
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(release));
+    }
+
     pub(crate) fn current(&self) -> Option<Arc<Installed>> {
         self.registry
             .read()
@@ -860,13 +933,7 @@ impl ItemRuntime {
         let mut changed = 0;
         // Login runs before admission. Read the gate from this socket once,
         // so a confirmation cannot divide one inventory into two revisions.
-        let visible = player.world().server.upgrade().is_some_and(|server| {
-            server.pack_channel.get().is_none()
-                || active.release.is_some_and(|release| {
-                    crate::packs::on_connection(&server, player)
-                        .is_some_and(|gate| gate.base_usable(release))
-                })
-        });
+        let visible = active.has_pack(player);
         // A player can also take a modeled stack out of storage while
         // waiting for this pack, even if they started with empty hands.
         let waiting = !visible && active.release.is_some();
@@ -924,7 +991,7 @@ impl ItemRuntime {
                 && entry.release.is_none_or(|release| {
                     active.release != Some(release)
                         || crate::packs::on_connection(server, &player)
-                            .is_some_and(|gate| gate.base_usable(release))
+                            .is_some_and(|gate| crate::packs::usable(&gate, release))
                 })
             {
                 self.refresh(&player, true);
@@ -1012,9 +1079,10 @@ impl ItemRuntime {
             self.clicks.note(player, group, ticks, on_block, meal);
         }
         self.emit(&accepted.event);
-        // An accepted custom block interaction belongs to the host. Placing
-        // or consuming the vanilla carrier would also spend the custom stack.
-        !on_block
+        // In match worlds the next hook is GamePlayers::use_item. Let it
+        // observe the position and sequence before it stops the carrier.
+        // Elsewhere this is the last hook before vanilla block handling.
+        !on_block || player.world().player_policy.get().is_some()
     }
 
     /// Decide the use of a held stack on an entity and report it. An accepted
@@ -1203,14 +1271,7 @@ impl ItemHook for Hook {
         let Some(active) = self.0.current() else {
             return false;
         };
-        let visible = !active.needs_pack(identity.id)
-            || player.world().server.upgrade().is_some_and(|server| {
-                server.pack_channel.get().is_none()
-                    || active.release.is_some_and(|release| {
-                        crate::packs::on_connection(&server, player)
-                            .is_some_and(|gate| gate.base_usable(release))
-                    })
-            });
+        let visible = !active.needs_pack(identity.id) || active.has_pack(player);
         let current = active
             .canonical(identity, stack)
             .filter(|_| visible)
@@ -1573,6 +1634,29 @@ mod pack_tests {
     use crate::{Distro, Engine, EngineConfig, EngineError};
 
     #[test]
+    fn a_kit_round_trips_the_release_identity_and_refuses_missing_or_oversized_stacks() {
+        let id = ContentId::generate();
+        let set = serde_json::from_value(json!({
+            "entries": [{"id": id, "key": "hall:mask", "schema_version": 1,
+                "definition": {"kind": "item", "data": {
+                    "display_name": [{"text": "Mask"}], "material": "minecraft:paper",
+                    "components": {"max_stack_size": 1, "equippable": {"slot": "head"}}
+                }}}]
+        }))
+        .unwrap();
+        let registry = Arc::new(ItemRegistry::compile(&set, &BTreeMap::new()).unwrap());
+        let release = Installed::prepare(None, registry, "en").unwrap();
+        let name = release.game_id("hall:mask").unwrap();
+        let stack = game_stack(Some(&release), &name, 1).unwrap();
+        assert!(same_stack(&stack, &release.stack(id, 1).unwrap()));
+        assert_eq!(game_item_name(&stack), Some(id.to_string()));
+        assert!(game_stack(Some(&release), &name, 2).is_none());
+        assert!(game_stack(None, &name, 1).is_none());
+        let plain = game_stack(None, "minecraft:paper", 5).unwrap();
+        assert_eq!(game_item_name(&plain).as_deref(), Some("minecraft:paper"));
+    }
+
+    #[test]
     fn deleting_the_last_item_preserves_identity_and_wear_until_restore() {
         let id = ContentId::generate();
         let set = serde_json::from_value(json!({
@@ -1634,7 +1718,12 @@ mod pack_tests {
             id: modeled,
             schema_version: 1,
         };
-        let held = awaiting_pack(&saved, id);
+        let (shown, waiting) = active.display_stacks(modeled).unwrap();
+        assert!(same_stack(&saved, &shown));
+        assert!(active.display_stacks(plain).unwrap().1.is_none());
+        assert!(active.display_stacks(ContentId::generate()).is_none());
+        let held = waiting.unwrap();
+        assert!(same_stack(&held, &awaiting_pack(&saved, id)));
         assert_eq!(
             classify(&held),
             Classified::Custom {

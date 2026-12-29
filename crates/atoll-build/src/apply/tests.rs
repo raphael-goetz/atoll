@@ -29,6 +29,10 @@ struct World {
     /// The engine refuses these displays.
     refused: Vec<uuid::Uuid>,
     cancel_after: Option<(usize, Arc<Progress>)>,
+    /// Cancel between two slices of the first batch.
+    stop_at: Option<usize>,
+    /// A player changes a container between slices.
+    restock: Option<(Pos, Cell)>,
     held: usize,
     /// Stop after the step of a save instead of before it.
     late: bool,
@@ -84,6 +88,7 @@ impl Target for World {
         changes: &Changes,
         _: PhysicsPolicy,
         authority: Authority,
+        writes: Option<Arc<crate::journal::BatchWrites>>,
     ) -> Result<Vec<Conflict>> {
         self.alive()?;
         if authority == Authority::Builder && self.revoked_after.is_some_and(|n| self.written >= n)
@@ -97,16 +102,33 @@ impl Target for World {
         // Half of a batch may be in the world when the process dies.
         let dies = self.left == Some(0);
         let count = changes.blocks.len();
-        for change in &changes.blocks[..if dies { count / 2 } else { count }] {
-            if !self.grid.write(change.pos, &change.old, &change.new) {
+        let stop = self.stop_at.take();
+        let end = stop.unwrap_or(if dies { count / 2 } else { count });
+        let mut results = Vec::new();
+        for change in &changes.blocks[..end] {
+            let wrote = self.grid.write(change.pos, &change.old, &change.new);
+            results.push(wrote);
+            if !wrote {
                 skipped.push(Conflict::Block(change.pos));
             }
+        }
+        if let Some(writes) = &writes {
+            writes.advance(&results)?;
+        }
+        if let Some((pos, cell)) = self.restock.take() {
+            self.grid.set(pos, cell);
+        }
+        if stop.is_some() {
+            return Err(Error::Cancelled);
         }
         if dies {
             return Err(Error::Unavailable);
         }
         for change in &changes.displays {
             let id = change.display().id;
+            if let Some(writes) = &writes {
+                writes.advance(&[!self.refused.contains(&id)])?;
+            }
             if self.refused.contains(&id) {
                 skipped.push(Conflict::Display(id));
             } else {
@@ -455,14 +477,24 @@ fn a_copy_taken_during_an_edit_goes_back_even_after_the_edit_finished() -> TestR
         3,
     )?;
     for batch in &list[..2] {
-        journal.record(&entry, batch)?;
-        world.write(&batch.changes, PhysicsPolicy::Quiet, Authority::Builder)?;
+        let writes = journal.record(&entry, batch)?;
+        world.write(
+            &batch.changes,
+            PhysicsPolicy::Quiet,
+            Authority::Builder,
+            Some(writes),
+        )?;
     }
     let copy = fixture.root.path().join("copy");
     copy_folder(&fixture.world(), &copy)?;
     let mut copied = World::new(world.grid.clone());
-    journal.record(&entry, &list[2])?;
-    world.write(&list[2].changes, PhysicsPolicy::Quiet, Authority::Builder)?;
+    let writes = journal.record(&entry, &list[2])?;
+    world.write(
+        &list[2].changes,
+        PhysicsPolicy::Quiet,
+        Authority::Builder,
+        Some(writes),
+    )?;
     world.save_then(Box::new(journal.close()))?;
     journal.commit(&entry, &[])?;
     assert_eq!(journal.history()?.len(), 1);
@@ -493,6 +525,71 @@ fn a_copy_taken_during_an_edit_goes_back_even_after_the_edit_finished() -> TestR
         Err(Error::Recovery)
     ));
     assert_eq!(copied.grid.writes, writes);
+    Ok(())
+}
+
+#[test]
+fn cancelling_preserves_matching_hand_edits_before_and_after_the_cursor() -> TestResult {
+    for index in [0, 2] {
+        let fixture = Fixture::new()?;
+        let journal = fixture.journal();
+        let mut world = World::new(Grid::default());
+        let row = Selection::new([0, 60, 0], [2, 60, 0]);
+        let edit = prepare(&journal, &world, row, stone())?;
+        let pos = edit.changes.blocks[index].pos;
+        world.intruder = Some((pos, Cell::plain(STONE)));
+        world.stop_at = Some(2);
+        let result = apply(&journal, &mut world, "one", edit, &Progress::default());
+        assert!(matches!(
+            result,
+            Err(Error::Cancelled | Error::RolledBack { .. })
+        ));
+        let mut expected = Grid::default();
+        expected.set(pos, Cell::plain(STONE));
+        assert_eq!(world.grid, expected);
+        assert_eq!(world.saved, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn cancelling_preserves_matching_hand_edits_after_a_restart() -> TestResult {
+    let fixture = Fixture::new()?;
+    let journal = fixture.journal();
+    let mut world = World::new(Grid::default());
+    let row = Selection::new([0, 60, 0], [3, 60, 0]);
+    let edit = prepare(&journal, &world, row, stone())?;
+    let last = edit.changes.blocks.last().unwrap().pos;
+    world.intruder = Some((last, Cell::plain(STONE)));
+    // The target stops answering halfway through a batch, before the
+    // editor can take back anything it has written.
+    world.left = Some(1);
+    let result = apply(&journal, &mut world, "one", edit, &Progress::default());
+    assert!(matches!(result, Err(Error::Recovery)));
+    let mut reopened = World::new(world.grid);
+    let repaired = recover(&fixture.journal(), &mut reopened)?.ok_or("no repair")?;
+    assert_eq!(repaired.restored, 2);
+    let mut expected = Grid::default();
+    expected.set(last, Cell::plain(STONE));
+    assert_eq!(reopened.saved, expected);
+    Ok(())
+}
+
+#[test]
+fn cancelling_leaves_a_restocked_chest_alone() -> TestResult {
+    let fixture = Fixture::new()?;
+    let journal = fixture.journal();
+    let mut world = World::new(Grid::default());
+    let row = Selection::new([0, 60, 0], [2, 60, 0]);
+    let mut edit = prepare(&journal, &world, row, stone())?;
+    let pos = edit.changes.blocks[0].pos;
+    edit.changes.blocks[0].new = chest(b"original");
+    world.stop_at = Some(2);
+    world.restock = Some((pos, chest(b"restocked")));
+    let result = apply(&journal, &mut world, "one", edit, &Progress::default());
+    assert_eq!(world.grid.cell(pos), Some(chest(b"restocked")));
+    assert!(matches!(result, Err(Error::RolledBack { conflicts, .. })
+        if conflicts == [Conflict::Block(pos)]));
     Ok(())
 }
 
@@ -574,6 +671,34 @@ fn a_plan_from_before_another_edit_writes_nothing() -> TestResult {
     let same = prepare(&journal, &world, one, stone())?;
     let outcome = apply(&journal, &mut world, "one", same, &Progress::default())?;
     assert_eq!((outcome.number, outcome.revision.counter), (None, 1));
+    Ok(())
+}
+
+#[test]
+fn an_audit_failure_rolls_back_the_saved_batch_and_keeps_intervening_work() -> TestResult {
+    let fixture = Fixture::new()?;
+    let journal = fixture.journal();
+    let mut world = World::new(Grid::default());
+    let row = Selection::new([0, 60, 0], [2, 60, 0]);
+    let edit = prepare(&journal, &world, row, stone())?;
+    let taken = [1, 60, 0];
+    world.intruder = Some((taken, Cell::plain(DIRT)));
+    let progress = Progress::default();
+    let folder = fixture.world().join(crate::journal::FOLDER);
+    progress.audit(move |number, changed, left| {
+        assert!(folder.is_dir());
+        assert_eq!((number, changed, left), (Some(1), 2, 1));
+        Err(Error::Audit)
+    });
+    let result = apply(&journal, &mut world, "one", edit, &progress);
+    assert!(matches!(result, Err(Error::RolledBack { cause, conflicts })
+        if matches!(*cause, Error::Audit) && conflicts == [Conflict::Block(taken)]));
+    let mut expected = Grid::default();
+    expected.set(taken, Cell::plain(DIRT));
+    assert_eq!(world.saved, expected);
+    assert_eq!(world.grid, expected);
+    assert!(journal.history()?.is_empty());
+    assert_eq!(journal.revision()?.counter, 0);
     Ok(())
 }
 

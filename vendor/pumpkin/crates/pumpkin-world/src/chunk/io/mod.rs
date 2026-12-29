@@ -134,6 +134,11 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
     /// Returns whether the chunk at `index` exists in this region without reading its payload.
     fn has_chunk(&self, index: usize) -> bool;
 
+    /// Whether a chunk was stored at `index` whose data cannot be found. It must not be replaced.
+    fn is_damaged(&self, _index: usize) -> bool {
+        false
+    }
+
     /// Removes the chunk at `index` from this region if present.
     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool>;
 

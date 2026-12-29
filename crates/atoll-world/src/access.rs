@@ -92,6 +92,23 @@ pub(crate) fn inherit_policy(
     Ok(())
 }
 
+/// Give one person every action on a new map and nobody else any.
+pub(crate) fn restrict_to(tx: &mut WriteTx, scope: &str, map: MapId, actor: &str) -> Result<()> {
+    let actions = BTreeSet::from([
+        MapAction::Read,
+        MapAction::Edit,
+        MapAction::Review,
+        MapAction::Release,
+        MapAction::Admin,
+    ]);
+    let access = MapAccess {
+        world: MapGrants::from([(actor.to_owned(), actions)]),
+        regions: BTreeMap::new(),
+    };
+    tx.put(POLICIES, &(scope.into(), map), &Some(access), Some(0))?;
+    Ok(())
+}
+
 pub(crate) fn require_unrestricted(
     tx: &impl ReadTransaction,
     scope: &str,
@@ -530,14 +547,109 @@ impl MetadataEdit {
                 "dimensions differ from world",
             ));
         }
+        let mut denied = Vec::new();
         if let (Some(acl), Some(actor)) = (access.policy, actor) {
             for (id, list) in &acl.regions {
-                if !granted(list, actor, MapAction::Edit) && touches(id, &old, &self.metadata)? {
+                if granted(list, actor, MapAction::Edit) {
+                    continue;
+                }
+                if touches(id, &old, &self.metadata)? {
                     return Err(WorldError::Forbidden);
+                }
+                if let Some(region) = old.regions.get(id) {
+                    denied.push(region);
+                }
+            }
+            if !denied.is_empty() && old.placements != self.metadata.placements {
+                self.check_placements(maps, &old, &denied)?;
+            }
+        }
+        if actor.is_some() && old.placements != self.metadata.placements {
+            self.check_new_pieces(maps, &old, denied.is_empty())?;
+        }
+        Ok(access.version)
+    }
+
+    /// Ask for new furniture what Build asks when somebody places it. A kind
+    /// with a permission needs edit rights on the whole map. An older pack
+    /// does not say which kinds have one, so nothing more can be placed.
+    fn check_new_pieces(&self, maps: &MapStore, old: &MapMetadata, whole: bool) -> Result<()> {
+        let Some(registry) = maps.manifest(self.revision)?.dependencies.registry else {
+            return Ok(());
+        };
+        // A registry without readable furniture has no kinds with a rule.
+        let Ok(models) =
+            atoll_pack::compiler::release_furniture(&maps.store.blobs().get(registry)?)
+        else {
+            return Ok(());
+        };
+        for (name, placement) in &self.metadata.placements {
+            if old
+                .placements
+                .get(name)
+                .is_some_and(|before| before.asset == placement.asset)
+            {
+                continue;
+            }
+            let Some(model) = models.get(&placement.asset) else {
+                continue;
+            };
+            match &model.shape.permission {
+                None if model.shape.item.is_some() => {
+                    return Err(invalid(
+                        format!("placements/{name}"),
+                        "the pinned pack is too old to place more furniture. Build the pack again and select it for this map",
+                    ));
+                }
+                Some(Some(_)) if !whole => return Err(WorldError::Forbidden),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    // Moving a piece frees its old cells and fills its new ones. The same
+    // pinned shape and turn determine the barriers when Build opens the map.
+    fn check_placements(
+        &self,
+        maps: &MapStore,
+        old: &MapMetadata,
+        denied: &[&ProtectedRegion],
+    ) -> Result<()> {
+        let registry = maps
+            .manifest(self.revision)?
+            .dependencies
+            .registry
+            .ok_or(WorldError::Forbidden)?;
+        let models = atoll_pack::compiler::release_furniture(&maps.store.blobs().get(registry)?)
+            .map_err(|_| WorldError::Forbidden)?;
+        for (from, to) in [(old, &self.metadata), (&self.metadata, old)] {
+            for (name, placement) in &from.placements {
+                if to.placements.get(name) == Some(placement) {
+                    continue;
+                }
+                let model = models.get(&placement.asset).ok_or(WorldError::Forbidden)?;
+                let (cell, turn) = placement.pose(model).ok_or(WorldError::Forbidden)?;
+                let mut point = placement.position.clone();
+                let offsets = model
+                    .shape
+                    .cells(turn)
+                    .into_iter()
+                    .chain(model.shape.reach(turn))
+                    .chain([[0; 3]]);
+                for offset in offsets {
+                    for (coord, (base, delta)) in
+                        point.xyz.iter_mut().zip(cell.into_iter().zip(offset))
+                    {
+                        *coord = f64::from(base.checked_add(delta).ok_or(WorldError::Forbidden)?);
+                    }
+                    if denied.iter().any(|region| region.contains(&point)) {
+                        return Err(WorldError::Forbidden);
+                    }
                 }
             }
         }
-        Ok(access.version)
+        Ok(())
     }
 
     /// Check permissions before staging immutable bytes outside the writer.
@@ -611,7 +723,12 @@ impl ProtectedRegion {
     /// Test membership in this dimension using the floored block coordinates.
     /// A block on a polygon edge or vertex belongs to the protected volume.
     pub fn contains(&self, point: &Position) -> bool {
-        if self.dimension != point.dimension {
+        self.contains_at(&point.dimension, point.xyz)
+    }
+
+    /// As [Self::contains], borrowing the dimension name for movement checks.
+    pub fn contains_at(&self, dimension: &str, xyz: [f64; 3]) -> bool {
+        if self.dimension != dimension {
             return false;
         }
         let RegionShape::Polygon {
@@ -620,16 +737,15 @@ impl ProtectedRegion {
             max_y,
         } = &self.shape
         else {
-            return matches!(self.shape, RegionShape::Cuboid { bounds } if bounds.contains(point.xyz));
+            return matches!(self.shape, RegionShape::Cuboid { bounds } if bounds.contains(xyz));
         };
-        if !point
-            .xyz
+        if !xyz
             .iter()
             .all(|v| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&v.floor()))
         {
             return false;
         }
-        let [x, y, z] = point.xyz.map(|v| v.floor() as i128);
+        let [x, y, z] = xyz.map(|v| v.floor() as i128);
         if !(i128::from(*min_y)..=i128::from(*max_y)).contains(&y) {
             return false;
         }
@@ -697,10 +813,7 @@ impl ProtectedRegion {
             .zip(vertices.iter().cycle().skip(1))
             .any(|(a, b)| crosses(*a, *b))
             // No edge meets the box: it lies inside as a whole or not at all.
-            || self.contains(&Position {
-                dimension: dimension.into(),
-                xyz: [min[0], min[1].max(min_y), min[2]].map(f64::from),
-            })
+            || self.contains_at(dimension, [min[0], min[1].max(min_y), min[2]].map(f64::from))
     }
 }
 

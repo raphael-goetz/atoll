@@ -17,8 +17,10 @@ mod media;
 mod motion;
 mod network;
 mod overlay;
+pub mod page;
 mod palette;
 mod panes;
+pub mod preferences;
 mod sections;
 mod shell;
 mod state;
@@ -68,22 +70,33 @@ pub fn ConnectionStatus(connection: Connection) -> Element {
     }
 }
 
+const TOKENS: &str = include_str!("../../../design/tokens.css");
+
+/// Tokens, fonts, base typography, focus, icons and static button links.
+/// For server-rendered pages that do not mount the Studio shell or widgets.
+pub fn static_page_stylesheet() -> String {
+    [TOKENS, theme::CSS, controls::BUTTON_CSS].join("\n")
+}
+
 /// Generated tokens, local font faces and shared component rules.
 ///
 /// Serve `design/fonts/` as `fonts/` next to this sheet (or next to the
 /// document when using [`UiRoot`]). Studio rewrites these URLs at build time.
 pub fn stylesheet() -> String {
     [
-        include_str!("../../../design/tokens.css"),
+        TOKENS,
+        theme::PICKER_CSS,
         theme::CSS,
         toast::CSS,
         overlay::CSS,
         overlay::MENU_CSS,
         palette::CSS,
         shell::CSS,
+        shell::frame::CSS,
         shell::pagination::CSS,
         shell::progress::CSS,
         shell::switching::CSS,
+        controls::BUTTON_CSS,
         controls::CSS,
         toolbar::CSS,
         controls::TREE_CSS,
@@ -104,6 +117,7 @@ pub fn stylesheet() -> String {
         &comms::stylesheet(),
         &motion::stylesheet(),
         &media::stylesheet(),
+        page::CSS,
     ]
     .join("\n")
 }
@@ -111,6 +125,14 @@ pub fn stylesheet() -> String {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::{fs, path::Path};
+
+    #[test]
+    fn static_pages_keep_focus_and_game_links_without_editor_controls() {
+        let css = super::static_page_stylesheet();
+        assert!(css.contains(".ui :focus-visible") && css.contains(".ui-btn.ui-game-frame"));
+        assert!(css.contains(".ui-icon") && css.contains("prefers-reduced-motion"));
+        assert!(!css.contains(".ui-theme-picker") && !css.contains(".ui-input-row"));
+    }
 
     #[test]
     fn every_scroll_container_is_a_containing_block() {

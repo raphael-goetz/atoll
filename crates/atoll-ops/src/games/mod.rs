@@ -4,8 +4,12 @@
 //! The control host never compiles anything. A game runs the component that
 //! ships with its template, or one that its author compiled and pushed.
 
+mod bundle;
 mod definition;
 mod deploy;
+mod launch;
+mod lobby;
+mod open;
 mod operations;
 mod reload;
 mod scenario;
@@ -24,8 +28,9 @@ use atoll_world::{MapId, MapReleaseId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use definition::{BuildManifest, Candidate, ManifestEntry};
+pub use definition::{BuildManifest, Candidate, ManifestEntry, TrialItems};
 pub(crate) use definition::{gate, note_publication};
+pub use open::{LaunchedGame, launched};
 pub use operations::starter;
 pub use scenario::{
     Act, Check, Expect, Finding, GuestManifest, Moment, MomentKind, Part, Place, SUITE_VERSION,
@@ -41,6 +46,13 @@ pub const COMPONENT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_GAMES: usize = 64;
 const MAX_REPORTS: usize = 5;
 const MAX_BUILDS: usize = 20;
+
+/// Network of a caller who may see whole games. A game is made of many entries
+/// and shows values that no release has yet.
+fn network(ctx: &Context) -> Result<NetworkId, ApiError> {
+    crate::kraken::unrestricted(ctx)?;
+    crate::kraken::network(ctx)
+}
 
 const GAMES: Table<NetworkId, BTreeMap<String, Record>> = Table::new("ops.games", 1);
 
@@ -63,6 +75,12 @@ pub struct Trial {
     pub manifest: GuestManifest,
     /// Map revision.
     pub world: BlobId,
+    /// Follow map lighting in the real arena just as a deployment would.
+    #[serde(default)]
+    pub dynamic_light: bool,
+    /// Only items explicitly required by the kits, with their typed dependencies.
+    #[serde(default)]
+    pub items: Option<TrialItems>,
     /// Bots and their steps.
     pub scenario: Scenario,
     /// Seed of the match.
@@ -88,8 +106,8 @@ pub trait GameLab: Send + Sync {
     /// The component a template ships with.
     fn component(&self, template: Template) -> Result<Vec<u8>, ApiError>;
 
-    /// Start one match of a component and stop it again.
-    fn check(&self, manifest: &GuestManifest, component: Vec<u8>) -> Result<(), ApiError>;
+    /// Start one match of a component and stop it again. Return its build warnings.
+    fn check(&self, manifest: &GuestManifest, component: Vec<u8>) -> Result<Vec<String>, ApiError>;
 
     /// Begin a run in the background. Repeating an ID changes nothing.
     fn start(&self, id: atoll_types::OperationId, trial: Trial) -> Result<(), ApiError>;
@@ -131,7 +149,7 @@ pub struct Build {
     pub deployed_at: Timestamp,
 }
 
-/// The dev group of a game.
+/// One managed group of a game.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 struct Servers {
     template_id: TemplateId,
@@ -147,6 +165,12 @@ struct Published {
     component: BlobId,
     /// What the author of that component stated, for a later restore.
     pushed: Option<Pushed>,
+    /// Old publications can still use their retained test report.
+    #[serde(default)]
+    seed: Option<u64>,
+    /// Keep a passing candidate digest beyond the five recent timelines.
+    #[serde(default)]
+    verified: Option<BlobId>,
 }
 
 /// What an author states about a pushed component.
@@ -200,11 +224,33 @@ struct Record {
     /// Newest first.
     builds: Vec<Build>,
     servers: Option<Servers>,
+    #[serde(default)]
+    live: Option<Servers>,
+    /// Name that players read since the last launch. Absent until the first
+    /// launch or change of a game that an earlier version opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    live_name: Option<String>,
     /// Newest first.
     published: Vec<Published>,
 }
 
 impl Record {
+    /// The name of an open game. A draft can already have another one.
+    fn opened_name(&self) -> &str {
+        self.live_name.as_deref().unwrap_or(&self.name)
+    }
+
+    /// Old publications kept their seed only in the corresponding test report.
+    fn published_seed(&self, published: &Published) -> Option<u64> {
+        published.seed.or_else(|| {
+            self.reports
+                .iter()
+                .filter_map(|r| r.candidate.as_ref())
+                .find(|c| c.definition == published.definition)
+                .map(|c| c.seed)
+        })
+    }
+
     /// What the author of a component stated, for the development build or an
     /// earlier published one. `None` for a component of the template.
     fn author(&self, component: BlobId) -> Option<&Pushed> {
@@ -283,5 +329,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     operations::register(registry)?;
     reload::register(registry)?;
     trial::register(registry)?;
-    deploy::register(registry)
+    deploy::register(registry)?;
+    launch::register(registry)?;
+    lobby::register(registry)
 }

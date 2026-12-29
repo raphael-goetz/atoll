@@ -35,6 +35,7 @@ impl Round<'_> {
         tx: &WriteTx,
         book: &Book,
         locked: &[ReservationId],
+        deferred: &mut BTreeMap<ReservationId, Deferred>,
     ) -> Result<Vec<Participant>, Deferred> {
         let mut units = Vec::new();
         let mut by_ref = BTreeMap::new();
@@ -107,13 +108,24 @@ impl Round<'_> {
                     .collect(),
             });
         }
-        let chosen = matchmaking::select(self.room.group, self.rules, &units).map_err(|d| {
-            if d == Deferred::Population && incomplete {
-                Deferred::Party
-            } else {
-                d
+        let minimum = self.room.minimum.min(self.rules.seats());
+        let chosen = matchmaking::select_ready(self.room.group, self.rules, &units, minimum)
+            .map_err(|d| {
+                if d == Deferred::Population && incomplete {
+                    Deferred::Party
+                } else {
+                    d
+                }
+            })?;
+        if incomplete {
+            deferred.extend(candidates.keys().map(|&id| (id, Deferred::Party)));
+            for entry in &units {
+                for player in &entry.players {
+                    deferred.remove(&player.id);
+                }
             }
-        })?;
+        }
+        deferred.extend(chosen.deferred);
         chosen
             .teams
             .into_iter()

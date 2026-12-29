@@ -2,6 +2,11 @@
 //! hostile or broken one ends at its limit with the right level.
 #![cfg(test)]
 
+#[path = "support/ghost_guest.rs"]
+mod ghost_guest;
+#[path = "games/ghost_house.rs"]
+mod ghost_house;
+
 use std::{
     fs,
     io::{BufRead, BufReader},

@@ -19,7 +19,7 @@ use std::{sync::Arc, time::Duration};
 use atoll_auth::Authenticator;
 use atoll_ops::{
     Call, Context, Mode, PrincipalKind, Registry, Risk,
-    auth::{Contract, Login, Logout},
+    auth::{ChangePassword, Contract, Login, Logout},
 };
 use atoll_store::Store;
 use atoll_types::{
@@ -49,8 +49,10 @@ use pages::Pages;
 pub struct Limits {
     /// Maximum JSON request size in bytes.
     pub body_bytes: usize,
-    /// Token bucket capacity and refill per minute, per subject.
+    /// Capacity and refill per minute per subject outside browser sessions.
     pub requests_per_minute: u32,
+    /// Capacity and refill per minute for a signed-in browser session.
+    pub session_requests_per_minute: u32,
     /// Maximum active HTTP requests and live subscriptions per subject.
     pub concurrent: usize,
     /// Maximum descriptors or top-level list items per response.
@@ -70,6 +72,7 @@ impl Default for Limits {
         Self {
             body_bytes: 256 * 1024,
             requests_per_minute: 240,
+            session_requests_per_minute: 1_200,
             concurrent: 16,
             page_size: 100,
             page_bytes: 512 * 1024,
@@ -88,6 +91,7 @@ pub struct Api {
     pack_base: Option<PublicBaseUrl>,
     pack_observations: Option<PackObservations>,
     chat_history: Option<atoll_chat::evidence::History>,
+    java: Option<atoll_ops::control::JavaListener>,
     builds: Option<atoll_ops::build::Builds>,
     games: Option<atoll_ops::games::Lab>,
     pack_limits: packs::PackLimits,
@@ -112,6 +116,7 @@ impl Api {
             pack_base: None,
             pack_observations: None,
             chat_history: None,
+            java: None,
             builds: None,
             games: None,
             pack_limits: packs::PackLimits::default(),
@@ -155,6 +160,12 @@ impl Api {
         self
     }
 
+    /// Advertise the local Java proxy only in its own network.
+    pub fn with_java_listener(mut self, java: atoll_ops::control::JavaListener) -> Self {
+        self.java = Some(java);
+        self
+    }
+
     /// Let the build operations reach the build worlds that this process hosts.
     pub fn with_builds(mut self, builds: atoll_ops::build::Builds) -> Self {
         self.builds = Some(builds);
@@ -182,6 +193,9 @@ impl Api {
         ));
         if let Some(history) = &self.chat_history {
             ctx = ctx.with_service(history.clone());
+        }
+        if let Some(java) = &self.java {
+            ctx = ctx.with_service(java.clone());
         }
         if let Some(builds) = &self.builds {
             ctx = ctx.with_service(builds.clone());
@@ -258,6 +272,7 @@ struct Discovery {
 async fn list(
     State(api): State<Arc<Api>>,
     Extension(ctx): Extension<Context>,
+    headers: HeaderMap,
     query: Result<Query<Discovery>, QueryRejection>,
 ) -> Result<Response, Failure> {
     let trace = ctx.request_id;
@@ -273,7 +288,31 @@ async fn list(
             &api.limits,
         )?;
         let (next_cursor, _) = pages.slice(&mut items, discovery_envelope()?)?;
-        Ok(Json(Page { items, next_cursor }).into_response())
+        let mut response = Json(Page { items, next_cursor }).into_response();
+        // Only Studio's first discovery asks for the signed-in name. Keep it
+        // out of descriptors, cursor contents and ordinary catalog refreshes.
+        if query.cursor.is_none()
+            && headers
+                .get("x-atoll-include-handle")
+                .is_some_and(|v| v == "1")
+            && let Some(handle) = api.auth.session_handle(&ctx.principal)?
+        {
+            let mut value = HeaderValue::from_str(&handle).map_err(|_| internal())?;
+            value.set_sensitive(true);
+            response.headers_mut().insert("x-atoll-handle", value);
+            let networks = api.auth.session_networks(&ctx.principal)?;
+            if !networks.is_empty() {
+                let ids: Vec<_> = networks.iter().map(ToString::to_string).collect();
+                let ids = HeaderValue::from_str(&ids.join(",")).map_err(|_| internal())?;
+                response.headers_mut().insert("x-atoll-networks", ids);
+            }
+            if api.auth.must_choose_password(&ctx.principal) {
+                response
+                    .headers_mut()
+                    .insert("x-atoll-choose-password", HeaderValue::from_static("1"));
+            }
+        }
+        Ok(response)
     })
     .await
     .unwrap_or_else(|_| Err(internal()))
@@ -453,7 +492,8 @@ async fn invoke(
             ""
         };
         let attributes = format!("Path=/v1; HttpOnly; SameSite=Strict{secure}");
-        if name == Login::NAME {
+        // Both answer with the secret of the caller's session.
+        if [Login::NAME, ChangePassword::NAME].contains(&name) {
             let token = output
                 .as_object_mut()
                 .and_then(|o| o.remove("token"))

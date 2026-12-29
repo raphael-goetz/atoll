@@ -2,7 +2,9 @@
 //! and rig graph as the server, so a scrubbed frame matches the game.
 
 use atoll_model::rig::{Affine, Easing, Motion, Sampler};
-use atoll_ui::{Button, ButtonVariant, Choice, Glyph, Select, Slider, SliderValue, Switch};
+use atoll_ui::{
+    Button, ButtonVariant, Choice, Glyph, Select, Slider, SliderValue, Switch, page::Details,
+};
 use dioxus::prelude::*;
 
 use crate::maps::reduced_motion;
@@ -162,7 +164,7 @@ pub(crate) fn RigInspector(
             ul { class: "ce-bones", role: "listbox", aria_label: "Bone tree",
                 for (i, b) in model.bones.iter().enumerate() {
                     li { key: "{i}", role: "option", aria_selected: i == current,
-                        style: "--ce-depth:{depth(&loaded.0, i)}",
+                        ..vec![Attribute::new("padding-inline-start", format!("calc({} * var(--space-4))", depth(&loaded.0, i)), Some("style"), false)],
                         button { class: "ce-bone", r#type: "button", onclick: move |_| selected.set(i),
                             if b.name.is_empty() { "Loose elements" } else { "{b.name}" }
                             span { class: "ui-caption", " {b.cubes.len()} cubes" }
@@ -171,14 +173,14 @@ pub(crate) fn RigInspector(
                 }
             }
             if let Some(b) = bone {
-                dl { class: "ce-transform",
-                    dt { "Bone" } dd { if b.name.is_empty() { "Loose elements" } else { "{b.name}" } }
-                    dt { "UUID" } dd { code { {b.uuid.clone().unwrap_or_else(|| "none".into())} } }
-                    dt { "Pivot (sixteenths, parent-relative)" } dd { "{vec3(b.pivot)}" }
-                    dt { "Rest rotation (degrees)" } dd { "{vec3(b.rotation)}" }
-                    dt { "Locators" } dd { "{b.locators.len()}" }
-                    if let Some(w) = world {
-                        dt { "World position at playhead (blocks)" } dd { "{vec3(w.translation)}" }
+                Details { label:"Bone position", remember:"content.bone-position",
+                    dl { class: "ce-transform",
+                        dt { "Pivot (sixteenths, parent-relative)" } dd { "{vec3(b.pivot)}" }
+                        dt { "Rest rotation (degrees)" } dd { "{vec3(b.rotation)}" }
+                        dt { "Locators" } dd { "{b.locators.len()}" }
+                        if let Some(w) = world {
+                            dt { "World position at playhead (blocks)" } dd { "{vec3(w.translation)}" }
+                        }
                     }
                 }
             }
@@ -231,14 +233,11 @@ pub(crate) fn TimelineControls(loaded: Shared<Loaded>, timeline: Signal<Timeline
     rsx! {
         section { class: "ce-timeline", aria_label: "Animation timeline",
             h3 { "Timeline" }
-            if clips.is_empty() {
-                p { class: "ui-field-help", "This model has no animations. The bind pose is shown." }
-            }
             div { class: "ui-row",
                 Select { id: "ce-clip", label: "Clip", value: state.clip.clone(), options,
                     on_select: move |name: String| { let mut t = timeline.write(); t.clip = name; t.time_ms = 0; } }
                 Button { id: "ce-play", label, icon,
-                    variant: ButtonVariant::Primary, disabled: state.clip.is_empty(),
+                    variant: ButtonVariant::Secondary, disabled: state.clip.is_empty(),
                     on_press: move |_| timeline.write().press(reduced_motion()) }
                 Switch { id: "ce-loop", label: "Loop", checked: state.looping,
                     on_toggle: move |on: bool| timeline.write().looping = on }
@@ -252,12 +251,16 @@ pub(crate) fn TimelineControls(loaded: Shared<Loaded>, timeline: Signal<Timeline
                 on_change: move |v: SliderValue| {
                     if let SliderValue::Single(ms) = v { let mut t = timeline.write(); t.time_ms = ms; t.playing = false; }
                 } }
-            div { class: "ui-row",
-                Select { id: "ce-blend", label: "Blend with", value: state.blend.clone(), options: blends,
-                    on_select: move |name: String| timeline.write().blend = name }
-                Slider { id: "ce-weight", label: "Blend weight (%)", min: 0, max: 100, step: 5,
-                    disabled: state.blend.is_empty(), value: SliderValue::Single(state.weight),
-                    on_change: move |v: SliderValue| if let SliderValue::Single(w) = v { timeline.write().weight = w } }
+            if clips.len() > 1 {
+                Details { label:"Blend clips", remember:"content.blend",
+                    div { class: "ui-row",
+                        Select { id: "ce-blend", label: "Blend with", value: state.blend.clone(), options: blends,
+                            on_select: move |name: String| timeline.write().blend = name }
+                        Slider { id: "ce-weight", label: "Blend weight (%)", min: 0, max: 100, step: 5,
+                            disabled: state.blend.is_empty(), value: SliderValue::Single(state.weight),
+                            on_change: move |v: SliderValue| if let SliderValue::Single(w) = v { timeline.write().weight = w } }
+                    }
+                }
             }
         }
     }

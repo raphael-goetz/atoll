@@ -6,9 +6,10 @@ use super::*;
 use atoll_kraken::{
     Kraken, ReleaseManifest, RevisionMetadata,
     builtin::{
-        BLOCK, FONT, FURNITURE, FURNITURE_VERSION, HOLOGRAM, HUD, ITEM, MENU, MESSAGE, MOB, NPC,
-        RIG, SOUND, SOUND_EMITTER,
+        BLOCK, FONT, FURNITURE, FURNITURE_VERSION, GAME, HOLOGRAM, HOLOGRAM_VERSION, HUD, ITEM,
+        KIT, MAP, MENU, MESSAGE, MOB, NPC, REWARD, RIG, SOUND, SOUND_EMITTER, VERSION,
     },
+    library_file,
 };
 use atoll_types::ReleaseId;
 
@@ -79,22 +80,9 @@ pub(super) fn replacement_reason(
     }
     let mut repinned = before.clone();
     repinned.content_release = Some(target);
-    if &repinned != after
-        || crate::maps::has_binding(
-            env.tx,
-            request.network_id,
-            group.template_id,
-            group.revision,
-        )?
-        || crate::maps::has_binding(
-            env.tx,
-            request.network_id,
-            group.template_id,
-            request.revision,
-        )?
-    {
+    if &repinned != after {
         return Ok(Some(
-            "Server settings, launch files or map bindings need a new server.".into(),
+            "Server settings or launch files need a new server.".into(),
         ));
     }
     let comparison = comparison
@@ -103,6 +91,24 @@ pub(super) fn replacement_reason(
         .map_err(Clone::clone)?;
     if comparison.reason.is_some() {
         return Ok(comparison.reason.clone());
+    }
+    let running = instances
+        .values()
+        .filter(|i| !i.phase.terminal())
+        .map(|i| &i.assignment);
+    if !crate::maps::same_map(
+        env.store,
+        env.tx,
+        request.network_id,
+        group,
+        request.revision,
+        after,
+        running,
+    )? {
+        return Ok(Some(
+            "The map of these servers changed. A running server keeps the map it started with."
+                .into(),
+        ));
     }
     for instance in instances.values().filter(|i| !i.phase.terminal()) {
         if !instance.serving_runtime(env.now).is_some_and(|runtime| {
@@ -128,9 +134,16 @@ fn incompatible(
             "The block state allocation changed. Clients need to join again.".into(),
         ));
     }
+    // The files of the asset library reach players in the pack, and an entry
+    // names the ones that a server reads. Both have their own checks.
+    let launch = |release: &ReleaseManifest| {
+        let mut artifacts = release.artifacts.clone();
+        artifacts.retain(|name, _| library_file(name).is_none());
+        artifacts
+    };
     if old.environment != next.environment
         || old.compatibility != next.compatibility
-        || old.artifacts != next.artifacts
+        || launch(old) != launch(next)
     {
         return Ok(Some(
             "The environment, runtime requirements or launch artifacts changed.".into(),
@@ -167,6 +180,11 @@ fn incompatible(
             }
             MENU | MESSAGE | FONT | HUD | SOUND | SOUND_EMITTER => continue,
             _ if presentations::live(&row.schema, row.schema_version) => continue,
+            // Only servers with matches host a game, and they never get here.
+            // Any other server reads a game's name, kits and settings for its
+            // menus and figures, which the switch compiles as a start does.
+            // Nobody but the match host reads a game's program, map or rewards.
+            GAME | MAP | KIT | REWARD if row.schema_version == VERSION => continue,
             ITEM => {
                 if let (Some(a), Some(b)) = (a, b)
                     && let Some(reason) = item::replacement_reason(&payload(a)?, &payload(b)?)
@@ -214,7 +232,16 @@ fn mutable_fields(schema: &str, version: u32, mut old: Value, mut next: Value) -
         // A clickable hologram sizes its click area from the text. Replacing
         // either the box or its geometry needs a new figure.
         HOLOGRAM => match (old["on_click"].is_null(), next["on_click"].is_null()) {
-            (true, true) => &["lines", "locales", "on_click"],
+            (true, true) => {
+                if version == HOLOGRAM_VERSION {
+                    for payload in [&mut old, &mut next] {
+                        if let Some(empty) = payload.pointer_mut("/destination/empty") {
+                            *empty = Value::Null;
+                        }
+                    }
+                }
+                &["lines", "locales", "on_click"]
+            }
             (false, false) => &["on_click"],
             _ => return false,
         },
@@ -330,6 +357,7 @@ pub(super) fn next_cursor(s: &Snapshot) -> Result<u64, ApiError> {
 /// Persist a successful boundary in the same transaction as the authenticated
 /// heartbeat. A later sample gap must not temporarily route on the other pin.
 pub(super) fn observe(
+    tx: &impl ReadTransaction,
     s: &mut Snapshot,
     health: &crate::InstanceHealth,
     cursor: u64,
@@ -387,7 +415,7 @@ pub(super) fn observe(
         // A temporary restore failure belongs to the individual runtime.
         // Keep the original reason for reversing the whole deployment.
         rollout.reason = report.reload_failure.as_ref().map(|f| f.message.clone());
-        return roll_back(s, id, GateFailure::Reload, Some(lifetime), now).map(Some);
+        return roll_back(tx, s, id, GateFailure::Reload, Some(lifetime), now).map(Some);
     }
     if current && revision == Some(target) && report.reload_failure.is_none() && confirmed {
         rollout.slots[index].state = SlotState::Done;
@@ -537,7 +565,7 @@ pub(super) fn advance(
             Some(_) => None,
         };
         if let Some(gate) = gate {
-            let summary = roll_back(s, group.id, gate, Some(lifetime), env.now)?;
+            let summary = roll_back(env.tx, s, group.id, gate, Some(lifetime), env.now)?;
             effects.events.push(json!({"rollback": summary}));
             *rollout = s
                 .desired
@@ -581,8 +609,52 @@ pub(super) fn advance(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use atoll_store::BlobId;
-    use atoll_types::ContentId;
+    use atoll_kraken::{BuildOutput, DraftEdit, builtin::BindingCatalog};
+    use atoll_store::{BlobId, Storage as _};
+    use atoll_types::{AccountId, ContentId};
+
+    #[test]
+    fn a_new_library_file_stays_live_and_a_new_launch_artifact_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let cms = Kraken::new(store.clone(), NetworkId::generate());
+        cms.register_builtins(&BindingCatalog::default()).unwrap();
+        let text = json!({
+            "locales": {"network_default": "en", "required": ["en"]}, "placeholders": {},
+            "text": {"translations": {"en": "Hello"}, "packaged": "Hello"}
+        });
+        let publish = |entry: &str, library: bool, name: &str, bytes: &[u8]| {
+            let author = AccountId::generate();
+            let row = cms
+                .create(entry.parse().unwrap(), MESSAGE, 1, text.clone())
+                .unwrap();
+            let draft = cms.create_draft("dev", "Welcome", author).unwrap();
+            let edits = [DraftEdit::Pin(row.reference())];
+            let draft = cms
+                .save_draft(draft.id, draft.edit_version, &edits)
+                .unwrap();
+            let artifacts = BTreeMap::from([(name.to_owned(), store.blobs().put(bytes).unwrap())]);
+            let candidate = if library {
+                cms.clone()
+                    .with_release_check(move |_| Ok(Some(artifacts.clone())))
+                    .submit_draft(draft.id, draft.edit_version)
+            } else {
+                cms.submit_with(draft.id, draft.edit_version, |_| {
+                    Ok(BuildOutput {
+                        artifacts,
+                        ..BuildOutput::default()
+                    })
+                })
+            }
+            .unwrap();
+            cms.publish(draft.id, candidate.digest, author).unwrap()
+        };
+        let red = publish("hub:first", true, "hub:textures/coin.png", b"red");
+        let blue = publish("hub:second", true, "hub:textures/coin.png", b"blue");
+        assert!(incompatible(&cms, &red, &blue).unwrap().is_none());
+        let map = publish("hub:third", false, "map", b"map");
+        assert!(incompatible(&cms, &blue, &map).unwrap().is_some());
+    }
 
     #[test]
     fn a_queued_replica_must_still_serve_the_checked_pin_on_the_same_generation() {
@@ -645,6 +717,7 @@ mod tests {
                 parent: None,
                 content: BTreeMap::from([(id, sound)]),
                 artifacts: BTreeMap::new(),
+                bound: false,
                 compatibility: Default::default(),
                 digest,
             }
@@ -658,6 +731,66 @@ mod tests {
         reallocated.compatibility.allocation = Some(BlobId::digest(b"states"));
         let reason = incompatible(&cms, &old, &reallocated).unwrap().unwrap();
         assert!(reason.contains("block state allocation"));
+    }
+
+    #[test]
+    fn games_change_live_and_what_a_game_brings_for_the_world_does_not() {
+        use atoll_kraken::builtin::{NETWORK_SETTINGS, SCENE};
+        let dir = tempfile::tempdir().unwrap();
+        let cms = Kraken::new(Store::open(dir.path()).unwrap(), NetworkId::generate());
+        let id = ContentId::generate();
+        let release = |schema: &str, version: u32, revision: Option<u64>| {
+            let digest = BlobId::digest(format!("{revision:?}").as_bytes());
+            let row = revision.map(|revision| RevisionMetadata {
+                id,
+                key: "hub:hill".parse().unwrap(),
+                revision,
+                schema: schema.into(),
+                schema_version: version,
+                parent: None,
+                payload: (),
+                digest,
+                tombstone: false,
+                dependencies: Vec::new(),
+            });
+            ReleaseManifest {
+                release: ReleaseId::generate(),
+                environment: "dev".into(),
+                generation: 1,
+                parent: None,
+                content: row.into_iter().map(|row| (id, row)).collect(),
+                artifacts: BTreeMap::new(),
+                bound: false,
+                compatibility: Default::default(),
+                digest,
+            }
+        };
+        // A changed, a new and a removed entry.
+        let reasons = |schema, version| {
+            [(Some(1), Some(2)), (None, Some(1)), (Some(1), None)].map(|(old, next)| {
+                let (old, next) = (
+                    release(schema, version, old),
+                    release(schema, version, next),
+                );
+                incompatible(&cms, &old, &next).unwrap()
+            })
+        };
+        for schema in [GAME, MAP, KIT, REWARD] {
+            assert_eq!(reasons(schema, VERSION), [None, None, None], "{schema}");
+        }
+        // Nobody has checked what a server does with a later version.
+        for (schema, version) in [
+            (GAME, VERSION + 1),
+            (SCENE, 2),
+            (NETWORK_SETTINGS, VERSION),
+            (BLOCK, VERSION),
+        ] {
+            for reason in reasons(schema, version) {
+                let reason = reason.unwrap();
+                let named = format!("Changed entry hub:hill ({schema})");
+                assert!(reason.ends_with(&named), "{reason}");
+            }
+        }
     }
 
     #[test]
@@ -702,6 +835,26 @@ mod tests {
         assert!(!allowed(&click, &text));
         changed["lines"] = json!(["Welcome", "Home"]);
         assert!(!allowed(&click, &changed));
+    }
+
+    #[test]
+    fn destination_sign_can_change_its_empty_line_without_moving_a_click_area() {
+        let sign = |route, text, click| {
+            json!({
+                "destination":{"route":route,"empty":{"packaged":text}}, "on_click":click
+            })
+        };
+        let allowed = |click: Value, route| {
+            mutable_fields(
+                HOLOGRAM,
+                HOLOGRAM_VERSION,
+                sign("game", "Nobody here", click.clone()),
+                sign(route, "Empty", click),
+            )
+        };
+        assert!(allowed(Value::Null, "game"));
+        assert!(!allowed(Value::Null, "other"));
+        assert!(!allowed(json!({"menu":"islands"}), "game"));
     }
 
     #[test]

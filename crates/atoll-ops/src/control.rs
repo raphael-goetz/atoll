@@ -1,6 +1,11 @@
 //! Management operations and scoped node contracts. Hosts install
 //! these alongside the identity catalog, using the existing [WriteServices].
 
+mod join;
+mod results;
+
+pub use join::{Friends, JavaListener};
+
 use std::{collections::BTreeMap, marker::PhantomData, sync::OnceLock};
 
 use atoll_control::{self as domain, Boundary, Change, Prepared, Query};
@@ -193,6 +198,20 @@ pub(crate) fn boundary(ctx: &Context) -> Result<Boundary, ApiError> {
     }
 }
 
+/// A write or scale grant alone does not grant node.list. Only the local
+/// content follower needs the full error to record for network readers.
+pub(crate) fn placement_access(ctx: &Context, tx: &WriteTx, mut error: ApiError) -> ApiError {
+    if error.message.starts_with("Placement blocked:") {
+        let follower = ctx.principal.kind() == PrincipalKind::Local
+            && ctx.agent_surface().is_none()
+            && ctx.service::<domain::FollowStep>().is_ok();
+        if !follower && ctx.principal.authorize("network.read", Some(tx)).is_err() {
+            domain::hide_placement_details(&mut error.message);
+        }
+    }
+    error
+}
+
 /// A template revision with a component lets it run on every server of its
 /// groups, so a person decides about it. The installation's own process, which
 /// has no credential, only repeats what a person decided: it publishes the
@@ -286,7 +305,23 @@ where
     }
 
     fn prepare(&self, ctx: &Context, input: &I) -> Result<Context, ApiError> {
-        input.prepare_apply(&ctx.service::<WriteServices>()?.store, boundary(ctx)?);
+        let store = &ctx.service::<WriteServices>()?.store;
+        let scope = boundary(ctx)?;
+        if Self::NAME == "template.publish"
+            && let Ok(step) = ctx.service::<domain::FollowStep>()
+            && step.manifest.distro == "lobby"
+        {
+            // An inherited binding belongs to the serving group, so an
+            // ordinary template preview cannot warm this selection. Repeat
+            // the follower's read after any delay between plan and apply.
+            // A saved receipt still takes precedence over a stale step.
+            let _ = store.read(|tx| {
+                input.preview_follow(tx, store, scope, Timestamp::now(), step)?;
+                Ok(())
+            });
+        } else {
+            input.prepare_apply(store, scope);
+        }
         Ok(ctx
             .clone()
             .with_service(Decision::<I::Output>(OnceLock::new())))
@@ -303,12 +338,16 @@ where
         if matches!(Self::NAME, "scene.play" | "scene.stop") {
             ctx.principal.authorize("players.read", None)?;
         }
-        let mut prepared = input.preview(
-            tx,
-            &ctx.service::<WriteServices>()?.store,
-            boundary(ctx)?,
-            Timestamp::now(),
-        )?;
+        let store = &ctx.service::<WriteServices>()?.store;
+        let scope = boundary(ctx)?;
+        let now = Timestamp::now();
+        let mut prepared = if Self::NAME == "template.publish"
+            && let Ok(step) = ctx.service::<domain::FollowStep>()
+        {
+            input.preview_follow(tx, store, scope, now, step)?
+        } else {
+            input.preview(tx, store, scope, now)?
+        };
         let mut preview = Preview {
             observed: prepared.observed.clone(),
             impact: prepared.impact.clone(),
@@ -378,6 +417,8 @@ macro_rules! contracts {
 
         /// Install the control plane on a host with a transactional audit sink.
         pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+            registry.register_read(join::Join)?;
+            results::register(registry)?;
             registry.register_read(Artifact)?;
             registry.register_read_hidden(crate::secrets::Bootstrap, None)?;
             registry.register_read(ArenaMap)?;
@@ -409,11 +450,11 @@ contracts! {
         domain::queues::GetQueueSettings => "queue.settings.get", "network.read", Read, "Read admission priority rules, grace periods and waiting room settings";
         domain::InspectReservations => "reservation.inspect", "network.read", Read, "Inspect network seat counts, reservation states and admission availability";
         domain::GetReservationLimits => "reservation.limits.get", "network.read", Read, "Read global seat limits, expiry windows and their revision";
-        domain::ListGameResults => "game.results.list", "players.read", Read, "List durable game round results, winners, placements and statistic changes, newest first";
-        domain::ListGameBests => "game.results.best", "players.read", Read, "Each player's best round total of one game statistic, such as a fastest run time, from durable round results";
         domain::Poll => NODE_ASSIGNMENTS, NODE_ASSIGNMENTS, Read, "Poll the enrolled node's current assignments";
     }
     Write, register_mutation, Change, idempotent = true {
+        domain::SetNetworkResources => "network.resources.set", "network.write", Write, "Set the network's CPU and memory budget and headroom while keeping all server reservations";
+        domain::SetNodeResources => "node.resources.set", "network.write", Write, "Set a node's CPU and memory capacity and headroom while keeping all server reservations";
         domain::PublishRoutingPolicy => "routing.policy.publish", "network.write", Write, "Publish validated routing rules if the active revision still matches";
         domain::queues::SetQueueSettings => "queue.settings.set", "network.write", Write, "Publish admission priority rules and waiting rooms at the reviewed revision";
         domain::SetContentPolicy => "group.content.set", "network.write", Write, "Follow the current release of a Kraken environment, or clear the policy to keep each revision's own pin";

@@ -18,7 +18,7 @@ const LINKS: Table<(NetworkId, PlayerRef), Value> = Table::new("discord.links", 
 const ACCOUNTS: Table<(NetworkId, String), Value> = Table::new("discord.accounts", 1);
 
 /// Deletes every code and link of the earlier flow.
-pub(crate) const DROP_UNVERIFIED: StoreMigration = StoreMigration {
+pub const DROP_UNVERIFIED: StoreMigration = StoreMigration {
     id: "discord.drop-unverified-links",
     summary: "Drop Discord links that never proved who owns the Discord account",
     // The previous binary could read the data, but it refuses a store that
@@ -78,7 +78,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let ran = store.run_migrations(crate::STORE_MIGRATIONS).unwrap();
+        let ran = store.run_migrations(&[DROP_UNVERIFIED]).unwrap();
         assert_eq!(ran.first(), Some(&DROP_UNVERIFIED.id));
         store
             .read(|tx| {
@@ -89,11 +89,6 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        assert!(
-            store
-                .run_migrations(crate::STORE_MIGRATIONS)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(store.run_migrations(&[DROP_UNVERIFIED]).unwrap().is_empty());
     }
 }

@@ -30,11 +30,35 @@ pub enum Capability {
     Figures,
     /// `atoll:game/secrets`: read a named credential granted by the server.
     Secrets,
+    /// Play and stop sounds.
+    Sounds,
+    /// Titles, action bars and boss bars.
+    Screen,
+    /// Coloured dust at points or along lines.
+    Particles,
+    /// Player health, movement and status.
+    Condition,
+    /// Per-viewer hiding and glow.
+    Visibility,
+    /// Directional damage rules and lethal hit interception.
+    Combat,
+    /// Receive observed actions through the optional events export.
+    Events,
+    /// Spectate or rejoin play.
+    Watching,
+    /// Inspect blocks and free paths.
+    WorldView,
+    /// Lock kit slots and display cooldowns.
+    Items,
+    /// Place and move packet-only item displays.
+    Props,
+    /// Match restrictions, time and weather.
+    Rules,
 }
 
 impl Capability {
     /// Every capability, in interface order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 23] = [
         Self::Messages,
         Self::Teleport,
         Self::Blocks,
@@ -46,6 +70,18 @@ impl Capability {
         Self::Positions,
         Self::Figures,
         Self::Secrets,
+        Self::Sounds,
+        Self::Screen,
+        Self::Particles,
+        Self::Condition,
+        Self::Visibility,
+        Self::Combat,
+        Self::Events,
+        Self::Watching,
+        Self::WorldView,
+        Self::Items,
+        Self::Props,
+        Self::Rules,
     ];
 
     /// The WIT interface name without package or version.
@@ -62,6 +98,18 @@ impl Capability {
             Self::Positions => "positions",
             Self::Figures => "figures",
             Self::Secrets => "secrets",
+            Self::Sounds => "sounds",
+            Self::Screen => "screen",
+            Self::Particles => "particles",
+            Self::Condition => "condition",
+            Self::Visibility => "visibility",
+            Self::Combat => "combat",
+            Self::Events => "events",
+            Self::Watching => "watching",
+            Self::WorldView => "world-view",
+            Self::Items => "items",
+            Self::Props => "props",
+            Self::Rules => "rules",
         }
     }
 

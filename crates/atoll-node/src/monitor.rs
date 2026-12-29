@@ -70,6 +70,9 @@ pub(crate) struct Launch {
     /// launches recorded before this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map: Option<MapId>,
+    /// Authored scene identity if the delivery was relit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_map: Option<atoll_store::BlobId>,
     /// Absent only for monitors launched before authenticated registration.
     pub requirements: Option<RuntimeRequirements>,
     /// Only references are durable. A retry must fetch fresh values.
@@ -152,6 +155,9 @@ impl Status {
     fn finish(&mut self, directory: &Path, reason: &str) -> io::Result<()> {
         self.ready = false;
         self.exit = Some(reason.into());
+        // Exit has been proved, including when a lost monitor was recovered.
+        // Free the payload before writing a receipt on a possibly full disk.
+        self.retire_map(directory);
         if atoll_control::server_privacy::pending_commands(
             directory,
             std::time::SystemTime::now(),
@@ -162,6 +168,13 @@ impl Status {
             tracing::warn!("could not clear the console spool after exit");
         }
         self.publish(directory)
+    }
+
+    fn retire_map(&self, directory: &Path) {
+        if crate::arena_map::retire(directory).is_err() {
+            tracing::warn!(instance = %self.instance, generation = self.generation,
+                "could not remove the private map after exit");
+        }
     }
 
     fn live_child(&self) -> io::Result<bool> {
@@ -234,7 +247,15 @@ fn survivor(directory: &Path, status: &Status) -> io::Result<Option<Survivor>> {
 /// Once no process of a generation without its monitor can run, record the
 /// exit so the node can release the generation.
 pub(crate) fn status(directory: &Path) -> io::Result<Option<Status>> {
-    inspect(directory, true)
+    let status = inspect(directory, true)?;
+    // An earlier attempt may have failed, or this may be a receipt from an
+    // older monitor. The read-only orphan probe never changes the directory.
+    if let Some(ended) = &status
+        && ended.exit.is_some()
+    {
+        ended.retire_map(directory);
+    }
+    Ok(status)
 }
 
 /// Report a process that outlived its monitor without changing any record.
@@ -316,6 +337,7 @@ impl Launch {
         let mut recorded = self.clone();
         recorded.template = recorded.template.or(launch.template);
         recorded.map = recorded.map.or(launch.map);
+        recorded.reviewed_map = recorded.reviewed_map.or(launch.reviewed_map);
         recorded == *launch
     }
 
@@ -349,6 +371,9 @@ impl Launch {
         }
         if let Some(map) = self.map {
             command.env("ATOLL_MAP_ID", map.to_string());
+        }
+        if let Some(reviewed) = self.reviewed_map {
+            command.env("ATOLL_REVIEWED_MAP", reviewed.to_string());
         }
         command
     }
@@ -619,6 +644,8 @@ struct Health {
     last: Option<Instant>,
     /// The disk operation under way and how much of it was already excused.
     disk: Option<(Instant, Duration)>,
+    /// How much was excused since the last answered probe.
+    excused: Duration,
 }
 
 impl Health {
@@ -633,7 +660,14 @@ impl Health {
             started: now,
             last: None,
             disk: None,
+            excused: Duration::ZERO,
         }
+    }
+
+    /// The server answered a probe.
+    fn seen(&mut self, now: Instant) {
+        self.last = Some(now);
+        self.excused = Duration::ZERO;
     }
 
     /// Begin a turn. A stall of the monitor counts neither towards the health
@@ -652,24 +686,27 @@ impl Health {
 
     /// Leave out the time in which the disk is blocked. The server may wait
     /// for the same disk, on its only thread, and then reports nothing. One
-    /// operation excuses at most as much as a server waits for its monitor.
+    /// silence is excused for at most as long as a server waits for its monitor,
+    /// however many slow operations follow each other in it.
     fn excuse_disk(&mut self, now: Instant, busy: Option<Instant>) {
         let Some(since) = busy else {
             self.disk = None;
             return;
         };
-        let blocked = now.duration_since(since).min(runtime::PATIENCE);
+        let blocked = now.duration_since(since);
         if blocked < Self::STALL {
             return;
         }
-        let excused = match self.disk {
-            Some((start, excused)) if start == since => excused,
+        let counted = match self.disk {
+            Some((start, counted)) if start == since => counted,
             _ => Duration::ZERO,
         };
         self.disk = Some((since, blocked));
-        self.last = self
-            .last
-            .map(|last| (last + blocked.saturating_sub(excused)).min(now));
+        let more = blocked
+            .saturating_sub(counted)
+            .min(runtime::PATIENCE.saturating_sub(self.excused));
+        self.excused += more;
+        self.last = self.last.map(|last| (last + more).min(now));
     }
 
     fn lost(&self, now: Instant) -> bool {
@@ -797,7 +834,7 @@ impl Watch<'_> {
                         {
                             return Ok("limits_failed");
                         }
-                        health.last = Some(now);
+                        health.seen(now);
                     }
                     changed |= ready != self.state.ready;
                     self.state.ready = ready;
@@ -873,6 +910,7 @@ pub(crate) mod tests {
             instance: InstanceId::generate(),
             template: Some(TemplateId::generate()),
             map: Some(MapId::generate()),
+            reviewed_map: None,
             generation: 1,
             requirements: Some(RuntimeRequirements::default()),
             secret_names: Vec::new(),
@@ -883,6 +921,29 @@ pub(crate) mod tests {
             log_bytes: 4096,
             cgroup_root: None,
         })
+    }
+
+    #[test]
+    fn scenes_receive_the_reviewed_world_while_readiness_keeps_the_delivery() -> io::Result<()> {
+        let mut job = launch()?;
+        let source = atoll_store::BlobId::digest(b"reviewed");
+        let delivery = atoll_store::BlobId::digest(b"relit");
+        job.requirements.as_mut().unwrap().map = Some(delivery);
+        let older = job.clone();
+        job.reviewed_map = Some(source);
+        assert!(older.repeats(&job));
+        let command = job.server(Path::new("."));
+        let reviewed = command
+            .get_envs()
+            .find(|(name, _)| *name == "ATOLL_REVIEWED_MAP")
+            .and_then(|(_, value)| value)
+            .and_then(|value| value.to_str());
+        assert_eq!(reviewed, Some(source.to_string().as_str()));
+        assert_eq!(job.requirements.as_ref().unwrap().map, Some(delivery));
+        let mut changed = job.clone();
+        changed.reviewed_map = Some(delivery);
+        assert!(!job.repeats(&changed));
+        Ok(())
     }
 
     fn start_time() -> io::Result<u64> {
@@ -970,6 +1031,43 @@ pub(crate) mod tests {
                 .exit
                 .is_some_and(|exit| exit == MONITOR_LOST)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_confirmed_exit_reclaims_the_packed_map_and_abandoned_restore() -> io::Result<()> {
+        let _serial = serial();
+        let directory = tempfile::tempdir()?;
+        let dir = directory.path();
+        let private = dir.join(".tmp-atoll-map/interrupted/world");
+        let packed = dir.join("arena-map.json");
+        let diagnostic = dir.join(".tmp-other");
+        fs::create_dir_all(&private)?;
+        fs::write(&packed, "[]")?;
+        fs::write(&diagnostic, "keep")?;
+        let mut state = Status::new(&launch()?);
+        state.publish(dir)?;
+        File::create_new(dir.join("monitor.lock"))?;
+        let server = File::create_new(dir.join(SERVER_LOCK))?;
+        server.lock()?;
+        assert!(held(dir));
+        assert!(packed.is_file() && private.is_dir());
+        drop(server);
+        assert!(orphan(dir)?.is_none());
+        assert!(packed.is_file() && private.is_dir());
+        assert!(status(dir)?.is_some_and(|s| s.exit.as_deref() == Some(MONITOR_LOST)));
+        assert!(!packed.exists() && !private.exists());
+        assert!(diagnostic.exists() && dir.join("status.json").exists());
+
+        // Older monitors could leave the payload after writing the receipt.
+        fs::write(&packed, "[]")?;
+        assert!(status(dir)?.is_some_and(|s| s.exit.is_some()));
+        assert!(!packed.exists());
+
+        // A graceful shutdown cleans up without waiting for another poll.
+        fs::write(&packed, "[]")?;
+        state.finish(dir, "graceful_stop")?;
+        assert!(!packed.exists());
         Ok(())
     }
 
@@ -1158,9 +1256,25 @@ pub(crate) mod tests {
         let until = |end| move |now| (1_000..end).contains(&now).then(|| at(1_000));
         assert_eq!(ended(&until(21_000)), Some(25_000 - 25));
         assert_eq!(ended(&until(u64::MAX)), Some(35_000));
-        // Blocked again and again, with a second in between.
+        // Blocked again and again, with a second in between. The seconds add up.
         let again = |now: u64| (now % 10_000 >= 1_000).then(|| at(now / 10_000 * 10_000 + 1_000));
-        assert!(ended(&again).is_some_and(|end| (25_000..60_000).contains(&end)));
+        assert_eq!(ended(&again), Some(31_925));
+        // Every write is slow, and there is hardly a pause: 30 seconds in all.
+        let slow = |now: u64| (now % 3_000 >= 25).then(|| at(now / 3_000 * 3_000 + 25));
+        assert_eq!(ended(&slow), Some(35_000));
+
+        // A server that answers in between has its 30 seconds again.
+        let mut health = Health::new(start);
+        health.seen(start);
+        let first = (0..120_000).step_by(25).find(|&millis| {
+            if millis == 30_000 {
+                health.seen(at(millis));
+            }
+            health.turn(at(millis));
+            health.excuse_disk(at(millis), again(millis));
+            health.lost(at(millis))
+        });
+        assert_eq!(first, Some(61_925));
     }
 
     /// A monitor thread over a stand-in for the server, with a disk whose

@@ -5,6 +5,42 @@ from `atoll-store` in the same process as the operation registry. It has no
 engine dependency. File and database calls are synchronous and belong on
 blocking workers, outside the simulation loop.
 
+## Ghost House
+
+`atoll_world::manor::generate(seed)` takes a `u64` and returns a `Platform`.
+Pass it to `MapStore::stage_platform` to get an immutable native revision.
+The map generator runs without a server or a resource pack. The game still
+owns the clock, weather, player effects and changes to doors and lights.
+The Ghost House template uses [map lighting](../../docs/architecture/distros.md#dynamic-lighting)
+so changes to candles and lamps reach the players.
+
+Run `cargo run -p atoll-world --example manor -- 26` from the workspace root.
+The example prints the revision and its size and writes six PNGs under
+`target/manor/26/`. The elevation looks north from the drive. The other
+views show the grounds and four floors with north at the top. On the plans,
+yellow marks a key, orange a lock, blue a hiding place, red a single-exit
+room and green an escape. The colors are a diagram of the blocks and markers.
+
+The 45 × 33 house sits in an 80 × 80 enclosure. Feet are at Y 60 in the
+cellar, 64 in the garden and hall, 70 in the gallery and 74 in the attic.
+The marker IDs are local to the revision. Numbered IDs start at 1.
+
+| IDs | How to use them |
+| --- | --- |
+| `ghost_*`, `haunted_*` | Ghosts start at `ghost_1` to `ghost_3` in the attic. The house can also appear at `ghost_4` to `ghost_10` outside. The last four are in separate corners of the grounds. Twelve haunted starts and four spawns (`arrival`, `arrival_2`, `arrival_3`, `arrival_4`) fit 16 players in the hall. |
+| `key_*`, `lock_*` | Choose from 33 key spots and 21 lock plates. Each plate is next to its marker, one block above foot level. |
+| `exit_gate`, `exit_tunnel` | Check the matching cuboid region during escape. The gate zone is inside the bars so a runner cannot leave the map. |
+| `door_*`, `candle_*`, `lantern_*`, `lamp_*` | Look up the objective with the same ID to change the fixture. The redstone lamps start unlit. |
+| `sound_upstairs_*`, `sound_cellar_*`, `sound_outside_*` | Sound origins by area. |
+| `lobby_camera_*` | The markers are ground references. Follow the six elevated points of the `lobby_camera` path in order to descend from the gate to the porch. |
+| `hide_*`, `risk_bath`, `risk_vault` | Sheltered positions and the two rooms with only one way out. Each has a cluster of four red candles. |
+
+Markers are clear standing positions with X and Z centered on the block.
+For locks, doors and lights, floor the coordinates of the matching objective
+to get the block to interact with. A door objective points to the first
+lower leaf of an open pair. The other leaf is one block south for east-facing
+doors and one block east for south-facing doors. Each has an upper half.
+
 ## Intake and publication
 
 1. A trusted upload handler calls `MapStore::stage_directory` on a private,
@@ -16,6 +52,11 @@ blocking workers, outside the simulation loop.
    timestamp, compression and external flag. Repacking the same sectors does
    not change chunk IDs. A new compression stream can change an ID even when
    its decoded NBT is identical.
+   Before Minecraft 26 the level named the generator of each dimension. The
+   importer copies those settings to `data/minecraft/world_gen_settings.dat`,
+   where the engine reads them, so a void or flat world keeps its surroundings
+   when somebody opens it in Build. Generated platforms store a void generator
+   and complete sky and block light in every chunk, which the engine keeps.
 3. The manifest pins parent addresses, game and data versions, dimension paths,
    region indexes, original level and auxiliary NBT files, authored metadata,
    pack, compiled registry and required capabilities. Empty pack and registry
@@ -74,8 +115,9 @@ revisioned edits, validation profiles, review, channel rollback and readiness.
   and extracted world, paths up to 32 components and 1,024 UTF-8 bytes.
   Duplicate, overlapping, escaping, encrypted and linked entries fail intake.
   Directory intake rejects symlinks, special files and Unix hard links.
-- One expanded document up to 16 MiB, 64 levels and 262,144 tags. Total
-  expanded world data is bounded at 8 GiB. Unknown NBT never passes through a
+- One expanded document up to 16 MiB, 64 levels and 262,144 tags. A
+  chunk may hold 2,097,152 tags, about 500 chests of filled shulker boxes.
+  Total expanded world data is bounded at 8 GiB. Unknown NBT never passes through a
   reserializer. The borrowed parser checks collection counts before allocating
   and retains raw spans for block entities, entities and schematic patches.
 - Modern section-based Anvil data versions 2844 through 5141. Legacy root,
@@ -88,8 +130,8 @@ revisioned edits, validation profiles, review, channel rollback and readiness.
   deflate backend for ZIP, gzip and zlib. Raw records need no decoder.
   `lz4_flex` (MIT) decodes checked Java LZ4Block payloads. `xxhash-rust`
   (BSL-1.0) checks the Java XXH32 and native XXH64 checksums. `zrip-decode`
-  (MIT) verifies bounded Zstandard frames in native saves. The encoder is
-  test-only. All these packages were already in the workspace lockfile.
+  (MIT) verifies bounded Zstandard frames in native saves. The `zrip` encoder
+  writes frames for authored platforms and Build revisions.
 - Only world NBT and region data are released. Player files, session locks,
   server configuration, executable datapacks and arbitrary extra files are
   excluded. Content dependencies must be supplied through the pinned bundle.
@@ -136,12 +178,14 @@ absent slots. A zero-byte POI overlay file masks a deleted region. World
 metadata in the frozen save is authoritative. A failed or discarded engine
 save supplies no eligible receipt. Never ingest the mutable working tree.
 
-Native PUMP v1 frames are accepted only from verified saves. The store checks
-the header, sector allocation, expanded size, checksum and PCHK v4 version
-and coordinates. Native terrain stays opaque and restores natively. Anvil
-consumers receive `Unsupported` for it, so required terrain validation fails
-closed until a native projection is available. The engine adapter owns
-conversion and full decoding of native terrain.
+Hosted Build projects write Anvil in their private working directory.
+For a complete verified writable checkpoint, the store keeps the Java NBT
+of each terrain and entity chunk in a PUMP v1 frame, as on authored platforms.
+Validation, comparison, preview and the arena read those same documents.
+The branch retains its gameplay metadata, including markers.
+Ordinary imports still reject native files. Older PCHK revisions can still
+be restored byte for byte. Open one in Build and save it to make a readable
+child revision. The original remains opaque to preview and comparison.
 
 ## Reclamation
 

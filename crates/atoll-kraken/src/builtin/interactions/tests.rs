@@ -345,6 +345,27 @@ fn route_and_event_must_exist_in_the_exact_target_revision() {
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
+fn menu_authors_cannot_name_an_unknown_operation() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let cms = crate::Kraken::new(
+        atoll_store::Store::open(dir.path())?,
+        atoll_types::NetworkId::generate(),
+    )
+    .with_binding_permissions(["cms.write"])
+    .with_operations(["group.scale".to_owned()]);
+    let menu = schema(&BindingCatalog::default(), MENU);
+    let mut payload = example(GUIDE, 1);
+    let action = |name: &str| json!({"kind":"run_operation","operation":name,"parameters":{}});
+    payload["pages"][1]["slots"][0]["action"] = action("group.scale");
+    cms.check_entry(&menu, &payload)?;
+    payload["pages"][1]["slots"][0]["action"] = action("unknown.change");
+    let error = cms.check_entry(&menu, &payload).unwrap_err();
+    assert_eq!(error.details["path"], "/pages/1/slots/0/action/operation");
+    Ok(())
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
 fn reopened_catalog_guards_the_draft_then_publishes_the_authorized_interaction()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::{
@@ -676,7 +697,7 @@ fn a_release_holds_a_bounded_number_of_figures() -> Result<(), Box<dyn std::erro
             places
         ]);
         let key = format!("hub:board_{n}").parse().unwrap();
-        let entry = cms.create(key, HOLOGRAM, 1, board)?;
+        let entry = cms.create(key, HOLOGRAM, crate::builtin::HOLOGRAM_VERSION, board)?;
         Ok(DraftEdit::Pin(entry.reference()))
     };
     let edits = (0..64)
@@ -720,7 +741,7 @@ fn an_entry_of_a_version_that_is_not_installed_names_the_installed_ones()
         (
             NPC,
             2,
-            "Version 2 of the content type atoll.npc is not installed in this network. Installed: 3",
+            "Version 2 of the content type atoll.npc is not installed in this network. Installed: 4",
         ),
         (
             "hub.quest",
@@ -741,7 +762,7 @@ fn an_entry_of_a_version_that_is_not_installed_names_the_installed_ones()
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn npcs_of_earlier_versions_have_no_place_and_stay_out_of_the_pack()
+fn npcs_join_the_pack_from_version_three_and_turn_only_by_request()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::{Kraken, ListFilter, builtin::in_pack};
     use atoll_store::Store;
@@ -758,6 +779,11 @@ fn npcs_of_earlier_versions_have_no_place_and_stay_out_of_the_pack()
     payload["dialogue"].as_array_mut().unwrap().remove(0);
     let npc: Npc = serde_json::from_value(payload.clone())?;
     assert!(npc.placements.is_empty());
+    assert!(!npc.follow_viewer);
+    let mut tracking = payload.clone();
+    tracking["follow_viewer"] = json!(true);
+    schema(&catalog, NPC).validate_shape(&tracking)?;
+    assert!(serde_json::from_value::<Npc>(tracking)?.follow_viewer);
 
     for version in 1..=NPC_VERSION {
         let mut schema = schema(&catalog, NPC);
@@ -766,17 +792,18 @@ fn npcs_of_earlier_versions_have_no_place_and_stay_out_of_the_pack()
         cms.register_schema(schema)?;
         let key = format!("hub:guide_{version}").parse()?;
         cms.create(key, NPC, version, payload.clone())?;
-        assert_eq!(in_pack(NPC, version), version == NPC_VERSION);
+        assert_eq!(in_pack(NPC, version), version >= 3);
     }
     let rows = cms.list(&ListFilter::Schema(NPC.into()), 10, None)?.items;
     let graph = rows.into_iter().map(|row| (row.id, row)).collect();
     let content = cms.hud_content(&graph, BTreeMap::new())?;
-    let versions: Vec<_> = content
+    let mut versions: Vec<_> = content
         .entries
         .iter()
         .map(|entry| graph[&entry.id].schema_version)
         .collect();
-    assert_eq!(versions, [NPC_VERSION]);
+    versions.sort_unstable();
+    assert_eq!(versions, [3, 4]);
     Ok(())
 }
 
@@ -864,4 +891,69 @@ fn captions_and_dialogue_nodes_use_the_viewers_language() {
     assert_eq!(node.choices.len(), 2);
     assert_eq!((guide.next(0, 0), guide.next(0, 1)), (None, Some(1)));
     assert!(guide.render_node(2, "en", &values).is_err());
+}
+
+#[test]
+fn a_destination_sign_pins_its_route_and_translates_the_empty_line() {
+    let catalog = BindingCatalog::default();
+    let schema = schema(&catalog, HOLOGRAM);
+    let network = ContentId::generate();
+    let text = |en: &str, de: &str| json!({"translations":{"en":en,"de":de},"packaged":en});
+    let mut sign = json!({
+        "locales": {"network_default":"en","required":["en","de"]},
+        "lines": [text("Courtyard", "Vorhof"), text("Inside: <destination_online:int>", "Drinnen: <destination_online:int>")],
+        "destination": {"network":network, "route":"play", "empty":text("Nobody here yet", "Noch niemand da")}
+    });
+    let mut targets = Targets::from([(
+        network,
+        Target {
+            schema: NETWORK_SETTINGS.into(),
+            schema_version: 1,
+            revision: 1,
+            payload: json!({"routes":{"play":atoll_types::GroupId::generate()}}),
+        },
+    )]);
+    let allowed = |grant: &str| grant == "cms.write";
+    let edges = validation::check(&schema, &sign, &targets, &allowed).unwrap();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].path, "/destination/network");
+    assert_eq!(edges[0].id, network);
+    assert_eq!(
+        local(&schema, &sign, &|_| false).unwrap_err(),
+        "/destination/route"
+    );
+    targets.get_mut(&network).unwrap().payload["routes"] = json!({});
+    assert_eq!(
+        validation::check(&schema, &sign, &targets, &allowed)
+            .unwrap_err()
+            .path,
+        "/destination/route"
+    );
+
+    let board: Hologram = serde_json::from_value(sign.clone()).unwrap();
+    let caption = board.caption(catalog.types(Scope::Viewer)).unwrap();
+    let render = |count| {
+        let values = [(DESTINATION_ONLINE.into(), count)].into();
+        caption.render("de-AT", &values).unwrap().to_string()
+    };
+    let empty = render(Value::Int(0));
+    assert!(empty.contains("Vorhof") && empty.contains("Noch niemand da"));
+    assert!(!empty.contains("Drinnen"));
+    let busy = render(Value::Int(37));
+    assert!(busy.contains("Drinnen") && busy.contains("37"));
+    let stale = render(Value::Unknown(crate::builtin::Kind::Int));
+    assert!(stale.contains("Drinnen") && stale.contains('–'));
+    assert!(caption.uses().contains(DESTINATION_ONLINE));
+
+    sign["destination"]["empty"]["packaged"] = json!("<click:help>Help</click>");
+    assert_eq!(
+        local(&schema, &sign, &allowed).unwrap_err(),
+        "/destination/empty/packaged"
+    );
+    sign.as_object_mut().unwrap().remove("destination");
+    assert!(
+        local(&schema, &sign, &allowed)
+            .unwrap_err()
+            .starts_with("/lines/1")
+    );
 }

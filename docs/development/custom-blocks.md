@@ -1,10 +1,11 @@
 # Custom blocks and the world write hook
 
-Step 37A covers CT-002, CT-003, CT-012, CT-026–029 and the block side of
+This page covers CT-002, CT-003, CT-012, CT-026–029 and the block side of
 RT-019. The [registry](../../crates/atoll-content/src/blocks/registry.rs)
 and [chunk model](../../crates/atoll-content/src/blocks/chunk.rs) run without
-the engine. Step 37B owns physical world writes, simulation, effects and Java
-packets. Keep a single release, target and world pinned for the whole operation.
+the engine. The [block runtime](../architecture/block-runtime.md) owns physical
+world writes, simulation, effects and Java packets. Keep a single release,
+target and world pinned for the whole operation.
 
 ## Author and freeze
 
@@ -186,7 +187,7 @@ views with clients receiving only committed single and section deltas.
 
 ## Engine
 
-Part B binds this model to Pumpkin. The [block runtime](../architecture/block-runtime.md)
+The adapter binds this model to Pumpkin. The [block runtime](../architecture/block-runtime.md)
 describes the write guard (patch P052), the gameplay hooks, the per-viewer
 packet rewrite (patch P053) and the world sidecar. Install a release with:
 

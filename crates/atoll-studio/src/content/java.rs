@@ -68,7 +68,7 @@ async fn find(client: &Client, resource: &str) -> Result<Option<String>, ApiErro
     Ok(None)
 }
 
-async fn texture(
+pub(crate) async fn texture(
     client: &Client,
     resource: &str,
     bound: &Bound,

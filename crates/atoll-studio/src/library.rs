@@ -10,10 +10,12 @@ use std::{rc::Rc, time::Duration};
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode};
 use atoll_ui::{
-    Button, ButtonVariant, Checkbox, ChosenFile, ComboBox, FileDropzone, FileEntry, FileStatus,
-    Glyph, ReadState, TextField,
+    Button, ButtonVariant, Checkbox, Choice, ChosenFile, ComboBox, FileDropzone, FileEntry,
+    FileStatus, Glyph, ReadState, SearchField, Select, TextField,
+    page::{CopyField, Details, Trouble},
 };
 use dioxus::prelude::*;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::workspace::Session;
@@ -28,9 +30,9 @@ pub(crate) const MAX_ASSET_BYTES: u64 = 32 * 1024 * 1024;
 pub(crate) const MAX_WORLD_BYTES: u64 = 1 << 30;
 
 /// Label of the control that overwrites an existing library asset.
-pub(crate) const REPLACE_LABEL: &str = "Replace an existing file at this path";
+const REPLACE_LABEL: &str = "Replace an existing file at this path";
 /// What replacing does to content that is already published.
-pub(crate) const REPLACE_HINT: &str =
+const REPLACE_HINT: &str =
     "Content that already uses the old file keeps it until you choose the file again.";
 
 /// Where the bytes of an upload come from.
@@ -307,7 +309,7 @@ pub(crate) fn EmbeddedTextures(entry: Value) -> Element {
         return rsx! {};
     }
     rsx! {
-        p { class: "ui-field-help", "Its embedded textures are in the library too and already belong to the model:" }
+        p { class: "ui-field-help", "These textures were saved with the model." }
         ul { class: "ce-finding-list",
             for (i, path) in paths.into_iter().enumerate() { li { key: "{i}", code { "{path}" } } }
         }
@@ -325,6 +327,9 @@ pub(crate) fn LeftOut(findings: Value) -> Element {
             let why = match f["code"].as_str()? {
                 "skipped_workspace_data" => "private data of an Atoll workspace",
                 "skipped_system_file" => "added by an operating system",
+                "skipped_empty_region" => {
+                    "an empty region file. If something was built there, it is missing in this copy"
+                }
                 "removed_item_identity" => "custom items here became plain items",
                 _ => "not part of the world",
             };
@@ -346,51 +351,101 @@ pub(crate) fn LeftOut(findings: Value) -> Element {
     }
 }
 
-/// Choose a file and store it in the asset library. Calls `on_done` with
-/// the registered entry, which carries the `path` and `hash` to bind.
+fn file_details(path: &str, hash: &str) -> Element {
+    rsx! {
+        Details { label: "File details",
+            CopyField { label: "Library path", value: path, compact: true }
+            CopyField { label: "BLAKE3", value: hash, compact: true }
+        }
+    }
+}
+
+/// Choose a file or store an already checked Blockbench project. Both
+/// workflows lock the destination and file together before sending bytes.
 #[component]
 pub(crate) fn AssetUpload(
     id: String,
     label: String,
     accept: String,
     folder: String,
-    #[props(default = "custom".to_owned())] namespace: String,
     #[props(default)] texture: String,
-    on_done: EventHandler<Value>,
-    #[props(default)] disabled: bool,
+    project: Option<(String, Rc<Vec<u8>>)>,
+    on_done: Option<EventHandler<Value>>,
 ) -> Element {
     let session = use_context::<Session>();
-    let phase = use_signal(|| Phase::Idle);
-    let mut source = use_signal(|| None::<Source>);
-    let mut path = use_signal(String::new);
+    let checked = project.is_some();
+    let mut phase = use_signal(|| match &project {
+        Some((name, bytes)) => Phase::Chosen {
+            name: name.clone(),
+            size: bytes.len() as u64,
+        },
+        None => Phase::Idle,
+    });
+    let mut source = use_signal(|| {
+        project
+            .as_ref()
+            .map(|(_, bytes)| Source::Bytes(bytes.clone()))
+    });
+    let mut path = use_signal(|| {
+        project
+            .as_ref()
+            .map(|(name, _)| suggest_path("custom", &folder, name))
+            .unwrap_or_default()
+    });
     let mut replace = use_signal(|| false);
     let current = phase();
-    let can = session
-        .catalog
-        .read()
-        .iter()
-        .any(|op| op.name == "asset.register");
+    let can = crate::content::use_allowed(session.catalog, &["asset.register"])();
+    let blocked = current.busy() || !can;
     let start = move |_| {
+        if blocked || phase.peek().busy() {
+            return;
+        }
         let Some(bytes) = source.peek().clone() else {
             return;
         };
-        let (Some((name, _)), target) = (phase.peek().file(), path.peek().clone()) else {
+        let (Some((name, size)), target) = (phase.peek().file(), path.peek().trim().to_owned())
+        else {
             return;
         };
-        let kind = used_as(&name, &texture).to_owned();
+        let kind = if checked {
+            "blockbench"
+        } else {
+            used_as(&name, &texture)
+        }
+        .to_owned();
         let overwrite = *replace.peek();
         let client = (session.client)();
+        // Lock the selection synchronously, before a second click can start
+        // another upload of the same file.
+        phase.set(Phase::Sending {
+            name,
+            size,
+            percent: 0,
+        });
         spawn(async move {
-            if let Ok(entry) = upload_asset(client, phase, bytes, target, kind, overwrite).await {
+            if let Ok(entry) = upload_asset(client, phase, bytes, target, kind, overwrite).await
+                && let Some(on_done) = on_done
+            {
                 on_done.call(entry);
             }
         });
     };
     rsx! {
-        div { class: "ce-upload", role: "group", aria_label: "{label}",
-            FileDropzone { id: id.clone(), label: label.clone(), accept, max_bytes: MAX_ASSET_BYTES,
-                disabled: disabled || current.busy() || !can,
-                hint: if can { "Stored in this network's asset library after the host checks it." } else { "Uploading needs the content.write permission." },
+        div { class: "ce-upload k-stack", role: "group", aria_label: "{label}",
+            if checked {
+                match &current {
+                    Phase::Sending { name, percent, .. } => rsx! {
+                        atoll_ui::Progress { label: "Uploading {name}", value: f64::from(*percent) }
+                    },
+                    Phase::Confirming { .. } => rsx! { p { aria_busy: "true", "Checking the project…" } },
+                    Phase::Failed { message, .. } => rsx! { p { class: "ui-field-error", role: "alert", "{message}" } },
+                    _ if !can => rsx! { p { class: "ui-field-help", "Ask an administrator for permission to save models." } },
+                    _ => rsx! {},
+                }
+            } else {
+              FileDropzone { id: id.clone(), label: label.clone(), accept, max_bytes: MAX_ASSET_BYTES,
+                disabled: blocked,
+                hint: if can { "Atoll checks each file before saving it." } else { "Ask someone with permission to add files." },
                 files: current.entry(),
                 on_remove: {
                     let mut phase = phase;
@@ -399,28 +454,40 @@ pub(crate) fn AssetUpload(
                 on_choose: {
                     let mut phase = phase;
                     let folder = folder.clone();
-                    let namespace = namespace.clone();
                     move |files: Vec<ChosenFile>| {
                         let Some(file) = files.into_iter().next() else { return };
-                        path.set(suggest_path(&namespace, &folder, &file.name));
+                        path.set(suggest_path("custom", &folder, &file.name));
                         replace.set(false);
                         source.set(Some(Source::chosen(&file)));
                         phase.set(Phase::Chosen { name: file.name.clone(), size: file.size });
                     }
                 }
+              }
             }
-            if matches!(current, Phase::Chosen { .. } | Phase::Failed { .. }) {
-                TextField { id: "{id}-path", label: "Library path", value: path(),
-                    hint: "Where content finds this file, for example mynetwork:models/lantern.bbmodel.",
-                    on_edit: move |value| path.set(value) }
-                Checkbox { id: "{id}-replace", label: REPLACE_LABEL, checked: replace(), hint: REPLACE_HINT,
-                    on_toggle: move |on| replace.set(on) }
-                Button { label: "Upload to library", icon: Glyph::Plus, variant: ButtonVariant::Primary,
-                    disabled: path().trim().is_empty(), on_press: start }
+            if can && matches!(current, Phase::Chosen { .. } | Phase::Failed { .. }) {
+                Details { label: "File destination",
+                    TextField { id: "{id}-path", label: "Library path", value: path(), disabled: blocked,
+                        on_edit: move |value| { path.set(value); replace.set(false); } }
+                    Checkbox { id: "{id}-replace", label: REPLACE_LABEL, checked: replace(), hint: REPLACE_HINT,
+                        disabled: blocked, on_toggle: move |on| replace.set(on) }
+                }
+                if replace() {
+                    p { class:"ui-field-help", "Replacing " code { "{path}" } }
+                }
+                Button { id: "{id}-save",
+                    label: if replace() { "Replace file" } else if checked { "Save to library" } else { "Upload to library" },
+                    variant: if checked { ButtonVariant::Game } else { ButtonVariant::Secondary }, icon: Glyph::Plus,
+                    disabled: blocked || path().trim().is_empty(), on_press: start }
             }
             if let Phase::Done { result, .. } = &current {
-                p { role: "status", class: "ui-field-help",
-                    "Stored as " code { {result["path"].as_str().unwrap_or_default().to_owned()} }
+                if checked {
+                    p { role: "status", "Saved to the asset library." }
+                    p { class: "ui-field-help", "Choose it under Model for items, blocks or furniture." }
+                    {file_details(result["path"].as_str().unwrap_or_default(), result["hash"].as_str().unwrap_or_default())}
+                } else {
+                    p { role: "status", class: "ui-field-help",
+                        "Stored as " code { {result["path"].as_str().unwrap_or_default().to_owned()} }
+                    }
                 }
                 EmbeddedTextures { entry: result.clone() }
             }
@@ -429,41 +496,92 @@ pub(crate) fn AssetUpload(
 }
 
 /// One row of `asset.list`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub(crate) struct Asset {
     pub path: String,
     pub hash: String,
     pub kind: String,
 }
 
+const FILE_LIMIT: usize = 200;
+
+#[derive(Deserialize)]
+struct Files {
+    items: Vec<Asset>,
+    total: usize,
+}
+
 pub(crate) async fn list(client: &Client, kinds: &[&str]) -> Result<Vec<Asset>, ApiError> {
-    let output = client
-        .read::<Value>("asset.list", &json!({"limit": 200}))
-        .await?
-        .output;
-    Ok(output["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|row| kinds.is_empty() || kinds.iter().any(|k| row["kind"] == *k))
-        .map(|row| Asset {
-            path: row["path"].as_str().unwrap_or_default().to_owned(),
-            hash: row["hash"].as_str().unwrap_or_default().to_owned(),
-            kind: row["kind"].as_str().unwrap_or_default().to_owned(),
-        })
-        .collect())
+    matching(client, kinds, "").await
+}
+
+/// The host supports a name filter, but no continuation cursor. If the
+/// shared page is incomplete, fetch a separate page for each accepted
+/// format so unrelated files can't hide all of the relevant matches.
+async fn matching(client: &Client, kinds: &[&str], query: &str) -> Result<Vec<Asset>, ApiError> {
+    gather(kinds, async |kind: Option<&str>| {
+        let input = json!({"limit": FILE_LIMIT, "kind":kind, "query":query});
+        client
+            .read::<Files>("asset.list", &input)
+            .await
+            .map(|r| r.output)
+    })
+    .await
+}
+
+async fn gather(
+    kinds: &[&str],
+    read: impl AsyncFn(Option<&str>) -> Result<Files, ApiError>,
+) -> Result<Vec<Asset>, ApiError> {
+    let kind = if let [kind] = kinds {
+        Some(*kind)
+    } else {
+        None
+    };
+    let mut page = read(kind).await?;
+    if kinds.len() > 1 && page.total > page.items.len() {
+        page.items.clear();
+        for &kind in kinds {
+            page.items.extend(read(Some(kind)).await?.items);
+        }
+        page.items.sort_by(|a, b| a.path.cmp(&b.path));
+    } else if !kinds.is_empty() {
+        page.items.retain(|row| kinds.contains(&row.kind.as_str()));
+    }
+    Ok(page.items)
+}
+
+pub(crate) fn is_item_picture(path: &str) -> bool {
+    path.strip_prefix("studio:models/item/picture_")
+        .and_then(|file| file.strip_suffix(".json"))
+        .is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub(crate) fn file_name(path: &str) -> &str {
+    if is_item_picture(path) {
+        return "Item picture";
+    }
+    path.rsplit(['/', ':']).next().unwrap_or(path)
+}
+
+fn binding(asset: &Asset) -> Value {
+    json!({"path":asset.path, "hash":asset.hash})
 }
 
 /// Library formats that fit a field, from its payload path.
 pub(crate) fn kinds_for(path: &str) -> (&'static [&'static str], &'static str, &'static str) {
     let last = path.rsplit('/').next().unwrap_or_default();
-    if last == "model" || path.contains("/model") {
-        (&["blockbench", "model"], ".bbmodel,.json", "models")
-    } else if path.contains("sound") || path.contains("asset") {
-        (&["sound"], ".ogg", "sounds")
-    } else {
-        (&["texture", "font_bitmap"], ".png", "textures")
+    // Inside these maps the name is chosen by the author. A texture called
+    // "model" and a glyph called "sound" are both still images.
+    if !path.contains("/textures/") && !path.contains("/glyphs/") {
+        if last == "model" || path.contains("/model") {
+            return (&["blockbench", "model"], ".bbmodel,.json", "models");
+        }
+        if path.contains("sound") || path.contains("asset") {
+            return (&["sound"], ".ogg", "sounds");
+        }
     }
+    (&["texture", "font_bitmap"], ".png", "textures")
 }
 
 /// An asset binding field: pick from the library or upload a new file. It
@@ -476,57 +594,131 @@ pub(crate) fn AssetField(
     value: Value,
     error: Option<String>,
     #[props(default)] texture: String,
+    #[props(default)] choose_only: bool,
     on_select: EventHandler<Value>,
 ) -> Element {
     let session = use_context::<Session>();
     let (kinds, accept, folder) = kinds_for(&field);
+    let mut query = use_signal(String::new);
+    let mut search_all = use_signal(|| false);
+    let mut uploading = use_signal(|| None::<bool>);
+    let item_model = !choose_only && texture == "item" && field == "/model";
     let mut assets = use_resource(move || async move {
-        list(&(session.client)(), kinds)
-            .await
-            .map_err(|e| e.message)
+        let client = (session.client)();
+        let term = query();
+        let result = if term.trim().is_empty() {
+            list(&client, kinds).await
+        } else {
+            #[cfg(target_arch = "wasm32")]
+            gloo_timers::future::TimeoutFuture::new(250).await;
+            matching(&client, kinds, term.trim()).await
+        };
+        if result.as_ref().is_ok_and(|rows| rows.len() >= FILE_LIMIT) {
+            search_all.set(true);
+        }
+        result.map_err(|e| e.message)
     });
-    let path = value["path"].as_str().unwrap_or_default().to_owned();
-    let hash = value["hash"].as_str().unwrap_or_default().to_owned();
-    let options = match &*assets.read() {
-        Some(Ok(rows)) => ReadState::Ready(
-            rows.iter()
-                .map(|a| atoll_ui::Choice::new(a.path.clone(), a.path.clone()))
-                .collect(),
-        ),
-        Some(Err(message)) => ReadState::Failed {
-            message: message.clone(),
-        },
-        None => ReadState::Loading,
+    let path = value["path"].as_str().unwrap_or_default();
+    let hash = value["hash"].as_str().unwrap_or_default();
+    let result = assets.read();
+    let rows = result.as_ref().and_then(|r| r.as_ref().ok());
+    let outdated = !hash.is_empty()
+        && rows.is_some_and(|rows| rows.iter().any(|a| a.path == path && a.hash != hash));
+    let mut choices = rows
+        .into_iter()
+        .flatten()
+        .map(|a| {
+            Choice::new(
+                a.path.clone(),
+                if is_item_picture(&a.path) {
+                    "Item picture".to_owned()
+                } else {
+                    a.path.clone()
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    // A library path must have a namespace. This action cannot mask a file.
+    const UPLOAD: &str = ":upload";
+    if item_model {
+        choices.insert(0, Choice::new(UPLOAD, "Upload a new file…"));
+    }
+    let selected = (!path.is_empty()).then(|| Choice::new(path, file_name(path)));
+    let pick = move |choice: String| {
+        if item_model && choice == UPLOAD {
+            uploading.set(Some(true));
+        } else if !assets.pending()
+            && let Some(Ok(rows)) = assets.peek().as_ref()
+            && let Some(asset) = rows.iter().find(|a| a.path == choice)
+        {
+            on_select.call(binding(asset));
+        }
     };
-    let selected = (!path.is_empty()).then(|| atoll_ui::Choice::new(path.clone(), path.clone()));
-    let rows = assets
-        .read()
-        .as_ref()
-        .and_then(|r| r.as_ref().ok())
-        .cloned();
+    let hint = if outdated {
+        Some("This file changed in the library. Choose it again to use the new copy.".to_owned())
+    } else if item_model && hash.is_empty() {
+        Some("Choose a model or add one.".to_owned())
+    } else if hash.is_empty() {
+        Some("Choose a file from the library.".to_owned())
+    } else {
+        None
+    };
+    let upload = rsx! {
+        AssetUpload { id: "{id}-upload", label: "New file for {label}", accept, folder,
+            texture: texture.clone(),
+            on_done: move |entry: Value| {
+                assets.restart();
+                on_select.call(json!({"path": entry["path"], "hash": entry["hash"]}));
+            } }
+    };
     rsx! {
         div { class: "ce-asset-field k-stack",
-            ComboBox { id: id.clone(), label: label.clone(), options, selected, error,
-                hint: "Choose a file from this network's asset library, or upload one below.",
-                on_retry: move |_| assets.restart(),
-                on_select: move |choice: String| {
-                    if let Some(asset) = rows.iter().flatten().find(|a| a.path == choice) {
-                        on_select.call(json!({"path": asset.path, "hash": asset.hash}));
+            if search_all() {
+                SearchField { id: "{id}-search", label: "Find a file", value: query(),
+                    placeholder: "Name or path", on_edit: move |term| query.set(term) }
+                if let Some(Err(message)) = result.as_ref() {
+                    Trouble { title: "Couldn’t load files", body: message.clone(), on_retry: move |_| assets.restart() }
+                } else {
+                    Select { id: id.clone(), label: label.clone(), value: "",
+                        disabled: assets.state().cloned() == UseResourceState::Pending || choices.is_empty(),
+                        options: {
+                            let mut options = vec![Choice {
+                                id: String::new(),
+                                label: if choices.is_empty() { "No matches".into() } else {
+                                    selected.map_or_else(|| "Choose a file".into(), |choice| choice.label)
+                                },
+                                disabled: true,
+                            }];
+                            options.extend(choices);
+                            options
+                        },
+                        hint, error, on_select: pick }
+                    if rows.is_some_and(|items| items.len() >= FILE_LIMIT) {
+                        p { class: "ui-field-help", "Search by name or path to find files beyond the first 200 of each format." }
                     }
-                } }
-            if hash.is_empty() {
-                p { class: "ui-field-help", "No file is bound yet." }
+                }
             } else {
-                p { class: "ui-field-help", "Bound to " code { "{path}" } " · " code { {hash.chars().take(12).collect::<String>()} } }
+                ComboBox { id: id.clone(), label: label.clone(), selected, error, hint,
+                    options: match result.as_ref() {
+                        Some(Ok(_)) => ReadState::Ready(choices),
+                        Some(Err(message)) => ReadState::Failed { message: message.clone() },
+                        None => ReadState::Loading,
+                    },
+                    on_retry: move |_| assets.restart(), on_select: pick }
             }
-            details { class: "ui-disclosure",
-                summary { "Upload a new file" }
-                AssetUpload { id: "{id}-upload", label: "New file for {label}", accept, folder,
-                    texture: texture.clone(),
-                    on_done: move |entry: Value| {
-                        assets.restart();
-                        on_select.call(json!({"path": entry["path"], "hash": entry["hash"]}));
-                    } }
+            if item_model {
+                if let Some(open) = uploading() {
+                    div { hidden:!open,
+                        {upload}
+                        Button { label:"Close upload",variant:ButtonVariant::Quiet,on_press:move |_|uploading.set(Some(false)) }
+                    }
+                }
+                if uploading() != Some(true) && matches!(result.as_ref(),Some(Err(_))) {
+                    Button { label:"Upload a new file",on_press:move |_|uploading.set(Some(true)) }
+                }
+            } else if !choose_only {
+                if !hash.is_empty() { {file_details(path, hash)} }
+                Details { label: "Upload a new file", open: false, {upload} }
             }
         }
     }
@@ -543,11 +735,7 @@ pub(crate) fn WorldImport(on_imported: EventHandler<()>) -> Element {
     let mut job = use_signal(|| None::<String>);
     let mut left_out = use_signal(|| Value::Null);
     let current = phase();
-    let can = session
-        .catalog
-        .read()
-        .iter()
-        .any(|op| op.name == "map.import");
+    let can = crate::content::use_allowed(session.catalog, &["map.import"])();
     let start = move |_| {
         let (Some(bytes), Some((file, size))) = (source.peek().clone(), phase.peek().file()) else {
             return;
@@ -610,17 +798,10 @@ pub(crate) fn WorldImport(on_imported: EventHandler<()>) -> Element {
     };
     rsx! {
         section { class: "ui-stack map-import", aria_label: "Import world",
-            h3 { "Import world" }
-            p { class: "ui-field-help", "Upload a ZIP of one Java world with level.dat at its root or one folder deep. The host checks every entry before the map appears." }
-            div { class: "ui-row",
-                TextField { id: "map-import-name", label: "Map name", value: name(), required: true,
-                    on_edit: move |v| name.set(v) }
-                TextField { id: "map-import-category", label: "Category (optional)", value: category(),
-                    on_edit: move |v| category.set(v) }
-            }
+            p { class: "ui-field-help", "Use one Java world with level.dat at the root or one folder deep. Atoll checks every file." }
             FileDropzone { id: "map-import-file", label: "World ZIP", accept: ".zip", max_bytes: MAX_WORLD_BYTES,
                 disabled: current.busy() || !can,
-                hint: if can { "Up to 1 GiB." } else { "Importing needs the maps.write permission." },
+                hint: if can { "Up to 1 GiB." } else { "Ask an administrator for permission to import maps." },
                 files: current.entry(),
                 on_remove: move |_| { phase.set(Phase::Idle); source.set(None); job.set(None); left_out.set(Value::Null); },
                 on_choose: move |files: Vec<ChosenFile>| {
@@ -631,6 +812,15 @@ pub(crate) fn WorldImport(on_imported: EventHandler<()>) -> Element {
                     source.set(Some(Source::chosen(&file)));
                     phase.set(Phase::Chosen { name: file.name.clone(), size: file.size });
                 } }
+            if !can {
+                Details { label:"Required permission", code { "maps.write" } }
+            }
+            div { class: "ui-row",
+                TextField { id: "map-import-name", label: "Map name", value: name(), required: true, disabled:current.busy(),
+                    on_edit: move |v| name.set(v) }
+                TextField { id: "map-import-category", label: "Category (optional)", value: category(), disabled:current.busy(),
+                    on_edit: move |v| category.set(v) }
+            }
             if let Some(state) = job() { p { role: "status", "Import job: {state}" } }
             LeftOut { findings: left_out() }
             Button { label: "Import world", icon: Glyph::Plus, variant: ButtonVariant::Primary,

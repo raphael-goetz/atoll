@@ -9,16 +9,18 @@ use atoll_wire::{
     limbo, serverbound,
     switch::{self, BackendPacket, ClientPacket, ClientState},
 };
-use tokio::time::{Instant, sleep_until, timeout, timeout_at};
+use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
 
 use crate::{
     ProxyError,
     control::Registration,
     packs::Viewer,
-    placement::{Server, Target},
+    placement::{PAUSE, Server, Target},
     revoked,
     sanctions::Gate,
+    session::VERIFY_PATIENCE,
     transport::{Peer, Phase},
+    waiting::Waiting,
 };
 
 pub(super) struct Client {
@@ -27,6 +29,8 @@ pub(super) struct Client {
     // packet arrives. Defer feedback until play resumes, bounding the queue.
     pub(super) pending_notice: Option<String>,
     pub(super) link: Peer,
+    /// The key of the last kick that was passed on, for the log.
+    pub(super) kicked: Option<String>,
     pub(super) state: ClientState,
     pub(super) limit: Duration,
     pub(super) online_mode: bool,
@@ -54,6 +58,7 @@ impl Client {
         &mut self,
         mut old: Option<&mut Server<'_>>,
         gate: &Gate,
+        mut waiting: Option<&mut Waiting<'_>>,
     ) -> Result<(), ProxyError> {
         // A pending required replacement belongs to the world being left.
         // Retire it before the transition so late reports cannot activate it
@@ -66,6 +71,11 @@ impl Client {
                 let kind = self.state.observe(&frame, true)?;
                 match kind {
                     ClientPacket::Acknowledged => break,
+                    ClientPacket::Command("cancel") | ClientPacket::ChatCommand("cancel")
+                        if let Some(waiting) = waiting.as_deref_mut() =>
+                    {
+                        waiting.cancel_during_move();
+                    }
                     ClientPacket::PackResponse { uuid, status } => {
                         self.pack_response(uuid, status, None, true).await?;
                     }
@@ -170,7 +180,7 @@ impl Client {
             server.send(packet).await?;
         }
         let mut exchange = Exchange::default();
-        self.offer_packs(Some(server), gate).await?;
+        self.offer_packs(server, gate).await?;
         let mut finish = None;
         loop {
             let waiting = self.packs.as_deref().is_some_and(Viewer::waiting);
@@ -359,12 +369,18 @@ impl Client {
         gate: &mut Gate,
         registration: &mut Registration,
     ) -> Result<(), ProxyError> {
-        self.offer_packs(None, gate).await?;
+        self.prepare_limbo_packs().await?;
         for packet in limbo::configuration()? {
             self.link.send(packet.clone()).await?;
         }
         self.finish(None).await?;
-        gate.arrive(registration, self.state.locale()).await?;
+        let deadline = Instant::now() + VERIFY_PATIENCE;
+        loop {
+            match gate.arrive(registration, self.state.locale()).await {
+                Err(ProxyError::Unverified) if Instant::now() < deadline => sleep(PAUSE).await,
+                result => break result?,
+            }
+        }
         self.spawn().await
     }
 
@@ -380,6 +396,7 @@ impl Client {
         packet: Vec<u8>,
         recoverable: bool,
     ) -> Result<(), ProxyError> {
+        self.kicked = switch::kick_key(&packet);
         if recoverable {
             Err(ProxyError::Backend)
         } else {

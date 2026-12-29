@@ -1,91 +1,144 @@
 # Try changes on a development server
 
-Start [Atoll](quickstart.md) and sign in as staff. The bundled node already
-has the runtime. In the examples, replace the IDs, the process generation
-and the viewer's Java UUID with your own values. Review each plan before
-applying it.
+At the end, you have a private server where you can try content, see hidden
+shapes in the world and find out what makes a server slow. You need the role
+**Developer** or **Administrator**, and a network [started with
+`atoll up`](quickstart.md).
 
-## Start a session
+Do not add this server to the machine of your live network. [Development
+sessions](../architecture/distros.md#development-sessions) says what such a
+machine would need.
 
-Find the network with `network.list`. Run `template.list` for that network
-and copy the ID of the `dev` template. On a new installation revision 1 is
-an eight-player disposable flat world. Create one session with this input
-to `group.create`.
+## Add the server
 
-```json
-{
-  "network_id": "<network>",
-  "name": "workshop",
-  "environment": "dev",
-  "kind": "dev",
-  "template_id": "<template>",
-  "revision": 1,
-  "follow": "dev"
-}
+1. In Studio, open **Servers**, then **Add servers**.
+2. Choose **Development**.
+3. Give it a name, such as `workshop`, and choose how many players can join.
+4. Read what will happen and confirm each step.
+
+The server starts now. It stops after 30 minutes without players. **What you
+build there is gone when it stops.** To build something that stays, use [Build
+in the game](building.md).
+
+## Prepare the command line
+
+The next parts need a terminal. Sign in with your own name. Without `--handle`
+you sign in as `owner`.
+
+```sh
+atoll auth login --handle your-sign-in-name
+atoll ops call network.list
+atoll ops call group.list --input '{"network_id":"<network>"}'
 ```
 
-Only the non-production environment named `dev` accepts this group.
-A host shared with production is supported only with enforced kernel filesystem isolation and delegated cgroup v2 limits for CPU, memory and process counts.
-`follow` selects the Kraken environment to track. Omit it to use the
-template's release. For lasting world edits, use `template.publish` to
-publish a revision with `world` set to `writable` and omit `follow`.
+- The second command shows the ID of the network, which replaces `<network>` on
+  this page. If it is refused, ask the owner for the ID.
+- The third one shows the ID of the server, which replaces `<group>`.
+- If your role is for one network only, add `--scope '{"network":"<network>"}'`
+  to every `atoll ops call`.
 
-A session without match slots takes most releases while it runs, and your
-players stay connected. [Some changes](../architecture/content-delivery.md#which-changes-are-live)
-start a new server. A session with match slots always gets a new server, and
-its current matches finish on the old one.
+## Always use the newest content
 
-Use `group.get` and `instance.list` to find the group, ready instance and
-generation. Route a test hostname to this group in `routing.policy.publish`,
-preserving the other rules. Join through the proxy. The management commands
-below use the existing server link. They never require a public debug port.
+Run this to let the server follow the environment `dev`.
+
+```sh
+atoll ops call group.content.set --review --input \
+  '{"network_id":"<network>","group_id":"<group>","follow":"dev"}'
+```
+
+Most published content then appears while you play. [Some
+changes](../architecture/content-delivery.md#which-changes-are-live) start a new
+server.
+
+## Join it
+
+Give the server an address of its own. The rules of the network say which
+address leads to which server.
+
+1. Read the rules. Note the `revision` and copy everything under `rules`.
+
+   ```sh
+   atoll ops call routing.policy.get --input '{"network_id":"<network>"}'
+   ```
+
+2. Save them again with your new rule **first**. This example fits a network
+   that has only the rule `default`. Replace the 0 with your `revision`.
+
+   ```sh
+   atoll ops call routing.policy.publish --review --input \
+     '{"network_id":"<network>","expected_revision":0,"policy":{"rules":[
+       {"name":"workshop","when":{"host":"workshop.localhost"},"group":"<group>"},
+       {"name":"default"}]}}'
+   ```
+
+   **Keep all rules from step 1 below yours, above all `default`. Without
+   `default`, nobody can join the network.** The first rule that fits decides.
+3. Connect Minecraft to `workshop.localhost`. This works on the computer that
+   runs Atoll. Elsewhere, use a name in the rule that leads to that machine in
+   DNS.
+
+If the network has a live environment, only an **Owner** can save the rules.
 
 ## See what the server sees
 
-The developer and admin roles include `dev.debug`. In a staff session, read
-`viewers` from `dev.profile.get` and choose the connection number that
-appeared when the viewer joined. The list shows up to 256 Java logins.
+You see outlines that nobody else sees: areas you can click in lime, solid
+shapes in orange, regions of the map in light blue. A line above the hotbar
+shows the tick time, the number of creatures and the memory.
+
+1. Join the development server.
+2. Find the `id` and the `generation` of the running server. The generation
+   counts how often this server was replaced.
+
+   ```sh
+   atoll ops call instance.list --input '{"network_id":"<network>"}'
+   ```
+
+3. Find your connection number under `viewers`. With several players, yours is
+   the one that appears when you join. Here and below, replace `1` with the
+   generation from step 2.
+
+   ```sh
+   atoll ops call dev.profile.get --input \
+     '{"network_id":"<network>","group_id":"<group>","instance_id":"<instance>","generation":1}'
+   ```
+
+4. Switch the outlines on. Replace `17` with your number.
+
+   ```sh
+   atoll ops call dev.overlay.set --review --input \
+     '{"network_id":"<network>","group_id":"<group>","instance_id":"<instance>","generation":1,"connection":17,"enabled":true}'
+   ```
+
+Move closer to see the outlines of creatures, furniture and blocks. Run the same
+command with `"enabled":false` to switch them off. After you join again you have
+a new number.
+
+## Find out what is slow
+
+1. Measure for 15 seconds. You can choose 1 to 60.
+
+   ```sh
+   atoll ops call dev.profile.start --review --input \
+     '{"network_id":"<network>","group_id":"<group>","instance_id":"<instance>","generation":1,"seconds":15}'
+   ```
+
+2. Read the result with `dev.profile.get`, as above. The slowest part of the
+   server comes first. Times are in nanoseconds.
+
+The next measurement replaces this one. `dev.profile.stop` ends one early.
+
+## Close the server
+
+It closes by itself when nobody has played for 30 minutes. You can [change this
+time](../architecture/autoscaling.md#development-sessions). To close an empty
+server at once, run this. With 1 in place of 0 it starts again.
 
 ```sh
-atoll ops call dev.overlay.set --review --input \
-  '{"network_id":"<network>","group_id":"<group>","instance_id":"<instance>","generation":1,"connection":17,"enabled":true}'
+atoll ops call group.scale --review --input \
+  '{"network_id":"<network>","group_id":"<group>","replicas":0}'
 ```
 
-Only that player sees the outlines. Lime shows interaction areas, orange
-shows collision shapes, and light blue marks map regions. Move closer to
-inspect nearby actors, furniture and custom blocks. The action bar shows
-tick time, entity and chunk counts, resident memory where available, the
-release suffix and the viewer's game build prefix. Set `enabled` to
-`false` with the same connection number to clear it. A reconnect clears it
-and assigns a new number. Delayed commands for the old login are refused.
-
-## Find slow ticks
-
-Use the same four target fields for every command. Wait for
-`dev.profile.get` to report the returned `sequence` and check `accepted`
-before sending another command.
-
-```sh
-atoll ops call dev.profile.start --review --input \
-  '{"network_id":"<network>","group_id":"<group>","instance_id":"<instance>","generation":1,"seconds":15}'
-atoll ops call dev.profile.get --input \
-  '{"network_id":"<network>","group_id":"<group>","instance_id":"<instance>","generation":1}'
-atoll ops call dev.profile.stop --review --input \
-  '{"network_id":"<network>","group_id":"<group>","instance_id":"<instance>","generation":1}'
-```
-
-Choose 1–60 seconds. A capture stops at the requested time or 1,200 ticks,
-whichever comes first. Use `dev.profile.stop` to finish early. Fetch the
-summary again for the final tick count, missed deadlines and mean and peak
-times in nanoseconds. Systems appear in descending order of mean time.
-The next capture replaces this one.
-
-To try a pushed game on a match server, see
-[Reload a game](make-a-game.md#try-a-build-without-restarting-the-server).
-Use `group.scale` with zero replicas to close a fixed session, or leave
-it empty for 30 minutes. `group.scale` closes an empty session at once. One
-with players, a reserved seat or a waiting match command stays until it has
-been empty that long. Set `dev_idle_seconds` in `group.create` or
-`group.scaling.set` to choose 1–86,400 seconds. Check `group.scaling.plan`
-for the reason and target. Capacity returns after the node confirms exit.
-Set the fixed count back to one to start again.
+To try a new version of a game while the server runs, see [Try a
+build](make-a-game.md#try-a-build-without-restarting-the-server). [Development
+sessions](../architecture/distros.md#development-sessions) has the limits and
+the details.

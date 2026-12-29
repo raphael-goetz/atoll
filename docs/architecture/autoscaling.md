@@ -54,8 +54,15 @@ exclusive end. Start the window early enough to cover boot time.
 
 Choose one positive published counter, such as `players`, `matches`,
 `exclusive_rounds` or a custom unit. A plain ready buffer uses player seats.
+An attached admission queue requires `players`. Matchmaking rooms also allow
+`matches` on arenas or `exclusive_rounds` on game groups. The bundled local
+runtime reports `waiting` for a dedicated game with one exclusive round and
+no game component. Other runtimes must report their own phase.
+A server with `exclusive_rounds` of one takes only its queue and requests that
+name the server or its group, never an ordinary login.
 The controller adds occupied, reserved, queued and burst units and divides by
-the published per-process limit, rounding up. At least one replica is required
+the published per-process limit, rounding up. For arenas the smallest live
+slot limit caps the published match count. At least one replica is required
 for each busy generation, even when work is spread across partially filled
 processes. Add the warm pool, apply the larger of the ordinary and scheduled
 minimums and clamp to the ceiling. For example, 37 connections, three holds,
@@ -87,14 +94,25 @@ development groups refuse them.
 Each replica has its own timer. A spectator, a player, or a reservation
 keeps the session open. An empty test match may keep ticking after the last
 player leaves. It can expire too. A gap in health reports restarts the timer.
-When the timer expires, the controller requests a graceful drain and lowers
-the fixed count and any active manual target in the same transaction. The
-node frees the port and process budget after exit. The usual checkpoint
-rules apply to writable worlds.
+When the timer expires, the controller requests a graceful drain and updates
+the target in the same transaction. The node frees the port and process
+budget after exit. The usual checkpoint rules apply to writable worlds.
+
+If a room in `queue.settings.get` names this group and has `matchmaking`
+configured, idle expiry turns a positive fixed count into a ready buffer.
+It keeps zero servers warm and uses the previous count as its maximum.
+An empty room stays asleep across controller restarts. A ready ticket wakes
+a server, and the group can sleep again when demand clears. Without a
+managed room the controller lowers the fixed count as sessions expire.
+
+Expiry also lowers any active manual target. The adjusted target takes
+precedence until its deadline. A fixed count of zero keeps the game closed,
+even with waiting players. To allow visits again without keeping a server warm,
+use `group.scaling.set` with `"policy":{"ready_buffer":{"ready":0,"max":1}}`.
 
 `group.get` and `group.list` show the timeout and current policy.
 `group.scaling.plan` reports pending drains and counts idle expirations in
-`events.dev_expirations`. To start another session with the default policy,
+`events.dev_expirations`. To start a session in a group with a fixed count,
 use `group.scale` with `replicas` set to 1.
 
 ## Demand handoff

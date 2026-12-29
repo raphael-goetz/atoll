@@ -181,6 +181,15 @@ pub struct Furniture {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub item: Option<ContentId>,
+    /// Placement rule in a published registry. A missing field is an older
+    /// pack with no known rule. An explicit null means no extra permission.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "packed_permission"
+    )]
+    #[schemars(skip)]
+    pub permission: Option<Option<String>>,
     /// Source model.
     pub model: AssetRef,
     /// Model placement relative to the furnishing's origin.
@@ -197,6 +206,12 @@ pub struct Furniture {
     /// Volumes for targeting and interaction.
     #[serde(default)]
     pub interaction_boxes: Vec<Bounds>,
+}
+
+fn packed_permission<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
 }
 
 impl Furniture {

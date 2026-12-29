@@ -78,7 +78,13 @@ impl JavaClient {
                     let (block, state) = world.get_block_and_state(&position);
 
                     let gamemode = player.gamemode.load();
-                    if world.level.static_world.is_some() || player.block_action_restricted(block) {
+                    if world.level.static_world.is_some()
+                        || world
+                            .player_policy
+                            .get()
+                            .is_some_and(|policy| !policy.may_break())
+                        || player.block_action_restricted(block)
+                    {
                         player.sync_block_state(&world, position);
                         self.update_sequence(player_action.sequence.0);
                         return;
@@ -182,7 +188,13 @@ impl JavaClient {
 
                     let entity = &player.get_entity();
                     let world = entity.world.load_full();
-                    if world.level.static_world.is_some() {
+                    if world.level.static_world.is_some()
+                        || world
+                            .player_policy
+                            .get()
+                            .is_some_and(|policy| !policy.may_break())
+                    {
+                        player.reset_mining();
                         player.sync_block_state(&world, location);
                         self.update_sequence(player_action.sequence.0);
                         return;

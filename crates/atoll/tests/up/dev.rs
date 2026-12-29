@@ -9,6 +9,7 @@ async fn cached_development_sessions_release_their_place_after_the_last_player()
     let (network, ready) = Network::start(data.path(), true).await?;
     let staff = ready.studio(&password).await?;
     let scope = json!({"network_id": ready.network_id});
+    let lobby = ready.instance(&staff, "ready").await?;
     let templates = staff
         .read::<Vec<Value>>("template.list", &scope)
         .await?
@@ -47,8 +48,22 @@ async fn cached_development_sessions_release_their_place_after_the_last_player()
     .await
     .context("waiting for the route to the development group")??;
 
-    // The local node has just two ports and two startup reservations. One
-    // belongs to the lobby throughout. A leak prevents the second start.
+    // Leave just one port beside the lobby. A leak prevents the second start.
+    let spare = (24_590..=24_599)
+        .find(|&port| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
+        .context("no free development port")?;
+    replanned(
+        &staff,
+        "node.ports.set",
+        json!({
+            "network_id": server.network_id, "node_id": lobby["node_id"],
+            "ports": [
+                {"first": lobby["port"], "last": lobby["port"]},
+                {"first": spare, "last": spare}
+            ]
+        }),
+    )
+    .await?;
     let policy = |seconds| {
         json!({
             "network_id": server.network_id, "group_id": server.group_id,

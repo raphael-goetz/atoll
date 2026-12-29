@@ -671,6 +671,12 @@ impl Play {
         if self.observe_effects
             && let Some(effect) = atoll_wire::effects::decode(bytes)?
         {
+            if let atoll_wire::effects::Effect::Flags { entity_id, .. } = &effect {
+                // Preserve the generic metadata observation for existing probes.
+                self.emit(BotEvent::Effect(atoll_wire::effects::Effect::Data {
+                    entity_id: *entity_id,
+                }));
+            }
             self.emit(BotEvent::Effect(effect));
         }
         Ok(packet)
@@ -731,6 +737,8 @@ impl Play {
             PlayPacket::BossbarAdded(id) => self.emit(BotEvent::BossbarAdded(id)),
             PlayPacket::BossbarRemoved(id) => self.emit(BotEvent::BossbarRemoved(id)),
             PlayPacket::SystemMessage(text) => self.emit(BotEvent::SystemMessage(text)),
+            PlayPacket::Commands(tree) => self.emit(BotEvent::Commands(tree)),
+            PlayPacket::Completions(offers) => self.emit(BotEvent::Completions(offers)),
             PlayPacket::Disconnect(reason) => return Err(BotError::Disconnected(reason)),
             PlayPacket::Health(health) if health <= 0.0 && self.auto_respawn => {
                 // Respawn at once. The respawn teleport sends a fresh "loaded".

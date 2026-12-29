@@ -209,6 +209,10 @@ pub struct AuditMetadata {
     pub digest: Option<String>,
     /// Opaque identifier of the staff member who approved a protected action.
     pub approved_by: Option<String>,
+    /// They took back a decision that they had made themselves. Absent
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_decision: bool,
     /// Stable error category for an unsuccessful attempt.
     pub reason: Option<ErrorCode>,
     /// Redacted arguments of a call through an agent surface.
@@ -269,6 +273,11 @@ pub struct AuditQuery {
     /// Maximum records to return, from 1 to 100. Defaults to 50.
     #[schemars(range(min = 1, max = 100))]
     pub limit: Option<u16>,
+    /// Only committed changes, without the reads between them. What the
+    /// installation does on its own all day is left out, such as heartbeats,
+    /// logins and finished jobs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changes: Option<bool>,
     /// Continuation returned for the same filters.
     pub cursor: Option<Cursor>,
 }

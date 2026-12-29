@@ -1,9 +1,16 @@
-//! The three game templates: the values a creator may choose, the world and
+//! The game templates: the values a creator may choose, the world and
 //! content made from them, and the settings a component is started with.
 //! Everything here is pure, so equal input gives equal output on every surface.
 
-use std::collections::{BTreeMap, BTreeSet};
+mod ghost;
 
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
+
+use atoll_content::EquipmentSlot;
+use atoll_control::DYNAMIC_LIGHT_CAPABILITY;
 use atoll_kraken::builtin::{Game, Kit, KitSlot, Setting, SettingInput};
 use atoll_types::{ApiError, ErrorCode};
 use atoll_world::{
@@ -38,20 +45,23 @@ pub enum Template {
     Ring,
     /// Players run a course with checkpoints against the clock.
     Parkour,
+    /// Escape a haunted manor before the ghosts catch everyone.
+    #[serde(rename = "ghost-house")]
+    GhostHouse,
 }
 
 /// One stack of a kit.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct KitItem {
-    /// Vanilla item, such as `minecraft:iron_sword`.
+    /// Vanilla item such as `minecraft:iron_sword`, or a released item ID (`cnt_…`).
     pub item: String,
     /// Number of items.
     #[serde(default = "one")]
     #[schemars(range(min = 1, max = 99))]
     pub quantity: u8,
-    /// Inventory slot; 0 to 8 are the hotbar.
-    #[schemars(range(max = 35))]
+    /// Slots 0–35 are inventory, 36–39 feet to head and 40 offhand.
+    #[schemars(range(max = 40))]
     pub slot: u8,
 }
 
@@ -82,6 +92,10 @@ pub enum Marker {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Values {
+    /// Follow the map's light and block changes. Only Ghost House defaults to this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool")]
+    pub dynamic_light: Option<bool>,
     /// Most players of a game without teams.
     pub players: Option<u32>,
     /// Seats of each team.
@@ -104,6 +118,12 @@ pub enum NumberGroup {
     Phase,
     /// A value of the objective.
     Objective,
+    /// Phase lengths, cooldowns and effect durations.
+    Duration,
+    /// Roster, equipment and objective counts.
+    Count,
+    /// Health, ranges and ability strengths.
+    Strength,
 }
 
 /// One number a template declares.
@@ -224,7 +244,7 @@ fn position(at: [f64; 3]) -> Position {
 
 impl Template {
     /// Every template, in the order of the gallery.
-    pub const ALL: [Self; 3] = [Self::Capture, Self::Ring, Self::Parkour];
+    pub const ALL: [Self; 4] = [Self::Capture, Self::Ring, Self::Parkour, Self::GhostHouse];
 
     /// Name on every surface.
     pub fn name(self) -> &'static str {
@@ -232,6 +252,7 @@ impl Template {
             Self::Capture => "capture",
             Self::Ring => "ring",
             Self::Parkour => "parkour",
+            Self::GhostHouse => "ghost-house",
         }
     }
 
@@ -243,6 +264,7 @@ impl Template {
     fn numbers(self) -> Vec<Number> {
         use NumberGroup::{Objective, Phase};
         match self {
+            Self::GhostHouse => ghost::numbers(),
             Self::Capture => vec![
                 number("time_limit", Phase, "Round length", (200, 72_000, 2_400)),
                 number("target", Objective, "Points to win", (1, 100, 3)),
@@ -278,12 +300,16 @@ impl Template {
 
     /// Whether two teams play.
     pub fn has_teams(self) -> bool {
-        self != Self::Parkour
+        matches!(self, Self::Capture | Self::Ring)
     }
 
     /// The template and its form.
     pub fn info(self) -> TemplateInfo {
         let (title, summary) = match self {
+            Self::GhostHouse => (
+                "Ghost House",
+                "Turn the coloured keys and escape. Alone, the house hunts you. With friends, one of you can be the ghost.",
+            ),
             Self::Capture => (
                 "Capture",
                 "Two teams fight for a hill. Standing on it scores points, and the first team to reach the target wins.",
@@ -299,6 +325,7 @@ impl Template {
         };
         let numbers = self.numbers();
         let mut values = Values {
+            dynamic_light: Some(self == Self::GhostHouse),
             players: (!self.has_teams()).then_some(8),
             numbers: numbers.iter().map(|n| (n.name.into(), n.default)).collect(),
             rewards: [("win".to_owned(), 10)].into(),
@@ -308,6 +335,10 @@ impl Template {
             values.teams = TEAMS.map(|team| (team.to_owned(), 4)).into();
         }
         match self {
+            Self::GhostHouse => {
+                values.players = Some(16);
+                values.rewards.clear();
+            }
             Self::Capture => {
                 values.kits = [
                     (
@@ -369,6 +400,29 @@ impl Template {
     /// Host capabilities of the shipped component.
     pub fn capabilities(self) -> BTreeSet<String> {
         let names: &[&str] = match self {
+            Self::GhostHouse => &[
+                "messages",
+                "teleport",
+                "blocks",
+                "timers",
+                "scores",
+                "kits",
+                "stats",
+                "results",
+                "positions",
+                "sounds",
+                "screen",
+                "particles",
+                "condition",
+                "visibility",
+                "combat",
+                "events",
+                "watching",
+                "world-view",
+                "items",
+                "props",
+                "rules",
+            ],
             Self::Capture => &[
                 "messages",
                 "teleport",
@@ -397,6 +451,7 @@ impl Template {
             Self::Capture => (&["blue", "red"], &["hill"]),
             Self::Ring => (&["blue", "red", "spectate"], &["ring"]),
             Self::Parkour => (&["spawn"], &["start", "finish"]),
+            Self::GhostHouse => (&[], &[]),
         }
     }
 
@@ -404,6 +459,7 @@ impl Template {
     pub fn resolve(self, input: &Values) -> Result<Values, Vec<Issue>> {
         let info = self.info();
         let mut values = info.values;
+        values.dynamic_light = input.dynamic_light.or(values.dynamic_light);
         let mut issues = Vec::new();
 
         if let Some(players) = input.players {
@@ -483,7 +539,11 @@ impl Template {
             }
             values.markers.insert(name.clone(), marker.clone());
         }
-        check_markers(self, &values, &mut issues);
+        if self == Self::GhostHouse {
+            ghost::check(&values, &mut issues);
+        } else {
+            check_markers(self, &values, &mut issues);
+        }
         if issues.is_empty() {
             Ok(values)
         } else {
@@ -494,6 +554,13 @@ impl Template {
     /// Phase graph of the Kraken game definition.
     pub(super) fn phases(self) -> (&'static str, BTreeMap<String, Vec<String>>) {
         let graph: &[(&str, &[&str])] = match self {
+            Self::GhostHouse => &[
+                ("waiting", &["hiding"]),
+                ("hiding", &["hunt", "end"]),
+                ("hunt", &["escape", "end"]),
+                ("escape", &["end"]),
+                ("end", &[]),
+            ],
             Self::Capture => &[
                 ("waiting", &["playing"]),
                 ("playing", &["finished"]),
@@ -525,13 +592,24 @@ impl Template {
         )
     }
 
-    /// Declared integer settings of the definition and their chosen values.
+    /// Declared settings of the definition and their chosen values.
     pub(super) fn settings(
         self,
         values: &Values,
     ) -> (BTreeMap<String, Setting>, BTreeMap<String, SettingInput>) {
         let mut schema = BTreeMap::new();
         let mut chosen = BTreeMap::new();
+        // A default makes the addition compatible with existing game definitions.
+        schema.insert(
+            DYNAMIC_LIGHT_CAPABILITY.into(),
+            Setting::Boolean {
+                default: Some(self == Self::GhostHouse),
+            },
+        );
+        chosen.insert(
+            DYNAMIC_LIGHT_CAPABILITY.into(),
+            SettingInput::Boolean(values.dynamic_light.unwrap_or(self == Self::GhostHouse)),
+        );
         for n in self.numbers() {
             schema.insert(
                 n.name.to_owned(),
@@ -547,8 +625,22 @@ impl Template {
         (schema, chosen)
     }
 
-    /// The template's world: floors under every marker and nothing else.
-    pub(super) fn world(self, values: &Values) -> Platform {
+    /// Some kits follow equipment choices and must stay in the slots the game reads.
+    pub(super) fn kits(self, values: &Values) -> Cow<'_, BTreeMap<String, Vec<KitItem>>> {
+        match self {
+            Self::GhostHouse => Cow::Owned(ghost::kits(values)),
+            _ => Cow::Borrowed(&values.kits),
+        }
+    }
+
+    /// The template's world, including the named places saved in the map.
+    pub(super) fn world(self, values: &Values, seed: u64) -> Platform {
+        let goal = match self {
+            Self::GhostHouse => return atoll_world::manor::generate(seed),
+            Self::Capture => "hill",
+            Self::Ring => "ring",
+            Self::Parkour => "finish",
+        };
         let mut metadata = MapMetadata::default();
         let mut blocks = Vec::new();
         for (team, &seats) in &values.teams {
@@ -608,11 +700,6 @@ impl Template {
                 }
             }
         }
-        let goal = match self {
-            Self::Capture => "hill",
-            Self::Ring => "ring",
-            Self::Parkour => "finish",
-        };
         if let Some(marker) = values.markers.get(goal) {
             metadata.objectives.insert(
                 goal.into(),
@@ -633,6 +720,7 @@ impl Template {
             });
         };
         match self {
+            Self::GhostHouse => {}
             Self::Capture => {
                 let y = low[1];
                 let (min, max) = ([low[0] - 4, y, low[2] - 4], [high[0] + 7, y, high[2] + 4]);
@@ -785,6 +873,7 @@ impl Template {
             }
         }
         match self {
+            Self::GhostHouse => ghost::settings(&mut settings, game, kits, map)?,
             Self::Capture => {
                 settings.insert("zone".into(), block_box(region("hill")?));
             }
@@ -816,8 +905,12 @@ impl Template {
         Ok(settings)
     }
 
-    /// The suite for a game with these guest settings.
+    /// The suite for a game with these guest settings and the default seed.
     pub fn scenario(self, settings: &BTreeMap<String, String>) -> Scenario {
+        self.scenario_for(settings, 1)
+    }
+
+    pub(super) fn scenario_for(self, settings: &BTreeMap<String, String>, seed: u64) -> Scenario {
         let number = |name: &str, default: u32| {
             settings
                 .get(name)
@@ -834,6 +927,7 @@ impl Template {
             act,
         };
         match self {
+            Self::GhostHouse => ghost::scenario(settings, seed),
             Self::Capture => Scenario {
                 players: 2,
                 steps: vec![
@@ -1024,10 +1118,10 @@ fn check_kit(path: &str, kit: &[KitItem], issues: &mut Vec<Issue>) {
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
         });
-        if !vanilla {
+        if !vanilla && stack.item.parse::<atoll_types::ContentId>().is_err() {
             issues.push(Issue::new(
                 format!("{path}/{i}/item"),
-                "name a vanilla item such as minecraft:iron_sword",
+                "name a vanilla item such as minecraft:iron_sword or a released item ID (cnt_…)",
             ));
         }
         if !(1..=99).contains(&stack.quantity) {
@@ -1036,11 +1130,14 @@ fn check_kit(path: &str, kit: &[KitItem], issues: &mut Vec<Issue>) {
                 "use a stack of 1 to 99 items",
             ));
         }
-        if stack.slot > 35 || !slots.insert(stack.slot) {
+        if stack.slot > 40 || !slots.insert(stack.slot) {
             issues.push(Issue::new(
                 format!("{path}/{i}/slot"),
-                "choose a free slot from 0 to 35",
+                "choose a free slot from 0 to 40",
             ));
+        }
+        if stack.slot > 35 && stack.quantity != 1 {
+            issues.push(Issue::new(format!("{path}/{i}/quantity"), "equip one item"));
         }
     }
 }
@@ -1109,6 +1206,7 @@ fn check_markers(template: Template, values: &Values, issues: &mut Vec<Issue>) {
         .map(|(team, seats)| (team, at(team, *seats)))
         .collect();
     match template {
+        Template::GhostHouse => return,
         Template::Capture => {
             let hill = zone("hill");
             let floor = values.markers.values().map(|m| area(m).0[1]).min();
@@ -1178,23 +1276,52 @@ fn check_markers(template: Template, values: &Values, issues: &mut Vec<Issue>) {
     }
 }
 
-/// The kit text of the game SDK: `entry=minecraft:item*quantity@slot`.
+/// Convert an SDK inventory index to the matching fixed Kraken slot.
+pub(super) fn kit_slot(index: u8) -> KitSlot {
+    match index {
+        36 => KitSlot::Equipment(EquipmentSlot::Feet),
+        37 => KitSlot::Equipment(EquipmentSlot::Legs),
+        38 => KitSlot::Equipment(EquipmentSlot::Chest),
+        39 => KitSlot::Equipment(EquipmentSlot::Head),
+        40 => KitSlot::Equipment(EquipmentSlot::OffHand),
+        _ => KitSlot::Inventory(index),
+    }
+}
+
 pub(super) fn kit_spec(
     kit: &Kit,
-    material: impl Fn(usize) -> Option<String>,
+    mut material: impl FnMut(usize) -> Option<String>,
 ) -> Result<String, Issue> {
     let mut parts = Vec::new();
     for (i, entry) in kit.entries.iter().enumerate() {
-        let KitSlot::Inventory(slot) = entry.slot else {
-            return Err(Issue::new(
-                format!("/entries/{i}/slot"),
-                "this template fills inventory slots only",
-            ));
-        };
+        let slot = (0..=40)
+            .find(|&slot| kit_slot(slot) == entry.slot)
+            .ok_or_else(|| {
+                Issue::new(
+                    format!("/entries/{i}/slot"),
+                    "choose an inventory or player equipment slot",
+                )
+            })?;
         let item = material(i).ok_or_else(|| {
             Issue::new(format!("/entries/{i}/item"), "select an item of this draft")
         })?;
-        parts.push(format!("e{}={item}*{}@{slot}", i + 1, entry.quantity));
+        if item.starts_with("cnt_") {
+            let count = if entry.quantity == 1 {
+                String::new()
+            } else {
+                format!("*{}", entry.quantity)
+            };
+            parts.push(format!("{}={item}{count}@{slot}", entry.id.into_ulid()));
+        } else {
+            parts.push(format!("e{}={item}*{}@{slot}", i + 1, entry.quantity));
+        }
     }
-    Ok(parts.join(", "))
+    let spec = parts.join(", ");
+    if spec.len() > 1024 {
+        return Err(Issue::new(
+            "/entries",
+            "use fewer stacks so this kit fits in a game setting",
+        ));
+    }
+    Ok(spec)
 }

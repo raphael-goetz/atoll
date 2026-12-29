@@ -55,10 +55,10 @@ rate limited. References follow the evidence rules: readers without
 preserved snapshots when the evidence period ends. The returned `case_id`
 is what `sanction.issue` needs.
 
-`sanction.issue` refuses, with the field named in the message, a `case_id`
-that does not exist in the authenticated network (a case of another network
-is unknown here), a case about another player, a resolved case, and a `subject` that never
-joined the network.
+`sanction.issue` refuses, with the field named in the message, a `case_id` that
+does not exist in the authenticated network (a case of another network is
+unknown here), a case about another player, a resolved case, and a `subject`
+that never joined the network.
 
 ## Staff directory
 
@@ -76,15 +76,15 @@ address-range opt-in.
   ranges). The directory cannot narrow a manager. The owner who creates a
   network holds both grants there, so a creator has authority at once.
   `atoll up` writes no directory entry.
-- `moderation.staff.list`, `moderation.staff.set` and
-  `moderation.staff.remove` (grant `moderation.staff`) manage explicit
-  entries. Changes need a staff session and human confirmation. Nobody
-  changes their own entry, an entry's rank must stay below the manager rank, and an entry
-  can never allow more than the manager holds. `set` refuses an account
-  that does not exist, more than 64 scopes, a scope named twice and a
-  malformed channel name. Removing an entry returns the account to the role
-  default and drops its character bindings. No operation writes such
-  bindings yet, see the [known limit](../guide/moderation.md#known-limit).
+- `moderation.staff.list`, `moderation.staff.set` and `moderation.staff.remove`
+  (grant `moderation.staff`) manage explicit entries. Changes need a staff
+  session and human confirmation. Nobody changes their own entry, an entry's
+  rank must stay below the manager rank, and an entry can never allow more than
+  the manager holds. `set` refuses an account that does not exist, more than 64
+  scopes, a scope named twice and a malformed channel name. Removing an entry
+  returns the account to the role default and drops its character bindings. No
+  operation writes such bindings yet, see the [known
+  limit](../guide/moderation.md#known-limit).
 - Address ranges are opt-in for everyone. An entry has to grant them, also
   to a manager, and another manager writes that entry. Managers can grant
   them without holding them.
@@ -98,6 +98,13 @@ wider entry or at `moderation.staff.set`. Reversals (`sanction.revoke`,
 "Independent reviewer required"; another moderator plans and applies the
 reversal, or confirms the requester's plan with `plan.approve`. Appeal
 decisions use the same limits for both parties.
+
+One exception: whoever holds both `moderation.staff` and
+`moderation.permanent`, which of the built-in roles only the owner does, may
+take back or shorten a decision of their own. The adjustment in the sanction
+history and the audit row then carry `own_decision: true`. While an appeal
+against that decision waits, the exception does not apply, because it would
+decide the appeal.
 
 ## Handle a case
 
@@ -132,25 +139,64 @@ private event and evidence in the same transaction.
 
 ### Cases of someone who left
 
-A claim does not block a case once its owner lost the rights. An assignee who is disabled or no
-longer holds both `moderation.read` and `moderation.sanction` in the network
-counts as departed, and any other moderator can claim the case. `moderation.staff.remove` releases
-the claims of the removed account in the same change. A holder of
-`moderation.staff` can also move or release any unresolved case with
-`moderation.case.reassign`, while the assignee is still on the team. The new
-assignee needs both grants. Each of these adds a `reassigned`
-entry that names who acted, the previous and the new assignee. The issuer of
-an appealed sanction can neither take over nor receive its case.
+A claim does not block a case once its owner lost the rights. An assignee who is
+disabled or no longer holds both `moderation.read` and `moderation.sanction` in
+the network counts as departed, and any other moderator can claim the case.
+`moderation.staff.remove` releases the claims of the removed account in the same
+change. A holder of `moderation.staff` can also move or release any unresolved
+case with `moderation.case.reassign`, while the assignee is still on the team.
+The new assignee needs both grants. Each of these adds a `reassigned` entry that
+names who acted, the previous and the new assignee. The issuer of an appealed
+sanction can neither take over nor receive its case.
+
+## Moderate from a program
+
+Studio does these steps for a moderator. A program or the command line does them
+one by one.
+
+1. Find the player reference with `player.lookup {name}`.
+2. Open a case with `moderation.case.open {subject, reason, evidence: [...]}`.
+   Evidence entries are references such as message IDs or screenshot links.
+   A player's own report also opens a case.
+3. Issue the sanction against that case with `sanction.issue`: `case_id`,
+   `subject`, the subject's current revision (`sanction.list`), kind, scope and
+   `duration_seconds`. Null means without an end, and an end more than ten years
+   away counts the same: both parties need `moderation.permanent`. Staff confirm
+   the plan before it applies, and the length counts from that confirmation,
+   however long the plan was open. For a fixed period, supply `starts_at` and
+   `expires_at` instead.
+
+A kick names the player's current session. If the player changes to another
+server before the confirmation, the kick follows them. If they left, connected
+again or changed servers more than once, it is refused, because it would reach
+nobody.
+
+Whoever took part in a decision cannot revoke or reduce it. A second moderator
+runs `sanction.revoke` or `sanction.reduce`, or confirms the first moderator's
+plan with `plan.approve`. The longest length of a role limits what is left after
+a reduction, counted from now. How long ago the sanction began does not matter.
+
+`moderation.case.list` takes `mine: true` for your assignments,
+`oldest_first: true` for the longest waits first and `subject` for the cases
+about one player reference.
+
+To add a moderator, use `account.create` with a password. It works for 7 days,
+and the moderator chooses their own at the first sign-in. Until then the session
+can do nothing else. `account.password.reset` gives them a new one. Then call
+`role.assign {account_id, scope: {"network": "<id>"}, role: "moderator"}`. The
+same call with `remove: true` ends it.
+`moderation.staff.set {account_id, limits: {rank, max_duration_secs, scopes, address_ranges, kinds}}`
+creates or replaces an entry in the staff directory. Ranks run from 1 to 999.
 
 ## Evidence
 
-A snapshot copies the delivery record, the exact displays and their
-recipients, the capture and preservation times and a digest. It survives
-buffer rotation and restarts. `Case::intact` checks the digest, case,
-subject and matching attachment in the timeline. Only an authorized case
-read includes source IDs, snapshots, digests and integrity flags. Listings
-and edit receipts always omit them. Private channel
-capture and investigation grants follow [chat evidence](chat.md#evidence-lifecycle).
+A snapshot copies the delivery record, the exact displays and their recipients,
+the capture and preservation times and a digest. It survives buffer rotation and
+restarts. `Case::intact` checks the digest, case, subject and matching
+attachment in the timeline. Only an authorized case read includes source IDs,
+snapshots, digests and integrity flags. Listings and edit receipts always omit
+them. Private channel capture and investigation grants follow [chat
+evidence](chat.md#evidence-lifecycle).
 
 The rolling buffer's age and size limits apply only to the original
 messages. A case copy follows the case lifecycle below.

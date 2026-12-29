@@ -50,6 +50,29 @@ impl ProgressSink for Store {
     }
 }
 
+#[test]
+fn retry_preserves_every_round_in_a_long_outage() -> Result {
+    let store = Arc::new(Store::default());
+    store.down.store(true, Ordering::Relaxed);
+    let host = GameHost::new(HostPolicy::default())?.with_progress(store.clone());
+    host.activate(manifest(), &skirmish()?)?;
+    let mut game = host.create_match(4, 1, "skirmish")?;
+    let limit = atoll_game_host::MAX_PENDING_ROUNDS;
+    assert!(limit >= 65);
+    for _ in 0..limit {
+        assert!(game.start_round());
+        game.end_round(RoundOutcome::Finished);
+    }
+    assert!(!game.start_round());
+    assert!(!game.round_active());
+    store.down.store(false, Ordering::Relaxed);
+    assert_eq!(game.retry_settlement(), 0);
+    let rounds: Vec<_> = store.records().iter().map(|record| record.round).collect();
+    assert_eq!(rounds, (1..=u32::try_from(limit)?).collect::<Vec<_>>());
+    assert!(game.start_round());
+    Ok(())
+}
+
 fn skirmish() -> Result<Vec<u8>> {
     let fixtures = testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?;
     Ok(fs::read(fixtures.skirmish)?)
@@ -88,6 +111,40 @@ fn in_order(log: &[String], expected: &[&str]) {
             "missing {want:?} in order in {log:#?}"
         );
     }
+}
+
+#[test]
+fn team_blue_can_win_while_a_player_named_blue_is_present_or_leaving() -> Result {
+    let host = GameHost::new(HostPolicy::default())?;
+    host.activate(manifest().with_setting("target", "1"), &skirmish()?)?;
+    for leaving in [false, true] {
+        let mut game = host.create_match(1, 1, "skirmish")?;
+        let one = Uuid::from_u128(1);
+        let two = Uuid::from_u128(2);
+        let namesake = Uuid::from_u128(3);
+        let a = game.player_joined(one, "One").ok_or("join")?;
+        let b = game.player_joined(two, "Two").ok_or("join")?;
+        assert!(game.start_round());
+        let (blue, red) = if game.loadout(one).ok_or("kit")?.kit == "blue" {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        game.tick();
+        game.tick();
+        game.player_joined(namesake, "Blue").ok_or("join")?;
+        game.begin_sample();
+        if leaving {
+            game.player_left(namesake);
+        }
+        game.signal("hit", &format!("{blue} {red}"));
+        assert!(game.finish_sample(true));
+        let record = game.take_unsettled().pop().ok_or("round")?;
+        let result = record.result.ok_or("team result")?;
+        assert_eq!(result.winner.as_deref(), Some("blue"));
+        assert_eq!(result.winner_player, None);
+    }
+    Ok(())
 }
 
 #[test]

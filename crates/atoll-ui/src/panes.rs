@@ -150,14 +150,11 @@ fn use_text_actions(
     (actions, feedback)
 }
 
-fn use_copy_action(
-    text: String,
-    label: &str,
-    priority: crate::ToolbarPriority,
-) -> (ToolbarAction, Element) {
+/// Copy the current text on activation. Feedback describes the last completed
+/// attempt so a toolbar, field or command can announce success or failure.
+pub fn use_copy(text: String) -> (EventHandler<()>, Signal<&'static str>) {
     let mut feedback = use_signal(|| "");
     let mut attempt = use_signal(|| 0u64);
-    let disabled = text.is_empty();
     let copy_text = use_callback(move |()| {
         let text = text.clone();
         let ticket = attempt().wrapping_add(1);
@@ -182,6 +179,16 @@ fn use_copy_action(
             }
         });
     });
+    (copy_text, feedback)
+}
+
+fn use_copy_action(
+    text: String,
+    label: &str,
+    priority: crate::ToolbarPriority,
+) -> (ToolbarAction, Element) {
+    let disabled = text.is_empty();
+    let (copy_text, feedback) = use_copy(text);
     let action = ToolbarAction::new(label, priority, move || copy_text.call(()))
         .disabled(disabled)
         .icon(if feedback() == "Copied" {
@@ -307,7 +314,7 @@ pub(crate) const CSS: &str = r#"
 .ui-pane-bar > .ui-field { flex-flow:row wrap; align-items:center }
 .ui-pane-field { display:flex; align-items:center; gap:var(--space-1h); flex-wrap:wrap }
 .ui-pane-field,.ui-pane-filters .ui-field label,.ui-log-level {
-  font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase;
+  font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:none;
 }
 .ui-pane-field :is(input,textarea) {
   color:var(--text); background:var(--canvas); border:var(--stroke-hairline) solid var(--edge);

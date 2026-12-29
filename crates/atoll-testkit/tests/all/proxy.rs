@@ -18,6 +18,8 @@ mod reservations;
 mod rollout;
 #[path = "proxy/sanctions.rs"]
 mod sanctions;
+#[path = "proxy/scenes.rs"]
+mod scenes;
 
 use std::{
     error::Error,
@@ -443,6 +445,83 @@ async fn lost_game_link_falls_back_then_limbo_retries_a_new_lobby_generation() -
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leaving_a_game_address_waits_for_a_lobby_instead_of_starting_another_round() -> Result {
+    released_player_waits(true, "Waiting for a lobby").await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leaving_a_game_queues_for_its_address_again_without_a_lobby() -> Result {
+    released_player_waits(false, "Getting your game ready").await
+}
+
+/// A round ends while no server is up. The lobby, if there is one, starts later.
+async fn released_player_waits(lobby: bool, message: &str) -> Result {
+    use atoll_control::{
+        admission::Authority,
+        queues::{QueuePolicy, RoomPolicy},
+    };
+
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let game = forwarded_engine(dir.path(), &key, Ipv4Addr::LOCALHOST.into()).await?;
+    let group = atoll_types::GroupId::generate();
+    let authority = Authority::standalone();
+    authority.configure_queues(QueuePolicy {
+        rooms: vec![RoomPolicy {
+            host: "arena.example".into(),
+            group,
+            minimum: 1,
+            shorten_at: 1,
+            capacity: 1,
+            countdown_seconds: 0,
+            short_seconds: 0,
+            matchmaking: None,
+        }],
+        lobby: lobby.then(atoll_types::GroupId::generate),
+        ..Default::default()
+    })?;
+    let backend = Backend {
+        lobby: false,
+        routing_group: group.to_string(),
+        ..Backend::ready("arena", 1, game.local_addr(), 1)
+    };
+    let config = offline();
+    let listener = TcpListener::bind(config.listen).await?;
+    let proxy = Proxy::new(
+        config,
+        key,
+        Arc::new(StaticDirectory::new(vec![backend])?),
+        Arc::new(Sessions::default()),
+    )
+    .await?
+    .with_authority(authority.clone());
+    let edge = launch(listener, proxy)?;
+    let mut bot = Bot::connect(
+        edge.addr,
+        BotOptions {
+            host: Some("arena.example".into()),
+            ..BotOptions::named("Visitor")
+        },
+    )
+    .await?;
+    switched(&mut bot, &game).await?;
+    chat_echo(&mut bot, "in the game").await?;
+    assert!(authority.inspect_queues()?.tickets.is_empty());
+    // The game releases the player, with no free lobby anywhere.
+    timeout(Duration::from_secs(10), game.shutdown()).await??;
+    bot.wait_for(
+        |event| matches!(event, BotEvent::SystemMessage(text) if text.contains(message)),
+        WAIT,
+    )
+    .await?;
+    let queues = authority.inspect_queues()?;
+    assert_eq!(queues.tickets.len(), 1);
+    assert_eq!(queues.tickets[0].room, (!lobby).then_some(group));
+    bot.disconnect().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_policy_and_directory_changes_gate_new_and_existing_sessions() -> Result {
     struct Access(watch::Receiver<bool>);
     impl AdmissionPolicy for Access {
@@ -658,13 +737,15 @@ async fn runtime_checks_the_forwarded_player_and_spectator_role_before_confirmat
     let gate: Arc<atoll_pumpkin::AdmissionGate> = Arc::new(move |_, _| {
         let loaded = loaded.clone();
         Box::pin(async move {
+            let epoch = atoll_types::players::SessionEpoch::generate();
             Ok(ManagedArrival {
                 slot: None,
+                epoch,
                 player: PlayerId(Profile::offline("Observer").id),
                 spectator: true,
                 expires_at: Timestamp::now().checked_add(WAIT).unwrap(),
                 confirm: Box::pin(
-                    async move { loaded.try_send(()).map_err(std::io::Error::other) },
+                    async move { loaded.try_send(epoch).map_err(std::io::Error::other) },
                 ),
             })
         })
@@ -682,7 +763,12 @@ async fn runtime_checks_the_forwarded_player_and_spectator_role_before_confirmat
     assert!(confirmations.try_recv().is_err());
     other.disconnect().await?;
     let observer = Bot::connect(edge.addr, BotOptions::named("Observer")).await?;
-    assert_eq!(timeout(WAIT, confirmations.recv()).await?, Some(()));
+    let epoch = timeout(WAIT, confirmations.recv()).await?.unwrap();
+    let (menus, _events) = server.install_menus();
+    assert_eq!(
+        menus.arrival(PlayerId(Profile::offline("Observer").id)),
+        Some(epoch)
+    );
     let metrics = server.sample_runtime_metrics().await?;
     assert_eq!((metrics.players, metrics.participants), (1, 0));
     observer.disconnect().await?;
@@ -817,6 +903,177 @@ async fn limbo_updates_local_position_and_accepts_cancellation() -> Result {
     Ok(())
 }
 
+/// The queue of a mode can refuse a player, for example for a match that has
+/// just lost its server. The refusal leads to a lobby and not out of the network.
+#[tokio::test]
+async fn a_player_whom_a_mode_refuses_waits_for_a_lobby() -> Result {
+    use atoll_control::{
+        admission::Authority,
+        queues::{QueuePolicy, RoomPolicy},
+    };
+
+    let authority = Authority::standalone();
+    authority.configure_queues(QueuePolicy {
+        capacity: 2,
+        rooms: vec![RoomPolicy {
+            matchmaking: None,
+            host: "arena.example".into(),
+            group: atoll_types::GroupId::generate(),
+            minimum: 1,
+            shorten_at: 1,
+            capacity: 1,
+            countdown_seconds: 10,
+            short_seconds: 5,
+        }],
+        ..Default::default()
+    })?;
+    let config = offline();
+    let listener = TcpListener::bind(config.listen).await?;
+    let proxy = Proxy::new(
+        config,
+        secret()?,
+        Arc::new(StaticDirectory::new(Vec::new())?),
+        Arc::new(Sessions::default()),
+    )
+    .await?
+    .with_authority(authority.clone());
+    let edge = launch(listener, proxy)?;
+    let placed = |event: &BotEvent| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby"));
+    let mut bot = Bot::connect(edge.addr, BotOptions::named("Returning")).await?;
+    bot.wait_for(placed, WAIT).await?;
+    bot.disconnect().await?;
+    timeout(WAIT, async {
+        while authority.inspect_queues()?.retained != 1 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        Result::<_>::Ok(())
+    })
+    .await??;
+    // The place in the other queue makes the mode refuse this player.
+    let options = BotOptions {
+        host: Some("arena.example".into()),
+        ..BotOptions::named("Returning")
+    };
+    let mut bot = Bot::connect(edge.addr, options).await?;
+    bot.wait_for(placed, WAIT).await?;
+    assert_eq!(authority.inspect_queues()?.queued, 1);
+    // One player fills the mode's queue, and the next one finds it full.
+    let to_mode = |name: &str| BotOptions {
+        host: Some("arena.example".into()),
+        ..BotOptions::named(name)
+    };
+    let mut first = Bot::connect(edge.addr, to_mode("First")).await?;
+    first
+        .wait_for(
+            |event| matches!(event, BotEvent::SystemMessage(text)
+                if text.contains("Your game starts in ") && text.contains("/cancel") && !text.contains("Position ")),
+            WAIT,
+        )
+        .await?;
+    let mut second = Bot::connect(edge.addr, to_mode("Second")).await?;
+    second
+        .wait_for(
+            |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("This mode is full")),
+            WAIT,
+        )
+        .await?;
+    second.wait_for(placed, WAIT).await?;
+    // The lobby is now full too. Neither a fallback nor a direct login
+    // should promise a place before the kick.
+    for (host, name) in [("arena.example", "Third"), ("localhost", "Fourth")] {
+        timeout(WAIT, async {
+            use atoll_wire::{ConfigPacket, PlayPacket, decode_config, decode_play};
+
+            // Read through the kick without writing play replies to a
+            // connection that the proxy may already have closed.
+            let mut socket = TcpStream::connect(edge.addr).await?;
+            let hello = serverbound::login_handshake(host, edge.addr.port(), PROTOCOL_VERSION)?;
+            write_frame(&mut socket, hello, None).await?;
+            write_frame(
+                &mut socket,
+                serverbound::login_start(name, Uuid::nil())?,
+                None,
+            )
+            .await?;
+            assert!(matches!(
+                decode_login(&read_frame(&mut socket, None).await?)?,
+                LoginPacket::Success { .. }
+            ));
+            write_frame(&mut socket, serverbound::login_acknowledged()?, None).await?;
+            write_frame(&mut socket, serverbound::client_information()?, None).await?;
+            while !matches!(
+                decode_config(&read_frame(&mut socket, None).await?)?,
+                ConfigPacket::Finish
+            ) {}
+            write_frame(&mut socket, serverbound::finish_configuration()?, None).await?;
+            loop {
+                match decode_play(&read_frame(&mut socket, None).await?)? {
+                    PlayPacket::SystemMessage(text) => {
+                        assert!(!text.contains("This mode is full"), "{text}")
+                    }
+                    PlayPacket::Disconnect(reason) => {
+                        assert_eq!(reason, "Queue full or locked");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            Result::Ok(())
+        })
+        .await??;
+    }
+    first.disconnect().await?;
+    second.disconnect().await?;
+    bot.disconnect().await?;
+    Ok(())
+}
+
+/// An expired ticket costs at most the place in the queue.
+#[tokio::test]
+async fn a_player_whose_ticket_expired_stays_and_gets_a_new_one() -> Result {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use atoll_control::admission::Authority;
+    use atoll_routing::seats::Limits;
+    use atoll_types::Timestamp;
+
+    let offset = Arc::new(AtomicU64::default());
+    let clock = offset.clone();
+    let authority = Authority::local(Limits::default(), move || {
+        Timestamp::now()
+            .checked_add(Duration::from_secs(clock.load(Ordering::SeqCst)))
+            .unwrap()
+    });
+    let config = offline();
+    let listener = TcpListener::bind(config.listen).await?;
+    let proxy = Proxy::new(
+        config,
+        secret()?,
+        Arc::new(StaticDirectory::new(Vec::new())?),
+        Arc::new(Sessions::default()),
+    )
+    .await?
+    .with_authority(authority.clone());
+    let edge = launch(listener, proxy)?;
+    let mut bot = Bot::connect(edge.addr, BotOptions::named("Patient")).await?;
+    let placed = |event: &BotEvent| matches!(event, BotEvent::SystemMessage(text) if text.contains("Position 1."));
+    bot.wait_for(placed, WAIT).await?;
+    let ticket = || -> Result<_> {
+        let view = authority.inspect_queues()?;
+        Ok(view.tickets.first().ok_or("no ticket")?.ticket)
+    };
+    let original = ticket()?;
+    // The lease is over and the grace period is not.
+    offset.store(35, Ordering::SeqCst);
+    bot.wait_for(placed, WAIT).await?;
+    assert_eq!(ticket()?, original);
+    offset.store(1000, Ordering::SeqCst);
+    bot.wait_for(placed, WAIT).await?;
+    assert_ne!(ticket()?, original);
+    bot.disconnect().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn priority_reconnect_and_a_failed_dial_preserve_the_same_ticket() -> Result {
     use atoll_control::{admission::Authority, queues::QueuePolicy};
@@ -926,6 +1183,7 @@ async fn managed_match_confirms_in_its_own_world_and_fences_old_reset_counters()
                 .map_err(std::io::Error::other)?;
             Ok(ManagedArrival {
                 slot: Some((id, counter)),
+                epoch: atoll_types::players::SessionEpoch::generate(),
                 player: PlayerId(Profile::offline("Entrant").id),
                 spectator: false,
                 expires_at: Timestamp::now().checked_add(WAIT).unwrap(),
@@ -1039,6 +1297,7 @@ async fn managed_arrivals_on_a_dev_server_get_the_mode_of_their_seat() -> Result
         Box::pin(async move {
             Ok(ManagedArrival {
                 slot,
+                epoch: atoll_types::players::SessionEpoch::generate(),
                 player: PlayerId(Profile::offline("Entrant").id),
                 spectator,
                 expires_at: Timestamp::now().checked_add(WAIT).unwrap(),

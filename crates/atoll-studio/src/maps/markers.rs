@@ -4,13 +4,12 @@ mod editor;
 mod model;
 mod overlay;
 
-use std::rc::Rc;
+use std::{collections::BTreeSet, rc::Rc};
 
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, Plan};
 use atoll_ui::{
-    Button, ButtonVariant, ControlSize, Divider, Glyph, Modal, ModalKind, Tag, TagSize, TagTone,
-    TextField, TextKind,
+    Button, ButtonVariant, ControlSize, Glyph, Tag, TagSize, TagTone, TextField, TextKind,
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -35,10 +34,98 @@ fn tone(kind: Kind) -> TagTone {
 
 fn coordinate(p: &Position) -> String {
     let [x, y, z] = p.xyz;
-    format!("{} · {x}, {y}, {z}", p.dimension)
+    format!("{x}, {y}, {z}")
 }
 
-fn entries(layers: &Layers) -> Vec<(Kind, String, String, bool)> {
+/// One line of the list, with the rest behind it.
+#[derive(Clone, PartialEq)]
+struct Entry {
+    kind: Kind,
+    id: String,
+    name: String,
+    place: String,
+    summary: String,
+    editable: bool,
+}
+
+impl Entry {
+    fn found(&self, text: &str) -> bool {
+        [&self.name, &self.id, &self.summary]
+            .iter()
+            .any(|field| field.to_lowercase().contains(text))
+    }
+
+    /// The name without the number a builder counts with: "candle 12" is one
+    /// of the candles.
+    fn family(&self) -> (&str, u64) {
+        family(&self.name)
+    }
+}
+
+fn family(name: &str) -> (&str, u64) {
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let number = name[stem.len()..].parse().unwrap_or(0);
+    let short = stem.trim_end_matches([' ', '_', '-', '#', '.']);
+    if short.is_empty() {
+        (name, 0)
+    } else {
+        (short, number)
+    }
+}
+
+fn marker_name<'a>(id: &'a str, marker: &'a model::Marker) -> &'a str {
+    if marker.label.trim().is_empty() {
+        id
+    } else {
+        &marker.label
+    }
+}
+
+type Place = (String, [i32; 3]);
+
+/// The markers worth a circle: those of the open group, the chosen one, those
+/// at the chosen block and those that are not saved yet.
+fn visible(
+    layers: &Layers,
+    saved: Option<&Metadata>,
+    group: Option<&str>,
+    opened: Option<&(Kind, String)>,
+    selected: Option<&Place>,
+) -> BTreeSet<String> {
+    let chosen = |id: &str, marker: &model::Marker| {
+        group == Some(family(marker_name(id, marker)).0)
+            || opened.is_some_and(|(kind, open)| *kind == Kind::Marker && open == id)
+            || selected.is_some_and(|(dim, block)| layers.at_block(Kind::Marker, id, dim, *block))
+            || saved.is_some_and(|saved| saved.layers.markers.get(id) != Some(marker))
+    };
+    layers
+        .markers
+        .iter()
+        .filter(|(id, marker)| chosen(id, marker))
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// Entries of one kind that share a name stand together, in counting order.
+fn families(items: Vec<Entry>) -> Vec<(String, Vec<Entry>)> {
+    let mut groups: Vec<(String, Vec<Entry>)> = Vec::new();
+    for item in items {
+        let stem = item.family().0.to_owned();
+        match groups
+            .iter_mut()
+            .find(|(name, group)| *name == stem && group[0].kind == item.kind)
+        {
+            Some((_, group)) => group.push(item),
+            None => groups.push((stem, vec![item])),
+        }
+    }
+    for (_, group) in &mut groups {
+        group.sort_by_key(|item| item.family().1);
+    }
+    groups
+}
+
+fn entries(layers: &Layers) -> Vec<Entry> {
     let mut list = Vec::new();
     for (id, marker) in &layers.markers {
         let visibility = if marker.public {
@@ -46,32 +133,45 @@ fn entries(layers: &Layers) -> Vec<(Kind, String, String, bool)> {
         } else {
             "Private"
         };
-        let detail = format!(
-            "{} · {visibility} · {}",
-            marker.label,
-            coordinate(&marker.position)
-        );
-        list.push((Kind::Marker, id.clone(), detail, true));
+        list.push(Entry {
+            kind: Kind::Marker,
+            id: id.clone(),
+            name: marker_name(id, marker).to_owned(),
+            place: coordinate(&marker.position),
+            summary: format!("{visibility} · {}", marker.position.dimension),
+            editable: true,
+        });
     }
     for (id, spawn) in &layers.spawns {
         let team = spawn.team.as_deref().unwrap_or("No team");
-        let detail = format!(
-            "{} · {team} · {} · Yaw {}° · Pitch {}°",
-            spawn.purpose,
-            coordinate(&spawn.position),
-            spawn.yaw,
-            spawn.pitch
-        );
-        list.push((Kind::Spawn, id.clone(), detail, true));
+        list.push(Entry {
+            kind: Kind::Spawn,
+            id: id.clone(),
+            name: id.clone(),
+            place: coordinate(&spawn.position),
+            summary: format!(
+                "{} · {team} · {} · Yaw {}° · Pitch {}°",
+                spawn.purpose, spawn.position.dimension, spawn.yaw, spawn.pitch
+            ),
+            editable: true,
+        });
     }
     for (id, region) in &layers.regions {
-        let (shape, editable) = match &region.shape {
-            Shape::Cuboid { bounds } => (format!("{:?} to {:?}", bounds.min, bounds.max), true),
+        let (place, shape, editable) = match &region.shape {
+            Shape::Cuboid { bounds } => {
+                let [x, y, z] = bounds.min;
+                (
+                    format!("{x}, {y}, {z}"),
+                    format!("{:?} to {:?}", bounds.min, bounds.max),
+                    true,
+                )
+            }
             Shape::Polygon {
                 vertices,
                 min_y,
                 max_y,
             } => (
+                "Polygon".to_owned(),
                 format!(
                     "Polygon · {} corners · Y {min_y} to {max_y} · Read only",
                     vertices.len()
@@ -79,11 +179,17 @@ fn entries(layers: &Layers) -> Vec<(Kind, String, String, bool)> {
                 false,
             ),
         };
-        let detail = format!(
-            "{} · {shape} · Priority {}",
-            region.dimension, region.priority
-        );
-        list.push((Kind::Region, id.clone(), detail, editable));
+        list.push(Entry {
+            kind: Kind::Region,
+            id: id.clone(),
+            name: id.clone(),
+            place,
+            summary: format!(
+                "{} · {shape} · Priority {}",
+                region.dimension, region.priority
+            ),
+            editable,
+        });
     }
     list
 }
@@ -91,54 +197,170 @@ fn entries(layers: &Layers) -> Vec<(Kind, String, String, bool)> {
 #[component]
 fn EntryList(
     layers: Signal<Layers>,
+    selected: Option<(String, [i32; 3])>,
     writable: bool,
     on_edit: EventHandler<Draft>,
     on_delete: EventHandler<(Kind, String)>,
     on_locate: Option<EventHandler<(String, [f64; 3])>>,
+    /// The saved document, to tell which markers are new.
+    saved: Option<Rc<Metadata>>,
+    on_show: Option<EventHandler<BTreeSet<String>>>,
 ) -> Element {
-    let items = entries(&layers.read());
+    let mut opened = use_signal(|| None::<(Kind, String)>);
+    let mut unfolded = use_signal(|| None::<(Kind, String)>);
+    let mut search = use_signal(String::new);
+    let shown = use_memo(use_reactive(
+        (&selected, &saved),
+        move |(selected, saved)| {
+            let unfolded = unfolded.read();
+            let group = unfolded
+                .as_ref()
+                .filter(|(kind, _)| *kind == Kind::Marker && search.read().trim().is_empty());
+            visible(
+                &layers.read(),
+                saved.as_deref(),
+                group.map(|(_, name)| name.as_str()),
+                opened.read().as_ref(),
+                selected.as_ref(),
+            )
+        },
+    ));
+    use_effect(move || {
+        if let Some(show) = on_show {
+            show.call(shown());
+        }
+    });
+    let data = layers.read();
+    let all = entries(&data);
+    let total = all.len();
+    let text = search.read().trim().to_lowercase();
+    let (hits, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|item| {
+        selected
+            .as_ref()
+            .is_some_and(|(dimension, block)| data.at_block(item.kind, &item.id, dimension, *block))
+    });
+    let rest = rest
+        .into_iter()
+        .filter(|item| item.found(&text))
+        .collect::<Vec<_>>();
+    let nothing = hits.is_empty() && rest.is_empty();
+    // Somebody who searches wants the places, not the groups.
+    let groups = if text.is_empty() {
+        families(rest)
+    } else {
+        rest.into_iter()
+            .map(|item| (item.name.clone(), vec![item]))
+            .collect()
+    };
+    let row = |item: Entry, hit: bool| {
+        let key = (item.kind, item.id.clone());
+        let open = hit || *opened.read() == Some(key.clone());
+        rsx! {
+            EntryRow { key: "{item.kind.label()}-{item.id}", item, hit, open, writable,
+                on_open: move |()| {
+                    if *opened.peek() == Some(key.clone()) {
+                        opened.set(None);
+                        return;
+                    }
+                    opened.set(Some(key.clone()));
+                    if let Some(locate) = on_locate
+                        && let Some(location) = layers.peek().location(key.0, &key.1)
+                    {
+                        locate.call(location);
+                    }
+                },
+                on_edit: move |(kind, id): (Kind, String)| {
+                    if let Some(item) = layers.peek().edit(kind, &id) { on_edit.call(item); }
+                },
+                on_delete,
+            }
+        }
+    };
     rsx! {
-        if items.is_empty() {
+        if total > 8 {
+            TextField { id: "map-entry-search", label: "Find a marker, spawn or region", value: search(),
+                kind: TextKind::Search, on_edit: move |value| search.set(value) }
+        }
+        if total == 0 {
             p { class: "ui-pane-meta", "No markers, spawns or regions in this revision." }
+        } else if nothing {
+            p { class: "ui-pane-meta", role: "status", "Nothing has this name." }
         } else {
-            ul { class: "ui-stack map-entries", aria_label: "Map markers, spawns and regions",
-                for (kind, id, summary, editable) in items {
-                    li { key: "{kind.label()}-{id}", class: "ui-stack",
-                        Divider { decorative: true }
-                        div { class: "ui-row",
-                            Tag { label: kind.label(), size: TagSize::Small, tone: tone(kind) }
-                            code { "{id}" }
-                        }
-                        p { class: "ui-pane-meta", {summary} }
-                        if editable && (writable || on_locate.is_some()) {
-                            div { class: "ui-row",
-                                if let Some(locate) = on_locate {
-                                    Button { label: "Go to {kind.label()} {id}", size: ControlSize::Small,
-                                        icon: Glyph::Map, icon_only: true,
-                                        on_press: {
-                                            let id = id.clone();
-                                            move |_| {
-                                                if let Some(location) = layers.read().location(kind, &id) {
-                                                    locate.call(location);
-                                                }
-                                            }
+            ul { class: "map-entries", aria_label: "Map markers, spawns and regions",
+                for item in hits { {row(item, true)} }
+                for (name, mut group) in groups {
+                    if group.len() > 1 {
+                        li { key: "group-{group[0].kind.label()}-{name}",
+                            details { open: unfolded.read().as_ref() == Some(&(group[0].kind, name.clone())),
+                                summary { id: "map-entry-group-{group[0].kind.label()}-{name}",
+                                    onclick: {
+                                        let this = (group[0].kind, name.clone());
+                                        move |event: MouseEvent| {
+                                            event.prevent_default();
+                                            let open = *unfolded.peek() == Some(this.clone());
+                                            unfolded.set((!open).then(|| this.clone()));
                                         }
-                                    }
-                                }
-                                if writable {
-                                    Button { label: "Edit {kind.label()} {id}", size: ControlSize::Small,
-                                        on_press: {
-                                            let id = id.clone();
-                                            move |_| {
-                                                if let Some(item) = layers.read().edit(kind, &id) { on_edit.call(item); }
-                                            }
-                                        },
-                                    }
-                                    Button { label: "Delete {kind.label()} {id}", size: ControlSize::Small,
-                                        icon: Glyph::Trash, icon_only: true, variant: ButtonVariant::Ghost,
-                                        on_press: move |_| on_delete.call((kind, id.clone())) }
+                                    },
+                                    "{name}, {atoll_ui::format_number(group.len())}" }
+                                ul { class: "map-entries", aria_label: "{name}",
+                                    for item in group.iter().cloned() { {row(item, false)} }
                                 }
                             }
+                        }
+                    } else if let Some(item) = group.pop() {
+                        {row(item, false)}
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn EntryRow(
+    item: Entry,
+    hit: bool,
+    open: bool,
+    writable: bool,
+    on_open: EventHandler<()>,
+    on_edit: EventHandler<(Kind, String)>,
+    on_delete: EventHandler<(Kind, String)>,
+) -> Element {
+    let Entry {
+        kind,
+        id,
+        name,
+        place,
+        summary,
+        editable,
+    } = item;
+    let label = kind.label();
+    let target = (kind, id.clone());
+    rsx! {
+        li { "data-picked": hit.then_some("true"),
+            if hit { strong { "At this block" } }
+            button { id: "map-entry-row-{label}-{id}", class: "map-entry", r#type: "button",
+                aria_expanded: open.to_string(), onclick: move |_| on_open.call(()),
+                span { "{name}" }
+                span { class: "ui-caption", "{place}" }
+            }
+            if open {
+                div { class: "ui-stack map-entry-more",
+                    div { class: "ui-row",
+                        Tag { label, size: TagSize::Small, tone: tone(kind) }
+                        if id != name { code { "{id}" } }
+                    }
+                    p { class: "ui-pane-meta", {summary} }
+                    if editable && writable {
+                        div { class: "ui-row",
+                            Button { label: "Edit {label} {id}", size: ControlSize::Small,
+                                on_press: {
+                                    let target = target.clone();
+                                    move |_| on_edit.call(target.clone())
+                                } }
+                            Button { label: "Delete {label} {id}", size: ControlSize::Small,
+                                icon: Glyph::Trash, icon_only: true, variant: ButtonVariant::Ghost,
+                                on_press: move |_| on_delete.call(target.clone()) }
                         }
                     }
                 }
@@ -281,7 +503,7 @@ fn DraftExport(selection: Selection, metadata: Rc<Value>, layers: Signal<Layers>
             summary { "Export JSON" }
             if let Ok(value) = document {
                 TextField {
-                    id: "map-draft-export", label: "Staged map.metadata.update input (JSON)",
+                    id: "map-draft-export", label: "Unsaved map changes (JSON)",
                     value, kind: TextKind::Multiline, read_only: true, on_edit: |_| {},
                     hint: "Select all and copy the full draft, including the revision you started from.",
                 }
@@ -305,8 +527,11 @@ fn RevisionConflict(
         div { class: "ui-stack", id: "map-conflict",
             div { role: if kept() { "status" } else { "alert" },
                 strong { "Branch {selection.branch} changed" }
-                p { "Your draft started at " code { "{selection.revision}" } "." }
-                p { "Newer revision " code { {current} } "." }
+                p { "Someone saved a newer version while you were editing." }
+                atoll_ui::page::Details { label: "Technical details", error:true,
+                    atoll_ui::page::CopyField { label: "Your starting version", value: selection.revision.clone(), compact: true }
+                    atoll_ui::page::CopyField { label: "Newer version", value: current, compact: true }
+                }
                 if kept() {
                     p { "Draft kept on this page. Export it before leaving." }
                 } else {
@@ -334,6 +559,7 @@ pub(super) fn Inspector(
     selection: Selection,
     on_open_revision: EventHandler<String>,
     on_preview: Option<EventHandler<Value>>,
+    on_show: Option<EventHandler<BTreeSet<String>>>,
     on_locate: Option<EventHandler<(String, [f64; 3])>>,
 ) -> Element {
     let session = use_context::<Session>();
@@ -375,7 +601,7 @@ pub(super) fn Inspector(
                 announcement.set(String::new());
                 newer.set(Some(head.to_owned()));
             } else {
-                if !err.retryable {
+                if !err.retryable || err.code == ErrorCode::Conflict {
                     review.set(None);
                 }
                 failure.set(Some(err));
@@ -428,6 +654,8 @@ pub(super) fn Inspector(
             });
         }
     };
+    let feedback = try_consume_context::<crate::actions::Feedback>();
+    let destination = selection.clone();
     let apply = move |_| {
         if !writable || newer.peek().is_some() || !session.connected() || *pending.peek() {
             return;
@@ -438,13 +666,21 @@ pub(super) fn Inspector(
         pending.set(true);
         failure.set(None);
         let client = (session.client)();
+        let mut destination = destination.clone();
         spawn(async move {
             let result = item.save(client).await;
             pending.set(false);
             match result {
                 Ok(revision) => {
+                    if let Some(feedback) = feedback {
+                        destination.revision.clone_from(&revision);
+                        feedback.saved(
+                            "Saved a new map version.",
+                            destination.route(session.network, None),
+                        );
+                    }
                     review.set(None);
-                    announcement.set("Map metadata saved.".into());
+                    announcement.set("Saved a new map version.".into());
                     on_open_revision.call(revision);
                 }
                 Err(err) => report.call(err),
@@ -464,7 +700,7 @@ pub(super) fn Inspector(
             }
             if let Some(initial) = editing().filter(|_| writable) {
                 Editor {
-                    initial, source: source.clone(), dimension, picked, layers,
+                    initial, source: source.clone(), dimension:dimension.clone(), picked, layers,
                     on_stage: move |_| preview.call("Edit staged."),
                     on_cancel: move |_| editing.set(None),
                 }
@@ -510,7 +746,9 @@ pub(super) fn Inspector(
                     }
                 }
             }
-            EntryList { layers, writable: writable && !locked && editing.read().is_none(), on_locate,
+            EntryList { layers, selected:picked.map(|block|(dimension.clone(),block)),
+                writable: writable && !locked && editing.read().is_none(), on_locate,
+                saved: source.clone(), on_show,
                 on_edit: move |item| editing.set(Some(item)),
                 on_delete: move |(kind, id): (Kind, String)| {
                     if let Some(target) = reference(&metadata, &layers.read(), kind, &id) {
@@ -523,24 +761,17 @@ pub(super) fn Inspector(
                 },
             }
             if let Some(item) = review().filter(|_| writable) {
-                Modal { id: "map-marker-review", title: "Review map changes", kind: ModalKind::Confirmation,
-                    pending: pending(), on_dismiss: move |_| review.set(None),
-                    actions: rsx! {
-                        Button { label: "Save revision", disabled: !connected, variant: ButtonVariant::Primary,
-                            pending: pending().then(|| "Saving revision".to_owned()), on_press: apply }
-                    },
-                    div { class: "ui-stack",
-                        p { "Map {selection.map} · Branch {selection.branch}" }
-                        p { "Create a new revision from " code { "{selection.revision}" } ". The previous revision stays intact." }
-                        ul {
-                            for change in changes(&source.layers, &layers.read()) { li { {change} } }
-                        }
-                        for warning in &item.plan.impact.warnings { p { {warning.clone()} } }
-                        if let Some(err) = failure() {
-                            p { role: "alert", "{diagnostic(&err)} Retry this save to recover the receipt." }
-                        }
-                        if !connected { p { role: "status", "Reconnect to save." } }
-                        p { class: "ui-caption", "Expires · {item.plan.expires_at}" }
+                if let Some(err) = failure() {
+                    crate::console::RetryReview { message: diagnostic(&err),
+                        on_review: move |_| failure.set(None), on_cancel: move |_| review.set(None) }
+                } else {
+                    crate::confirm::Confirm {
+                        plan: item.plan.clone(), action: "Save revision", connected,
+                        scope: super::map_scope(session, &selection.branch),
+                        sentences: vec!["Save a new version and keep the previous one.".to_owned(),
+                            changes(&source.layers, &layers.read()).join(". ")],
+                        pending: pending().then(|| "Saving revision".to_owned()),
+                        on_confirm: apply, on_cancel: move |_| review.set(None),
                     }
                 }
             }

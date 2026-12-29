@@ -40,7 +40,14 @@ fn resolve<'a>(root: &'a Value, mut schema: &'a Value) -> &'a Value {
 fn kind(name: &str, schema: &Value) -> Kind {
     if matches!(
         name,
-        "password" | "second_factor" | "confirmation" | "token" | "secret"
+        "password"
+            | "second_factor"
+            | "confirmation"
+            | "token"
+            | "secret"
+            | "api_key"
+            | "approval_token"
+            | "url"
     ) || schema["writeOnly"] == true
         || schema["format"] == "password"
     {
@@ -98,7 +105,11 @@ pub(super) struct Field {
 impl Field {
     fn new(root: &Value, name: &str, property: &Value, required: bool) -> Self {
         let schema = resolve(root, property);
-        let kind = kind(name, schema);
+        let kind = if property["writeOnly"] == true || property["format"] == "password" {
+            Kind::Secret
+        } else {
+            kind(name, schema)
+        };
         let hint = property["description"]
             .as_str()
             .or_else(|| schema["description"].as_str())
@@ -172,9 +183,63 @@ pub(super) struct Form {
     // Externally tagged selectors (e.g. player.resolve) take exactly one property.
     pub variant: Option<usize>,
     whole_input: bool,
+    schema: Value,
 }
 
 impl Form {
+    pub(super) fn clear_secrets(&mut self) {
+        for field in &mut self.fields {
+            if field.kind == Kind::Secret
+                || (field.kind == Kind::Json
+                    && serde_json::from_str::<Value>(&field.raw).is_ok_and(|value| {
+                        contains_secret(&value, &self.schema, self.whole_input, &field.name)
+                    }))
+            {
+                field.raw.clear();
+            }
+        }
+    }
+
+    // Missing or malformed values become placeholders without running
+    // validation on the live form. Keep structured inputs out of snippets
+    // when they can contain credentials at any depth.
+    pub(super) fn example(&self) -> (Value, bool, bool) {
+        let mut input = json!({});
+        let mut template = false;
+        let mut secret = false;
+        for (index, field) in self.fields.iter().enumerate() {
+            if self.variant.is_some_and(|v| v != index) || (!field.required && field.raw.is_empty())
+            {
+                continue;
+            }
+            let value = match field.parse() {
+                Ok(Some(value))
+                    if field.kind != Kind::Secret
+                        && (field.kind != Kind::Json
+                            || !contains_secret(
+                                &value,
+                                &self.schema,
+                                self.whole_input,
+                                &field.name,
+                            )) =>
+                {
+                    value
+                }
+                other => {
+                    secret |= field.kind == Kind::Secret || other.is_ok();
+                    template = true;
+                    json!(format!("<{}>", field.name))
+                }
+            };
+            if self.whole_input {
+                input = value;
+                break;
+            }
+            input[&field.name] = value;
+        }
+        (input, template, secret)
+    }
+
     pub(super) fn new(schema: &Value) -> Self {
         let root = resolve(schema, schema);
         if let Some(props) = root["properties"].as_object() {
@@ -190,6 +255,7 @@ impl Form {
                 .collect();
             return Self {
                 fields,
+                schema: schema.clone(),
                 ..Self::default()
             };
         }
@@ -212,12 +278,14 @@ impl Form {
                 fields,
                 variant: Some(0),
                 whole_input: false,
+                schema: schema.clone(),
             };
         }
         Self {
             fields: vec![Field::new(schema, "input", root, true)],
             variant: None,
             whole_input: true,
+            schema: schema.clone(),
         }
     }
 
@@ -241,6 +309,52 @@ impl Form {
         }
         valid.then_some(input)
     }
+}
+
+fn contains_secret(value: &Value, schema: &Value, whole: bool, name: &str) -> bool {
+    if whole {
+        return public_copy(value, schema) != *value;
+    }
+    let input = json!({(name):value});
+    public_copy(&input, schema) != input
+}
+
+/// Keep the request itself intact for the signed change. Only a separate
+/// copy without credentials is eligible for display in a proposal.
+pub(crate) fn public_copy(value: &Value, schema: &Value) -> Value {
+    fn clean(value: &mut Value, root: &Value, schema: &Value) {
+        let schema = resolve(root, schema);
+        match value {
+            Value::Array(values) => {
+                for child in values {
+                    clean(child, root, &schema["items"]);
+                }
+            }
+            Value::Object(object) => object.retain(|name, child| {
+                let property = schema["properties"]
+                    .get(name.as_str())
+                    .or_else(|| {
+                        schema["oneOf"].as_array()?.iter().find_map(|branch| {
+                            resolve(root, branch)["properties"].get(name.as_str())
+                        })
+                    })
+                    .unwrap_or(&Value::Null);
+                let inner = resolve(root, property);
+                if property["writeOnly"] == true
+                    || property["format"] == "password"
+                    || kind(name, inner) == Kind::Secret
+                {
+                    return false;
+                }
+                clean(child, root, inner);
+                true
+            }),
+            _ => {}
+        }
+    }
+    let mut copy = value.clone();
+    clean(&mut copy, schema, schema);
+    copy
 }
 
 // Password inputs silently remove CR and LF. Inspect the native clipboard

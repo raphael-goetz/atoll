@@ -106,6 +106,7 @@ use crate::net::{
 use crate::plugin::api::events::world::chunk_send::ChunkSend;
 use crate::plugin::player::player_custom_payload::PlayerCustomPayloadEvent;
 use crate::plugin::server::packet::PacketSentEvent;
+use crate::world::World;
 use crate::{error::PumpkinError, server::Server};
 
 /// Packet id followed by its payload, as the outgoing writer expects it.
@@ -269,6 +270,8 @@ pub struct JavaClient {
     pub ever_loaded: AtomicBool,
     /// Whether the player was floating on their last move packet.
     pub client_is_floating: AtomicBool,
+    /// First accepted movement's origin, reset at the player tick boundary.
+    flight_origin: std::sync::Mutex<Option<f64>>,
     /// Consecutive ticks the player has been floating on foot.
     pub above_ground_tick_count: AtomicI32,
     /// Whether the player's controlled vehicle was floating on its last move packet.
@@ -323,6 +326,7 @@ impl JavaClient {
             last_vehicle_id: AtomicCell::new(None),
             ever_loaded: AtomicBool::new(false),
             client_is_floating: AtomicBool::new(false),
+            flight_origin: std::sync::Mutex::new(None),
             above_ground_tick_count: AtomicI32::new(0),
             client_vehicle_is_floating: AtomicBool::new(false),
             above_ground_vehicle_tick_count: AtomicI32::new(0),
@@ -336,7 +340,34 @@ impl JavaClient {
         self.suspend_flushing.store(true, Ordering::Release);
     }
 
+    pub(crate) fn record_flight(&self, from: f64, to: f64, eligible: bool) {
+        let mut origin = self
+            .flight_origin
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dy = to - *origin.get_or_insert(from);
+        self.client_is_floating
+            .store(eligible && dy >= -0.03125, Ordering::Relaxed);
+    }
+
+    pub(crate) fn finish_flight_tick(&self, eligible: bool) -> bool {
+        let mut origin = self
+            .flight_origin
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *origin = None;
+        if !eligible {
+            self.client_is_floating.store(false, Ordering::Relaxed);
+        }
+        self.client_is_floating.load(Ordering::Relaxed)
+    }
+
     pub fn reset_flying_ticks(&self) {
+        let mut origin = self
+            .flight_origin
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *origin = None;
         self.client_is_floating.store(false, Ordering::Relaxed);
         self.above_ground_tick_count.store(0, Ordering::Relaxed);
         self.client_vehicle_is_floating
@@ -499,6 +530,14 @@ impl JavaClient {
 
     /// Sends chunks and reports a chunk as delivered once the writer confirms it.
     pub async fn send_chunks(&self, chunks: &[SyncChunk]) -> ChunkSendOutcome {
+        self.send_chunks_for(chunks, None).await
+    }
+
+    pub(crate) async fn send_chunks_for(
+        &self,
+        chunks: &[SyncChunk],
+        target: Option<(&World, u32)>,
+    ) -> ChunkSendOutcome {
         let mut outcome = ChunkSendOutcome::default();
         // A handler calling back into this client cannot wait for its own writer. Checked
         // before `ChunkSend` and the encoding, which the retry would repeat. Unreported
@@ -510,7 +549,29 @@ impl JavaClient {
         let Some(player) = player.as_ref() else {
             return outcome;
         };
+        let epoch = target.map_or_else(
+            || player.chunk_send_epoch.load(Ordering::Relaxed),
+            |(_, epoch)| epoch,
+        );
         let world = player.world();
+        let version = self.version.load();
+        let may_send = |sender: &crate::net::ChunkSender| {
+            player.owns_destination(&world, epoch)
+                && !sender.window_full(version)
+                && target.is_none_or(|(expected, _)| {
+                    std::ptr::eq(world.as_ref(), expected)
+                        && player.view_center.load().is_none_or(|view| {
+                            chunks
+                                .iter()
+                                .all(|chunk| view == Vector2::new(chunk.x, chunk.z))
+                        })
+                })
+        };
+        // Do not wait for an ACK here. During login the reader has not
+        // started yet. The ordinary queue will send the newest view.
+        if !may_send(&player.lock_chunk_sender()) {
+            return outcome;
+        }
         let Some(server) = world.server.upgrade() else {
             return outcome;
         };
@@ -527,7 +588,6 @@ impl JavaClient {
 
         let has_skylight = world.dimension.has_skylight;
         let level = world.level.clone();
-        let version = self.version.load();
         let compression = self.compression;
         let (tx, rx) = oneshot::channel();
         if level.static_world.is_some()
@@ -539,6 +599,7 @@ impl JavaClient {
                 Some((packet.payload, Some(packet.frame))),
             )]);
         } else {
+            let world = world.clone();
             server.compute_pool.spawn(move || {
                 let mut serialized = Vec::with_capacity(valid_chunks.len());
                 for chunk in valid_chunks {
@@ -594,69 +655,54 @@ impl JavaClient {
             return outcome;
         }
 
-        let uses_chunk_batches = self.version.load() >= JavaMinecraftVersion::V_1_20_2;
-        if let Err(failure) = self.begin_chunk_send(uses_chunk_batches).await {
-            outcome
-                .failed
-                .extend(serialized.into_iter().map(|(pos, data)| {
-                    (
-                        pos,
-                        if data.is_some() {
-                            failure
-                        } else {
-                            DeliveryFailure::Unencodable
-                        },
-                    )
-                }));
-            return outcome;
-        }
-
-        // One FIFO per connection: batch start/data/end stay in enqueue order.
-        for (pos, chunk_data) in serialized {
-            let Some((chunk_data, frame)) = chunk_data else {
-                outcome.failed.push((pos, DeliveryFailure::Unencodable));
-                continue;
+        // Queue the entire batch in one sender critical section. A transfer
+        // can precede the start or follow the end, never split the batch.
+        let mut queued = Vec::new();
+        let batch_end = {
+            let mut sender = player.lock_chunk_sender();
+            if !may_send(&sender) {
+                return outcome;
+            }
+            let start = if version >= JavaMinecraftVersion::V_1_20_2 {
+                let Some(start) = self.try_enqueue_chunk_batch_start() else {
+                    return outcome;
+                };
+                Some(start)
+            } else {
+                None
             };
-            match self.send_tracked_chunk_packet(chunk_data, frame).await {
-                Ok(()) => outcome.sent.push(pos),
-                Err(failure) => outcome.failed.push((pos, failure)),
+            for (pos, encoded) in serialized {
+                let Some((data, frame)) = encoded else {
+                    outcome.failed.push((pos, DeliveryFailure::Unencodable));
+                    continue;
+                };
+                let batch = start
+                    .as_ref()
+                    .map(|start| ChunkBatchPacket::Chunk(start.clone()));
+                if let Enqueued::Tracked(written) =
+                    self.try_enqueue_tracked(data, batch, frame, true)
+                {
+                    queued.push((pos, written));
+                }
+            }
+            start
+                .map(|start| self.try_enqueue_chunk_batch_end(&start, queued.len() as u16))
+                .and_then(|end| sender.record_batch_end(end))
+        };
+        // Handlers can teleport this player. Only wait with the sender released.
+        for (pos, written) in queued {
+            match written.await {
+                Ok(true) => outcome.sent.push(pos),
+                Ok(false) => outcome.failed.push((pos, DeliveryFailure::Cancelled)),
+                Err(_) => outcome.failed.push((pos, DeliveryFailure::Deferred)),
             }
         }
-
-        // Every counted chunk has reached the writer's completion.
-        if uses_chunk_batches {
-            self.send_packet(&CChunkBatchEnd::new(outcome.sent.len() as u16))
-                .await;
+        if let Some(end) = batch_end
+            && end.was_dropped().await
+        {
+            player.lock_chunk_sender().release_unsent_batch();
         }
         outcome
-    }
-
-    async fn begin_chunk_send(&self, uses_chunk_batches: bool) -> Result<(), DeliveryFailure> {
-        if !uses_chunk_batches {
-            return Ok(());
-        }
-        let start = self
-            .serialize_packet(&CChunkBatchStart)
-            .map_err(|_| DeliveryFailure::Deferred)?;
-        self.send_tracked_chunk_packet(start, None).await
-    }
-
-    async fn send_tracked_chunk_packet(
-        &self,
-        data: Bytes,
-        frame: Option<Bytes>,
-    ) -> Result<(), DeliveryFailure> {
-        // The center chunk needs writer confirmation even without packet handlers.
-        if self
-            .send_and_wait(data, OutgoingPacket::high_priority, false, frame)
-            .await
-        {
-            Ok(())
-        } else if self.is_closed() {
-            Err(DeliveryFailure::Deferred)
-        } else {
-            Err(DeliveryFailure::Cancelled)
-        }
     }
 
     pub async fn enqueue_packet(&self, packet_data: Bytes) {
@@ -906,6 +952,7 @@ impl JavaClient {
             end,
             Some(ChunkBatchPacket::End(batch.clone(), queued)),
             None,
+            false,
         )
     }
 
@@ -929,6 +976,7 @@ impl JavaClient {
             packet_data,
             batch.map(|batch| ChunkBatchPacket::Chunk(batch.clone())),
             frame,
+            false,
         )
     }
 
@@ -937,21 +985,24 @@ impl JavaClient {
         data: Bytes,
         batch: Option<ChunkBatchPacket>,
         frame: Option<Bytes>,
+        confirm_write: bool,
     ) -> Enqueued {
         let Some((packet_data, packet_len, transform)) = self.reserve_pending_bytes(data, true)
         else {
             return Enqueued::Dropped;
         };
-        let (mut packet, outcome) =
-            if transform.is_none() && batch.as_ref().is_none_or(ChunkBatchPacket::has_started) {
-                (OutgoingPacket::normal(packet_data), Enqueued::Queued)
-            } else {
-                let (tx, rx) = oneshot::channel();
-                (
-                    OutgoingPacket::high_priority(packet_data, tx).with_transform(transform),
-                    Enqueued::Tracked(rx),
-                )
-            };
+        let (mut packet, outcome) = if !confirm_write
+            && transform.is_none()
+            && batch.as_ref().is_none_or(ChunkBatchPacket::has_started)
+        {
+            (OutgoingPacket::normal(packet_data), Enqueued::Queued)
+        } else {
+            let (tx, rx) = oneshot::channel();
+            (
+                OutgoingPacket::high_priority(packet_data, tx).with_transform(transform),
+                Enqueued::Tracked(rx),
+            )
+        };
         if let Some(batch) = batch {
             packet = packet.with_chunk_batch(batch);
         }
@@ -1016,8 +1067,29 @@ impl JavaClient {
         self.queue_outgoing(OutgoingPacket::normal(packet_data), packet_len)
     }
 
-    /// `false` once the writer is gone. Then the connection is closed.
+    /// Also reject Play traffic after an arena client acknowledges a
+    /// configuration switch. This catches world broadcasts and indirect
+    /// equipment, effect and attribute writes during cleanup. Initial login
+    /// uses PendingConnection. A state-specific disconnect still gets through.
     fn queue_outgoing(&self, packet: OutgoingPacket, packet_len: usize) -> bool {
+        if self.connection_state.load() == ConnectionState::Config
+            && self
+                .player
+                .load()
+                .as_ref()
+                .as_ref()
+                .is_none_or(|player| player.world().player_policy.get().is_some())
+            && !matches!(
+                &packet,
+                OutgoingPacket::Data {
+                    completion: Some(outgoing::Completion::Flushed(_)),
+                    ..
+                }
+            )
+        {
+            decrement_pending_bytes(&self.pending_bytes, packet_len);
+            return false;
+        }
         if self.outgoing_packet_queue_send.send(packet).is_ok() {
             return true;
         }
@@ -1135,6 +1207,22 @@ impl JavaClient {
 
     pub async fn send_packet_now(&self, packet: Bytes) {
         self.send_packet_now_data(packet).await;
+    }
+
+    /// Queue the respawn in world-change order, but wait for the writer
+    /// only after releasing the player's transfer lock.
+    pub(crate) fn queue_world_change(&self, data: Bytes) -> impl Future<Output = bool> + '_ {
+        let reentrant = self.writer_in_transform.load(Ordering::Acquire);
+        let queued = self.try_enqueue_tracked(data, None, None, true);
+        async move {
+            match queued {
+                Enqueued::Dropped => false,
+                Enqueued::Queued => true,
+                Enqueued::Tracked(written) => {
+                    wait_for_write(reentrant, written).await.unwrap_or(false)
+                }
+            }
+        }
     }
 
     /// Enqueues a packet and waits for the writer to write it into the `BufWriter`
@@ -1333,9 +1421,12 @@ impl JavaClient {
             (packet.id, &packet.payload[..])
         };
 
-        if let Some(policy) = server.player_access.get() {
+        let world = player.world();
+        let world_policy = world.player_policy.get();
+        let access = server.player_access.get();
+        if access.is_some() || world_policy.is_some() {
             if packet_id == pumpkin_protocol::java::server::play::SKeepAlive::to_id(version) {
-                if !policy.current(player) {
+                if access.is_some_and(|policy| !policy.current(player)) {
                     player.kick(
                         crate::net::DisconnectReason::Kicked,
                         &pumpkin_util::text::TextComponent::text("Access changed"),
@@ -1359,10 +1450,21 @@ impl JavaClient {
                 SPlayResourcePack::to_id(version),
             ]
             .contains(&packet_id)
-                && !policy.may_interact(player)
+                && (access.is_some_and(|policy| !policy.may_interact(player))
+                    || world_policy.is_some_and(|policy| !policy.may_interact(player)))
             {
                 // Default deny. New packets must be classified before an
                 // observer can send them, including command and item paths.
+                // A death screen must still have a way out. Do not admit
+                // the other actions that share this packet ID.
+                if packet_id == SClientCommand::to_id(version)
+                    && player.living_entity.health.load() <= 0.0
+                {
+                    let command = SClientCommand::read(&mut payload, &version)?;
+                    if command.action_id.0 == SClientCommand::PERFORM_RESPAWN {
+                        self.handle_client_status(player, &command);
+                    }
+                }
                 return Ok(());
             }
         }
@@ -1887,6 +1989,188 @@ mod tests {
     use std::time::Duration;
     use tokio::{sync::Notify, time::timeout};
 
+    #[derive(Default)]
+    struct PauseFirstChunk {
+        paused: AtomicBool,
+        encoded: Notify,
+        release: Notify,
+    }
+
+    impl EventRwHandler<PacketSentEvent> for PauseFirstChunk {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id == CChunkData::to_id(CURRENT_MC_VERSION)
+                    && !self.paused.swap(true, Ordering::Relaxed)
+                {
+                    self.encoded.notify_one();
+                    self.release.notified().await;
+                }
+            })
+        }
+    }
+
+    async fn through_marker(
+        client: &JavaClient,
+        peer: tokio::io::DuplexStream,
+    ) -> Result<Vec<pumpkin_protocol::RawPacket>, Box<dyn std::error::Error>> {
+        let marker = 4321;
+        assert!(client.try_send_packet(&CKeepAlive::new(marker)));
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        crate::entity::ai::test_support::read_java_packets_through_marker(
+            &mut decoder,
+            CURRENT_MC_VERSION,
+            marker,
+        )
+        .await
+    }
+
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn centre_replays_light_changed_between_encoding_and_delivery()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{Block, block_properties::RedstoneOreLikeProperties};
+        use pumpkin_util::math::position::BlockPos;
+        use pumpkin_world::chunk::format::LightContainer;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, peer) = java_sound_recipient(&server, &world, "CentreLight")?;
+        // Exercise immediate replay when the connection has room for it.
+        player.lock_chunk_sender().max_in_flight = 2;
+        let client = player.client.java().ok_or("Expected Java client")?;
+        client.version.store(CURRENT_MC_VERSION);
+        let centre = player.get_entity().chunk_pos.load();
+        let make_chunk = |x| {
+            let chunk = ChunkData::empty_sync(x, centre.y);
+            {
+                let mut light = chunk.light_engine.lock().unwrap();
+                light.sky_light = vec![LightContainer::Empty(15); 24].into_boxed_slice();
+                light.block_light = vec![LightContainer::Empty(0); 24].into_boxed_slice();
+            }
+            world
+                .level
+                .loaded_chunks
+                .insert(Vector2::new(x, centre.y), chunk.clone());
+            chunk
+        };
+        let chunk = make_chunk(centre.x);
+        let west = make_chunk(centre.x - 1);
+        let handler = Arc::new(PauseFirstChunk::default());
+        server
+            .plugin_manager
+            .register_blocking(handler.clone(), EventPriority::Normal, None);
+        let switch = async {
+            handler.encoded.notified().await;
+            assert!(!player.lock_chunk_sender().is_chunk_sent(&centre));
+            // Only the adjacent chunk's block changes. The centre needs a
+            // fresh packet solely because the flood crossed the boundary.
+            let mut lamp = RedstoneOreLikeProperties::default(&Block::REDSTONE_LAMP);
+            lamp.lit = true;
+            west.set_block_absolute_y(15, 64, 8, lamp.to_state_id(&Block::REDSTONE_LAMP));
+            let at = BlockPos::new(centre.x * 16 - 1, 64, centre.y * 16 + 8);
+            world.level.light_engine.update_lighting_at(at);
+            let changed = world.level.light_engine.drain_queued(&world.level);
+            assert!(changed.contains_key(&centre));
+            assert_eq!(
+                chunk.light_engine.lock().unwrap().block_light[8].get(0, 0, 8),
+                14
+            );
+            handler.release.notify_one();
+        };
+        let (sent, ()) = timeout(Duration::from_secs(10), async {
+            tokio::join!(world.send_center_chunk(&player, 0), switch)
+        })
+        .await?;
+        assert_eq!(sent, crate::world::CenterSend::Current);
+        assert!(player.lock_chunk_sender().is_chunk_ready(&centre));
+        let biomes = chunk_data::section_biomes(&chunk, &world.level);
+        let mut current = Vec::new();
+        CChunkData::new(&chunk, &biomes, true)
+            .write_packet_data(&mut current, &CURRENT_MC_VERSION)?;
+        let chunks: Vec<_> = through_marker(client, peer)
+            .await?
+            .into_iter()
+            .filter(|packet| packet.id == CChunkData::to_id(CURRENT_MC_VERSION))
+            .map(|packet| packet.payload)
+            .collect();
+        assert_eq!(chunks.len(), 2);
+        assert_ne!(chunks[0], chunks[1]);
+        assert_eq!(chunks[1].as_ref(), current.as_slice());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_superseded_centre_cannot_move_or_kick_the_player()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::world::CenterSend;
+        use pumpkin_util::math::vector3::Vector3;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, peer) = java_sound_recipient(&server, &world, "NewDestination")?;
+        let client = player.client.java().ok_or("Expected Java client")?;
+        client.version.store(CURRENT_MC_VERSION);
+        let centre = player.get_entity().chunk_pos.load();
+        world
+            .level
+            .loaded_chunks
+            .insert(centre, ChunkData::empty_sync(centre.x, centre.y));
+        let pause = Arc::new(PauseFirstChunk::default());
+        server
+            .plugin_manager
+            .register_blocking(pause.clone(), EventPriority::Normal, None);
+        let old = player.position();
+        let epoch = player.begin_destination(&world).unwrap();
+        let new = Vector3::new(old.x + 32.0, old.y, old.z);
+        let overtake = async {
+            pause.encoded.notified().await;
+            player.request_teleport(new, 0.0, 0.0);
+            pause.release.notify_one();
+        };
+        let (result, ()) = timeout(Duration::from_secs(10), async {
+            tokio::join!(world.send_center_chunk(&player, epoch), overtake)
+        })
+        .await?;
+        assert_eq!(result, CenterSend::Superseded);
+        assert!(!player.finish_destination(&world, epoch, old, 0.0, 0.0));
+        assert!(!player.fail_destination(&world, epoch));
+        assert_eq!(player.position(), new);
+        assert!(!client.is_closed());
+        assert!(!player.lock_chunk_sender().is_chunk_sent(&centre));
+        let packets = through_marker(client, peer).await?;
+        let ids: Vec<_> = packets.iter().map(|packet| packet.id).collect();
+        assert_eq!(
+            ids,
+            [
+                CChunkBatchStart::to_id(CURRENT_MC_VERSION),
+                CChunkData::to_id(CURRENT_MC_VERSION),
+                CChunkBatchEnd::to_id(CURRENT_MC_VERSION),
+                pumpkin_protocol::java::client::play::CPlayerPosition::to_id(CURRENT_MC_VERSION),
+            ]
+        );
+        assert_eq!(player.lock_chunk_sender().in_flight_batches, 1);
+        let epoch = player.begin_destination(&world).unwrap();
+        player.set_view_center(Some(centre));
+        assert!(player.owns_destination(&world, epoch));
+        // A closed connection cannot acquire a new terrain ticket, even
+        // when there is no replacement teleport to supersede the request.
+        let epoch = player.begin_destination(&world).unwrap();
+        client.close();
+        assert_eq!(
+            world.send_center_chunk(&player, epoch).await,
+            CenterSend::Unavailable
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
     const BLOCKING_KEEP_ALIVE_ID: i64 = 1;
 
     struct CenterChunkHandler {
@@ -2021,7 +2305,7 @@ mod tests {
         let deadline = Duration::from_secs(3);
         assert!(client.try_send_packet(&CKeepAlive::new(BLOCKING_KEEP_ALIVE_ID)));
         timeout(deadline, handler.entered.notified()).await?;
-        timeout(deadline, world.send_center_chunk(&player)).await?;
+        timeout(deadline, world.send_center_chunk(&player, 0)).await?;
         assert!(!player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
 
         handler.resume.notify_one();
@@ -2038,11 +2322,11 @@ mod tests {
             BLOCKING_KEEP_ALIVE_ID.to_be_bytes()
         );
 
-        timeout(deadline, world.send_center_chunk(&player)).await?;
+        timeout(deadline, world.send_center_chunk(&player, 0)).await?;
         assert!(!player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
 
         handler.cancel_chunk.store(false, Ordering::Relaxed);
-        timeout(deadline, world.send_center_chunk(&player)).await?;
+        timeout(deadline, world.send_center_chunk(&player, 0)).await?;
         assert!(player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
         server.shutdown().await;
         Ok(())
@@ -2079,7 +2363,7 @@ mod tests {
         let deadline = Duration::from_secs(3);
         assert!(client.try_send_packet(&CKeepAlive::new(BLOCKING_KEEP_ALIVE_ID)));
         timeout(deadline, blocker.entered.notified()).await?;
-        timeout(deadline, world.send_center_chunk(&player)).await?;
+        timeout(deadline, world.send_center_chunk(&player, 0)).await?;
         assert!(!player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
         // The chunk stays pending, so the batch path fires `ChunkSend` for it later.
         assert_eq!(chunk_sends.0.load(Ordering::Relaxed), 0);

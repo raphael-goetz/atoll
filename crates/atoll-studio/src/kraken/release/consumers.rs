@@ -40,8 +40,41 @@ impl Consumer {
         }
     }
 
-    fn row(&self) -> Element {
+    fn row(&self, name: Option<&str>) -> Element {
         let (status, label) = self.status();
+        rsx! {
+            article { key: "{self.consumer}", class: "kr-stack",
+                div { class: "ui-row k-heading",
+                    strong { {name.unwrap_or_else(||self.server.as_ref().map_or("Proxy or app", |s|s.group.as_str()))} }
+                    if status == Status::Failed {
+                        StatusPill { status, label }
+                    } else if status != Status::Healthy {
+                        span { class: "kr-subtle", "{label}" }
+                    }
+                }
+                if let Some(server) = &self.server {
+                    if server.live { p { class: "kr-subtle", "Updated without restarting" } }
+                    if let Some(reason) = &server.replacement_reason {
+                        p { strong { "Server replacement" } " · {reason}" }
+                    }
+                }
+                if let Some(active) = self.active {
+                    p { class: "kr-subtle", "Using version {active}" }
+                }
+                if let Some(reason) = &self.blocked_reason {
+                    p { class: "ui-field-error", "{reason}" }
+                }
+                if let Some(rejected) = self.rejected {
+                    p { class: if status == Status::Failed { "ui-field-error" } else { "ui-field-help" },
+                        "Version {rejected} was rejected. "
+                        {self.reason.as_deref().unwrap_or("Reason unavailable")}
+                    }
+                }
+            }
+        }
+    }
+
+    fn steps(&self) -> Element {
         let phases = [
             ("Desired", Some(self.desired)),
             ("Downloaded", self.downloaded),
@@ -49,39 +82,21 @@ impl Consumer {
             ("Active", self.active),
         ];
         rsx! {
-            article { key: "{self.consumer}", class: "kr-stack", aria_label: "{self.consumer}",
-                div { class: "ui-row k-heading",
-                    code { "{self.consumer}" }
-                    StatusPill { status, label }
-                }
+            div { class: "kr-stack", key: "{self.consumer}",
+                CopyField { label: "Connection", value: self.consumer.clone(), compact: true }
                 if let Some(server) = &self.server {
-                    p { class: "ui-field-help",
-                        "{server.group} · Server generation {server.generation}"
-                        if server.live { " · Live update" }
-                    }
-                    if let Some(reason) = &server.replacement_reason {
-                        p { strong { "Server replacement" } " · {reason}" }
-                    }
+                    p { "Server generation {server.generation}" }
                 }
                 dl { class: "k-phases",
                     for (phase, generation) in phases {
-                        div { key: "{phase}", class: "ui-band",
-                            dt { class: "ui-caption", "{phase}" }
-                            dd { code { {generation.map_or_else(|| "No report".into(), |g| g.to_string())} } }
+                        div { key: "{phase}",
+                            dt { class: "kr-subtle", "{phase}" }
+                            dd { {generation.map_or_else(|| "No report".into(), |g| g.to_string())} }
                         }
                     }
                 }
                 if let Some(release) = &self.active_release {
-                    p { class: "ui-field-help", "Runs content release " code { "{release}" } }
-                }
-                if let Some(reason) = &self.blocked_reason {
-                    p { class: "ui-field-error", "Delivery blocked · {reason}" }
-                }
-                if let Some(rejected) = self.rejected {
-                    p { class: if status == Status::Failed { "ui-field-error" } else { "ui-field-help" },
-                        "Last rejection · Generation {rejected} · "
-                        {self.reason.as_deref().unwrap_or("Reason unavailable")}
-                    }
+                    CopyField { label: "Running version", value: release.clone(), compact: true }
                 }
             }
         }
@@ -95,7 +110,7 @@ fn activation(rows: &[Consumer]) -> Element {
         .count();
     rsx! {
         if !rows.is_empty() {
-            Progress { label: "Consumers at desired generation", variant: ProgressVariant::Pixel,
+            Progress { label: "Servers and apps up to date", variant: ProgressVariant::Pixel,
                 value: active as f64, max: rows.len() as f64 }
         }
     }
@@ -104,26 +119,29 @@ fn activation(rows: &[Consumer]) -> Element {
 /// Keep each set of acknowledgements bound to the exact environment and
 /// avoid replacing the last good reading when a poll fails.
 #[component]
-pub(crate) fn Consumers(environment: String) -> Element {
+pub(crate) fn Consumers(environment: String, #[props(default)] before: bool) -> Element {
     let cms = use_context::<Cms>();
+    let mut expanded = use_signal(|| false);
     rsx! {
         if cms.can("consumer.list") {
-            Delivery { key: "{environment}", environment }
-        } else {
-            Card { title: "Consumer delivery",
-                p { class: "ui-field-help", "A CMS reviewer can inspect consumer assignments and rejection reasons." }
+            if before {
+                Button { label: "Versions in use now", variant: ButtonVariant::Quiet,
+                    expanded: expanded(), on_press: move |_| expanded.toggle() }
+            }
+            if !before || expanded() {
+                Delivery { key: "{environment}", environment, before }
             }
         }
     }
 }
 
 #[component]
-fn Delivery(environment: String) -> Element {
+fn Delivery(environment: String, before: bool) -> Element {
     let cms = use_context::<Cms>();
-    let mut paused = use_signal(|| false);
     let mut error = use_signal(String::new);
     let mut snapshot = use_signal(|| None::<(Timestamp, Vec<Consumer>)>);
     let mut limit = use_signal(|| 25usize);
+    let mut expanded = use_signal(|| before);
     let name = environment.clone();
     let mut polling = use_future(move || {
         let input = json!({"environment": name});
@@ -139,50 +157,126 @@ fn Delivery(environment: String) -> Element {
                         error.set(String::new());
                     }
                     Err(e) => {
-                        if matches!(e.code, ErrorCode::Unauthorized | ErrorCode::Forbidden) {
+                        let denied =
+                            matches!(e.code, ErrorCode::Unauthorized | ErrorCode::Forbidden);
+                        if denied {
                             snapshot.set(None);
                         }
                         error.set(e.message);
-                        paused.set(true);
-                        return;
+                        if denied {
+                            return;
+                        }
                     }
                 }
+                if !*expanded.peek() {
+                    return;
+                }
                 crate::live::interval().await;
+                if !*expanded.peek() {
+                    return;
+                }
             }
         }
     });
+    // Only the visible game servers need friendly names. Polling a new
+    // acknowledgement does not reload the same directory.
+    let displayed = use_memo(move || {
+        let show = expanded();
+        snapshot
+            .read()
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .filter_map(|row| {
+                let server = row.server.as_ref()?;
+                (show || row.status().0 == Status::Failed)
+                    .then(|| (row.consumer.clone(), server.generation))
+            })
+            .collect::<Vec<_>>()
+    });
+    let can_list =
+        crate::content::use_allowed(cms.session.catalog, &["group.list", "instance.list"]);
+    let game_names = crate::content::use_allowed(cms.session.catalog, &["game.get"]);
+    let directory = use_resource(move || async move {
+        if displayed().is_empty() || !can_list() {
+            return None;
+        }
+        match crate::content::servers::Directory::load(
+            cms.session,
+            cms.network,
+            false,
+            game_names(),
+        )
+        .await
+        {
+            Ok(directory) => Some(directory),
+            Err(error) => {
+                if error.code == ErrorCode::Unauthorized {
+                    cms.session.expired.call(());
+                }
+                None
+            }
+        }
+    });
+    let labels = directory.read();
+    let row_view = |row: &Consumer| {
+        let name = labels
+            .as_ref()
+            .and_then(Option::as_ref)
+            .and_then(|directory| {
+                let generation = row.server.as_ref()?.generation;
+                directory
+                    .running
+                    .iter()
+                    .find(|(_, instance)| {
+                        instance["id"] == row.consumer && instance["generation"] == generation
+                    })
+                    .map(|(name, _)| name.as_str())
+            });
+        row.row(name)
+    };
     let view = snapshot.read();
     rsx! {
-        Card { title: "Consumer delivery",
-            action: rsx! {
-                Button {
-                    label: if paused() { "Resume updates" } else { "Pause updates" },
-                    on_press: move |_| {
-                        paused.toggle();
-                        if paused() { polling.cancel(); } else { polling.restart(); }
-                    }
+        if !error.read().is_empty() {
+            div { class: "ui-row",
+                p { role: "alert", class: "ui-field-error", "Could not check delivery. {error}" }
+                if let Some((updated, _)) = view.as_ref() {
+                    span { "Last checked " Ago { at: updated.to_string() } }
                 }
-            },
-            div { class: "k-stack",
-                if !error.read().is_empty() {
-                    p { role: "alert", class: "ui-field-error", "Delivery updates paused. {error}" }
-                }
-                if let Some((updated, rows)) = view.as_ref() {
-                    p { class: "ui-field-help", "{environment} · {rows.len()} consumers · Last updated {updated}" }
+                Button { label: "Try again", on_press: move |_| polling.restart() }
+            }
+        }
+        if let Some((_, rows)) = view.as_ref() {
+            if !before {
+                Button { id: "kr-delivery", label: "Servers using this version", variant: ButtonVariant::Quiet,
+                    expanded: expanded(), on_press: move |_| {
+                        expanded.toggle();
+                        if expanded() { polling.restart(); }
+                    } }
+            }
+            if expanded() {
+                div { class: "kr-stack",
                     if rows.is_empty() {
-                        p { "No consumers have been assigned a release in this environment." }
+                        p { class: "kr-subtle", "No delivery reports yet" }
+                    } else {
+                        {activation(rows)}
+                        for row in rows.iter().take(limit()) {
+                            {row_view(row)}
+                        }
+                        if limit() < rows.len() {
+                            Button { label: "Show more", on_press: move |_| limit += 25 }
+                        }
+                        crate::kraken::Diagnostics {label:"Delivery steps",
+                            for row in rows.iter().take(limit()) { {row.steps()} }
+                        }
                     }
-                    {activation(rows)}
-                    for row in rows.iter().take(limit()) {
-                        {row.row()}
-                    }
-                    if limit() < rows.len() {
-                        Button { label: "Show more consumers", on_press: move |_| limit += 25 }
-                    }
-                } else if error.read().is_empty() {
-                    p { role: "status", if paused() { "Updates paused" } else { "Checking delivery…" } }
+                }
+            } else {
+                for row in rows.iter().filter(|row| row.status().0 == Status::Failed) {
+                    {row_view(row)}
                 }
             }
+        } else if error.read().is_empty() {
+            p { role: "status", "Checking delivery…" }
         }
     }
 }
@@ -194,7 +288,7 @@ mod tests {
     #[test]
     fn rejection_keeps_the_last_active_generation_and_distinguishes_missing_evidence() {
         let mut dom = VirtualDom::new(|| {
-            Consumer {
+            let consumer = Consumer {
                 consumer: "edge-3".into(),
                 desired: 13,
                 downloaded: Some(13),
@@ -205,12 +299,13 @@ mod tests {
                 reason: Some("Missing <binding>".into()),
                 blocked_reason: None,
                 server: None,
-            }
-            .row()
+            };
+            rsx! { {consumer.row(None)} {consumer.steps()} }
         });
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
         for label in [
+            "edge-3",
             "Desired",
             "Downloaded",
             "Staged",
@@ -237,7 +332,7 @@ mod tests {
                 }
             }))
             .unwrap();
-            consumer.row()
+            rsx! { {consumer.row(None)} {consumer.steps()} }
         });
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
@@ -261,14 +356,16 @@ mod tests {
                 "server":{"group":"survival", "generation":3, "live":false}
             }))
             .unwrap();
-            consumer.row()
+            consumer.row(None)
         });
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
-        for label in ["Blocked", "The item model is missing.", "previous"] {
+        for label in ["Blocked", "The item model is missing.", "Using version 7"] {
             assert!(html.contains(label), "{html}");
         }
-        assert!(!html.contains("Last rejection"));
+        for hidden in ["was rejected", "world-1", "previous", "Server generation"] {
+            assert!(!html.contains(hidden), "{html}");
+        }
     }
 
     #[test]

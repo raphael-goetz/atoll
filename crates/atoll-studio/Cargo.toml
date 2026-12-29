@@ -18,8 +18,13 @@ png.workspace = true
 atoll-types.workspace = true
 atoll-ui.workspace = true
 dioxus = { workspace = true, features = ["router"] }
+futures-util.workspace = true
+# The recovery key and passwords are made in the browser.
+getrandom.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+x25519-dalek = { workspace = true, features = ["static_secrets", "zeroize"] }
+zeroize.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # WebHistory and the mounted events that initialize the two map canvases.
@@ -28,12 +33,16 @@ gloo-timers.workspace = true
 js-sys.workspace = true
 wasm-bindgen-futures.workspace = true
 futures-channel.workspace = true
+# `crypto.getRandomValues`. Without this the crate does not compile for WASM.
+getrandom = { workspace = true, features = ["wasm_js"] }
 web-sys = { workspace = true, features = [
-    "Window", "Location", "BroadcastChannel", "Document", "Element", "HtmlDocument",
+    "Window", "Performance", "Location", "BroadcastChannel", "Document", "Element", "HtmlDocument",
     "AbortController", "AbortSignal", "HtmlCanvasElement", "HtmlElement", "Storage",
+    "Window", "Location", "BroadcastChannel", "Document", "Element", "HtmlDocument",
+    "AbortController", "AbortSignal", "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "Storage",
     "Request", "RequestInit", "Response", "Headers", "MediaQueryList", "DomRect",
     "CanvasRenderingContext2d", "ImageBitmap", "Blob", "ImageData", "File",
-    "ClipboardEvent", "DataTransfer",
+    "ClipboardEvent", "DataTransfer", "Clipboard", "Navigator", "HtmlAnchorElement", "Url",
     "KeyboardEvent", "MouseEvent", "WheelEvent", "PointerEvent", "Event", "EventTarget",
 ] }
 
@@ -43,8 +52,11 @@ atoll-ai = { workspace = true, features = ["fake"] }
 atoll-api.workspace = true
 atoll-auth.workspace = true
 atoll-chat.workspace = true
+# Put a player in line for a game.
+atoll-control.workspace = true
 atoll-kraken.workspace = true
 atoll-moderation.workspace = true
+atoll-routing.workspace = true
 atoll-world.workspace = true
 atoll-ops.workspace = true
 reqwest.workspace = true

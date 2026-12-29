@@ -22,7 +22,7 @@ use atoll_content::{Key, SoundPlacement};
 use atoll_model::rig::{
     ActorId, Affine, Aim, Attempt, HitboxShape, Hitboxes, RigError, ViewerId, Volume, WorldId,
 };
-use atoll_types::{PlayerId, ReleaseId, TemplateId};
+use atoll_types::{PlayerId, ReleaseId, TemplateId, players::SessionEpoch};
 use bytes::Bytes;
 use pumpkin_core::{
     entity::player::Player,
@@ -35,7 +35,10 @@ use pumpkin_core::{
     server::Server,
 };
 use pumpkin_protocol::ConnectionState;
-use pumpkin_util::{GameMode, math::vector2::Vector2};
+use pumpkin_util::{
+    GameMode,
+    math::{pack_degrees, vector2::Vector2},
+};
 use serde_json::Value as Json;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -69,6 +72,8 @@ pub enum Body {
         skin: Option<String>,
         /// The skin has slim arms.
         slim: bool,
+        /// Turn the head towards each nearby viewer.
+        follow_viewer: bool,
     },
     /// Floating text.
     Text {
@@ -129,10 +134,16 @@ pub enum FigureEvent {
     /// The player no longer sees it, or left. Its dialogue is closed.
     Unpaired(PlayerId, FigureId),
     /// A click that passed the checks for pairing, world, view ray and reach,
-    /// with the release whose action the player clicked.
-    Clicked(PlayerId, FigureId, Option<ReleaseId>),
-    /// The player chose this reply of a dialogue they had open.
-    Answered(PlayerId, FigureId, DialogueToken, usize),
+    /// with the release and the managed visit that produced the click.
+    Clicked(PlayerId, FigureId, Option<ReleaseId>, Option<SessionEpoch>),
+    /// The player chose this reply of a dialogue open on this visit.
+    Answered(
+        PlayerId,
+        FigureId,
+        DialogueToken,
+        usize,
+        Option<SessionEpoch>,
+    ),
 }
 
 /// Why a figure, text or dialogue was refused.
@@ -193,6 +204,7 @@ struct Inner {
 
 #[derive(Default)]
 struct State {
+    visits: Arc<crate::transport::Visits>,
     release: Option<ReleaseId>,
     tick: u64,
     next: u64,
@@ -244,6 +256,33 @@ struct Paired {
     player: PlayerId,
     /// The skin was sent.
     skinned: bool,
+    /// Last head angle on this viewer's client, in protocol units.
+    head: u8,
+}
+
+/// A character looks at each nearby visitor independently. Limit the turn
+/// relative to the body, then ease towards that angle by at most 8° per tick.
+fn look_at(
+    origin: [f64; 3],
+    facing: f32,
+    viewer: [f64; 3],
+    current: u8,
+    follow_viewer: bool,
+) -> u8 {
+    if !follow_viewer {
+        return pack_degrees(facing);
+    }
+    let [dx, dy, dz] = std::array::from_fn(|i| viewer[i] - origin[i]);
+    let horizontal = dx * dx + dz * dz;
+    let target = if horizontal > 0.01 && horizontal + dy * dy <= 64.0 {
+        let yaw = (-dx).atan2(dz).to_degrees() as f32;
+        let offset = (yaw - facing + 180.).rem_euclid(360.) - 180.;
+        facing + offset.clamp(-75., 75.)
+    } else {
+        facing
+    };
+    let turn = pack_degrees(target).wrapping_sub(current) as i8;
+    current.wrapping_add_signed(turn.clamp(-5, 5))
 }
 
 struct Session {
@@ -371,18 +410,46 @@ impl Shown {
             }
             let player = PlayerId(session.player.gameprofile.id);
             let skinned = session.pack;
-            self.viewers.insert(viewer, Paired { player, skinned });
+            let head = pack_degrees(self.spec.yaw);
+            self.viewers.insert(
+                viewer,
+                Paired {
+                    player,
+                    skinned,
+                    head,
+                },
+            );
             events.push(FigureEvent::Paired(player, id));
         }
-        // The pack often finishes loading while the figure is in view.
         if let Body::Character {
-            skin: Some(skin),
+            skin,
             slim,
+            follow_viewer,
         } = &self.spec.body
         {
             for (viewer, paired) in &mut self.viewers {
-                let pack = sessions.get(viewer).is_some_and(|session| session.pack);
-                if pack != paired.skinned {
+                let Some(session) = sessions.get(viewer) else {
+                    continue;
+                };
+                let head = look_at(
+                    self.spec.position,
+                    self.spec.yaw,
+                    session.position,
+                    paired.head,
+                    *follow_viewer,
+                );
+                if head != paired.head {
+                    paired.head = head;
+                    packets
+                        .entry(*viewer)
+                        .or_default()
+                        .extend(wire::head(self.entity, head));
+                }
+                // The pack often finishes loading while the figure is in view.
+                let pack = session.pack;
+                if let Some(skin) = skin
+                    && pack != paired.skinned
+                {
                     paired.skinned = pack;
                     packets.entry(*viewer).or_default().extend(wire::skin(
                         self.entity,
@@ -423,7 +490,7 @@ impl Inner {
                         let gate = java.pack_state.load();
                         gate.as_deref()
                             .and_then(|state| state.downcast_ref::<crate::PackGate>())
-                            .is_some_and(|gate| gate.base_usable(release))
+                            .is_some_and(|gate| crate::packs::usable(gate, release))
                     });
                 sessions.insert(
                     viewer_id(player),
@@ -554,7 +621,8 @@ impl Inner {
                     let key = (click.player, click.target.0);
                     if state.recent.insert(key, tick).is_none() {
                         state.stats.accepted += 1;
-                        events.push(FigureEvent::Clicked(key.0, key.1, state.release));
+                        let arrival = state.visits.arrival(&session.player);
+                        events.push(FigureEvent::Clicked(key.0, key.1, state.release, arrival));
                     }
                 }
                 Some(Err(refusal)) => {
@@ -642,9 +710,9 @@ impl Inner {
     /// Take the answer to a dialogue. It counts once, only for the screen this
     /// player was sent last, and not from the dead or from spectators. The
     /// distance counted when the dialogue opened.
-    fn answer(&self, player: &Player, reply: &str) {
-        let able = able(player);
-        let player = PlayerId(player.gameprofile.id);
+    fn answer(&self, connection: &Player, reply: &str) {
+        let able = able(connection);
+        let player = PlayerId(connection.gameprofile.id);
         let parsed = reply.split_once('/').and_then(|(token, choice)| {
             Some((
                 DialogueToken(Uuid::try_parse(token).ok()?),
@@ -664,17 +732,18 @@ impl Inner {
         };
         state.dialogues.remove(&player);
         state.stats.accepted += 1;
-        let _ = self
-            .events
-            .send(FigureEvent::Answered(player, figure, token, choice));
+        let arrival = state.visits.arrival(connection);
+        let _ = self.events.send(FigureEvent::Answered(
+            player, figure, token, choice, arrival,
+        ));
     }
 }
 
-fn send(player: &Player, packets: impl IntoIterator<Item = Bytes>) {
+pub(crate) fn send(player: &Player, packets: impl IntoIterator<Item = Bytes>) {
     if let Some(java) = player.client.java() {
         for packet in packets {
             // A full queue closes the connection, which unpairs it next tick.
-            if !java.try_enqueue_packet_data(packet) {
+            if !crate::scenes::connected(player) || !java.try_enqueue_packet_data(packet) {
                 return;
             }
         }
@@ -682,9 +751,10 @@ fn send(player: &Player, packets: impl IntoIterator<Item = Bytes>) {
 }
 
 impl Figures {
-    /// Keep the existing figures, ask for new captions and close old dialogues.
-    /// Skins wait for each viewer's pack. Call at the content boundary.
-    pub fn repin(&self, release: ReleaseId) {
+    /// Keep the existing figures and ask for new captions. Close the dialogue
+    /// of everyone except the players for whom `talks_on` holds. Skins wait
+    /// for each viewer's pack. Call at the content boundary.
+    pub fn repin(&self, release: ReleaseId, talks_on: impl Fn(PlayerId) -> bool) {
         let mut state = lock(&self.inner.state);
         state.release = Some(release);
         // A queued click must never be judged against a different action.
@@ -692,13 +762,13 @@ impl Figures {
         state.clicks.clear();
         if let Some(server) = self.inner.server.upgrade() {
             let clear = wire::clear();
-            for player in state.dialogues.keys() {
+            for player in state.dialogues.keys().filter(|player| !talks_on(**player)) {
                 if let Some(player) = server.get_player_by_uuid(player.0) {
                     send(&player, clear.clone());
                 }
             }
         }
-        state.dialogues.clear();
+        state.dialogues.retain(|player, _| talks_on(*player));
         for ((id, _), shown) in &state.shown {
             for paired in shown.viewers.values() {
                 let _ = self
@@ -900,6 +970,7 @@ impl RunningEngine {
                 .map(|template| SoundPlacement::Template { template }),
             events,
             state: Mutex::new(State {
+                visits: Arc::clone(&self.visits),
                 release: content.release,
                 ..State::default()
             }),

@@ -358,6 +358,26 @@ pub(crate) fn running(tx: &impl ReadTransaction, name: &str) -> Result<bool, Api
     Ok(false)
 }
 
+/// Check a domain's private staging for work accepted before it recorded
+/// its own admission index. Never return another operation's input.
+pub(crate) fn has_staged_input(
+    tx: &impl ReadTransaction,
+    operation: &str,
+    scope: &str,
+    matches: impl Fn(&Value) -> bool,
+) -> Result<bool, ApiError> {
+    for slot in queue(tx)? {
+        let record = tx.get(JOBS, &slot.id)?.ok_or_else(internal)?.value;
+        if record.job.operation == operation
+            && record.owner.scope == scope
+            && matches(&tx.get(STAGING, &slot.id)?.ok_or_else(internal)?.value.input)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Unfinished jobs of one operation that a subject started.
 pub(crate) fn unfinished(
     tx: &impl ReadTransaction,
@@ -584,7 +604,7 @@ fn check_jobs(ids: Vec<JobId>) -> crate::ReadCheck {
             grants.insert(record.value.capability);
         }
         for grant in grants {
-            ctx.principal.authorize(&grant, Some(tx))?;
+            ctx.principal.authorize(&grant, tx.writer())?;
         }
         Ok(())
     })

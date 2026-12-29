@@ -10,7 +10,7 @@ use std::{
     collections::BTreeSet,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -22,7 +22,14 @@ struct Inner {
     failed: AtomicU64,
     directory: Mutex<(u64, DirectoryPublisher)>,
     counts: Mutex<Counts>,
-    closing: Mutex<BTreeSet<(PlayerId, SessionEpoch)>>,
+    own_commands: AtomicBool,
+    closing: Mutex<BTreeSet<Close>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Close {
+    Attempt(PlayerId, SessionEpoch),
+    Visit(PlayerId, SessionEpoch),
 }
 
 impl super::authority::cluster::Directory {
@@ -76,11 +83,23 @@ impl Proxy {
             failed: AtomicU64::default(),
             directory: Mutex::new((revision, publisher)),
             counts: Mutex::new(initial.counts),
+            own_commands: AtomicBool::new(initial.own_commands),
             closing: Mutex::default(),
         }));
         self.seats.network = Some(network);
         edge.shared_seats = true;
         Ok(self)
+    }
+
+    /// Whether this proxy answers `/play` and `/lobby`. It needs the control
+    /// plane for them, and the network can leave them to its servers.
+    pub(crate) fn answers_players(&self) -> bool {
+        self.sanctions.is_some()
+            && self
+                .seats
+                .network
+                .as_ref()
+                .is_none_or(|network| !network.0.own_commands.load(Ordering::Relaxed))
     }
 
     /// Last verified global aggregate, absent on a standalone listener.
@@ -129,21 +148,29 @@ impl Network {
     }
 
     pub(crate) async fn close(&self, player: PlayerId, epoch: SessionEpoch) {
-        let sent = self
-            .0
-            .remote
-            .request::<()>(Request::Disconnect { player, epoch })
-            .await;
+        self.finish(Close::Visit(player, epoch)).await;
+    }
+
+    pub(super) async fn cancel_login(&self, player: PlayerId, attempt: SessionEpoch) {
+        self.finish(Close::Attempt(player, attempt)).await;
+    }
+
+    async fn finish(&self, close: Close) {
+        let request = match close {
+            Close::Visit(player, epoch) => Request::Disconnect { player, epoch },
+            Close::Attempt(player, attempt) => Request::CancelLogin { player, attempt },
+        };
+        let sent = self.0.remote.request::<()>(request).await;
         let mut pending = self
             .0
             .closing
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if matches!(sent, Err(Failure::Unavailable)) {
-            pending.insert((player, epoch));
+            pending.insert(close);
             self.failed();
         } else {
-            pending.remove(&(player, epoch));
+            pending.remove(&close);
         }
     }
 
@@ -157,19 +184,24 @@ impl Network {
             .iter()
             .copied()
             .collect();
-        for (player, epoch) in pending {
-            self.close(player, epoch).await;
+        for close in pending {
+            self.finish(close).await;
+        }
+        let sessions = switches.social_sessions();
+        // A storage failure can fence the ledger even while both listeners
+        // are empty. Only a renewal reconciles the surviving owners against it.
+        if sessions.is_empty() {
+            self.renew(switches, Vec::new()).await?;
         }
         let mut records = Vec::with_capacity(BATCH);
-        for entry in switches
-            .social_sessions()
-            .into_iter()
-            .filter(|entry| entry.confirmed)
-        {
+        // Also those without a confirmed place. An expired lease of a player who
+        // waits for the authority would close the admission for everybody.
+        for entry in sessions {
             records.push(Inventory {
                 player: entry.player,
                 epoch: entry.epoch,
                 occupied: entry.claim.as_ref().map(|c| c.reservation),
+                moving: !entry.confirmed,
             });
             if records.len() == BATCH {
                 self.renew(switches, std::mem::take(&mut records)).await?;
@@ -204,6 +236,9 @@ impl Network {
             slot.0 = revision;
         }
         *self.0.counts.lock().map_err(|_| SeatError::Unavailable)? = survey.counts;
+        self.0
+            .own_commands
+            .store(survey.own_commands, Ordering::Relaxed);
         self.0
             .failed
             .compare_exchange(failures, 0, Ordering::AcqRel, Ordering::Acquire)

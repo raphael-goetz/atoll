@@ -269,8 +269,13 @@ impl Menu {
 
 const MAX_TRACKS: usize = 32;
 const MAX_CUES: usize = 4096;
+const MAX_DISPLAYS: usize = 8;
 /// Largest particle burst allowed in a published scene.
 pub const MAX_SCENE_PARTICLES: u32 = 1024;
+/// Twenty seconds at the normal server tick rate, including any stalled cues.
+pub const MAX_AUTOMATIC_SCENE_TICKS: u32 = 400;
+/// Maximum number of distinct timelines polled for each viewer in a release.
+pub const MAX_AUTOMATIC_SCENES: usize = 32;
 
 /// A per-viewer timeline. Cues at the same tick run in track order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -281,9 +286,82 @@ pub struct Scene {
     pub duration_ticks: u32,
     /// Whether a viewer may request an early exit.
     pub cancellation: CancellationPolicy,
+    /// Optional fixed world origin for all tracks. Omit for the viewer's feet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Vec3>,
+    /// Automatic starts. Omit for playback only by a game or an operator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts: Option<SceneStarts>,
     /// Parallel, ordered tracks.
     #[schemars(length(min = 1, max = MAX_TRACKS))]
     pub tracks: Vec<Track>,
+}
+
+/// Independent ways to start the same timeline on an idle viewer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SceneStarts {
+    /// Restrict automatic starts to this immutable world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_revision: Option<crate::AssetHash>,
+    /// Fire when a viewer joins the world and their pack is ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrival: Option<SceneArrival>,
+    /// Fire when the viewer steps into this named region of the active map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enter: Option<String>,
+    /// Fire for all eligible viewers together, on the server clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval: Option<SceneInterval>,
+}
+
+/// Whether returning to a world starts the arrival scene again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SceneArrival {
+    /// Play once per player and scene.
+    Once,
+    /// Play on each arrival.
+    Always,
+}
+
+/// Inclusive range. Draw a new delay after each start.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SceneInterval {
+    /// Shortest delay in server ticks.
+    #[schemars(range(min = 1))]
+    pub min_ticks: u32,
+    /// Longest delay in server ticks.
+    #[schemars(range(min = 1))]
+    pub max_ticks: u32,
+}
+
+impl SceneStarts {
+    fn inspect(&self, cx: &mut Inspect<'_>) {
+        if self.arrival.is_none() && self.enter.is_none() && self.interval.is_none() {
+            cx.invalid("/starts", "Choose arrival, a region or an interval");
+        }
+        if let Some(id) = &self.enter
+            && (id.is_empty() || id.trim() != id || id.chars().any(char::is_control))
+        {
+            cx.invalid(
+                "/starts/enter",
+                "Use a region ID without surrounding spaces or control characters",
+            );
+        }
+        if let Some(interval) = self.interval {
+            if interval.min_ticks == 0 {
+                cx.invalid("/starts/interval/min_ticks", "Wait at least one tick");
+            }
+            if interval.max_ticks < interval.min_ticks {
+                cx.invalid(
+                    "/starts/interval/max_ticks",
+                    "The longest wait must cover the shortest wait",
+                );
+            }
+        }
+    }
 }
 
 /// Runtime interruptions always end a scene and release its resources.
@@ -336,6 +414,12 @@ pub enum Track {
         #[schemars(length(min = 1, max = MAX_CUES))]
         cues: Vec<Cue<ParticleCue>>,
     },
+    /// Replace the private, non-interactive displays of this scene.
+    Display {
+        /// Each frame lists up to eight pieces. An empty frame clears them.
+        #[schemars(length(min = 1, max = MAX_CUES))]
+        cues: Vec<Cue<Vec<SceneDisplay>>>,
+    },
     /// Localizable text overlays.
     Text {
         /// Text to display at each tick.
@@ -354,6 +438,93 @@ pub enum Track {
         #[schemars(length(min = 1, max = MAX_CUES))]
         cues: Vec<Cue<String>>,
     },
+}
+
+/// One picture drawn only for the viewer, with no change to the world.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SceneDisplay {
+    /// A vanilla block at its default state.
+    Block {
+        /// Namespaced Minecraft block name.
+        block: Key,
+        /// Scene-local minimum corner, in blocks.
+        position: Vec3,
+        /// Positive size in blocks, up to eight per axis.
+        scale: Vec3,
+        /// Fixed light level for this picture. Omit for local lighting.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(range(max = 15))]
+        brightness: Option<u8>,
+    },
+    /// An item of the active release.
+    Item {
+        /// Released item with its pack model.
+        item: ContentId,
+        /// Scene-local anchor, in blocks.
+        position: Vec3,
+        /// Uniform scale.
+        #[serde(default = "unity")]
+        #[schemars(range(min = 0.001, max = 8))]
+        scale: f32,
+        /// Minecraft yaw, in degrees.
+        #[serde(default)]
+        yaw: f32,
+        /// Vertical tilt, in degrees.
+        #[serde(default)]
+        #[schemars(range(min = -90, max = 90))]
+        pitch: f32,
+        /// Use the model's worn head transform instead of the item frame transform.
+        #[serde(default)]
+        head: bool,
+        /// Fixed light level for this picture. Omit for local lighting.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(range(max = 15))]
+        brightness: Option<u8>,
+    },
+}
+
+impl SceneDisplay {
+    fn inspect(&self, cx: &mut Inspect<'_>) {
+        let (position, scale, brightness) = match self {
+            Self::Block {
+                block,
+                position,
+                scale,
+                brightness,
+            } => {
+                if block.namespace() != "minecraft" {
+                    cx.invalid("/block", "Use a vanilla Minecraft block");
+                }
+                (position, *scale, brightness)
+            }
+            Self::Item {
+                item,
+                position,
+                scale,
+                yaw,
+                pitch,
+                brightness,
+                ..
+            } => {
+                cx.reference("/item", *item, Kind::Item);
+                if !yaw.is_finite() {
+                    cx.invalid("/yaw", "Use a finite angle");
+                }
+                if !(-90.0..=90.0).contains(pitch) {
+                    cx.invalid("/pitch", "Use an angle between -90 and 90 degrees");
+                }
+                (position, [*scale; 3], brightness)
+            }
+        };
+        cx.position("/position", position);
+        if scale.iter().any(|v| !(0.001..=8.0).contains(v)) {
+            cx.invalid("/scale", "Use a scale between 0.001 and 8");
+        }
+        if brightness.is_some_and(|level| level > 15) {
+            cx.invalid("/brightness", "Use a light level from 0 to 15");
+        }
+    }
 }
 
 /// Pack font used only by the viewer's title during a fade.
@@ -485,6 +656,24 @@ impl Scene {
     }
 
     pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
+        if let Some(starts) = &self.starts {
+            starts.inspect(cx);
+            if self.cancellation != CancellationPolicy::Skippable {
+                cx.invalid(
+                    "/cancellation",
+                    "Players must be able to skip an automatic scene",
+                );
+            }
+            if self.duration_ticks > MAX_AUTOMATIC_SCENE_TICKS {
+                cx.invalid(
+                    "/duration_ticks",
+                    "An automatic scene can last up to 20 seconds (400 ticks)",
+                );
+            }
+        }
+        if let Some(origin) = &self.origin {
+            cx.position("/origin", origin);
+        }
         if self.duration_ticks == 0 {
             cx.invalid("/duration_ticks", "Scene duration must be positive");
         }
@@ -492,6 +681,7 @@ impl Scene {
             cx.invalid("/tracks", format!("A scene needs 1 to {MAX_TRACKS} tracks"));
         }
         let mut has_camera = false;
+        let mut has_displays = false;
         for (i, track) in self.tracks.iter().enumerate() {
             cx.at(&format!("/tracks/{i}"), |cx| match track {
                 Track::Camera { cues } => {
@@ -541,6 +731,20 @@ impl Scene {
                         cx.invalid("/count", format!("Particle count must be between 1 and {MAX_SCENE_PARTICLES}"));
                     }
                 }),
+                Track::Display { cues } => {
+                    if has_displays {
+                        cx.invalid("/kind", "A scene can have only one display track");
+                    }
+                    has_displays = true;
+                    self.inspect_cues(cx, cues, |cx, _, pieces| {
+                        if pieces.len() > MAX_DISPLAYS {
+                            cx.invalid("", format!("Show at most {MAX_DISPLAYS} displays at once"));
+                        }
+                        for (index, piece) in pieces.iter().enumerate() {
+                            cx.at(&format!("/{index}"), |cx| piece.inspect(cx));
+                        }
+                    });
+                }
                 Track::Text { cues } => self.inspect_cues(cx, cues, |cx, _, text| {
                     if !Self::title_fits(text) {
                         cx.invalid("", "Use at most 80 characters across 32 title spans");
@@ -637,6 +841,35 @@ mod tests {
 
     fn asset(path: &str) -> Value {
         json!({"path": path, "hash": "a".repeat(64)})
+    }
+
+    #[test]
+    fn displays_are_bounded_and_keep_typed_item_references() {
+        let frame = |value: Vec<Value>| -> Scene {
+            serde_json::from_value(json!({
+                "duration_ticks":10, "cancellation":"skippable",
+                "tracks":[{"kind":"display","cues":[{"tick":1,"value":value}]}]
+            }))
+            .unwrap()
+        };
+        let item = json!({"kind":"item","item":OTHER,"position":[1,2,3],"head":true});
+        let (deps, problems) = frame(vec![item.clone()]).analyze();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(deps.references.len(), 1);
+        assert_eq!(deps.references[0].expected, Kind::Item);
+        assert_eq!(deps.references[0].path, "/tracks/0/cues/0/value/0/item");
+        assert!(!frame(vec![item; MAX_DISPLAYS + 1]).analyze().1.is_empty());
+        let bad = frame(vec![json!({"kind":"block","block":"port:stone",
+            "position":[1,2,3],"scale":[1,0,1],"brightness":16})]);
+        check_paths(
+            &set(Definition::Scene(bad)),
+            DiagnosticCode::InvalidRange,
+            &[
+                "/tracks/0/cues/0/value/0/block",
+                "/tracks/0/cues/0/value/0/scale",
+                "/tracks/0/cues/0/value/0/brightness",
+            ],
+        );
     }
 
     #[test]
@@ -855,8 +1088,66 @@ mod tests {
     }
 
     #[test]
+    fn automatic_starts_validate_the_trigger_and_leave_old_scenes_unchanged() {
+        let mut data = json!({
+            "duration_ticks": 40, "cancellation": "skippable",
+            "tracks": [{"kind":"event","cues":[{"tick":1,"value":"greet"}]}]
+        });
+        let old: Scene = serde_json::from_value(data.clone()).unwrap();
+        assert_eq!(serde_json::to_value(old).unwrap(), data);
+        data["starts"] = json!({"arrival":"once", "enter":"gate",
+            "interval":{"min_ticks":10,"max_ticks":10}, "map_revision":"a".repeat(64)});
+        let scene: Scene = serde_json::from_value(data.clone()).unwrap();
+        assert!(scene.analyze().1.is_empty());
+        assert_eq!(serde_json::to_value(scene).unwrap(), data);
+        for (starts, path) in [
+            (json!({}), "/starts"),
+            (json!({"enter":" "}), "/starts/enter"),
+            (
+                json!({"interval":{"min_ticks":0,"max_ticks":10}}),
+                "/starts/interval/min_ticks",
+            ),
+            (
+                json!({"interval":{"min_ticks":10,"max_ticks":9}}),
+                "/starts/interval/max_ticks",
+            ),
+        ] {
+            data["starts"] = starts;
+            let invalid: Scene = serde_json::from_value(data.clone()).unwrap();
+            assert_eq!(invalid.analyze().1[0].path, path);
+        }
+    }
+
+    #[test]
+    fn only_short_skippable_scenes_can_start_automatically() {
+        let mut scene: Scene = serde_json::from_value(json!({
+            "duration_ticks":400,"cancellation":"skippable","starts":{"arrival":"always"},
+            "tracks":[{"kind":"text","cues":[{"tick":0,"value":[{"text":"Welcome"}]}]}]
+        }))
+        .unwrap();
+        assert!(scene.analyze().1.is_empty());
+        scene.duration_ticks = 401;
+        scene.cancellation = CancellationPolicy::RuntimeOnly;
+        let issues = scene.analyze().1;
+        assert!(
+            issues
+                .iter()
+                .any(|d| d.path == "/cancellation" && d.message.contains("skip"))
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|d| d.path == "/duration_ticks" && d.message.contains("20 seconds"))
+        );
+        scene.starts = None;
+        assert!(scene.analyze().1.is_empty());
+    }
+
+    #[test]
     fn camera_rejects_impossible_offsets_and_sub_tick_moves_at_their_source() {
         let camera = |position: Vec3, yaw: f32, tick| Scene {
+            origin: None,
+            starts: None,
             duration_ticks: 100,
             cancellation: CancellationPolicy::RuntimeOnly,
             tracks: vec![Track::Camera {
@@ -909,6 +1200,8 @@ mod tests {
                 .collect(),
         };
         let mut scene = Scene {
+            origin: None,
+            starts: None,
             duration_ticks: MAX_CUES as u32,
             cancellation: CancellationPolicy::RuntimeOnly,
             tracks: vec![track],

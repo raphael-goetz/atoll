@@ -72,13 +72,13 @@ pub(super) fn dependencies(
         .collect()
 }
 
-// The pack needs the look and the boxes, and a map that pins the pack's registry
-// the item. The permission and action stay with the authored entry, which the
-// server reads.
+// Build needs both the placing item and its furniture's placement rule.
+// Only the server runs the action on use.
 fn shape(bytes: &[u8]) -> serde_json::Result<Definition> {
     serde_json::from_slice::<super::Furniture>(bytes).map(|piece| {
         Definition::Furniture(atoll_content::Furniture {
             item: Some(piece.item),
+            permission: Some(piece.permission),
             ..piece.shape
         })
     })
@@ -95,10 +95,10 @@ fn figure(bytes: &[u8]) -> serde_json::Result<Definition> {
 }
 
 impl<S: Storage> Kraken<S> {
-    pub(super) fn frozen_content(
+    /// Read the entries without a look at their files. The set has no assets.
+    pub(super) fn decode_content(
         &self,
         graph: &BTreeMap<ContentId, RevisionMetadata>,
-        assets: BTreeMap<Key, AssetHash>,
         roots: &[&str],
     ) -> Result<ContentSet> {
         let mut pending: Vec<_> = graph
@@ -132,14 +132,20 @@ impl<S: Storage> Kraken<S> {
             }
         }
 
-        let mut content = ContentSet {
-            assets,
-            ..ContentSet::default()
-        };
+        let mut content = ContentSet::default();
         for id in selected {
             let row = &graph[&id];
             let known = match row.schema.as_str() {
                 NPC => row.schema_version,
+                SOUND_EMITTER
+                    if (super::VERSION..=super::SOUND_EMITTER_VERSION)
+                        .contains(&row.schema_version) =>
+                {
+                    row.schema_version
+                }
+                SCENE if (super::VERSION..=super::SCENE_VERSION).contains(&row.schema_version) => {
+                    row.schema_version
+                }
                 FURNITURE => FURNITURE_VERSION,
                 _ => SCHEMA_VERSION,
             };
@@ -183,6 +189,17 @@ impl<S: Storage> Kraken<S> {
                 definition,
             });
         }
+        Ok(content)
+    }
+
+    pub(super) fn frozen_content(
+        &self,
+        graph: &BTreeMap<ContentId, RevisionMetadata>,
+        assets: BTreeMap<Key, AssetHash>,
+        roots: &[&str],
+    ) -> Result<ContentSet> {
+        let mut content = self.decode_content(graph, roots)?;
+        content.assets = assets;
         if let Some(problem) = content
             .validate()
             .into_iter()

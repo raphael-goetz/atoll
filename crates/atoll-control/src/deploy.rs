@@ -328,7 +328,7 @@ impl Change for BeginCanary {
         impact
             .recovery
             .push("Cancel the canary to keep the serving revision".into());
-        Ok(s.prepare(output, impact))
+        Ok(s.prepare_group(output, impact))
     }
 }
 
@@ -461,6 +461,6 @@ impl<const PROMOTE: bool> Change for FinishCanary<PROMOTE> {
                 "After confirmed exit, begin another canary for revision {previous}"
             ));
         }
-        Ok(s.prepare(output, impact))
+        Ok(s.prepare_group(output, impact))
     }
 }

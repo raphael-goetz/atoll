@@ -253,6 +253,55 @@ fn owner_bootstrap_is_local_single_use_and_redacts_credentials() {
     assert_eq!(error.code, ErrorCode::Conflict);
 }
 
+#[test]
+fn a_lost_password_is_replaced_on_the_machine_while_atoll_is_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let reset = |data: &std::path::Path, name: &str, password: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_atoll"))
+            .args(["auth", "reset-password", name, "--json", "--data-dir"])
+            .arg(data)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // It can refuse before it reads the password.
+        let _ = writeln!(child.stdin.take().unwrap(), "{password}");
+        let output = child.wait_with_output().unwrap();
+        for bytes in [&output.stdout, &output.stderr] {
+            assert!(!String::from_utf8_lossy(bytes).contains(password));
+        }
+        output
+    };
+    let refusal = |output: std::process::Output| {
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        serde_json::from_slice::<ApiError>(&output.stderr).unwrap()
+    };
+    let lost = OperationId::generate().to_string();
+    let chosen = OperationId::generate().to_string();
+    let missing = dir.path().join("typo");
+    let error = refusal(reset(&missing, "owner", &chosen));
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(!missing.exists());
+
+    let store = atoll_store::Store::open(dir.path()).unwrap();
+    let auth = atoll_auth::Authenticator::new(store);
+    auth.bootstrap("owner", "Owner", &lost).unwrap();
+    let error = refusal(reset(dir.path(), "owner", &chosen));
+    assert!(error.message.contains("Stop it first"), "{error:?}");
+    drop(auth);
+
+    let error = refusal(reset(dir.path(), "nobody", &chosen));
+    assert_eq!(error.code, ErrorCode::NotFound);
+    let output = reset(dir.path(), "owner", &chosen);
+    assert!(output.status.success(), "{output:?}");
+    let store = atoll_store::Store::open(dir.path()).unwrap();
+    let auth = atoll_auth::Authenticator::new(store);
+    assert!(auth.login("owner", &lost, "test").is_err());
+    auth.login("owner", &chosen, "test").unwrap();
+}
+
 struct Server(std::process::Child);
 
 impl Drop for Server {
@@ -655,7 +704,7 @@ fn stdio_session(path: &std::path::Path, token: &str) {
 
 #[tokio::test]
 async fn local_mcp_migrates_the_store_and_checks_newer_migrations_for_compatibility() {
-    use atoll_ops::STORE_MIGRATIONS;
+    use atoll_auth::STORE_MIGRATIONS;
     use atoll_store::{Reversibility, Store, StoreMigration};
 
     let dir = tempfile::tempdir().unwrap();

@@ -32,7 +32,8 @@ use crate::{
 
 pub mod privacy;
 
-const APPEALS: Table<(NetworkId, AppealId), Appeal> = Table::new("moderation.appeals", 1);
+pub(crate) const APPEALS: Table<(NetworkId, AppealId), Appeal> =
+    Table::new("moderation.appeals", 1);
 // Appeals per sanction in filing order.
 const BY_SANCTION: Table<(NetworkId, SanctionId), Vec<AppealId>> =
     Table::new("moderation.appeals.sanction", 1);
@@ -229,6 +230,17 @@ fn for_sanction(
         }
     }
     Ok(appeals)
+}
+
+/// Whether an appeal against this sanction still waits for a decision.
+pub(crate) fn undecided(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    sanction: SanctionId,
+) -> Result<bool, ApiError> {
+    Ok(for_sanction(tx, network, sanction)?
+        .iter()
+        .any(Appeal::pending))
 }
 
 /// The pending appeal recorded in a case timeline, if any.
@@ -447,10 +459,8 @@ pub fn visit(
     network: NetworkId,
     mut f: impl FnMut(&Appeal),
 ) -> Result<(), ApiError> {
-    tx.visit(APPEALS, |(owner, _), row| {
-        if owner == network {
-            f(&row.value);
-        }
+    tx.visit_group(APPEALS, &network, |_, row| {
+        f(&row.value);
         Ok(())
     })?;
     Ok(())
@@ -650,6 +660,12 @@ pub fn decide_by(
             requester: confirmation.requester,
             reviewer: confirmation.reviewer,
             permanent: confirmation.permanent,
+        };
+        // An owner may take back a decision of their own, but never judge an
+        // appeal against it.
+        let managers = Managers {
+            owner: false,
+            ..managers
         };
         let receipt = decisions::commit_by(tx, network, parties, managers, change.change(), now)?;
         let revision = receipt.revision;

@@ -10,14 +10,14 @@ use std::{
 use atoll_auth::players::{PlayerSession, recover_edge_sessions};
 use atoll_control::{
     admission::{Authority, Candidate},
-    queues::Attachment,
+    queues::{Attachment, Entrance},
 };
 use atoll_routing::{
     RouteRequest, RuleSet, Target,
     matchmaking::Facts,
     seats::{Claim, Member, RequestId, ReservationId, SeatError, Status},
 };
-use atoll_store::Store;
+use atoll_store::{Storage, Store};
 use atoll_types::{InstanceId, NetworkId, PlayerId, Timestamp, TokenId, players::SessionEpoch};
 use axum::{Router, http::StatusCode, response::Response};
 use serde::{Deserialize, Serialize};
@@ -49,13 +49,17 @@ pub struct Counts {
     pub playing: u32,
     /// Subset of the above whose expired lease must be reconciled.
     pub fenced: u32,
+    /// Subset of the above that staff hid, or that observes a player.
+    #[serde(default)]
+    pub concealed: u32,
 }
 impl Counts {
-    /// Unique active accounts across all listeners.
+    /// Unique active accounts across all listeners, without concealed people.
     pub fn total(self) -> u32 {
         self.connecting
             .saturating_add(self.queued)
             .saturating_add(self.playing)
+            .saturating_sub(self.concealed)
     }
 }
 
@@ -71,6 +75,9 @@ pub(crate) struct Survey {
     pub counts: Counts,
     pub managed: bool,
     pub directory: Option<Directory>,
+    /// The servers answer `/play` and `/lobby` themselves.
+    #[serde(default)]
+    pub own_commands: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -79,6 +86,10 @@ pub(crate) struct Inventory {
     pub player: PlayerId,
     pub epoch: SessionEpoch,
     pub occupied: Option<ReservationId>,
+    /// The player is between two worlds, or waits for this authority. The
+    /// connection is alive, and the seat and the epoch may just be changing.
+    #[serde(default)]
+    pub moving: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -115,7 +126,9 @@ pub(crate) enum Operation {
     Retire(Retirement),
     Enqueue {
         member: Member,
-        host: String,
+        // Address requests keep their original wire representation.
+        #[serde(rename = "host")]
+        entrance: Entrance,
         permissions: Vec<String>,
         facts: Facts,
     },
@@ -130,6 +143,9 @@ struct Lease {
     grant: Option<Box<Claim>>,
     proxy: InstanceId,
     epoch: SessionEpoch,
+    // At startup a listener entering limbo may still be waiting for this
+    // move's answer. It can prove liveness, never a seat or a new operation.
+    recovering_from: Option<SessionEpoch>,
     until: Timestamp,
     occupied: Option<Claim>,
     pending: Option<Claim>,
@@ -142,6 +158,7 @@ impl Lease {
             grant: None,
             proxy: session.session().destination.proxy,
             epoch: session.session().epoch,
+            recovering_from: None,
             until,
             occupied: None,
             pending: None,
@@ -158,11 +175,39 @@ struct State {
     handoffs: handoff::Handoffs,
     owners: BTreeMap<PlayerId, Lease>,
     revoked: std::collections::BTreeSet<InstanceId>,
+    aside: Aside,
+}
+
+/// Facts from the store that a survey passes on.
+#[derive(Clone, Copy, Default)]
+struct Aside {
+    concealed: u32,
+    own_commands: bool,
+}
+
+impl Aside {
+    fn read(host: &Host) -> Self {
+        let concealed = host.auth.concealed_players(host.network);
+        let help = host
+            .store
+            .read(|tx| Ok(atoll_control::lobby_help(tx, host.network)?));
+        if concealed.is_err() || help.is_err() {
+            // A survey must not fail because of them. It keeps admission open.
+            tracing::warn!("Concealed players or the queue settings could not be read");
+        }
+        Self {
+            concealed: concealed.unwrap_or_default(),
+            own_commands: help.is_ok_and(|help| !help.commands),
+        }
+    }
 }
 
 impl State {
     fn counts(&self, now: Timestamp) -> Counts {
-        let mut result = Counts::default();
+        let mut result = Counts {
+            concealed: self.aside.concealed,
+            ..Counts::default()
+        };
         for lease in self.owners.values() {
             if lease.until <= now {
                 result.fenced += 1;
@@ -229,11 +274,14 @@ impl ClusterHandle {
         for id in players {
             let session = sessions.get(&id).ok_or(SeatError::Stale)?;
             let lease = state.owners.get(&id).ok_or(SeatError::Stale)?;
+            if !lease.owns(proxy, session.session().epoch) {
+                return Err(SeatError::Stale);
+            }
             cluster.release(lease)?;
             host.auth
-                .player_disconnect(session.subject(), lease.epoch)
+                .retire_player_session(session)
                 .map_err(|_| SeatError::Unavailable)?;
-            sessions.remove(&id);
+            host.detach(&mut sessions, id);
             state.owners.remove(&id);
         }
         Ok(())
@@ -241,27 +289,36 @@ impl ClusterHandle {
 }
 
 /// Mount one authenticated network authority for independent proxy processes.
-/// Pass the network's durable seat authority and its trusted, ordered replica
+/// Pass a clone of the management API's authenticator so that both services
+/// share pending menu clicks. Use the same store, seat authority and replica
 /// directory. Standalone seats are supported for isolated test deployments.
 /// Run construction on a blocking worker, including startup inventory reads.
 pub fn cluster_authority(
+    auth: atoll_auth::Authenticator,
     store: Store,
     network: NetworkId,
     proxies: BTreeMap<TokenId, InstanceId>,
     seats: Authority,
     directory: Arc<dyn BackendDirectory>,
 ) -> Result<(Router, ClusterHandle), ProxyError> {
+    if !auth.belongs_to(&store) {
+        return Err(ProxyError::Config("cluster authenticator store mismatch"));
+    }
     if seats.is_managed() && !seats.belongs_to(&store, network) {
         return Err(ProxyError::Config(
             "cluster admission store or network mismatch",
         ));
     }
-    let mut host = Host::new(store, network, proxies);
+    let mut host = Host::with_auth(auth, store, network, proxies);
     let mut state = State::default();
     let now = Timestamp::now();
     for session in recover_edge_sessions(&host.store, network).map_err(|_| ProxyError::Cache)? {
         let id = session.subject().player;
-        state.owners.insert(id, Lease::new(&session, now));
+        let mut lease = Lease::new(&session, now);
+        if session.session().destination.backend == lease.proxy {
+            lease.recovering_from = session.transferred_from();
+        }
+        state.owners.insert(id, lease);
         host.sessions
             .get_mut()
             .map_err(|_| ProxyError::Cache)?
@@ -372,14 +429,24 @@ impl Cluster {
         grant: Option<Box<Claim>>,
     ) -> Result<(), StatusCode> {
         let mut state = self.lock().map_err(|_| UNAVAILABLE)?;
-        state.handoffs.invalidate(session.subject().player);
         let until = Timestamp::now().checked_add(PREPARING).ok_or(UNAVAILABLE)?;
+        // A replay of the current epoch proves the listener is still there.
+        // It must not consume a migration grant or revoke a later handoff.
+        if let Some(lease) = state.owners.get_mut(&session.subject().player)
+            && lease.owns(session.session().destination.proxy, session.session().epoch)
+        {
+            lease.recovering_from = None;
+            lease.until = until;
+            return Ok(());
+        }
+        state.handoffs.invalidate(session.subject().player);
         let lease = state
             .owners
             .entry(session.subject().player)
             .or_insert_with(|| Lease::new(session, until));
         lease.grant = grant;
         lease.epoch = session.session().epoch;
+        lease.recovering_from = None;
         lease.until = until;
         Ok(())
     }
@@ -405,12 +472,16 @@ impl Cluster {
         player: PlayerId,
         proxy: InstanceId,
         epoch: SessionEpoch,
+        close: impl FnOnce() -> Result<(), StatusCode>,
     ) -> Result<(), StatusCode> {
         let mut state = self.lock().map_err(|_| UNAVAILABLE)?;
         let lease = state
             .current(proxy, player, epoch)
             .map_err(|_| StatusCode::CONFLICT)?;
         self.release(lease).map_err(|_| UNAVAILABLE)?;
+        // Seat retirement is idempotent. Keep the owner until the live
+        // session is durably closed, so a failed write can be retried.
+        close()?;
         state.owners.remove(&player);
         Ok(())
     }
@@ -428,17 +499,33 @@ impl Cluster {
         let until = now.checked_add(LEASE).ok_or(SeatError::Unavailable)?;
         let mut stale = Vec::new();
         for record in records {
-            let Ok(lease) = state.current(proxy, record.player, record.epoch) else {
-                stale.push((record.player, record.epoch));
+            let Some(lease) = state.owners.get_mut(&record.player).filter(|lease| {
+                lease.owns(proxy, record.epoch)
+                    || (record.moving
+                        && record.occupied.is_none()
+                        && lease.proxy == proxy
+                        && lease.recovering_from == Some(record.epoch))
+            }) else {
+                if !record.moving {
+                    stale.push((record.player, record.epoch));
+                }
                 continue;
             };
-            if record.occupied != lease.occupied.as_ref().map(|c| c.reservation) {
+            if !record.moving && record.occupied != lease.occupied.as_ref().map(|c| c.reservation) {
                 continue;
             }
             if lease.until <= now
                 && let Some(claim) = &lease.occupied
                 && self.seats.status(claim)? != Status::Occupied
             {
+                continue;
+            }
+            if lease.epoch == record.epoch {
+                lease.recovering_from = None;
+            }
+            if record.moving {
+                // The time to prepare a destination is longer than a lease.
+                lease.until = lease.until.max(until);
                 continue;
             }
             lease.queued = record.occupied.is_none();
@@ -461,9 +548,14 @@ impl Cluster {
         proxy: InstanceId,
         op: Operation,
     ) -> Result<Response, StatusCode> {
+        // Visits every session of the network, so not while others wait.
+        let aside = matches!(op, Operation::Survey { .. }).then(|| Aside::read(host));
         // Match attach's lock order. No socket I/O while either lock is held.
         let sessions = host.sessions.lock().map_err(|_| UNAVAILABLE)?;
         let mut state = self.lock().map_err(|_| UNAVAILABLE)?;
+        if let Some(aside) = aside {
+            state.aside = aside;
+        }
         answer(self.execute(host, &sessions, &mut state, proxy, op))
     }
 
@@ -513,6 +605,7 @@ impl Cluster {
                 result(Survey {
                     counts,
                     managed: seats.is_managed(),
+                    own_commands: state.aside.own_commands,
                     directory: (after != Some(view.revision())).then(|| Directory {
                         revision: view.revision(),
                         policy: view.policy_revision(),
@@ -643,13 +736,20 @@ impl Cluster {
             }
             Operation::Enqueue {
                 member,
-                host,
+                entrance,
                 permissions,
                 facts,
             } => {
                 member_ok(member)?;
+                if matches!(entrance, Entrance::Menu { .. })
+                    && sessions
+                        .get(&member.player)
+                        .is_none_or(|session| session.session().destination.backend != proxy)
+                {
+                    return Err(SeatError::Stale);
+                }
                 let lease = state.current(proxy, member.player, member.epoch)?;
-                let ticket = seats.enqueue_for_match(member, &host, &permissions, facts)?;
+                let ticket = seats.enqueue_at(member, &entrance, &permissions, facts)?;
                 lease.queued = true;
                 lease.until = Timestamp::now()
                     .checked_add(LEASE)

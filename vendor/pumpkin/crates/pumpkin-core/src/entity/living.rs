@@ -460,13 +460,14 @@ impl LivingEntity {
         if self.entity.is_silent() {
             return;
         }
-        self.entity.world.load().play_sound_fine(
-            sound,
-            category,
-            &self.entity.pos.load(),
-            volume,
-            pitch,
-        );
+        let world = self.entity.world.load();
+        if self.entity.entity_type == &EntityType::PLAYER && world.player_policy.get().is_some() {
+            if let Some(player) = world.get_player_by_id(self.entity.entity_id) {
+                world.play_player_sound(&player, sound, volume, pitch, true);
+            }
+        } else {
+            world.play_sound_fine(sound, category, &self.entity.pos.load(), volume, pitch);
+        }
     }
 
     fn play_secondary_hurt_sound(&self, caller: &dyn EntityBase, damage_type: DamageType) {
@@ -1958,6 +1959,24 @@ impl LivingEntity {
         self.sync_effect_particles();
 
         true
+    }
+
+    /// Identity of the currently active application. The same token used by
+    /// pairing expires when this effect is removed, replaced or downgraded.
+    /// A host can relinquish its effect without deleting a newer source.
+    pub fn effect_token(&self, effect_type: &'static StatusEffect) -> Option<std::sync::Weak<()>> {
+        let active = self
+            .active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        active.get(&effect_type)?;
+        let mut identities = self
+            .pairing_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(Arc::downgrade(
+            identities.entry(effect_type.id).or_default(),
+        ))
     }
 
     pub(crate) fn bedrock_pairing_effects(&self) -> Vec<(Effect, std::sync::Weak<()>)> {
@@ -4374,18 +4393,8 @@ impl LivingEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 
-        // Clear fall/fire state
-        self.entity.fall_distance.store(0.0);
-        self.reset_current_impulse_context();
+        self.reset_respawn_motion();
         self.death_time.store(0, Relaxed);
-        self.entity.extinguish();
-        self.entity.fire_ticks.store(0, Relaxed);
-
-        // Clear velocity and movement input to remove persisted momentum
-        self.entity.velocity.store(Vector3::default());
-        self.entity.velocity_dirty.store(true, SeqCst);
-        self.movement_input.store(Vector3::default());
-        self.jumping.store(false, Relaxed);
 
         // If this LivingEntity corresponds to a Player, reset their hunger manager
         let world = self.entity.world.load();
@@ -4397,6 +4406,28 @@ impl LivingEntity {
         }
 
         self.dead.store(false, Relaxed);
+    }
+
+    /// Clear momentum and exposure on a normal respawn or an in-place
+    /// revival. A living player keeps their equipment, attributes and effects.
+    pub fn reset_respawn_motion(&self) {
+        self.entity.fall_distance.store(0.0);
+        self.reset_current_impulse_context();
+        if self.entity.is_fall_flying() {
+            self.entity.set_fall_flying(false);
+        }
+        self.entity.extinguish();
+        self.entity.set_on_fire(false);
+        self.entity.is_in_powder_snow.store(false, Relaxed);
+        self.entity.was_in_powder_snow.store(false, Relaxed);
+        if self.entity.get_frozen_ticks() != 0 {
+            self.entity.set_frozen_ticks(0);
+        }
+        self.entity.movement.store(Vector3::default());
+        self.entity.velocity.store(Vector3::default());
+        self.entity.velocity_dirty.store(true, SeqCst);
+        self.movement_input.store(Vector3::default());
+        self.jumping.store(false, Relaxed);
     }
 
     pub fn is_player(&self) -> bool {
@@ -4873,6 +4904,17 @@ impl LivingEntity {
         {
             return false;
         }
+        if let Some(owner) = source.and_then(EntityBase::get_projectile_owner)
+            && owner.orphaned(&self.entity.world.load())
+        {
+            return false;
+        }
+        if let Some(player) = caller.get_player()
+            && let Some(policy) = self.entity.world.load().player_policy.get()
+            && !policy.allow_damage(player, cause.or(source).and_then(EntityBase::get_player))
+        {
+            return false;
+        }
         let Some(mut amount) =
             self.fire_damage_events(amount, damage_type, position, source, cause)
         else {
@@ -5062,6 +5104,9 @@ impl LivingEntity {
 
         if self.health.load() <= 0.0 && !self.check_totem_death_protection(caller, &damage_type) {
             if let Some(player) = caller.get_player() {
+                if let Some(policy) = world.player_policy.get() {
+                    policy.died(player, cause.or(source).and_then(EntityBase::get_player));
+                }
                 player.set_health(0.0);
             } else {
                 self.set_health(0.0);
@@ -5158,8 +5203,20 @@ impl LivingEntity {
                 );
             }
 
+            let reserved = caller.get_player().is_some_and(|player| {
+                world.player_policy.get().is_some_and(|policy| {
+                    policy.hit(
+                        player,
+                        cause.or(source).and_then(EntityBase::get_player),
+                        dmg_to_health,
+                        new_health == 0.0,
+                    )
+                })
+            });
             if new_health > 0.0 {
                 self.set_health(new_health);
+            } else if reserved {
+                self.set_health(1.0);
             } else {
                 // Defer network sync of `0.0` until `check_totem_death_protection` runs, so a
                 // Totem rescue sends `1.0` directly without a spurious `0.0` death packet.

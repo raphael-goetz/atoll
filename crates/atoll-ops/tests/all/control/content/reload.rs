@@ -5,7 +5,7 @@ use super::*;
 use atoll_kraken::builtin::{BindingCatalog, MESSAGE};
 use atoll_store::BlobId;
 
-fn publish(host: &Host, f: &Fixture, name: &str) -> ReleaseId {
+pub(super) fn publish(host: &Host, f: &Fixture, name: &str) -> ReleaseId {
     let cms = Kraken::new(host.store.clone(), f.network);
     cms.register_builtins(&BindingCatalog::default()).unwrap();
     let row = cms
@@ -34,7 +34,7 @@ fn publish(host: &Host, f: &Fixture, name: &str) -> ReleaseId {
         .release
 }
 
-fn heartbeat(f: &Fixture, snapshot: &Value, active: ReleaseId) -> Value {
+pub(super) fn heartbeat(f: &Fixture, snapshot: &Value, active: ReleaseId) -> Value {
     let mut heartbeat = f.node.ready_heartbeat(snapshot);
     let runtime = &mut heartbeat["instances"][0]["runtime"];
     runtime["capabilities"]
@@ -62,7 +62,7 @@ async fn ready(host: &Host) -> (Fixture, ReleaseId) {
     (f, initial)
 }
 
-async fn assert_pin(host: &Host, f: &Fixture, release: ReleaseId) {
+pub(super) async fn assert_pin(host: &Host, f: &Fixture, release: ReleaseId) {
     let rows = host.operator().read("instance.list", f.group.clone()).await;
     assert_eq!(rows.as_array().unwrap().len(), 1);
     let row = &rows[0];
@@ -87,6 +87,72 @@ async fn consumers(host: &Host, f: &Fixture, environment: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn a_full_lobby_shows_the_port_fix_only_to_network_readers() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 0).await;
+    let op = host.operator();
+    let mut ports = f.node.reference();
+    ports["ports"] = json!([{"first":24588, "last":24588}]);
+    op.change("node.ports.set", ports).await;
+    op.change("group.scale", f.scale(1)).await;
+    f.ready_replica(&host).await;
+    op.change(FOLLOW, follow(&f, Some("dev"))).await;
+    let release = next_release(&host.store, f.network);
+    let errors = problems(&host).await;
+    let error = errors.values().next().unwrap();
+    assert!(
+        error
+            .message
+            .starts_with("Placement blocked: node \"local\" has no free port."),
+        "{error}"
+    );
+    assert!(error.message.contains("node.ports.set"));
+    assert!(error.message.contains("atoll up --game-ports"));
+    let blocked = &group(&host, &f).await["content"]["blocked"];
+    assert_eq!(blocked["release"], json!(release));
+    assert_eq!(blocked["retrying"], true);
+    assert_eq!(blocked["message"], error.message);
+    let groups = op
+        .read("group.list", json!({"network_id": f.network}))
+        .await;
+    assert_eq!(groups[0]["content"]["blocked"], *blocked);
+
+    let mut principal = Principal::new("group-manager", ["network.read", "network.scale"]);
+    principal.scope = format!("group:{}", f.group["group_id"].as_str().unwrap());
+    let manager = host.client(principal);
+    let limited = manager.read("group.get", f.group.clone()).await;
+    let public = &limited["content"]["blocked"]["message"];
+    assert!(public.as_str().unwrap().starts_with("Placement blocked"));
+    assert!(!public.as_str().unwrap().contains("local"));
+    let delivery = consumers(&host, &f, "dev").await;
+    assert_eq!(delivery[0]["blocked_reason"], *public);
+    // The CMS projection is safe even if a separate network grant is
+    // revoked between the read and its audit transaction.
+    let mut reviewer = Principal::new("editor", ["content.read", "cms.review", "network.read"])
+        .authenticated(PrincipalKind::Staff, TokenId::generate(), TestAuthority);
+    reviewer.scope = format!("network:{}", f.network);
+    let page = host
+        .client(reviewer)
+        .read("kraken.consumer.list", json!({"environment": "dev"}))
+        .await;
+    assert_eq!(page["items"][0]["blocked_reason"], *public);
+    for client in [
+        manager,
+        host.client(Principal::new("scaler", ["network.scale"])),
+    ] {
+        let input = f.scale(2);
+        let plan = client.plan("group.scale", &input).await;
+        assert_eq!(
+            plan.impact.changes["group"]["content"]["blocked"]["message"],
+            *public
+        );
+        let refused = client.apply("group.scale", input, &plan).await.unwrap_err();
+        assert_eq!(json!(refused.message), *public);
+    }
+}
+
+#[tokio::test]
 async fn a_click_before_the_serving_heartbeat_can_be_retried_with_its_original_age() {
     let dir = TempDir::new().unwrap();
     let mut host = Host::open(&dir);
@@ -102,11 +168,33 @@ async fn a_click_before_the_serving_heartbeat_can_be_retried_with_its_original_a
         registry: &host.registry,
         ctx: auth.context(node.ctx.principal.clone()),
     };
+    // A click counts only for a player who is on the server and on the
+    // visit that made it.
+    let proxy = InstanceId::generate();
+    let destination = |backend| Destination {
+        proxy,
+        backend,
+        world: "minecraft:overworld".into(),
+    };
+    let player = atoll_types::PlayerId(Default::default());
+    let subject = Subject {
+        network: f.network,
+        player,
+    };
+    let profile = Profile {
+        name: "Visitor".into(),
+        skin: None,
+    };
+    let login = auth
+        .player_login(subject, profile, destination(InstanceId::generate()))
+        .unwrap();
+    let id = serde_json::from_value(server["id"].clone()).unwrap();
+    let visit = auth.player_transfer(&login, destination(id)).unwrap();
     let at = Timestamp::now();
     let click = |release, sequence, at| {
         json!({
             "instance_id": server["id"], "generation": server["generation"],
-            "player": atoll_types::PlayerId(Default::default()), "menu": atoll_types::ContentId::generate(),
+            "player": player, "arrival": visit.transferred_from(), "menu": atoll_types::ContentId::generate(),
             "page": 0, "slot": 0, "release": release, "sequence": sequence, "at": at,
         })
     };

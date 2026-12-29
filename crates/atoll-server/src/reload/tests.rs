@@ -99,6 +99,7 @@ async fn corrupted_staging_and_lost_capabilities_cannot_replace_the_live_snapsho
             data.clone(),
             capabilities.clone(),
             "en".into(),
+            None,
             runtimes.clone(),
         )
     };
@@ -109,8 +110,8 @@ async fn corrupted_staging_and_lost_capabilities_cannot_replace_the_live_snapsho
     assert!(error.to_string().contains("item build"), "{error:#}");
     assert!(engine.item_registry().is_none());
     fs::write(data.join("items/registry.json"), pack.registry)?;
-    let candidate = Activation::new(&engine, request.clone(), load().await?);
-    let stale = Activation::new(&engine, request.clone(), load().await?);
+    let candidate = Activation::new(&engine, request.clone(), load().await?, false);
+    let stale = Activation::new(&engine, request.clone(), load().await?, false);
     let submit = |mut activation: Activation, caps| {
         let menu = menu.clone();
         engine.commands().try_enqueue_content(move |_| {

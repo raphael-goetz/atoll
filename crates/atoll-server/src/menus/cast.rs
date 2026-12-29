@@ -4,10 +4,15 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Context, Result, anyhow, bail};
-use atoll_content::{ContentId, SoundPlacement, rich_text::Values};
+use atoll_content::{
+    ContentId, SoundPlacement,
+    rich_text::{Kind, Value, Values},
+};
 use atoll_control::DIRECT_CLICK;
 use atoll_kraken::{
-    builtin::{BindingCatalog, Caption, Hologram, Npc, Placement, Problem, Scope},
+    builtin::{
+        BindingCatalog, Caption, DESTINATION_ONLINE, Hologram, Npc, Placement, Problem, Scope,
+    },
     client::View,
 };
 use atoll_node::ArenaMap;
@@ -19,7 +24,7 @@ use atoll_types::{PlayerId, ReleaseId, TemplateId, Timestamp};
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
-use super::{Signal, Source, State, affected, bindings};
+use super::{Signal, Source, State, affected, bindings, same};
 
 /// Blocks per pixel of a text display.
 const PIXEL: f32 = 0.025;
@@ -162,14 +167,19 @@ impl Cast {
             })
     }
 
-    /// Keep the paired entities. A fresh caption request follows the close
-    /// of each old conversation, in the engine's usual event order.
+    /// Keep the paired entities and every conversation with an unchanged NPC.
+    /// A fresh caption request follows the close of each other conversation,
+    /// in the engine's usual event order.
     pub(super) fn replace(&mut self, next: &mut Self, release: ReleaseId) {
+        let (kept, ended) = std::mem::take(&mut self.talks)
+            .into_iter()
+            .partition(|(_, talk)| same(self.npc(talk.npc), next.npc(talk.npc)));
+        self.talks = kept;
+        next.talks = ended;
         std::mem::swap(&mut self.members, &mut next.members);
-        std::mem::swap(&mut self.talks, &mut next.talks);
         std::mem::swap(&mut self.readings, &mut next.readings);
         if let Some(figures) = &self.figures {
-            figures.repin(release);
+            figures.repin(release, |player| self.talks.contains_key(&player));
         }
     }
 
@@ -249,12 +259,38 @@ impl Cast {
         }))
     }
 
+    fn npc(&self, id: ContentId) -> Option<&Npc> {
+        match &self.members.get(&id)?.role {
+            Role::Npc(npc) => Some(npc),
+            Role::Hologram(_) => None,
+        }
+    }
+
     fn figures(&self) -> Result<&Figures> {
         self.figures.as_ref().context("no figures on this server")
     }
 }
 
 impl Role {
+    // Viewer bindings are shared during a refresh, but every sign can
+    // follow a different route in the very same network settings revision.
+    fn bind_destination(&self, values: &mut Values, state: &State, now: Timestamp) {
+        let Self::Hologram(board) = self else { return };
+        let Some(destination) = &board.destination else {
+            return;
+        };
+        let count = state
+            .content
+            .settings
+            .get(&destination.network)
+            .and_then(|settings| settings.routes.get(&destination.route))
+            .and_then(|group| state.network.current(now)?.destination_online.get(group));
+        values.insert(
+            DESTINATION_ONLINE.into(),
+            count.map_or(Value::Unknown(Kind::Int), |n| Value::Int(i64::from(*n))),
+        );
+    }
+
     fn placements(&self) -> &[Placement] {
         match self {
             Self::Npc(npc) => &npc.placements,
@@ -268,6 +304,7 @@ impl Role {
                 Body::Character {
                     skin: npc.skin.as_ref().map(atoll_content::Npc::texture),
                     slim: npc.slim,
+                    follow_viewer: npc.follow_viewer,
                 },
                 npc.view_range,
                 npc.hidden,
@@ -321,8 +358,11 @@ impl State {
                     self.cast.talks.remove(&player);
                 }
             }
-            FigureEvent::Clicked(player, figure, release) => {
-                if release != self.release || !menus.admit(player) {
+            FigureEvent::Clicked(player, figure, release, arrival) => {
+                if release != self.release
+                    || menus.arrival(player) != arrival
+                    || !menus.admit(player)
+                {
                     return Ok(None);
                 }
                 let id = *self
@@ -337,6 +377,7 @@ impl State {
                 };
                 if let Some(action) = action {
                     let source = Source {
+                        arrival,
                         entry: id,
                         page: 0,
                         slot: DIRECT_CLICK,
@@ -348,8 +389,8 @@ impl State {
                     self.talk(menus, player, figure, id, 0)?;
                 }
             }
-            FigureEvent::Answered(player, figure, token, choice) => {
-                if !menus.admit(player) {
+            FigureEvent::Answered(player, figure, token, choice, arrival) => {
+                if menus.arrival(player) != arrival || !menus.admit(player) {
                     return Ok(None);
                 }
                 if self
@@ -380,6 +421,7 @@ impl State {
                     .and_then(|choice| choice.action.clone())
                     .context("reply not bound at this revision")?;
                 let source = Source {
+                    arrival,
                     entry: talk.npc,
                     page: u8::try_from(talk.node)?,
                     slot: u8::try_from(choice)?,
@@ -445,13 +487,15 @@ impl State {
             return Ok(());
         };
         let locale = locale.unwrap_or_else(|| "en".into());
-        let values = bindings(viewer, Timestamp::now(), player, self);
+        let now = Timestamp::now();
+        let mut values = bindings(viewer, now, player, self);
         let member = self
             .cast
             .shown
             .get(&figure)
             .and_then(|id| self.cast.members.get(id))
             .context("figure not in the active release")?;
+        member.role.bind_destination(&mut values, self, now);
         let text = member.caption.render(&locale, &values).map_err(problem);
         // Also after an error, so one bad value is reported once.
         self.cast
@@ -464,6 +508,7 @@ impl State {
     pub(super) fn refresh_cast(&mut self, menus: &Menus) {
         let mut current: HashMap<PlayerId, (String, Values)> = HashMap::new();
         let mut due = Vec::new();
+        let now = Timestamp::now();
         for (key, reading) in &self.cast.readings {
             let (player, figure) = *key;
             if let std::collections::hash_map::Entry::Vacant(entry) = current.entry(player) {
@@ -471,16 +516,19 @@ impl State {
                     continue;
                 };
                 let locale = viewer.locale.clone().unwrap_or_else(|| "en".into());
-                entry.insert((locale, bindings(viewer, Timestamp::now(), player, self)));
+                entry.insert((locale, bindings(viewer, now, player, self)));
             }
             let member = self
                 .cast
                 .shown
                 .get(&figure)
                 .and_then(|id| self.cast.members.get(id));
-            if let (Some((locale, values)), Some(member)) = (current.get(&player), member)
-                && (*locale != reading.locale
-                    || affected(Some(member.caption.uses()), &reading.values, values))
+            let (Some((locale, values)), Some(member)) = (current.get_mut(&player), member) else {
+                continue;
+            };
+            member.role.bind_destination(values, self, now);
+            if *locale != reading.locale
+                || affected(Some(member.caption.uses()), &reading.values, values)
             {
                 due.push((player, figure, locale.clone()));
             }

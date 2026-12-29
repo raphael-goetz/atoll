@@ -1,649 +1,415 @@
-//! Group list and detail: replicas, capacity by state, idle seats, cost and
-//! scaling through a reviewed plan.
-
-use std::collections::BTreeMap;
-
+//! Server directory. Machine readings, servers and waiting places refresh
+//! independently, sharing the same scoped names and assignments.
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, Timestamp};
 use atoll_ui::{
-    Button, ButtonVariant, Card, Choice, DataTable, EmptyKind, EmptyState, Glyph, Modal, ModalKind,
-    NumberField, ReadState, RowAction, Scope, Select, StatTile, Status, StatusPill, TableCell,
-    TableColumn, TableIntent, TableRow, Tag, TagTone, format_number, format_quantity,
+    Alert, AlertTone, Button, ButtonVariant, Choice, Glyph, Modal, ModalKind, NumberField,
+    ReadState, Scope, Select, ShellNavigation, format_number,
+    page::{PageHead, Trouble, Waiting},
 };
 use dioxus::prelude::*;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{ChangeDialog, GroupInfo, Proposal, Replica, failure, read, scaling::Scaling, short};
+use super::{
+    GroupInfo, Proposal, Replica,
+    create::AddServers,
+    failure,
+    summary::{GroupRow, Square, Titles, ordinary, ticks},
+};
 use crate::{
     Route,
-    control::{self, Phase, Policy},
-    live,
-    overview::reading,
+    actions::{Action, use_actions},
+    control::{self, Policy},
+    live, machines, queues,
     workspace::Session,
 };
 
-/// One group with the replicas `instance.list` returned for it.
-#[derive(Clone, PartialEq)]
-pub(crate) struct GroupRow {
-    pub group: GroupInfo,
-    pub replicas: Vec<Replica>,
-    pub desired: u32,
+pub(super) fn allowed(session: &Session, name: &str) -> bool {
+    session.catalog.read().iter().any(|op| op.name == name)
 }
 
-impl GroupRow {
-    pub(crate) fn new(group: GroupInfo, replicas: Vec<Replica>, now: Timestamp) -> Self {
-        let allocated = replicas
-            .iter()
-            .filter(|r| r.running() && r.base.phase == Phase::Allocated)
-            .count() as u32;
-        let desired = group
-            .target
-            .unwrap_or_else(|| control::desired(group.policy, group.manual, allocated, now));
-        Self {
-            group,
-            replicas,
-            desired,
-        }
-    }
-
-    fn running(&self) -> u32 {
-        self.replicas.iter().filter(|r| r.running()).count() as u32
-    }
-
-    /// Free seats on replicas with a current ready report. Unknown when any
-    /// healthy replica lacks a player count.
-    pub(crate) fn idle_seats(&self) -> Option<u64> {
-        let mut total = 0u64;
-        for replica in self
-            .replicas
-            .iter()
-            .filter(|r| r.status() == Status::Healthy)
-        {
-            let used = replica.connections()?;
-            total += u64::from(self.group.capacity.players.saturating_sub(used));
-        }
-        Some(total)
-    }
-
-    fn players(&self) -> Option<u64> {
-        let mut total = 0u64;
-        for replica in self.replicas.iter().filter(|r| !r.base.phase.terminal()) {
-            total += u64::from(replica.connections()?);
-        }
-        Some(total)
-    }
-
-    /// Healthy only when enough replicas report that they accept players.
-    pub(crate) fn status(&self) -> Status {
-        let healthy = self
-            .replicas
-            .iter()
-            .filter(|r| r.status() == Status::Healthy)
-            .count() as u32;
-        let failed = self.replicas.iter().any(|r| r.status() == Status::Failed);
-        if self.desired == 0 && self.replicas.iter().all(|r| !r.active()) {
-            Status::Offline
-        } else if healthy >= self.desired && !failed {
-            Status::Healthy
-        } else if self.replicas.iter().any(|r| r.status() == Status::Starting) {
-            Status::Starting
-        } else {
-            Status::Degraded
-        }
-    }
-
-    /// Lifecycle counts with the shared health rule, e.g. "2 Ready".
-    pub(crate) fn by_state(&self) -> BTreeMap<(Phase, Status), u32> {
-        let mut counts = BTreeMap::new();
-        for replica in &self.replicas {
-            *counts
-                .entry((replica.base.phase, replica.status()))
-                .or_default() += 1;
-        }
-        counts
+#[component]
+pub(super) fn ChooseNetwork() -> Element {
+    let session = use_context::<Session>();
+    rsx! {
+        PageHead { title: "Servers" }
+        p { "Choose a network to see its servers." }
+        Button { label: "Choose network", on_press: session.switch_network }
     }
 }
 
-fn policy(group: &GroupInfo) -> String {
-    let base = match group.policy {
-        Policy::Fixed { replicas } => format!(
-            "Fixed · {}",
-            format_quantity(replicas as usize, "replica", "replicas")
-        ),
-        Policy::ReadyBuffer { ready, max } => format!(
-            "Ready buffer · {} idle, at most {}",
-            format_number(ready),
-            format_number(max)
-        ),
-    };
-    match group.manual {
-        Some(manual) if manual.expires_at > Timestamp::now() => format!(
-            "{base} · override {} until {}",
-            format_number(manual.replicas),
-            manual.expires_at
-        ),
-        _ => base,
+#[component]
+pub(super) fn MissingAccess() -> Element {
+    rsx! {
+        PageHead { title: "Servers" }
+        p { "Ask an administrator for permission to see servers on this network." }
     }
 }
 
-fn map<T, U>(state: &ReadState<T>, f: impl FnOnce(&T) -> U) -> ReadState<U> {
-    match state {
-        ReadState::Loading => ReadState::Loading,
-        ReadState::Empty => ReadState::Empty,
-        ReadState::Ready(data) => ReadState::Ready(f(data)),
-        ReadState::Stale { data, last_updated } => ReadState::Stale {
-            data: f(data),
-            last_updated: last_updated.clone(),
-        },
-        ReadState::Failed { message } => ReadState::Failed {
-            message: message.clone(),
-        },
+#[component]
+pub(crate) fn ServerLink(label: String, href: String) -> Element {
+    let navigate = try_consume_context::<ShellNavigation>();
+    rsx! {
+        a { class: "servers-name", href: href.clone(),
+            onclick: move |event| {
+                if event.default_action_enabled() && event.modifiers().is_empty()
+                    && event.trigger_button() == Some(dioxus_elements::input_data::MouseButton::Primary)
+                    && let Some(ShellNavigation(go)) = navigate {
+                    event.prevent_default();
+                    go.call(href.clone());
+                }
+            },
+            "{label}"
+        }
     }
 }
-
-fn optional(value: Option<u64>) -> String {
-    value.map_or_else(|| "—".into(), format_number)
-}
-
-async fn load_rows(client: &Client, network: NetworkId) -> Result<Vec<GroupRow>, ApiError> {
+async fn load_rows(
+    client: &Client,
+    network: NetworkId,
+    games: bool,
+    titles: &mut Titles,
+) -> Result<Vec<GroupRow>, ApiError> {
     let input = json!({"network_id": network});
     let groups = control::list::<GroupInfo>(client, "group.list", input.clone()).await?;
-    let mut replicas = control::list::<Replica>(client, "instance.list", input).await?;
+    let names = titles
+        .get(
+            client,
+            groups.iter().filter(|_| games).map(|g| g.name.as_str()),
+        )
+        .await?;
+    let mut replicas = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for replica in control::list::<Replica>(client, "instance.list", input).await? {
+        replicas
+            .entry(replica.base.group_id)
+            .or_default()
+            .push(replica);
+    }
     let now = Timestamp::now();
     let mut rows: Vec<_> = groups
         .into_iter()
         .map(|group| {
-            let own = replicas
-                .extract_if(.., |r| r.base.group_id == group.id)
-                .collect();
-            GroupRow::new(group, own, now)
+            let own = replicas.remove(&group.id).unwrap_or_default();
+            GroupRow::new(group, own, now).named(names)
         })
         .collect();
     rows.sort_by(|a, b| a.group.name.cmp(&b.group.name));
     Ok(rows)
 }
 
-fn stale<T>(previous: ReadState<T>, updated: &str, message: String) -> ReadState<T> {
-    match previous {
-        ReadState::Ready(data) | ReadState::Stale { data, .. } => ReadState::Stale {
-            data,
-            last_updated: updated.to_owned(),
-        },
-        _ => ReadState::Failed { message },
-    }
-}
-
-fn allowed(session: &Session, name: &str) -> bool {
-    session.catalog.read().iter().any(|op| op.name == name)
-}
-
-#[component]
-fn ChooseNetwork() -> Element {
-    let session = use_context::<Session>();
-    rsx! {
-        Card { title: "Server groups",
-            EmptyState { kind: EmptyKind::FirstUse, title: "Choose a network", compact: true,
-                guidance: "Server groups belong to one network. Choose it to see groups, instances and logs.",
-                action: rsx! { Button { label: "Choose network", icon: Glyph::Servers, on_press: session.switch_network } } }
-        }
-    }
-}
-
-#[component]
-fn MissingAccess() -> Element {
-    rsx! {
-        Card { title: "Server groups",
-            EmptyState { title: "Network read access required", kind: EmptyKind::MissingAccess, compact: true,
-                guidance: "Ask an administrator for network read access to see groups and instances." }
-        }
-    }
-}
-
-/// `/groups`: every group of the selected network.
 #[component]
 pub(crate) fn GroupsScreen() -> Element {
     let session = use_context::<Session>();
+    let games = use_memo(move || allowed(&session, "game.get"))();
     let Some(network) = session.network else {
         return rsx! { ChooseNetwork {} };
     };
     if !allowed(&session, "group.list") || !allowed(&session, "instance.list") {
+        if queues::available(&session.catalog.read()) {
+            return rsx! { OnlyWaiting { network } };
+        }
         return rsx! { MissingAccess {} };
     }
-    let client = session.client;
-    let expired = session.expired;
-    let mut rows = use_signal(|| ReadState::<Vec<GroupRow>>::Loading);
-    let mut updated = use_signal(String::new);
-    use_future(move || async move {
-        loop {
-            match load_rows(&client(), network).await {
-                Err(error) if error.code == ErrorCode::Unauthorized => {
-                    expired.call(());
-                    return;
-                }
-                Ok(data) => {
-                    updated.set(live::now());
-                    rows.set(if data.is_empty() {
-                        ReadState::Empty
-                    } else {
-                        ReadState::Ready(data)
-                    });
-                }
-                Err(error) => {
-                    let previous = rows.peek().clone();
-                    rows.set(stale(previous, &updated.peek(), failure(&error)));
-                }
-            }
-            live::wait(5_000).await;
-        }
-    });
+    rsx! { Directory { key: "{network}-{games}", network, games } }
+}
+
+/// The address of the only machine: the servers with its panel open.
+#[component]
+pub(crate) fn ServersBeside(network: NetworkId) -> Element {
+    let session = use_context::<Session>();
+    let games = use_memo(move || allowed(&session, "game.get"))();
+    rsx! { Directory { key: "{network}-{games}", network, games, address: true } }
+}
+
+#[component]
+fn OnlyWaiting(network: NetworkId) -> Element {
+    let rules = use_signal(|| false);
     rsx! {
-        GroupsPanel { network, rows: rows(), can_create: allowed(&session, "group.create") }
+        PageHead { title:"Servers", actions: rsx! { queues::RulesMenu { rules } } }
+        queues::WaitingPlayers { network, names:std::collections::BTreeMap::new(), rules }
     }
 }
 
-/// Presentational group list.
+#[component]
+fn Directory(network: NetworkId, games: bool, #[props(default)] address: bool) -> Element {
+    let session = use_context::<Session>();
+    let client = session.client;
+    let expired = session.expired;
+    let mut rows = use_signal(live::Kept::default);
+    let mut refresh = use_future(move || async move {
+        let mut titles = Titles::default();
+        loop {
+            live::wait_until_visible().await;
+            let result = load_rows(&client(), network, games, &mut titles).await;
+            let unauthorized = matches!(&result, Err(e) if e.code==ErrorCode::Unauthorized);
+            rows.write().update(result);
+            if unauthorized {
+                expired.call(());
+                return;
+            }
+            live::interval().await;
+        }
+    });
+    let mut rules = use_signal(|| false);
+    let mut computer = use_signal(|| address);
+    let navigator = use_navigator();
+    let mut adding = use_signal(|| false);
+    let mut restart = use_signal(|| None::<GroupId>);
+    let create = allowed(&session, "group.create")
+        && allowed(&session, "template.list")
+        && allowed(&session, "environment.list");
+    let estimate = ["node.list", "network.list"]
+        .iter()
+        .all(|op| allowed(&session, op));
+    let snapshot = rows.read();
+    let data = snapshot.value.as_deref();
+    let state = directory_state(&snapshot);
+    let open = use_callback(move |()| adding.set(true));
+    let can_restart = [
+        "group.get",
+        "template.list",
+        "template.publish",
+        "group.rollout.begin",
+    ]
+    .iter()
+    .all(|op| allowed(&session, op));
+    let restarting = data.filter(|_| can_restart).and_then(|rows| {
+        rows.iter()
+            .find(|row| Some(row.group.id) == restart() && restartable(row))
+    });
+    let fresh = data.is_some() && snapshot.error.is_none();
+    let idle = fresh && !adding() && restart().is_none();
+    use_actions(if create && idle {
+        vec![Action::callback(
+            "Add servers",
+            "New server",
+            Glyph::Plus,
+            open,
+        )]
+    } else {
+        Vec::new()
+    });
+    rsx! {
+        PageHead { title: "Servers",
+            actions: rsx! {
+                if create {
+                    Button { id: "add-servers", label: "Add servers", variant: ButtonVariant::Game,
+                        icon: Glyph::Plus, disabled: !fresh, on_press: move |_| adding.set(true) }
+                }
+                queues::RulesMenu { rules }
+            }
+        }
+        if can_restart && idle && let Some(data) = data {
+            for row in data.iter().filter(|row| restartable(row)) {
+                RestartAction { key: "{row.group.id}", id:row.group.id, name:row.group.name.clone(),
+                    on_open:move |id| restart.set(Some(id)) }
+            }
+        }
+        if let Some(at) = snapshot.stale_since() {
+            live::RefreshNotice {last_success:at,on_retry:move |_|refresh.restart()}
+        }
+        div { class: "servers-work",
+            div { class: "servers-main servers-list",
+                if estimate && let Some(data) = data {
+                    machines::Room { network, on_machine: move |()| { rules.set(false); computer.set(true); },
+                        reservations: data.iter().flat_map(|row| row.replicas.iter().filter_map(|copy| machines::Reservation::new(copy, row.group.template_id))).collect::<Vec<_>>(),
+                        upgrading: data.iter().any(|row| row.group.rollout.as_ref().is_some_and(|r| r.strategy == "in_place" && r.pending())) }
+                }
+                GroupsPanel { network, rows: state.clone(), on_retry: move |_| refresh.restart() }
+                if !matches!(state, ReadState::Loading) && queues::available(&session.catalog.read()) {
+                    queues::WaitingPlayers { network, rules,
+                        names:data.unwrap_or_default().iter().map(|row|(row.group.id,row.group.name.clone())).collect::<std::collections::BTreeMap<_,_>>() }
+                }
+            }
+            // One panel at a time. The rules for waiting open from the menu.
+            if estimate && computer() && !rules() {
+                machines::ComputerPanel { network, on_close: move |()| {
+                    computer.set(false);
+                    if address { navigator.replace(Route::groups(Some(network))); }
+                } }
+            }
+        }
+        if adding() && create && !matches!(state, ReadState::Failed { .. }) {
+            AddServers { network, fresh, names: data.unwrap_or_default().iter().map(|row| row.key.clone()).collect::<Vec<_>>(),
+                on_cancel: move |_| adding.set(false), on_created: move |_| { adding.set(false); refresh.restart(); } }
+        }
+        if restart().is_some() {
+            if let Some(row) = restarting {
+                super::versions::VersionDialog { network,row:row.clone(),restart:true,
+                    connected:fresh && session.connected(),on_cancel:move |_|restart.set(None),
+                    on_applied:move |_| {restart.set(None);refresh.restart();} }
+            } else {
+                Modal { id:"restart-unavailable",title:"Restart unavailable", on_dismiss:move |_|restart.set(None),
+                    p { "The server or your access changed. Check the list again." } }
+            }
+        }
+    }
+}
+
+pub(super) fn restartable(row: &GroupRow) -> bool {
+    row.replicas.iter().any(Replica::running)
+        && !row
+            .group
+            .rollout
+            .as_ref()
+            .is_some_and(|update| update.pending())
+}
+
+// The frame owns "Open" search results. Keep only the workflow here so
+// choosing Restart opens the same review as the server page.
+#[component]
+fn RestartAction(id: GroupId, name: String, on_open: EventHandler<GroupId>) -> Element {
+    let restart = use_callback(move |()| on_open.call(id));
+    use_actions(vec![Action::callback(
+        format!("Restart {name}"),
+        "Server",
+        Glyph::Retry,
+        restart,
+    )]);
+    rsx! {}
+}
+
+pub(super) fn release_warning(group: &GroupInfo) -> Element {
+    let Some(blocked) = group.content.as_ref().and_then(|c| c.blocked.as_ref()) else {
+        return rsx! {};
+    };
+    let title = if blocked.retrying {
+        format!(
+            "{} cannot load the new version yet. Atoll will try again.",
+            group.name
+        )
+    } else {
+        format!("{} cannot load the new version.", group.name)
+    };
+    rsx! { Alert { tone: AlertTone::Warning, title, body: blocked.message.clone() } }
+}
+
+fn preferred_sort() -> (usize, bool) {
+    let saved = atoll_ui::preferences::read("sort", "servers")
+        .filter(|n| *n < 10)
+        .unwrap_or_default();
+    (saved / 2, saved % 2 == 1)
+}
+
+fn sort_by(mut sorting: Signal<(usize, bool)>, index: usize) {
+    let (column, reverse) = sorting();
+    let choice = (index, column == index && !reverse);
+    sorting.set(choice);
+    atoll_ui::preferences::write("sort", "servers", index * 2 + usize::from(choice.1));
+}
+
+// A confirmed empty list is still a usable answer while offline.
+pub(super) fn directory_state(rows: &live::Kept<Vec<GroupRow>>) -> ReadState<Vec<GroupRow>> {
+    match (&rows.value, &rows.error) {
+        (Some(data), _) if data.is_empty() => ReadState::Empty,
+        (Some(data), _) => ReadState::Ready(data.clone()),
+        (_, Some(error)) => ReadState::Failed {
+            message: failure(error),
+        },
+        _ => ReadState::Loading,
+    }
+}
+
 #[component]
 pub(crate) fn GroupsPanel(
     network: NetworkId,
     rows: ReadState<Vec<GroupRow>>,
-    can_create: bool,
+    on_retry: EventHandler<()>,
 ) -> Element {
+    let sorting = use_signal(preferred_sort);
     let data = match &rows {
-        ReadState::Ready(data) | ReadState::Stale { data, .. } => data.as_slice(),
-        _ => &[],
-    };
-    let running: u64 = data.iter().map(|r| u64::from(r.running())).sum();
-    let desired: u64 = data.iter().map(|r| u64::from(r.desired)).sum();
-    let players = data
-        .iter()
-        .map(GroupRow::players)
-        .sum::<Option<u64>>()
-        .filter(|_| !data.is_empty());
-    let idle = data
-        .iter()
-        .map(GroupRow::idle_seats)
-        .sum::<Option<u64>>()
-        .filter(|_| !data.is_empty());
-    let table = map(&rows, |data| {
-        data.iter()
-            .map(|row| TableRow {
-                id: row.group.id.to_string(),
-                label: row.group.name.clone(),
-                href: Route::group(Some(network), row.group.id).to_string(),
-                cells: vec![
-                    TableCell::Status(row.status()),
-                    TableCell::Text(row.group.environment.clone()),
-                    TableCell::Text(format!("Revision {}", row.group.revision)),
-                    TableCell::Number(
-                        f64::from(row.running()),
-                        format!("{} / {}", row.running(), row.desired),
-                    ),
-                    row.players().map_or(TableCell::Unavailable, |n| {
-                        TableCell::Number(n as f64, n.to_string())
-                    }),
-                    row.idle_seats().map_or(TableCell::Unavailable, |n| {
-                        TableCell::Number(n as f64, n.to_string())
-                    }),
-                ],
-                selected: false,
-                actions: vec![],
-            })
-            .collect::<Vec<_>>()
-    });
-    let column = |label: &str, numeric: bool, secondary: bool| TableColumn {
-        label: label.into(),
-        numeric,
-        secondary,
-    };
-    rsx! {
-        div { class: "ui-stack",
-            div { class: "studio-metrics", role: "group", aria_label: "Group totals",
-                StatTile { label: "Running servers", reading: reading(format!("{} / {}", format_number(running), format_number(desired)), "Running of desired replicas") }
-                StatTile { label: "Players online", reading: reading(optional(players), "A dash means no complete count") }
-                StatTile { label: "Idle seats", reading: reading(optional(idle), "Free seats on healthy replicas") }
-            }
-            DataTable {
-                id: "server-groups", title: "Server groups", primary: "Group", shell_links: true,
-                columns: vec![
-                    column("State", false, false),
-                    column("Environment", false, true),
-                    column("Template", false, true),
-                    column("Running / desired", true, false),
-                    column("Players", true, true),
-                    column("Idle seats", true, true),
-                ],
-                rows: table, on_intent: |_| {},
-                empty: rsx! {
-                    EmptyState { title: "No server groups yet", kind: EmptyKind::FirstUse, compact: true,
-                        guidance: "Add a server group to run and scale instances here.",
-                        action: rsx! {
-                            if can_create {
-                                Button { label: "Create group", icon: Glyph::Plus, variant: ButtonVariant::Game, shell_link: true,
-                                    href: Route::operations(Some(network), "group.create".into()).to_string() }
-                            }
-                        }
-                    }
-                },
-            }
-        }
-    }
-}
-
-/// Retained template names. Only the name is shown.
-#[derive(Clone, Deserialize)]
-struct Template {
-    id: atoll_types::TemplateId,
-    name: String,
-}
-
-#[derive(Clone, PartialEq)]
-pub(crate) struct Detail {
-    pub row: GroupRow,
-    pub template: Option<String>,
-    /// Demand and cost from the read-only scaling plan.
-    pub(super) scaling: Option<Scaling>,
-}
-
-async fn load_detail(
-    client: &Client,
-    network: NetworkId,
-    group: GroupId,
-    estimate: bool,
-    templates: bool,
-) -> Result<Detail, ApiError> {
-    let input = json!({"network_id": network, "group_id": group});
-    let mut info = read::<GroupInfo>(client, "group.get", &input).await?;
-    let replicas = control::list::<Replica>(client, "instance.list", input.clone()).await?;
-    let template = if templates {
-        control::list::<Template>(client, "template.list", json!({"network_id": network}))
-            .await
-            .ok()
-            .and_then(|list| list.into_iter().find(|t| t.id == info.template_id))
-            .map(|t| t.name)
-    } else {
-        None
-    };
-    let scaling = if estimate {
-        let view = read::<Scaling>(client, "group.scaling.plan", &input).await?;
-        info.target = Some(view.plan.target);
-        Some(view)
-    } else {
-        None
-    };
-    Ok(Detail {
-        row: GroupRow::new(info, replicas, Timestamp::now()),
-        template,
-        scaling,
-    })
-}
-
-/// `/groups/:group`: one group, its replicas and scaling.
-#[component]
-pub(crate) fn GroupScreen(group: String) -> Element {
-    let session = use_context::<Session>();
-    let Some(network) = session.network else {
-        return rsx! { ChooseNetwork {} };
-    };
-    let Ok(group_id) = group.parse::<GroupId>() else {
-        return rsx! {
-            EmptyState { title: "Unknown group ID", kind: EmptyKind::Unavailable,
-                guidance: "Check the link or open the group list.",
-                action: rsx! { Button { label: "Open server groups", shell_link: true, href: Route::groups(Some(network)).to_string() } } }
-        };
-    };
-    if !allowed(&session, "group.get") || !allowed(&session, "instance.list") {
-        return rsx! { MissingAccess {} };
-    }
-    let estimate = allowed(&session, "group.scaling.plan");
-    let templates = allowed(&session, "template.list");
-    // Discard the previous projection and stop its poller on a scope or grant change.
-    rsx! { GroupDetail { key: "{network}/{group_id}/{estimate}/{templates}", network, group_id, estimate, templates } }
-}
-
-#[component]
-fn GroupDetail(network: NetworkId, group_id: GroupId, estimate: bool, templates: bool) -> Element {
-    let session = use_context::<Session>();
-    let client = session.client;
-    let expired = session.expired;
-    let mut detail = use_signal(|| ReadState::<Detail>::Loading);
-    let mut updated = use_signal(String::new);
-    let mut refresh = use_future(move || async move {
-        loop {
-            match load_detail(&client(), network, group_id, estimate, templates).await {
-                Err(error) if error.code == ErrorCode::Unauthorized => {
-                    expired.call(());
-                    return;
-                }
-                Ok(data) => {
-                    updated.set(live::now());
-                    detail.set(ReadState::Ready(data));
-                }
-                Err(error) if matches!(error.code, ErrorCode::Forbidden | ErrorCode::NotFound) => {
-                    detail.set(ReadState::Failed {
-                        message: failure(&error),
-                    });
-                }
-                Err(error) => {
-                    let previous = detail.peek().clone();
-                    detail.set(stale(previous, &updated.peek(), failure(&error)));
-                }
-            }
-            live::wait(5_000).await;
-        }
-    });
-    let mut change = use_signal(|| None::<Proposal>);
-    let mut scaling = use_signal(|| false);
-    let connected = session.connected();
-    let scope = move |target: String| Scope {
-        network: network.to_string(),
-        environment: match &*detail.read() {
-            ReadState::Ready(d) | ReadState::Stale { data: d, .. } => {
-                d.row.group.environment.clone()
-            }
-            _ => String::new(),
-        },
-        target,
-    };
-    let can_scale = allowed(&session, "group.scale");
-    let can_drain = allowed(&session, "instance.drain");
-    let can_stop = allowed(&session, "instance.stop");
-    let on_action = move |(instance, action): (String, String)| {
-        let (ReadState::Ready(data) | ReadState::Stale { data, .. }) = &*detail.peek() else {
-            return;
-        };
-        let Some(replica) = data
-            .row
-            .replicas
-            .iter()
-            .find(|r| r.base.id.to_string() == instance)
-        else {
-            return;
-        };
-        let stop = action == "stop";
-        change.set(Some(Proposal {
-            title: format!(
-                "{} instance {}",
-                if stop { "Stop" } else { "Drain" },
-                replica.short()
-            ),
-            operation: if stop {
-                "instance.stop"
-            } else {
-                "instance.drain"
-            },
-            input: json!({"network_id": network, "group_id": group_id,
-                "instance_id": replica.base.id, "generation": replica.generation}),
-            scope: scope(format!("{} · {}", data.row.group.name, replica.short())),
-            destructive: stop,
-        }));
-    };
-    let scale_target = match &*detail.read() {
-        ReadState::Ready(d) | ReadState::Stale { data: d, .. } => Some(d.row.clone()),
-        _ => None,
-    };
-    rsx! {
-        GroupPanel { network, detail: detail(), can_scale, can_drain, can_stop,
-            on_scale: move |_| scaling.set(true), on_action }
-        if scaling() && let Some(row) = scale_target {
-            ScaleDialog { network, row: row.clone(), on_dismiss: move |_| scaling.set(false),
-                on_review: move |proposal| { scaling.set(false); change.set(Some(proposal)); },
-                scope: scope(row.group.name.clone()) }
-        }
-        if let Some(proposal) = change() {
-            ChangeDialog { client, proposal, connected,
-                on_close: move |_| change.set(None),
-                on_applied: move |_| refresh.restart() }
-        }
-    }
-}
-
-fn capacity(row: &GroupRow) -> Element {
-    rsx! {
-        div { class: "ui-row", role: "group", aria_label: "Capacity by state",
-            if row.replicas.is_empty() { span { class: "ui-caption", "No instances" } }
-            for ((phase, status), count) in row.by_state() {
-                StatusPill { key: "{phase:?}-{status:?}", status,
-                    label: control::state_label(format!("{} {phase:?}", format_number(count)), phase, status) }
-            }
-        }
-    }
-}
-
-/// Presentational group detail.
-#[component]
-pub(crate) fn GroupPanel(
-    network: NetworkId,
-    detail: ReadState<Detail>,
-    can_scale: bool,
-    can_drain: bool,
-    can_stop: bool,
-    on_scale: EventHandler<()>,
-    on_action: EventHandler<(String, String)>,
-) -> Element {
-    let (data, stamp) = match &detail {
-        ReadState::Ready(data) => (data, None),
-        ReadState::Stale { data, last_updated } => (data, Some(last_updated.clone())),
-        ReadState::Loading => {
-            return rsx! { Card { title: "Server group", div { aria_busy: "true", atoll_ui::Skeleton {} atoll_ui::Skeleton {} } } };
-        }
-        ReadState::Empty => return rsx! { MissingAccess {} },
+        ReadState::Ready(data) | ReadState::Stale { data, .. } => data,
+        ReadState::Loading => return rsx! { Waiting { what: "Servers" } },
+        ReadState::Empty => return rsx! { p { "Add a server to give players a place to join." } },
         ReadState::Failed { message } => {
             return rsx! {
-                Card { title: "Server group",
-                    atoll_ui::Alert { tone: atoll_ui::AlertTone::Danger, title: "Server group unavailable", body: message.clone() }
-                    Button { label: "Open server groups", shell_link: true, href: Route::groups(Some(network)).to_string() }
-                }
+                Trouble { title: "Couldn’t load servers", body: message.clone(), on_retry }
             };
         }
     };
-    let row = &data.row;
-    let group = &row.group;
-    let template = data
-        .template
-        .clone()
-        .unwrap_or_else(|| short(&group.template_id.to_string()));
-    let cost = data.scaling.as_ref().map(Scaling::cost);
-    let replicas = row
-        .replicas
+    let mut order = data.iter().collect::<Vec<_>>();
+    let show_speed = data
         .iter()
-        .map(|replica| {
-            let mut actions = vec![];
-            if replica.active() {
-                if can_drain {
-                    actions.push(RowAction {
-                        id: "drain".into(),
-                        label: "Drain".into(),
-                    });
-                }
-                if can_stop {
-                    actions.push(RowAction {
-                        id: "stop".into(),
-                        label: "Stop".into(),
-                    });
-                }
-            }
-            TableRow {
-                id: replica.base.id.to_string(),
-                label: replica.short(),
-                href: Route::instance(Some(network), group.id, replica.base.id, None, None, None)
-                    .to_string(),
-                cells: vec![
-                    TableCell::Status(replica.status()),
-                    TableCell::Text(format!("{:?}", replica.base.phase)),
-                    TableCell::Number(replica.generation as f64, replica.generation.to_string()),
-                    replica.connections().map_or(TableCell::Unavailable, |n| {
-                        TableCell::Number(f64::from(n), n.to_string())
-                    }),
-                    TableCell::Text(short(&replica.node_id.to_string())),
-                ],
-                selected: false,
-                actions,
-            }
-        })
-        .collect::<Vec<_>>();
-    let rows = if replicas.is_empty() {
-        ReadState::Empty
+        .any(|row| row.speed().is_some_and(|rate| rate <= 19_000));
+    let show_count = data.iter().any(|row| row.running() != 1);
+    // Ordinary states are the square beside the name. A column of words
+    // stands only while one of the servers has something to say.
+    let show_state = data.iter().any(|row| !ordinary(row.state().0));
+    let visible = |column| match column {
+        1 => show_state,
+        3 => show_speed,
+        4 => show_count,
+        _ => true,
+    };
+    let (column, reverse) = if visible(sorting().0) {
+        sorting()
     } else {
-        ReadState::Ready(replicas)
+        (0, false)
     };
-    let column = |label: &str, numeric: bool, secondary: bool| TableColumn {
-        label: label.into(),
-        numeric,
-        secondary,
-    };
+    order.sort_by(|a, b| {
+        let cmp = match column {
+            1 => a.state().1.cmp(b.state().1),
+            2 => a.players().cmp(&b.players()),
+            3 => a.speed().cmp(&b.speed()),
+            4 => a.running().cmp(&b.running()),
+            _ => a.group.name.cmp(&b.group.name),
+        };
+        if reverse { cmp.reverse() } else { cmp }
+    });
     rsx! {
-        Card { title: "{group.name}", last_updated: stamp,
-            tag: rsx! { Tag { label: group.kind.clone().unwrap_or_else(|| "group".into()), tone: TagTone::Blue } },
-            action: rsx! {
-                div { class: "ui-row",
-                    span { role: "status", StatusPill { status: row.status() } }
-                    if can_scale {
-                        Button { label: "Scale", icon: Glyph::Servers, variant: ButtonVariant::Primary,
-                            on_press: move |_| on_scale.call(()) }
+        for row in data { {release_warning(&row.group)} }
+        div { class: "servers-scroll", role: "region", aria_label: "Servers", tabindex: "0",
+            table { class: "servers-table servers-directory", aria_label: "Servers",
+                thead { tr {
+                    for (index, label) in ["Name", "State", "Players", "Speed", "Running"].into_iter().enumerate().filter(|(index,_)|visible(*index)) {
+                        th { scope: "col", class: if index > 1 { "servers-number" },
+                            aria_sort: if column != index { "none" } else if reverse { "descending" } else { "ascending" },
+                            button { r#type: "button", onclick: move |_| sort_by(sorting,index), "{label}" }
+                        }
+                    }
+                } }
+                tbody {
+                    for row in order {
+                        {server_row(network, row, show_state, show_speed, show_count)}
                     }
                 }
-            },
-            div { class: "ui-stack",
-                atoll_ui::KeyValue { items: vec![
-                    ("Environment".into(), group.environment.clone()),
-                    ("Template".into(), format!("{template} · revision {}", group.revision)),
-                    ("Policy".into(), policy(group)),
-                    ("Seats per replica".into(), format_number(group.capacity.players)),
-                ] }
-                div { class: "studio-metrics", role: "group", aria_label: "Group capacity",
-                    StatTile { label: "Running / desired", reading: reading(format!("{} / {}", format_number(row.running()), format_number(row.desired)), "Replicas the planner counts") }
-                    StatTile { label: "Idle capacity", reading: reading(optional(row.idle_seats()), "Free seats on healthy replicas") }
-                    StatTile { label: "Estimated cost",
-                        reading: match &cost {
-                            Some(cost) => reading(cost.clone(), "Incremental monthly cost on current hosts"),
-                            None => atoll_ui::Reading::Unavailable { last_updated: "no estimate".into() },
-                        } }
-                }
-                if let Some(policy) = &group.placement { {policy.render()} }
-                if let Some(view) = &data.scaling { {view.render()} }
-                {capacity(row)}
             }
-        }
-        DataTable {
-            id: "group-instances", title: "Instances", primary: "Instance", shell_links: true,
-            columns: vec![
-                column("State", false, false),
-                column("Phase", false, true),
-                column("Generation", true, true),
-                column("Players", true, false),
-                column("Node", false, true),
-            ],
-            rows,
-            on_intent: move |intent| if let TableIntent::Action { row, action } = intent { on_action.call((row, action)); },
-            empty: rsx! {
-                EmptyState { title: "No instances", kind: EmptyKind::FirstUse, compact: true,
-                    guidance: if can_scale { "Scale the group to start replicas." } else { "Replicas appear here once the group is scaled." } }
-            },
         }
     }
 }
 
+fn server_row(
+    network: NetworkId,
+    row: &GroupRow,
+    show_state: bool,
+    show_speed: bool,
+    show_count: bool,
+) -> Element {
+    let (mood, text) = row.state();
+    let quiet = ordinary(mood);
+    let running = row.running();
+    let speed = row.speed();
+    rsx! {
+        tr { key: "{row.group.id}",
+            th { scope: "row",
+                Square { mood, text, spoken: !quiet }
+                ServerLink { label: row.group.name.clone(), href: Route::group(Some(network), row.group.id).to_string() }
+                if let Some(kind) = row.tag() { span { class: "servers-kind", " {kind}" } }
+            }
+            if show_state { td { class: "servers-state", if !quiet { "{text}" } } }
+            td { class: "servers-number", "data-label": "Players", "{row.occupancy()}" }
+            if show_speed {
+                td { class: "servers-number", "data-label": "Speed",
+                    if let Some(rate) = speed.filter(|rate| *rate <= 19_000) { "{ticks(rate)} of 20 ticks" }
+                }
+            }
+            if show_count {
+                td { class: "servers-number", "data-label": "Running",
+                    if running == row.desired { "{running}" } else { "{running} of {row.desired}" }
+                }
+            }
+        }
+    }
+}
 pub(super) fn scale_input(
     network: NetworkId,
     group: &GroupInfo,
@@ -665,6 +431,7 @@ pub(crate) fn ScaleDialog(
     network: NetworkId,
     row: GroupRow,
     scope: Scope,
+    enabled: bool,
     on_dismiss: EventHandler<()>,
     on_review: EventHandler<Proposal>,
 ) -> Element {
@@ -689,7 +456,7 @@ pub(crate) fn ScaleDialog(
             Timestamp::now(),
         );
         on_review.call(Proposal {
-            title: format!("Scale {} to {count}", group.name),
+            title: format!("Set {} to {count}", group.name),
             operation: "group.scale",
             input,
             scope: scope.clone(),
@@ -697,17 +464,17 @@ pub(crate) fn ScaleDialog(
         });
     };
     rsx! {
-        Modal { id: "group-scale", title: "Scale {row.group.name}", kind: ModalKind::Form, on_dismiss,
+        Modal { id: "group-scale", title: "Change how many · {row.group.name}", kind: ModalKind::Form, on_dismiss,
             actions: rsx! {
-                Button { label: "Review plan", variant: ButtonVariant::Primary, disabled: parsed.is_none(), on_press: submit }
+                Button { label: "What will happen", variant: ButtonVariant::Primary, disabled: !enabled || parsed.is_none(), on_press: submit }
             },
             div { class: "ui-stack",
-                p { "Currently {format_number(row.running())} running of {format_number(row.desired)} desired. Nothing changes until you review and confirm the plan." }
-                NumberField { id: "group-scale-replicas", label: "Desired replicas", value: replicas(), max: limit as i32,
+                p { "{format_number(row.running())} of {format_number(row.desired)} running. Atoll will show what changes before you confirm." }
+                NumberField { id: "group-scale-replicas", label: "How many should run?", value: replicas(), max: limit as i32,
                     error, on_edit: move |value| replicas.set(value) }
                 if buffer {
-                    Select { id: "group-scale-expiry", label: "Override for", value: hours(),
-                        hint: "Ready-buffer groups return to their policy when the override expires.",
+                    Select { id: "group-scale-expiry", label: "Keep this number for", value: hours(),
+                        hint: "Atoll returns to the usual rules after this time.",
                         options: vec![Choice::new("1", "1 hour"), Choice::new("4", "4 hours"), Choice::new("24", "24 hours")],
                         on_select: move |value| hours.set(value) }
                 }

@@ -7,12 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use atoll_control::MenuTransfer;
 use atoll_routing::{
     Purpose, RouteRequest,
     seats::{Claim, Member, RequestId},
 };
 use atoll_types::{
-    InstanceId, PlayerId,
+    GroupId, InstanceId, PlayerId,
     moderation::Check,
     players::{PlayerRef, SessionEpoch},
     social::{MoveOutcome, MoveRequest, MoveTarget},
@@ -27,7 +28,7 @@ use crate::{
     Backend, Profile, ProxyError,
     sanctions::social::{Notification, Recipient},
 };
-use atoll_auth::players::game::Follow;
+use atoll_auth::players::{game::Follow, play::OpenGames};
 
 mod drain;
 
@@ -73,6 +74,7 @@ struct Guard {
     players: ResolvedPlayers,
     resolve: Arc<MoveResolver>,
     destination: Option<Arc<Claim>>,
+    room: Option<GroupId>,
 }
 
 #[derive(Clone, Copy)]
@@ -97,6 +99,11 @@ pub(crate) struct Request {
 }
 
 impl Request {
+    /// Only a menu move authorized for this exact group can select a room.
+    pub(crate) fn room(&self) -> Option<GroupId> {
+        self.guard.as_ref()?.room
+    }
+
     /// Keep the routing purpose and the sanction check tied to the same move.
     pub(crate) fn apply(&self, route: &mut RouteRequest) -> Check {
         route.instance.clone_from(&self.instance);
@@ -112,9 +119,24 @@ impl Request {
             Check::Follow => Purpose::Follow,
             Check::PartyMove => Purpose::PartyMove,
             Check::QuickJoin => Purpose::QuickJoin,
+            Check::Fallback => {
+                // The same choice as for a player whose server closed.
+                *route = route.fallback();
+                Purpose::Fallback
+            }
             _ => Purpose::StaffMove,
         };
         action
+    }
+
+    /// Whether this is the player's own `/lobby`.
+    pub(crate) fn seeks_lobby(&self) -> bool {
+        self.action == Check::Fallback
+    }
+
+    /// Whether the player asked for this move and still waits for an answer.
+    pub(crate) fn asked(&self) -> bool {
+        self.room().is_some() || self.seeks_lobby()
     }
 
     /// Whether the player moves only because their server is being replaced.
@@ -124,14 +146,17 @@ impl Request {
 
     /// Allow the avoided replicas after a refusal that waiting may not change.
     /// Returns whether another attempt makes sense. An unavailable destination
-    /// is worth waiting for. `Restricted` can also mean that access cannot be
+    /// is worth waiting for. `Unverified` means that access cannot be
     /// verified now. If that ends between the two attempts, the player may go
     /// to an old lobby and move once more.
     pub(crate) fn widen(&mut self, refusal: &ProxyError) -> bool {
         if self.avoid.is_empty()
             || !matches!(
                 refusal,
-                ProxyError::Full | ProxyError::Denied | ProxyError::Restricted(_)
+                ProxyError::Full
+                    | ProxyError::Denied
+                    | ProxyError::Restricted(_)
+                    | ProxyError::Unverified
             )
         {
             return false;
@@ -172,6 +197,11 @@ impl Request {
             .active
             .get(&players.player)
             .ok_or(SwitchError::Offline)?;
+        if guard.room.is_some()
+            && (!source.confirmed || source.destination.is_none() || source.identity.is_none())
+        {
+            return Err(SwitchError::Stale);
+        }
         if players != guard.players
             || source
                 .identity
@@ -221,6 +251,8 @@ pub(crate) enum Mail {
     },
     /// The player may have missed a staff reply.
     Unread,
+    /// Games to name to a player who reached a lobby.
+    Games(OpenGames),
 }
 
 struct Entry {
@@ -258,7 +290,11 @@ impl SwitchHandle {
     }
 
     pub(crate) fn fence(&self, player: PlayerId, epoch: SessionEpoch) {
+        // A reply to a confirmed inventory can race the move that
+        // superseded it. The listener still has the old epoch until the
+        // transfer answer arrives. Let the move settle under its own checks.
         if let Some(entry) = self.sessions().active.get(&player.0)
+            && entry.confirmed
             && entry.identity.is_some_and(|(_, current)| current == epoch)
         {
             entry.fence.send_replace(true);
@@ -377,6 +413,69 @@ impl SwitchHandle {
         }
     }
 
+    /// Name the open games in this exact session, in a lobby.
+    pub(crate) fn games(&self, player: PlayerId, epoch: SessionEpoch, open: OpenGames) {
+        if let Some(entry) = self.sessions().active.get(&player.0)
+            && entry.identity.is_some_and(|(_, current)| current == epoch)
+        {
+            // Not worth a retry. The player still has `/play`.
+            let _ = entry.mail.try_send(Mail::Games(open));
+        }
+    }
+
+    /// Move a player into the waiting room of a group, as a menu does. The
+    /// caller is the relay that carries it out, so it must not await this.
+    pub(crate) fn enter_room(
+        &self,
+        player: Uuid,
+        group: GroupId,
+    ) -> Result<oneshot::Receiver<Result<(), SwitchError>>, SwitchError> {
+        let (reference, epoch) = self.identity(player).ok_or(SwitchError::Offline)?;
+        let request = MoveRequest {
+            player: reference,
+            epoch,
+            target: MoveTarget::Group(group),
+        };
+        let players = ResolvedPlayers {
+            player,
+            leader: None,
+        };
+        let guard = Guard {
+            request,
+            players,
+            // The relay compares the epoch with the live connection again.
+            resolve: Arc::new(move |asked| (asked == request).then_some(players)),
+            destination: None,
+            room: Some(group),
+        };
+        self.enqueue(
+            RequestId::generate(),
+            player,
+            None,
+            Some(group.to_string()),
+            Check::QuickJoin,
+            Some(guard),
+        )
+    }
+
+    /// Move a player to a lobby, chosen as for one whose server closed. They
+    /// stay where they are if no lobby takes them. The caller must not await
+    /// this either.
+    pub(crate) fn enter_lobby(
+        &self,
+        player: Uuid,
+    ) -> Result<oneshot::Receiver<Result<(), SwitchError>>, SwitchError> {
+        let id = RequestId::generate();
+        self.enqueue(id, player, None, None, Check::Fallback, None)
+    }
+
+    /// Whether the player plays on a server, with no move in progress.
+    pub(crate) fn settled(&self, player: Uuid) -> bool {
+        let sessions = self.sessions();
+        let entry = sessions.active.get(&player);
+        entry.is_some_and(|entry| entry.confirmed && entry.destination.is_some())
+    }
+
     /// Request a directed runtime move after authorization. Hidden and absent
     /// leaders are indistinguishable. A leader in transit has no confirmed
     /// destination. The same guard runs again before dialing and cutover.
@@ -398,6 +497,22 @@ impl SwitchHandle {
         request: MoveRequest,
         resolve: Arc<MoveResolver>,
     ) -> MoveOutcome {
+        self.request_transfer(id, request, resolve, MenuTransfer::Direct)
+            .await
+    }
+
+    pub(crate) async fn request_transfer(
+        &self,
+        id: RequestId,
+        request: MoveRequest,
+        resolve: Arc<MoveResolver>,
+        transfer: MenuTransfer,
+    ) -> MoveOutcome {
+        let room = match (transfer, request.target) {
+            (MenuTransfer::Direct, _) => None,
+            (MenuTransfer::WaitingRoom, MoveTarget::Group(group)) => Some(group),
+            _ => return MoveOutcome::Unavailable,
+        };
         let Some(players) = resolve(request) else {
             return MoveOutcome::Unavailable;
         };
@@ -428,12 +543,14 @@ impl SwitchHandle {
             players,
             resolve,
             destination,
+            room,
         };
         let Ok(result) = self.enqueue(id, players.player, instance, group, action, Some(guard))
         else {
             return MoveOutcome::Unavailable;
         };
         match result.await {
+            Ok(Ok(())) if room.is_some() => MoveOutcome::Queued,
             Ok(Ok(())) => MoveOutcome::Arrived,
             Ok(Err(SwitchError::Full)) => MoveOutcome::Full,
             Ok(Err(SwitchError::Stale)) | Err(_) => MoveOutcome::Stale,
@@ -562,6 +679,9 @@ impl SwitchHandle {
         let (reply, result) = oneshot::channel();
         let sessions = self.sessions();
         let entry = sessions.active.get(&player).ok_or(SwitchError::Offline)?;
+        if guard.as_ref().is_some_and(|g| g.room.is_some()) && !entry.confirmed {
+            return Err(SwitchError::Busy);
+        }
         entry
             .send
             .try_send(Request {
@@ -786,6 +906,117 @@ mod tests {
     use super::*;
     use atoll_types::InstanceId;
     use atoll_types::social::{FollowRequest, PartyId};
+
+    #[test]
+    fn a_late_inventory_reply_cannot_end_a_move_waiting_for_its_epoch() -> anyhow::Result<()> {
+        let switches = SwitchHandle::default();
+        let mut session = switches.register(&Profile::offline("Visitor"))?;
+        let player = PlayerId(session.id);
+        let reference = PlayerRef::generate();
+        let before = SessionEpoch::generate();
+        let after = SessionEpoch::generate();
+        session.publish(reference, before);
+        session.confirm(None);
+        // A report left while still confirmed. The authority then committed
+        // the move and rejected that report before answering the transfer.
+        session.moving();
+        switches.fence(player, before);
+        assert!(!*session.stale.borrow());
+        session.publish(reference, after);
+        session.confirm(None);
+        switches.fence(player, before);
+        assert!(!*session.stale.borrow());
+        switches.fence(player, after);
+        assert!(*session.stale.borrow());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_menu_room_move_requires_the_confirmed_source_epoch_even_after_waiting_in_the_inbox()
+    -> anyhow::Result<()> {
+        let switches = SwitchHandle::default();
+        let mut session = switches.register(&Profile::offline("Visitor"))?;
+        let group = GroupId::generate();
+        let request = MoveRequest {
+            player: PlayerRef::generate(),
+            epoch: SessionEpoch::generate(),
+            target: MoveTarget::Group(group),
+        };
+        let player = session.id;
+        let resolve: Arc<MoveResolver> = Arc::new(move |_| {
+            Some(ResolvedPlayers {
+                player,
+                leader: None,
+            })
+        });
+        let click = || {
+            switches.request_transfer(
+                RequestId::generate(),
+                request,
+                resolve.clone(),
+                MenuTransfer::WaitingRoom,
+            )
+        };
+        let source = Claim {
+            placement: None,
+            reservation: atoll_routing::seats::ReservationId::generate(),
+            target: atoll_routing::Target {
+                replica: "lobby".into(),
+                generation: 1,
+            },
+            member: session.member()?,
+            role: atoll_routing::seats::Role::Participant,
+            expires_at: atoll_types::Timestamp::now(),
+        };
+        session.confirm(Some(&source));
+        session.publish(request.player, request.epoch);
+        let (outcome, ()) = tokio::join!(click(), async {
+            let directed = session.requests.recv().await.unwrap();
+            assert_eq!(directed.room(), Some(group));
+            assert_eq!(directed.check(&switches, None), Ok(()));
+            // A second move has taken the socket. A new click must not
+            // wait for it to finish and then act on the replacement.
+            session.moving();
+            assert_eq!(click().await, MoveOutcome::Unavailable);
+            assert!(session.requests.try_recv().is_err());
+            session.publish(request.player, SessionEpoch::generate());
+            session.confirm(Some(&source));
+            let result = directed.check(&switches, None);
+            assert_eq!(result, Err(SwitchError::Stale));
+            let _ = directed.reply.send(result);
+        });
+        assert_eq!(outcome, MoveOutcome::Stale);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_way_to_the_lobby_is_that_of_a_closed_server() -> anyhow::Result<()> {
+        let switches = SwitchHandle::default();
+        assert!(matches!(
+            switches.enter_lobby(Uuid::nil()),
+            Err(SwitchError::Offline)
+        ));
+        let mut session = switches.register(&Profile::offline("Visitor"))?;
+        assert!(!switches.settled(session.id));
+        let _answer = switches.enter_lobby(session.id)?;
+        // A second one waits for the first.
+        assert!(matches!(
+            switches.enter_lobby(session.id),
+            Err(SwitchError::Busy)
+        ));
+        let request = session.requests.recv().await.unwrap();
+        assert!(request.asked() && request.room().is_none());
+        let start = RouteRequest {
+            host: "play.example".into(),
+            purpose: Purpose::StaffMove,
+            permissions: vec!["vip".into()],
+            ..RouteRequest::default()
+        };
+        let mut route = start.clone();
+        assert_eq!(request.apply(&mut route), Check::Fallback);
+        assert_eq!(route, start.fallback());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_replica_name_cannot_impersonate_a_different_managed_instance()

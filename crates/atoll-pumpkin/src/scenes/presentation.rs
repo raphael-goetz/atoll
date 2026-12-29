@@ -6,10 +6,7 @@ use std::sync::PoisonError;
 use atoll_content::{Fade, ParticleCue, RichText, SCENE_FADE_FONT, SCENE_FADE_GLYPH};
 use pumpkin_core::entity::player::Player;
 use pumpkin_data::particle::Particle;
-use pumpkin_protocol::{
-    VarInt,
-    java::client::play::{CParticle, CSubtitle, CTitleAnimation, CTitleText},
-};
+use pumpkin_protocol::{VarInt, java::client::play::CParticle};
 use pumpkin_util::{math::vector3::Vector3, text::TextComponent};
 use serde_json::json;
 use uuid::Uuid;
@@ -102,10 +99,7 @@ impl Title {
         self.claimed = true;
         self.visible = true;
         *current = Some(owner);
-        let [cover, stay, uncover] = timing;
-        player.try_send_client_packet(&CTitleAnimation::new(cover, stay, uncover));
-        player.try_send_client_packet(&CSubtitle::new(&TextComponent::text("")));
-        player.try_send_client_packet(&CTitleText::new(line));
+        crate::hud::write_card(player, timing, line, &TextComponent::text(""));
     }
 
     pub(super) fn show(
@@ -154,7 +148,7 @@ impl Title {
             } else if std::mem::take(&mut self.visible) {
                 // Keep watching ownership between fades. A title issued in
                 // this gap must win over the next cue as well.
-                crate::hud::restore_scene_title(content.huds.as_ref(), player, owner, true);
+                crate::hud::restore_title(content.huds.as_ref(), player, owner, true);
             }
         }
     }
@@ -164,7 +158,7 @@ impl Title {
             return;
         }
         if self.visible && super::connected(player) {
-            crate::hud::restore_scene_title(content.huds.as_ref(), player, owner, false);
+            crate::hud::restore_title(content.huds.as_ref(), player, owner, false);
         } else {
             let mut current = player
                 .title_owner

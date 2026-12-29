@@ -5,13 +5,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use atoll_auth::{
     Authenticator, Scope,
     players::{
-        PlayerSession, Subject,
+        Arrival, PlayerSession, Refusal, Subject,
         game::{Command, Follow},
     },
 };
@@ -21,7 +21,8 @@ use atoll_moderation::{
 };
 use atoll_ops::{
     Applied, AuditSink, Principal, PrincipalKind, Risk,
-    audit::{AuditMetadata, AuditRow, Outcome},
+    access::{self, Door},
+    audit::{AuditMetadata, AuditRow, Outcome, resource_target},
 };
 use atoll_routing::seats::Claim;
 use atoll_store::{EventStream, ReadTransaction, Storage, Store, WriteTransaction};
@@ -41,16 +42,23 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use tokio::{task::spawn_blocking, time::timeout};
+use tokio::{sync::Semaphore, task::spawn_blocking, time::timeout};
 
-use super::social::Query;
+use super::{
+    door::{Doorway, Entry},
+    social::Query,
+};
 pub(crate) mod appeal;
 pub(crate) mod cluster;
+mod logins;
 pub(crate) mod relay;
 pub(crate) mod support;
 
 const READ: &str = "moderation.read";
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
+/// Lists of open games worked out at the same time. Any other request for one
+/// is refused at once, so logins always find a free worker.
+const LISTS: usize = 4;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -67,13 +75,22 @@ pub(super) enum Request {
     },
     /// Erased players that no evidence buffer may hold.
     ChatErasures,
+    BeginLogin {
+        player: PlayerId,
+    },
+    CancelLogin {
+        player: PlayerId,
+        attempt: SessionEpoch,
+    },
     Migrate {
+        attempt: SessionEpoch,
         player: PlayerId,
         name: String,
         addresses: BTreeSet<AddressRange>,
         cookie: [u8; 32],
     },
     Login {
+        attempt: SessionEpoch,
         #[serde(default)]
         shared: bool,
         player: PlayerId,
@@ -162,6 +179,18 @@ pub(super) enum Request {
         player: PlayerId,
         epoch: SessionEpoch,
     },
+    /// The games open to a player, for `/play`.
+    Games {
+        player: PlayerId,
+        epoch: SessionEpoch,
+        /// The player just arrived. Say whether to name the games unasked.
+        arrived: bool,
+    },
+    /// Whether a round that has not ended still counts on a player.
+    Round {
+        player: PlayerId,
+        epoch: SessionEpoch,
+    },
     Report {
         player: PlayerId,
         epoch: SessionEpoch,
@@ -176,6 +205,7 @@ pub(super) enum Request {
 pub(super) struct Delivery<T> {
     pub view: T,
     pub decisions: BTreeMap<SanctionId, Timestamp>,
+    pub door: Option<Doorway>,
 }
 
 struct Host {
@@ -189,8 +219,11 @@ struct Host {
     // Login on any proxy supersedes the player's previous handle. Keep the
     // proof in-process and serialize its replacement with registry updates.
     sessions: Mutex<BTreeMap<PlayerId, PlayerSession>>,
+    attempts: Mutex<logins::Attempts>,
     relay: Mutex<relay::Relay>,
     relay_wake: tokio::sync::Notify,
+    closing: Mutex<Option<(Door, Instant)>>,
+    lists: Arc<Semaphore>,
 }
 
 /// Mount the enforcement feed and proxy session reports at POST /sanctions
@@ -225,8 +258,7 @@ pub fn local_authority_with(
     proxy: InstanceId,
 ) -> (Router, String) {
     let token = hex::encode(rand::random::<[u8; 32]>());
-    let mut host = Host::new(store, network, BTreeMap::new());
-    host.auth = auth;
+    let mut host = Host::with_auth(auth, store, network, BTreeMap::new());
     host.local = Some((proxy, Sha256::digest(token.as_bytes()).into()));
     (router(host), token)
 }
@@ -315,9 +347,20 @@ async fn handle(
             page = Some(result.map_err(status)?);
         }
     }
-    spawn_blocking(move || host.respond(principal, proxy, request, page))
-        .await
-        .map_err(|_| UNAVAILABLE)?
+    let place = match request {
+        Request::Games { .. } => {
+            let place = host.lists.clone().try_acquire_owned();
+            Some(place.map_err(|_| StatusCode::TOO_MANY_REQUESTS)?)
+        }
+        _ => None,
+    };
+    spawn_blocking(move || {
+        // The work goes on when the proxy hangs up, and so does its place.
+        let _place = place;
+        host.respond(principal, proxy, request, page)
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)?
 }
 
 // Read the cursor and the head together. A racing update either changes the
@@ -399,17 +442,29 @@ async fn wait_for_observation(host: &Host) -> Result<(), StatusCode> {
 
 impl Host {
     fn new(store: Store, network: NetworkId, proxies: BTreeMap<TokenId, InstanceId>) -> Self {
+        Self::with_auth(Authenticator::new(store.clone()), store, network, proxies)
+    }
+
+    fn with_auth(
+        auth: Authenticator,
+        store: Store,
+        network: NetworkId,
+        proxies: BTreeMap<TokenId, InstanceId>,
+    ) -> Self {
         Self {
             cluster: None,
-            auth: Authenticator::new(store.clone()),
+            auth,
             feed: Feed::new(store.clone(), network),
             store,
             network,
             proxies,
             local: None,
             sessions: Mutex::default(),
+            attempts: Mutex::default(),
             relay: Mutex::default(),
             relay_wake: tokio::sync::Notify::new(),
+            closing: Mutex::default(),
+            lists: Arc::new(Semaphore::new(LISTS)),
         }
     }
 
@@ -490,12 +545,20 @@ impl Host {
                     None => self.feed.deltas(after).map_err(status)?,
                 };
                 let decisions = self.times(view.changes.iter().map(|change| &change.projection))?;
-                encode(Delivery { view, decisions })?
+                encode(Delivery {
+                    view,
+                    decisions,
+                    door: Some(self.doorway(proxy)?),
+                })?
             }
             Request::Snapshot => {
                 let view = self.feed.snapshot().map_err(status)?;
                 let decisions = self.times(view.policies.values())?;
-                encode(Delivery { view, decisions })?
+                encode(Delivery {
+                    view,
+                    decisions,
+                    door: Some(self.doorway(proxy)?),
+                })?
             }
             Request::Checkpoint {
                 player,
@@ -512,7 +575,9 @@ impl Host {
                 self.auth.player_context(&session).map_err(status)?;
                 encode(self.feed.deltas(after).map_err(status)?.head)?
             }
+            Request::BeginLogin { player } => encode(self.begin_login(proxy, player)?)?,
             Request::Login {
+                attempt,
                 shared,
                 player,
                 name,
@@ -521,51 +586,98 @@ impl Host {
                 if shared != self.cluster.is_some() {
                     return Err(StatusCode::FORBIDDEN);
                 }
-                let shown = name.clone();
-                let binding = self.attach(&principal, proxy, player, addresses, |_| {
-                    if let Some(cluster) = &self.cluster {
-                        cluster.login(proxy, player, None)?;
-                    }
-                    self.auth
-                        .player_login(
-                            Subject {
-                                network: self.network,
-                                player,
-                            },
-                            Profile { name, skin: None },
-                            destination(proxy, proxy),
-                        )
-                        .map(|session| (session, None))
-                        .map_err(status)
-                })?;
-                self.attached(player, binding.0, &shown);
-                return encode(binding);
+                let subject = Subject {
+                    network: self.network,
+                    player,
+                };
+                // Ask first, so a stranger costs no write. The transaction
+                // below decides again.
+                let refusal = || self.auth.door_refusal(subject, &name).map_err(status);
+                if let Some(refusal) = refusal()? {
+                    return encode(refused(refusal, proxy));
+                }
+                let binding = self.attach(
+                    &principal,
+                    proxy,
+                    player,
+                    addresses,
+                    Some(&name),
+                    |current| {
+                        // The first reply can be lost even across a restart.
+                        // Only the same listener can ask for that initial epoch.
+                        if let Some(session) = current.filter(|s| s.session().epoch == attempt) {
+                            owner(Some(session), proxy, attempt)?;
+                            self.auth
+                                .check_login_attempt(session, &name)
+                                .map_err(status)?;
+                            return Ok((session.clone(), None));
+                        }
+                        let attempt = self.take_login(proxy, player, attempt)?;
+                        if let Some(cluster) = &self.cluster {
+                            cluster.login(proxy, player, None)?;
+                        }
+                        self.auth
+                            .player_login_attempt(
+                                subject,
+                                Profile {
+                                    name: name.clone(),
+                                    skin: None,
+                                },
+                                destination(proxy, proxy),
+                                attempt,
+                                Arrival::New,
+                            )
+                            .map(|session| (session, None))
+                            .map_err(status)
+                    },
+                );
+                if matches!(binding, Err(StatusCode::FORBIDDEN))
+                    && let Some(refusal) = refusal()?
+                {
+                    return encode(refused(refusal, proxy));
+                }
+                return encode(binding?);
             }
             Request::Migrate {
+                attempt,
                 player,
                 name,
                 addresses,
                 cookie,
             } => {
                 let cluster = self.cluster.as_ref().ok_or(StatusCode::FORBIDDEN)?;
-                let shown = name.clone();
                 let mut host = None;
-                let binding = self.attach(&principal, proxy, player, addresses, |_| {
-                    let (original, grant) = cluster.consume(proxy, player, cookie)?;
-                    host = Some(original);
-                    self.auth
-                        .player_login(
-                            Subject {
-                                network: self.network,
-                                player,
-                            },
-                            Profile { name, skin: None },
-                            destination(proxy, proxy),
-                        )
-                        .map(|session| (session, grant))
-                        .map_err(status)
-                })?;
-                self.attached(player, binding.0, &shown);
+                let subject = Subject {
+                    network: self.network,
+                    player,
+                };
+                // This visit has passed the door once. It ends here only if
+                // the owner has sent this person home since.
+                if let Some(refusal) = self.auth.sent_home(subject).map_err(status)? {
+                    return encode(refused(refusal, proxy));
+                }
+                let binding =
+                    self.attach(&principal, proxy, player, addresses, Some(&name), |_| {
+                        // A pre-consumption TOO_EARLY leaves the proposal
+                        // intact for the same listener to present again.
+                        self.check_login(proxy, player, attempt)?;
+                        let (original, grant) = cluster.consume(proxy, player, cookie)?;
+                        let attempt = self.take_login(proxy, player, attempt)?;
+                        host = Some(original);
+                        self.auth
+                            .player_login_attempt(
+                                subject,
+                                Profile {
+                                    name: name.clone(),
+                                    skin: None,
+                                },
+                                destination(proxy, proxy),
+                                attempt,
+                                Arrival::Continued,
+                            )
+                            .map(|session| (session, grant))
+                            .map_err(status)
+                    })?;
                 return encode((binding, host.ok_or(UNAVAILABLE)?));
             }
             Request::Command {
@@ -617,7 +729,7 @@ impl Host {
                 encode(self.auth.menu_moves(self.network, proxy).map_err(status)?)?
             }
             Request::Moved { done, outcome } => {
-                self.auth.menu_moved(&done, outcome);
+                self.auth.menu_moved(self.network, proxy, &done, outcome);
                 encode(())?
             }
             Request::Appeal {
@@ -635,6 +747,18 @@ impl Host {
             Request::SupportShown(shown) => encode(self.support_shown(shown)?)?,
             Request::SupportUnread { player, epoch } => {
                 encode(self.support_unread(proxy, player, epoch)?)?
+            }
+            Request::Games {
+                player,
+                epoch,
+                arrived,
+            } => {
+                let session = self.session(&principal, proxy, player, epoch)?;
+                encode(self.auth.open_games(&session, arrived).map_err(status)?)?
+            }
+            Request::Round { player, epoch } => {
+                let session = self.session(&principal, proxy, player, epoch)?;
+                encode(self.auth.in_round(&session).map_err(status)?)?
             }
             Request::Report {
                 player,
@@ -741,12 +865,28 @@ impl Host {
                 server,
                 addresses,
             } => {
-                return encode(
-                    self.attach(&principal, proxy, player, addresses, |session| {
+                return encode(self.attach(
+                    &principal,
+                    proxy,
+                    player,
+                    addresses,
+                    None,
+                    |session| {
+                        // A restart fences admission until each surviving socket
+                        // is accounted for. Replay only its committed destination.
+                        if let Some(session) = session
+                            && session.transferred_from() == Some(epoch)
+                            && session.session().destination.proxy == proxy
+                            && session.session().destination.backend == server
+                        {
+                            return Ok((session.clone(), None));
+                        }
+                        // A losing candidate must get a conflict even while the
+                        // network is fenced, so the proxy can try the winner.
+                        let session = owner(session, proxy, epoch)?;
                         if let Some(cluster) = &self.cluster {
                             cluster.login(proxy, player, Some((epoch, server)))?;
                         }
-                        let session = owner(session, proxy, epoch)?;
                         let route = destination(proxy, server);
                         match follow {
                             Some(request) => self.auth.player_follow(session, route, request),
@@ -754,24 +894,42 @@ impl Host {
                         }
                         .map(|session| (session, None))
                         .map_err(status)
-                    })?,
-                );
+                    },
+                )?);
             }
-            Request::Disconnect { player, epoch } => {
+            Request::Disconnect { player, epoch }
+            | Request::CancelLogin {
+                player,
+                attempt: epoch,
+            } => {
                 let mut sessions = self.sessions.lock().map_err(|_| UNAVAILABLE)?;
-                let session = owner(sessions.get(&player), proxy, epoch)?;
+                let cancel = matches!(request, Request::CancelLogin { .. });
+                if cancel && self.take_login(proxy, player, epoch).is_ok() {
+                    return encode(());
+                }
+                // A player can leave before the proxy has the answer to their
+                // last transfer. It then knows the epoch before that.
+                let current = sessions.get(&player);
+                let epoch = current
+                    .filter(|s| !cancel && s.transferred_from() == Some(epoch))
+                    .map_or(epoch, |s| s.session().epoch);
+                let session = owner(current, proxy, epoch)?;
+                if cancel
+                    && (session.transferred_from().is_some()
+                        || session.session().destination.backend != proxy)
+                {
+                    return Err(StatusCode::CONFLICT);
+                }
                 if !principal.allows(READ) {
                     return Err(StatusCode::FORBIDDEN);
                 }
+                let close = || self.auth.retire_player_session(session).map_err(status);
                 if let Some(cluster) = &self.cluster {
-                    cluster.disconnect(player, proxy, epoch)?;
+                    cluster.disconnect(player, proxy, epoch, close)?;
+                } else {
+                    close()?;
                 }
-                self.auth
-                    .player_disconnect(session.subject(), epoch)
-                    .map_err(status)?;
-                sessions.remove(&player);
-                drop(sessions);
-                self.detached(player);
+                self.detach(&mut sessions, player);
                 return encode(());
             }
         };
@@ -849,6 +1007,78 @@ impl Host {
         Ok(owner(sessions.get(&player), proxy, epoch)?.clone())
     }
 
+    /// The door as it is now, after opening a network whose time has come.
+    fn doorway(&self, proxy: InstanceId) -> Result<Doorway, StatusCode> {
+        self.reopen(proxy).map_err(status)?;
+        let (door, home) = self.auth.door(self.network).map_err(status)?;
+        Ok(Doorway { door, home })
+    }
+
+    /// Store the opening of a closed network once. Every reader compares the
+    /// clock itself, so nobody waits for this. It makes the opening last if
+    /// the clock jumps back, and still opens in time if it did so before.
+    fn reopen(&self, proxy: InstanceId) -> Result<(), ApiError> {
+        let network = self.network;
+        let now = Timestamp::now();
+        let door = self
+            .store
+            .read(|tx| Ok(access::load(tx, network)?.closing().cloned()))?;
+        let mut closing = self
+            .closing
+            .lock()
+            .map_err(|_| ApiError::new(ErrorCode::Internal, "Closing time unavailable"))?;
+        let Some(door) = door else {
+            *closing = None;
+            return Ok(());
+        };
+        let left = door
+            .reopens_at
+            .and_then(|at| at.duration_since(now))
+            .unwrap_or_default();
+        let deadline = match &*closing {
+            Some((seen, deadline)) if *seen == door => Some(*deadline),
+            _ => Instant::now().checked_add(left),
+        };
+        if !door.due(now) && deadline.is_none_or(|at| Instant::now() < at) {
+            *closing = deadline.map(|at| (door, at));
+            return Ok(());
+        }
+        self.store.write(|tx| {
+            if !access::reopen(tx, network, &door)? {
+                return Ok(());
+            }
+            let event = Applied {
+                id: OperationId::generate(),
+                operation: "network.access.set".into(),
+                scope: format!("network:{network}"),
+                subject: None,
+                request_id: OperationId::generate(),
+            };
+            atoll_auth::AuditLog.access(
+                tx,
+                AuditRow {
+                    actor: proxy.to_string(),
+                    kind: PrincipalKind::Server,
+                    delegation: None,
+                    operation: event.operation.clone(),
+                    scope: event.scope.clone(),
+                    target: resource_target(&[network.to_string()]),
+                    request_id: event.request_id,
+                    timestamp: now,
+                    outcome: Outcome::Success,
+                    metadata: AuditMetadata {
+                        risk: Some(Risk::Write),
+                        ..Default::default()
+                    },
+                },
+            )?;
+            tx.append(Applied::TOPIC, event)?;
+            Ok(())
+        })?;
+        *closing = None;
+        Ok(())
+    }
+
     /// Fetch only issuance times, never issuer identity, rationale or case
     /// history. Compaction between the feed read and this lookup forces repair.
     fn times<'a>(
@@ -887,12 +1117,20 @@ impl Host {
             })
     }
 
+    // Keep sessions locked until the last record belonging to this login is
+    // gone. Transfers and chat lookups also take sessions before relay.
+    fn detach(&self, sessions: &mut BTreeMap<PlayerId, PlayerSession>, player: PlayerId) {
+        self.detached(player);
+        sessions.remove(&player);
+    }
+
     fn attach(
         &self,
         principal: &Principal,
         proxy: InstanceId,
         player: PlayerId,
         addresses: BTreeSet<AddressRange>,
+        login_name: Option<&str>,
         start: impl FnOnce(
             Option<&PlayerSession>,
         ) -> Result<(PlayerSession, Option<Box<Claim>>), StatusCode>,
@@ -925,15 +1163,23 @@ impl Host {
                 if let Some(cluster) = &self.cluster {
                     cluster.bind(&session, grant)?;
                 }
+                if let Some(name) = login_name {
+                    self.attached(player, reference, name);
+                }
                 sessions.insert(player, session);
                 Ok((reference, epoch, proxy))
             }
             Err(error) => {
-                sessions.remove(&player);
-                if let Err(cleanup) = self.auth.player_disconnect(session.subject(), epoch)
-                    && cleanup.code != ErrorCode::Conflict
+                // The new epoch is already durable. Preserve it for settlement or
+                // disconnect. A rejected replay cannot renew or evict its owner.
+                if sessions
+                    .get(&player)
+                    .is_none_or(|old| old.session().epoch != epoch)
                 {
-                    tracing::warn!("Failed to close an incomplete player registration");
+                    if let Some(cluster) = &self.cluster {
+                        cluster.bind(&session, grant)?;
+                    }
+                    sessions.insert(player, session);
                 }
                 Err(error)
             }
@@ -949,6 +1195,10 @@ fn owner(
     session
         .filter(|s| s.session().destination.proxy == proxy && s.session().epoch == epoch)
         .ok_or(StatusCode::CONFLICT)
+}
+
+fn refused(Refusal { known, door }: Refusal, proxy: InstanceId) -> Entry<()> {
+    Entry::Refused { known, door, proxy }
 }
 
 fn destination(proxy: InstanceId, backend: InstanceId) -> Destination {
@@ -1055,6 +1305,124 @@ mod tests {
         ));
     }
 
+    /// Close a network in the store, as `network.access.set` does.
+    fn close(host: &Host, reopens_at: Option<Timestamp>) {
+        let input = atoll_types::access::SetAccess {
+            access: atoll_types::access::Access::Team,
+            reopens_at,
+            ..Default::default()
+        };
+        let store = &host.store;
+        store
+            .write(|tx| {
+                let next = access::load(tx, host.network)?.change(&input, Timestamp::now())?;
+                access::store(tx, host.network, &next)?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn stored(host: &Host) -> access::Setting {
+        host.store
+            .read(|tx| Ok(access::load(tx, host.network)?))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_closed_network_opens_once_even_if_the_clock_jumps() {
+        let dir = tempfile::tempdir().unwrap();
+        let proxy = InstanceId::generate();
+        let store = Store::open(dir.path()).unwrap();
+        let host = Host::new(store, NetworkId::generate(), BTreeMap::new());
+        let closed = || host.doorway(proxy).unwrap().door.access != Default::default();
+        let hour = Timestamp::now().checked_add(Duration::from_secs(3600));
+        close(&host, hour);
+        assert!(closed());
+        // An hour has passed, and the clock went back by as much meanwhile.
+        host.closing.lock().unwrap().as_mut().unwrap().1 = Instant::now();
+        assert!(!closed());
+        assert!(stored(&host).closing().is_none());
+        assert!(!closed());
+        // The time itself is enough, also right after a restart.
+        close(
+            &host,
+            Timestamp::now().checked_add(Duration::from_millis(1)),
+        );
+        while stored(&host)
+            .closing()
+            .is_some_and(|door| !door.due(Timestamp::now()))
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!closed());
+        // From here on an earlier clock finds the network open.
+        assert!(stored(&host).closing().is_none());
+        // A network without a time waits for a person.
+        close(&host, None);
+        assert!(closed() && closed());
+    }
+
+    #[test]
+    fn a_refused_stranger_costs_no_write_and_opens_no_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let network = NetworkId::generate();
+        let proxy = InstanceId::generate();
+        let store = Store::open(dir.path()).unwrap();
+        let host = Host::new(
+            store.clone(),
+            network,
+            [(TokenId::generate(), proxy)].into(),
+        );
+        close(&host, None);
+        let player = PlayerId(Uuid::from_u128(7));
+        let tail = store.read(|tx| tx.outbox_tail()).unwrap();
+        let login = Request::Login {
+            attempt: host.begin_login(proxy, player).unwrap(),
+            shared: false,
+            player,
+            name: "Stranger".into(),
+            addresses: address_tokens(&rand::random(), network, Ipv4Addr::LOCALHOST.into()),
+        };
+        let answer = host.respond(Principal::new("fixture", [READ]), proxy, login, None);
+        assert_eq!(answer.unwrap().status(), StatusCode::OK);
+        assert!(host.sessions.lock().unwrap().is_empty());
+        assert_eq!(store.read(|tx| tx.outbox_tail()).unwrap(), tail);
+    }
+
+    #[tokio::test]
+    async fn a_crowd_asking_for_games_leaves_room_for_everybody_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let network = NetworkId::generate();
+        let mut host = Host::new(Store::open(dir.path()).unwrap(), network, BTreeMap::new());
+        let secret = OperationId::generate().to_string();
+        host.local = Some((
+            InstanceId::generate(),
+            Sha256::digest(secret.as_bytes()).into(),
+        ));
+        let host = Arc::new(host);
+        let mut headers = HeaderMap::new();
+        let bearer = format!("Bearer {secret}");
+        headers.insert(header::AUTHORIZATION, bearer.parse().unwrap());
+        headers.insert("x-atoll-network", network.to_string().parse().unwrap());
+        let ask = async |request| {
+            let answer = handle(State(host.clone()), headers.clone(), Ok(Json(request))).await;
+            answer.map_or_else(|code| code, |answer| answer.status())
+        };
+        let player = PlayerId(Uuid::from_u128(1));
+        let games = || Request::Games {
+            player,
+            epoch: SessionEpoch::generate(),
+            arrived: true,
+        };
+        // As many lists as the control plane works on at a time, all stuck.
+        let stuck = host.lists.clone().acquire_many_owned(LISTS as u32).await;
+        assert_eq!(ask(games()).await, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(ask(Request::BeginLogin { player }).await, StatusCode::OK);
+        drop(stuck);
+        // This player is not here, but the question reaches the registry.
+        assert_ne!(ask(games()).await, StatusCode::TOO_MANY_REQUESTS);
+    }
+
     #[test]
     fn only_the_owning_proxy_and_current_epoch_can_move_or_close_a_session() {
         let dir = tempfile::tempdir().unwrap();
@@ -1070,13 +1438,14 @@ mod tests {
         let report =
             |edge, request| host.respond(Principal::new("fixture", [READ]), edge, request, None);
         let current = || host.sessions.lock().unwrap()[&player].session().epoch;
-        let login = Request::Login {
+        let login = |name: &str| Request::Login {
+            attempt: host.begin_login(proxy, player).unwrap(),
             shared: false,
             player,
-            name: "Synthetic".into(),
+            name: name.into(),
             addresses: addresses.clone(),
         };
-        report(proxy, login).unwrap();
+        report(proxy, login("Synthetic")).unwrap();
         let initial = current();
         let transfer = |epoch| Request::Transfer {
             follow: None,
@@ -1086,8 +1455,11 @@ mod tests {
             addresses: addresses.clone(),
         };
         report(proxy, transfer(initial)).unwrap();
+        let before = current();
+        report(proxy, transfer(before)).unwrap();
         let moved = current();
-        assert_ne!(initial, moved);
+        assert_ne!(initial, before);
+        assert_ne!(before, moved);
         for (edge, epoch) in [(InstanceId::generate(), moved), (proxy, initial)] {
             for request in [
                 transfer(epoch),
@@ -1102,14 +1474,81 @@ mod tests {
                 assert_eq!(current(), moved);
             }
         }
+        // The answer to the last transfer may not have reached the proxy.
+        let leave = |edge| {
+            report(
+                edge,
+                Request::Disconnect {
+                    player,
+                    epoch: before,
+                },
+            )
+        };
+        assert!(matches!(
+            leave(InstanceId::generate()),
+            Err(StatusCode::CONFLICT)
+        ));
+        // Hold the last cleanup step until the same proxy tries to register
+        // a replacement. Even after the transfer history is gone, the new
+        // login must still wait for the old chat registration to be removed.
+        let (attempt, attempted) = std::sync::mpsc::channel();
+        let replacement = std::thread::scope(|scope| {
+            let chat = host.relay.lock().unwrap();
+            let closing = scope.spawn(|| {
+                leave(proxy).unwrap();
+            });
+            let limit = Duration::from_secs(10);
+            let start = std::time::Instant::now();
+            while !atoll_auth::players::recover_edge_sessions(&host.store, network)
+                .unwrap()
+                .is_empty()
+            {
+                assert!(
+                    start.elapsed() < limit,
+                    "transfer history was never retired"
+                );
+                std::thread::yield_now();
+            }
+            let joining = scope.spawn(|| {
+                let blocked = matches!(
+                    host.sessions.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                );
+                attempt.send(blocked).unwrap();
+                report(proxy, login("Rejoined")).unwrap();
+                let fresh = current();
+                report(proxy, transfer(fresh)).unwrap();
+                fresh
+            });
+            let blocked = attempted.recv_timeout(limit).unwrap();
+            drop(chat);
+            closing.join().unwrap();
+            assert!(blocked, "a login could replace a session during cleanup");
+            joining.join().unwrap()
+        });
+        assert!(matches!(leave(proxy), Err(StatusCode::CONFLICT)));
+        assert_eq!(
+            host.sessions.lock().unwrap()[&player].transferred_from(),
+            Some(replacement)
+        );
+        assert_eq!(
+            host.relay.lock().unwrap().identity(player).unwrap().1,
+            "Rejoined"
+        );
         report(
             proxy,
             Request::Disconnect {
                 player,
-                epoch: moved,
+                epoch: replacement,
             },
         )
         .unwrap();
         assert!(host.sessions.lock().unwrap().is_empty());
+        assert!(
+            atoll_auth::players::recover_edge_sessions(&host.store, network)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(host.relay.lock().unwrap().identity(player).is_none());
     }
 }

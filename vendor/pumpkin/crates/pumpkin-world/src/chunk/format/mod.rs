@@ -757,6 +757,7 @@ impl ChunkData {
             ChunkSections::build_random_tick_sections_cache(&block_palettes);
         let section = ChunkSections {
             frozen: AtomicBool::new(false),
+            packet_revision: AtomicU64::new(0),
             count: block_palettes.len(),
             block_sections: RwLock::new(block_palettes.into_boxed_slice()),
             random_tick_sections: RwLock::new(random_tick_sections),
@@ -1634,6 +1635,7 @@ impl ChunkData {
             ChunkSections::build_random_tick_sections_cache(&block_palettes);
         let section = ChunkSections {
             frozen: AtomicBool::new(false),
+            packet_revision: AtomicU64::new(0),
             count: block_palettes.len(),
             block_sections: RwLock::new(block_palettes.into_boxed_slice()),
             random_tick_sections: RwLock::new(random_tick_sections),
@@ -1955,7 +1957,8 @@ impl SingleChunkDataSerializer for ChunkEntityData {
 
     #[inline]
     fn to_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
-        Ok(self.internal_to_bytes())
+        self.internal_to_bytes()
+            .map_err(ChunkSerializingError::ErrorSerializingChunk)
     }
 
     #[inline]
@@ -2045,7 +2048,7 @@ impl ChunkEntityData {
         })
     }
 
-    fn internal_to_bytes(&self) -> Bytes {
+    fn internal_to_bytes(&self) -> Result<Bytes, pumpkin_nbt::Error> {
         let mut root = NbtCompound::new();
         root.put_int("DataVersion", WORLD_DATA_VERSION);
         root.put(
@@ -2061,8 +2064,7 @@ impl ChunkEntityData {
             .collect();
         root.put_list("Entities", entities_tag);
 
-        let nbt = pumpkin_nbt::Nbt::from(root);
-        nbt.write()
+        pumpkin_nbt::Nbt::from(root).try_write()
     }
 }
 

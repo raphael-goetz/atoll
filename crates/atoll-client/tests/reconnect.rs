@@ -30,6 +30,60 @@ use tokio::{net::TcpListener, time::timeout};
 const OPERATION: &str = "test.change";
 type Visits = Arc<Mutex<Vec<u64>>>;
 
+#[tokio::test]
+async fn background_reads_wait_and_resume_without_queueing_writes() {
+    use futures_util::FutureExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static HIDDEN: AtomicBool = AtomicBool::new(true);
+    let app = Router::new()
+        .route(
+            "/v1/assets/{hash}",
+            get(|| async {
+                if HIDDEN.load(Ordering::Relaxed) {
+                    "hidden"
+                } else {
+                    "visible"
+                }
+            }),
+        )
+        .route(
+            "/v1/operations/test.change",
+            post(|| async {
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(ApiError::new(ErrorCode::Forbidden, "Denied")),
+                )
+            }),
+        );
+    let (client, server) = serve(app).await;
+    let client = client.pause_reads_while(|| HIDDEN.load(Ordering::Relaxed));
+    let hash = "b".repeat(64);
+    let mut read = Box::pin(client.asset_bytes(&hash));
+    assert!(read.as_mut().now_or_never().is_none());
+    // A write still reaches the peer even if the caller switches tabs.
+    let call = CallRequest {
+        mode: atoll_types::Mode::Apply,
+        ..Default::default()
+    };
+    let response = timeout(
+        Duration::from_secs(5),
+        client.invoke::<()>(OPERATION, &call),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(response, Err(error) if error.code == ErrorCode::Forbidden));
+    HIDDEN.store(false, Ordering::Relaxed);
+    assert_eq!(
+        timeout(Duration::from_secs(5), read)
+            .await
+            .unwrap()
+            .unwrap(),
+        b"visible"
+    );
+    server.abort();
+}
+
 async fn serve(app: Router) -> (Client, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());

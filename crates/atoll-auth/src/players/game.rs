@@ -132,7 +132,13 @@ fn display(
     network: NetworkId,
     id: PlayerRef,
 ) -> Result<String, ApiError> {
-    Ok(profile(tx, resolve(tx, network, id)?)?.profile.name)
+    let record = profile(tx, resolve(tx, network, id)?)?;
+    Ok(if record.former_name {
+        // Otherwise two people in one list would have the same name.
+        format!("{} (former name)", record.profile.name)
+    } else {
+        record.profile.name
+    })
 }
 
 fn list(
@@ -369,12 +375,12 @@ impl Authenticator {
                     let request = FollowRequest {
                         follower_epoch: epoch,
                         leader,
-                        leader_epoch: row.value.epoch,
+                        leader_epoch: row.value.session.epoch,
                         party: party.party,
                         membership_revision: party.revision,
                     };
-                    let server = row.value.destination.backend;
-                    if server != row.value.destination.proxy
+                    let server = row.value.session.destination.backend;
+                    if server != row.value.session.destination.proxy
                         && matches!(
                             atoll_social::follow(tx, network, player, request, now)?,
                             FollowOutcome::Eligible(_)

@@ -427,7 +427,12 @@ fn label(route: &Route) -> &'static str {
     }
 }
 
-/// Sender feedback. It never names a recipient or a hidden cause.
+/// What a sender reads whose own mute is not the reason.
+pub(crate) const UNAVAILABLE: &str = "Chat is unavailable.";
+
+/// Sender feedback. It never names a recipient or a hidden cause. A
+/// restriction is [`UNAVAILABLE`] here, only the gate knows whether the
+/// player may read why.
 fn feedback(record: &DeliveryRecord) -> Option<String> {
     record.outcomes.iter().find_map(|outcome| match outcome {
         Outcome::Held => Some("Your message is waiting for review.".into()),
@@ -435,7 +440,7 @@ fn feedback(record: &DeliveryRecord) -> Option<String> {
         Outcome::Rejected(Rejection::Limited(_)) => {
             Some("You are sending messages too quickly.".into())
         }
-        Outcome::Rejected(Rejection::Restricted) => Some("Chat is unavailable.".into()),
+        Outcome::Rejected(Rejection::Restricted) => Some(UNAVAILABLE.into()),
         Outcome::Rejected(_) => Some("Message not delivered.".into()),
         _ => None,
     })
@@ -514,7 +519,7 @@ impl Hub {
             ..
         } = &mut *guard;
         if !*synchronized {
-            return Some("Chat is unavailable.".into());
+            return Some(UNAVAILABLE.into());
         }
         let author = members.get(&sender)?;
         let (name, server) = (author.name.clone(), author.server.clone());
@@ -649,7 +654,7 @@ impl Seat {
     ) -> Option<String> {
         let (mut route, action, candidates) = {
             let Ok(state) = self.hub.state.lock() else {
-                return Some("Chat is unavailable.".into());
+                return Some(UNAVAILABLE.into());
             };
             let author = state.members.get(&self.reference)?;
             let route = match route {
@@ -689,20 +694,28 @@ impl Seat {
             route = Route::Party(ChatGroupId::from_ulid(party.into_ulid()));
         }
         let proof = gate.relay_identity();
-        gate.with_enforcement(|context, enforcement| {
-            self.hub.dispatch(
-                self.reference,
-                route,
-                body,
-                context,
-                enforcement,
-                &access,
-                proof,
-                emote,
-            )
-        })
-        .await
-        .unwrap_or_else(|| Some("Chat is unavailable.".into()))
+        let channel = route.channel().to_owned();
+        let reply = gate
+            .with_enforcement(|context, enforcement| {
+                self.hub.dispatch(
+                    self.reference,
+                    route,
+                    body,
+                    context,
+                    enforcement,
+                    &access,
+                    proof,
+                    emote,
+                )
+            })
+            .await
+            .unwrap_or_else(|| Some(UNAVAILABLE.into()));
+        if reply.as_deref() == Some(UNAVAILABLE)
+            && let Some(why) = gate.muted(&channel).await
+        {
+            return Some(why);
+        }
+        reply
     }
 
     /// File an in-game report with any preserved public context.

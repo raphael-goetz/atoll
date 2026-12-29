@@ -159,17 +159,7 @@ impl EngineConfig {
         if self.capabilities.redstone && !self.capabilities.block_ticks {
             return Err(EngineError::InvalidConfig("redstone requires block_ticks"));
         }
-        let mut missing = self.enabled_capabilities();
-        let compiled = compiled_capabilities();
-        missing.retain(|name| !compiled.contains(name));
-        if self.storage.mode != StorageMode::ReadOnly && !cfg!(feature = "world-write") {
-            missing.insert("saving");
-        }
-        if !missing.is_empty() {
-            return Err(EngineError::UnavailableCapabilities(
-                missing.into_iter().collect::<Vec<_>>().join(", "),
-            ));
-        }
+        self.require_compiled(&compiled_capabilities())?;
         if let Some(arena) = &self.arena {
             arena.validate()?;
             // Match worlds are discarded on reset. Nothing in them may be saved.
@@ -183,6 +173,22 @@ impl EngineConfig {
             }
         }
         self.validate_lobby()
+    }
+
+    fn require_compiled(&self, compiled: &BTreeSet<&str>) -> Result<(), EngineError> {
+        let mut missing = self.enabled_capabilities();
+        missing.retain(|name| !compiled.contains(name));
+        if self.storage.mode != StorageMode::ReadOnly && !compiled.contains("saving") {
+            missing.insert("saving");
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let mut message = missing.iter().copied().collect::<Vec<_>>().join(", ");
+        if missing.contains("dynamic_light") {
+            message.push_str(". For map lighting, use a server built with dynamic-light support");
+        }
+        Err(EngineError::UnavailableCapabilities(message))
     }
 
     /// Capabilities actually enabled for this assignment, using manifest identifiers.
@@ -247,6 +253,17 @@ impl SubsystemCapabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_artifact_without_lighting_refuses_the_match_before_binding() {
+        let mut settings = Distro::Arena.settings();
+        let mut compiled = compiled_capabilities();
+        compiled.remove("dynamic_light");
+        assert!(settings.require_compiled(&compiled).is_ok());
+        settings.capabilities.dynamic_light = true;
+        let error = settings.require_compiled(&compiled).unwrap_err();
+        assert!(error.to_string().contains("For map lighting, use a server"));
+    }
 
     #[test]
     fn static_light_cannot_replace_persisted_light() {

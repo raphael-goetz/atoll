@@ -2,7 +2,7 @@
 
 A custom mob ([CT-046](../requirements/content.md)) is one definition in a
 release (`atoll.mob`) that stands on an animated model (`atoll.rig`). The
-[guide](../guide/publish-content.md#publish-a-custom-mob) shows how staff bring
+[guide](../guide/publish-creature.md) shows how staff bring
 one to a server. This page describes what runs there.
 
 ## From the draft to the server

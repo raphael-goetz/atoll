@@ -585,3 +585,89 @@ async fn listener_chat_spans_backends_filters_limits_and_preserves_reports() -> 
     second.shutdown().await?;
     Ok(())
 }
+
+// The mute starts with one line, and every attempt gets the same answer. A
+// player who is only behind the same address learns nothing about it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_muted_player_reads_where_how_long_and_why() -> Result {
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let lobby =
+        forwarded_engine(&dir.path().join("lobby"), &key, Ipv4Addr::LOCALHOST.into()).await?;
+    let (control, [config]) = Control::start::<1>(dir.path()).await?;
+    let here = atoll_moderation::policy::address_range(
+        &config.address_key,
+        config.network,
+        Ipv4Addr::LOCALHOST.into(),
+        32,
+    )?;
+    let edge = Gateway::build(
+        config,
+        &key,
+        vec![route("lobby", &lobby)],
+        None,
+        false,
+        None,
+        Some(Configuration::default()),
+    )
+    .await?;
+    let german = BotOptions {
+        locale: "de_de".into(),
+        ..BotOptions::named("Member")
+    };
+    let mut bot = Bot::connect(edge.addr, german).await?;
+    let mut neighbour = edge.connect("Alpha").await?;
+    for bot in [&mut bot, &mut neighbour] {
+        move_to(bot, &[("lobby", &lobby)], "lobby").await?;
+    }
+    let (player, _) = edge.switches.identity(bot.uuid()).ok_or("missing player")?;
+    let kind = SanctionKind::Mute {
+        channels: ["public".into()].into(),
+    };
+    let mut mute = decision(player, 0, kind, "Please stop spamming");
+    mute.address = Some(here);
+    mute.expires_at = mute.starts_at.checked_add(Duration::from_secs(600));
+    control.issue(mute).await?;
+    edge.synced(1).await?;
+    let line =
+        "Du kannst noch 10 Minuten lang nicht im öffentlichen Chat schreiben: Please stop spamming";
+    notice(&mut bot, line).await?;
+    // Exactly one line until the player writes.
+    bot.command("/g").await?;
+    bot.wait_for(
+        |event| {
+            assert!(!matches!(event, BotEvent::SystemMessage(text) if text == line));
+            matches!(event, BotEvent::SystemMessage(text) if text == "Add a message after the command")
+        },
+        WAIT,
+    )
+    .await?;
+    bot.chat("forbidden").await?;
+    notice(&mut bot, line).await?;
+
+    // A command that the proxy does not know can write to the chat as well.
+    for command in [None, Some("/say forbidden too")] {
+        match command {
+            Some(command) => neighbour.command(command).await?,
+            None => neighbour.chat("forbidden too").await?,
+        }
+        neighbour
+            .wait_for(
+                |event| {
+                    let BotEvent::SystemMessage(text) = event else {
+                        return false;
+                    };
+                    assert!(!text.contains("spamming"), "{text}");
+                    text == "Chat is unavailable."
+                },
+                WAIT,
+            )
+            .await?;
+    }
+
+    drop((bot, neighbour));
+    edge.stop().await;
+    control.stop().await?;
+    lobby.shutdown().await?;
+    Ok(())
+}

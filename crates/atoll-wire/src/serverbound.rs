@@ -230,6 +230,14 @@ pub fn command(text: &str) -> Result<Vec<u8>, WireError> {
     command_verbatim(text.strip_prefix('/').unwrap_or(text))
 }
 
+/// Ask to complete a line in the chat field, with its slash.
+pub fn completion(id: i32, line: &str) -> Result<Vec<u8>, WireError> {
+    encode(&play::SCommandSuggestion {
+        id: VarInt(id),
+        command: line,
+    })
+}
+
 /// Re-encode an already parsed Java command without signatures or receipts.
 /// A remaining leading slash belongs to the command name.
 pub fn command_verbatim(command: &str) -> Result<Vec<u8>, WireError> {
@@ -358,7 +366,13 @@ mod tests {
                 "play.example.invalid".into()
             )
         );
-        let injected = login_handshake("play.example.invalid\0forwarded", 25565, PROTOCOL_VERSION)?;
+        // Mod loaders mark their clients this way. Nothing after it is kept.
+        let marked = login_handshake("play.example.invalid\0FML3\0", 25565, PROTOCOL_VERSION)?;
+        assert_eq!(
+            crate::edge::handshake_with_host(&marked)?.1,
+            "play.example.invalid"
+        );
+        let injected = login_handshake("play\r.example.invalid\0", 25565, PROTOCOL_VERSION)?;
         assert!(crate::edge::handshake_with_host(&injected).is_err());
         let handshake =
             decode::<SHandShake>(&login_handshake("localhost", 25565, PROTOCOL_VERSION)?)?;

@@ -278,6 +278,8 @@ fn delivered_commands_and_accepted_rounds_can_disappear_during_backup() -> TestR
     fs::write(spool.join("2.cmd"), "list")?;
     fs::write(dir.join("data/clicks/1.json"), "{}")?;
     fs::write(dir.join("1/arena.json"), "{}")?;
+    fs::write(dir.join("1/arena-map.json"), "[]")?;
+    fs::write(dir.join("data/arena-map.json"), "keep")?;
     let result = |key: &str| results.join(format!("{}.json", blake3::hash(key.as_bytes())));
     let accepted = "arena/1/ring/build/1/1";
     let pending = "arena/1/ring/build/1/2";
@@ -300,7 +302,16 @@ fn delivered_commands_and_accepted_rounds_can_disappear_during_backup() -> TestR
     let target = root.path().join("restored");
     repo.restore(None, &key, &target)?;
     let restored = target.join(instance);
-    for skipped in ["1/console", "1/arena.json", "data/clicks"] {
+    assert_eq!(
+        fs::read_to_string(restored.join("data/arena-map.json"))?,
+        "keep"
+    );
+    for skipped in [
+        "1/console",
+        "1/arena.json",
+        "1/arena-map.json",
+        "data/clicks",
+    ] {
         assert!(!restored.join(skipped).exists());
     }
     assert!(

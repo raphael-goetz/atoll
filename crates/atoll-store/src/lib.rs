@@ -37,14 +37,14 @@ pub mod insights;
 mod migrations;
 mod outbox;
 
-use std::marker::PhantomData;
+use std::{marker::PhantomData, ops::ControlFlow};
 
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 pub use blob::{BlobError, BlobId, BlobStore, DEFAULT_BLOB_MAX_BYTES, RUNTIME_ARTIFACT_MAX_BYTES};
 pub use dump::DumpSummary;
-pub use embedded::{DATABASE, FORMAT, Snapshot, Store, WriteTx};
+pub use embedded::{DATABASE, FORMAT, Snapshot, Store, View, WriteTx};
 pub use error::{Error, Result};
 pub use migrations::{Batch, MigrationState, Reversibility, StoreMigration};
 pub use outbox::{Event, EventStream, Subscription};
@@ -100,6 +100,19 @@ pub struct Migration {
 
 /// A consistent snapshot, also available inside a write transaction.
 pub trait ReadTransaction {
+    /// True while the shared writer is held. Expensive preparation must
+    /// run against a read snapshot before entering that transaction.
+    fn is_writer(&self) -> bool {
+        false
+    }
+
+    /// Changes with every committed change of this table, and with nothing
+    /// else. Compare it to reuse a result derived from the whole table.
+    /// `None` where the state can still change, as in a writer.
+    fn table_state<K: ?Sized, V>(&self, _table: Table<K, V>) -> Result<Option<(u64, u64)>> {
+        Ok(None)
+    }
+
     /// Visit rows in encoded key order, one at a time in this snapshot.
     /// Collect keys first if a subsequent write needs to prune selected rows.
     fn visit<K: ToOwned + ?Sized, V: DeserializeOwned>(
@@ -147,6 +160,32 @@ pub trait ReadTransaction {
             if count < limit && serde_json::to_vec(&group)? == wanted {
                 visit(key, row)?;
                 count += 1;
+            }
+            Ok(())
+        })
+    }
+
+    /// Visit rows of a group in encoded key order, starting at `from`, until
+    /// `visit` breaks. `from` need not exist. Keys compare as encoded, so give
+    /// numbers a fixed width. The embedded adapter reads no row before `from`
+    /// and none after the break.
+    fn visit_group_from<A, B, V>(
+        &self,
+        table: Table<(A, B), V>,
+        first: &A,
+        from: Option<&B>,
+        mut visit: impl FnMut(B, Record<V>) -> Result<ControlFlow<()>>,
+    ) -> Result<()>
+    where
+        A: Clone + Serialize + DeserializeOwned,
+        B: Clone + Serialize + DeserializeOwned,
+        V: DeserializeOwned,
+    {
+        let start = from.map(serde_json::to_vec).transpose()?;
+        let mut done = false;
+        self.visit_group(table, first, |key, row| {
+            if !done && (start.is_none() || start <= Some(serde_json::to_vec(&key)?)) {
+                done = visit(key, row)?.is_break();
             }
             Ok(())
         })

@@ -532,6 +532,54 @@ mod retention {
     }
 
     #[test]
+    fn an_erasure_repeated_in_an_older_copy_takes_an_open_case_out_of_every_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let now = Timestamp::now();
+        let who = Subject {
+            network,
+            player: PlayerId(Default::default()),
+            reference: PlayerRef::generate(),
+            account: None,
+        };
+        let open = |subject| {
+            let filing = filing(PlayerRef::generate(), subject, "spam", false);
+            store
+                .write(|tx| Ok(cases::report(tx, network, filing)?.case_id))
+                .unwrap()
+        };
+        let id = open(who.reference);
+        let other = open(PlayerRef::generate());
+        store
+            .write(|tx| {
+                // The copy is from before the case was closed and erased.
+                let outcome = privacy::erase_with(
+                    tx,
+                    who,
+                    now,
+                    |_| Ok(Protection::Ordinary),
+                    |_, _| Ok(privacy::ErasureAction::Delete),
+                )?;
+                assert_eq!(outcome.removed, [(network, id)]);
+                Ok(())
+            })
+            .unwrap();
+        store
+            .read(|tx| {
+                let mut listed = vec![];
+                cases::visit_unresolved(tx, network, |case| listed.push(case.id))?;
+                assert_eq!(listed, [other]);
+                assert_eq!(atoll_store::insights::open_cases(tx, network)?, [other]);
+                Ok(())
+            })
+            .unwrap();
+        // The count follows too. It would refuse to go below nothing.
+        let next = open(who.reference);
+        assert_ne!(next, id);
+    }
+
+    #[test]
     fn reporter_erasure_never_cancels_the_subjects_deferred_deletion() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();

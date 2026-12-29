@@ -79,6 +79,7 @@ pub(super) struct Run {
     pub pending: Option<Action>,
     pub preview: Option<Impact>,
     pub review: Option<Review>,
+    pub confirmed: Option<(PlanId, String)>,
     pub previous: Option<Impact>,
     pub result: Option<ReadState<CallResponse>>,
     pub updated: String,
@@ -94,6 +95,7 @@ impl Run {
             pending: None,
             preview: None,
             review: None,
+            confirmed: None,
             previous: None,
             result: None,
             updated: String::new(),
@@ -109,6 +111,7 @@ impl Run {
         self.state = WriteState::Idle;
         self.error = None;
         self.review = None;
+        self.confirmed = None;
         self.previous = None;
         self.preview = None;
         self.result = None;
@@ -183,6 +186,7 @@ impl Run {
         };
         if !matches!(call, Call::Read(_)) {
             self.result = None;
+            self.confirmed = None;
         }
         self.error = None;
         self.preview = None;
@@ -210,6 +214,10 @@ impl Run {
         self.state = WriteState::Succeeded;
         match result {
             Ok(Reply::Output(response)) => {
+                self.form.clear_secrets();
+                if let Call::Apply { id, digest } = &request.call {
+                    self.confirmed = Some((*id, digest.clone()));
+                }
                 self.updated = Timestamp::now().to_string();
                 self.review = None;
                 self.previous = None;
@@ -235,6 +243,7 @@ impl Run {
             }
             Err(error) => {
                 if matches!(error.code, ErrorCode::Forbidden | ErrorCode::Unauthorized) {
+                    self.form.clear_secrets();
                     self.reset();
                 }
                 for path in error.field_paths() {

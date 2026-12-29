@@ -1,13 +1,13 @@
 use std::collections::btree_map::{BTreeMap, Entry};
 
 use atoll_store::{BlobError, BlobId, ReadTransaction, Storage, Store};
-use atoll_types::{ApiError, GroupId, InstanceId, NetworkId, NodeId, Timestamp};
+use atoll_types::{ApiError, ErrorCode, GroupId, InstanceId, NetworkId, NodeId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Assignment, Boundary, Environment, Group, GroupKind, Manifest, Network, Node, NodeHealth,
-    Phase, Query, RuntimeReport, Template, Transition, forbidden, invalid,
+    Phase, PortRange, Query, RuntimeReport, Template, Transition, forbidden, invalid,
     repository::{HISTORY, NETWORKS, Snapshot},
 };
 
@@ -96,7 +96,7 @@ impl Query for ListGroups {
             .map(|group| {
                 let target = crate::scaling::current_target(tx, &s, group, now)?;
                 Ok(ListedGroup {
-                    group: group.clone(),
+                    group: group.clone().with_latest_placement(tx, self.network_id)?,
                     target,
                 })
             })
@@ -119,10 +119,15 @@ impl Query for GroupRef {
 
     fn query(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<Group, ApiError> {
         scope.group(self.network_id, self.group_id)?;
-        Ok(Snapshot::load(tx, self.network_id)?
+        let group = Snapshot::load(tx, self.network_id)?
             .desired
             .group(self.group_id)?
-            .clone())
+            .clone();
+        Ok(if matches!(scope, Boundary::Group(_)) {
+            group.without_placement_details()
+        } else {
+            group.with_latest_placement(tx, self.network_id)?
+        })
     }
 }
 
@@ -141,6 +146,9 @@ pub struct Instance {
     /// Replaced by a rollout and finishing its active match. Closed to new admissions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retiring: bool,
+    /// The process hosts one round at a time. A login without a named target never enters it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclusive: bool,
     /// Spectator ceiling from this assignment's immutable template, within the connection cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spectator_limit: Option<u32>,
@@ -261,6 +269,7 @@ impl ListInstances {
                         .rollout
                         .as_ref()
                         .is_some_and(|r| r.retiring(a)),
+                    exclusive: manifest.is_some_and(|m| m.capacity.exclusive_rounds == 1),
                     spectator_limit: manifest
                         .and_then(|manifest| manifest.capacity.custom.get("spectators").copied()),
                     phase: a.phase(&s.observed),
@@ -350,6 +359,10 @@ pub struct Work {
     /// without a published map.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map_id: Option<atoll_world::MapId>,
+    /// Reviewed scene map when the server loads a private lighting copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>", regex(pattern = "^[0-9a-f]{64}$"))]
+    pub reviewed_map: Option<BlobId>,
     /// Exact inputs to verify before launch.
     pub manifest: Manifest,
     /// Deployment boundary for local storage isolation.
@@ -363,7 +376,8 @@ pub struct Work {
 /// Full replacement snapshot unless the cursor was already current.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Assignments {
-    /// Exact host limits, port ranges and deployment boundary.
+    /// Host limits, deployment boundary and ports available to this agent.
+    /// Stopped writers waiting for an in-place replacement retain their ports.
     pub node: Node,
     /// Persist only after applying the complete snapshot.
     pub generation: u64,
@@ -371,6 +385,39 @@ pub struct Assignments {
     pub unchanged: bool,
     /// Nonterminal assignments, empty for an unchanged response.
     pub assignments: Vec<Work>,
+}
+
+// Stopped writers no longer appear in Work. Hide their reserved ports so
+// the agent can find a real spare instead of repeatedly offering one of them.
+fn agent_node(s: &Snapshot, id: NodeId) -> Result<Node, ApiError> {
+    let mut node = s.desired.nodes.get(&id).ok_or_else(forbidden)?.clone();
+    let mut held = s.desired.stopped_writer_ports(&s.observed, id);
+    if held.is_empty() {
+        return Ok(node);
+    }
+    // Older controllers could already have given the port to a live peer.
+    // Keep that instruction valid until it exits. Restart still checks it.
+    for a in s.desired.assignments.values() {
+        if a.node_id == id && !a.phase(&s.observed).terminal() {
+            held.remove(&a.port);
+        }
+    }
+    'ranges: for PortRange { mut first, last } in std::mem::take(&mut node.ports) {
+        for &port in held.range(first..=last) {
+            if first < port {
+                node.ports.push(PortRange {
+                    first,
+                    last: port - 1,
+                });
+            }
+            if port == last {
+                continue 'ranges;
+            }
+            first = port + 1;
+        }
+        node.ports.push(PortRange { first, last });
+    }
+    Ok(node)
 }
 
 impl Query for Poll {
@@ -406,6 +453,7 @@ impl Query for Poll {
                     if world_change.is_some() && !self.world_recovery {
                         continue;
                     }
+                    let (map_id, reviewed_map) = crate::maps::assigned_map(tx, a)?;
                     assignments.push(Work {
                         withdrawal: crate::rollout::reload::withdrawal(&s.desired, a)?,
                         world_change,
@@ -415,19 +463,15 @@ impl Query for Poll {
                         observed_at: s.observed.get(&a.id).ok_or_else(forbidden)?.at,
                         manifest: crate::maps::assigned_manifest(tx, &s.desired, &instruction)?,
                         assignment: instruction,
-                        map_id: crate::maps::assigned_map(tx, a)?,
+                        map_id,
+                        reviewed_map,
                         environment: group.environment.clone(),
                     });
                 }
             }
         }
         Ok(Assignments {
-            node: s
-                .desired
-                .nodes
-                .get(&self.node_id)
-                .ok_or_else(forbidden)?
-                .clone(),
+            node: agent_node(&s, self.node_id)?,
             generation,
             unchanged,
             assignments,
@@ -512,8 +556,10 @@ impl FetchArtifact {
                 })
                 .ok_or_else(forbidden)?;
             let manifest = crate::maps::assigned_manifest(tx, &state.desired, assignment)?;
-            if !matches!(manifest.check_profile()?, GroupKind::Arena | GroupKind::Dev)
-                || manifest.map != Some(self.digest)
+            if !matches!(
+                manifest.check_profile()?,
+                GroupKind::Lobby | GroupKind::Arena | GroupKind::Dev
+            ) || manifest.map != Some(self.digest)
             {
                 return Err(forbidden().into());
             }
@@ -521,7 +567,14 @@ impl FetchArtifact {
         })?;
         atoll_world::MapStore::new(store.clone())
             .arena_objects(self.instance_id, self.generation, self.digest)
-            .map_err(|_| crate::missing("Assigned arena must be a verified small native snapshot"))
+            .map_err(|error| {
+                tracing::warn!(instance = %self.instance_id, map = %self.digest, %error, "the map of a match cannot be sent");
+                let reason = ApiError::from(error).message;
+                ApiError::new(
+                    ErrorCode::NotFound,
+                    format!("The map of this match cannot be sent: {reason}"),
+                )
+            })
     }
 
     /// The running lifetime's manifest, for callers that authorize further
@@ -555,12 +608,35 @@ impl FetchArtifact {
 
     /// Read an already authorized pin. The store verifies its digest on read.
     pub fn read_blob(&self, store: &Store) -> Result<Vec<u8>, ApiError> {
-        store.blobs().get(self.digest).map_err(|error| match error {
-            BlobError::Corrupt => crate::missing("Assigned artifact failed verification"),
-            BlobError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                crate::missing("Assigned artifact is unavailable")
+        match store.blobs().get(self.digest) {
+            Ok(bytes) => Ok(bytes),
+            Err(BlobError::Corrupt) => Err(crate::missing("Assigned artifact failed verification")),
+            Err(BlobError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                // A node fetches the map root as a direct pin before asking
+                // for its world tree. A private lighting copy lives only in
+                // that tree. Verify the generation and graph off the reader.
+                let derived = store.read(|tx| {
+                    Ok(
+                        atoll_world::MapStore::instance_pin(tx, self.instance_id, self.generation)?
+                            .is_some_and(|pin| {
+                                pin.revision == self.digest && pin.source() != self.digest
+                            }),
+                    )
+                })?;
+                if derived {
+                    let maps = atoll_world::MapStore::new(store.clone());
+                    let objects =
+                        maps.arena_objects(self.instance_id, self.generation, self.digest)?;
+                    if let Some(root) = objects
+                        .into_iter()
+                        .find(|bytes| BlobId::digest(bytes) == self.digest)
+                    {
+                        return Ok(root);
+                    }
+                }
+                Err(crate::missing("Assigned artifact is unavailable"))
             }
-            other => atoll_store::Error::from(other).into(),
-        })
+            Err(other) => Err(atoll_store::Error::from(other).into()),
+        }
     }
 }

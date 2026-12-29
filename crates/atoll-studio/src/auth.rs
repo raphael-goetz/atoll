@@ -9,8 +9,13 @@ use atoll_ui::{
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
-use crate::{Palette, workspace::Workspace};
+use crate::{Palette, integrations::settings::InstallationClient, passwords, workspace::Workspace};
+
+/// The current session's handle is held only in memory.
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct SignedIn(pub Option<String>);
 
 // The HttpOnly cookie is shared across tabs. A replacement must also drop
 // the other tabs' old principal, sockets, operation reviews and private data.
@@ -18,10 +23,14 @@ use crate::{Palette, workspace::Workspace};
 pub(super) fn use_session_version() -> u64 {
     use web_sys::wasm_bindgen::{JsCast, closure::Closure};
     let mut version = use_signal(|| 0u64);
+    let mut account = use_context::<Signal<SignedIn>>();
     let channel = use_context_provider(|| web_sys::BroadcastChannel::new("atoll.session").ok());
     let callback = use_hook(|| {
         let channel = channel.as_ref()?;
-        let listener = Closure::<dyn FnMut()>::new(move || version += 1);
+        let listener = Closure::<dyn FnMut()>::new(move || {
+            account.set(SignedIn::default());
+            version += 1;
+        });
         channel.set_onmessage(Some(listener.as_ref().unchecked_ref()));
         Some(std::rc::Rc::new(listener))
     });
@@ -44,12 +53,17 @@ pub(super) async fn exchange(
     client
         .apply::<serde::de::IgnoredAny>(operation, &input, plan.plan_id, None)
         .await?;
+    tell_other_tabs();
+    Ok(())
+}
+
+/// The other tabs of this browser share the session and have to look at it
+/// again. A notification carries no identity or credential.
+pub(super) fn tell_other_tabs() {
     #[cfg(target_arch = "wasm32")]
     if let Some(channel) = consume_context::<Option<web_sys::BroadcastChannel>>() {
-        // A notification carries no identity or credential.
         let _ = channel.post_message(&web_sys::wasm_bindgen::JsValue::NULL);
     }
-    Ok(())
 }
 
 fn discovery_failure(code: ErrorCode) -> (&'static str, &'static str) {
@@ -84,18 +98,41 @@ pub(super) fn Gate(
     network: Option<NetworkId>,
 ) -> Element {
     let mut catalog = use_signal(Vec::<OperationDescriptor>::new);
+    let mut reach = use_signal(Vec::<NetworkId>::new);
+    let mut account = use_context::<Signal<SignedIn>>();
     let mut access = use_signal(ReadState::<()>::default);
     let mut reason = use_signal(|| None::<ErrorCode>);
     let mut notice = use_signal(|| None::<String>);
+    let InstallationClient(own) = use_context();
+    // The host answers nothing else until this person chose a password.
+    let mut choose = use_signal(|| false);
+    // What was typed at sign-in a moment ago, so that nobody types it twice.
+    let mut typed = use_signal(|| Zeroizing::new(String::new()));
+    let unanswered = use_context_provider(|| passwords::Unanswered(Signal::new(false)));
     let mut restore = use_future(move || async move {
         let mut delay = 1_000;
         loop {
-            match client().discover().await {
-                Ok(items) => {
-                    catalog.set(items);
+            match client().discover_session().await {
+                Ok(session) => {
+                    if session.handle.is_some() {
+                        account.set(SignedIn(session.handle));
+                    }
+                    if !session.choose_password {
+                        typed.set(Zeroizing::new(String::new()));
+                    }
+                    choose.set(session.choose_password);
+                    catalog.set(session.operations);
+                    reach.set(session.networks);
+                    notice.set(None);
                     access.set(ReadState::Ready(()));
                 }
-                Err(error) if error.code == ErrorCode::Unauthorized => access.set(ReadState::Empty),
+                Err(error) if error.code == ErrorCode::Unauthorized => {
+                    account.set(SignedIn::default());
+                    if let Some(text) = unanswered.notice() {
+                        notice.set(Some(text));
+                    }
+                    access.set(ReadState::Empty);
+                }
                 Err(error) if error.code == ErrorCode::RateLimited => {
                     // A burst of reloads can temporarily use every request slot.
                     // Do not discard the requested route or ask for another login.
@@ -130,7 +167,9 @@ pub(super) fn Gate(
             }
         },
         ReadState::Empty => rsx! {
-            SignIn { client, notice: notice(), on_success: move |_| {
+            SignIn { client, notice: notice(), on_success: move |(name, password)| {
+                account.set(SignedIn(Some(name)));
+                typed.set(password);
                 notice.set(Some("Studio couldn’t restore this session. Allow same-origin cookies and sign in again.".into()));
                 access.set(ReadState::Loading);
                 restore.restart();
@@ -148,11 +187,30 @@ pub(super) fn Gate(
                 }
             }
         },
+        ReadState::Ready(()) | ReadState::Stale { .. } if choose() => rsx! {
+            passwords::Choose { client: own, handle: account().0, typed: typed.peek().clone(),
+                on_done: move |_| {
+                    typed.set(Zeroizing::new(String::new()));
+                    notice.set(None);
+                    access.set(ReadState::Loading);
+                    restore.restart();
+                },
+                on_expired: move |_| {
+                    typed.set(Zeroizing::new(String::new()));
+                    account.set(SignedIn::default());
+                    catalog.write().clear();
+                    notice.set(unanswered.notice());
+                    access.set(ReadState::Empty);
+                } }
+        },
         ReadState::Ready(()) | ReadState::Stale { .. } => rsx! {
-            Workspace { client, installation, network, catalog, on_expired: move |_| {
+            Workspace { client, installation, network, reach, catalog, on_expired: move |_| {
                 catalog.write().clear();
                 notice.set(Some("Your session has ended. Sign in to continue.".into()));
-                access.set(ReadState::Empty);
+                // Look once more before asking for a sign-in: a request that was
+                // under way while the password changed used the session before it.
+                access.set(ReadState::Loading);
+                restore.restart();
             } }
         },
     }
@@ -170,7 +228,11 @@ fn correction(code: ErrorCode) -> &'static str {
 }
 
 #[component]
-fn SignIn(client: Signal<Client>, notice: Option<String>, on_success: EventHandler<()>) -> Element {
+fn SignIn(
+    client: Signal<Client>,
+    notice: Option<String>,
+    on_success: EventHandler<(String, Zeroizing<String>)>,
+) -> Element {
     let mut handle = use_signal(String::new);
     let mut password = use_signal(String::new);
     let mut factor = use_signal(String::new);
@@ -195,8 +257,10 @@ fn SignIn(client: Signal<Client>, notice: Option<String>, on_success: EventHandl
         sequence.set(request_id);
         state.set(WriteState::Pending { request_id });
         let code = factor();
+        let name = handle().trim().to_owned();
+        let typed = Zeroizing::new(password());
         let input = json!({
-            "handle": handle().trim(), "password": password(),
+            "handle": name, "password": typed.as_str(),
             "second_factor": (!code.is_empty()).then_some(code),
         });
         spawn(async move {
@@ -207,7 +271,7 @@ fn SignIn(client: Signal<Client>, notice: Option<String>, on_success: EventHandl
             match result {
                 Ok(()) => {
                     state.set(WriteState::Succeeded);
-                    on_success.call(());
+                    on_success.call((name, typed));
                 }
                 Err(error) => state.set(WriteState::Failed {
                     message: correction(error.code).into(),
@@ -221,7 +285,7 @@ fn SignIn(client: Signal<Client>, notice: Option<String>, on_success: EventHandl
                 header { class: "ui-row",
                     StudioBrand {} Palette {}
                 }
-                form { class: "ui-card", method: "post", aria_labelledby: "sign-in", onsubmit: submit,
+                form { id: "sign-in-form", class: "ui-card", method: "post", aria_labelledby: "sign-in", onsubmit: submit,
                     div { class: "ui-row", Tag { label: "Staff access", tone: TagTone::Blue } }
                     h1 { id: "sign-in", "Sign in" }
                     if let Some(message) = notice {
@@ -244,12 +308,18 @@ fn SignIn(client: Signal<Client>, notice: Option<String>, on_success: EventHandl
                     Button { label: "Sign in", icon: Glyph::ArrowRight, variant: ButtonVariant::Primary,
                         size: ControlSize::Large, full_width: true,
                         submit: true, pending: pending.then(|| "Signing in".to_string()), on_press: |_| {} }
+                    details { class: "ui-disclosure",
+                        summary { "I forgot my password" }
+                        p { "Ask somebody who runs this network for a new one. If that is you, run "
+                            code { "atoll auth reset-password" } " on the machine." }
+                        p { "A password from an invitation works for 7 days." }
+                    }
                     Divider { decorative: true }
                     aside { class: "studio-setup", aria_labelledby: "setup-heading",
                         h2 { class: "ui-data-heading", id: "setup-heading", "First time here?" }
-                        p { "If there’s no owner yet, stop the API and run "
-                            code { "atoll auth bootstrap" }
-                            " on the host. Restart the API, then sign in above." }
+                        p { "The password was chosen in the terminal when Atoll started for the first time." }
+                        p { "If Atoll never asked for one, stop it and run "
+                            code { "atoll auth bootstrap" } " where it runs." }
                     }
                 }
             }
@@ -270,11 +340,13 @@ mod tests {
     }
 
     #[test]
-    fn entry_is_an_offline_setup_hint_and_a_single_login_form() {
+    fn entry_says_where_the_password_comes_from_and_has_a_single_login_form() {
         let html = dioxus::ssr::render_element(rsx! { LoginFixture {} });
         assert_eq!(html.matches("class=\"ui-wordmark\"").count(), 1);
         assert_eq!(html.matches(">Atoll Studio</span>").count(), 1);
-        assert!(html.contains("atoll auth bootstrap"));
+        assert!(html.contains("chosen in the terminal when Atoll started for the first time"));
+        // The page is open to strangers, so it names no account.
+        assert!(!html.contains("value=\"owner\""));
         assert!(html.contains("class=\"ui-reveal studio-form ui-stack\""));
         assert!(html.contains("aria-labelledby=\"sign-in\""));
         assert!(html.contains("data-variant=\"primary\""));
@@ -288,6 +360,10 @@ mod tests {
         assert!(html.contains("autocomplete=\"current-password\""));
         assert!(html.contains("type=\"submit\""));
         assert_eq!(html.matches("<form").count(), 1);
+        assert!(html.contains("<summary>I forgot my password</summary>"));
+        assert!(html.contains("Ask somebody who runs this network for a new one."));
+        assert!(html.contains("atoll auth reset-password"));
+        assert!(html.contains("atoll auth bootstrap"));
         assert!(!html.contains("account.create"));
         assert_eq!(
             correction(ErrorCode::Unauthorized),

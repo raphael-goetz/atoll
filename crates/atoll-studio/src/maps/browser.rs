@@ -12,12 +12,14 @@ use futures_channel::oneshot;
 use js_sys::{ArrayBuffer, Uint8Array};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    AbortController, Blob, CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap, Request,
-    RequestInit, Response, Window,
+    AbortController, HtmlCanvasElement, Request, RequestInit, Response, Window,
     wasm_bindgen::{JsCast, JsValue, closure::Closure},
 };
 
-use super::{Report, Selection, Session, viewport::View};
+use super::{
+    Report, Selection, Session,
+    viewport::{Extent, View, tile_extent, union},
+};
 use std::{cell::Cell, rc::Rc};
 
 struct Abort(AbortController);
@@ -32,6 +34,7 @@ fn canvas(window: &Window, id: &str) -> Option<HtmlCanvasElement> {
 }
 
 async fn get(url: &str, session: Session, abort: &AbortController) -> Result<Response, JsValue> {
+    crate::live::wait_until_visible().await;
     let win = web_sys::window().ok_or(JsValue::NULL)?;
     let init = RequestInit::new();
     init.set_signal(Some(&abort.signal()));
@@ -47,36 +50,6 @@ async fn get(url: &str, session: Session, abort: &AbortController) -> Result<Res
         session.expired.call(());
     }
     Ok(response)
-}
-
-pub(super) async fn thumbnail(
-    map: &str,
-    revision: &str,
-    isometric: bool,
-    session: Session,
-) -> Result<(), JsValue> {
-    let win = web_sys::window().ok_or(JsValue::NULL)?;
-    let canvas = canvas(&win, &format!("map-thumb-{map}")).ok_or(JsValue::NULL)?;
-    let abort = Abort(AbortController::new()?);
-    let preset = if isometric { "isometric" } else { "overhead" };
-    let response = get(
-        &format!("/v1/maps/{map}/{revision}/thumbnail?preset={preset}"),
-        session,
-        &abort.0,
-    )
-    .await?;
-    if !response.ok() {
-        return Err(JsValue::NULL);
-    }
-    let blob: Blob = JsFuture::from(response.blob()?).await?.dyn_into()?;
-    let bitmap: ImageBitmap = JsFuture::from(win.create_image_bitmap_with_blob(&blob)?)
-        .await?
-        .dyn_into()?;
-    let ctx: CanvasRenderingContext2d =
-        canvas.get_context("2d")?.ok_or(JsValue::NULL)?.dyn_into()?;
-    ctx.draw_image_with_image_bitmap(&bitmap, 0., 0.)?;
-    bitmap.close();
-    Ok(())
 }
 
 struct Geometry {
@@ -155,7 +128,12 @@ fn fetch(base: &str, session: Session, source: &Source, resume: Rc<Cell<f64>>) -
 
 // Advance a single active decoder or uploader. Encoded responses stay in JS
 // until admitted. No async task retains a mutable borrow of the render cache.
-fn advance(scene: &mut Scene, gpu: &Renderer, active: &mut Option<TileId>) -> Result<bool, TileId> {
+fn advance(
+    scene: &mut Scene,
+    gpu: &Renderer,
+    active: &mut Option<TileId>,
+    blocks: &mut Option<Extent>,
+) -> Result<bool, TileId> {
     let pending = scene.pending().collect::<Vec<_>>();
     if active.is_some_and(|id| !pending.contains(&id)) {
         *active = None;
@@ -215,6 +193,9 @@ fn advance(scene: &mut Scene, gpu: &Renderer, active: &mut Option<TileId>) -> Re
             Work::Decode(mut decoder) => match decoder.step().map_err(|_| id)? {
                 None => Work::Decode(decoder),
                 Some(tile) => {
+                    if let Some(extent) = tile_extent(&tile) {
+                        *blocks = Some(union(*blocks, extent));
+                    }
                     let bytes = gpu::bytes(&tile);
                     if !scene.reserve(id, bytes + tile.bytes()) {
                         *active = None;
@@ -293,6 +274,7 @@ pub(super) async fn run(
         selection.map, selection.revision, report.report
     );
     let mut active = None;
+    let mut blocks = None;
     let resume = Rc::new(Cell::new(0.));
     let mut previous = None;
     let root = window.document().and_then(|d| d.document_element());
@@ -378,7 +360,7 @@ pub(super) async fn run(
         for _ in 0..8 {
             let uploading = active
                 .is_some_and(|id| matches!(scene.worker(id), Some(Some(Work::Upload { .. }))));
-            match advance(&mut scene, &gpu, &mut active) {
+            match advance(&mut scene, &gpu, &mut active, &mut blocks) {
                 Ok(changed) => redraw |= changed,
                 Err(id) => {
                     scene.fail(id);
@@ -396,6 +378,17 @@ pub(super) async fn run(
         }
         let [loaded, wanted, failed, limited] = progress;
         loading = loaded + failed + limited < wanted;
+        // Wait for the whole view. A frame around half of the map would jump.
+        if visible
+            && !loading
+            && failed == 0
+            && let Some(extent) = blocks
+        {
+            let shown = (view.dimension.peek().clone(), extent);
+            if view.blocks.peek().as_ref() != Some(&shown) {
+                view.blocks.set(Some(shown));
+            }
+        }
         let status = if !visible {
             "Terrain hidden"
         } else if throttled && loading {

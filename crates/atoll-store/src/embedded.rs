@@ -1,12 +1,12 @@
 use std::{
-    ops::Bound,
+    ops::{Bound, ControlFlow},
     panic::Location,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use serde::{
     Serialize,
     de::{DeserializeOwned, IgnoredAny},
@@ -315,31 +315,159 @@ fn visit_rows<K: DeserializeOwned, V: DeserializeOwned>(
 fn visit_group_rows<A: Serialize, B: DeserializeOwned, V: DeserializeOwned>(
     rows: &impl ReadableTable<&'static [u8], (u64, &'static [u8])>,
     first: &A,
-    limit: usize,
-    mut visit: impl FnMut(B, Record<V>) -> Result<()>,
+    from: Option<&[u8]>,
+    mut visit: impl FnMut(B, Record<V>) -> Result<ControlFlow<()>>,
 ) -> Result<()> {
     let mut prefix = b"[".to_vec();
     serde_json::to_writer(&mut prefix, first)?;
     prefix.push(b',');
-    for pair in rows.range(prefix.as_slice()..)?.take(limit) {
+    let mut start = prefix.clone();
+    start.extend_from_slice(from.unwrap_or_default());
+    for pair in rows.range(start.as_slice()..)? {
         let (key, row) = pair?;
         if !key.value().starts_with(&prefix) {
             break;
         }
         let (IgnoredAny, key) = serde_json::from_slice(key.value())?;
         let (version, bytes) = row.value();
-        visit(
-            key,
-            Record {
-                version,
-                value: serde_json::from_slice(bytes)?,
-            },
-        )?;
+        let record = Record {
+            version,
+            value: serde_json::from_slice(bytes)?,
+        };
+        if visit(key, record)?.is_break() {
+            break;
+        }
     }
     Ok(())
 }
 
+/// Stop behind the row that reaches the limit, without decoding another one.
+fn up_to<B, V>(
+    limit: usize,
+    mut visit: impl FnMut(B, Record<V>) -> Result<()>,
+) -> impl FnMut(B, Record<V>) -> Result<ControlFlow<()>> {
+    let mut count = 0;
+    move |key, row| {
+        visit(key, row)?;
+        count += 1;
+        Ok(if count < limit {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        })
+    }
+}
+
+/// A snapshot or a writer, for a check that has to run in either of them.
+#[derive(Clone, Copy)]
+pub enum View<'a> {
+    /// A consistent snapshot. No writer waits for it.
+    Snapshot(&'a Snapshot),
+    /// The transaction that is about to commit.
+    Writer(&'a WriteTx),
+}
+
+impl<'a> View<'a> {
+    /// The writer, if this is one.
+    pub fn writer(&self) -> Option<&'a WriteTx> {
+        match self {
+            Self::Snapshot(_) => None,
+            Self::Writer(tx) => Some(tx),
+        }
+    }
+}
+
+macro_rules! delegate {
+    ($view:expr, $tx:ident => $call:expr) => {
+        match $view {
+            View::Snapshot($tx) => $call,
+            View::Writer($tx) => $call,
+        }
+    };
+}
+
+impl ReadTransaction for View<'_> {
+    fn is_writer(&self) -> bool {
+        delegate!(self, tx => tx.is_writer())
+    }
+
+    fn table_state<K: ?Sized, V>(&self, table: Table<K, V>) -> Result<Option<(u64, u64)>> {
+        delegate!(self, tx => tx.table_state(table))
+    }
+
+    fn visit<K: ToOwned + ?Sized, V: DeserializeOwned>(
+        &self,
+        table: Table<K, V>,
+        visit: impl FnMut(K::Owned, Record<V>) -> Result<()>,
+    ) -> Result<()>
+    where
+        K::Owned: DeserializeOwned,
+    {
+        delegate!(self, tx => tx.visit(table, visit))
+    }
+
+    fn visit_group_prefix<A, B, V>(
+        &self,
+        table: Table<(A, B), V>,
+        first: &A,
+        limit: usize,
+        visit: impl FnMut(B, Record<V>) -> Result<()>,
+    ) -> Result<()>
+    where
+        A: Clone + Serialize + DeserializeOwned,
+        B: Clone + DeserializeOwned,
+        V: DeserializeOwned,
+    {
+        delegate!(self, tx => tx.visit_group_prefix(table, first, limit, visit))
+    }
+
+    fn visit_group_from<A, B, V>(
+        &self,
+        table: Table<(A, B), V>,
+        first: &A,
+        from: Option<&B>,
+        visit: impl FnMut(B, Record<V>) -> Result<ControlFlow<()>>,
+    ) -> Result<()>
+    where
+        A: Clone + Serialize + DeserializeOwned,
+        B: Clone + Serialize + DeserializeOwned,
+        V: DeserializeOwned,
+    {
+        delegate!(self, tx => tx.visit_group_from(table, first, from, visit))
+    }
+
+    fn outbox_tail(&self) -> Result<u64> {
+        delegate!(self, tx => tx.outbox_tail())
+    }
+
+    fn get<K: Serialize + ?Sized, V: DeserializeOwned>(
+        &self,
+        table: Table<K, V>,
+        key: &K,
+    ) -> Result<Option<Record<V>>> {
+        delegate!(self, tx => tx.get(table, key))
+    }
+
+    fn schema_version(&self, name: &str) -> Result<Option<u32>> {
+        delegate!(self, tx => tx.schema_version(name))
+    }
+}
+
 impl ReadTransaction for Snapshot {
+    fn table_state<K: ?Sized, V>(&self, table: Table<K, V>) -> Result<Option<(u64, u64)>> {
+        let catalog = self.0.open_table(CATALOG)?;
+        let Some(revision) = catalog.get(table.name)?.map(|row| row.value().1) else {
+            return Ok(Some((0, 0)));
+        };
+        // A write raises the revision. A deletion leaves it, but not the length.
+        let length = match self.0.open_table(table.definition()?) {
+            Ok(rows) => rows.len()?,
+            Err(redb::TableError::TableDoesNotExist(_)) => 0,
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Some((revision, length)))
+    }
+
     fn visit<K: ToOwned + ?Sized, V: DeserializeOwned>(
         &self,
         table: Table<K, V>,
@@ -368,8 +496,34 @@ impl ReadTransaction for Snapshot {
         V: DeserializeOwned,
     {
         let definition = table.definition()?;
+        if limit > 0 && table.check_schema(self.schema_version(table.name)?)? {
+            visit_group_rows(
+                &self.0.open_table(definition)?,
+                first,
+                None,
+                up_to(limit, visit),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn visit_group_from<A, B, V>(
+        &self,
+        table: Table<(A, B), V>,
+        first: &A,
+        from: Option<&B>,
+        visit: impl FnMut(B, Record<V>) -> Result<ControlFlow<()>>,
+    ) -> Result<()>
+    where
+        A: Clone + Serialize + DeserializeOwned,
+        B: Clone + Serialize + DeserializeOwned,
+        V: DeserializeOwned,
+    {
+        let definition = table.definition()?;
         if table.check_schema(self.schema_version(table.name)?)? {
-            visit_group_rows(&self.0.open_table(definition)?, first, limit, visit)?;
+            let from = from.map(serde_json::to_vec).transpose()?;
+            let rows = self.0.open_table(definition)?;
+            visit_group_rows(&rows, first, from.as_deref(), visit)?;
         }
         Ok(())
     }
@@ -404,6 +558,10 @@ impl ReadTransaction for Snapshot {
 }
 
 impl ReadTransaction for WriteTx {
+    fn is_writer(&self) -> bool {
+        true
+    }
+
     fn visit<K: ToOwned + ?Sized, V: DeserializeOwned>(
         &self,
         table: Table<K, V>,
@@ -432,8 +590,34 @@ impl ReadTransaction for WriteTx {
         V: DeserializeOwned,
     {
         let definition = table.definition()?;
+        if limit > 0 && table.check_schema(self.schema_version(table.name)?)? {
+            visit_group_rows(
+                &self.tx.open_table(definition)?,
+                first,
+                None,
+                up_to(limit, visit),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn visit_group_from<A, B, V>(
+        &self,
+        table: Table<(A, B), V>,
+        first: &A,
+        from: Option<&B>,
+        visit: impl FnMut(B, Record<V>) -> Result<ControlFlow<()>>,
+    ) -> Result<()>
+    where
+        A: Clone + Serialize + DeserializeOwned,
+        B: Clone + Serialize + DeserializeOwned,
+        V: DeserializeOwned,
+    {
+        let definition = table.definition()?;
         if table.check_schema(self.schema_version(table.name)?)? {
-            visit_group_rows(&self.tx.open_table(definition)?, first, limit, visit)?;
+            let from = from.map(serde_json::to_vec).transpose()?;
+            let rows = self.tx.open_table(definition)?;
+            visit_group_rows(&rows, first, from.as_deref(), visit)?;
         }
         Ok(())
     }

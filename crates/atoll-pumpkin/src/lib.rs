@@ -55,8 +55,10 @@ use pumpkin_core::{
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 use uuid::Uuid;
 
+pub use arena::presentation::game_prop_slot;
 pub use arena::{
-    ArenaConfig, ArenaError, MAX_MATCHES, MatchId, MatchInfo, MatchSlots, MatchState, MatchTemplate,
+    ArenaConfig, ArenaError, MAX_MATCHES, MatchActions, MatchId, MatchInfo, MatchSlots, MatchState,
+    MatchTemplate,
 };
 pub use arrival::{ArrivalError, Redemption, ReservedSeat};
 pub use blocks::{BlockContent, BlockEditError, CarrierStates, PlacedBlock};
@@ -69,9 +71,9 @@ pub use dev::DebugRegion;
 pub use distro::{Distro, compiled_capabilities};
 pub use edits::{
     BlockWrite, DisplayWrite, EditBatch, EditBlock, EditDisplay, EditOptions, EditSkipped,
-    EditWriteError, UnknownBlock, block_name, block_of_state, canonical_entity, export_display,
-    import_display, same_block, same_display, state_from_name, state_name, state_with, states_with,
-    turn_state,
+    EditWriteError, SliceReport, UnknownBlock, block_name, block_of_state, canonical_entity,
+    export_display, import_display, same_block, same_display, state_from_name, state_name,
+    state_with, states_with, turn_state,
 };
 pub use figures::{
     Body, Dialogue, DialogueToken, FigureContent, FigureError, FigureEvent, FigureId, FigureSpec,
@@ -84,11 +86,16 @@ pub use menus::{
     MenuViewer, Menus, OPEN_PERMISSION, OPERATION_PERMISSION, TRANSFER_PERMISSION,
 };
 pub use packs::PackGate;
-pub use scenes::{PreparedScenes, SceneContent, SceneEnd, SceneError, SceneEvent};
+pub use scenes::{
+    PreparedScenes, SceneContent, SceneEnd, SceneError, SceneEvent, SceneVisit, SceneVisitDecision,
+};
 pub use settings::{RestartReason, SettingsReport};
-pub use sounds::{SoundClock, SoundContent, SoundDeliveryError, SoundWorld, Sounds};
-pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode};
-pub use tick::{CommandError, CommandQueue, CommandReceipt, MatchPlayer, TickContext, TickMetrics};
+pub use sounds::{SoundClock, SoundContent, SoundDeliveryError, SoundWorld, Sounds, game_sound};
+pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode, copy_build_world};
+pub use tick::{
+    CommandError, CommandQueue, CommandReceipt, MatchPlayer, TickContext, TickMetrics,
+    game_block_state, game_kit_item, game_passable,
+};
 pub use transport::{AdmissionGate, ManagedArrival};
 pub use wand::{BuilderPose, WandClick, WandListener};
 
@@ -219,6 +226,11 @@ impl Engine {
         if build.is_some() {
             // Admission and interaction privileges come from the project.
             basic.spawn_protection = 0;
+            // A hosted project always starts from a fresh private copy. Its
+            // checkpoint needs the Java terrain document for review and play.
+            if config.storage.writer_generation.is_some() {
+                advanced.world.chunk = storage::build_format();
+            }
         }
         let trusted_proxies = if let Some(forwarding) = config.forwarding {
             let (secret, peers) = tokio::task::spawn_blocking(move || forwarding.load()).await??;
@@ -234,6 +246,7 @@ impl Engine {
         let root = path::absolute(&config.data_dir)?;
         let mut paths = ServerPaths::under(&root);
         let storage_config = config.storage.clone();
+        let format = advanced.world.chunk.clone();
         let lobby = config.lobby;
         let seed = basic.seed;
         let storage = Arc::new(
@@ -241,7 +254,7 @@ impl Engine {
                 if let Some(policy) = lobby {
                     storage_config.open_static(&root, policy.spawn, seed)
                 } else {
-                    storage_config.open(&root)
+                    storage_config.open_with_format(&root, &format)
                 }
             })
             .await??,
@@ -275,9 +288,7 @@ impl Engine {
         }
         let server = prepared.load_worlds().await.map_err(setup_error)?;
         let items = items::install(&server);
-        if let Some(policy) = lobby {
-            lobby::install_rescue(&server, policy);
-        }
+        let rescue = lobby.map(|policy| lobby::install_rescue(&server, policy));
         if config.distro == Some(Distro::Build) {
             build::install(&server, build)?;
         }
@@ -285,6 +296,9 @@ impl Engine {
         let arena = config.arena.map(|arena| {
             arena::Arena::install(&server, arena, storage.root.join(".atoll-matches"))
         });
+        if let Some(arena) = &arena {
+            arena.presentation.set_items(Arc::downgrade(&items));
+        }
         if trusted_proxies.is_some() {
             packs::install(&server)?;
         }
@@ -316,6 +330,8 @@ impl Engine {
         let saved_mobs = Arc::clone(&mobs);
         let next_local_client = Arc::new(AtomicU64::new(u64::MAX));
         let local_clients = Arc::clone(&next_local_client);
+        let visits = Arc::new(transport::Visits::default());
+        let managed_visits = Arc::clone(&visits);
         let task = tokio::spawn(async move {
             let startup = match pumpkin.start_ticker(hooks) {
                 Ok(first_tick) => first_tick.wait().await,
@@ -336,6 +352,7 @@ impl Engine {
                     gate,
                     arena,
                     Arc::clone(&local_clients),
+                    managed_visits,
                 )));
             }
             pumpkin
@@ -359,11 +376,13 @@ impl Engine {
         });
         let mut engine = RunningEngine {
             applied,
+            rescue,
             overlays: (config.distro == Some(Distro::Dev)).then(dev::Overlays::default),
             chat,
             address,
             server,
             next_local_client,
+            visits,
             ticks,
             storage: active_storage,
             blocks,
@@ -408,11 +427,13 @@ pub struct OnlinePlayer {
 #[must_use = "keep the handle and await shutdown to finish saving the world"]
 pub struct RunningEngine {
     applied: Arc<std::sync::Mutex<settings::Applied>>,
+    rescue: Option<Arc<lobby::Rescue>>,
     overlays: Option<dev::Overlays>,
     chat: Option<Arc<chat::Chat>>,
     address: SocketAddr,
     server: Arc<Server>,
     next_local_client: Arc<AtomicU64>,
+    visits: Arc<transport::Visits>,
     ticks: tick::Ticks,
     storage: Weak<storage::Storage>,
     blocks: Arc<blocks::Slot>,

@@ -286,7 +286,7 @@ pub(super) const CSS: &str = r#"
   display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,7.75rem),1fr));
   gap:var(--space-2); border-top:var(--stroke-hairline) solid var(--border);
   padding-top:var(--space-4);
-  font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase;
+  font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:none;
 }
 "#;
 

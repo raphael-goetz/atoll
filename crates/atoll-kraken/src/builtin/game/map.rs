@@ -482,7 +482,8 @@ impl crate::Kraken {
         let release = record.id;
         let revision = record.candidate.revision;
         let profile = record.profile.profile.clone();
-        maps.validate_release(revision, &profile).map_err(failure)?;
+        maps.validate_published(revision, &profile)
+            .map_err(failure)?;
         let metadata = maps.metadata(revision).map_err(failure)?;
         let game = profile.game.ok_or_else(|| {
             Problem::new("/component", "publish the map for a game component").error()
@@ -540,7 +541,7 @@ impl crate::Kraken {
                             position: point(spawn.position),
                             purpose: spawn.purpose,
                             team: spawn.team,
-                            // validate_release checked every column against this exact manifest.
+                            // validate_published checked every column against this exact manifest.
                             safe_floor: true,
                             clear_headroom: true,
                         },

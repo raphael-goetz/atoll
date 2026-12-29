@@ -1,7 +1,7 @@
 # Offering packs from a local installation
 
-Use [Kraken CMS → Packs](pack-studio.md) in the network created by
-`atoll up`. Build a reviewed release for Java 26.4.1 and publish its ZIPs.
+Open **Content**, **More actions**, then [**Resource pack**](pack-studio.md) in
+the network created by `atoll up`. Build a reviewed release for Java 26.4.1 and publish its ZIPs.
 Copy the release ID (`rel_…`) from the release selector. The manifest hash,
 ZIP digest and push UUID are different identifiers. The push UUID follows from the layer's
 name and digest: a client that joins again finds its download under it.
@@ -58,12 +58,30 @@ release without another push.
 
 ## Remote clients
 
-Set `--pack-base-url https://assets.example.org` to an address players can
+`atoll up --friends` opens a second, small HTTP listener for players on other
+computers, on port 8081 or the address in `--listen-packs`. It answers `GET`
+and `HEAD` for `/packs/<hash>.zip` of published packs. Every other path is a
+404 and every other method a 405. It has no Studio, no API and no sign-in.
+Each connection carries one request, because the listener ends a connection
+that starts HTTP/2. It limits connections in total and per address, requests
+per minute for each address, the size and time of the request, the lowest speed
+and the length of a whole transfer
+([limits](../../crates/atoll-api/src/packs/public.rs)).
+
+Each player gets a pack address made of the host name they typed and the pack
+port. The proxy accepts a valid DNS name or an IP address of up to 253
+characters. For anything else it uses the address the connection came in on. If
+that one is private and the player is not in the same network, the offer has a
+name that leads nowhere instead.
+The name is used only for that player's own offer. `--pack-base-url` takes
+precedence over this.
+
+To serve packs from somewhere else, set `--pack-base-url https://assets.example.org` to an address players can
 reach. Forward only `/packs/` from that address to the loopback API's
 `/packs/` route. Keep management, authentication, MCP and Studio private.
 With a prefix such as `https://assets.example.org/game`, remove `/game`
 when forwarding. No request header selects a pack host. A non-loopback
-Java listener without a configured base has no embedded pack offers and
+Java listener with neither a configured base nor a pack listener has no embedded pack offers and
 rejects an explicit lobby selection. Nobody can load a pack there, so saved
 items with a model stay in the inventory as “Waiting for resource pack” and
 cannot be used. Items without a model work.

@@ -89,7 +89,8 @@ impl ButtonVariant {
 /// available. Modified clicks still follow the native link.
 /// Pass a verb such as “Saving” in `pending`, or use `loading` for dots alone.
 /// Both retain focus and block activation. For unavailable actions pass `disabled`
-/// and use `described_by` to point to a visible explanation.
+/// and use `described_by` to point to a visible explanation. A `submit` button
+/// outside of its form, such as in the footer of a dialog, names that form.
 #[component]
 pub fn Button(
     label: String,
@@ -99,6 +100,7 @@ pub fn Button(
     #[props(default)] disabled: bool,
     #[props(default)] icon_only: bool,
     #[props(default)] submit: bool,
+    form: Option<String>,
     #[props(default)] loading: bool,
     #[props(default)] full_width: bool,
     href: Option<String>,
@@ -222,6 +224,7 @@ pub fn Button(
             class,
             id,
             r#type: if submit && !busy { "submit" } else { "button" },
+            form,
             "data-size": size.token(),
             "data-variant": variant.token(),
             "data-square": square.then_some("true"),
@@ -340,7 +343,7 @@ pub(crate) fn focus(_id: &str) {
     }
 }
 
-pub(crate) const CSS: &str = r#"
+pub(crate) const BUTTON_CSS: &str = r#"
 .ui-btn, .ui-field, .ui-tabs {
     --control-height:var(--size-md);
     --control-padding:calc(var(--space-3) + var(--space-half));
@@ -349,8 +352,10 @@ pub(crate) const CSS: &str = r#"
 :is(.ui-btn,.ui-field,.ui-tabs)[data-size=lg] { --control-height:var(--size-lg); --control-padding:var(--space-4) }
 .ui-btn, .ui-tab, .ui-field > label, .ui-field-label, .ui-field-inline > label {
     font:var(--type-label);
-    letter-spacing:var(--tracking-label); text-transform:uppercase;
+    letter-spacing:var(--tracking-label); text-transform:none;
 }
+.ui-btn {font:600 .875rem/1.43 var(--font-body)}
+.ui-tab {font:500 .9375rem/1.4667 var(--font-body)}
 .ui-btn, .ui-game-face {
     display:inline-flex; align-items:center; justify-content:center; gap:var(--space-2);
     position:relative; padding:var(--space-1) var(--control-padding);
@@ -407,6 +412,7 @@ pub(crate) const CSS: &str = r#"
     transition:padding var(--motion-base) var(--ease-standard), border-color var(--motion-base) var(--ease-standard);
 }
 .ui-game-face {
+    font:400 1.5rem/1 var(--font-display);
     flex:auto; color:light-dark(var(--on-action),var(--text)); background:var(--game-accent);
     border:var(--stroke-strong) solid var(--game-face-edge);
     text-shadow:var(--shadow-pixel-text);
@@ -417,6 +423,9 @@ pub(crate) const CSS: &str = r#"
 .ui-game-frame:not(:disabled,[aria-disabled=true]):is(:active,.ui-preview-press > *) {
     padding-block:var(--game-depth) 0;
 }
+"#;
+
+pub(crate) const CSS: &str = r#"
 .ui-btn[aria-busy=true] { cursor:progress }
 .ui-btn[data-loading] :is(.ui-icon,.ui-btn-text) { visibility:hidden }
 .ui-btn-progress { position:absolute; inset:0; margin:auto }
@@ -477,6 +486,12 @@ pub(crate) const CSS: &str = r#"
 .ui-number { flex-wrap:wrap }
 .ui-number .ui-field-box { flex:1 1 4em; min-inline-size:var(--ui-target) }
 .ui-number .ui-field-unit { overflow-wrap:anywhere }
+/* Keep the input still when its pointer controls appear. Native keyboard
+   stepping stays on the input, even on devices without hover. */
+.ui-number:not(:hover, :focus-within) > .ui-btn { visibility:hidden }
+@media (hover:none), (pointer:coarse) {
+  .ui-number > .ui-btn { display:none }
+}
 .ui-text-area { flex:1; display:grid; grid-template-columns:minmax(0,1fr) }
 .ui-text-area textarea, .ui-text-area[data-mirror]::after {
     grid-area:1 / 1; padding-block:calc(var(--space-2) - var(--field-extra)); white-space:pre-wrap; overflow-wrap:anywhere;
@@ -613,10 +628,13 @@ mod tests {
             rsx! { Button { label: "Follow", variant: ButtonVariant::Primary, pressed: true } }
         });
         assert!(html.contains("aria-pressed=\"true\""));
-        assert!(CSS.contains(
+        assert!(BUTTON_CSS.contains(
             ".ui-btn[aria-pressed=true] { color:var(--accent); background:var(--selected)"
         ));
-        let hover = CSS.split_once("background:var(--action-hover)").unwrap().0;
+        let hover = BUTTON_CSS
+            .split_once("background:var(--action-hover)")
+            .unwrap()
+            .0;
         assert!(
             hover
                 .rsplit_once('}')
@@ -654,7 +672,7 @@ mod tests {
             "var(--game-face-edge)",
             "var(--shadow-pixel-text)",
         ] {
-            assert!(CSS.contains(cue), "{cue}");
+            assert!(BUTTON_CSS.contains(cue), "{cue}");
         }
     }
 
@@ -746,10 +764,10 @@ mod tests {
         for cue in [
             "grid-template-columns:minmax(0,1fr) max-content",
             ".ui-input-row > .ui-btn:not([data-square]) { min-inline-size:max-content }",
-            "white-space:nowrap; overflow:hidden; text-overflow:ellipsis",
         ] {
             assert!(CSS.contains(cue), "{cue}");
         }
+        assert!(BUTTON_CSS.contains("white-space:nowrap; overflow:hidden; text-overflow:ellipsis"));
     }
 
     #[test]

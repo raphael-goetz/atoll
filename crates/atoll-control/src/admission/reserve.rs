@@ -285,16 +285,34 @@ impl Authority {
                 || !matches!(members, [member] if ledger.grant(member.player, now) == Some(replica.target()))) {
                 return Err(SeatError::Stale);
             }
+            // A lobby has nothing to return to that a player would miss. The
+            // address of a waiting room asks for that room and not for the
+            // lobby the player just left.
+            if reclaim && replica.lobby && context.with_queues(|policy, _| {
+                policy.room(&route.host).is_some_and(|room| room.group.to_string() != replica.group)
+            })? {
+                return Err(SeatError::Ineligible);
+            }
             // Check every allocation path under the same writer. Existing
             // occupants can move between ordinary groups without rejoining
             // the admission line. A new login cannot bypass a waiting room.
+            let mut lobby_head = None;
             if !reclaim && !context.with_queues(|policy, book| {
+                // The host says where a player joined. Whoever has lost their
+                // server needs a lobby and not that mode again.
+                let host = if route.purpose == Purpose::Fallback { "" } else { route.host.as_str() };
+                let room = policy.rooms.iter().any(|r| r.group.to_string() == replica.group);
+                if room {
+                    // A single-seat room has no match allocator. Protect
+                    // shared capacity here against the live directory.
+                    lobby_head = book.lobby_head(policy.lobby, now);
+                }
                 members.iter().all(|member| {
                     let playing = ledger.claims(now).any(|(c, state)| {
                         c.member.player == member.player && state == atoll_routing::seats::Status::Occupied
                     });
-                    (playing && !policy.rooms.iter().any(|r| r.group.to_string() == replica.group))
-                        || book.allows(policy, now, *member, &route.host, &replica.group)
+                    (playing && !room)
+                        || book.allows(policy, now, *member, host, &replica.group)
                 })
             })? {
                 return Err(SeatError::Full);
@@ -331,6 +349,16 @@ impl Authority {
                         verify_session(tx, network, member, dest, check(route.purpose), now)?;
                     }
                     ledger.fence_directory(&directory.replicas);
+                    let replicas = directory.replicas.values().map(|r| (r, true));
+                    if let Some(head) = lobby_head {
+                        head.protect(
+                            &mut limits,
+                            ledger,
+                            &directory.policy,
+                            replicas.clone(),
+                            Some((tx, network)),
+                        );
+                    }
                     ledger.allocate(
                         Allocation {
                             members,
@@ -340,7 +368,7 @@ impl Authority {
                             includes_local: true,
                             limits,
                         },
-                        directory.replicas.values().map(|r| (r, true)),
+                        replicas,
                         now,
                     )?
                 }
@@ -378,6 +406,10 @@ impl Authority {
                         .ok_or(SeatError::Stale)?;
                     check_target(replica, dest)?;
                     ledger.fence(dest);
+                    let replicas = local.directory.values().map(|(r, i)| (r, *i));
+                    if let Some(head) = lobby_head {
+                        head.protect(&mut limits, ledger, &local.policy, replicas.clone(), None);
+                    }
                     ledger.allocate(
                         Allocation {
                             members,
@@ -387,7 +419,7 @@ impl Authority {
                             includes_local: *inclusive,
                             limits,
                         },
-                        local.directory.values().map(|(r, i)| (r, *i)),
+                        replicas,
                         now,
                     )?
                 }

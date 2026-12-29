@@ -2,6 +2,8 @@
 //! stale actions and the observation handoff with restore.
 #![cfg(test)]
 
+use std::time::Duration;
+
 use atoll_auth::{
     Authenticator, Issued, Scope,
     players::{
@@ -11,12 +13,18 @@ use atoll_auth::{
     },
     registry,
 };
-use atoll_moderation::observe::{Effect, GameMode, Outcome, Signal, Snapshot, Stage};
-use atoll_ops::{Call, Context, Mode, Plan, PrincipalKind, Registry};
-use atoll_store::{EventStream, Storage, Store};
+use atoll_moderation::{
+    decisions::{Change, Confirmation, NetworkPolicy, RoleLimits, commit, configure},
+    feed::Feed,
+    observe::{Effect, GameMode, Outcome, Signal, Snapshot, Stage},
+};
+use atoll_ops::{Authority, Call, Context, Mode, Plan, Principal, PrincipalKind, Registry};
+use atoll_store::{EventStream, ReadTransaction, Storage, Store, WriteTransaction, WriteTx};
 use atoll_types::{
-    ApiError, ErrorCode, InstanceId, NetworkId, OperationId,
+    AccountId, ApiError, CaseId, ErrorCode, InstanceId, NetworkId, OperationId, Timestamp, TokenId,
+    moderation::{Explanation, SanctionKind, SanctionScope},
     players::{Destination, PlayerRef, Profile},
+    sanctions::Issue,
 };
 use serde_json::{Value, json};
 
@@ -122,6 +130,7 @@ impl Host {
         )
         .await
         .unwrap();
+        self.auth.reset_password(handle, &password).unwrap();
         self.auth.login(handle, &password, "fixture").unwrap()
     }
 
@@ -218,6 +227,98 @@ fn row<'a>(listing: &'a Value, name: &str) -> &'a Value {
         .iter()
         .find(|row| row["name"] == name)
         .unwrap_or_else(|| panic!("{name} missing from {listing}"))
+}
+
+#[tokio::test]
+async fn player_list_keeps_a_concealed_staff_character_out_of_every_directory_count() {
+    let f = fixture().await;
+    let login = f.host.auth.login("owner", &f.password, "fixture").unwrap();
+    let owner = f.host.staff(&login);
+    let name = json!({"name":"WardenAlt"});
+    let hidden = f
+        .host
+        .read(&owner, "player.lookup", name.clone())
+        .await
+        .unwrap();
+    f.host
+        .change(
+            &owner,
+            "social.hide",
+            json!({"target":hidden,"hidden":true}),
+        )
+        .await
+        .unwrap();
+    let log = f
+        .host
+        .read(
+            &f.host.scoped(&login, None),
+            "audit.query",
+            json!({"operation":"social.hide"}),
+        )
+        .await
+        .unwrap();
+    let person = atoll_ops::audit::resource_target(&[hidden.as_str().unwrap().into()]);
+    assert_eq!(log["items"][0]["target"], json!(person));
+
+    for reader in [&f.supporter, &f.moderator] {
+        let live = directory(&f, reader, json!({"limit":1})).await.unwrap();
+        assert_eq!(live["total"], 1);
+        assert_eq!(live["players"][0]["name"], "Suspect");
+        let page = f
+            .host
+            .read(reader, "player.list", json!({"limit":1}))
+            .await
+            .unwrap();
+        assert_eq!(page["items"][0]["name"], "Suspect");
+        assert!(page["next_cursor"].is_null());
+        let summary = f
+            .host
+            .read(reader, "player.summary", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(summary["known"], 1);
+        assert_eq!(summary["online"], 1);
+        assert_eq!(summary["active_24h"], 1);
+        assert_eq!(summary["sessions_24h"], 1);
+        let exactly = json!({"reference":hidden});
+        let page = f.host.read(reader, "player.list", exactly).await.unwrap();
+        assert_eq!(page, json!({"items":[],"next_cursor":null}));
+    }
+    // Who has to act on somebody can address them by the exact name. Nobody
+    // else learns that the name exists.
+    let lookup = async |reader| f.host.read(reader, "player.lookup", name.clone()).await;
+    assert_eq!(lookup(&f.moderator).await.unwrap(), hidden);
+    assert_eq!(
+        lookup(&f.supporter).await.unwrap_err().code,
+        ErrorCode::NotFound
+    );
+
+    f.host
+        .auth
+        .player_disconnect(f.staff.subject(), f.staff.session().epoch)
+        .unwrap();
+    let filter = json!({"prefix":"warden"});
+    let page = f
+        .host
+        .read(&f.supporter, "player.list", filter.clone())
+        .await
+        .unwrap();
+    assert_eq!(page, json!({"items":[],"next_cursor":null}));
+    f.host
+        .change(
+            &owner,
+            "social.hide",
+            json!({"target":hidden,"hidden":false}),
+        )
+        .await
+        .unwrap();
+    let restored = f
+        .host
+        .read(&f.supporter, "player.list", filter)
+        .await
+        .unwrap();
+    assert_eq!(restored["items"][0]["reference"], hidden);
+    assert_eq!(restored["items"][0]["online"], false);
 }
 
 #[tokio::test]
@@ -893,4 +994,254 @@ async fn erasing_a_staff_character_ends_only_its_own_observation() {
         stage(second.staff),
         Some(Stage::Closed { restored: true, .. })
     ));
+}
+
+#[tokio::test]
+async fn a_hidden_person_causes_one_event_when_hidden_or_shown_and_none_in_between() {
+    let f = fixture().await;
+    let login = f.host.auth.login("owner", &f.password, "fixture").unwrap();
+    let owner = f.host.staff(&login);
+    let reference = f
+        .host
+        .read(&owner, "player.lookup", json!({"name":"WardenAlt"}))
+        .await
+        .unwrap();
+    let hide = async |hidden: bool| {
+        let input = json!({"target":reference, "hidden":hidden});
+        f.host.change(&owner, "social.hide", input).await.unwrap();
+    };
+    let mut events = f.host.store.subscribe_from(0);
+    let mut seen = 0;
+    // Count directory events up to the present. The marker ends each wait.
+    let mut count = async || {
+        let tail = f
+            .host
+            .store
+            .write(|tx| {
+                tx.append("test.marker", json!({}))?;
+                Ok(())
+            })
+            .map(|()| f.host.store.read(ReadTransaction::outbox_tail).unwrap())
+            .unwrap();
+        let before = seen;
+        loop {
+            let event = events.recv().await.unwrap().unwrap();
+            seen += usize::from(event.topic == DIRECTORY_TOPIC);
+            if event.seq == tail {
+                return seen - before;
+            }
+        }
+    };
+    count().await;
+    hide(true).await;
+    assert_eq!(count().await, 1);
+    hide(true).await;
+    assert_eq!(count().await, 0);
+    let moved = f.host.transfer(&f.staff, f.arena);
+    f.host
+        .auth
+        .player_disconnect(moved.subject(), moved.session().epoch)
+        .unwrap();
+    let back = f
+        .host
+        .login("WardenAlt", &moved.subject().player.to_string(), f.lobby);
+    assert_eq!(count().await, 0);
+    hide(false).await;
+    assert_eq!(count().await, 1);
+    f.host.transfer(&back, f.arena);
+    assert_eq!(count().await, 1);
+}
+
+/// Grants that stay as they are.
+struct Granted;
+
+impl Authority for Granted {
+    fn check(&self, _: &Principal, _: &str, _: Option<&WriteTx>) -> Result<(), ApiError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_hidden_person_is_found_only_by_those_who_act_or_answer_for_their_data() {
+    let f = fixture().await;
+    let h = &f.host;
+    // The account of the moderator, whose character is online, with chosen grants.
+    let with = |grants: &[&str]| {
+        let id = f.moderator.principal.id.clone();
+        let mut principal = Principal::new(id, grants.iter().copied()).authenticated(
+            PrincipalKind::Staff,
+            TokenId::generate(),
+            Granted,
+        );
+        principal.scope = format!("network:{}", h.network);
+        h.auth.context(principal)
+    };
+    let watching = ["players.read", "players.sessions", "moderation.observe"];
+    let listing = directory(&f, &f.moderator, json!({"limit":10})).await;
+    let target = target_of(&listing.unwrap(), "Suspect");
+    let subject = json!({"reference":target["reference"]});
+    let observe = json!({"target":target, "mode":"teleport"});
+    let name = json!({"name":"Suspect"});
+    let watcher = with(&watching);
+    h.read(&watcher, "player.sessions", subject.clone())
+        .await
+        .unwrap();
+    h.plan(&watcher, "observe.start", &observe).await.unwrap();
+
+    let login = h.auth.login("owner", &f.password, "fixture").unwrap();
+    let hide = json!({"target":target["reference"], "hidden":true});
+    h.change(&h.staff(&login), "social.hide", hide)
+        .await
+        .unwrap();
+    for (operation, input) in [("player.lookup", &name), ("player.sessions", &subject)] {
+        let refused = h.read(&watcher, operation, input.clone()).await;
+        assert_eq!(refused.unwrap_err().code, ErrorCode::NotFound);
+    }
+    let refused = h.plan(&watcher, "observe.start", &observe).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::NotFound);
+
+    let session = json!({"name":"Suspect", "session":true});
+    for grant in ["privacy.export", "privacy.erase"] {
+        let officer = with(&["players.read", grant]);
+        let found = h.read(&officer, "player.lookup", name.clone()).await;
+        assert_eq!(found.unwrap(), target["reference"]);
+        let refused = h.read(&officer, "player.lookup", session.clone()).await;
+        assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
+    }
+    // A kick needs the live session, which no directory shows.
+    let found = h
+        .read(&f.moderator, "player.lookup", session.clone())
+        .await
+        .unwrap();
+    let epoch = f.target.session().epoch;
+    assert_eq!(
+        found,
+        json!({"reference":target["reference"], "session":epoch})
+    );
+    h.auth.player_disconnect(f.target.subject(), epoch).unwrap();
+    let away = h.read(&f.moderator, "player.lookup", session).await;
+    assert!(away.unwrap()["session"].is_null());
+}
+
+#[tokio::test]
+async fn a_name_goes_to_its_new_owner_and_everything_else_stays_with_the_person() {
+    const NEXT: &str = "00000000-0000-4000-8000-0000000000c3";
+    // A ban on either of the two hits that person, whatever they are called.
+    for old_is_banned in [true, false] {
+        let f = fixture().await;
+        let h = &f.host;
+        let login = h.auth.login("owner", &f.password, "fixture").unwrap();
+        let owner = h.staff(&login);
+        let lookup = async |name: &str| {
+            let input = json!({"name":name});
+            h.read(&owner, "player.lookup", input).await
+        };
+        let old: PlayerRef = serde_json::from_value(lookup("Suspect").await.unwrap()).unwrap();
+        // The old holder is still online here, and offline in the other round.
+        if old_is_banned {
+            let epoch = f.target.session().epoch;
+            h.auth.player_disconnect(f.target.subject(), epoch).unwrap();
+        }
+        h.login("suspect", NEXT, f.lobby);
+        let new: PlayerRef = serde_json::from_value(lookup("SUSPECT").await.unwrap()).unwrap();
+        assert_ne!(old, new);
+
+        let banned = if old_is_banned { old } else { new };
+        ban(h, banned);
+        let hit = |player: PlayerRef| {
+            let snapshot = Feed::new(h.store.clone(), h.network).snapshot().unwrap();
+            snapshot
+                .policies
+                .get(&player)
+                .is_some_and(|policy| !policy.restrictions.is_empty())
+        };
+        assert_eq!((hit(old), hit(new)), (old_is_banned, !old_is_banned));
+
+        // Both are found by the name, and the old holder is marked.
+        let input = json!({"prefix":"sus"});
+        let page = h.read(&owner, "player.list", input).await.unwrap();
+        let mut rows: Vec<_> = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["reference"].clone(), row["former_name"] == true))
+            .collect();
+        rows.sort_by_key(|(_, former)| *former);
+        assert_eq!(rows, [(json!(new), false), (json!(old), true)]);
+        let input = json!({"reference":old});
+        let page = h.read(&owner, "player.list", input.clone()).await.unwrap();
+        assert_eq!(page["items"][0]["name"], "Suspect");
+        let names = h.read(&owner, "player.history", input.clone()).await;
+        assert!(!names.unwrap()["names"][0]["valid_until"].is_null());
+
+        // They return under their new name as the same person.
+        h.login("Renamed", TARGET, f.lobby);
+        assert_eq!(lookup("Renamed").await.unwrap(), json!(old));
+        assert_eq!(lookup("Suspect").await.unwrap(), json!(new));
+        let page = h.read(&owner, "player.list", input).await.unwrap();
+        assert!(page["items"][0].get("former_name").is_none());
+        let page = h.read(&owner, "player.list", json!({"prefix":"sus"})).await;
+        assert_eq!(page.unwrap()["items"].as_array().unwrap().len(), 1);
+        assert_eq!((hit(old), hit(new)), (old_is_banned, !old_is_banned));
+
+        // The name can come back the same way.
+        h.login("Suspect", TARGET, f.lobby);
+        assert_eq!(lookup("Suspect").await.unwrap(), json!(old));
+    }
+}
+
+fn ban(host: &Host, subject: PlayerRef) {
+    let staff = AccountId::generate();
+    let now = Timestamp::now();
+    let mut policy = NetworkPolicy::default();
+    policy.staff.insert(staff, RoleLimits::network(1, 3600));
+    let issue = Issue {
+        subject,
+        expected_revision: 0,
+        case_id: CaseId::generate(),
+        reason: "Synthetic policy violation".into(),
+        address: None,
+        kind: SanctionKind::Ban,
+        scope: SanctionScope::Network,
+        explanation: Explanation::plain("Access suspended"),
+        starts_at: now,
+        expires_at: now.checked_add(Duration::from_secs(600)),
+    };
+    let confirmation = Confirmation {
+        requester: staff,
+        reviewer: staff,
+        permanent: false,
+    };
+    host.store
+        .write(|tx| {
+            configure(tx, host.network, &policy, 0)?;
+            let change = Change::Issue(&issue);
+            commit(tx, host.network, confirmation, change, now)?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_name_that_nobody_verified_stays_with_its_first_holder() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = Authenticator::new(Store::open(dir.path()).unwrap());
+    let network = NetworkId::generate();
+    let login = |player: &str, name: &str| {
+        let player = player.parse().unwrap();
+        let profile = Profile {
+            name: name.into(),
+            skin: None,
+        };
+        let destination = Destination {
+            proxy: InstanceId::generate(),
+            backend: InstanceId::generate(),
+            world: "lobby".into(),
+        };
+        auth.player_login(Subject { network, player }, profile, destination)
+    };
+    login(TARGET, "Holder").unwrap();
+    // An offline proxy derives version 3 identifiers from the name as typed.
+    let claimed = login("00000000-0000-3000-8000-0000000000c3", "holder");
+    assert_eq!(claimed.err().map(|e| e.code), Some(ErrorCode::Conflict));
 }

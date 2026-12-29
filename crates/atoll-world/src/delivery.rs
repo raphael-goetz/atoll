@@ -2,9 +2,13 @@
 //! The pinned revision authenticates each object through its region indexes.
 //! No editor history, credentials, content packages or local paths cross hosts.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex, MutexGuard, PoisonError},
+};
 
-use atoll_store::{BlobId, Storage, Store};
+use atoll_store::{BlobError, BlobId, Storage, Store};
 use atoll_types::InstanceId;
 
 use crate::{MapStore, Placements, Result, WorldError, chunk::ChunkKind, invalid, tree};
@@ -15,7 +19,37 @@ pub const ARENA_MAP_BYTES: usize = 8 * 1024 * 1024;
 /// Upper bound on the number of files, index records and payloads.
 pub const ARENA_MAP_OBJECTS: usize = 4096;
 
+/// Revisions that this process found deliverable, by store. A start is decided
+/// in the only database write, which must not read a whole world each time. A
+/// revision never changes, but its files can be damaged later. The delivery
+/// itself reads them all again and forgets a revision that fails.
+static DELIVERABLE: LazyLock<Mutex<HashSet<(PathBuf, BlobId)>>> = LazyLock::new(Mutex::default);
+const REMEMBERED: usize = 1024;
+
+fn deliverable() -> MutexGuard<'static, HashSet<(PathBuf, BlobId)>> {
+    DELIVERABLE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl MapStore {
+    fn delivery_key(&self, revision: BlobId) -> (PathBuf, BlobId) {
+        (self.store.data_dir().to_path_buf(), revision)
+    }
+
+    pub(crate) fn check_arena_delivery(&self, revision: BlobId) -> Result<()> {
+        let key = self.delivery_key(revision);
+        if deliverable().contains(&key) {
+            return Ok(());
+        }
+        arena_starts(&self.metadata(revision)?)?;
+        self.arena_tree(revision)?;
+        let mut known = deliverable();
+        if known.len() >= REMEMBERED {
+            known.clear();
+        }
+        known.insert(key);
+        Ok(())
+    }
+
     /// Verify the selected publication without following a channel or changing
     /// readiness. The caller must authorize the node and active generation first.
     pub fn arena_objects(
@@ -24,9 +58,19 @@ impl MapStore {
         generation: u64,
         revision: BlobId,
     ) -> Result<Vec<Vec<u8>>> {
-        let profile = self.pinned_profile(instance, generation, revision)?;
-        let objects = self.arena_tree(revision)?;
-        self.validate_release(revision, &profile)?;
+        let (source, profile) = self.pinned_profile(instance, generation, revision)?;
+        let objects = self.arena_tree(source).and_then(|objects| {
+            self.validate_published(source, &profile)?;
+            if source == revision {
+                Ok(objects)
+            } else {
+                self.lobby_tree(source, revision)
+            }
+        });
+        if objects.is_err() {
+            deliverable().remove(&self.delivery_key(source));
+        }
+        let objects = objects?;
         // The API pages a long list and compares its digest between pages.
         let mut objects: Vec<_> = objects.into_values().collect();
         objects.sort_unstable();
@@ -34,30 +78,67 @@ impl MapStore {
     }
 
     pub(crate) fn arena_tree(&self, revision: BlobId) -> Result<HashMap<BlobId, Vec<u8>>> {
+        self.arena_graph(revision, false, None)
+    }
+
+    /// Refuse to release a map that no match could load, because it has too
+    /// much in it. An import may still be in the Anvil format at this point.
+    pub(crate) fn check_arena_size(&self, revision: BlobId) -> Result<()> {
+        self.arena_graph(revision, true, None).map(drop)
+    }
+
+    pub(crate) fn arena_graph(
+        &self,
+        revision: BlobId,
+        anvil: bool,
+        changes: Option<&HashMap<BlobId, Vec<u8>>>,
+    ) -> Result<HashMap<BlobId, Vec<u8>>> {
+        let changed = |id: BlobId| changes.and_then(|objects| objects.get(&id));
         let mut objects = HashMap::new();
         let mut remaining = ARENA_MAP_BYTES;
         let mut count = 0;
         let mut include = |id| -> Result<()> {
             count += 1;
             if count > ARENA_MAP_OBJECTS {
-                return Err(invalid("map", "arena object count exceeded"));
+                return Err(invalid(
+                    "map",
+                    "a match can load at most 4,096 saved chunks and files of a map. In a void map, a new save in Build drops the empty chunks. Otherwise import a smaller part of the world",
+                ));
             }
-            let bytes = self
-                .store
-                .blobs()
-                .clone()
-                .with_max_bytes(remaining as u64)
-                .get(id)?;
+            let bytes = if let Some(bytes) = changed(id) {
+                if bytes.len() > remaining {
+                    return Err(invalid(
+                        "map",
+                        "the lit lobby exceeds the 8 MiB delivery limit",
+                    ));
+                }
+                bytes.clone()
+            } else {
+                let store = self.store.blobs().clone().with_max_bytes(remaining as u64);
+                store.get(id).map_err(|error| match error {
+                    BlobError::TooLarge { .. } => invalid(
+                        "map",
+                        "a match can load at most 8 MiB of a map. In a void map, a new save in Build drops the empty chunks. Otherwise import a smaller part of the world",
+                    ),
+                    other => other.into(),
+                })?
+            };
             remaining -= bytes.len();
             objects.insert(id, bytes);
             Ok(())
         };
         include(revision)?;
-        let manifest = self.manifest(revision)?;
-        if !manifest.files.contains_key("level.dat") || manifest.regions.len() > 256 {
+        let manifest = match changed(revision) {
+            Some(bytes) => serde_json::from_slice(bytes)?,
+            None => self.manifest(revision)?,
+        };
+        if !manifest.files.contains_key("level.dat") {
+            return Err(invalid("map", "arena map is missing level.dat"));
+        }
+        if manifest.regions.len() > 256 {
             return Err(invalid(
                 "map",
-                "a complete small arena snapshot is required",
+                "a match can load at most 256 region files of a map. In a void map, a new save in Build drops the empty chunks. Otherwise import a smaller part of the world",
             ));
         }
         include(manifest.metadata)?;
@@ -66,12 +147,15 @@ impl MapStore {
         }
         for (path, &id) in &manifest.regions {
             include(id)?;
-            let index = self.index(id)?;
+            let index = match changed(id) {
+                Some(bytes) => serde_json::from_slice(bytes)?,
+                None => self.index(id)?,
+            };
             tree::check_index(&manifest, path, &index)?;
-            if !index.native && index.kind != ChunkKind::Poi {
+            if !anvil && !index.native && index.kind != ChunkKind::Poi {
                 return Err(invalid(
                     "map",
-                    "arena terrain and entities require native regions",
+                    "it still has Anvil regions, which a match cannot load. Open the map in Build, save it and publish the new revision. Build opens worlds from Minecraft 1.21.11 on. Open and save an older one in a newer Minecraft first and import it again",
                 ));
             }
             for object in index.slots.values() {
@@ -122,17 +206,74 @@ impl MapStore {
         }
         let metadata = maps.metadata(revision)?;
         metadata.validate()?;
-        if metadata.spawns.is_empty() || metadata.spawns.len() > 128 {
-            return Err(invalid("spawns", "arena requires 1 to 128 starts"));
-        }
-        let mut spawns = Vec::new();
-        for spawn in metadata.spawns.values() {
-            if spawn.position.dimension != "minecraft:overworld" {
-                return Err(invalid("spawns", "arena supports overworld starts only"));
-            }
-            spawns.push(spawn.position.xyz.map(|value| value.floor() as i32));
-        }
+        let spawns = arena_starts(&metadata)?;
         maps.write_snapshot(&maps.manifest(revision)?, destination)?;
         Ok((spawns, metadata))
+    }
+}
+
+fn arena_starts(metadata: &crate::MapMetadata) -> Result<Vec<[i32; 3]>> {
+    if metadata.spawns.is_empty() || metadata.spawns.len() > 128 {
+        return Err(invalid("spawns", "arena requires 1 to 128 starts"));
+    }
+    let mut spawns = Vec::new();
+    for spawn in metadata.spawns.values() {
+        if spawn.position.dimension != "minecraft:overworld" {
+            return Err(invalid("spawns", "arena supports overworld starts only"));
+        }
+        let [x, y, z] = spawn.position.xyz.map(|value| value.floor() as i32);
+        if !(-63..=318).contains(&y) {
+            return Err(invalid(
+                "spawns",
+                "arena starts must be between Y -63 and 318",
+            ));
+        }
+        spawns.push([x, y, z]);
+    }
+    Ok(spawns)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_checked_revision_is_not_read_again_before_its_delivery() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let maps = MapStore::new(Store::open(dir.path())?);
+        let mut metadata = crate::MapMetadata::default();
+        metadata.spawns.insert(
+            "spawn".into(),
+            crate::Spawn {
+                position: crate::Position {
+                    dimension: "minecraft:overworld".into(),
+                    xyz: [0.5, 64.0, 0.5],
+                },
+                yaw: 0.0,
+                pitch: 0.0,
+                purpose: "start".into(),
+                team: None,
+            },
+        );
+        let revision = maps
+            .stage_platform(&crate::Platform {
+                blocks: vec![crate::Cuboid {
+                    min: [0, 63, 0],
+                    max: [1, 63, 1],
+                    block: "minecraft:stone",
+                }],
+                metadata,
+                spawn: [0, 64, 0],
+            })?
+            .id();
+        maps.check_arena_delivery(revision)?;
+        let level = maps.manifest(revision)?.files["level.dat"].to_string();
+        std::fs::remove_file(dir.path().join("blobs").join(&level[..2]).join(&level[2..]))?;
+        maps.check_arena_delivery(revision)?;
+        // Another store has checked nothing yet.
+        let copy = tempfile::tempdir()?;
+        let other = MapStore::new(Store::open(copy.path())?);
+        assert!(other.check_arena_delivery(revision).is_err());
+        Ok(())
     }
 }

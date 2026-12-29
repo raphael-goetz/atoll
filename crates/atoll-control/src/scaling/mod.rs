@@ -87,6 +87,22 @@ fn idle_default() -> u32 {
 const DEV_IDLE_SECONDS: u32 = 1800;
 
 impl crate::Desired {
+    /// Whether players can wait for a lobby. One that starts on demand
+    /// counts. Staff closed one that is fixed at zero.
+    pub(crate) fn has_lobby(&self, now: Timestamp) -> bool {
+        self.groups
+            .values()
+            .filter(|g| g.kind == GroupKind::Lobby)
+            .any(|g| {
+                g.manual
+                    .is_some_and(|m| m.expires_at > now && m.replicas > 0)
+                    || match g.policy {
+                        Policy::Fixed { replicas } => replicas > 0,
+                        Policy::ReadyBuffer { max, .. } => max > 0,
+                    }
+            })
+    }
+
     // Older stores allowed dev in any environment and had no expiry field.
     // Project the same withdrawal on reads and writes so a poll, a route
     // lookup and a subsequent stop receipt agree even before the next write.
@@ -228,6 +244,10 @@ pub struct SetScalingPolicy {
 impl Change for SetScalingPolicy {
     type Output = Group;
 
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        self.prepare_maps(store, scope);
+    }
+
     fn preview(
         &self,
         tx: &impl ReadTransaction,
@@ -245,11 +265,20 @@ impl Change for SetScalingPolicy {
         s.dirty = group.policy != self.policy || group.counter != self.counter;
         group.policy = self.policy;
         group.counter.clone_from(&self.counter);
+        if !crate::queues::settings(tx, self.network_id)?
+            .policy
+            .accepts_counter(group)
+        {
+            return Err(invalid(
+                "counter.unit",
+                "Choose a counter that measures the attached queue",
+            ));
+        }
         let previous = group.dev_idle_seconds;
         group.dev_idle_seconds = self.dev_idle_seconds.or(previous);
         group.configure_idle()?;
         s.dirty |= previous != group.dev_idle_seconds;
-        plan_group(s, tx, store, self.group_id, now, Mode::Reconcile)
+        plan_group(s, tx, store, scope, self.group_id, now, Mode::Reconcile)
     }
 }
 
@@ -294,7 +323,7 @@ impl Query for ScalingPlan {
             counter: group.counter.clone(),
             manual: group.manual.filter(|m| m.expires_at > now),
             forecast,
-            plan,
+            plan: plan.for_read(scope),
             events: controller::events(tx, self.network_id, self.group_id)?,
         })
     }

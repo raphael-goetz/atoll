@@ -100,7 +100,7 @@ impl BlockLightPropagator {
         });
     }
 
-    pub fn propagate_light(&mut self, cache: &mut Cache) {
+    pub fn propagate_light(&mut self, cache: &mut Cache, rim: i32) {
         self.clear();
 
         let min_y = cache.bottom_y() as i32;
@@ -108,10 +108,10 @@ impl BlockLightPropagator {
         let center_x = cache.x + (cache.size / 2);
         let center_z = cache.z + (cache.size / 2);
 
-        let start_x = center_x * 16 - 1;
-        let start_z = center_z * 16 - 1;
-        let end_x = start_x + 18;
-        let end_z = start_z + 18;
+        let start_x = center_x * 16 - rim;
+        let start_z = center_z * 16 - rim;
+        let end_x = center_x * 16 + 16 + rim;
+        let end_z = center_z * 16 + 16 + rim;
 
         // One mask per chunk, not per column.
         let seeds: Vec<SectionMask> = cache

@@ -1,8 +1,10 @@
 //! Atoll Studio. The browser owns the staff cookie. Every workspace is bound
 //! to one exact API scope for the lifetime of its requests and subscriptions.
 
+pub mod actions;
 mod assistant;
 mod auth;
+pub mod confirm;
 mod console;
 mod content;
 mod control;
@@ -13,9 +15,12 @@ mod integrations;
 mod kraken;
 mod library;
 mod live;
+mod machines;
+mod map_picture;
 mod maps;
 mod networks;
 mod overview;
+mod passwords;
 mod player;
 mod players_board;
 mod queues;
@@ -23,8 +28,11 @@ mod retention;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod route_tests;
 mod staff;
+#[cfg(test)]
+mod style;
 mod support;
 mod theme;
+pub mod words;
 mod workspace;
 
 use assistant::settings::TernSettings;
@@ -33,7 +41,10 @@ use atoll_types::{NetworkId, Scope};
 use atoll_ui::{Button, EmptyKind, EmptyState};
 use dioxus::prelude::*;
 use insights::Insights;
-use integrations::IntegrationSettings;
+use integrations::{
+    IntegrationSettings,
+    settings::{AppearanceSettings, JoiningSettings, NetworkSettings, Settings, TeamSettings},
+};
 use kraken::Kraken;
 use maps::{MapViewer, Maps};
 use players_board::PlayerStats;
@@ -51,12 +62,12 @@ fn main() {
     }
 }
 
-/// Preserve an unknown segment for the console's not-found state. Only a
-/// descriptor from the authorized catalog can become an actual request.
+/// A game key or operation occupies exactly one segment. Keep unknown names
+/// for the page's not-found state, but reject ambiguous paths after decoding.
 #[derive(Clone, Debug, PartialEq)]
-struct OperationName(String);
+struct RouteName(String);
 
-impl std::str::FromStr for OperationName {
+impl std::str::FromStr for RouteName {
     type Err = &'static str;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
@@ -66,12 +77,12 @@ impl std::str::FromStr for OperationName {
         {
             Ok(Self(name.to_owned()))
         } else {
-            Err("Invalid operation name")
+            Err("Invalid page address")
         }
     }
 }
 
-impl std::fmt::Display for OperationName {
+impl std::fmt::Display for RouteName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
@@ -98,11 +109,21 @@ enum Route {
     },
     #[route("/queues?:network")]
     Queues { network: Option<String> },
+    #[route("/machines?:network")]
+    Machines { network: Option<String> },
     #[route("/games?:network&:game")]
     Games {
         network: Option<String>,
         game: Option<String>,
     },
+    #[route("/games/:game_key?:network&:tab")]
+    Game {
+        game_key: RouteName,
+        network: Option<String>,
+        tab: Option<String>,
+    },
+    #[route("/reports?:network")]
+    Reports { network: Option<String> },
     #[route("/support?:network&:case")]
     Support {
         network: Option<String>,
@@ -110,6 +131,20 @@ enum Route {
     },
     #[route("/players?:network")]
     PlayerStats { network: Option<String> },
+    #[route("/settings?:network")]
+    Settings { network: Option<String> },
+    #[route("/settings/appearance?:network")]
+    AppearanceSettings { network: Option<String> },
+    #[route("/settings/joining?:network")]
+    JoiningSettings { network: Option<String> },
+    #[route("/settings/team?:network")]
+    TeamSettings { network: Option<String> },
+    // `open=backups` leads straight into setting up backups.
+    #[route("/settings/networks?:network&:open")]
+    NetworkSettings {
+        network: Option<String>,
+        open: Option<String>,
+    },
     #[route("/settings/tern?:network")]
     TernSettings { network: Option<String> },
     #[route("/settings/integrations?:network")]
@@ -118,10 +153,11 @@ enum Route {
     RetentionSettings { network: Option<String> },
     #[route("/groups?:network")]
     Groups { network: Option<String> },
-    #[route("/groups/:group?:network")]
+    #[route("/groups/:group?:network&:tab")]
     Group {
         group: instances::Ident,
         network: Option<String>,
+        tab: Option<String>,
     },
     #[route("/groups/:group/instances/:instance?:network&:view&:path&:file")]
     Instance {
@@ -151,13 +187,28 @@ enum Route {
     },
     #[route("/operations/:name?:network")]
     Operation {
-        name: OperationName,
+        name: RouteName,
         network: Option<String>,
     },
 }
 
 impl Route {
     fn network(&self) -> Result<Option<NetworkId>, atoll_types::ParseIdError> {
+        self.clone()
+            .network_field()
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+    }
+
+    // Filling in an omitted scope is different from switching networks.
+    // A deep link must keep its target, filters and active tab.
+    fn in_network(mut self, id: NetworkId) -> Self {
+        self.network_field().get_or_insert_with(|| id.to_string());
+        self
+    }
+
+    fn network_field(&mut self) -> &mut Option<String> {
         match self {
             Self::Overview { network }
             | Self::Insights { network }
@@ -166,7 +217,15 @@ impl Route {
             | Self::Operations { network }
             | Self::Groups { network }
             | Self::Queues { network }
+            | Self::Machines { network }
             | Self::Games { network, .. }
+            | Self::Game { network, .. }
+            | Self::Reports { network }
+            | Self::Settings { network }
+            | Self::AppearanceSettings { network }
+            | Self::JoiningSettings { network }
+            | Self::TeamSettings { network }
+            | Self::NetworkSettings { network, .. }
             | Self::Players { network }
             | Self::Chat { network }
             | Self::Support { network, .. }
@@ -177,7 +236,7 @@ impl Route {
             | Self::Group { network, .. }
             | Self::Instance { network, .. }
             | Self::Kraken { network, .. }
-            | Self::Operation { network, .. } => network.as_deref().map(str::parse).transpose(),
+            | Self::Operation { network, .. } => network,
         }
     }
 
@@ -210,7 +269,29 @@ impl Route {
             Self::Overview { .. } => Self::overview(id),
             Self::Insights { .. } => Self::insights(id),
             Self::Queues { .. } => Self::queues(id),
-            Self::Games { .. } => Self::games(id, None),
+            Self::Machines { .. } => Self::Machines {
+                network: id.map(|id| id.to_string()),
+            },
+            Self::Games { .. } | Self::Game { .. } => Self::games(id, None),
+            Self::Reports { .. } => Self::Reports {
+                network: id.map(|id| id.to_string()),
+            },
+            Self::Settings { .. } => Self::Settings {
+                network: id.map(|id| id.to_string()),
+            },
+            Self::AppearanceSettings { .. } => Self::AppearanceSettings {
+                network: id.map(|id| id.to_string()),
+            },
+            Self::JoiningSettings { .. } => Self::JoiningSettings {
+                network: id.map(|id| id.to_string()),
+            },
+            Self::TeamSettings { .. } => Self::TeamSettings {
+                network: id.map(|id| id.to_string()),
+            },
+            Self::NetworkSettings { .. } => Self::NetworkSettings {
+                network: id.map(|id| id.to_string()),
+                open: None,
+            },
             Self::Players { .. } => Self::players(id),
             Self::Chat { .. } => Self::chat(id),
             Self::Support { .. } => Self::Support {
@@ -222,9 +303,8 @@ impl Route {
             },
             Self::TernSettings { .. } => assistant::settings::route(id),
             Self::IntegrationSettings { .. } => integrations::route(id),
-            Self::RetentionSettings { .. } => match id {
-                Some(_) => Self::overview(id),
-                None => retention::route(),
+            Self::RetentionSettings { .. } => Self::RetentionSettings {
+                network: id.map(|id| id.to_string()),
             },
             Self::Maps { .. } | Self::MapViewer { .. } => Self::maps(id),
             Self::Kraken { .. } => Self::kraken(id),
@@ -241,7 +321,7 @@ impl Route {
         } else {
             Self::Operation {
                 network,
-                name: OperationName(name),
+                name: RouteName(name),
             }
         }
     }
@@ -250,14 +330,46 @@ impl Route {
 #[component]
 fn App() -> Element {
     theme::use_preference();
-    rsx! { Router::<Route> {} }
+    use_context_provider(|| atoll_ui::preferences::Preferences {
+        tables: &[
+            "games",
+            "server-groups",
+            "group-instances",
+            "instance-files",
+            "queue-rooms",
+            "queue-matches",
+            "player-directory",
+            "kr-entries",
+            "integration-webhooks",
+            "integration-failures",
+            "insights-open",
+        ],
+        filters: &[
+            ("insights-range", &["24h", "7d", "30d", "90d"]),
+            (
+                "kr-status",
+                &[
+                    "",
+                    "Draft",
+                    "In review",
+                    "Changes requested",
+                    "Approved",
+                    "Published",
+                ],
+            ),
+        ],
+    });
+    use_context_provider(|| Signal::new(auth::SignedIn::default()));
+    rsx! { integrations::settings::Preferences {} Router::<Route> {} }
 }
 
 fn origin_client() -> Option<Client> {
     #[cfg(target_arch = "wasm32")]
     {
         let origin = web_sys::window()?.location().origin().ok()?;
-        Client::new(&origin).ok()
+        Client::new(&origin)
+            .ok()
+            .map(|client| client.pause_reads_while(live::hidden))
     }
     #[cfg(all(test, not(target_arch = "wasm32")))]
     {
@@ -303,6 +415,7 @@ fn Session(network: Option<NetworkId>) -> Element {
         } };
     };
     let installation = use_signal(|| base.clone());
+    use_context_provider(|| integrations::settings::InstallationClient(installation));
     let client = use_signal(|| match network {
         Some(id) => base.with_scope(Scope::Network(id)),
         None => base,
@@ -326,6 +439,21 @@ fn Games(network: Option<String>, game: Option<String>) -> Element {
 }
 
 #[component]
+fn Game(game_key: RouteName, network: Option<String>, tab: Option<String>) -> Element {
+    rsx! { games::GamesScreen { game: Some(game_key.0) } }
+}
+
+#[component]
+fn Reports(network: Option<String>) -> Element {
+    rsx! { Support { network, case: None } }
+}
+
+#[component]
+fn Machines(network: Option<String>) -> Element {
+    rsx! { machines::MachinesScreen {} }
+}
+
+#[component]
 fn Players(network: Option<String>) -> Element {
     rsx! { staff::PlayersScreen {} }
 }
@@ -341,8 +469,8 @@ fn Groups(network: Option<String>) -> Element {
 }
 
 #[component]
-fn Group(group: instances::Ident, network: Option<String>) -> Element {
-    rsx! { instances::GroupScreen { group: group.to_string() } }
+fn Group(group: instances::Ident, network: Option<String>, tab: Option<String>) -> Element {
+    rsx! { instances::GroupScreen { group: group.to_string(), tab } }
 }
 
 #[component]
@@ -367,13 +495,44 @@ fn Operations(network: Option<String>) -> Element {
 }
 
 #[component]
-fn Operation(name: OperationName, network: Option<String>) -> Element {
+fn Operation(name: RouteName, network: Option<String>) -> Element {
     rsx! { workspace::OperationsScreen { selected: name.0 } }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_addresses_round_trip_and_switching_networks_drops_detail_targets() {
+        let network = NetworkId::generate();
+        for path in [
+            "/games/island",
+            "/groups/harbor",
+            "/machines",
+            "/reports",
+            "/settings",
+            "/settings/appearance",
+            "/settings/joining",
+            "/settings/team",
+            "/settings/networks",
+            "/settings/tern",
+            "/settings/integrations",
+            "/settings/retention",
+        ] {
+            let detail = path.starts_with("/groups/") || path.starts_with("/games/");
+            let query = if detail { "&tab=history" } else { "" };
+            let route = format!("{path}?network={network}{query}")
+                .parse::<Route>()
+                .unwrap();
+            assert_eq!(route.network(), Ok(Some(network)));
+            assert_eq!(route.to_string().parse::<Route>().unwrap(), route);
+            if detail {
+                assert!(route.to_string().contains("tab=history"));
+                assert!(!route.with_network(None).to_string().contains("history"));
+            }
+        }
+    }
 
     #[test]
     fn routes_preserve_the_exact_scope_and_fail_closed_on_invalid_ids() {

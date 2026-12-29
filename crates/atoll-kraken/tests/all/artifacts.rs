@@ -46,6 +46,21 @@ fn damage(dir: &TempDir, digest: BlobId) -> std::io::Result<()> {
 }
 
 #[test]
+fn a_host_that_checks_releases_takes_no_build_of_a_caller() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let (store, cms, author, menu) = fixture(&dir)?;
+    let host = cms.with_release_check(|_| Ok(None));
+    let draft = edit(&host, author, menu.reference())?;
+    let pack = store.blobs().put(b"pack")?;
+    let refused = host.submit_with(draft.id, draft.edit_version, |_| Ok(build(pack, None)));
+    assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidInput);
+    assert!(host.draft(draft.id)?.candidate.is_none());
+    let candidate = host.submit_draft(draft.id, draft.edit_version)?;
+    host.publish(candidate.draft, candidate.digest, author)?;
+    Ok(())
+}
+
+#[test]
 fn failed_build_and_unverified_blobs_leave_the_prior_release_active() -> TestResult {
     let dir = tempfile::tempdir()?;
     let (store, cms, author, first) = fixture(&dir)?;

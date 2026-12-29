@@ -6,7 +6,10 @@
 //! with `node.live` and writes the answer, which also carries the current
 //! network values, to [`LIVE_FILE`]. Both are bound to one process generation.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use atoll_kraken::operations::{ServerDelivery, ServerDeployment};
 use atoll_store::ReadTransaction;
@@ -17,7 +20,7 @@ use atoll_types::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Boundary, GroupKind, Intent, repository::Snapshot};
+use crate::{Boundary, Desired, GroupKind, Intent, repository::Snapshot};
 
 /// Directory below a server's data directory with one file per click.
 pub const CLICKS_DIR: &str = "clicks";
@@ -50,6 +53,9 @@ pub struct MenuClick {
     pub sequence: u64,
     /// Player who clicked.
     pub player: PlayerId,
+    /// Epoch of the reservation that admitted the player to this visit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrival: Option<atoll_types::players::SessionEpoch>,
     /// Menu, NPC, hologram or furniture in the server's release.
     pub menu: ContentId,
     /// Zero-based page of a menu, or node of an NPC's dialogue.
@@ -73,7 +79,7 @@ pub enum ClickOutcome {
     Full,
     /// The destination does not exist, does not run or refuses the player.
     Unavailable,
-    /// The destination has a queue, which a click does not bypass.
+    /// The player joined the destination's waiting room.
     Queued,
     /// No operator approved this operation with these parameters.
     NotApproved,
@@ -131,6 +137,9 @@ pub struct LiveValues {
     pub online: u32,
     /// Players on all servers of the group.
     pub group_online: u32,
+    /// Players in each same-environment destination named by a sign in the release.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub destination_online: BTreeMap<GroupId, u32>,
     /// Places of this server's players who wait in a queue.
     pub queue: BTreeMap<PlayerId, u32>,
     /// Clicks that ended within the last minute.
@@ -201,9 +210,13 @@ pub fn server_delivery(
             .as_ref()
             .and_then(|policy| policy.blocked.as_ref())
             .and_then(|block| {
-                block
-                    .release
-                    .map(|release| (release, block.message.clone()))
+                block.release.map(|release| {
+                    // This projection is authorized by CMS review alone.
+                    // Network readers can see the details in group.get.
+                    let mut message = block.message.clone();
+                    crate::hide_placement_details(&mut message);
+                    (release, message)
+                })
             });
         let Some(desired) = state
             .desired
@@ -271,6 +284,11 @@ pub struct LiveFile {
 /// One running server of a node.
 #[derive(Clone, Debug)]
 pub struct LiveInstance {
+    /// Groups in this environment that can receive players from a menu.
+    /// Includes groups at zero replicas so an empty sign can still be shown.
+    pub destinations: Arc<BTreeSet<GroupId>>,
+    /// Reviewed world for scene restrictions, before any private light bake.
+    pub map: Option<atoll_store::BlobId>,
     /// Server.
     pub id: InstanceId,
     /// Current process lifetime.
@@ -301,6 +319,7 @@ pub fn live_instances(
     let all = &state.desired.assignments;
     let groups = all.iter().map(|(id, a)| (*id, a.group_id)).collect();
     let mut running = Vec::new();
+    let mut destinations = BTreeMap::new();
     for (id, a) in all {
         if a.node_id != node || a.intent != Intent::Run {
             continue;
@@ -322,7 +341,23 @@ pub fn live_instances(
         } else {
             None
         };
+        let visible = destinations.entry(&group.environment).or_insert_with(|| {
+            Arc::new(
+                state
+                    .desired
+                    .groups
+                    .iter()
+                    .filter(|(_, other)| {
+                        other.environment == group.environment && takes_menu_transfers(other.kind)
+                    })
+                    .map(|(id, _)| *id)
+                    .collect(),
+            )
+        });
         running.push(LiveInstance {
+            destinations: Arc::clone(visible),
+            map: atoll_world::MapStore::instance_pin(tx, a.id, a.generation)?
+                .map(|pin| pin.source()),
             pending_release,
             id: *id,
             generation: a.generation,
@@ -382,29 +417,84 @@ pub fn takes_menu_transfers(kind: GroupKind) -> bool {
     }
 }
 
-/// Why a click on a server of `from` moves nobody to `to`, whatever the
-/// routing policy says. The routing rules are checked after this.
-pub fn refused_transfer(
+/// How the proxy should handle an authorized transfer from a menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuTransfer {
+    /// Ask for an ordinary seat in the group.
+    #[default]
+    Direct,
+    /// Enter limbo and join the group's line, even at zero replicas.
+    WaitingRoom,
+}
+
+// A route names a group, not a publication. Check the release at the time
+// of the click and again under the writer when a ticket or seat is issued.
+// During a rolling upgrade the actual slot may still have the old revision.
+pub(crate) fn menu_game_open(
+    tx: &impl ReadTransaction,
+    desired: &Desired,
+    group: GroupId,
+    revision: Option<u64>,
+) -> Result<bool, ApiError> {
+    let group = desired.group(group)?;
+    let revision = revision.unwrap_or(group.revision);
+    match crate::rollout::unavailable_arena(tx, desired, group, revision) {
+        Ok(reason) => Ok(reason.is_none()),
+        Err(error) if matches!(error.code, ErrorCode::NotFound | ErrorCode::Conflict) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+// A published game needs the managed room to check the actual revision of
+// the allocated match. Removing that room must not turn a gate into a direct
+// transfer, including when a click was handed to the proxy before the edit.
+pub(crate) fn menu_entry_open(
+    tx: &impl ReadTransaction,
+    desired: &Desired,
+    id: GroupId,
+    room: Option<&crate::queues::RoomPolicy>,
+) -> Result<bool, ApiError> {
+    let group = desired.group(id)?;
+    if group.kind == GroupKind::Arena && room.is_none_or(|room| room.matchmaking.is_none()) {
+        let manifest = desired.manifest(group.template_id, group.revision)?;
+        if manifest.game.is_some() && manifest.content_release.is_some() {
+            return Ok(false);
+        }
+    }
+    menu_game_open(tx, desired, id, None)
+}
+
+/// Resolve the group's entry point in the same snapshot as the environment
+/// and kind checks. An unavailable group has no route from this server.
+pub fn menu_transfer(
     tx: &impl ReadTransaction,
     network: NetworkId,
     from: GroupId,
     to: GroupId,
-) -> Result<Option<ClickOutcome>, ApiError> {
-    let groups = route_targets(tx, network)?;
-    let allowed = match (groups.get(&from), groups.get(&to)) {
-        (Some(from), Some(to)) => {
-            takes_menu_transfers(to.kind) && from.environment == to.environment
-        }
-        _ => false,
+) -> Result<Option<MenuTransfer>, ApiError> {
+    let state = match Snapshot::load(tx, network) {
+        Ok(state) => state,
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
+        Err(error) => return Err(error),
     };
-    if !allowed {
-        return Ok(Some(ClickOutcome::Unavailable));
+    let groups = &state.desired.groups;
+    let (Some(source), Some(target)) = (groups.get(&from), groups.get(&to)) else {
+        return Ok(None);
+    };
+    if !takes_menu_transfers(target.kind) || source.environment != target.environment {
+        return Ok(None);
     }
     let rooms = crate::queues::settings(tx, network)?.policy.rooms;
-    Ok(rooms
-        .iter()
-        .any(|room| room.group == to)
-        .then_some(ClickOutcome::Queued))
+    let room = rooms.iter().find(|room| room.group == to);
+    if !menu_entry_open(tx, &state.desired, to, room)? {
+        return Ok(None);
+    }
+    Ok(Some(if room.is_some() {
+        MenuTransfer::WaitingRoom
+    } else {
+        MenuTransfer::Direct
+    }))
 }
 
 /// The place of every waiting player in the network's queues.

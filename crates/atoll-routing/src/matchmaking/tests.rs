@@ -31,6 +31,31 @@ fn entry(group: GroupId, rules: &Rules, sequence: u64, size: usize) -> Entry<'_>
 }
 
 #[test]
+fn an_unfillable_leading_solo_does_not_block_the_oldest_pairs() {
+    let rules = Rules {
+        team_size: 8,
+        ..rules()
+    };
+    let group = GroupId::generate();
+    let mut tickets = vec![entry(group, &rules, 1, 1)];
+    tickets.extend((2..=21).map(|id| entry(group, &rules, id, 2)));
+    let roster = select(group, &rules, &tickets).unwrap();
+    assert_eq!(roster.teams.len(), 16);
+    for pair in &tickets[1..=8] {
+        assert_eq!(
+            roster.teams[&pair.players[0].id],
+            roster.teams[&pair.players[1].id]
+        );
+    }
+
+    // As soon as a second solo makes that first arrival feasible, it wins.
+    tickets.push(entry(group, &rules, 22, 1));
+    let next = select(group, &rules, &tickets).unwrap();
+    assert!(next.teams.contains_key(&tickets[0].players[0].id));
+    assert!(next.teams.contains_key(&tickets[21].players[0].id));
+}
+
+#[test]
 fn team_tie_does_not_skip_an_older_fixed_party() {
     let rules = rules();
     let group = GroupId::generate();
@@ -207,4 +232,45 @@ fn sealed_challenge_reuses_selection_and_replay_policy_without_reusing_tickets()
     assert_ne!(sealed.round, replay.round);
     assert_eq!(replay.previous, Some(sealed.round));
     assert!(!replay.rewards);
+}
+
+#[test]
+fn one_team_can_start_alone_or_take_the_largest_complete_party_roster() {
+    let group = GroupId::generate();
+    let mode = Rules {
+        teams: 1,
+        team_size: 4,
+        ..rules()
+    };
+    let solo = entry(group, &mode, 1, 1);
+    let entrants = [solo, entry(group, &mode, 2, 2), entry(group, &mode, 3, 2)];
+    assert_eq!(
+        select(group, &mode, &entrants[..1]),
+        Err(Deferred::Population)
+    );
+    assert_eq!(
+        select_ready(group, &mode, &entrants[..1], 1)
+            .unwrap()
+            .teams
+            .len(),
+        1
+    );
+    assert_eq!(
+        select_ready(group, &mode, &entrants[..2], 1)
+            .unwrap()
+            .teams
+            .len(),
+        3
+    );
+    let full = select_ready(group, &mode, &entrants, 1).unwrap();
+    assert_eq!(full.teams.len(), 4);
+    assert!(!full.teams.contains_key(&entrants[0].players[0].id));
+    assert_eq!(
+        select_ready(group, &mode, &entrants[..1], 2),
+        Err(Deferred::Population)
+    );
+    assert_eq!(
+        select_ready(group, &rules(), &[], 1),
+        Err(Deferred::Invalid)
+    );
 }

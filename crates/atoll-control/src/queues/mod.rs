@@ -28,6 +28,10 @@ pub struct QueueSettings {
     pub policy: QueuePolicy,
 }
 
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 /// Admission policy for a single network.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -46,6 +50,15 @@ pub struct QueuePolicy {
     pub lobby: Option<GroupId>,
     /// Exact Java virtual hosts mapped to independent rooms.
     pub rooms: Vec<RoomPolicy>,
+    /// Tell players who arrive in a lobby which games are open, unless the
+    /// lobby's own content leads to a game. `/play` works either way. Stored
+    /// only when off, so that an earlier version can still read the settings.
+    #[serde(skip_serializing_if = "is_true")]
+    pub announce_games: bool,
+    /// Let the proxy answer `/play`, `/lobby` and `/hub` on every server. When
+    /// off, these commands reach the servers. Stored only when off.
+    #[serde(skip_serializing_if = "is_true")]
+    pub player_commands: bool,
 }
 
 impl Default for QueuePolicy {
@@ -58,6 +71,8 @@ impl Default for QueuePolicy {
             priorities: BTreeMap::new(),
             lobby: None,
             rooms: Vec::new(),
+            announce_games: true,
+            player_commands: true,
         }
     }
 }
@@ -66,7 +81,7 @@ impl Default for QueuePolicy {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RoomPolicy {
-    /// Enable managed matchmaking at a fixed team shape and rules revision.
+    /// Enable managed matchmaking. A single team can start below its size at the room minimum.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matchmaking: Option<atoll_routing::matchmaking::Rules>,
     /// Lowercase virtual host used to request the mode.
@@ -85,7 +100,68 @@ pub struct RoomPolicy {
     pub short_seconds: u32,
 }
 
+impl RoomPolicy {
+    /// Outstanding tickets, including reconnect grace. Managed rooms can
+    /// hold several rounds while the allocator waits for complete parties.
+    /// A larger configured capacity still applies, up to the room limit.
+    pub fn queue_depth(&self) -> u32 {
+        self.matchmaking.as_ref().map_or(self.capacity, |rules| {
+            self.capacity
+                .max(rules.seats().saturating_mul(4))
+                .clamp(32, 4096)
+        })
+    }
+}
+
+/// Measurements supplied by the host's trusted proxy integration. A room
+/// author cannot turn them on through queue settings. The bundled proxy
+/// supplies neither.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MatchInputs {
+    /// Every participating proxy supplies player ratings.
+    pub rating: bool,
+    /// Every participating proxy supplies measured player latency.
+    pub latency: bool,
+}
+
+impl MatchInputs {
+    /// Refuse a filter that would leave every ticket waiting indefinitely.
+    pub fn check(self, room: &RoomPolicy) -> Result<(), ApiError> {
+        let Some(rules) = &room.matchmaking else {
+            return Ok(());
+        };
+        if rules.rating.is_some() && !self.rating {
+            return Err(invalid(
+                "policy.rooms.matchmaking.rating",
+                "Remove the rating filter. The proxy does not supply player ratings",
+            ));
+        }
+        if rules.max_latency_ms.is_some() && !self.latency {
+            return Err(invalid(
+                "policy.rooms.matchmaking.max_latency_ms",
+                "Remove the latency limit. The proxy does not supply player latency",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl QueuePolicy {
+    pub(crate) fn accepts_counter(&self, group: &crate::Group) -> bool {
+        let Some(counter) = &group.counter else {
+            return true;
+        };
+        let room = self.rooms.iter().find(|room| room.group == group.id);
+        counter.unit == "players"
+            || (self.lobby != Some(group.id) && room.is_none())
+            || (room.is_some_and(|r| r.matchmaking.is_some())
+                && matches!(
+                    (group.kind, counter.unit.as_str()),
+                    (crate::GroupKind::Arena, "matches")
+                        | (crate::GroupKind::Game, "exclusive_rounds")
+                ))
+    }
+
     /// Validate independent of any deployment or group directory.
     pub fn validate(&self) -> Result<(), ApiError> {
         if !(1..=65536).contains(&self.capacity)
@@ -116,10 +192,11 @@ impl QueuePolicy {
                 || !hosts.insert(&room.host)
                 || !groups.insert(room.group)
                 || Some(room.group) == self.lobby
-                || room
-                    .matchmaking
-                    .as_ref()
-                    .is_some_and(|r| !r.valid() || room.minimum < r.seats())
+                || room.matchmaking.as_ref().is_some_and(|r| {
+                    !r.valid()
+                        || r.seats() > room.capacity
+                        || (r.teams != 1 && room.minimum < r.seats())
+                })
                 || room.minimum == 0
                 || room.minimum > room.shorten_at
                 || room.shorten_at > room.capacity
@@ -144,7 +221,7 @@ impl QueuePolicy {
 }
 
 /// Opaque handle bound to a single connection, separate from the durable ticket.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attachment {
     pub(crate) player: atoll_types::PlayerId,
@@ -159,10 +236,43 @@ impl Attachment {
     }
 }
 
+/// What selected the line. The proxy supplies the group from the reviewed
+/// menu route. The authority resolves it against the current room policy.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Entrance {
+    /// Java virtual host. An empty host always asks for lobby admission.
+    Address(String),
+    /// A player already on the network chose a game.
+    Menu {
+        /// Exact destination, even if a different game now uses its address.
+        group: GroupId,
+    },
+    /// A world ended. Resume a retained pre-start ticket, otherwise wait
+    /// for a lobby. A network without one uses the original address again.
+    Fallback {
+        /// Java virtual host of this connection.
+        host: String,
+    },
+    /// Renew the same menu visit in grace. Never open a replacement ticket.
+    Resume {
+        /// Exact attachment that missed its renewal.
+        ticket: Attachment,
+    },
+}
+
 /// A position comes from the last shared ranking. None means a new ticket
 /// has not yet been included in a ranking pass.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Position {
+    /// Use the selected room's address for gameplay routing. A menu ticket
+    /// keeps this distinction on reconnect so cancellation returns to a lobby.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu_host: Option<String>,
+    /// The arena could not run this ticket's round. A menu entrant returns
+    /// to a lobby, even if the group has since recovered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub game_refused: bool,
     /// Last server-verified reason to keep waiting.
     pub deferred: Option<atoll_routing::matchmaking::Deferred>,
     /// One-use claim handoff to an exact generation, only after readiness.
@@ -173,7 +283,7 @@ pub struct Position {
     pub group: Option<GroupId>,
     /// True for a mode waiting room.
     pub room: bool,
-    /// Seconds until a roster closes, when running.
+    /// Seconds left in the countdown. Zero means this ticket's game is being prepared.
     pub remaining: Option<u64>,
     /// Whether this connection may attempt one named seat reservation.
     pub may_try: bool,

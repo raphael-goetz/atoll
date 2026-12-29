@@ -19,9 +19,11 @@ macro_rules! glyphs {
 }
 
 glyphs! {
+    Home => "M3 11 12 3 21 11V21H15V14H9V21H3Z",
     Overview => "M3 3h7v10H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 17h7v4H3z",
     Servers => "M3 4H21V10H3zM3 14H21V20H3zM7 7h1m-1 10h1",
     Players => "M9 4a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7ZM3 20v-1a6 5 0 0 1 12 0v1M16 5q5 3 0 6m2 4q3 1 3 5",
+    Person => "M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8ZM4 21v-1a8 6 0 0 1 16 0v1",
     Box => "M12 3 21 8v9l-9 5-9-5V8zM3 8l9 5 9-5m-9 5v9M8 5l9 5",
     Map => "M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15m6-12v15",
     Files => "M6 3h8l5 5v13H6zM14 3v6h5M9 13h7m-7 4h5",
@@ -71,11 +73,44 @@ pub fn Icon(glyph: Glyph, #[props(default = 16)] size: u16) -> Element {
     rsx! {
         svg { class: "ui-icon", "data-directional": "{directional}", "aria-hidden": "true",
             width: "{size}", height: "{size}", view_box: "0 0 24 24", fill: "none",
-            stroke: "currentColor", stroke_width: "1.8", stroke_linecap: "round", stroke_linejoin: "round",
+            stroke: "currentColor", stroke_width: if glyph == Glyph::More { "3.6" } else { "1.8" }, stroke_linecap: "round", stroke_linejoin: "round",
             path { d: glyph.path() }
         }
     }
 }
+
+/// Rectangles of [`IslandMark`] on its 16 × 16 grid, as (x, y, width, height).
+/// Raster exports use this geometry so the palm and waves match the SVG.
+pub const ISLAND_MARK_RECTS: &[(u8, u8, u8, u8)] = &[
+    // Sun
+    (2, 4, 2, 4),
+    (1, 5, 4, 2),
+    // Palm
+    (8, 0, 2, 1),
+    (13, 0, 2, 1),
+    (9, 1, 2, 1),
+    (12, 1, 2, 1),
+    (7, 2, 8, 1),
+    (6, 3, 2, 1),
+    (6, 4, 1, 1),
+    (14, 3, 2, 1),
+    (15, 4, 1, 1),
+    (10, 3, 2, 1),
+    (9, 4, 2, 1),
+    (8, 5, 2, 1),
+    (8, 6, 1, 1),
+    (11, 4, 2, 3),
+    (10, 7, 2, 1),
+    // Shore and breaking waves
+    (6, 8, 5, 1),
+    (3, 9, 10, 1),
+    (1, 10, 14, 1),
+    (0, 11, 16, 1),
+    (0, 13, 4, 1),
+    (6, 13, 4, 1),
+    (12, 13, 4, 1),
+    (4, 15, 8, 1),
+];
 
 /// A palm above a stepped shore. Pair this decorative mark with a named link,
 /// visible text or [`AtollWordmark`]. The default size is 32 CSS pixels.
@@ -84,34 +119,9 @@ pub fn IslandMark(#[props(default = 32)] size: u16) -> Element {
     rsx! {
         svg { class: "ui-mark", "aria-hidden": "true", view_box: "0 0 16 16", width: "{size}", height: "{size}",
             fill: "currentColor", shape_rendering: "crispEdges",
-            // Sun
-            rect { x: "2", y: "4", width: "2", height: "4" }
-            rect { x: "1", y: "5", width: "4", height: "2" }
-            // Palm
-            rect { x: "8", y: "0", width: "2", height: "1" }
-            rect { x: "13", y: "0", width: "2", height: "1" }
-            rect { x: "9", y: "1", width: "2", height: "1" }
-            rect { x: "12", y: "1", width: "2", height: "1" }
-            rect { x: "7", y: "2", width: "8", height: "1" }
-            rect { x: "6", y: "3", width: "2", height: "1" }
-            rect { x: "6", y: "4", width: "1", height: "1" }
-            rect { x: "14", y: "3", width: "2", height: "1" }
-            rect { x: "15", y: "4", width: "1", height: "1" }
-            rect { x: "10", y: "3", width: "2", height: "1" }
-            rect { x: "9", y: "4", width: "2", height: "1" }
-            rect { x: "8", y: "5", width: "2", height: "1" }
-            rect { x: "8", y: "6", width: "1", height: "1" }
-            rect { x: "11", y: "4", width: "2", height: "3" }
-            rect { x: "10", y: "7", width: "2", height: "1" }
-            // Shore and breaking waves
-            rect { x: "6", y: "8", width: "5", height: "1" }
-            rect { x: "3", y: "9", width: "10", height: "1" }
-            rect { x: "1", y: "10", width: "14", height: "1" }
-            rect { x: "0", y: "11", width: "16", height: "1" }
-            rect { x: "0", y: "13", width: "4", height: "1" }
-            rect { x: "6", y: "13", width: "4", height: "1" }
-            rect { x: "12", y: "13", width: "4", height: "1" }
-            rect { x: "4", y: "15", width: "8", height: "1" }
+            for &(x, y, width, height) in ISLAND_MARK_RECTS {
+                rect { x: "{x}", y: "{y}", width: "{width}", height: "{height}" }
+            }
         }
     }
 }

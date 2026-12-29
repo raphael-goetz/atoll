@@ -24,6 +24,10 @@ pub struct Validation {
     digest: String,
     entries: usize,
     artifacts: usize,
+    /// Effects outside the draft that a reviewer should know, such as files
+    /// with other contents than in the running release.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
 }
 
 impl From<&Candidate> for Validation {
@@ -37,6 +41,7 @@ impl From<&Candidate> for Validation {
             digest: m.digest.to_string(),
             entries: m.content.len(),
             artifacts: m.artifacts.len(),
+            warnings: Vec::new(),
         }
     }
 }
@@ -52,6 +57,111 @@ fn furniture_warnings(cms: &Kraken, manifest: &crate::ReleaseManifest) -> Result
         .map(|row| Ok((row, cms.payload(row.digest)?)))
         .collect::<Result<Vec<_>>>()?;
     Ok(crate::builtin::furniture_warnings(entries))
+}
+
+/// What the draft refers to without holding it, if the release the draft was
+/// opened on has another version or none. A check of the draft alone could not
+/// see it, so the reviewer reads which revision goes into the release.
+fn selected_references(
+    tx: &impl ReadTransaction,
+    cms: &Kraken,
+    item: &Draft,
+    manifest: &crate::ReleaseManifest,
+) -> Result<Vec<String>> {
+    if item.kind != ReleaseKind::Changes {
+        return Ok(Vec::new());
+    }
+    let base = item
+        .base
+        .map(|id| release::release(tx, cms.network, id))
+        .transpose()?
+        .map(|m| m.content)
+        .unwrap_or_default();
+    let referenced: BTreeSet<_> = item
+        .changes
+        .keys()
+        .filter_map(|id| manifest.content.get(id))
+        .flat_map(|row| &row.dependencies)
+        .map(|edge| edge.id)
+        .collect();
+    Ok(referenced
+        .iter()
+        .filter(|id| !item.changes.contains_key(*id))
+        .filter_map(|id| manifest.content.get(id))
+        .filter(|row| base.get(&row.id) != Some(*row))
+        .take(16)
+        .map(|row| {
+            let packed = crate::builtin::in_pack(&row.schema, row.schema_version);
+            let checked = if packed && cms.release_check.is_some() {
+                " Its files, bones and clips were checked together with the draft."
+            } else {
+                ""
+            };
+            format!(
+                "The draft uses {}, which the release it was opened on has in another version or not at all. Revision {} goes into this release.{checked}",
+                row.key, row.revision
+            )
+        })
+        .collect())
+}
+
+/// Files that the running release has with other contents. A model names its
+/// textures by path, so entries outside the draft can change with them.
+fn replaced_files(
+    tx: &impl ReadTransaction,
+    n: NetworkId,
+    manifest: &crate::ReleaseManifest,
+) -> Result<Option<String>> {
+    let Some(parent) = manifest.parent else {
+        return Ok(None);
+    };
+    let before = release::release(tx, n, parent)?.artifacts;
+    let changed: Vec<_> = manifest
+        .artifacts
+        .iter()
+        .filter(|(name, digest)| before.get(*name).is_some_and(|old| old != *digest))
+        .filter_map(|(name, _)| release::library_file(name))
+        .collect();
+    if changed.is_empty() {
+        return Ok(None);
+    }
+    let named = changed.iter().take(8).copied().collect::<Vec<_>>();
+    let more = match changed.len() - named.len() {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    Ok(Some(format!(
+        "These files have other contents than in the running release: {}{more}. Every entry that uses them changes, also one that is not in the draft.",
+        named.join(", ")
+    )))
+}
+
+/// Set if the release keeps a pack whose files nobody recorded. The host's
+/// check lets it pass only without a change to the pack.
+fn unbound_pack(cms: &Kraken, manifest: &crate::ReleaseManifest) -> Option<String> {
+    let packed = manifest
+        .content
+        .values()
+        .any(|row| crate::builtin::in_pack(&row.schema, row.schema_version));
+    (cms.release_check.is_some() && packed && !manifest.bound).then(|| {
+        "This release has a resource pack from before releases recorded the files they use. The next change to an item, a block or another entry of the pack records them.".into()
+    })
+}
+
+/// What changes in this release without being in the draft.
+fn side_effects(
+    tx: &impl ReadTransaction,
+    cms: &Kraken,
+    item: &Draft,
+    manifest: &crate::ReleaseManifest,
+) -> Result<Vec<String>> {
+    let mut warnings = selected_references(tx, cms, item, manifest)?;
+    // A restore or a promotion brings its own files on purpose.
+    if item.kind == ReleaseKind::Changes {
+        warnings.extend(replaced_files(tx, cms.network, manifest)?);
+        warnings.extend(unbound_pack(cms, manifest));
+    }
+    Ok(warnings)
 }
 
 fn effects(tx: &impl ReadTransaction, n: NetworkId, proposal: &Candidate) -> Result<Value> {
@@ -78,10 +188,40 @@ fn effects(tx: &impl ReadTransaction, n: NetworkId, proposal: &Candidate) -> Res
     Ok(json!({"added":added,"updated":updated,"removed":removed}))
 }
 
+/// The frozen submission of a draft. One from before the upgrade has to be
+/// submitted again, so until then the draft counts as not submitted.
+fn submitted(tx: &impl ReadTransaction, cms: &Kraken, item: &Draft) -> Result<Option<Candidate>> {
+    let frozen = item
+        .candidate
+        .map(|digest| publish::candidate(tx, cms.network, digest))
+        .transpose()?;
+    let published = matches!(item.status, DraftStatus::Published(_));
+    Ok(frozen.filter(|frozen| published || cms.accepts(frozen)))
+}
+
 impl Submission {
     /// Name a draft at the edit version its reader saw.
     pub fn new(draft_id: DraftId, expected: u64) -> Self {
         Self { draft_id, expected }
+    }
+
+    /// The entries of the release this draft proposes, without a check of its
+    /// pack and its files. [Self::candidate] checks them.
+    pub fn entries(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+    ) -> Result<BTreeMap<ContentId, RevisionMetadata>> {
+        let n = cms.network;
+        let item = draft::draft(tx, n, self.draft_id)?;
+        item.check_version(self.expected)?;
+        if let Some(frozen) = submitted(tx, cms, &item)? {
+            let env = release::environment(tx, n, &item.environment)?;
+            publish::check_submission(tx, n, &item, &frozen, &env)?;
+            return Ok(frozen.manifest.content);
+        }
+        let rows = pending(tx, n, item.id)?;
+        publish::proposed_content(tx, n, &item, self.expected, &rows)
     }
 
     /// The release this draft proposes: the frozen candidate once it was
@@ -89,17 +229,23 @@ impl Submission {
     pub fn candidate(&self, tx: &impl ReadTransaction, cms: &Kraken) -> Result<Candidate> {
         let item = draft::draft(tx, cms.network, self.draft_id)?;
         item.check_version(self.expected)?;
-        Ok(if let Some(digest) = item.candidate {
+        Ok(if let Some(frozen) = submitted(tx, cms, &item)? {
             // Validate what the reviewer will see, including the exact pinned
             // dependencies, even after a new authoring revision is available.
-            let frozen = publish::candidate(tx, cms.network, digest)?;
             let env = release::environment(tx, cms.network, &item.environment)?;
             publish::check_submission(tx, cms.network, &item, &frozen, &env)?;
             cms.verify(&frozen.manifest)?;
             frozen
         } else {
             let rows = pending(tx, cms.network, item.id)?;
-            let proposal = publish::submission(tx, cms.network, &item, self.expected, &rows)?;
+            let proposal = publish::submission(
+                tx,
+                cms.network,
+                &item,
+                self.expected,
+                &rows,
+                cms.release_check.as_deref(),
+            )?;
             // This read operation proves no editing capability. The host may
             // supply additional effective grants for the requesting principal.
             cms.verify_draft(&proposal.manifest, item.kind, &|cap| {
@@ -119,7 +265,11 @@ impl Query for Submission {
         grant: Option<&Grant>,
     ) -> Result<Validation> {
         authoring(grant)?;
-        Ok(Validation::from(&self.candidate(tx, cms)?))
+        let proposal = self.candidate(tx, cms)?;
+        let item = draft::draft(tx, cms.network, self.draft_id)?;
+        let mut report = Validation::from(&proposal);
+        report.warnings = side_effects(tx, cms, &item, &proposal.manifest)?;
+        Ok(report)
     }
 }
 
@@ -180,11 +330,19 @@ pub(super) fn prepare_submission(
     let n = cms.network;
     let env = release::environment(tx, n, &item.environment)?;
     let rows = pending(tx, n, item.id)?;
-    let proposal = publish::submission(tx, n, &item, item.edit_version, &rows)?;
+    let proposal = publish::submission(
+        tx,
+        n,
+        &item,
+        item.edit_version,
+        &rows,
+        cms.release_check.as_deref(),
+    )?;
     cms.verify_draft(&proposal.manifest, item.kind, &|cap| cms.editor_allows(cap))?;
     // The new deployment and promotion draft IDs are minted on apply. Bind
     // their complete deterministic inputs, including the verified snapshot.
-    let summary = Validation::from(&proposal);
+    let mut summary = Validation::from(&proposal);
+    summary.warnings = side_effects(tx, cms, &item, &proposal.manifest)?;
     let observed = json!((
         &env,
         &summary,
@@ -204,6 +362,7 @@ pub(super) fn prepare_submission(
     impact
         .warnings
         .extend(furniture_warnings(cms, &proposal.manifest)?);
+    impact.warnings.extend(summary.warnings);
     if promotion && env.protected() {
         impact.approvals.push("ops.production".into());
     }
@@ -236,7 +395,7 @@ macro_rules! decisions {
             type Output = DraftSummary;
             fn preview(&self, tx: &impl ReadTransaction, cms: &Kraken, actor: Actor) -> Result<Prepared<DraftSummary>> {
                 let $input = self;
-                decide(tx, cms.network, actor, self.draft_id, self.candidate, $decision)
+                decide(tx, cms, actor, self.draft_id, self.candidate, $decision)
             }
         }
     )*};
@@ -253,12 +412,13 @@ decisions! {
 
 fn decide(
     tx: &impl ReadTransaction,
-    n: NetworkId,
+    cms: &Kraken,
     actor: Actor,
     id: DraftId,
     digest: BlobId,
     decision: ReviewDecision,
 ) -> Result<Prepared<DraftSummary>> {
+    let n = cms.network;
     // A delegated comment is an audit event, never a vote as the issuer.
     if !matches!(decision, ReviewDecision::Comment(_)) {
         actor.require_staff()?;
@@ -269,7 +429,11 @@ fn decide(
         return Err(invalid("limit review text to 2048 bytes"));
     }
     let item = draft::draft(tx, n, id)?;
+    let approves = decision == ReviewDecision::Approve;
     let reviewed = publish::reviewed(tx, n, &item, digest, actor.account, actor.agent, decision)?;
+    if approves {
+        cms.accept(&publish::candidate(tx, n, digest)?)?;
+    }
     let impact = impact(
         id,
         json!({"candidate":digest,"from":item.status,"to":reviewed.status,"environment":item.environment}),
@@ -315,6 +479,7 @@ impl Change for Publish {
         let n = cms.network;
         let item = draft::draft(tx, n, self.draft_id)?;
         let proposal = publish::approved(tx, n, &item, self.candidate)?;
+        cms.accept(&proposal)?;
         let rows = pending(tx, n, item.id)?;
         cms.verify(&proposal.manifest)?;
         let retirements = rows
@@ -337,6 +502,9 @@ impl Change for Publish {
         impact
             .warnings
             .extend(furniture_warnings(cms, &proposal.manifest)?);
+        impact
+            .warnings
+            .extend(side_effects(tx, cms, &item, &proposal.manifest)?);
         impact.recovery = vec!["Review a forward restore and publish a new generation.".into()];
         if release::environment(tx, n, &item.environment)?.protected() || !retirements.is_empty() {
             impact.approvals.push("ops.production".into());

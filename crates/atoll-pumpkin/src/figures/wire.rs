@@ -11,7 +11,7 @@ use pumpkin_protocol::{
     IdOr, VarInt,
     java::client::{
         dialog::DialogNBT,
-        play::{CPlayClearDialog, CPlayShowDialog, CSpawnEntity, MetadataSerializer},
+        play::{CHeadRot, CPlayClearDialog, CPlayShowDialog, CSpawnEntity, MetadataSerializer},
     },
     ser::{NetworkWriteExt, WritingError},
 };
@@ -80,7 +80,7 @@ fn try_spawn(entity: i32, uuid: Uuid, spec: &FigureSpec, pack: bool) -> Option<[
     let [x, y, z] = spec.position;
     let mut entries = Entries::new();
     let kind = match &spec.body {
-        Body::Character { skin, slim } => {
+        Body::Character { skin, slim, .. } => {
             let skin = skin.as_deref().filter(|_| pack);
             entries.put(mannequin::DATA_PLAYER_MODE_CUSTOMISATION, LAYERS)?;
             entries.put(mannequin::DATA_PROFILE, Look { skin, slim: *slim })?;
@@ -119,6 +119,10 @@ fn try_spawn(entity: i32, uuid: Uuid, spec: &FigureSpec, pack: bool) -> Option<[
         Vector3::new(0., 0., 0.),
     ))?;
     Some([spawn, entries.finish(entity)?])
+}
+
+pub(super) fn head(entity: i32, yaw: u8) -> Option<Bytes> {
+    encode(&CHeadRot::new(VarInt(entity), yaw))
 }
 
 /// Change the look of an NPC.
@@ -220,6 +224,7 @@ mod tests {
         let body = Body::Character {
             skin: Some("atoll:npc/ab".into()),
             slim: true,
+            follow_viewer: false,
         };
         for (pack, skin) in [(true, Some("atoll:npc/ab".to_owned())), (false, None)] {
             let packets = spawn(7, Uuid::from_u128(1), &spec(body.clone()), pack);

@@ -113,7 +113,17 @@ impl JavaClient {
             player,
             &crate::item::hooks::ItemAction::UseOnBlock(hand),
             &initial,
-        ) {
+        ) || world.player_policy.get().is_some_and(|policy| {
+            !policy.use_item(
+                player,
+                hand,
+                &initial,
+                Some(position),
+                use_item_on.sequence.0,
+            ) || (!policy.may_place()
+                && !initial.is_empty()
+                && Block::from_item_id(initial.item.id).is_some())
+        }) {
             player.sync_block_state(&world, position);
             player.sync_block_state(&world, position.offset(face.to_offset()));
             player.sync_hand_slot(hand_slot(), initial);
@@ -321,6 +331,8 @@ impl JavaClient {
         face: BlockDirection,
         held_stack: &ItemStack,
     ) -> Result<bool, BlockPlacingError> {
+        let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
+        let world = player.world();
         match server.block_registry.place_block(
             player,
             block,
@@ -331,6 +343,10 @@ impl JavaClient {
             held_stack,
         ) {
             Ok(Some((final_block_pos, new_state))) => {
+                let _sender = player.lock_chunk_sender();
+                if !player.owns_destination(&world, epoch) {
+                    return Ok(true);
+                }
                 player.try_send_client_packet(&CBlockUpdate::new(
                     final_block_pos,
                     VarInt(i32::from(new_state.as_u16())),

@@ -24,6 +24,8 @@ pub use crate::lighting::provider::{BlockLightProvider, LightProvider, SkyLightP
 mod block;
 #[cfg(feature = "dynamic-light")]
 mod sky;
+#[cfg(feature = "dynamic-light")]
+mod stored;
 #[cfg(all(test, feature = "dynamic-light"))]
 mod tests;
 
@@ -488,13 +490,13 @@ impl LightEngine {
         }
 
         if has_skylight {
-            self.sky_light.convert_light(cache);
+            self.sky_light.convert_light::<18>(cache);
         } else {
             for section in &mut cache.get_center_chunk_mut().light.sky_light {
                 *section = LightContainer::new_empty(0);
             }
         }
-        self.block_light.propagate_light(cache);
+        self.block_light.propagate_light(cache, 1);
 
         self.block_light.clear();
         self.sky_light.clear();
@@ -502,6 +504,18 @@ impl LightEngine {
         // After carvers/features. Empty(0) already covers below-cut.
         let center = cache.get_center_chunk_mut();
         center.sky_light_height = crate::lighting::SkyLightHeight::compute_from_proto(center).raw();
+    }
+
+    /// A stored chunk cannot rely on its neighbours having run a lighting
+    /// stage. Seed the entire private 3x3 neighbourhood in one flood. Light
+    /// loses at least one per horizontal step, so no farther source can reach
+    /// the centre. Discard the scratch rim without editing any live neighbour.
+    pub(crate) fn light_stored(&mut self, cache: &mut Cache, has_skylight: bool) {
+        debug_assert_eq!(cache.size, 3);
+        if has_skylight {
+            self.sky_light.convert_light::<48>(cache);
+        }
+        self.block_light.propagate_light(cache, 16);
     }
 }
 

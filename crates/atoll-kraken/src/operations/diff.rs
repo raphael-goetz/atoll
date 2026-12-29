@@ -136,6 +136,8 @@ type Entries = BTreeMap<ContentId, RevisionMetadata>;
 struct Snapshot {
     entries: Entries,
     build: Option<BuildOutput>,
+    /// See [ReleaseManifest::bound].
+    bound: bool,
 }
 
 impl From<ReleaseManifest> for Snapshot {
@@ -146,6 +148,7 @@ impl From<ReleaseManifest> for Snapshot {
                 artifacts: m.artifacts,
                 compatibility: m.compatibility,
             }),
+            bound: m.bound,
         }
     }
 }
@@ -166,7 +169,15 @@ fn draft_snapshot(tx: &impl ReadTransaction, n: NetworkId, item: &Draft) -> Resu
     }
     match item.kind {
         ReleaseKind::Promotion(id) => return Ok(release::release(tx, n, id)?.into()),
-        ReleaseKind::Rollback(_) => return Ok(crate::restore::snapshot(tx, n, item)?.into()),
+        ReleaseKind::Rollback(_) => {
+            let restored = crate::restore::snapshot(tx, n, item)?;
+            let undecided = restored.mix.is_some_and(|mix| mix.files);
+            let mut snapshot = Snapshot::from(restored.manifest);
+            if undecided {
+                snapshot.build = None;
+            }
+            return Ok(snapshot);
+        }
         ReleaseKind::Changes => {}
     }
     // A work in progress may contain dangling edges. Show exactly what was
@@ -192,6 +203,7 @@ fn draft_snapshot(tx: &impl ReadTransaction, n: NetworkId, item: &Draft) -> Resu
     Ok(Snapshot {
         entries,
         build: None,
+        bound: false,
     })
 }
 
@@ -200,8 +212,18 @@ fn draft_snapshot(tx: &impl ReadTransaction, n: NetworkId, item: &Draft) -> Resu
 pub struct PackSnapshot {
     /// Complete revision graph, including pending edits for a draft.
     pub entries: BTreeMap<ContentId, RevisionMetadata>,
-    /// Exact artifact bindings from the selected snapshot.
+    /// Artifact bindings of the selected snapshot, or of the release under a
+    /// draft that nobody submitted yet.
     pub artifacts: BTreeMap<String, BlobId>,
+    /// Whether the artifacts belong to exactly these entries. The current
+    /// files of the asset library then have no say.
+    pub frozen: bool,
+    /// Whether frozen artifacts name every file that the entries use, which
+    /// can be none.
+    pub bound: bool,
+    /// Artifacts of the earlier release that a partial restore takes entries
+    /// from, until it is submitted.
+    pub restores: Option<BTreeMap<String, BlobId>>,
     /// Immediate predecessor used for allocation continuity and comparison.
     pub base: Option<ReleaseId>,
     /// Version to display beside draft diagnostics.
@@ -220,6 +242,7 @@ impl<S: Storage> Kraken<S> {
         source: DiffTarget,
     ) -> Result<PackSnapshot> {
         let n = self.network;
+        let mut restores = None;
         let (snapshot, base, edit_version, digest) = match source {
             DiffTarget::Release(id) => {
                 let release = release::release(tx, n, id)?;
@@ -228,14 +251,14 @@ impl<S: Storage> Kraken<S> {
             }
             DiffTarget::Draft(id) => {
                 let item = draft::draft(tx, n, id)?;
-                (
-                    draft_snapshot(tx, n, &item)?,
-                    item.base,
-                    Some(item.edit_version),
-                    None,
-                )
+                let snapshot = draft_snapshot(tx, n, &item)?;
+                if let (ReleaseKind::Rollback(source), None) = (item.kind, &snapshot.build) {
+                    restores = Some(release::release(tx, n, source)?.artifacts);
+                }
+                (snapshot, item.base, Some(item.edit_version), None)
             }
         };
+        let frozen = snapshot.build.is_some();
         let artifacts = match snapshot.build {
             Some(build) => build.artifacts,
             None => base
@@ -246,6 +269,9 @@ impl<S: Storage> Kraken<S> {
         Ok(PackSnapshot {
             entries: snapshot.entries,
             artifacts,
+            frozen,
+            bound: snapshot.bound,
+            restores,
             base,
             edit_version,
             digest,
@@ -641,24 +667,33 @@ impl Collector {
     }
 }
 
+// The boundary at which the servers' compiler takes each built-in family, see
+// `Compiler::server`.
 fn activation(schema: &mut Schema) -> Option<Value> {
     use builtin::{
-        FONT, HUD, ITEM, MESSAGE, MOB, MOTD, RIG, SCENE, SERVER_LIST, SIDEBAR, SOUND,
-        SOUND_EMITTER, TAB_LIST,
+        BLOCK, FONT, FURNITURE, GAME, HOLOGRAM, HUD, ITEM, KIT, MAP, MENU, MESSAGE, MOB, MOTD,
+        NETWORK_SETTINGS, NPC, REWARD, RIG, SCENE, SERVER_LIST, SIDEBAR, SOUND, SOUND_EMITTER,
+        TAB_LIST,
     };
     let declared = schema
         .json_schema
         .as_object_mut()?
         .remove("x-atoll-activation");
     match (schema.id.as_str(), schema.version) {
-        (MESSAGE | MOTD | SERVER_LIST | SIDEBAR | TAB_LIST, builtin::VERSION) => {
-            Some(json!("live"))
-        }
         (
-            ITEM | FONT | HUD | RIG | MOB | SOUND | SOUND_EMITTER | SCENE,
-            atoll_content::SCHEMA_VERSION,
-        ) => Some(json!("pack_ready")),
-        (builtin::FURNITURE, builtin::FURNITURE_VERSION) => Some(json!("pack_ready")),
+            MESSAGE | MOTD | SERVER_LIST | SIDEBAR | TAB_LIST | NETWORK_SETTINGS,
+            builtin::VERSION,
+        ) => Some(json!("live")),
+        (MENU, builtin::VERSION..=builtin::INTERACTION_VERSION)
+        | (HOLOGRAM, builtin::VERSION..=builtin::HOLOGRAM_VERSION)
+        | (NPC, builtin::VERSION..=builtin::NPC_VERSION) => Some(json!("live")),
+        (GAME | MAP | KIT | REWARD, builtin::VERSION) => Some(json!("next_match")),
+        (ITEM | BLOCK | FONT | HUD | RIG | MOB | SOUND, atoll_content::SCHEMA_VERSION) => {
+            Some(json!("pack_ready"))
+        }
+        (FURNITURE, builtin::FURNITURE_VERSION)
+        | (SOUND_EMITTER, builtin::VERSION..=builtin::SOUND_EMITTER_VERSION)
+        | (SCENE, builtin::VERSION..=builtin::SCENE_VERSION) => Some(json!("pack_ready")),
         _ => declared,
     }
 }

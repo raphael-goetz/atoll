@@ -19,7 +19,7 @@ pub(crate) const HEIGHT: usize = 360;
 pub(crate) fn Placeholder() -> Element {
     rsx! {
         div { class: "ce-stage ce-empty", role: "note",
-            p { "No model loaded. Choose a model file above to see it in 3D." }
+            p { "No model loaded" }
         }
     }
 }
@@ -32,6 +32,14 @@ fn draw(
     lines: &[Line],
     camera: &Camera,
 ) -> bool {
+    let mut frame = super::raster::render(triangles, images, camera, WIDTH, HEIGHT);
+    super::raster::overlay(&mut frame, lines, camera);
+    paint(id, &frame)
+}
+
+/// One canvas path for thumbnails and interactive model previews.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn paint(id: &str, frame: &super::raster::Frame) -> bool {
     use web_sys::wasm_bindgen::{Clamped, JsCast};
     let Some(canvas) = web_sys::window()
         .and_then(|w| w.document())
@@ -48,12 +56,10 @@ fn draw(
     else {
         return false;
     };
-    let mut frame = super::raster::render(triangles, images, camera, WIDTH, HEIGHT);
-    super::raster::overlay(&mut frame, lines, camera);
     match web_sys::ImageData::new_with_u8_clamped_array_and_sh(
         Clamped(&frame.rgba),
-        WIDTH as u32,
-        HEIGHT as u32,
+        frame.width as u32,
+        frame.height as u32,
     ) {
         Ok(data) => ctx.put_image_data(&data, 0., 0.).is_ok(),
         Err(_) => false,
@@ -73,6 +79,8 @@ pub(crate) fn Viewport(
     /// Text legend for the guides, since color alone carries no meaning.
     #[props(default)]
     legend: Vec<String>,
+    /// Item previews put the readout in their picture menu.
+    view_details: Option<bool>,
 ) -> Element {
     let mut camera = use_signal(|| framing);
     let mut drag = use_signal(|| None::<(f64, f64)>);
@@ -103,6 +111,10 @@ pub(crate) fn Viewport(
         view.yaw, view.pitch, view.distance
     );
     let unsupported = drawn() == Some(false);
+    let readout = rsx! {
+        p { class:"ui-caption", "{count}" }
+        p { class:"ui-caption", role:"status", "{status}" }
+    };
     rsx! {
         div { class: "ce-stage",
             if unsupported {
@@ -112,7 +124,7 @@ pub(crate) fn Viewport(
             }
             canvas { id: id.clone(), class: "ce-canvas ui-pixelated", width: "{WIDTH}", height: "{HEIGHT}",
                 tabindex: "0", role: "img", hidden: unsupported,
-                aria_label: "{label}. Drag or use the arrow keys to orbit, plus and minus to zoom, 0 to reset.",
+                aria_label: "{label}. {status}. Drag or use the arrow keys to orbit, plus and minus to zoom, 0 to reset.",
                 onmousedown: move |e| {
                     let p = e.client_coordinates();
                     drag.set(Some((p.x, p.y)));
@@ -145,11 +157,21 @@ pub(crate) fn Viewport(
                     if handled { e.prevent_default(); }
                 },
             }
-            div { class: "ui-row ce-stage-bar",
-                span { class: "ui-caption", role: "status", "{count} · {status}" }
-                for entry in legend.iter() { span { key: "{entry}", class: "ui-caption", "{entry}" } }
-                Button { label: "Reset view", icon: Glyph::Retry, variant: ButtonVariant::Ghost,
-                    on_press: move |_| camera.set(framing) }
+            if view_details != Some(false) || view != framing {
+                div { class: "ui-row ce-stage-bar",
+                    if view_details != Some(false) {
+                        for entry in legend.iter() { span { key: "{entry}", class: "ui-caption", "{entry}" } }
+                    }
+                    if view != framing {
+                        Button { label: "Reset view", icon: Glyph::Retry, variant: ButtonVariant::Ghost,
+                            on_press: move |_| camera.set(framing) }
+                    }
+                }
+            }
+            if view_details == Some(true) {
+                {readout}
+            } else if view_details.is_none() {
+                atoll_ui::page::Details { label:"View details", {readout} }
             }
         }
     }

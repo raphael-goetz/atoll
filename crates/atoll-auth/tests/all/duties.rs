@@ -2,6 +2,7 @@
 #![cfg(test)]
 
 mod insights;
+mod player_list;
 
 use std::{sync::Arc, time::Duration};
 
@@ -87,6 +88,7 @@ impl Fixture {
             json!({"account_id":id, "scope":Scope::Network(network), "role":"supporter"}),
         )
         .await;
+        auth.reset_password("helper", &password).unwrap();
         let helper = auth.login("helper", &password, "test").unwrap();
         Self {
             auth,
@@ -390,6 +392,7 @@ async fn built_in_roles_reach_the_moderation_assist_and_support_summary() {
         json!({"account_id":id, "scope":Scope::Network(f.network), "role":"viewer"}),
     )
     .await;
+    f.auth.reset_password("watcher", &password).unwrap();
     let viewer = f.auth.login("watcher", &password, "test").unwrap();
 
     let owner = f.staff(&f.owner, Some(f.network));
@@ -449,6 +452,7 @@ async fn the_evidence_duty_alone_opens_no_assessment() {
         json!({"handle":"evidence", "display_name":"Evidence", "password":password}),
     )
     .await;
+    f.auth.reset_password("evidence", &password).unwrap();
     let assign = async |role: &str| {
         let input = json!({"account_id":id, "scope":Scope::Network(f.network), "role":role});
         change(&f.registry, &global, "role.assign", input).await;
@@ -499,6 +503,7 @@ async fn only_admins_and_owners_name_the_discord_application() {
             json!({"account_id":id, "scope":Scope::Network(f.network), "role":role}),
         )
         .await;
+        f.auth.reset_password(role, &password).unwrap();
         sessions.push((
             role,
             allowed,
@@ -609,6 +614,7 @@ impl Assist {
         let id = change(&f.registry, &global, "account.create", account).await;
         let role = json!({"account_id":id, "scope":Scope::Network(f.network), "role":"moderator"});
         change(&f.registry, &global, "role.assign", role).await;
+        f.auth.reset_password("asker", &password).unwrap();
         let moderator = f.auth.login("asker", &password, "test").unwrap();
         Self {
             fake,

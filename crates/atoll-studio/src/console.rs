@@ -1,29 +1,33 @@
 //! Authorized operation discovery, typed input and a separate review before apply.
 
+mod examples;
 mod run;
 mod schema;
 
 use atoll_client::Client;
 use atoll_types::{ErrorCode, Impact, OperationDescriptor, Risk};
+use atoll_ui::page::{Ago, BackLink, CopyField, Details, PageHead};
 use atoll_ui::{
-    Alert, AlertTone, Button, ButtonVariant, Choice, CodeBlock, CodePane, ControlSize, EmptyKind,
-    EmptyState, Glyph, KeyValue, Modal, ModalKind, PaneFrame, PaneSplit, RadioGroup, ReadState,
-    Scope, SearchField, Select, Skeleton, Status, StatusPill, Tag, TagTone, Toolbar, ToolbarAction,
-    ToolbarPriority, WriteState, format_number,
+    Alert, AlertTone, Button, ButtonVariant, Choice, CodeBlock, CodePane, EmptyKind, EmptyState,
+    Glyph, Modal, ModalKind, ReadState, Scope, SearchField, Select, Skeleton, Status, StatusPill,
+    Tag, TagTone, Toolbar, ToolbarAction, ToolbarPriority, WriteState, format_number,
 };
 use dioxus::prelude::*;
 use serde_json::Value;
 
 use run::{Action, Run};
 use schema::Control;
+pub(crate) use schema::public_copy;
 
-// Session changes have dedicated controls. Account creation is never exposed
-// in Studio. The overview names these where its total exceeds the catalog.
+// Session changes and account setup have dedicated controls.
 pub(crate) fn unlisted(name: &str) -> Option<&'static str> {
     match name {
         "auth.login" => Some("sign-in"),
         "auth.logout" => Some("sign-out"),
         "account.create" => Some("account creation"),
+        "account.password.change" | "account.password.reset" | "account.enable" => {
+            Some("passwords")
+        }
         _ => None,
     }
 }
@@ -61,32 +65,30 @@ pub(crate) fn Console(
     on_applied: EventHandler<()>,
 ) -> Element {
     let ops = catalog.read();
-    let choices = ops
-        .iter()
-        .filter(|op| available(op))
-        .map(|op| Choice::new(&op.name, &op.name))
-        .collect::<Vec<_>>();
-    if choices.is_empty() && selected.is_empty() {
-        return rsx! { EmptyState { kind: EmptyKind::MissingAccess, title: "No operations available",
-        guidance: "Check your role and selected network with an administrator." } };
+    let id = network.parse().ok();
+    if selected.is_empty() {
+        return rsx! {
+            section { class: "studio-console",
+                PageHead { title: "Developer console",
+                    summary: rsx! { "For developers and administrators who want to run an operation by name." } }
+                if ops.iter().any(available) {
+                    Catalog { catalog, scoped, on_select }
+                } else {
+                    EmptyState { kind: EmptyKind::MissingAccess, title: "No operations available",
+                        guidance: "Check your role and selected network with an administrator." }
+                }
+            }
+        };
     }
-    let selected = if selected.is_empty() {
-        ops.iter()
-            .find(|op| op.name == "system.info")
-            .map_or_else(|| choices[0].id.clone(), |op| op.name.clone())
-    } else {
-        selected
-    };
     let needs_network = !scoped && requires_network(&selected);
     let current = ops
         .iter()
         .find(|op| !needs_network && op.name == selected && available(op));
     rsx! {
         div { class: "studio-console",
-            div { class: "studio-console-layout",
-                if !choices.is_empty() {
-                    Catalog { choices, scoped, current: current.map(|op| op.name.clone()), on_select }
-                }
+            PageHead { title: current.map_or("Developer console", |op| &op.name).to_string(),
+                back: BackLink { label: "Developer console".into(), href: crate::Route::operations(id, String::new()).to_string() },
+                summary: current.map(|op| rsx! { "{op.summary}" }) }
                 // A keyed fragment drops the old draft, pending tasks and approval together.
                 for op in current.into_iter() {
                     Operation { key: "{network}/{environment}/{selected}/{op.version}",
@@ -99,53 +101,136 @@ pub(crate) fn Console(
                     EmptyState { kind: EmptyKind::MissingAccess, title: "Operation not found",
                         guidance: "The operation {selected} isn’t available in this scope. Check the name or choose an operation you can run." }
                 }
-            }
         }
     }
 }
 
-// Filtering is local to the list. It never changes the active operation or its draft.
+fn area_name(key: &str) -> &'static str {
+    match key {
+        "account" => "Sign-ins",
+        "actor" => "Characters",
+        "agent" => "Automation rules",
+        "arena" => "Matches",
+        "asset" => "Library files",
+        "assistant" => "Tern",
+        "audit" => "Activity history",
+        "auth" => "Authentication",
+        "backup" => "Backups",
+        "batch" => "Grouped changes",
+        "block" => "Blocks",
+        "build" => "Building in the game",
+        "chat" => "Chat messages",
+        "dev" => "Performance tools",
+        "discord" => "Discord linking",
+        "environment" => "Environments",
+        "font" => "Fonts",
+        "furniture" => "Furniture",
+        "game" => "Games",
+        "group" => "Servers",
+        "hud" => "Heads-up displays",
+        "insights" => "Trends",
+        "instance" => "Server copies",
+        "item" => "Items",
+        "job" => "Background work",
+        "kraken" => "Content",
+        "lobby" => "Lobbies",
+        "map" => "Maps",
+        "menu" => "Menus",
+        "mob" => "Creatures",
+        "moderation" => "Reports, appeals and staff",
+        "network" => "Networks",
+        "node" => "Machines",
+        "observe" => "Spectating",
+        "pack" => "Resource packs",
+        "plan" => "Change reviews",
+        "player" => "Players",
+        "privacy" => "Player data and retention",
+        "queue" => "Waiting players",
+        "reservation" => "Reserved places",
+        "role" => "Roles and rights",
+        "routing" => "Where players join",
+        "sanction" => "Player penalties",
+        "scene" => "Scenes",
+        "secret" => "Stored secrets",
+        "social" => "Friends and parties",
+        "support" => "Support conversations",
+        "system" => "This installation",
+        "template" => "Server templates",
+        "tiles" => "Map pictures",
+        "token" => "Program access",
+        "upload" => "File uploads",
+        "webhook" => "Webhooks",
+        _ => "Other operations",
+    }
+}
+
+fn groups<'a>(
+    ops: &'a [OperationDescriptor],
+    query: &str,
+) -> std::collections::BTreeMap<&'a str, Vec<&'a OperationDescriptor>> {
+    let query = query.to_lowercase();
+    let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for op in ops.iter().filter(|op| available(op)) {
+        let area = op.name.split_once('.').map_or("Other", |(area, _)| area);
+        let text = format!(
+            "{} {} {} {} {}",
+            op.name,
+            area_name(area),
+            op.summary,
+            op.description,
+            op.capability
+        )
+        .to_lowercase();
+        if query.split_whitespace().all(|word| text.contains(word)) {
+            groups.entry(area).or_default().push(op);
+        }
+    }
+    groups
+}
+
 #[component]
 fn Catalog(
-    mut choices: Vec<Choice>,
+    catalog: Signal<Vec<OperationDescriptor>>,
     scoped: bool,
-    current: Option<String>,
     on_select: EventHandler<String>,
 ) -> Element {
     let mut filter = use_signal(String::new);
-    let query = filter.read().trim().to_lowercase();
-    let matches: Vec<_> = choices
-        .iter()
-        .filter(|item| item.label.to_lowercase().contains(&query))
-        .cloned()
-        .collect();
-    let count = format_number(matches.len());
-    let hint = if scoped {
-        "Showing permitted operations for this network."
-    } else {
-        "Showing installation-wide operations. Select a network for player operations."
-    };
-    if current.is_none() {
-        choices.insert(0, Choice::new("", "Choose an operation"));
-    }
-    let value = current.unwrap_or_default();
+    let ops = catalog.read();
+    let matches = groups(&ops, &filter.read());
+    let count = matches.values().map(Vec::len).sum::<usize>();
+    let searching = !filter.read().trim().is_empty();
     rsx! {
-        div { class: "studio-catalog",
-            PaneFrame { title: "Catalog", label: "Operation catalog",
-                div { class: "ui-stack studio-console-body",
-                    SearchField { id: "filter-operations", label: "Filter operations", hint,
-                        value: filter(), on_edit: move |term| filter.set(term) }
-                    if matches.is_empty() {
-                        p { role: "status", "No matching operations." }
-                    } else {
-                        div { class: "studio-operation-list",
-                            RadioGroup { id: "operation-list", label: "Console operations · {count}",
-                                options: matches, size: ControlSize::Small, value: value.clone(), on_select }
+        section { class: "studio-catalog", aria_label: "Operation catalog",
+            SearchField { id: "filter-operations", label: "Find an operation",
+                placeholder: "Name, purpose or permission",
+                value: filter(), on_edit: move |term| filter.set(term) }
+            p { class: "ui-caption", role: "status",
+                if count == 0 { "No matches. Try another name or permission." }
+                else {
+                    {atoll_ui::format_quantity(count, "operation", "operations")}
+                    if scoped { " in this network" } else { " for this installation" }
+                }
+            }
+            div { class: "op-groups",
+                for (area, entries) in matches {
+                    details { class: "op-group", key: "{area}-{searching}", open: searching,
+                        summary { code { "{area}" } span { {area_name(area)} }
+                            span { class:"ui-caption", "{entries.len()}" } }
+                        for op in entries {
+                            {
+                                let name = op.name.clone();
+                                rsx! {
+                                    button { key: "{op.name}", class: "op-entry", r#type: "button",
+                                        onclick: move |_| on_select.call(name.clone()),
+                                        code { "{op.name}" }
+                                        span { "{op.summary}" }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-            Select { id: "operation", label: "Operation", options: choices, hint, value, on_select }
         }
     }
 }
@@ -186,6 +271,8 @@ fn Operation(
         }
         run
     });
+    let network = scope.network.parse().ok();
+    let feedback = try_consume_context::<crate::actions::Feedback>();
     let submit = use_callback(move |action: Action| {
         let current = catalog.peek();
         let Some(op) = current.iter().find(|op| op.name == scope.target) else {
@@ -195,12 +282,16 @@ fn Operation(
             return;
         };
         let client = client();
+        let destination = crate::Route::operations(network, scope.target.clone());
         spawn(async move {
             let response = request.execute(client).await;
             let expired = matches!(&response, Err(e) if e.code == ErrorCode::Unauthorized);
-            let refresh = (action == Action::Apply && response.is_ok())
-                || matches!(&response, Err(e) if e.code == ErrorCode::Forbidden);
+            let saved = action == Action::Apply && response.is_ok();
+            let refresh = saved || matches!(&response, Err(e) if e.code == ErrorCode::Forbidden);
             if run.write().finish(request, response) {
+                if saved && let Some(feedback) = feedback {
+                    feedback.saved("Applied the change.", destination);
+                }
                 if expired {
                     on_expired.call(());
                 }
@@ -229,7 +320,6 @@ fn Operation(
             }
         }));
     }
-    let mut schema_open = use_signal(|| false);
     let Some(op) = op else {
         return rsx! {};
     };
@@ -238,29 +328,19 @@ fn Operation(
     let primary = if read { Action::Read } else { Action::Plan };
     let pending = state.pending == Some(primary);
     let description = &op.description;
-    let schema = ToolbarAction::new("Input schema", ToolbarPriority::Primary, move || {
-        schema_open.toggle();
-    })
-    .controls("operation-schema")
-    .pressed(schema_open());
-    let inputs = rsx! {
-        PaneFrame { title: "Inputs", label: "Inputs for {op.name}", actions: risk_tag(op.risk),
-            commands: vec![schema],
-            div { class: "ui-stack studio-console-body",
+    let examples = examples::lines(op, network, &state.form);
+    rsx! {
+            section { class: "ui-stack op-form",
                 div { class: "ui-row",
-                    code { "{op.name}" }
+                    {risk_tag(op.risk)}
                     span { class: "ui-caption", "Version {op.version}" }
-                }
-                h4 { "{op.summary}" }
-                if !description.is_empty() && description != &op.summary { p { "{description}" } }
-                div { class: "ui-row",
                     span { class: "ui-caption", "Requires" }
                     code { "{op.capability}" }
                 }
-                div { id: "operation-schema", hidden: !schema_open(),
-                    if schema_open() {
-                        CodeBlock { filename: "Input schema", language: "JSON", code: format!("{:#}", op.input_schema) }
-                    }
+                if !description.is_empty() && description != &op.summary { p { "{description}" } }
+                details { class: "ui-disclosure",
+                    summary { "Input schema" }
+                    CodeBlock { filename: "Input schema", language: "JSON", code: format!("{:#}", op.input_schema) }
                 }
                 form { id: "operation-inputs", class: "ui-stack", method: "post", novalidate: true,
                     aria_label: "Inputs for {op.name}",
@@ -300,37 +380,28 @@ fn Operation(
                                 on_press: move |_| submit.call(Action::DryRun) }
                         }
                         if read || op.supports_plan {
-                            Button { label: if read { "Run query" } else { "Plan change" },
+                            Button { label: if read { "Run query" } else { "Review change" },
                                 icon: if read { Glyph::Play } else { Glyph::ArrowRight },
-                                variant: if read { ButtonVariant::Game } else { ButtonVariant::Primary },
+                                variant: ButtonVariant::Game,
                                 disabled: !connected || busy && !pending, pending: pending.then(|| if read { "Running".to_owned() } else { "Planning".to_owned() }),
                                 submit: true, on_press: |_| {} }
                         } else { p { "Planning is unavailable for this operation." } }
                     }
-                    if !busy && state.error.is_none() {
-                        if let Some(response) = state.response() {
-                            p { class: "studio-fullscreen-result", role: "status",
-                                if response.output.get("token").is_some() || response.output.get("confirmation").is_some() {
-                                    "Exit full screen to save the one-time credential before leaving."
-                                } else {
-                                    "Exit full screen to view the result."
-                                }
-                            }
-                        } else if state.preview.is_some() {
-                            p { class: "studio-fullscreen-result", role: "status",
-                                "Dry run complete. Exit full screen to review the preview."
-                            }
-                        } else if matches!(state.result, Some(ReadState::Empty)) {
-                            p { class: "studio-fullscreen-result", role: "status", "No matching records." }
-                        }
-                    }
                 }
             }
-        }
-    };
-    rsx! {
-        PaneSplit { id: "operation-work", label: "Operation inputs", primary: inputs,
-            secondary: rsx! { ResultPane { run, read, connected, submit } }
+        ResultPane { run, read, connected, submit }
+        details { class: "ui-disclosure op-examples",
+            summary { "Command line and MCP" }
+            div { class: "ui-stack",
+                if examples.template {
+                    p { "Complete the inputs before running these examples. Supply secret values separately." }
+                }
+                CopyField { label: "Command line", value: examples.cli, compact: false }
+                CopyField { label: "MCP · tools/call parameters", value: examples.mcp, compact: false }
+                if network.is_some() {
+                    p { class: "ui-caption", "Use an MCP profile for this network." }
+                }
+            }
         }
         if state.review.is_some() { Confirmation { run, submit, connected, risk: op.risk, summary: op.summary.clone() } }
     }
@@ -355,11 +426,12 @@ fn ResultPane(run: Signal<Run>, read: bool, connected: bool, submit: Callback<Ac
             .pending((state.pending == Some(Action::Next)).then(|| "Loading".to_owned()))
         });
         return rsx! {
-            div { class: "ui-stack",
+            section { class: "ui-stack op-result",
+                h2 { "Result" }
                 div { class: "ui-row", role: "status",
                     if let Some(time) = stale {
                         StatusPill { status: Status::Stale }
-                        span { "Last updated {time}" }
+                        Ago { at: time.clone() }
                     } else {
                         StatusPill { status: Status::Saved, label: if read { "Query complete" } else { "Change applied" } }
                     }
@@ -367,9 +439,12 @@ fn ResultPane(run: Signal<Run>, read: bool, connected: bool, submit: Callback<Ac
                 for response in [response] {
                     Output { key: "{response.trace_id}", run }
                 }
-                div { class: "ui-row",
-                    span { class: "ui-caption", "Trace" }
-                    code { "{response.trace_id}" }
+                Details { label: "Technical details",
+                    CopyField { label: "Trace", value: response.trace_id.to_string(), compact: true }
+                    if let Some((id, digest)) = &state.confirmed {
+                        CopyField { label: "Plan", value: id.to_string(), compact: true }
+                        CopyField { label: "Digest", value: digest.clone(), compact: true }
+                    }
                 }
                 if let Some(next) = next {
                     Toolbar { label: "Result pages", actions: vec![next] }
@@ -378,9 +453,10 @@ fn ResultPane(run: Signal<Run>, read: bool, connected: bool, submit: Callback<Ac
         };
     }
     rsx! {
-        PaneFrame { title: if state.preview.is_some() { "Dry run" } else { "Result" },
-            div { class: "ui-stack studio-console-body",
+        if state.preview.is_some() || state.result.is_some() || busy {
+            section { class: "ui-stack op-result",
                 if let Some(impact) = &state.preview {
+                    h2 { "What will happen" }
                     p { role: "status", "Preview complete. No changes applied." }
                     {effects(impact)}
                 } else if matches!(state.result, Some(ReadState::Loading)) {
@@ -390,12 +466,6 @@ fn ResultPane(run: Signal<Run>, read: bool, connected: bool, submit: Callback<Ac
                 } else if matches!(state.result, Some(ReadState::Empty)) {
                     p { role: "status", "No matching records." }
                 } else if busy { p { role: "status", "Waiting for the server" } }
-                else {
-                    EmptyState { kind: EmptyKind::FirstUse, illustration: true,
-                        title: if read { "No query yet" } else { "Preview a change" },
-                        guidance: if read { "Run the query to see its result." }
-                            else { "Dry run checks the effect. Plan change opens a review before anything is applied." } }
-                }
             }
         }
     }
@@ -437,52 +507,89 @@ fn Confirmation(
     let pending = state.pending.is_some();
     let conflict =
         matches!(state.state, WriteState::Conflicted { .. }) || state.pending == Some(Action::Plan);
-    let variant = if matches!(risk, Risk::Destructive | Risk::Production) {
-        ButtonVariant::Destructive
-    } else {
-        ButtonVariant::Primary
-    };
-    let actions = rsx! {
-        if conflict {
-            Button { label: "Compare new plan", disabled: !connected,
-                pending: pending.then(|| "Planning".to_owned()), on_press: move |_| submit.call(Action::Plan) }
-        } else {
-            Button { label: "Apply {scope.target}", disabled: !connected, variant,
-                pending: pending.then(|| "Applying".to_owned()), on_press: move |_| submit.call(Action::Apply) }
-        }
-    };
-    rsx! {
-        Modal { id: "op-review", title: "Review {scope.target}", kind: ModalKind::Confirmation,
-            pending, actions, on_dismiss: move |_| run.write().reset(),
-            div { class: "ui-stack",
-                div { class: "ui-row",
-                    {risk_tag(risk)}
-                    if connected { StatusPill { status: Status::Healthy, label: "Connected" } }
-                }
-                KeyValue { items: vec![
-                    ("Network".into(), scope.network.clone()),
-                    ("Environment".into(), scope.environment.clone()),
-                ] }
-                if !connected {
-                    Alert { title: "Review paused", tone: AlertTone::Danger,
-                        body: "Disconnected. Reconnect before confirming." }
-                }
-                p { "{summary}" }
+    if conflict || state.previous.is_some() {
+        return rsx! {
+            Modal { id: "op-compare", title: "Compare changes", kind: ModalKind::Confirmation,
+                pending, on_dismiss: move |_| run.write().reset(),
+                actions: rsx! {
+                    if conflict {
+                        Button { label: "Compare new plan", disabled: !connected,
+                            pending: pending.then(|| "Planning".to_owned()), on_press: move |_| submit.call(Action::Plan) }
+                    } else {
+                        Button { label: "Review new plan", on_press: move |_| run.write().previous = None }
+                    }
+                },
+                if let Some(error) = &state.error { p { role: "alert", "{error}" } }
                 if let Some(old) = &state.previous {
                     h3 { "Previous plan" } {effects(old)} h3 { "New plan" }
                 }
                 {effects(&plan.impact)}
-                KeyValue { items: vec![
-                    ("Expires".into(), plan.expires_at.to_string()),
-                    ("Plan".into(), plan.plan_id.to_string()),
-                    ("Digest".into(), plan.digest.clone()),
-                ] }
-                if let Some(error) = &state.error {
-                    Alert { title: "Operation failed", body: error.clone(), tone: AlertTone::Danger }
-                }
-                if conflict { p { "This plan cannot be applied. Compare a new plan or cancel to edit your inputs." } }
             }
+        };
+    }
+    if let Some(error) = &state.error {
+        return rsx! {
+            RetryReview { message: error.clone(),
+                on_review: move |_| run.write().error = None, on_cancel: move |_| run.write().reset() }
+        };
+    }
+    let mut sentences = vec![summary];
+    if !plan.impact.resources.is_empty() {
+        sentences.push(format!(
+            "Affected scope · {}",
+            plan.impact.resources.join(", ")
+        ));
+    }
+    if let Some(cost) = &plan.impact.cost {
+        sentences.push(format!("Estimated cost · {cost}"));
+    }
+    sentences.extend(plan.impact.recovery.iter().cloned());
+    rsx! {
+        crate::confirm::Confirm {
+            plan: plan.clone(), scope: scope.clone(), connected, sentences,
+            destructive: matches!(risk, Risk::Destructive | Risk::Production),
+            action: "Apply {scope.target}",
+            pending: pending.then(|| "Applying".to_owned()),
+            on_confirm: move |_| submit.call(Action::Apply),
+            on_cancel: move |_| run.write().reset(),
         }
+    }
+}
+
+/// The shared review freezes the signed proposal when it opens. Keep a
+/// transport failure separate, then reopen that same review for a retry.
+#[component]
+pub(crate) fn RetryReview(
+    message: String,
+    on_review: EventHandler<()>,
+    on_cancel: EventHandler<()>,
+) -> Element {
+    rsx! {
+        Modal { id: "retry-review", title: "Couldn’t confirm the result", on_dismiss: on_cancel,
+            actions: rsx! { Button { label: "Review again", on_press: on_review } },
+            p { role: "alert", "{message}" }
+            p { "Review the same request before trying again." }
+        }
+    }
+}
+
+fn redact(value: &mut Value) {
+    match value {
+        Value::Array(values) => values.iter_mut().for_each(redact),
+        Value::Object(object) => {
+            for name in [
+                "token",
+                "confirmation",
+                "secret",
+                "approval_token",
+                "password",
+                "api_key",
+            ] {
+                object.remove(name);
+            }
+            object.values_mut().for_each(redact);
+        }
+        _ => {}
     }
 }
 
@@ -499,7 +606,9 @@ fn Output(run: Signal<Run>) -> Element {
         object
             .remove("token")
             .or_else(|| object.remove("confirmation"))
+            .or_else(|| object.remove("secret"))
     });
+    redact(&mut output);
     rsx! {
         CodePane { id: "operation-output", name: "Operation result", language: "JSON",
             value: format!("{output:#}"), on_intent: |_| {} }

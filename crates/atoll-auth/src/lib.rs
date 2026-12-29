@@ -19,12 +19,13 @@ mod roles;
 use std::sync::{Arc, OnceLock};
 
 use atoll_ops::{
-    AuditEvent, AuditSink, Context, Principal, PrincipalKind, RegistrationError, Registry, Risk,
-    WriteServices,
+    AuditEvent, AuditSink, Context, Principal, PrincipalKind, RecentReads, RegistrationError,
+    Registry, Risk, WriteServices,
     audit::{AuditExport, AuditMetadata, AuditQuery, AuditRow, Outcome},
     auth::{self, Contract, Login, Query},
+    migrations,
 };
-use atoll_store::{Storage, Store, WriteTransaction, WriteTx};
+use atoll_store::{Storage, Store, StoreMigration, WriteTransaction, WriteTx};
 use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, Page, Timestamp};
 use serde_json::Value;
 
@@ -32,6 +33,22 @@ pub use atoll_ops::auth::{
     Account, AccountState, Assignment, Issued, Role, Scope, TokenInfo, TokenKind,
 };
 pub use credentials::looks_like_agent_token;
+
+/// Every store-wide migration of this release, in order. Hosts run them when
+/// they open the store. An interrupted run resumes on the next start.
+///
+/// New steps go to the end, whichever crate they come from. A store records
+/// which steps it finished and refuses to open when one before them is missing,
+/// so an entry that is moved or put in between locks every upgraded store.
+pub const STORE_MIGRATIONS: &[StoreMigration] = &[
+    migrations::UNVERIFIED_DISCORD,
+    migrations::WORLD_RECOVERY,
+    migrations::PRIVATE_AUDIENCES,
+    migrations::ERASURE_REPLAY,
+    migrations::UNRESOLVED_CASES,
+    players::visits::FILL,
+    accounts::passwords::FENCE,
+];
 
 /// The installation catalog with control-plane and identity operations.
 pub fn registry() -> Result<Registry, RegistrationError> {
@@ -72,33 +89,45 @@ pub trait SecondFactor: Send + Sync + 'static {
 }
 
 /// Control-process identity service. Clones share storage,
-/// login quotas and the menu clicks in progress.
+/// login quotas, the menu clicks in progress and which reads are on record.
 #[derive(Clone)]
 pub struct Authenticator {
     store: Store,
     limiter: Arc<limiter::Limiter>,
+    /// Own password changes, by account. Strangers cannot use these up.
+    changes: Arc<limiter::Limiter>,
     previews: Arc<limiter::Limiter>,
     rejection_budget: Arc<limiter::Limiter>,
     second_factor: Option<Arc<dyn SecondFactor>>,
     external_verifier: Option<Arc<dyn players::ExternalVerifier>>,
     local_node: Arc<OnceLock<credentials::LocalNode>>,
     clicks: Arc<players::menus::Clicks>,
+    routes: Arc<players::play::Routes>,
+    reads: Arc<RecentReads>,
 }
 
 struct Source(String);
 
 impl Authenticator {
+    /// Check that a control-host service uses this installation's store.
+    pub fn belongs_to(&self, store: &Store) -> bool {
+        self.store.data_dir() == store.data_dir()
+    }
+
     /// Use the same embedded store as the operation registry.
     pub fn new(store: Store) -> Self {
         Self {
             store,
             limiter: Arc::default(),
+            changes: Arc::default(),
             previews: Arc::default(),
             rejection_budget: Arc::default(),
             second_factor: None,
             external_verifier: None,
             local_node: Arc::default(),
             clicks: Arc::default(),
+            routes: Arc::default(),
+            reads: Arc::default(),
         }
     }
 
@@ -118,7 +147,10 @@ impl Authenticator {
             .with_service(
                 Arc::new(self.clone()) as Arc<dyn atoll_ops::moderation_staff::StaffAccounts>
             )
-            .with_service(WriteServices::new(self.store.clone(), AuditLog))
+            .with_service(
+                WriteServices::new(self.store.clone(), AuditLog)
+                    .with_recent_reads(self.reads.clone()),
+            )
     }
 
     /// Construct a login-only request. Source is a trusted transport identifier.
@@ -226,6 +258,7 @@ impl AuditSink for AuditLog {
                     plan_id: Some(event.plan_id),
                     digest: Some(event.digest.into()),
                     approved_by: event.approved_by.map(String::from),
+                    own_decision: event.own_decision,
                     reason: None,
                     request: event.request.clone(),
                 },
@@ -324,4 +357,28 @@ fn record_exchange(
     )?;
     tx.append("operation.applied", (operation, request_id))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // An upgraded store has recorded these in this order and refuses any
+    // other. Only ever add a line at the end.
+    #[test]
+    fn upgrades_keep_their_order_and_new_ones_go_to_the_end() {
+        let ids: Vec<_> = STORE_MIGRATIONS.iter().map(|step| step.id).collect();
+        assert_eq!(
+            ids,
+            [
+                "discord.drop-unverified-links",
+                "control.world-recovery-v1",
+                "privacy.private-event-audiences",
+                "privacy.erasure-replay",
+                "moderation.unresolved-cases-v1",
+                "players.recent-visits-v1",
+                "auth.temporary-passwords-v1",
+            ]
+        );
+    }
 }

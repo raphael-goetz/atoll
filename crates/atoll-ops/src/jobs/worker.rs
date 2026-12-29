@@ -368,7 +368,13 @@ fn claim(store: &Store) -> Result<Option<Claim>, ApiError> {
     store
         .write(|tx| {
             let mut active = queue(tx)?;
-            let Some(index) = active.iter().position(ready) else {
+            // A ready foreground job always wins, even after a preview
+            // checkpoint has come to the front of the queue.
+            let Some(index) = active
+                .iter()
+                .position(|slot| ready(slot) && slot.subject != crate::previews::SYSTEM)
+                .or_else(|| active.iter().position(ready))
+            else {
                 return Ok(None);
             };
             let mut slot = active.remove(index);
@@ -531,6 +537,7 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
                             delegation: record.owner.credential.map(|id| id.to_string()),
                             target: id.to_string(),
                             approved_by: reviewer.as_deref(),
+                            own_decision: false,
                             scope: &record.owner.scope,
                             request_id: record.request_id,
                             operation: "job.publish",
@@ -584,11 +591,18 @@ impl Registry {
             return Ok(false);
         };
         let record = &claim.record;
-        let result = restore(&record.owner).and_then(|ctx| {
+        let context = if crate::previews::is_automatic(&record.job.operation, &record.owner) {
+            self.preview_context(store, record.owner.scope.clone())
+        } else {
+            restore(&record.owner)
+        };
+        let result = context.and_then(|ctx| {
             let worker = self
                 .workers
                 .get(record.job.operation.as_str())
                 .ok_or_else(internal)?;
+            // A step checks the actions of menus like an operation does.
+            let ctx = ctx.with_service(self.changes());
             claim.run(store, || worker(store, &claim, ctx))
         });
         if let Err(error) = result {
@@ -624,10 +638,11 @@ impl Registry {
     ) -> Result<(), ApiError> {
         // Backups run beside the jobs, so a long backup never delays a job.
         let backups = crate::backups::run(store.clone());
-        if let Some(audit) = self.webhook_audit.clone() {
+        if let Some(audit) = self.worker_audit.clone() {
             // Network waits must never hold up a publication or another job.
             tokio::try_join!(
                 crate::hooks::run(store.clone(), audit),
+                self.clone().preview_loop(store.clone()),
                 self.job_loop(store, restore),
                 backups,
             )?;

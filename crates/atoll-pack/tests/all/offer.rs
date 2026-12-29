@@ -42,6 +42,38 @@ fn pack(n: u8, order: u32, required: bool) -> DeliveryPack {
 }
 
 #[test]
+fn a_fully_applied_stack_includes_optional_layers_even_after_activation() {
+    let target = release(1);
+    for phase in PHASES {
+        let mut session = PackSession::new(SESSION);
+        assert!(!session.fully_applied());
+        let stack = [pack(1, 0, true), pack(2, 1, false)];
+        session.register(target, &stack, phase, NOW, END).unwrap();
+        assert!(!session.fully_applied());
+        assert_eq!(
+            session.respond(SESSION, target, id(1), Loaded, NOW),
+            [Activate(target)]
+        );
+        assert_eq!(session.gate(), Gate::Ready);
+        for progress in [Accepted, Downloaded] {
+            assert!(
+                session
+                    .respond(SESSION, target, id(2), progress, NOW)
+                    .is_empty()
+            );
+            assert!(!session.fully_applied());
+        }
+        assert_eq!(
+            session.respond(SESSION, target, id(2), Loaded, NOW),
+            [Refresh(id(2))]
+        );
+        assert!(session.fully_applied());
+        assert!(session.expire(END).is_empty());
+        assert!(session.fully_applied());
+    }
+}
+
+#[test]
 fn item_models_require_the_applied_base_of_the_active_release() {
     for required in [true, false] {
         let target = release(1);
@@ -273,6 +305,7 @@ fn every_failure_is_terminal_for_required_and_optional_layers_in_both_phases() {
                 }
                 assert!(!session.packs()[0].usable);
                 assert!(session.expire(END).is_empty());
+                assert!(!session.fully_applied());
             }
         }
     }

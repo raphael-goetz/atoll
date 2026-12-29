@@ -11,6 +11,8 @@ use atoll_kraken::{
         SettingValue,
         validation::{self, Target, Targets},
     },
+    canonical_json,
+    distribution::ReleaseTrial,
 };
 use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTx};
 use atoll_types::{ApiError, ContentId, ErrorCode, NetworkId};
@@ -22,8 +24,11 @@ use serde_json::{Value, json};
 use super::{
     MAX_BUILDS, Published, Pushed, Record, Runtime, SuiteBy, conflict, hash, records, save,
     scenario::{GuestManifest, SUITE_VERSION, Scenario},
-    template::{Issue, Template, Values, kit_spec, refuse, seats},
+    template::{Issue, Template, Values, kit_slot, kit_spec, refuse, seats},
 };
+
+mod trial_items;
+pub use trial_items::TrialItems;
 
 /// One entry of a generated game.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -106,6 +111,7 @@ pub(super) struct Entry {
 /// its world is published.
 pub(super) struct Generated {
     pub(super) entries: Vec<Entry>,
+    pub(super) files: BTreeMap<String, &'static [u8]>,
     pub(super) game: Game,
     pub(super) manifest: BuildManifest,
 }
@@ -184,24 +190,30 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
 
     let (mut settings_schema, mut settings) = template.settings(values);
     let mut specs = BTreeMap::new();
-    for (team, stacks) in &values.kits {
+    for (team, stacks) in template.kits(values).iter() {
         let mut kit = Kit {
-            inventory_slots: stacks.iter().map(|s| s.slot + 1).max().unwrap_or(1).max(9),
+            inventory_slots: stacks
+                .iter()
+                .filter(|s| s.slot < 36)
+                .map(|s| s.slot + 1)
+                .max()
+                .unwrap_or(1)
+                .max(9),
             entries: Vec::new(),
             cooldown_seconds: None,
         };
         for stack in stacks {
-            let name = stack.item.trim_start_matches("minecraft:");
-            let item = add(
-                format!("item/{name}"),
-                ITEM,
-                json!({"display_name": [{"text": title(name)}], "material": stack.item}),
-            )?;
+            let slot = kit_slot(stack.slot);
+            let (item, identity) = if let Ok(id) = stack.item.parse::<ContentId>() {
+                let occurrence = kit.entries.iter().filter(|entry| entry.item == id).count();
+                (id, format!("{id}/{occurrence}"))
+            } else {
+                let (path, payload) = vanilla(&stack.item, slot);
+                (add(path, ITEM, payload)?, stack.slot.to_string())
+            };
             kit.entries.push(KitEntry {
-                id: KitEntryId::from_ulid(
-                    derived(&format!("{key}/kit/{team}/{}", stack.slot)).into(),
-                ),
-                slot: KitSlot::Inventory(stack.slot),
+                id: KitEntryId::from_ulid(derived(&format!("{key}/kit/{team}/{identity}")).into()),
+                slot,
                 item,
                 quantity: stack.quantity,
                 places: None,
@@ -242,6 +254,8 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
         settings.insert(format!("reward_{name}"), SettingInput::Reference(id));
     }
 
+    let bundle = super::bundle::load(template)?;
+    entries.extend(bundle.entries);
     let (initial_phase, phases) = template.phases();
     let map_key = content_key(key, "map")?;
     let game = Game {
@@ -269,7 +283,11 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
             objectives: source.metadata.objectives.keys().cloned().collect(),
         },
         players: PlayerBounds {
-            min: source.metadata.players.min,
+            min: if template == Template::GhostHouse && values.numbers["house"] == 0 {
+                2
+            } else {
+                source.metadata.players.min
+            },
             max: seats(values),
         },
         teams: values
@@ -282,7 +300,7 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
         events: Vec::new(),
         settings_schema,
         settings,
-        dependencies: Vec::new(),
+        dependencies: bundle.dependencies,
         loot_tables: BTreeMap::new(),
     };
     let guest = GuestManifest {
@@ -299,15 +317,18 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
     let scenario = source
         .pushed
         .and_then(|p| p.scenario.clone())
-        .unwrap_or_else(|| template.scenario(&guest.settings));
+        .unwrap_or_else(|| template.scenario_for(&guest.settings, source.seed));
     let mut listed = entries
         .iter()
         .map(|entry| {
+            // The digest that Kraken gives this entry, whatever order its
+            // fields have here. Two that differ mean a change made in Content.
+            let payload = canonical_json(&entry.payload).map_err(atoll_store::Error::from)?;
             Ok((
                 entry.key.to_string(),
                 ManifestEntry {
                     schema: entry.schema.into(),
-                    digest: hash(&entry.payload)?,
+                    digest: BlobId::digest(&payload),
                 },
             ))
         })
@@ -321,6 +342,7 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
     );
     Ok(Generated {
         entries,
+        files: bundle.files,
         game,
         manifest: BuildManifest {
             format: 1,
@@ -335,6 +357,17 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
             seed: source.seed,
         },
     })
+}
+
+fn vanilla(material: &str, slot: KitSlot) -> (String, Value) {
+    let name = material.trim_start_matches("minecraft:");
+    let mut path = format!("item/{name}");
+    let mut payload = json!({"display_name": [{"text": title(name)}], "material": material});
+    if let KitSlot::Equipment(worn) = slot {
+        path.push_str(&format!("/{worn:?}").to_ascii_lowercase());
+        payload["components"] = json!({"equippable": {"slot": worn}, "max_stack_size": 1});
+    }
+    (path, payload)
 }
 
 fn title(item: &str) -> String {
@@ -352,6 +385,7 @@ pub(super) struct Row {
     schema_version: u32,
     revision: u64,
     digest: BlobId,
+    dependencies: Vec<ContentId>,
     payload: Value,
 }
 
@@ -375,6 +409,7 @@ fn row(store: &Store, saved: &RevisionMetadata) -> Result<Row, ApiError> {
         schema_version: saved.schema_version,
         revision: saved.revision,
         digest: saved.digest,
+        dependencies: saved.dependencies.iter().map(|edge| edge.id).collect(),
         payload: serde_json::from_slice(&bytes)
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Unreadable game entry"))?,
     })
@@ -388,6 +423,26 @@ pub(super) fn collect(
     game: ContentId,
     edited: &BTreeMap<ContentId, RevisionMetadata>,
 ) -> Result<Rows, ApiError> {
+    collect_from(store, Some(cms), game, edited)
+}
+
+/// A published snapshot must be complete on its own. Never fill gaps from
+/// the author's newer heads, even when an older release is selected.
+pub(super) fn published_rows(
+    store: &Store,
+    key: &str,
+    release: &ReleaseManifest,
+) -> Result<Rows, ApiError> {
+    let id = content_id(&content_key(key, "game")?);
+    collect_from(store, None, id, &release.content)
+}
+
+fn collect_from(
+    store: &Store,
+    cms: Option<&Kraken>,
+    game: ContentId,
+    edited: &BTreeMap<ContentId, RevisionMetadata>,
+) -> Result<Rows, ApiError> {
     let mut rows = Rows::new();
     let mut open = vec![game];
     while let Some(id) = open.pop() {
@@ -395,9 +450,11 @@ pub(super) fn collect(
             continue;
         }
         let head;
-        let (saved, dependencies) = if let Some(saved) = edited.get(&id) {
+        let (saved, dependencies) = if let Some(saved) = edited.get(&id)
+            && (cms.is_some() || !saved.tombstone)
+        {
             (row(store, saved)?, &saved.dependencies)
-        } else {
+        } else if let Some(cms) = cms {
             let Some(found) = cms.get(id, None)? else {
                 // The check of the entry that names it reports the field.
                 continue;
@@ -410,10 +467,16 @@ pub(super) fn collect(
                     schema_version: head.schema_version,
                     revision: head.revision,
                     digest: head.digest,
+                    dependencies: head.dependencies.iter().map(|edge| edge.id).collect(),
                     payload: head.payload.clone(),
                 },
                 &head.dependencies,
             )
+        } else {
+            return Err(
+                conflict("The release does not contain this game and all its entries")
+                    .with_guidance("Test and publish the game, then select that release."),
+            );
         };
         rows.insert(id, saved);
         if rows.len() > 512 {
@@ -429,6 +492,15 @@ pub(super) fn collect(
 
 /// A game that passed every check of its definition.
 pub(super) struct Definition {
+    /// Optional resources of the game, including those brought by a template.
+    pub(super) resources: BTreeMap<ContentId, BlobId>,
+    /// Whether a Java pack carries anything for this game. A text needs none.
+    pub(super) packed: bool,
+    /// Required released stacks, pinned to the item revisions tested with this build.
+    pub(super) items: BTreeMap<ContentId, BlobId>,
+    pub(super) trial_items: Option<TrialItems>,
+    /// Process requirement from the tested definition, independent of guest permissions.
+    pub(super) dynamic_light: bool,
     pub(super) guest: GuestManifest,
     pub(super) scenario: Scenario,
     pub(super) suite: SuiteBy,
@@ -519,9 +591,13 @@ fn derive(
             .ok_or_else(|| at_game(Issue::new("/map/id", "select a live map")))?;
         let map: Map = decode(map_row)?;
         let mut kits = BTreeMap::new();
+        let mut items = BTreeMap::new();
         let settings = game
             .typed_settings()
             .map_err(|p| at_game(Issue::new(p.path, p.message)))?;
+        // Legacy definitions have no switch. Only a declared Boolean can opt in.
+        let dynamic_light = settings.get(atoll_control::DYNAMIC_LIGHT_CAPABILITY)
+            == Some(&SettingValue::Boolean(true));
         for (name, value) in settings {
             let (Some(team), SettingValue::Reference(target)) = (name.strip_prefix("kit_"), value)
             else {
@@ -531,8 +607,17 @@ fn derive(
             let kit_row = rows.get(&target.id).ok_or_else(|| at_game(field()))?;
             let kit: Kit = decode(kit_row)?;
             let spec = kit_spec(&kit, |i| {
-                let item = rows.get(&kit.entries.get(i)?.item)?;
-                Some(item.payload.get("material")?.as_str()?.to_owned())
+                let entry = kit.entries.get(i)?;
+                let item = rows.get(&entry.item)?;
+                let material = item.payload.get("material")?.as_str()?;
+                let (path, plain) = vanilla(material, entry.slot);
+                // Only an untouched shorthand owned by this scaffold is vanilla.
+                // An authored item keeps its ID even if it is made of the same paper.
+                if item.key == format!("games:{key}/{path}") && item.payload == plain {
+                    return Some(material.to_owned());
+                }
+                items.insert(entry.item, item.digest);
+                Some(entry.item.to_string())
             })
             .map_err(|issue| Issue {
                 entry: Some(kit_row.key.clone()),
@@ -540,9 +625,9 @@ fn derive(
             })?;
             kits.insert(team.to_owned(), spec);
         }
-        Ok((game, map, kits))
+        Ok((game, map, kits, dynamic_light, items))
     };
-    let (game, map, kits) = match parts() {
+    let (game, map, kits, dynamic_light, items) = match parts() {
         Ok(parts) => parts,
         Err(issue) => return Ok(Err(issue)),
     };
@@ -565,7 +650,7 @@ fn derive(
     };
     let scenario = pushed
         .and_then(|pushed| pushed.scenario.clone())
-        .unwrap_or_else(|| record.template.scenario(&guest.settings));
+        .unwrap_or_else(|| record.template.scenario_for(&guest.settings, record.seed));
     if let Err(issues) = scenario.check(&guest.settings) {
         return Ok(Err(issues.into_iter().next().unwrap_or_else(|| {
             Issue::new("/scenario", "repair the scenario")
@@ -582,7 +667,24 @@ fn derive(
         suite: SUITE_VERSION.into(),
         seed: record.seed,
     };
+    let trial_items = match TrialItems::collect(rows, &items) {
+        Ok(items) => items,
+        Err(issue) => return Ok(Err(issue)),
+    };
     Ok(Ok(Definition {
+        trial_items,
+        resources: game
+            .dependencies
+            .iter()
+            .filter_map(|edge| rows.get(&edge.id).map(|row| (edge.id, row.digest)))
+            .collect(),
+        packed: !items.is_empty()
+            || game
+                .dependencies
+                .iter()
+                .any(|edge| edge.kind != GameResource::Message),
+        items,
+        dynamic_light,
         digest: hash(&candidate)?,
         guest,
         suite: SuiteBy::of(pushed.and_then(|pushed| pushed.scenario.as_ref())),
@@ -617,7 +719,7 @@ pub(super) fn evidence(record: &Record, now: &Definition) -> Result<(), ApiError
     Err(error.with_guidance("Run game.test for the game as it is now, then publish again. For a change in another draft, give it that draft_id."))
 }
 
-fn definition_digest(rows: &Rows) -> Result<BlobId, ApiError> {
+pub(super) fn definition_digest(rows: &Rows) -> Result<BlobId, ApiError> {
     let used: BTreeMap<_, _> = rows.values().map(|row| (&row.key, row.digest)).collect();
     hash(&used)
 }
@@ -654,7 +756,7 @@ pub(crate) fn gate(
         .active_release(&release.environment)?
         .map(|active| active.content)
         .unwrap_or_default();
-    for (key, id, record) in released(tx, crate::kraken::network(ctx)?, &release.content)? {
+    for (key, id, record) in released(tx, super::network(ctx)?, &release.content)? {
         let rows = collect(store, cms, id, &release.content)?;
         if active.get(&id).is_some_and(|row| !row.tombstone)
             && definition_digest(&collect(store, cms, id, &active)?)? == definition_digest(&rows)?
@@ -680,18 +782,33 @@ pub(crate) fn note_publication(
     cms: &Kraken,
     release: &ReleaseManifest,
 ) -> Result<(), ApiError> {
-    let network = crate::kraken::network(ctx)?;
+    let network = super::network(ctx)?;
     let store = &ctx.service::<crate::WriteServices>()?.store;
     for (key, id, mut record) in released(tx, network, &release.content)? {
         let rows = collect(store, cms, id, &release.content)?;
         let definition = definition_digest(&rows)?;
-        if record.published.first().map(|p| p.definition) == Some(definition) {
+        // A fresh publication can carry the same game as a withdrawn trial.
+        // Keep its new identity so automatic launch can use it again.
+        if let Some(last) = record.published.first()
+            && last.definition == definition
+            && cms.release_trial(tx, last.release_id)? != ReleaseTrial::Withdrawn
+        {
             continue;
         }
         let Some(Ok(game)) = rows.get(&id).map(decode::<Game>) else {
             continue;
         };
         let component = blob(&game.component)?;
+        let verified = record
+            .reports
+            .iter()
+            .find(|report| {
+                report.candidate.as_ref().is_some_and(|candidate| {
+                    candidate.definition == definition && candidate.seed == record.seed
+                })
+            })
+            .filter(|report| report.releasable())
+            .map(|report| report.digest);
         record.published.insert(
             0,
             Published {
@@ -699,6 +816,8 @@ pub(crate) fn note_publication(
                 release_id: release.release,
                 component,
                 pushed: record.author(component).cloned(),
+                seed: Some(record.seed),
+                verified,
             },
         );
         record.published.truncate(MAX_BUILDS);

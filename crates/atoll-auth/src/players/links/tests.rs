@@ -577,6 +577,11 @@ impl Fixture {
     /// Bind the owner's account to the game character.
     fn link(&self) -> AccountId {
         let id: AccountId = self.global.principal.id.parse().unwrap();
+        self.link_to(id);
+        id
+    }
+
+    fn link_to(&self, id: AccountId) {
         let account = ExternalAccount {
             provider: LOCAL_PROVIDER.into(),
             subject: id.to_string(),
@@ -593,7 +598,6 @@ impl Fixture {
                 )?)
             })
             .unwrap();
-        id
     }
 
     fn unlink(&self) {
@@ -740,6 +744,61 @@ async fn an_issued_character_principal_ends_with_its_link_role_or_account() {
     assert!(f.in_game().unwrap().allows("maps.write"));
     f.unlink();
     assert!(f.in_game().is_err());
+}
+
+/// A thief with an open session can link a character of their own.
+#[tokio::test]
+async fn every_new_password_from_somebody_else_ends_the_link_of_a_character() {
+    let f = Fixture::new().await;
+    let owner: AccountId = f.global.principal.id.parse().unwrap();
+    let password = || OperationId::generate().to_string();
+    let change = async |name: &str, input: Value| {
+        let plan = f.plan(&f.global, name, &input).await.unwrap();
+        let approved = f.global.fresh().with_approval(&plan, &f.global.principal);
+        let output = f.apply(&approved, name, &input, &plan).await.unwrap();
+        (plan, output)
+    };
+    let input = json!({"handle":"lena", "display_name":"Lena", "password":password()});
+    let (_, lena) = change("account.create", input).await;
+    let lena: AccountId = serde_json::from_value(lena).unwrap();
+    let network = f.game.subject().network;
+    f.change(lena, |account| account.assignments = builder(network));
+    let reset = || json!({"account_id":lena, "password":password()});
+
+    f.link_to(lena);
+    assert!(f.in_game().unwrap().allows("maps.write"));
+    let (plan, _) = change("account.password.reset", reset()).await;
+    let unlinked = |plan: &Plan| {
+        let warnings = &plan.impact.warnings;
+        warnings.iter().any(|text| text.contains("is unlinked"))
+    };
+    assert!(unlinked(&plan));
+    assert!(f.in_game().is_err());
+    // Without a link the review says nothing about one.
+    let (plan, _) = change("account.password.reset", reset()).await;
+    assert!(!unlinked(&plan));
+
+    f.link_to(lena);
+    change("account.disable", json!({"account_id":lena})).await;
+    assert!(f.in_game().is_err());
+    let (plan, _) = change("account.enable", reset()).await;
+    assert!(unlinked(&plan));
+    assert!(f.in_game().is_err(), "enabling revives no character");
+
+    // The own review names it, because the person may not know about it.
+    f.link_to(owner);
+    let input = json!({"current_password":password(), "new_password":password()});
+    let plan = f.plan(&f.global, "account.password.change", &input).await;
+    let warnings = plan.unwrap().impact.warnings;
+    assert!(
+        warnings[0].contains("can still act for you"),
+        "{warnings:?}"
+    );
+    assert!(f.in_game().is_ok());
+    f.auth.reset_password("owner", &password()).unwrap();
+    assert!(f.in_game().is_err());
+    // The account and the character can be linked again.
+    f.link_to(owner);
 }
 
 #[tokio::test]

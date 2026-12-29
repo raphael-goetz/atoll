@@ -1,9 +1,17 @@
 //! Schema and entry editing for one authenticated network and environment.
 
+pub(super) mod controls;
 mod designer;
 mod fields;
 mod guard;
+pub(super) mod kept;
+pub(super) mod kinds;
 mod merge;
+mod picture;
+mod references;
+mod refusal;
+mod settle;
+mod undo;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -12,18 +20,26 @@ use std::{
 
 use atoll_types::{ApiError, ErrorCode};
 use atoll_ui::{
-    Button, ButtonVariant, Card, Choice, CodeBlock, ControlSize, Fieldset, Glyph, Select, Status,
-    StatusPill, StructuredView, Tabs, Tag, TagTone, TextField, TextKind, Toggle,
+    Button, ButtonVariant, Choice, CodeBlock, ContextMenu, ControlSize, Fieldset, Glyph, MenuItem,
+    Select, StructuredView, Tabs, TextField, TextKind, Toggle,
+    page::{CopyField, Details, PageHead, PageTab, PageTabs},
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
-use super::{Cms, View, review::Preview};
+use super::{Cms, View, explorer::Start, review::Preview};
 pub(super) use designer::Designer;
 use fields::{Body, Definition, Form, Node};
-pub(crate) use guard::{Guard, use_guard};
-use guard::{LeavePrompt, use_edits};
+pub(crate) use guard::{Guard, LeavePrompt, use_edits, use_guard};
 use merge::{Conflict, Merge};
+pub(crate) use picture::register;
+pub(super) use settle::new_entry;
+use undo::Handoff;
+
+pub(super) fn use_undo_handoff() {
+    let undo = use_signal(|| None::<Handoff>);
+    use_context_provider(|| undo);
+}
 
 fn child(path: &str, name: &str) -> String {
     format!("{path}/{}", name.replace('~', "~0").replace('/', "~1"))
@@ -35,6 +51,27 @@ fn required(schema: &Value, name: &str) -> bool {
         .is_some_and(|fields| fields.iter().any(|field| field == name))
 }
 
+/// A short name for a key or a route. `None` if nothing of the name is left.
+fn slug(name: &str, most: usize) -> Option<String> {
+    let mut slug = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+        .to_ascii_lowercase();
+    slug.truncate(most);
+    let slug = slug.trim_end_matches('_').to_owned();
+    (!slug.is_empty()).then_some(slug)
+}
+
+/// The key of a new entry. Names need not use the Latin alphabet, but keys
+/// have a restricted one.
+pub(super) fn entry_key(name: &str) -> String {
+    let path = slug(name, 128)
+        .unwrap_or_else(|| format!("content_{}", &blake3::hash(name.as_bytes()).to_hex()[..12]));
+    format!("studio:{path}")
+}
+
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().into()
 }
@@ -43,15 +80,6 @@ fn display(value: &Value) -> String {
     value
         .as_str()
         .map_or_else(|| value.to_string(), str::to_owned)
-}
-
-fn diagnostic(error: &ApiError) -> String {
-    let path = error.field_paths().join(", ");
-    if path.is_empty() {
-        error.message.clone()
-    } else {
-        format!("{path} · {}", error.message)
-    }
 }
 
 fn key_error(key: &str) -> Option<String> {
@@ -72,7 +100,7 @@ fn key_error(key: &str) -> Option<String> {
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 struct Record {
     id: String,
     key: String,
@@ -80,7 +108,9 @@ struct Record {
     expected: u64,
     head: Option<u64>,
     base: Value,
-    submitted: bool,
+    candidate: Option<String>,
+    staged: bool,
+    changes: usize,
     read_only: Option<String>,
 }
 
@@ -99,6 +129,31 @@ impl Record {
             ("draft.patch", input)
         }
     }
+
+    async fn persist(&self, cms: Cms, op: &str, input: Value) -> Result<Value, ApiError> {
+        if self.id.is_empty() {
+            cms.dry_run(op, input.clone()).await?;
+        }
+        let plan = cms.plan(op, input.clone()).await?;
+        if !self.id.is_empty() && plan.impact.changes["source"]["revision"].as_u64() != self.head {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "This changed while you were editing. Check the latest version before saving.",
+            ));
+        }
+        // A submission can happen without changing the edit version. Check
+        // *after* planning so an intervening submission also invalidates the plan.
+        let draft = cms
+            .read("draft.get", json!({"draft_id": self.draft}))
+            .await?;
+        if draft["candidate"].as_str() != self.candidate.as_deref() {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "Someone changed the review. Check it before saving again.",
+            ));
+        }
+        cms.save(op, input, plan).await
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -113,6 +168,7 @@ async fn load(
     version: u32,
     id: String,
     draft: String,
+    history: bool,
 ) -> Result<Document, ApiError> {
     let mut details = Value::Null;
     let mut changes = Vec::new();
@@ -129,51 +185,69 @@ async fn load(
     } else {
         cms.read("entry.get", json!({"id":id})).await?
     };
-    let schema = if id.is_empty() {
-        json!({"schema":schema,"version":version})
+    // History never mounts field controls. Restoring needs only the type
+    // identity to return to the editor, not every possible reference target.
+    let schema = if history {
+        json!({"id":entry["schema"], "version":entry["schema_version"]})
     } else {
-        json!({"schema":entry["schema"],"version":entry["schema_version"]})
+        let query = if id.is_empty() {
+            json!({"schema":schema,"version":version})
+        } else {
+            json!({"schema":entry["schema"], "version":entry["schema_version"]})
+        };
+        cms.read("schema.get", query).await?
     };
-    let schema = cms.read("schema.get", schema).await?;
-    let mut targets = BTreeMap::new();
-    for family in schema["references"]
+    let mut families = schema["references"]
         .as_object()
         .into_iter()
         .flat_map(|map| map.values())
         .filter_map(Value::as_str)
-        .collect::<BTreeSet<_>>()
-    {
-        let rows = cms.pages("entry.search", json!({"schema":family})).await?;
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    if !history {
+        let id = schema["id"].as_str().unwrap_or_default();
+        families.extend(references::families(id).into_iter().map(str::to_owned));
+    }
+    let families = families.into_iter().collect::<Vec<_>>();
+    let found = futures_util::future::try_join_all(
+        families
+            .iter()
+            .map(|family| cms.pages("entry.search", json!({"schema":family}))),
+    )
+    .await?;
+    let mut targets = BTreeMap::new();
+    for (family, rows) in families.into_iter().zip(found) {
         let mut options = rows
             .iter()
             .map(|row| (text(&row["id"]), text(&row["key"])))
             .collect::<BTreeMap<_, _>>();
         for row in &changes {
             options.remove(&text(&row["id"]));
-            if row["after"]["schema"] == family {
+            if row["after"]["schema"] == family.as_str() && row["after"]["tombstone"] != true {
                 options.insert(text(&row["id"]), text(&row["after"]["key"]));
             }
         }
         let mut values = options
             .into_iter()
-            .map(|(id, label)| Choice::new(id, label))
+            .map(|(id, key)| Choice::new(id, super::names::words(&key)))
             .collect::<Vec<_>>();
         values.sort_by(|a, b| a.label.cmp(&b.label));
-        targets.insert(family.to_owned(), values);
+        targets.insert(family, values);
     }
+    let staged_ids = changes.iter().map(|row| text(&row["id"])).collect();
     let head = if staged {
         entry["parent"].as_u64()
     } else {
         entry["revision"].as_u64()
     };
     let read_only = if !details["agent"].is_null() {
-        Some("Open review to copy this proposal into your own draft and keep its references together.".into())
+        Some("Open Publish to copy this proposal and its references before editing.".into())
     } else if details["status"] == "discarded"
         || details["status"].is_object()
         || !details["source_release"].is_null()
         || entry["tombstone"] == true
     {
-        Some("This revision is locked. View its history or open review.".into())
+        Some("This version is locked. You can still inspect its history.".into())
     } else {
         None
     };
@@ -190,25 +264,67 @@ async fn load(
             expected: details["edit_version"].as_u64().unwrap_or_default(),
             head,
             base,
-            submitted: !details["candidate"].is_null(),
+            candidate: details["candidate"].as_str().map(str::to_owned),
+            staged,
+            changes: changes.len(),
             read_only,
         },
-        definition: Rc::new(Definition { schema, targets }),
+        definition: Rc::new(Definition {
+            schema,
+            targets,
+            staged: staged_ids,
+        }),
     })
 }
 
 #[component]
-pub(super) fn Entry(schema: String, version: u32, id: String, draft: String) -> Element {
+pub(super) fn Entry(
+    schema: String,
+    version: u32,
+    id: String,
+    draft: String,
+    #[props(default)] history: bool,
+) -> Element {
     let cms = use_context::<Cms>();
-    let mut document =
-        use_resource(move || load(cms, schema.clone(), version, id.clone(), draft.clone()));
+    let mut start = use_context::<Signal<Option<Start>>>();
+    let initial = use_hook(|| {
+        start
+            .write()
+            .take()
+            .filter(|seed| id.is_empty() && schema == seed.schema && version == seed.version)
+    });
+    let mut document = use_resource(move || {
+        load(
+            cms,
+            schema.clone(),
+            version,
+            id.clone(),
+            draft.clone(),
+            history,
+        )
+    });
     match document() {
-        None => rsx! { p { aria_busy:"true", "Loading entry and references…" } },
+        None => rsx! { p { aria_busy:"true", "Opening the editor…" } },
         Some(Err(error)) => rsx! {
-            p { class:"ui-field-error", role:"alert", "{error.message}" }
-            Button { label:"Retry", on_press:move |_| document.restart() }
+            p { class:"ui-field-error", role:"alert", {opening_problem(&error)} }
+            Button { label:"Try again", on_press:move |_| document.restart() }
         },
-        Some(Ok(doc)) => rsx! { Editor { doc } },
+        Some(Ok(mut doc)) => {
+            if let Some(start) = initial {
+                (doc.record.key, doc.record.base) =
+                    start.fill(doc.record.base, &doc.definition.schema);
+            }
+            rsx! { Editor { doc, history } }
+        }
+    }
+}
+
+fn opening_problem(error: &ApiError) -> &'static str {
+    match error.code {
+        ErrorCode::NotFound => "This is gone. Somebody may have discarded it.",
+        ErrorCode::Forbidden => "You are not allowed to open this.",
+        ErrorCode::Unauthorized => "You are signed out. Sign in again.",
+        _ => "This could not be opened. Try again in a moment.",
     }
 }
 
@@ -247,14 +363,35 @@ async fn compare(cms: Cms, mut record: Record, proposed: Value) -> Result<Compar
     })?;
     let mut base = record.base.clone();
     let mut new_draft = false;
+    if expected == record.expected && details["candidate"].as_str() != record.candidate.as_deref() {
+        record.candidate = details["candidate"].as_str().map(str::to_owned);
+        return Ok(Comparison {
+            current: Some(base.clone()),
+            base,
+            proposed,
+            saved: record,
+            choices: BTreeMap::new(),
+            new_draft,
+        });
+    }
     let latest = if expected != record.expected {
         record.expected = expected;
-        record.submitted = !details["candidate"].is_null();
-        cms.read(
-            "draft.entry",
-            json!({"draft_id":record.draft,"id":record.id}),
-        )
-        .await?
+        record.candidate = details["candidate"].as_str().map(str::to_owned);
+        let changes = cms
+            .pages("draft.diff", json!({"draft_id":record.draft}))
+            .await?;
+        record.changes = changes.len();
+        record.staged = changes.iter().any(|row| row["id"] == record.id);
+        if record.staged {
+            cms.read(
+                "draft.entry",
+                json!({"draft_id":record.draft,"id":record.id}),
+            )
+            .await?
+        } else {
+            // Only other entries of these changes moved on.
+            cms.read("entry.get", json!({"id":record.id})).await?
+        }
     } else {
         // The global authoring parent advanced. Preserve the staged edits as
         // well as unsaved changes by rebasing from their original parent.
@@ -274,10 +411,12 @@ async fn compare(cms: Cms, mut record: Record, proposed: Value) -> Result<Compar
         new_draft = true;
         record.draft.clear();
         record.expected = 0;
-        record.submitted = false;
+        record.candidate = None;
+        record.staged = false;
+        record.changes = 0;
         head
     };
-    record.head = if new_draft {
+    record.head = if new_draft || !record.staged {
         latest["revision"].as_u64()
     } else {
         latest["parent"].as_u64()
@@ -305,18 +444,18 @@ fn shown(value: &Option<Value>) -> String {
 fn Conflicts(conflicts: Vec<Conflict>, on_choose: EventHandler<(String, bool)>) -> Element {
     rsx! {
         section { class:"k-stack", aria_label:"Concurrent edits",
-            h3 { "Resolve concurrent edits" }
-            p { "Independent changes are combined. Choose a value for each remaining difference." }
+            h3 { "Somebody changed the same thing" }
+            p { "Everything else is already put together. Choose what to keep here." }
             for conflict in conflicts {
                 div { class:"k-stack", key:"{conflict.path}",
-                    strong { if conflict.path.is_empty() { "Whole entry" } else { "{conflict.path}" } }
+                    strong { {Some(fields::place("",&conflict.path,&Value::Null)).filter(|name|!name.is_empty()).unwrap_or_else(||"All of it".into())} }
                     div { class:"k-grid",
-                        for (name, value) in [("Base", &conflict.base),("Current",&conflict.current),("Proposed",&conflict.proposed)] {
+                        for (name, value) in [("Before", &conflict.base),("Now",&conflict.current),("Yours",&conflict.proposed)] {
                             CodeBlock { key:"{name}", filename: name, code: shown(value), language: "JSON" }
                         }
                     }
                     div { class:"ui-row",
-                        for (label, ours) in [("Keep current",false),("Use proposed",true)] {
+                        for (label, ours) in [("Keep what is there now",false),("Use mine",true)] {
                             Button { key:"{label}", label,
                                 on_press: {
                                     let path = conflict.path.clone();
@@ -340,12 +479,33 @@ struct Editing {
     notice: Signal<String>,
     failure: Signal<Option<(u64, ApiError)>>,
     comparison: Signal<Option<Comparison>>,
+    handoff: Signal<Option<Handoff>>,
+    replace_url: Signal<bool>,
+    definition: Signal<Rc<Definition>>,
+    shelf: Signal<kept::Shelf>,
+    atlas: controls::Atlas,
 }
 
 impl Editing {
     fn accept_merge(mut self, comparison: Comparison) {
         self.guard.dismiss();
         self.require_save.set(true);
+        // Requesting review can freeze the current edit without advancing its
+        // version. Keep the local buffer and its undo stack in that case.
+        if comparison.saved.candidate.is_some()
+            && comparison.saved.expected == self.record.peek().expected
+            && comparison.saved.draft == self.record.peek().draft
+            && comparison.current.as_ref() == Some(&comparison.base)
+        {
+            self.record.set(comparison.saved);
+            self.notice.set(
+                "Somebody asked for a review while you were editing. Your changes are still here."
+                    .into(),
+            );
+            self.comparison.set(None);
+            self.failure.set(None);
+            return;
+        }
         let result = comparison.merge();
         if !result.conflicts.is_empty() {
             self.comparison.set(Some(comparison));
@@ -367,121 +527,212 @@ impl Editing {
             saved.head = None;
             saved.draft.clear();
             saved.expected = 0;
-            "The original was removed. Give your copy a new key and save it to a new draft."
+            saved.staged = false;
+            saved.changes = 0;
+            saved.candidate = None;
+            "Somebody deleted this. Give your version a new key to keep it."
         } else if comparison.new_draft {
-            "The authoring revision changed. Review the merged fields and save to a new draft."
+            "There is a newer version. Both changes are put together here. Check them, then save."
         } else {
-            "Merged independent edits. Review the result and save the draft."
+            "Somebody else changed this too. Both changes are put together here. Check them, then save."
         };
         let payload = if comparison.current.is_none() {
             saved.base.clone()
         } else {
             result.value.unwrap_or_default()
         };
+        if saved.draft.is_empty() || saved.id.is_empty() {
+            self.replace_url.set(true);
+        }
         self.record.set(saved);
-        self.body.set(Body { payload, tick: 1 });
+        self.body.set(Body {
+            tick: 1,
+            ..Body::new(payload)
+        });
         self.notice.set(message.into());
         self.comparison.set(None);
         self.failure.set(None);
     }
 
-    async fn save(
+    /// Make what the document wishes for, then put the real things in. A
+    /// retry finds what an earlier try already made.
+    async fn settle(
         mut self,
         cms: Cms,
-        definition: Rc<Definition>,
-        restore: Option<(u64, Value)>,
+        record: &mut Record,
+        payload: &mut Value,
     ) -> Result<(), ApiError> {
-        let mut record = (self.record)();
-        let body = (self.body)();
-        let opened = record.draft.is_empty();
-        if opened {
-            let result = cms.write("draft.create",json!({"environment":cms.environment(),"name":record.key.chars().take(32).collect::<String>()})).await?;
-            record.draft = text(&result["draft_id"]);
-            record.expected = result["edit_version"].as_u64().unwrap_or_default();
-            self.record.set(record.clone());
+        if !settle::wishes(payload) {
+            return Ok(());
         }
-        let (op, input) = if let Some((revision, _)) = &restore {
-            (
-                "entry.restore",
-                json!({
-                    "draft_id":record.draft, "expected":record.expected, "id":record.id, "revision":revision
-                }),
-            )
-        } else {
-            record.request(&definition.schema, &body.payload)
-        };
-        let check = if opened {
-            cms.dry_run(op, input.clone()).await.map(|_| ())
-        } else {
-            Ok(())
-        };
-        let saved = match check {
-            Err(error) => Err(error),
-            Ok(()) if restore.is_some() => {
-                let plan = cms.plan(op, input.clone()).await?;
-                if plan.impact.changes["source"]["revision"].as_u64() != record.head {
+        let details = cms
+            .read("draft.get", json!({"draft_id":record.draft}))
+            .await?;
+        let mut work = record.clone();
+        work.expected = details["edit_version"].as_u64().unwrap_or_default();
+        // Only take the new version along if nobody else changed something in
+        // between. Otherwise the save below has to look at it first.
+        let current = work.expected == record.expected;
+        loop {
+            let made = settle::next(cms, &mut work, payload).await;
+            if current {
+                record.expected = work.expected;
+            }
+            record.changes = work.changes;
+            self.record.set(record.clone());
+            let Some(made) = made? else {
+                return Ok(());
+            };
+            made.fill(payload);
+            self.body.write().settle(&made);
+            match &made {
+                settle::Made::Route {
+                    group,
+                    network,
+                    route,
+                } => self.atlas.learn(network, route, group),
+                settle::Made::Entry { family, name, id } => {
+                    let mut definition = (**self.definition.peek()).clone();
+                    definition.learn(family, id, name);
+                    self.definition.set(Rc::new(definition));
+                }
+            }
+        }
+    }
+
+    async fn save(mut self, cms: Cms, restore: Option<(u64, Value)>) -> Result<(), ApiError> {
+        let definition = self.definition.peek().clone();
+        let shelf = self.shelf.peek().clone();
+        let mut record = (self.record)();
+        let tick = self.body.peek().tick;
+        let mut payload = self.body.peek().document();
+        let restoring = restore.is_some();
+        let fresh = record.id.is_empty();
+        if record.draft.is_empty() {
+            if !kept::join(cms, &shelf, &mut record).await? {
+                let result = cms
+                    .write(
+                        "draft.create",
+                        json!({
+                            "environment":cms.environment(),
+                            "name":super::title(&record.key, &payload).chars().take(32).collect::<String>()
+                        }),
+                    )
+                    .await?;
+                record.draft = text(&result["draft_id"]);
+                record.expected = result["edit_version"].as_u64().unwrap_or_default();
+                if record.draft.is_empty() {
                     return Err(ApiError::new(
-                        ErrorCode::Conflict,
-                        "The entry changed. Reopen its history to review the latest revision.",
+                        ErrorCode::Internal,
+                        "Could not open a place to save your changes.",
                     ));
                 }
-                cms.save(op, input, plan).await
             }
-            Ok(()) if record.id.is_empty() => cms.write(op, input).await,
-            Ok(()) => cms.patch(input, record.head).await,
-        };
-        match saved {
-            Ok(receipt) => {
-                let first = record.id.is_empty() || record.expected == 0;
-                record.id = text(&receipt["entry_id"]);
-                record.expected = receipt["edit_version"].as_u64().ok_or_else(|| {
-                    ApiError::new(
-                        ErrorCode::Conflict,
-                        "Reload the saved draft to verify its version.",
-                    )
-                })?;
-                record.base = restore.map_or(body.payload, |(_, payload)| payload);
-                record.submitted = false;
-                self.record.set(record.clone());
-                self.require_save.set(false);
-                self.notice
-                    .set(format!("Saved · Edit version {}", record.expected));
-                if self.body.peek().tick == body.tick {
-                    self.body.set(Body {
-                        payload: record.base.clone(),
-                        tick: 0,
-                    });
-                    if self.guard.leave() {
-                        return Ok(());
-                    }
-                    if first {
-                        let view = View::Entry {
-                            schema: text(&definition.schema["id"]),
-                            version: definition.schema["version"].as_u64().unwrap_or_default()
-                                as u32,
-                            id: record.id,
-                            draft: record.draft,
-                        };
-                        cms.nav
-                            .replace(view.route(Some(cms.network), &cms.environment()));
-                    }
-                } else {
-                    self.guard.dismiss();
-                }
-                Ok(())
-            }
-            Err(error)
-                if error.code == ErrorCode::Conflict
-                    && !record.id.is_empty()
-                    && restore.is_none() =>
+            // Keep the draft on failure, so a retry cannot create another.
+            self.record.set(record.clone());
+        } else if fresh {
+            // Another page may have added something to the same changes.
+            let details = cms
+                .read("draft.get", json!({"draft_id":record.draft}))
+                .await?;
+            if details["candidate"].as_str() == record.candidate.as_deref()
+                && let Some(version) = details["edit_version"].as_u64()
             {
-                let mut resolution = compare(cms, record, body.payload).await?;
-                resolution.proposed = self.body.peek().payload.clone();
-                self.accept_merge(resolution);
-                Ok(())
+                record.expected = version;
             }
-            Err(error) => Err(error),
         }
+        shelf.open_changes(&record.draft);
+        if !restoring {
+            self.settle(cms, &mut record, &mut payload).await?;
+        }
+        let mut again = true;
+        let receipt = loop {
+            let (op, input) = if let Some((revision, _)) = &restore {
+                (
+                    "entry.restore",
+                    json!({
+                        "draft_id":record.draft, "expected":record.expected, "id":record.id, "revision":revision
+                    }),
+                )
+            } else {
+                record.request(&definition.schema, &payload)
+            };
+            match record.persist(cms, op, input).await {
+                Ok(receipt) => break receipt,
+                Err(error) if error.code == ErrorCode::Conflict && !fresh && !restoring => {
+                    let mut resolution = compare(cms, record.clone(), payload.clone()).await?;
+                    // Somebody saved another entry of the same changes. This
+                    // one is still what the person started from.
+                    let same = !resolution.new_draft
+                        && resolution.current.as_ref() == Some(&record.base)
+                        && resolution.saved.head == record.head
+                        && resolution.saved.candidate == record.candidate
+                        && resolution.saved.expected != record.expected;
+                    if same && std::mem::take(&mut again) {
+                        record = resolution.saved;
+                        self.record.set(record.clone());
+                        continue;
+                    }
+                    resolution.proposed = self.body.peek().document();
+                    self.accept_merge(resolution);
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        let id = text(&receipt["entry_id"]);
+        if id.is_empty() || (!fresh && record.id != id) {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "Check the saved change in Content before trying again.",
+            ));
+        }
+        record.id = id;
+        record.expected = receipt["edit_version"].as_u64().ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::Conflict,
+                "Reopen the saved change to verify its version.",
+            )
+        })?;
+        record.base = restore.map_or(payload, |(_, payload)| payload);
+        record.candidate = None;
+        record.changes += usize::from(!record.staged);
+        record.staged = true;
+        self.record.set(record.clone());
+        self.require_save.set(false);
+        self.notice.set("Saved".into());
+        if fresh {
+            shelf.forget(&kept::name("", definition.id()));
+        }
+        if self.body.peek().tick != tick {
+            // More typing during the save belongs to the next version.
+            self.guard.dismiss();
+            return Ok(());
+        }
+        shelf.forget(&kept::name(&record.id, definition.id()));
+        {
+            let mut body = self.body.write();
+            if restoring {
+                body.set("", record.base.clone());
+            }
+            body.tick = 0;
+        }
+        if self.guard.leave() {
+            return Ok(());
+        }
+        if restoring || (self.replace_url)() {
+            let undo = std::mem::take(&mut self.body.write().undo);
+            self.handoff.set(Some(Handoff::new(&record, undo)));
+            let view = View::Entry {
+                schema: text(&definition.schema["id"]),
+                version: definition.schema["version"].as_u64().unwrap_or_default() as u32,
+                id: record.id,
+                draft: record.draft,
+            };
+            cms.nav
+                .replace(view.route(Some(cms.network), &cms.environment()));
+        }
+        Ok(())
     }
 }
 
@@ -511,37 +762,62 @@ fn History(
     let mut rows = use_resource(move || cms.pages("entry.history", json!({"id":id})));
     match rows() {
         Some(Ok(rows)) if !rows.is_empty() => rsx! {
-            div { class:"k-stack",
-            for row in rows {
-                div { class:"k-stack",
-                    strong { {format!("{} · Revision {}", text(&row["key"]),row["revision"])} }
-                    span { class:"ui-field-help", {format!("Schema version {} · {}",row["schema_version"],text(&row["digest"]))} }
+            section { class:"k-stack", aria_label:"Earlier versions",
+                for row in &rows {
                     if let Some(number) = row["revision"].as_u64() {
-                        div { class:"ui-row",
-                            Button { label:"Inspect revision {number}", size: ControlSize::Small,
-                                pressed:revision() == Some(number), on_press:move |_| revision.set(Some(number)) }
-                        }
-                        if revision() == Some(number) {
-                            match selected() {
-                                Some(Ok(entry)) if entry["revision"] == number => rsx! {
-                                    StructuredView { key:"{number}", id:"kr-history-payload", label:"Revision {number}",
-                                        value:entry["payload"].clone(), initially_expanded:true }
-                                    if number < head && entry["tombstone"] != true && cms.can("entry.restore") {
-                                        p { "Copy these values into a draft using the current key and schema. Published history stays intact." }
-                                        Button { label:"Restore revision {number} to draft", disabled: !enabled,
-                                            on_press: move |_| on_restore.call((number,entry["payload"].clone())) }
-                                    }
-                                },
-                                Some(Err(error)) => rsx! { p { class:"ui-field-error", "{error.message}" } Button { label:"Retry revision", on_press: move |_| selected.restart() } },
-                                _ => rsx! { p { aria_busy:"true", "Loading revision…" } }
+                        article { class:"ce-section k-stack", key:"{number}",
+                            Button { id:"kr-inspect-{number}",
+                                label:if number == head { format!("Version {number} · Latest") } else { format!("Version {number}") },
+                                variant:ButtonVariant::Quiet, full_width:true,
+                                expanded:revision() == Some(number), on_press:move |_| {
+                                    let next = (revision() != Some(number)).then_some(number);
+                                    revision.set(next);
+                                } }
+                            if revision() == Some(number) {
+                                match selected() {
+                                    Some(Ok(entry)) if entry["revision"] == number => rsx! {
+                                        h3 { {super::title(&text(&entry["key"]), &entry["payload"])} }
+                                        if super::picture::available(&text(&entry["schema"]),&entry["payload"]) {
+                                            div { class:"ce-history-picture",
+                                                super::Picture { schema:text(&entry["schema"]), payload:entry["payload"].clone() }
+                                            }
+                                        }
+                                        if number < head && entry["tombstone"] != true && cms.can("entry.restore") {
+                                            p { "This replaces your saved changes. Players keep the published version until you publish again." }
+                                            div { class:"ui-row",
+                                                Button { id:"kr-restore-{number}", label:"Bring this version back", disabled: !enabled,
+                                                    on_press: {
+                                                        let payload = entry["payload"].clone();
+                                                        move |_| on_restore.call((number,payload.clone()))
+                                                    } }
+                                            }
+                                        }
+                                    },
+                                    Some(Err(error)) => rsx! { p { class:"ui-field-error", "{error.message}" } Button { label:"Retry", on_press: move |_| selected.restart() } },
+                                    _ => rsx! { p { aria_busy:"true", "Loading version…" } }
+                                }
                             }
                         }
                     }
                 }
             }
+            if let Some(number) = revision()
+                && let Some(Ok(entry)) = selected()
+                && entry["revision"] == number
+                && let Some(row) = rows.iter().find(|row| row["revision"] == number)
+            {
+                Details { label:"Technical details",
+                    div { class:"kr-stack",
+                        CopyField { label:"Key", value:text(&row["key"]), compact:true }
+                        p { {format!("Type version {}",row["schema_version"])} }
+                        CopyField { label:"Digest", value:text(&row["digest"]), compact:true }
+                        StructuredView { key:"{number}", id:"kr-history-payload", label:"Version {number}",
+                            value:entry["payload"].clone(), initially_expanded:true }
+                    }
+                }
             }
         },
-        Some(Ok(_)) => rsx! { p { "No retained revisions." } },
+        Some(Ok(_)) => rsx! { p { "No earlier versions are available." } },
         Some(Err(error)) => {
             rsx! { p { class:"ui-field-error", "{error.message}" } Button { label:"Retry", on_press:move |_| rows.restart() } }
         }
@@ -549,21 +825,376 @@ fn History(
     }
 }
 
+fn tabs(cms: Cms, saved: &Record, history: bool) -> Element {
+    let edit = View::Entry {
+        schema: String::new(),
+        version: 0,
+        id: saved.id.clone(),
+        draft: saved.draft.clone(),
+    };
+    let versions = View::History {
+        id: saved.id.clone(),
+        draft: saved.draft.clone(),
+    };
+    let tabs = [("Edit", edit), ("History", versions)]
+        .into_iter()
+        .map(|(label, view)| PageTab {
+            label: label.into(),
+            href: view.route(Some(cms.network), cms.env).to_string(),
+            waiting: 0,
+        })
+        .collect::<Vec<_>>();
+    rsx! { PageTabs { label:"Editor", current:tabs[usize::from(history)].href.clone(), tabs } }
+}
+
 #[component]
-fn Editor(doc: Document) -> Element {
+fn MobPicture(model: String, draft: String) -> Element {
     let cms = use_context::<Cms>();
-    let definition = doc.definition;
-    let mut record = use_signal(|| doc.record);
-    let mut body = use_signal(|| Body {
-        payload: record.read().base.clone(),
-        tick: 0,
+    let mut rig = use_resource(use_reactive!(|model, draft| async move {
+        if draft.is_empty() {
+            cms.read("entry.get", json!({"id":model})).await
+        } else {
+            cms.read("draft.entry", json!({"draft_id":draft,"id":model}))
+                .await
+        }
+    }));
+    if rig.state().cloned() != UseResourceState::Ready {
+        return rsx! { p { role:"status", "Loading the model…" } };
+    }
+    match rig() {
+        Some(Ok(row))
+            if row["schema"] == "atoll.rig"
+                && super::picture::available("atoll.rig", &row["payload"]) =>
+        {
+            rsx! {
+                div { class:"ce-still", super::Picture {schema:"atoll.rig",payload:row["payload"].clone()} }
+            }
+        }
+        Some(Err(error)) => rsx! {
+            p { role:"alert", class:"ui-field-error", "{error.message}" }
+            div { class:"ui-row", Button { label:"Try again", on_press:move |_|rig.restart() } }
+        },
+        _ => rsx! { p { "Choose a model to preview this mob." } },
+    }
+}
+
+#[component]
+fn PreviewPane(
+    family: String,
+    version: u64,
+    saved: Record,
+    payload: Value,
+    dirty: bool,
+) -> Element {
+    let cms = use_context::<Cms>();
+    let item = family == "atoll.item";
+    let localized = matches!(
+        family.as_str(),
+        "atoll.message" | "atoll.motd" | "atoll.tab_list" | "atoll.sidebar" | "atoll.server_list"
+    );
+    let picture = super::picture::available(&family, &payload);
+    // Flat item pictures have a layer, but no cube geometry to import.
+    // Reuse the library renderer and only reload it when the binding changes.
+    let sprite = if item
+        && payload["model"]["path"]
+            .as_str()
+            .is_some_and(crate::library::is_item_picture)
+    {
+        super::picture::card(&family, payload.clone()).map(|card| {
+            rsx! {
+                div { class:"ce-still", super::Picture { schema:family.clone(), payload:card } }
+            }
+        })
+    } else {
+        None
+    };
+    let model = crate::content::supported(&family);
+    let rich = super::review::rich;
+    let picker = try_use_context::<picture::Picker>().filter(|_| item);
+    let mut languages = use_signal(|| localized);
+    let sample = payload["text"]["packaged"]
+        .as_str()
+        .filter(|s| !s.is_empty());
+    let model_editor = matches!(family.as_str(), "atoll.mob" | "atoll.rig");
+    let visible =
+        model || picture || model_editor || (localized && saved.staged) || sample.is_some();
+    if !visible {
+        return rsx! {};
+    }
+    let styled = payload["display_name"].as_array().is_some_and(|spans| {
+        spans.len() > 1
+            || spans
+                .first()
+                .and_then(Value::as_object)
+                .is_some_and(|run| run.len() > 1)
     });
+    let language = (saved.staged && (localized || item)).then(|| rsx! {
+        div { key: "{saved.draft}/{saved.id}/{saved.expected}", class:"kr-stack",
+            if dirty { p { "Last saved version" } }
+            Preview { draft:saved.draft.clone(), id:saved.id.clone(),
+                entry:json!({"id":saved.id,"key":saved.key,"schema":family,"schema_version":version,"payload":saved.base}) }
+        }
+    });
+    let has_lore = payload["lore"]
+        .as_array()
+        .is_some_and(|rows| !rows.is_empty());
+    rsx! {
+        aside { class:"ce-preview-column k-stack", aria_label:"Preview",
+            ondragover:move |event| { if picker.is_some() { event.prevent_default(); } },
+            ondrop:move |event| { if let Some(picker)=picker { picture::on_drop(event,picker); } },
+            if item && (styled || has_lore) {
+                div { class:"ce-tooltip",
+                    for span in payload["display_name"].as_array().into_iter().flatten() { {rich(span)} }
+                    for row in payload["lore"].as_array().into_iter().flatten() {
+                        div { for span in row.as_array().into_iter().flatten() { {rich(span)} } }
+                    }
+                }
+            }
+            if model {
+                crate::content::ContentPreview { schema: family.clone(), payload:payload.clone(), language:language.clone(),sprite }
+            } else if family == "atoll.mob" {
+                if let Some(model) = payload["model"].as_str().filter(|id|!id.is_empty()) {
+                    MobPicture { model:model.to_owned(),draft:saved.draft.clone() }
+                } else {
+                    p { "Choose a model to preview this mob." }
+                }
+            } else if picture {
+                div { class:"ce-still", super::Picture { schema:family.clone(), payload:payload.clone() } }
+            } else if (!localized || !saved.staged) && let Some(sample) = sample {
+                div { class:"ce-still", p { "{sample}" } }
+            }
+            if item || family == "atoll.block" {
+                crate::content::give::GiveToPlayer { schema:family.clone(), id:saved.id.clone(), environment:cms.environment() }
+            }
+            if model_editor {
+                div { class:"ui-row",
+                    Button { label:"Open model editor", shell_link:true, href:View::Models.route(Some(cms.network),cms.env).to_string() }
+                }
+            }
+            if localized && let Some(language) = language {
+                details { class:"ui-disclosure", open:languages(),
+                    summary { onclick:move |event| {event.prevent_default(); languages.toggle();}, "Language preview" }
+                    if languages() { {language} }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+async fn pause() {
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+}
+
+#[cfg(any(not(test), target_arch = "wasm32"))]
+async fn pause() {
+    crate::live::wait(700).await;
+}
+
+fn kit_contents(cms: Cms, form: &Form, draft: &str) -> Element {
+    let body = form.body.read();
+    let options = form.def.targets.get("atoll.item");
+    rsx! {
+        table { class:"k-plain", aria_label:"Items in this kit",
+            tbody {
+                for (index,stack) in body.payload["entries"].as_array().into_iter().flatten().enumerate() {
+                    if let Some(item) = options.and_then(|rows|rows.iter().find(|row|stack["item"]==row.id)) {
+                        tr { key:"{index}",
+                            th { scope:"row",
+                                Link { to:View::Entry { schema:String::new(), version:0, id:item.id.clone(), draft:draft.to_owned() }
+                                    .route(Some(cms.network),cms.env),
+                                    "{item.label}"
+                                    if let Some(quantity) = stack["quantity"].as_u64().filter(|n|*n>1) { " × {quantity}" }
+                                }
+                            }
+                            td {
+                                if let Some(slot) = stack["slot"].as_u64() { "Slot {slot.saturating_add(1)}" }
+                                else if let Some(slot) = stack["slot"].as_str() { {super::names::words(slot)} }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What is still to do, once and in words, for the head of the page.
+fn todo(schema: &str, errors: &BTreeMap<String, String>, payload: &Value) -> Option<String> {
+    let empty = |path: &str| {
+        payload.pointer(path).is_none_or(|value| match value {
+            Value::Null => true,
+            Value::String(words) => words.trim().is_empty(),
+            Value::Array(rows) => rows.is_empty(),
+            _ => false,
+        })
+    };
+    let missing = errors.keys().any(|path| empty(path));
+    let mut names = Vec::<String>::new();
+    for path in errors.keys().filter(|path| !missing || empty(path)) {
+        let last = path.rsplit('/').next().unwrap_or_default();
+        let name = match last {
+            "item" => "an item".into(),
+            "menu" => "a menu".into(),
+            "kit" => "a kit".into(),
+            "sound" => "a sound".into(),
+            "game" => "a game".into(),
+            "event" => "what to tell the game".into(),
+            "operation" => "a task".into(),
+            "network" | "route" => "where a click leads".into(),
+            "template" | "map" => "a place".into(),
+            _ => {
+                let name = fields::place(schema, path, payload);
+                let mut letters = name.chars();
+                match letters.next() {
+                    Some(first) => first.to_lowercase().chain(letters).collect(),
+                    None => continue,
+                }
+            }
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let more = names.len().saturating_sub(3);
+    names.truncate(3);
+    let mut words = names.join(", ");
+    if words.is_empty() {
+        return (!errors.is_empty()).then(|| "Something is still missing.".into());
+    }
+    if more > 0 {
+        words.push_str(" and more");
+    }
+    Some(if missing {
+        format!("Still missing: {words}.")
+    } else {
+        format!("Please check: {words}.")
+    })
+}
+
+/// The controls of an entry. Nobody can change them without the right to.
+#[component]
+fn Fields(writable: bool, children: Element) -> Element {
+    rsx! {
+        fieldset { class:"k-stack k-form-root", disabled:!writable, aria_label:"Settings", {children} }
+    }
+}
+
+/// What the browser still has of an entry, when it opens again.
+enum Found {
+    /// Edits of the version that is open.
+    Same(kept::Kept),
+    /// Somebody changed the entry since. Put both together.
+    Older(Box<Comparison>),
+    /// The edits belong to other changes.
+    Elsewhere(String),
+}
+
+fn find_kept(shelf: &kept::Shelf, saved: &Record, schema: &str, version: u64) -> Option<Found> {
+    let name = kept::name(&saved.id, schema);
+    let kept = shelf.read(&name)?;
+    if u64::from(kept.version) != version || saved.read_only.is_some() {
+        return None;
+    }
+    if !saved.id.is_empty() && kept.payload == saved.base {
+        shelf.forget(&name);
+        return None;
+    }
+    if saved.id.is_empty() || kept.base == saved.base {
+        return Some(Found::Same(kept));
+    }
+    if !kept.draft.is_empty() && kept.draft != saved.draft {
+        return Some(Found::Elsewhere(kept.draft));
+    }
+    Some(Found::Older(Box::new(Comparison {
+        base: kept.base,
+        current: Some(saved.base.clone()),
+        proposed: kept.payload,
+        saved: saved.clone(),
+        choices: BTreeMap::new(),
+        new_draft: false,
+    })))
+}
+
+#[component]
+fn Editor(doc: Document, history: bool) -> Element {
+    let cms = use_context::<Cms>();
+    let opened = use_signal(|| doc.definition);
+    let definition = opened();
+    let family = text(&definition.schema["id"]);
+    let version = definition.schema["version"].as_u64().unwrap_or_default();
+    let mut record = use_signal(|| doc.record);
+    let shelf = use_signal(|| {
+        let account = try_consume_context::<Signal<crate::auth::SignedIn>>()
+            .and_then(|account| account.peek().0.clone());
+        kept::Shelf::new(cms, account.as_deref())
+    });
+    // The name under which the browser has these edits now.
+    let mut held = use_signal(|| None::<String>);
+    let mut older = use_signal(|| None::<Comparison>);
+    let mut elsewhere = use_signal(|| None::<String>);
+    let mut restored = use_signal(|| false);
+    let atlas = controls::use_shared(&family, &record.read().draft);
+    let mut handoff = use_context::<Signal<Option<Handoff>>>();
+    let mut body = use_signal(|| {
+        let saved = record.peek().clone();
+        let mut body = Body::new(saved.base.clone());
+        let name = kept::name(&saved.id, &family);
+        if history {
+            return body;
+        }
+        if saved.id.is_empty() && !saved.key.is_empty() {
+            body.tick = 1;
+        } else {
+            match find_kept(&shelf.peek(), &saved, &family, version) {
+                Some(Found::Same(kept)) => {
+                    if saved.id.is_empty() {
+                        record.write().key = kept.key;
+                    }
+                    body = Body::new(kept.payload);
+                    body.tick = 1;
+                    held.set(Some(name));
+                    restored.set(true);
+                    return body;
+                }
+                Some(Found::Older(comparison)) => {
+                    held.set(Some(name));
+                    older.set(Some(*comparison));
+                }
+                Some(Found::Elsewhere(draft)) => elsewhere.set(Some(draft)),
+                None => {}
+            }
+        }
+        if let Some(stack) = handoff.write().take().and_then(|h| h.resume(&saved)) {
+            body.undo = stack;
+        }
+        body
+    });
+    let replace_url = use_signal(|| record.peek().draft.is_empty() || record.peek().id.is_empty());
     let mut pending = use_signal(|| false);
     let mut failure = use_signal(|| None::<(u64, ApiError)>);
     let comparison = use_signal(|| None::<Comparison>);
-    let require_save = use_signal(|| false);
+    let mut require_save = use_signal(|| false);
     let mut notice = use_signal(String::new);
-    let guard = use_edits(body.read().tick > 0 || pending() || comparison.read().is_some());
+    let saved = record();
+    let tick = body.read().tick;
+    let document = body.read().document();
+    let new = saved.id.is_empty();
+    let dirty = if new {
+        tick > 0
+    } else {
+        document != saved.base || require_save()
+    };
+    let writable = saved.read_only.is_none()
+        && cms.can(if new { "draft.add" } else { "draft.patch" })
+        && (!saved.draft.is_empty() || cms.can("draft.create"));
+    let picker = picture::use_picker(
+        body,
+        writable && !pending() && !history && definition.schema["id"] == "atoll.item",
+    );
+    let working = pending() || (picker.busy)();
+    let mut safe = use_signal(|| false);
+    let guard = use_edits(dirty || working || comparison.read().is_some(), safe());
     let editing = Editing {
         guard,
         record,
@@ -572,41 +1203,98 @@ fn Editor(doc: Document) -> Element {
         notice,
         failure,
         comparison,
+        handoff,
+        replace_url,
+        definition: opened,
+        shelf,
+        atlas,
     };
-    let mut tab = use_signal(|| "edit".to_owned());
-    let saved = record();
-    let tick = body.read().tick;
-    let new = saved.id.is_empty();
-    let staged = !saved.draft.is_empty() && !new;
-    let dirty = new || tick > 0;
-    let writable = saved.read_only.is_none()
-        && cms.can(if new { "draft.add" } else { "draft.patch" })
-        && (!saved.draft.is_empty() || cms.can("draft.create"));
-    let key_issue = key_error(&saved.key);
-    let mut errors = fields::validate(&definition, &body.read().payload);
-    let family = text(&definition.schema["id"]);
-    for (path, problem) in crate::content::errors(&family, &body.read().payload) {
-        errors.entry(path).or_insert(problem);
-    }
-    let ready = writable
-        && !pending()
-        && key_issue.is_none()
-        && errors.is_empty()
-        && dirty
-        && cms.connected()
-        && comparison.read().is_none();
+    let shelf_name = kept::name(&saved.id, &family);
+    use_effect(use_reactive(
+        (&tick, &dirty, &shelf_name, &saved.key),
+        move |(_, dirty, name, key)| {
+            if history || comparison.peek().is_some() || older.peek().is_some() {
+                return;
+            }
+            let shelf = shelf.peek();
+            let before = held.peek().clone();
+            if dirty {
+                let saved = record.peek();
+                let schema = opened.peek().id().to_owned();
+                let ok = shelf.keep(
+                    &name,
+                    &kept::Kept {
+                        schema,
+                        version: version as u32,
+                        key,
+                        draft: saved.draft.clone(),
+                        base: saved.base.clone(),
+                        payload: body.peek().document(),
+                    },
+                );
+                safe.set(ok);
+                held.set(Some(name.clone()));
+            } else {
+                safe.set(false);
+                held.set(None);
+            }
+            if let Some(before) = before.filter(|before| !dirty || *before != name) {
+                shelf.forget(&before);
+            }
+        },
+    ));
+    use_effect(move || {
+        let comparison = older.peek().clone();
+        if let Some(comparison) = comparison {
+            older.set(None);
+            editing.accept_merge(comparison);
+        }
+    });
+    let mut edit_key = use_signal(|| saved.key.is_empty());
+    let mut key_issue = key_error(&saved.key);
+    let editor = kinds::fitting(&definition);
+    let errors = if history {
+        BTreeMap::new()
+    } else {
+        let mut errors = fields::validate(&definition, &document);
+        for (path, problem) in crate::content::errors(&family, &document) {
+            errors.entry(path).or_insert(problem);
+        }
+        if let Some(kind) = editor {
+            for (path, problem) in (kind.check)(&definition, &document) {
+                errors.entry(path).or_insert(problem);
+            }
+        }
+        errors
+    };
+    let available = writable && !working && cms.connected() && comparison.read().is_none();
+    let ready = available && key_issue.is_none() && errors.is_empty() && dirty;
     let last_error = failure()
         .filter(|(version, _)| *version == tick)
         .map(|(_, e)| e);
+    let mut todo = todo(&family, &errors, &document);
+    // Nothing is red before somebody did something wrong at that place.
+    let mut errors = errors
+        .into_iter()
+        .filter(|(path, _)| last_error.is_some() || body.read().wrong(path))
+        .collect::<BTreeMap<_, _>>();
     if let Some(error) = &last_error {
-        for path in error.field_paths() {
-            errors.insert(path.to_owned(), error.message.clone());
+        for (path, problem) in refusal::places(error, &family, &document) {
+            if path == "/key" && new {
+                key_issue = Some(problem);
+            } else {
+                errors.insert(path, problem);
+            }
+        }
+        if new && error.code == ErrorCode::Conflict && error.message.contains("key") {
+            key_issue = Some("This key is in use. Choose another one.".into());
         }
     }
-    let can_restore =
-        writable && !pending() && !dirty && cms.connected() && comparison.read().is_none();
+    if key_issue.is_some() && todo.is_none() {
+        todo = Some("Still missing: a key.".into());
+    }
+    let can_restore = available && !dirty && cms.can("entry.restore");
     let save = use_callback({
-        let definition = definition.clone();
         move |restore: Option<(u64, Value)>| {
             if pending() || (restore.is_some() && !can_restore) || (restore.is_none() && !ready) {
                 return;
@@ -614,195 +1302,257 @@ fn Editor(doc: Document) -> Element {
             pending.set(true);
             notice.set(String::new());
             failure.set(None);
-            let definition = definition.clone();
             spawn(async move {
-                let restoring = restore.is_some();
-                if let Err(error) = editing.save(cms, definition, restore).await {
+                if let Err(error) = editing.save(cms, restore).await {
                     guard.dismiss();
                     failure.set(Some((tick, error)));
                     #[cfg(target_arch = "wasm32")]
                     let _ = atoll_ui::focus_first_invalid("kr-entry-form");
-                } else if restoring {
-                    tab.set("edit".into());
                 }
                 pending.set(false);
             });
         }
     });
-    // Autosave valid edits only after an explicit first save. A reviewed
-    // candidate or a merge always needs a deliberate save to invalidate votes.
-    #[cfg(target_arch = "wasm32")]
-    {
-        let validate = !saved.draft.is_empty() && ready && last_error.is_none();
-        let auto = staged && !saved.submitted && !require_save();
-        let definition = definition.clone();
-        let mut sequence = use_signal(|| 0u64);
-        use_effect(use_reactive(
-            (&tick, &validate, &auto),
-            move |(tick, validate, auto)| {
-                let run = *sequence.peek() + 1;
-                sequence.set(run);
-                if !validate {
-                    return;
+    // The first valid change opens its own draft. A reviewed candidate or a
+    // merge needs a deliberate save. Never loop automatically on a failed write.
+    let auto = ready
+        && last_error.is_none()
+        && saved.candidate.is_none()
+        && !require_save()
+        && !guard.pending()
+        && !history;
+    let mut sequence = use_signal(|| 0u64);
+    use_effect(use_reactive((&tick, &auto), move |(tick, auto)| {
+        let run = *sequence.peek() + 1;
+        sequence.set(run);
+        if auto {
+            spawn(async move {
+                pause().await;
+                if *sequence.peek() == run
+                    && body.peek().tick == tick
+                    && !*pending.peek()
+                    && !guard.pending()
+                {
+                    save.call(None);
                 }
-                let definition = definition.clone();
-                spawn(async move {
-                    let stale =
-                        || *sequence.peek() != run || body.peek().tick != tick || *pending.peek();
-                    gloo_timers::future::TimeoutFuture::new(500).await;
-                    if stale() {
-                        return;
-                    }
-                    let (op, input) = record
-                        .peek()
-                        .request(&definition.schema, &body.peek().payload);
-                    let result = cms.dry_run(op, input).await;
-                    if stale() {
-                        return;
-                    }
-                    match result {
-                        Err(error) if error.code == ErrorCode::Conflict && auto => save.call(None),
-                        Err(error) => failure.set(Some((tick, error))),
-                        Ok(_) if auto => {
-                            gloo_timers::future::TimeoutFuture::new(300).await;
-                            if !stale() {
-                                save.call(None);
-                            }
-                        }
-                        Ok(_) => {
-                            notice.set("Entry checks passed. Save to update this draft.".into())
-                        }
-                    }
-                });
-            },
-        ));
-    }
-    let schema = text(&definition.schema["id"]);
-    let version = &definition.schema["version"];
+            });
+        }
+    }));
     let draft = saved.draft.clone();
     let id = saved.id.clone();
-    let expected = saved.expected;
-    let issues = errors.len() + usize::from(key_issue.is_some());
     let form = Form {
         def: definition.clone(),
         body,
         errors: Rc::new(errors),
+        raw: false,
     };
-    let title = if new { "New entry" } else { &saved.key };
-    let mut tabs = vec![Choice::new("edit", "Edit")];
-    if staged {
-        tabs.push(Choice::new("preview", "Preview"));
-    }
-    if saved.head.is_some() {
-        tabs.push(Choice::new("history", "History"));
-    }
-    let details = rsx! {
-        p { "{schema} · Version {version}" }
-        p { {super::environment_label(cms.env)} }
-        if let Some(head) = saved.head { p { "Authoring revision {head}" } }
-        if !draft.is_empty() { code { "{draft}" } }
+    let title = if new && saved.key.is_empty() {
+        format!("New {}", super::kind_name(&family))
+    } else {
+        super::title(&saved.key, &body.read().payload)
+    };
+    let state = rsx! {
+        span { role:"status", class:"ui-field-help",
+            if (picker.busy)() { "Adding picture…" }
+            else if pending() { "Saving…" }
+            else if last_error.is_some() { "Not saved. Your changes are kept." }
+            else if require_save() { "{notice}" }
+            else if let Some(todo) = todo.clone().filter(|_| dirty) { "{todo}" }
+            else if dirty { "Not saved yet" }
+            else if saved.staged { "Saved" }
+            else if new { "Changes save automatically" }
+        }
+    };
+    let show_key = new && (edit_key() || key_issue.is_some());
+    let manual =
+        writable && dirty && (last_error.is_some() || require_save() || saved.candidate.is_some());
+    let actions = rsx! {
+        if !history && comparison.read().is_none() {
+            if manual {
+                Button { id:"kr-save", label:if last_error.is_some() { "Save again" } else { "Save" },
+                    variant:ButtonVariant::Game, disabled:!ready, on_press:move |_|save.call(None) }
+            } else if saved.staged && saved.changes > 0 {
+                Button { id:"kr-publish", label:super::explorer::publish_label(saved.changes), variant:ButtonVariant::Game,
+                    disabled:working || dirty, on_press: move |_| cms.go(View::Review{draft:record.peek().draft.clone()}) }
+            }
+            if writable {
+                ContextMenu { id:"kr-edits", label:"More actions", icon:Glyph::More, subject:title.clone(),
+                    items: {
+                        let mut items = vec![
+                            MenuItem::new("undo","Undo").disabled(!body.read().undo.can_undo()),
+                            MenuItem::new("redo","Redo").disabled(!body.read().undo.can_redo()),
+                        ];
+                        if !manual { items.push(MenuItem::new("save","Save now").disabled(!ready)); }
+                        if new && !show_key { items.push(MenuItem::new("key","Change the key").disabled(pending())); }
+                        items
+                    },
+                    on_select:move |action:String| match action.as_str() {
+                        "undo" => body.write().step(false),
+                        "redo" => body.write().step(true),
+                        "save" => save.call(None),
+                        "key" => {
+                            edit_key.set(true);
+                            require_save.set(true);
+                            notice.set("Save when the key is ready.".into());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
     };
     rsx! {
-        div { class:"k-split",
-            details { class:"ui-band ui-disclosure kr-compact-details",
-                summary { "Release details · " {super::environment_label(cms.env)} }
-                div { class:"kr-stack", {details.clone()} }
+        PageHead { title, back:super::back(cms), summary:state, actions }
+        if saved.head.is_some() && cms.can("entry.history") {
+            {tabs(cms,&saved,history)}
+        }
+        if let Some(error) = last_error.as_ref() {
+            p { class:"ui-field-error", role:"alert", {refusal::sentence(error,&family,&document)} }
+            super::Diagnostics { label:"What the host said",
+                p { "{error.message}" }
+                if !error.field_paths().is_empty() { code { {error.field_paths().join(", ")} } }
             }
-            Card {
-                title: if staged { format!("{title} · Draft {expected}") } else { title.to_owned() },
-                tag: rsx! { Tag { label: "Entry editor", tone: TagTone::Blue } },
-                footer: rsx! {
-                    span { role:"status", class:"ui-field-help",
-                        if pending() { "Saving…" }
-                        else if last_error.is_some() { "Could not save. Your edits are still here." }
-                        else if require_save() { "{notice}" }
-                        else if dirty { "Unsaved changes" }
-                        else if !notice.read().is_empty() { "{notice}" }
-                        else if staged { "Saved · Edit version {expected}" }
-                        else { "Editing the latest authoring revision" }
+        }
+        if restored() && dirty {
+            div { class:"ui-row", role:"status",
+                span { "These are your changes from last time. They were not saved yet." }
+                Button { id:"kr-forget", label:"Discard them", size:ControlSize::Small, variant:ButtonVariant::Quiet, on_press:move |_| {
+                    let base = record.peek().base.clone();
+                    restored.set(false);
+                    if record.peek().id.is_empty() {
+                        shelf.peek().forget(&kept::name("",opened.peek().schema["id"].as_str().unwrap_or_default()));
+                        held.set(None);
+                        record.write().key.clear();
                     }
-                },
-                if let Some(mut pending_merge) = comparison() {
-                    Conflicts { conflicts:pending_merge.merge().conflicts, on_choose:move |(path,ours)| {
-                        pending_merge.choices.insert(path,ours);
-                        editing.accept_merge(pending_merge.clone());
-                    } }
+                    let mut next = Body::new(base);
+                    next.tick = 0;
+                    body.set(next);
+                } }
+            }
+        }
+        if let Some(draft) = elsewhere() {
+            div { class:"ui-row", role:"status",
+                span { "You have changes here that were not saved. They belong to other changes." }
+                Button { label:"Open them", size:ControlSize::Small, on_press:{
+                    let (schema,id) = (family.clone(),saved.id.clone());
+                    move |_| cms.go(View::Entry { schema:schema.clone(), version:version as u32, id:id.clone(), draft:draft.clone() })
+                } }
+                Button { label:"Discard them", size:ControlSize::Small, variant:ButtonVariant::Quiet, on_press:{
+                    let name = shelf_name.clone();
+                    move |_| { shelf.peek().forget(&name); elsewhere.set(None); }
+                } }
+            }
+        }
+        if saved.candidate.is_some() && writable && dirty {
+            p { class:"ui-field-help", "Saving opens this review again. Whoever approved it has to look once more." }
+        }
+        if !writable && !history {
+            p { {saved.read_only.as_deref().unwrap_or("You can look at this, but not change it. Ask an Owner for the right to edit content.")} }
+        }
+        if let Some(mut pending_merge) = comparison() {
+            Conflicts { conflicts:pending_merge.merge().conflicts, on_choose:move |(path,ours)| {
+                pending_merge.choices.insert(path,ours);
+                editing.accept_merge(pending_merge.clone());
+            } }
+        } else if history {
+            History { id:id.clone(), head:saved.head.unwrap_or_default(), enabled:can_restore, on_restore:move |revision| save.call(Some(revision)) }
+        } else {
+            div { id:"kr-entry-form", class:"k-stack",
+                if show_key {
+                    TextField { id:"kr-key",label:"Key",value:saved.key.clone(),placeholder:"hub:welcome",
+                        hint:"The name that files and programs use.",
+                        error:key_issue.filter(|_| tick > 0 || !saved.key.is_empty()),disabled:pending() || !writable,on_edit:move |key| {
+                            edit_key.set(true);
+                            record.write().key=key;
+                            body.write().tick += 1;
+                            failure.set(None);
+                        } }
+                }
+                if let Some(kind) = editor {
+                    div { class:"ce-editor", "data-kind":"{family}",
+                        {(kind.page)(kinds::Page { form:form.clone(), saved:saved.clone(), payload:document.clone(), version, dirty, writable })}
+                    }
                 } else {
-                    Tabs { id:"kr-entry",label:"Entry views",selected:tab(),tabs,on_select: move |name| tab.set(name),
-                        if tab() == "preview" {
-                            if dirty { p { "Preview shows the last saved draft." } }
-                            for revision in [expected] {
-                                Preview { key: "{draft}/{id}/{revision}", draft: draft.clone(), id:id.clone() }
-                            }
-                        } else if tab() == "history" {
-                            History { id:id.clone(), head:saved.head.unwrap_or_default(), enabled:can_restore, on_restore:move |revision| save.call(Some(revision)) }
-                        } else {
-                            fieldset { id:"kr-entry-form", class:"k-stack k-form-root", disabled:!writable,
-                                aria_label:"Entry fields",
-                                if new {
-                                    TextField { id:"kr-key",label:"Entry key",required:true,autofocus:true,value:saved.key.clone(),placeholder:"hub:welcome",
-                                        error:key_issue.clone(),disabled:pending(),on_edit:move |key| {
-                                            record.write().key=key;
-                                            body.write().tick += 1;
-                                            failure.set(None);
-                                        } }
+                    div { class:"ce-editor",
+                        if family == "atoll.sound" && !new {
+                            super::explorer::SoundSources { id:id.clone() }
+                        }
+                        if family == "atoll.kit" && !new {
+                            {kit_contents(cms,&form,&saved.draft)}
+                        }
+                        PreviewPane { family:family.clone(), version, saved:saved.clone(), payload:document.clone(), dirty }
+                        Fields { writable,
+                            if family == "atoll.kit" && !new {
+                                details { class:"ui-disclosure", open:!form.errors.is_empty(),
+                                    summary { "Edit kit" }
+                                    Node { form:form.clone(), node:definition.schema["json_schema"].clone(), path:"",label:"Fields",required:true }
                                 }
+                            } else {
                                 Node { form:form.clone(), node:definition.schema["json_schema"].clone(), path:"",label:"Fields",required:true }
                             }
-                            if crate::content::supported(&family) {
-                                crate::content::ContentPreview { schema: family.clone(), payload: body.read().payload.clone() }
-                            }
-                            if matches!(family.as_str(), "atoll.item" | "atoll.block") {
-                                crate::content::give::GiveToPlayer { schema: family.clone(), id: saved.id.clone() }
-                            }
                         }
                     }
                 }
             }
-            aside { aria_label:"Release checks and actions",
-                Card { title:"Checks and actions", compact:true,
-                    div { class:"k-stack",
-                        div { class:"kr-stack kr-wide-details", h4 { "Release details" } {details} }
-                        if issues > 0 {
-                            StatusPill { status: Status::Blocked,
-                                label: if issues == 1 { "1 field issue".to_owned() } else { format!("{} field issues", atoll_ui::format_number(issues)) } }
-                            if let Some(problem) = key_issue {
-                                p { class:"ui-field-error", "Entry key · {problem}" }
-                            }
-                            for (path,problem) in form.errors.iter() { p { class:"ui-field-error", key:"{path}", "{path} · {problem}" } }
-                        } else {
-                            StatusPill { status: Status::Healthy, label:"Local field checks passed." }
-                            p { class:"ui-field-help", "Kraken checks the full entry on save." }
-                        }
-                        if saved.submitted && writable { p { "Saving reopens this submission and clears its approvals." } }
-                        if let Some(error) = last_error.as_ref() { p { class:"ui-field-error", role:"alert", {diagnostic(error)} } }
-                        if writable {
-                            div { class:"ui-row",
-                                Button { label:if last_error.is_some() { "Retry save" } else { "Save draft" }, icon: Glyph::Files,
-                                    variant:if dirty { ButtonVariant::Primary } else { ButtonVariant::Neutral }, disabled:!ready,
-                                    on_press:move |_|save.call(None) }
-                            }
-                        } else {
-                            p { {saved.read_only.as_deref().unwrap_or("Read only. Editing requires cms.write.")} }
-                        }
-                        if !draft.is_empty() {
-                            div { class:"ui-row",
-                                Button { label:"Compare and review", icon: Glyph::ArrowRight, disabled:pending() || dirty || comparison.read().is_some(),
-                                    variant:if dirty { ButtonVariant::Neutral } else { ButtonVariant::Primary },
-                                    on_press: move |_| cms.go(View::Review{draft:record.read().draft.clone()}) }
-                            }
-                        }
+            Details { label:"Technical details",
+                div { class:"kr-stack",
+                    if !show_key { CopyField { label:"Key", value:saved.key.clone(), compact:true } }
+                    if !new { CopyField { label:"Content ID", value:id.clone(), compact:true } }
+                    p { "{family} · Type version {version}" }
+                    p { {super::environment_label(cms.env)} }
+                    if let Some(head) = saved.head { p { "Version {head}" } }
+                    if !draft.is_empty() {
+                        CopyField { label:"Draft ID", value:draft.clone(), compact:true }
+                        p { "Edit version {saved.expected}" }
+                    }
+                    StructuredView { id:"kr-current-payload", label:"Document", value:document.clone(), initially_expanded:true }
+                }
+                // The item editor is this form already.
+                if editor.is_some() && family != "atoll.item" {
+                    Fields { writable,
+                        h3 { "Every field" }
+                        Node { form:Form { raw:true, ..form.clone() }, node:definition.schema["json_schema"].clone(), path:"", label:"Fields", required:true }
                     }
                 }
             }
-            LeavePrompt { pending:pending(), can_save:ready, action:"Save draft and leave", on_save:move |_| save.call(None) }
         }
+        LeavePrompt { pending:working, can_save:ready, kept:safe(), action:"Save and leave", on_save:move |_| save.call(None),
+            on_discard:move |_| if let Some(name) = held.write().take() { shelf.peek().forget(&name); } }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_head_says_once_what_is_missing() {
+        let payload = json!({"slots":[{"item":""},{"item":""}],"title":"Shop","rows":9});
+        let errors = |paths: &[&str]| {
+            paths
+                .iter()
+                .map(|path| ((*path).to_owned(), "Choose one.".to_owned()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let missing = errors(&["/slots/0/item", "/slots/1/item", "/rows"]);
+        assert_eq!(
+            todo("game.shop", &missing, &payload).as_deref(),
+            Some("Still missing: an item.")
+        );
+        assert_eq!(
+            todo("game.shop", &errors(&["/rows"]), &payload).as_deref(),
+            Some("Please check: rows.")
+        );
+        assert_eq!(todo("game.shop", &errors(&[]), &payload), None);
+    }
+
+    #[test]
+    fn a_name_becomes_a_short_key() {
+        assert_eq!(entry_key("Moon / Sword"), "studio:moon_sword");
+        assert_ne!(entry_key("空"), entry_key("星"));
+        assert_eq!(slug("Ghost House!", 7).as_deref(), Some("ghost_h"));
+        assert_eq!(slug("空", 7), None);
+    }
 
     #[component]
     fn ConflictFixture() -> Element {
@@ -815,13 +1565,13 @@ mod tests {
     fn conflict_controls_label_and_escape_each_value() {
         let html = dioxus::ssr::render_element(rsx! { ConflictFixture {} });
         for part in [
-            "Base",
-            "Current",
-            "Proposed",
-            "/title",
+            "Before",
+            "Now",
+            "Yours",
+            "Title",
             "Removed",
-            "Keep current",
-            "Use proposed",
+            "Keep what is there now",
+            "Use mine",
         ] {
             assert!(html.contains(part), "{part}");
         }
@@ -852,7 +1602,9 @@ mod tests {
             expected: 4,
             head: None,
             base: Value::Null,
-            submitted: false,
+            candidate: None,
+            staged: false,
+            changes: 0,
             read_only: None,
         };
         let payload = json!({"title":"Arrival","enabled":true, "cost":4});

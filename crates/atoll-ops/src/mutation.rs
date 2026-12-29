@@ -1,9 +1,10 @@
 use std::{
-    sync::{Arc, LazyLock},
-    time::Duration,
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
-use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
+use atoll_store::{ReadTransaction, Storage, Store, Table, View, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp, players::PlayerRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -70,6 +71,9 @@ pub struct ReviewRules {
     pub related_grants: Vec<String>,
     /// Principals disqualified by their involvement in a previous decision.
     pub excluded_reviewers: Vec<String>,
+    /// The requester, when they may take back a decision of their own. The
+    /// audit log marks the change if they also confirm it.
+    pub own_decision: Option<String>,
 }
 
 /// Only installed on the post-verification context passed to apply.
@@ -83,7 +87,10 @@ pub(crate) struct VerifiedReview {
 pub(super) fn player_target(name: &str, input: &Value) -> Option<String> {
     let reference = match name {
         "observe.start" => input.get("target")?.get("reference")?,
-        "player.resolve"
+        "social.hide" | "social.inspect" => input.get("target")?,
+        "moderation.case.list" => input.get("subject")?,
+        "player.list"
+        | "player.resolve"
         | "player.history"
         | "player.sessions"
         | crate::privacy::EXPORT_JOB
@@ -95,11 +102,46 @@ pub(super) fn player_target(name: &str, input: &Value) -> Option<String> {
 
 pub(super) fn resolved_target(name: &str, output: &Value) -> Option<String> {
     let reference = match name {
-        "player.lookup" => output,
+        "player.lookup" => output.get("reference").unwrap_or(output),
         "player.resolve" => output.get("reference")?,
+        // A full name as the beginning finds one person, like player.lookup.
+        "player.list" => match output.get("items")?.as_array()?.as_slice() {
+            [person] => person.get("reference")?,
+            _ => return None,
+        },
         _ => return None,
     };
     reference_target(reference)
+}
+
+/// What makes a read the same read as an earlier one: its whole input, with
+/// the continuation. Another page, search text, file or filter is another read.
+/// None is never the same read as any other.
+pub(super) fn repeated_input(name: &str, input: &Value) -> Option<blake3::Hash> {
+    // Each hands over a file for good, so who took one and how often counts.
+    if matches!(name, "privacy.download" | "audit.export") {
+        return None;
+    }
+    let mut input = input.clone();
+    // An open page moves these on by itself.
+    if let Some(fields) = input.as_object_mut() {
+        match name {
+            crate::chat::STREAM => {
+                fields.remove("after");
+            }
+            crate::instances::LOGS => {
+                if let Some(filter) = fields.get_mut("filter").and_then(Value::as_object_mut) {
+                    filter.remove("after");
+                }
+            }
+            // The key stands for the coordinates of a tile.
+            "tiles.get" => {
+                fields.remove("key");
+            }
+            _ => {}
+        }
+    }
+    Some(blake3::hash(&serde_json::to_vec(&input).ok()?))
 }
 
 fn reference_target(value: &Value) -> Option<String> {
@@ -112,6 +154,10 @@ fn reference_target(value: &Value) -> Option<String> {
 pub trait Mutation: Operation {
     /// Protect low-entropy inputs against offline guessing from plan fingerprints.
     const SENSITIVE_INPUT: bool = false;
+    /// Key the fingerprint of the request as for a sensitive input. Set it when
+    /// the input names people who may still be unknown here, so a stored plan
+    /// cannot confirm a guess. The operation stays open to every surface.
+    const KEYED_FINGERPRINT: bool = Self::SENSITIVE_INPUT;
     /// Never persist a bearer secret in the retry receipt.
     const ONE_TIME_OUTPUT: bool = false;
     /// Require a staff confirmation even for non-production changes.
@@ -217,6 +263,8 @@ pub struct AuditEvent<'a> {
     pub target: String,
     /// Staff member who confirmed this exact plan.
     pub approved_by: Option<&'a str>,
+    /// They took back a decision that they had made themselves.
+    pub own_decision: bool,
     /// Scope in which the change was authorized.
     pub scope: &'a str,
     /// Correlation and retry ID.
@@ -262,6 +310,75 @@ pub struct WriteServices {
     pub(crate) audit: Arc<dyn AuditSink>,
     /// Lifetime of newly issued plans. Defaults to five minutes.
     pub plan_ttl: Duration,
+    pub(crate) recent: Option<Arc<RecentReads>>,
+}
+
+/// How long the audit row of a read also stands for the same read again.
+const REPEATED_READ: Duration = Duration::from_secs(300);
+/// Bound on remembered reads. Above it, a repeated read writes a row again.
+const REMEMBERED_READS: usize = 8192;
+
+/// Reads that are on record already, by credential, operation, scope, subject
+/// and input. An open page repeats the same reads all day, and a row for each
+/// of them would bury every other row. The host shares one between its requests.
+/// It starts empty, so the first read after a restart is recorded again.
+#[derive(Default)]
+pub struct RecentReads(Mutex<HashMap<blake3::Hash, Instant>>);
+
+impl RecentReads {
+    fn key(row: &AuditRow, input: &blake3::Hash) -> Option<blake3::Hash> {
+        let delegation = row.delegation.as_ref()?;
+        let bytes = serde_json::to_vec(&(
+            &row.actor,
+            row.kind,
+            delegation,
+            &row.operation,
+            &row.scope,
+            &row.target,
+            input.as_bytes(),
+        ))
+        .ok()?;
+        Some(blake3::hash(&bytes))
+    }
+
+    fn contains(&self, key: &blake3::Hash, now: Instant) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+            .is_some_and(|recorded| now.duration_since(*recorded) < REPEATED_READ)
+    }
+
+    // Repeating a read does not extend the time its row stands for.
+    fn remember(&self, key: blake3::Hash, now: Instant) {
+        let mut reads = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if reads.len() >= REMEMBERED_READS {
+            reads.retain(|_, recorded| now.duration_since(*recorded) < REPEATED_READ);
+        }
+        if reads.len() < REMEMBERED_READS || reads.contains_key(&key) {
+            reads.insert(key, now);
+        }
+    }
+}
+
+// A revocation may have committed while a read was running. Check again in a
+// transaction that began after the read, before releasing its result.
+fn release(
+    ctx: &Context,
+    capability: &str,
+    access: &crate::ReadAccess,
+    tx: &View<'_>,
+) -> Result<Vec<usize>, ApiError> {
+    std::iter::once(capability)
+        .chain(access.grants.iter().copied())
+        .try_for_each(|grant| ctx.principal.authorize(grant, tx.writer()))?;
+    if let Some(check) = &access.check {
+        check(ctx, tx)?;
+    }
+    match &access.rows {
+        Some(rows) => rows(ctx, tx),
+        None => Ok(vec![]),
+    }
 }
 
 impl WriteServices {
@@ -271,7 +388,15 @@ impl WriteServices {
             store,
             audit: Arc::new(audit),
             plan_ttl: Duration::from_secs(300),
+            recent: None,
         }
+    }
+
+    /// Record a repeated read once in five minutes. Without this, every read
+    /// writes its own row.
+    pub fn with_recent_reads(mut self, recent: Arc<RecentReads>) -> Self {
+        self.recent = Some(recent);
+        self
     }
 
     pub(crate) fn access_row(
@@ -310,6 +435,7 @@ impl WriteServices {
         }
     }
 
+    /// Returns the rows of the output that must not be released any more.
     pub(crate) async fn audit_access(
         &self,
         ctx: &Context,
@@ -318,26 +444,37 @@ impl WriteServices {
         reason: Option<ErrorCode>,
         plan: Option<(PlanId, String)>,
         access: crate::ReadAccess,
-    ) -> Result<(), ApiError> {
+    ) -> Result<Vec<usize>, ApiError> {
+        // Agent surfaces promise a record of each call with its arguments.
+        let repeatable = op.risk == Risk::Read
+            && reason.is_none()
+            && plan.is_none()
+            && ctx.audit_request.is_none();
         let mut row = Self::access_row(ctx, op.name, op.risk, target, reason, plan);
+        let recent = self
+            .recent
+            .clone()
+            .filter(|_| repeatable)
+            .and_then(|recent| Some((RecentReads::key(&row, &access.repeat?)?, recent)));
         let store = self.store.clone();
         let audit = self.audit.clone();
         let ctx = ctx.clone();
         let capability = op.capability;
         tokio::task::spawn_blocking(move || {
-            store.write(|tx| {
-                // A revocation may have committed while a read was running. Check
-                // again in the audit transaction before releasing its result.
+            // A read that is on record needs its checks and no second row. If
+            // they fail, the writer below checks again and records the refusal.
+            if let Some((key, recent)) = &recent
+                && recent.contains(key, Instant::now())
+                && let Ok(stale) =
+                    store.read(|tx| Ok(release(&ctx, capability, &access, &View::Snapshot(tx))))?
+            {
+                return Ok(Ok(stale));
+            }
+            let decision = store.write(|tx| {
                 let decision = if reason.is_none() {
-                    std::iter::once(capability)
-                        .chain(access.grants.iter().copied())
-                        .try_for_each(|grant| ctx.principal.authorize(grant, Some(tx)))
-                        .and_then(|()| match &access.check {
-                            Some(check) => check(&ctx, tx),
-                            None => Ok(()),
-                        })
+                    release(&ctx, capability, &access, &View::Writer(tx))
                 } else {
-                    Ok(())
+                    Ok(vec![])
                 };
                 if let Err(error) = &decision {
                     row.outcome = Outcome::Denied;
@@ -345,7 +482,13 @@ impl WriteServices {
                 }
                 audit.access(tx, row)?;
                 Ok(decision)
-            })
+            })?;
+            if decision.is_ok()
+                && let Some((key, recent)) = recent
+            {
+                recent.remember(key, Instant::now());
+            }
+            Ok::<_, atoll_store::Error>(decision)
         })
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal, "Audit worker stopped"))??
@@ -483,7 +626,8 @@ pub(crate) fn prune_receipts(tx: &mut WriteTx, cutoff: Timestamp) -> Result<usiz
     Ok(keys.len())
 }
 
-pub(crate) const PRIVATE_AUDIENCES: atoll_store::StoreMigration = atoll_store::StoreMigration {
+/// Takes actor references out of the events of private operations.
+pub const PRIVATE_AUDIENCES: atoll_store::StoreMigration = atoll_store::StoreMigration {
     id: "privacy.private-event-audiences",
     summary: "Move private event audiences to expiring receipts and remove copied moderation text",
     reversibility: atoll_store::Reversibility::RequiresRestore,
@@ -629,11 +773,16 @@ fn plan_digest<O: Mutation>(
     digest((request, &preview.observed, &*impact, expires_at))
 }
 
+const STALE_PLAN: &str = "Plan missing, changed or expired. Create a new plan";
+
 fn conflict() -> ApiError {
-    ApiError::new(
-        ErrorCode::Conflict,
-        "Plan missing, changed or expired. Create a new plan",
-    )
+    ApiError::new(ErrorCode::Conflict, STALE_PLAN)
+}
+
+/// Whether the registry rejected the plan itself before applying its effects.
+/// A controller can inspect current state again before deciding to replan.
+pub fn is_stale_plan(error: &ApiError) -> bool {
+    error.code == ErrorCode::Conflict && error.message == STALE_PLAN
 }
 
 pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Input) -> Response {
@@ -660,7 +809,7 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
             O::HUMAN_CONFIRMATION,
             O::normalized_input(&input, &call.input)?,
         ),
-        O::SENSITIVE_INPUT,
+        O::KEYED_FINGERPRINT,
     )?;
 
     if let Some(plan_id) = call.plan_id {
@@ -776,6 +925,7 @@ impl WriteServices {
                 let ReviewRules {
                     related_grants,
                     excluded_reviewers,
+                    own_decision,
                 } = O::review_rules(ctx, &input, tx)?;
                 for grant in &related_grants {
                     ctx.principal.authorize_related(grant, Some(tx))?;
@@ -821,13 +971,16 @@ impl WriteServices {
                     });
                 }
                 committing.committing = Some((plan_id, pending.digest.clone()));
-                let output = op.apply(&committing, input, tx)?;
+                // Game operations can also commit a placement.
+                let output = op.apply(&committing, input, tx)
+                    .map_err(|error| crate::control::placement_access(ctx, tx, error))?;
                 let event = AuditEvent {
                     actor: &ctx.principal.id,
                     kind: ctx.principal.kind(),
                     delegation: ctx.principal.credential().map(|id| id.to_string()),
                     target: O::audit_target(&output, &preview.impact),
                     approved_by: approved_by.as_deref(),
+                    own_decision: approved_by.is_some() && own_decision == approved_by,
                     scope: &ctx.principal.scope,
                     request_id: ctx.request_id,
                     operation: O::NAME,
@@ -939,12 +1092,74 @@ fn check_approval<'a, O: Mutation>(
 }
 
 #[cfg(test)]
+mod recent_reads {
+    use super::*;
+
+    #[test]
+    fn only_what_moves_on_by_itself_is_the_same_read() {
+        let same = |name, one, other| repeated_input(name, &one) == repeated_input(name, &other);
+        let id = "server";
+        assert!(same(
+            "chat.stream",
+            json!({"after":1, "channel":"global"}),
+            json!({"after":9, "channel":"global"}),
+        ));
+        assert!(!same(
+            "chat.stream",
+            json!({"after":1, "channel":"global"}),
+            json!({"after":1, "channel":"party"}),
+        ));
+        assert!(same(
+            "instance.logs",
+            json!({"instance_id":id, "filter":{"after":{"stdout":1,"stderr":0}}}),
+            json!({"instance_id":id, "filter":{"after":{"stdout":7,"stderr":0}}}),
+        ));
+        assert!(!same(
+            "instance.logs",
+            json!({"instance_id":id, "filter":{"contains":"join"}}),
+            json!({"instance_id":id, "filter":{"contains":"chat"}}),
+        ));
+        assert!(same(
+            "tiles.get",
+            json!({"map":"lobby", "key":"a"}),
+            json!({"map":"lobby", "key":"b"}),
+        ));
+        assert!(!same(
+            "instance.files.read",
+            json!({"instance_id":id, "path":"plugins/one"}),
+            json!({"instance_id":id, "path":"plugins/two"}),
+        ));
+        for name in ["privacy.download", "audit.export"] {
+            assert!(repeated_input(name, &json!({})).is_none());
+        }
+    }
+
+    #[test]
+    fn remembered_reads_expire_and_stay_bounded() {
+        let reads = RecentReads::default();
+        let start = Instant::now();
+        let key = |index: usize| blake3::hash(&index.to_le_bytes());
+        for index in 0..=REMEMBERED_READS {
+            reads.remember(key(index), start);
+        }
+        // The one above the bound gets a row each time instead of a place.
+        assert!(reads.contains(&key(0), start));
+        assert!(!reads.contains(&key(REMEMBERED_READS), start));
+        let later = start + REPEATED_READ;
+        assert!(!reads.contains(&key(0), later));
+        reads.remember(key(REMEMBERED_READS), later);
+        assert!(reads.contains(&key(REMEMBERED_READS), later));
+        assert_eq!(reads.0.lock().unwrap().len(), 1);
+    }
+}
+
+#[cfg(test)]
 mod private_events {
     use atoll_store::EventStream;
     use atoll_types::{AppealId, moderation::SanctionId};
 
     use super::*;
-    use crate::{Principal, STORE_MIGRATIONS};
+    use crate::Principal;
 
     #[tokio::test]
     async fn moving_audiences_preserves_order_and_never_opens_private_replay() {
@@ -986,8 +1201,8 @@ mod private_events {
                 Ok(before)
             })
             .unwrap();
-        db.run_migrations(STORE_MIGRATIONS).unwrap();
-        assert!(db.run_migrations(STORE_MIGRATIONS).unwrap().is_empty());
+        db.run_migrations(&[PRIVATE_AUDIENCES]).unwrap();
+        assert!(db.run_migrations(&[PRIVATE_AUDIENCES]).unwrap().is_empty());
         let mut stream = db.subscribe_from(before);
         let migrated = stream.recv().await.unwrap().unwrap();
         assert_eq!(migrated.seq, before + 1);

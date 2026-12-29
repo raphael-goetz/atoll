@@ -2,10 +2,10 @@
 //! workspace has an exact network scope. All other reads use the scoped client.
 
 use atoll_client::Client;
-use atoll_types::{ErrorCode, NetworkId, OperationDescriptor};
+use atoll_types::{ErrorCode, NetworkId, OperationDescriptor, Scope};
 use atoll_ui::{
-    Alert, AlertTone, Button, ButtonVariant, Card, Choice, EmptyKind, EmptyState, Glyph, Modal,
-    ModalKind, ReadState, Select, Skeleton, Tag, TagTone, TextField,
+    Alert, AlertTone, Button, ButtonVariant, EmptyKind, EmptyState, Glyph, Modal, ModalKind,
+    ReadState, Skeleton, TextField,
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -20,16 +20,46 @@ pub(super) struct Network {
 
 type Directory = ReadState<Vec<Network>>;
 
+/// Never infer a new scope from a failed or out-of-date read.
+pub(super) fn sole(directory: &Directory) -> Option<NetworkId> {
+    if let Directory::Ready(items) = directory
+        && let [only] = items.as_slice()
+    {
+        return Some(only.id);
+    }
+    None
+}
+
+pub(super) fn multiple(directory: &Directory) -> bool {
+    matches!(directory, Directory::Ready(items) | Directory::Stale { data: items, .. } if items.len() > 1)
+}
+
 async fn visible_networks(client: Client) -> Result<Vec<Network>, ErrorCode> {
     control::list(&client, "network.list", serde_json::json!({}))
         .await
         .map_err(|error| error.code)
 }
 
+/// A role for single networks may not list them all. Each of its own tells
+/// only its name, so nobody learns that there are others.
+async fn own_networks(all: &Client, reach: Vec<NetworkId>) -> Result<Vec<Network>, ErrorCode> {
+    let mut found = Vec::new();
+    for id in reach {
+        match visible_networks(all.clone().with_scope(Scope::Network(id))).await {
+            // The role may have ended a moment ago.
+            Err(ErrorCode::Forbidden) => {}
+            answer => found.extend(answer?),
+        }
+    }
+    (!found.is_empty())
+        .then_some(found)
+        .ok_or(ErrorCode::Forbidden)
+}
+
 pub(super) fn use_directory(
     installation: Signal<Client>,
     catalog: Signal<Vec<OperationDescriptor>>,
-    scoped: Option<Signal<Client>>,
+    reach: Signal<Vec<NetworkId>>,
     expired: EventHandler<()>,
 ) -> (Signal<Directory>, UseFuture) {
     let mut networks = use_signal(Directory::default);
@@ -37,15 +67,14 @@ pub(super) fn use_directory(
     let mut load = use_future(move || async move {
         loop {
             let can_list = catalog.peek().iter().any(|op| op.name == "network.list");
-            let result = if can_list {
-                match (visible_networks(installation()).await, scoped) {
-                    // A staff member may have network.read only inside this
-                    // network. The scoped directory returns just that entry.
-                    (Err(ErrorCode::Forbidden), Some(client)) => visible_networks(client()).await,
-                    (result, _) => result,
-                }
+            let all = if can_list {
+                visible_networks(installation()).await
             } else {
                 Err(ErrorCode::Forbidden)
+            };
+            let result = match all {
+                Err(ErrorCode::Forbidden) => own_networks(&installation(), reach()).await,
+                all => all,
             };
             let state = match result {
                 Ok(items) if items.is_empty() => Directory::Empty,
@@ -101,17 +130,55 @@ pub(super) fn label(network: Option<NetworkId>, directory: &Directory) -> String
     {
         return item.name.clone();
     }
-    id.to_string()
+    "Current network".into()
 }
 
-/// Preserve the destination across a scope change. The router remounts the
-/// workspace and rechecks authorization before it shows the selected operation.
+fn header_name(network: Option<NetworkId>, directory: &Directory) -> Option<String> {
+    let selected = network.or_else(|| sole(directory));
+    if let Directory::Ready(items) | Directory::Stale { data: items, .. } = directory
+        && let [only] = items.as_slice()
+        && Some(only.id) == selected
+        && only.name == "default"
+    {
+        return None;
+    }
+    Some(label(selected, directory))
+}
+
+/// Keep one named network as plain text. The manual ID fallback lives in Settings.
 #[component]
-fn Choices(
-    id: String,
-    on_select: EventHandler<NetworkId>,
-    on_dismiss: Option<EventHandler<()>>,
-) -> Element {
+pub(super) fn Menu(disabled: bool, expanded: Signal<bool>) -> Element {
+    let session = use_context::<Session>();
+    let directory = session.networks.read();
+    let route = use_route::<Route>();
+    let Some(name) = header_name(session.network, &directory) else {
+        return rsx! {};
+    };
+    let items = match &*directory {
+        Directory::Ready(items) | Directory::Stale { data: items, .. } if items.len() > 1 => items,
+        _ => return rsx! { span { title: "{name}", "{name}" } },
+    };
+    rsx! {
+        atoll_ui::Popover { id: "studio-networks", label: name, title: "Switch network", disabled, expanded,
+            for item in items {
+                Button { key: "{item.id}", label: item.name.clone(), variant: ButtonVariant::Quiet,
+                    disabled: session.network == Some(item.id), shell_link: true,
+                    href: if session.network.is_none() && !matches!(route, Route::RetentionSettings { .. }) {
+                        route.clone().in_network(item.id).to_string()
+                    } else { route.with_network(Some(item.id)).to_string() } }
+            }
+            if session.network.is_some() {
+                Button { label: "This installation", variant: ButtonVariant::Quiet, shell_link: true,
+                    href: route.with_network(None).to_string() }
+            }
+        }
+    }
+}
+
+/// Only the header offers a choice. A failed directory still permits a direct
+/// link for a person whose role is scoped to a network they can't list.
+#[component]
+pub(super) fn DirectoryView() -> Element {
     let mut session = use_context::<Session>();
     let list = session.networks.read();
     let can_create = session
@@ -128,28 +195,22 @@ fn Choices(
                     action: can_create.then(|| rsx! {
                         Button { label: "Create a network", variant: ButtonVariant::Game,
                             href: Route::operations(None, "network.create".into()).to_string(), shell_link: true,
-                            on_press: move |_| {
-                                if let Some(dismiss) = on_dismiss { dismiss.call(()); }
-                            },
                         }
                     })
                 }
             },
             Directory::Failed { message } => rsx! {
                 Alert { title: "Network list unavailable", body: message.clone(), tone: AlertTone::Warning }
+                Button { label: "Enter network ID", on_press: session.switch_network }
             },
             Directory::Ready(items) | Directory::Stale { data: items, .. } => rsx! {
-                if let Directory::Stale { last_updated, .. } = &*list {
-                    Alert { tone: AlertTone::Warning, title: "Network list may be out of date.", body: "Last updated {last_updated}." }
+                if matches!(*list, Directory::Stale { .. }) {
+                    Alert { tone: AlertTone::Warning, title: "The network list may be out of date.", body: "Check your connection and try again." }
                 }
-                Select { id, label: "Network",
-                    value: session.network.filter(|id| items.iter().any(|n| n.id == *id))
-                        .map(|id| id.to_string()).unwrap_or_default(),
-                    options: std::iter::once(Choice::new("", "Choose a network"))
-                        .chain(items.iter().map(|n| Choice::new(n.id.to_string(), &n.name))).collect(),
-                    on_select: move |value: String| {
-                        if let Ok(id) = value.parse() { on_select.call(id); }
-                    }
+                if items.len() > 1 {
+                    p { "Choose a network in the header to work in it." }
+                } else if let Some(item) = items.first() {
+                    p { "{item.name}" }
                 }
             }
         }
@@ -163,24 +224,11 @@ fn Choices(
 
 #[component]
 pub(super) fn Required(operation: String) -> Element {
-    let session = use_context::<Session>();
-    let nav = use_navigator();
-    let route = use_route::<Route>();
     rsx! {
-        section { aria_label: "Network required",
-            Card { title: "Choose a network", tag: rsx! { Tag { label: "Network required", tone: TagTone::Blue } },
-                div { class: "ui-stack",
-                    p { code { "{operation}" } " works within one network. Choose where to run it." }
-                    Choices { id: "required-network", on_select: move |id| {
-                        nav.push(route.with_network(Some(id)));
-                    } }
-                    if matches!(*session.networks.read(), Directory::Failed { .. }) {
-                        div { class: "ui-row",
-                            Button { label: "Enter network ID", variant: ButtonVariant::Primary, on_press: session.switch_network }
-                        }
-                    }
-                }
-            }
+        section { aria_label: "Network required", class: "ui-stack",
+            h2 { "Choose a network" }
+            p { code { "{operation}" } " works within one network." }
+            DirectoryView {}
         }
     }
 }
@@ -191,18 +239,16 @@ pub(super) fn Picker(
     on_dismiss: EventHandler<()>,
     on_select: EventHandler<Option<NetworkId>>,
 ) -> Element {
+    let session = use_context::<Session>();
     let mut value = use_signal(|| network.map(|id| id.to_string()).unwrap_or_default());
     let mut error = use_signal(|| None::<String>);
+    if matches!(*session.networks.read(), Directory::Empty) {
+        return rsx! { Modal { id: "network-picker", title: "Networks", on_dismiss, DirectoryView {} } };
+    }
     rsx! {
-        Modal { title: "Switch network", id: "network-picker", kind: ModalKind::Form, on_dismiss,
-            actions: rsx! {
-                Button { label: "This installation", on_press: move |_| on_select.call(None) }
-            },
+        Modal { title: "Enter a network ID", id: "network-picker", kind: ModalKind::Form, on_dismiss,
             div { class: "ui-stack",
                 p { "Switching reloads permissions and clears any draft or review." }
-                Choices { id: "switch-network", on_dismiss, on_select: move |id| on_select.call(Some(id)) }
-                details { class: "ui-disclosure",
-                    summary { "Enter a network ID" }
                     form { class: "ui-stack", method: "post", onsubmit: move |event| {
                         event.prevent_default();
                         match value.peek().trim().parse::<NetworkId>() {
@@ -214,8 +260,52 @@ pub(super) fn Picker(
                             on_edit: move |text| { value.set(text); error.set(None); }, error: error() }
                         Button { label: "Open network", variant: ButtonVariant::Primary, submit: true, on_press: |_| {} }
                     }
-                }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_single_unchanged_default_name_disappears_from_the_header() {
+        let id = NetworkId::generate();
+        let default = Network {
+            id,
+            name: "default".into(),
+        };
+        let named = Network {
+            id: NetworkId::generate(),
+            name: "Harbor".into(),
+        };
+        let one = Directory::Ready(vec![default.clone()]);
+        assert_eq!(header_name(Some(id), &one), None);
+        assert_eq!(label(Some(id), &one), "default");
+        let both = Directory::Ready(vec![default, named.clone()]);
+        assert_eq!(header_name(Some(id), &both).as_deref(), Some("default"));
+        assert_eq!(
+            header_name(None, &Directory::Ready(vec![named])).as_deref(),
+            Some("Harbor")
+        );
+    }
+
+    #[test]
+    fn a_stale_directory_cannot_change_the_current_scope() {
+        let only = Network {
+            id: NetworkId::generate(),
+            name: "Lagoon".into(),
+        };
+        assert_eq!(sole(&Directory::Ready(vec![only.clone()])), Some(only.id));
+        assert_eq!(
+            sole(&Directory::Stale {
+                data: vec![only],
+                last_updated: String::new()
+            }),
+            None
+        );
+        assert_eq!(sole(&Directory::Loading), None);
+        assert_eq!(sole(&Directory::Empty), None);
     }
 }

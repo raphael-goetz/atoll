@@ -102,6 +102,8 @@ pub struct SubsystemWork {
     pub mob_ai_steps: AtomicU64,
     pub spawn_censuses: AtomicU64,
     pub comparator_passes: AtomicU64,
+    pub light_passes: AtomicU64,
+    pub stored_relights: AtomicU64,
 }
 
 /// Host-provided settings applied before opening storage or starting workers.
@@ -239,6 +241,8 @@ pub struct Level {
     /// Changed chunks of a level that keeps changes, once they unloaded. A
     /// reload shares the same data, so a loaded entry costs nothing extra.
     kept_chunks: DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>,
+    /// Pinned holes and margins known to be absent from an immutable map.
+    pub(crate) match_air: OnceLock<FxHashSet<Vector2<i32>>>,
     pub chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>>>,
     pub chunk_loading: Mutex<ChunkLoading>,
 
@@ -258,6 +262,8 @@ pub struct Level {
     pub chunk_system_tasks: TaskTracker,
     /// Notification that interrupts tasks for shutdown
     pub cancel_token: CancellationToken,
+    /// Cancel terrain waiters before joining players, without stopping world saves.
+    pub stop_fetches: CancellationToken,
 
     pub shut_down_chunk_system: AtomicBool,
     pub should_save: AtomicBool,
@@ -438,15 +444,25 @@ impl LevelFolder {
     }
 }
 
-struct FetchTicket<'a> {
-    level: &'a Level,
+/// Keeps one chunk at full level through a read or a deferred delivery.
+#[derive(Debug)]
+pub struct FetchTicket {
+    level: Weak<Level>,
     pos: Vector2<i32>,
 }
 
-impl Drop for FetchTicket<'_> {
+impl FetchTicket {
+    pub const fn position(&self) -> Vector2<i32> {
+        self.pos
+    }
+}
+
+impl Drop for FetchTicket {
     fn drop(&mut self) {
-        let mut loading = self
-            .level
+        let Some(level) = self.level.upgrade() else {
+            return;
+        };
+        let mut loading = level
             .chunk_loading
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -772,6 +788,7 @@ impl Level {
             finishing_veins: Mutex::default(),
             loaded_entity_chunks: Arc::default(),
             kept_chunks: DashMap::default(),
+            match_air: OnceLock::new(),
             chunks_with_scheduled_ticks: Arc::new(dashmap::DashSet::new()),
             chunk_loading: Mutex::new(ChunkLoading::new(level_channel.clone())),
             chunk_watchers: Arc::new(DashMap::new()),
@@ -779,6 +796,7 @@ impl Level {
             rt_handle,
             chunk_system_tasks: TaskTracker::new(),
             cancel_token: CancellationToken::new(),
+            stop_fetches: CancellationToken::new(),
             shut_down_chunk_system: AtomicBool::new(false),
             should_save: AtomicBool::new(false),
             checkpoints,
@@ -881,6 +899,7 @@ impl Level {
         let world_id = self.level_folder.root_folder.display();
         info!("Saving level ({})...", world_id);
         self.cancel_token.cancel();
+        self.stop_fetches.cancel();
         self.shut_down_chunk_system.store(true, Ordering::Relaxed);
         self.level_channel.notify();
 
@@ -998,6 +1017,17 @@ impl Level {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         background.map_or(Ok(()), Err).and(terrain).and(entities)?;
+        if !self
+            .io_lock
+            .2
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+        {
+            return Err(
+                "Some chunks could not be saved. Restart before publishing a snapshot.".into(),
+            );
+        }
         Ok(guard)
     }
 
@@ -1124,16 +1154,17 @@ impl Level {
                     .chunk_loading
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if loading.ticket.contains_key(&pos)
-                    || saved_chunk.live.load(Ordering::Acquire)
-                    || ((level.capabilities.chunk_saving || level.keep_changes)
-                        && saved_chunk.is_dirty())
-                {
+                if loading.ticket.contains_key(&pos) {
                     continue;
                 }
 
+                // Asked while the entry is locked. A snapshot marks the chunk dirty and then
+                // looks it up, so it finds it here or knows that it is gone.
                 if let Entry::Occupied(entry) = level.loaded_entity_chunks.entry(pos)
                     && Arc::ptr_eq(entry.get(), &saved_chunk)
+                    && !saved_chunk.live.load(Ordering::Acquire)
+                    && !((level.capabilities.chunk_saving || level.keep_changes)
+                        && saved_chunk.is_dirty())
                 {
                     entry.remove();
                 }
@@ -1331,12 +1362,7 @@ impl Level {
         if let Some(res) = self.read_chunk_sync(&pos, &f) {
             return Some(res);
         }
-        let chunk = self.fetch_chunk(pos).await?;
-        if self.loaded_chunks.insert(pos, chunk.clone()).is_none() {
-            self.loaded_chunk_changes
-                .push(LoadedChunkChange::Loaded(pos));
-        }
-        Some(f(&chunk))
+        self.fetch_chunk(pos, f).await
     }
 
     /// Returns whether the chunk at `pos` is currently loaded, kept in memory or exists on disk.
@@ -1368,26 +1394,39 @@ impl Level {
         std::iter::from_fn(|| self.loaded_chunk_changes.pop())
     }
 
-    async fn fetch_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> Option<SyncChunk> {
+    #[must_use]
+    pub fn fetch_ticket(self: &Arc<Self>, pos: Vector2<i32>) -> FetchTicket {
+        let mut loading = self
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loading.add_force_ticket(pos);
+        loading.send_change();
+        FetchTicket {
+            level: Arc::downgrade(self),
+            pos,
+        }
+    }
+
+    async fn fetch_chunk<R>(
+        self: &Arc<Self>,
+        pos: Vector2<i32>,
+        f: impl Fn(&SyncChunk) -> R,
+    ) -> Option<R> {
         let recv = self.chunk_listener.add_single_chunk_listener(pos);
-
-        {
-            let mut lock = self
-                .chunk_loading
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            lock.add_force_ticket(pos);
-            lock.send_change();
-        };
-
-        let _ticket = FetchTicket { level: self, pos };
+        let _ticket = self.fetch_ticket(pos);
         // The scheduler drops listeners for chunks waiting on a plugin.
-        recv.await
+        self.stop_fetches
+            .run_until_cancelled(recv)
+            .await?
             .ok()?
             .inspect_err(|err| {
                 error!("Failed to fetch chunk ({}, {}): {err}", pos.x, pos.y);
             })
-            .ok()
+            .ok()?;
+        // The scheduler publishes before notifying listeners. Resolve its
+        // current copy while still holding the ticket, without republishing.
+        self.read_chunk_sync(&pos, f)
     }
 
     async fn load_single_entity_chunk(
@@ -1646,12 +1685,12 @@ impl Level {
         self.entity_saver.sync_regions(positions).await
     }
 
-    pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {
+    pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) -> bool {
         if !cfg!(feature = "world-write")
             || !self.capabilities.chunk_saving
             || chunks_to_write.is_empty()
         {
-            return;
+            return true;
         }
 
         let _write = self.region_writes.read().await;
@@ -1664,7 +1703,9 @@ impl Level {
             .await
         {
             self.record_write_error(format!("Failed to write terrain: {error}"));
+            return false;
         }
+        true
     }
 
     pub async fn write_entity_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncEntityChunk)>) {
@@ -1690,6 +1731,27 @@ impl Level {
 
     pub fn is_chunk_loaded(&self, coordinates: &Vector2<i32>) -> bool {
         self.loaded_chunks.contains_key(coordinates)
+    }
+
+    /// Before requesting any terrain, distinguish known air from missing
+    /// storage. The host's read policy still applies to every other chunk.
+    pub fn define_match_air(
+        &self,
+        pinned: &[Vector2<i32>],
+        terrain: &[(Vector2<i32>, bool)],
+    ) -> Result<(), ChunkRequestError> {
+        if !self.keep_changes || !self.capabilities.dynamic_light {
+            return Err(ChunkRequestError::Unavailable);
+        }
+        let mut air: FxHashSet<_> = pinned.iter().copied().collect();
+        for &(pos, stored) in terrain {
+            if stored {
+                air.remove(&pos);
+            }
+        }
+        self.match_air
+            .set(air)
+            .map_err(|_| ChunkRequestError::Unavailable)
     }
 
     /// Changed chunks kept in memory after they unloaded, loaded again or not.
@@ -2023,6 +2085,36 @@ mod tests {
     use tempfile::TempDir;
 
     #[tokio::test]
+    async fn stopping_fetches_releases_a_join_ticket_before_world_shutdown() {
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )
+        .unwrap();
+        let pos = Vector2::new(12, 12);
+        // Hold the read behind a pending write until after the player has left.
+        level.io_lock.0.lock().unwrap().insert(pos, 1);
+        let fetch = level.try_get_or_fetch_chunk(pos, Arc::clone);
+        tokio::pin!(fetch);
+        tokio::select! {
+            biased;
+            _ = &mut fetch => panic!("read overtook the write"),
+            () = std::future::ready(()) => {}
+        }
+        assert!(level.is_chunk_retained(&pos));
+        level.stop_fetches.cancel();
+        let result = tokio::time::timeout(Duration::from_secs(5), fetch).await;
+        level.io_lock.0.lock().unwrap().remove(&pos);
+        level.io_lock.1.notify_waiters();
+        assert!(result.unwrap().is_none());
+        assert!(!level.is_chunk_retained(&pos));
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn cleaning_entity_chunk_keeps_it_cached_until_saved() {
         let folder = TempDir::new().unwrap();
         let level = Level::from_root_folder(
@@ -2053,6 +2145,36 @@ mod tests {
         let saved = reopened.get_entity_chunk(pos).await;
         assert_eq!(saved.data.lock().unwrap().len(), 1);
         reopened.shutdown().await;
+    }
+
+    /// The chunk was clean when it was chosen and gets records just before it goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cleaning_keeps_an_entity_chunk_that_changes_at_the_last_moment() {
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )
+        .unwrap();
+        let pos = Vector2::new(0, 0);
+        level.spawn_entity_generation(pos);
+        let chunk = level.get_entity_chunk(pos).await;
+        chunk.mark_dirty(false);
+        {
+            // The removal waits for this look at the map.
+            let cached = level.loaded_entity_chunks.get(&pos).unwrap();
+            level.clean_entity_chunks([pos]);
+            std::thread::sleep(Duration::from_millis(300));
+            cached.data.lock().unwrap().push(NbtCompound::new());
+            cached.mark_dirty(true);
+        }
+        level.tasks.close();
+        level.tasks.wait().await;
+        let cached = level.get_entity_chunk_sync(&pos).unwrap();
+        assert!(Arc::ptr_eq(&chunk, &cached));
+        level.shutdown().await;
     }
 
     #[tokio::test]

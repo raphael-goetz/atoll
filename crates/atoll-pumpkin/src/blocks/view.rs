@@ -122,7 +122,7 @@ impl BlockRuntime {
         gate.as_deref()
             .and_then(|state| state.downcast_ref::<crate::PackGate>())
             .map_or(self.direct_pack, |gate| {
-                release.is_some_and(|r| gate.base_usable(r))
+                release.is_some_and(|r| crate::packs::usable(gate, r))
             })
     }
 

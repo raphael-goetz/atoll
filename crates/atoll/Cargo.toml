@@ -40,10 +40,11 @@ axum-server = { workspace = true, features = ["tls-rustls-no-provider"] }
 blake3.workspace = true
 clap = { workspace = true, features = ["string"] }
 console.workspace = true
+flate2.workspace = true
 getrandom.workspace = true
 md5.workspace = true
 serde.workspace = true
-sysinfo.workspace = true
+sysinfo = { workspace = true, features = ["network"] }
 tempfile.workspace = true
 toml.workspace = true
 tracing.workspace = true

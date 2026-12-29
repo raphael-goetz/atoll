@@ -124,6 +124,17 @@ pub(crate) struct PendingCommand {
 }
 
 impl PendingCommand {
+    pub(crate) fn record_game(
+        &self,
+        tx: &mut WriteTx,
+        desired: &crate::Desired,
+    ) -> Result<(), ApiError> {
+        if let Some(last) = self.queue.last() {
+            crate::results::starts::console(tx, desired, self.key.1, &last.line)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn commit(&self, tx: &mut WriteTx) -> Result<(), ApiError> {
         tx.put(CONSOLE, &self.key, &self.queue, None)?;
         Ok(())

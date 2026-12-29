@@ -2391,12 +2391,18 @@ impl Entity {
     /// Updates the world reference for this entity.
     /// Called when the entity changes dimensions (e.g., through a nether portal).
     pub fn set_world(&self, world: Arc<World>) {
+        self.prepare_world_change(&world);
+        self.world.store(world);
+    }
+
+    // Players publish their world and reset the sender together. Do the
+    // biome lookup and index update before taking the sender lock.
+    fn prepare_world_change(&self, world: &World) {
         let block_pos = self.block_pos.load();
         let biome = world.level.get_biome(&block_pos);
         self.current_biome.store(Arc::new(biome));
         self.last_biome_update_pos.store(block_pos);
         self.bounding_box.set_index(&world.entity_index);
-        self.world.store(world);
     }
 
     fn init_bedrock_flags(&self) {
@@ -5155,6 +5161,7 @@ impl Entity {
     fn send_java_metadata_packet(&self, world: &World, packet: &CSetEntityMetadata) {
         if let Some(tracked) = world.entity_tracker.get_tracked_entity(self.entity_id) {
             tracked.send_to_tracking_players(packet, world);
+            tracked.refresh_outlines(world);
             if let Some(player) = tracked.entity.get_player() {
                 player.try_send_client_packet(packet);
             } else if self.entity_type == &EntityType::PLAYER

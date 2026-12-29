@@ -3,6 +3,7 @@
 
 mod agent;
 mod build;
+mod doors;
 mod packs;
 mod seed;
 mod status;
@@ -34,20 +35,27 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use self::{agent::Node, seed::Seed, status::Status};
+use self::{agent::Node, doors::Doors, seed::Seed, status::Status};
 pub(super) use self::{agent::local, status::status};
 use crate::{bootstrap, invalid, studio};
 
 pub(super) fn command() -> Command {
     Command::new("up")
-        .about("Start control, Studio, MCP, a local node, the Java proxy and a lobby")
+        .about("Start your network: Studio, a lobby and the address players join")
         .arg(bootstrap::data_dir())
         .arg(
-            arg!(--"listen-public" <ADDR> "Java listener (default loopback port 25565)")
+            arg!(--friends "Let other computers join. Studio stays on this computer only")
+        )
+        .arg(
+            arg!(--"listen-public" <ADDR> "Address and port that players join (default 127.0.0.1:25565, or 0.0.0.0:25565 with --friends)")
                 .value_parser(socket),
         )
         .arg(
-            arg!(--"pack-base-url" <URL> "Public pack address (defaults to the local API for loopback Java)")
+            arg!(--"listen-packs" <ADDR> "Address and port where players on other computers load resource packs (default port 8081 with --friends)")
+                .value_parser(socket),
+        )
+        .arg(
+            arg!(--"pack-base-url" <URL> "Download resource packs from this address instead of from this computer")
                 .value_parser(value_parser!(atoll_api::PublicBaseUrl)),
         )
         .arg(
@@ -123,6 +131,7 @@ fn proxy_error(error: atoll_proxy::ProxyError) -> ApiError {
 // Only the bundled listener has proof that all of its previous sockets
 // are gone. Run before serving either listener. Each epoch closes through
 // the normal disconnect transaction, so an interrupted restart can resume.
+// The players left when the old process stopped, not when this one started.
 fn recover_local_edge(
     store: atoll_store::Store,
     network: atoll_types::NetworkId,
@@ -132,27 +141,25 @@ fn recover_local_edge(
     seats
         .recover_local_edge()
         .map_err(|_| unavailable("Cannot reconcile previous seat commitments"))?;
+    let last_seen = seats
+        .last_seen()
+        .map_err(|_| unavailable("Cannot reconcile previous seat commitments"))?;
     let auth = Authenticator::new(store.clone());
     for stale in atoll_auth::players::recover_edge_sessions(&store, network)? {
         if stale.session().destination.proxy == proxy {
-            auth.player_disconnect(stale.subject(), stale.session().epoch)?;
+            auth.close_lost_session(&stale, last_seen)?;
         }
     }
     Ok(seats)
 }
 
 pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), ApiError> {
-    let address = |name, port| {
-        args.get_one::<SocketAddr>(name)
-            .copied()
-            .unwrap_or_else(|| SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
-    };
-    let public = address("listen-public", 25565);
-    let api = address("listen-api", 8080);
+    let doors = Doors::from_args(args)?;
+    let api = args
+        .get_one::<SocketAddr>("listen-api")
+        .copied()
+        .unwrap_or_else(|| SocketAddr::from((Ipv4Addr::LOCALHOST, 8080)));
     let offline = args.get_flag("offline-dev");
-    if offline && !public.ip().is_loopback() {
-        return Err(invalid("--offline-dev requires a loopback Java listener"));
-    }
     if !api.ip().is_loopback() {
         return Err(invalid("--listen-api requires a loopback address"));
     }
@@ -168,10 +175,50 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     })
     .map_err(|_| unavailable("Cannot initialize logging"))?;
     let store = bootstrap::open_store(args)?;
-    let (http, api) = listen(api, "Cannot bind Studio and API. Check --listen-api").await?;
-    let (java, public) = listen(public, "Cannot bind Java proxy. Check --listen-public").await?;
-    let mut status = Status::new(args, api, public)?;
     let auth = Authenticator::new(store.clone());
+    // Nothing answers yet, so nobody else can meet an installation without
+    // an owner while the person at the terminal chooses the password.
+    bootstrap::first_owner(&auth, args.get_flag("json"))?;
+    let (http, api) = listen(api, "Cannot bind Studio and API. Check --listen-api").await?;
+    let (java, public) =
+        listen(doors.java, "Cannot bind Java proxy. Check --listen-public").await?;
+    let (pack_door, doors) = match doors.packs {
+        Some(address) => {
+            let (door, bound) = listen(address, "").await.map_err(|_| {
+                ApiError::new(
+                    ErrorCode::Unavailable,
+                    format!(
+                        "Cannot open port {} for resource packs. Another program may use it. Choose a free port, for example --listen-packs {}",
+                        address.port(),
+                        SocketAddr::new(address.ip(), address.port().checked_add(1).unwrap_or(8082)),
+                    ),
+                )
+            })?;
+            (
+                Some(door),
+                Doors {
+                    java: public,
+                    packs: Some(bound),
+                },
+            )
+        }
+        None => (
+            None,
+            Doors {
+                java: public,
+                ..doors
+            },
+        ),
+    };
+    let (open, close) = Doors::commands(args, public)?;
+    let friends = Arc::new(atoll_ops::control::Friends {
+        home: doors::home,
+        pack_port: doors.pack_port(args),
+        open,
+        close,
+    });
+    let mut status = Status::new(args, api, doors, friends.clone())?;
+    status.owner = bootstrap::owner_name(&auth)?;
     let registry = Arc::new(registry);
     let origin = format!("http://{api}");
     let service = Api::new(registry.clone(), store.clone())
@@ -197,7 +244,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         consumer: format!("proxy.{proxy_id}"),
         cache: seed.proxy_dir.join("content"),
     });
-    let (service, packs) = packs::configure(args, service, &store, &seed, public, &origin).await?;
+    let (service, packs) = packs::configure(args, service, &store, &seed, doors, &origin).await?;
     if let Some(&range) = args.get_one::<PortRange>("game-ports") {
         seed::add_ports(&registry, &auth, &seed, range).await?;
     }
@@ -208,6 +255,12 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     let builds = build::host(&bootstrap::directory(args)?, &store, &seed, players.clone())?;
     let games = crate::games::lab(&store)?;
     let router = service
+        .with_java_listener(atoll_ops::control::JavaListener {
+            network: seed.network_id,
+            address: public,
+            accounts_checked: !offline,
+            friends: Some(friends),
+        })
         .with_builds(atoll_ops::build::Builds(builds.clone()))
         .with_games(games.clone())
         .with_chat_history(chat.history())
@@ -284,9 +337,17 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     let changes = store.subscribe_from(store.read(|tx| tx.outbox_tail())?);
     let mut node = Node::start(&seed, api).await?;
     let mut server = tokio::spawn(async move { axum::serve(http, router).await });
+    let catalog = atoll_pack::host::PackHost::new(store.clone());
+    let pack_door = async {
+        match pack_door {
+            Some(door) => atoll_api::packs::serve_public(door, catalog, Default::default()).await,
+            None => std::future::pending().await,
+        }
+    };
     let outcome = tokio::select! {
         result = signal => result,
         _ = &mut server => Err(unavailable("Management listener stopped")),
+        _ = pack_door => Err(unavailable("Resource pack listener stopped")),
         // The proxy reconciles over the management listener before serving Java.
         result = async { proxy.with_sanctions(sanctions).await?.with_chat_handle(chat)?.serve(java).await } => result.map_err(proxy_error),
         () = consumer.run() => Err(unavailable("Proxy content worker stopped")),
@@ -364,18 +425,55 @@ async fn reconcile(registry: &Registry, seed: &Seed) -> Result<(), ApiError> {
     .map(drop)
 }
 
-/// Start the lobby again after a restart. A rollout that the previous
-/// shutdown interrupted owns the group's capacity, so its controller restores
-/// the lobby instead. Returns whether this call did it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LobbyStartup {
+    Pending,
+    WaitingForRoom,
+    Requested,
+}
+
+/// Request the lobby once the local inventory is current. The controller
+/// can start a large group in stages, even when a full reconcile cannot.
 async fn reconcile_startup(
     registry: &Registry,
     seed: &Seed,
     startup: Instant,
-) -> Result<bool, ApiError> {
-    let Err(error) = reconcile(registry, seed).await else {
-        return Ok(true);
-    };
+    previous: LobbyStartup,
+) -> Result<LobbyStartup, ApiError> {
     let target = json!({"network_id": seed.network_id, "group_id": seed.group_id});
+    if previous == LobbyStartup::WaitingForRoom {
+        // Only a prior failure needs the explicit startup retry. Automatic
+        // scaling quarantines it. Wait for a feasible reconcile without
+        // writing a succession of plans while the host is full.
+        #[derive(serde::Deserialize)]
+        struct Projection {
+            plan: atoll_control::Reconciliation,
+        }
+        let Projection { plan } = seed::read(
+            registry,
+            &seed.context,
+            "group.scaling.plan",
+            target.clone(),
+        )
+        .await?;
+        if plan.after.replicas < plan.target {
+            return Ok(previous);
+        }
+    }
+    let Err(error) = reconcile(registry, seed).await else {
+        return Ok(LobbyStartup::Requested);
+    };
+    if atoll_ops::is_stale_plan(&error) && startup.elapsed() <= Duration::from_secs(90) {
+        // The controller can place a batch between plan and apply. The
+        // next supervision pass checks the assignments before planning again.
+        return Ok(previous);
+    }
+    if atoll_control::is_placement_shortage(&error) {
+        if previous != LobbyStartup::WaitingForRoom {
+            tracing::warn!(reason = %error.message, "Waiting for room to start the lobby. The controller will retry.");
+        }
+        return Ok(LobbyStartup::WaitingForRoom);
+    }
     let group: Group = seed::read(registry, &seed.context, "group.get", target).await?;
     // Between the two calls the controller may also have finished it.
     if error.code == ErrorCode::Conflict
@@ -383,7 +481,7 @@ async fn reconcile_startup(
         && group.rollout.is_some()
     {
         tracing::info!("Waiting for the interrupted rollout to restore the lobby");
-        return Ok(false);
+        return Ok(LobbyStartup::Pending);
     }
     Err(error)
 }
@@ -487,7 +585,7 @@ async fn supervise(
     let mut waiting = Vec::new();
     let mut failures = 0;
     let mut announced = false;
-    let mut reconciled = false;
+    let mut lobby = LobbyStartup::Pending;
     let mut revision = 0;
     let mut policy = Arc::new(publication(registry, seed).await?.compile()?);
     loop {
@@ -532,8 +630,19 @@ async fn supervise(
             .map_err(proxy_error)?;
         status.update(seed, node.pid(), &list, ready, policy.revision())?;
         if !announced {
+            let stopped = list
+                .iter()
+                .all(|i| matches!(i.phase, Phase::Stopped | Phase::Failed));
+            if lobby == LobbyStartup::WaitingForRoom {
+                // There is no startup deadline until the controller finds
+                // room. Once it places a server, normal failure checks apply.
+                startup = Instant::now();
+                if !stopped {
+                    lobby = LobbyStartup::Requested;
+                }
+            }
             if ready || seed.desired == 0 {
-                status.announce(seed)?;
+                status.announce()?;
                 announced = true;
             } else if list.iter().any(|i| {
                 i.assignment.intent != Intent::Run
@@ -548,7 +657,7 @@ async fn supervise(
                 // A new invocation retries an earlier failure once, after
                 // enrollment. In this run only a lost monitor can trigger a
                 // fresh attempt after the agent exhausts its retry budget.
-                if reconciled
+                if lobby == LobbyStartup::Requested
                     || failed
                         .transitions
                         .last()
@@ -559,7 +668,7 @@ async fn supervise(
                     ));
                 }
                 if local_inventory(registry, seed, started).await? {
-                    reconciled = reconcile_startup(registry, seed, startup).await?;
+                    lobby = reconcile_startup(registry, seed, startup, lobby).await?;
                 } else if startup.elapsed() > Duration::from_secs(90) {
                     return Err(unavailable("No local node heartbeat after restart"));
                 }
@@ -567,15 +676,15 @@ async fn supervise(
                 return Err(unavailable(
                     "No ready lobby. Check node status and instance logs",
                 ));
-            } else if !reconciled
-                && list
-                    .iter()
-                    .all(|i| matches!(i.phase, Phase::Stopped | Phase::Failed))
+            } else if (lobby == LobbyStartup::Pending
+                || (lobby == LobbyStartup::WaitingForRoom
+                    && list.iter().any(|i| i.phase == Phase::Failed)))
+                && stopped
                 && local_inventory(registry, seed, started).await?
             {
                 // A previous host may have stopped mid-drain. Wait for the
                 // acknowledgement before asking for the next generation.
-                reconciled = reconcile_startup(registry, seed, startup).await?;
+                lobby = reconcile_startup(registry, seed, startup, lobby).await?;
             }
         }
         // A quiet network still needs to expire stale leases. Otherwise wait
@@ -728,6 +837,7 @@ mod tests {
             group_kind: Some(atoll_control::GroupKind::Lobby),
             canary: false,
             retiring: false,
+            exclusive: false,
             spectator_limit: None,
             content_release: None,
             phase,

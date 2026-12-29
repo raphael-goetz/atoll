@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_store::BlobId;
-use atoll_types::ContentId;
+use atoll_types::{ContentId, play::LobbyBorder};
 use schemars::{JsonSchema, Schema, schema_for};
 use serde::{Deserialize, Serialize};
 
@@ -105,6 +105,13 @@ pub struct Spawn {
     pub team: Option<String>,
 }
 
+impl Spawn {
+    /// A lobby rotates through neutral player starts in map key order.
+    pub fn is_lobby_start(&self) -> bool {
+        self.team.is_none() && matches!(self.purpose.as_str(), "start" | "player")
+    }
+}
+
 /// A team. Its spawns point back to its ID, so there is one source of membership.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -202,6 +209,18 @@ pub type Placements = BTreeMap<String, Placement>;
 /// Parameters are ordered by field name for reproducible snapshot bytes.
 pub type GameFields = BTreeMap<String, GameField>;
 
+/// Read a map's optional frozen clock. Without an override the group sets it.
+pub fn lobby_time(fields: &GameFields) -> crate::Result<Option<u32>> {
+    match fields.get("lobby_time") {
+        None => Ok(None),
+        Some(GameField::Integer(ticks)) if (0..24_000).contains(ticks) => Ok(Some(*ticks as u32)),
+        Some(_) => Err(crate::invalid(
+            "/fields/lobby_time",
+            "lobby_time must be an integer from 0 to 23999",
+        )),
+    }
+}
+
 /// A typed game parameter. Each reference resolves in its own ID namespace.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
@@ -275,7 +294,67 @@ impl Default for MapMetadata {
     }
 }
 
+/// Permanent identity of a piece in both Build and a match. Keep UUIDs
+/// written by Build. For a named piece use the first 16 bytes of its digest,
+/// as Build did before matches also kept the identity. A UUID in another
+/// spelling than Build's is such a name, so it never shares an identity.
+#[must_use]
+pub fn placement_id(name: &str) -> uuid::Uuid {
+    match name.parse::<uuid::Uuid>() {
+        Ok(id) if id.to_string() == name => id,
+        _ => {
+            let mut bytes = [0; 16];
+            bytes.copy_from_slice(&blake3::hash(name.as_bytes()).as_bytes()[..16]);
+            uuid::Uuid::from_bytes(bytes)
+        }
+    }
+}
+
+impl Placement {
+    /// Resolve a placement exactly as Build restores it from the pinned pack.
+    pub(crate) fn pose(
+        &self,
+        model: &atoll_pack::compiler::FurnitureModel,
+    ) -> Option<([i32; 3], f64)> {
+        if self.position.dimension != "minecraft:overworld"
+            || model.shape.item != Some(self.item)
+            || model.shape.model.hash.to_string() != self.revision.to_string()
+        {
+            return None;
+        }
+        atoll_model::rig::FurniturePose {
+            shape: &model.shape,
+            java: model.java,
+        }
+        .resolve(self.position.xyz, self.transform)
+    }
+}
+
 impl MapMetadata {
+    /// The server uses the first neutral start as the shared spawn, then
+    /// rotates new arrivals through all neutral starts in the same key order.
+    pub(crate) fn check_lobby_starts(&self, diameter: u32) -> crate::Result<()> {
+        let mut starts = self
+            .spawns
+            .values()
+            .filter(|s| s.is_lobby_start())
+            .peekable();
+        let first = starts
+            .peek()
+            .ok_or_else(|| crate::invalid("spawns", "the lobby needs a neutral player start"))?;
+        let spawn = first.position.xyz.map(|value| value.floor() as i32);
+        let border = LobbyBorder::new(spawn, diameter).ok_or_else(|| {
+            crate::invalid("spawns", "lobby spawn or border outside overworld bounds")
+        })?;
+        if starts.any(|s| !border.admits(s.position.xyz)) {
+            return Err(crate::invalid(
+                "spawns",
+                "place every lobby start inside the border around the first start or increase server.lobby.border_diameter",
+            ));
+        }
+        Ok(())
+    }
+
     /// Start an unconfigured map with one player slot and no bounds.
     pub fn for_dimensions(ids: impl IntoIterator<Item = String>) -> Self {
         Self {
@@ -709,6 +788,47 @@ mod tests {
             }},
             "fields": {"winner": {"type": "objective", "value": "goal"}, "model": {"type": "placement", "value": "statue"}}
         })).unwrap()
+    }
+
+    #[test]
+    fn a_lobby_checks_all_neutral_starts_from_the_center_of_the_first_block() {
+        let mut map = arena();
+        let width = LobbyBorder::DEFAULT_DIAMETER;
+        assert!(map.check_lobby_starts(width).is_err());
+        let first = map.spawns.get_mut("east").unwrap();
+        first.team = None;
+        first.position.dimension = "minecraft:overworld".into();
+        first.position.xyz = [-0.1, 64., -1.9];
+        let last = map.spawns.get_mut("west").unwrap();
+        last.position.xyz = [299.9, 64., -1.9];
+        // Team spawns never receive lobby visitors.
+        map.check_lobby_starts(width).unwrap();
+        map.spawns.get_mut("west").unwrap().team = None;
+        assert!(map.check_lobby_starts(width).is_err());
+        map.check_lobby_starts(602).unwrap();
+        // The first block's center is (-0.5, -1.5), regardless of the
+        // fractions in the authored arrival.
+        map.spawns.get_mut("west").unwrap().position.xyz = [255.3, 64., -1.5];
+        assert!(map.check_lobby_starts(width).is_err());
+        map.spawns.get_mut("west").unwrap().position.xyz = [255.1, 64., -1.5];
+        map.check_lobby_starts(width).unwrap();
+    }
+
+    #[test]
+    fn every_spelling_of_a_placement_has_its_own_identity() {
+        let id = "67e55044-10b1-426f-9247-bb680e5fe0c8";
+        assert_eq!(placement_id(id).to_string(), id);
+        let names = [
+            id.to_owned(),
+            id.replace('-', ""),
+            id.to_uppercase(),
+            format!("{{{id}}}"),
+            format!("urn:uuid:{id}"),
+            "statue".into(),
+        ];
+        let ids: BTreeSet<_> = names.iter().map(|name| placement_id(name)).collect();
+        assert_eq!(ids.len(), names.len());
+        assert_eq!(placement_id("statue"), placement_id("statue"));
     }
 
     #[test]

@@ -6,7 +6,9 @@
 //! response or a crash never creates a second result. `game.results.list`
 //! reads them back.
 
-use std::collections::BTreeSet;
+pub(crate) mod starts;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, GroupId, Impact, InstanceId, NetworkId, NodeId, Timestamp};
@@ -133,6 +135,54 @@ impl GameRecord {
         format!("{instance}/{generation}/{game}/{digest}/{match_id}/{round}")
     }
 
+    /// Everybody whom the record names: identities, and the label of a winner
+    /// without one, which can be a player's name or a team.
+    pub fn people(&self) -> impl Iterator<Item = String> + '_ {
+        let ids = self.placements.iter().map(|p| p.player.clone());
+        let ids = ids.chain(self.stats.iter().map(|s| s.player.clone()));
+        let winner = match self.winner_player {
+            Some(id) => Some(id.to_string()),
+            None => self.winner.clone(),
+        };
+        ids.chain(winner)
+    }
+
+    /// Leave hidden people out of a copy for a reader. `hidden` has an entry
+    /// for each of [Self::people] who is hidden. Returns how many left.
+    pub fn conceal(&mut self, hidden: &BTreeMap<String, ConcealedPlayer>) -> u32 {
+        let found: BTreeMap<_, _> = self
+            .people()
+            .filter_map(|label| hidden.get(&label))
+            .map(|person| (person.player, person))
+            .collect();
+        let won = match self.winner_player {
+            Some(id) => found.contains_key(&id),
+            None => self
+                .winner
+                .as_ref()
+                .is_some_and(|label| hidden.contains_key(label)),
+        };
+        let summary = self.summary.to_ascii_lowercase();
+        let mentioned = |person: &&ConcealedPlayer| {
+            summary.contains(&person.player.to_string())
+                || person
+                    .names
+                    .iter()
+                    .any(|name| !name.is_empty() && summary.contains(&name.to_ascii_lowercase()))
+        };
+        if found.values().any(mentioned) {
+            self.summary.clear();
+        }
+        if won {
+            // Not a draw, so say that somebody won.
+            self.winner = Some("Hidden player".into());
+            self.winner_player = None;
+        }
+        self.placements.retain(|p| !hidden.contains_key(&p.player));
+        self.stats.retain(|s| !hidden.contains_key(&s.player));
+        u32::try_from(found.len()).unwrap_or(u32::MAX)
+    }
+
     /// Instance and generation that sealed the record, if the key names them
     /// and agrees with the record's other fields.
     fn origin(&self) -> Option<(InstanceId, u64)> {
@@ -167,7 +217,9 @@ impl GameRecord {
             !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
         };
         let player = |value: &str| value.len() == 36 && value.parse::<uuid::Uuid>().is_ok();
-        if !text(&self.key, 256)
+        if self.round == 0
+            || self.match_id == 0
+            || !text(&self.key, 256)
             || !text(&self.game, 64)
             || !text(&self.version, 64)
             || self.digest.len() != 64
@@ -217,6 +269,24 @@ pub struct StoredResult {
     pub recorded_at: Timestamp,
     /// The sealed record.
     pub record: GameRecord,
+    /// People of this round whom the reader may not see. Only in an answer,
+    /// never in the store.
+    #[serde(default, skip_serializing_if = "no_one")]
+    pub concealed: u32,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // The signature serde calls.
+fn no_one(count: &u32) -> bool {
+    *count == 0
+}
+
+/// Somebody whom staff have hidden from ordinary lists.
+#[derive(Clone, Debug)]
+pub struct ConcealedPlayer {
+    /// Game identity in places and statistics.
+    pub player: atoll_types::PlayerId,
+    /// Known names, because a game may name a player as the winner.
+    pub names: Vec<String>,
 }
 
 /// Submit sealed round records from an assignment of this node.
@@ -253,6 +323,9 @@ pub(crate) struct PendingResults {
 impl PendingResults {
     pub(crate) fn commit(&self, tx: &mut WriteTx) -> Result<(), ApiError> {
         let erasures = privacy::Fences::load(tx, self.network)?;
+        let original = crate::queues::load(tx, self.network)?;
+        let mut book = original.clone();
+        let mut changed = false;
         for row in &self.rows {
             if retired(tx, self.network, &row.record.key)? || erasures.expired(&row.record) {
                 continue;
@@ -260,45 +333,47 @@ impl PendingResults {
             let mut row = row.clone();
             erasures.scrub(self.network, &mut row.record);
             // Some(0) requires absence: a concurrent duplicate cannot overwrite.
-            match tx.put(
+            tx.put(
                 RESULTS,
                 &(self.network, row.record.key.clone()),
                 &row,
                 Some(0),
-            ) {
-                Ok(_) | Err(atoll_store::Error::Conflict { .. }) => {}
-                Err(error) => return Err(error.into()),
-            }
+            )?;
+            changed |= book.finish_game(&row);
+            starts::retire_queue(
+                tx,
+                (
+                    self.network,
+                    row.instance_id,
+                    row.generation,
+                    row.record.match_id,
+                ),
+            )?;
+        }
+        if changed {
+            // An early result can close the original wait before the first
+            // running heartbeat. Count it just as a successful start would.
+            let lobby = crate::queues::settings(tx, self.network)?.policy.lobby;
+            book.commit(tx, self.network, &original, lobby, Timestamp::now(), None)?;
         }
         Ok(())
     }
 }
 
-/// Whether a revision pins the record's build under the record's game name.
-/// Best values are selected by that name, so a node must not choose it.
-fn pinned(
-    store: &Store,
-    games: &[(String, BlobId)],
-    record: &GameRecord,
-) -> Result<bool, ApiError> {
-    /// The one field of the game host's manifest that control needs.
+fn pinned(store: &Store, manifest: BlobId, record: &GameRecord) -> Result<bool, ApiError> {
     #[derive(Deserialize)]
     struct Named {
         game: String,
+        version: String,
     }
-    for (_, manifest) in games.iter().filter(|(digest, _)| *digest == record.digest) {
-        // Not the record's fault: the node keeps it and tries again.
-        let bytes = store.blobs().get(*manifest).map_err(|_| {
-            ApiError::new(
-                ErrorCode::Unavailable,
-                "The pinned game manifest is unavailable",
-            )
-        })?;
-        if serde_json::from_slice::<Named>(&bytes).is_ok_and(|named| named.game == record.game) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let bytes = store.blobs().get(manifest).map_err(|_| {
+        ApiError::new(
+            ErrorCode::Unavailable,
+            "The pinned game manifest is unavailable",
+        )
+    })?;
+    Ok(serde_json::from_slice::<Named>(&bytes)
+        .is_ok_and(|named| named.game == record.game && named.version == record.version))
 }
 
 impl Change for ReportResults {
@@ -327,22 +402,6 @@ impl Change for ReportResults {
         if self.records.is_empty() || self.records.len() > RESULTS_PER_REPORT {
             return Err(invalid("records", "Report 1 to 32 records"));
         }
-        // Any revision counts: a file can wait on the node across an update.
-        let mut games: Vec<(String, BlobId)> = state
-            .desired
-            .templates
-            .get(&assignment.template_id)
-            .into_iter()
-            .flat_map(|template| template.revisions.values())
-            .filter_map(|manifest| Some((manifest.game?.to_string(), manifest.game_manifest?)))
-            .collect();
-        games.dedup();
-        if games.is_empty() {
-            return Err(invalid(
-                "instance_id",
-                "The template of this instance pins no game",
-            ));
-        }
         let mut keys = BTreeSet::new();
         let mut rows = Vec::new();
         let mut duplicates = 0;
@@ -369,12 +428,6 @@ impl Change for ReportResults {
                     "Report results of a known generation of the instance",
                 ));
             }
-            if !pinned(store, &games, record)? {
-                return Err(invalid(
-                    "records",
-                    "Report only results of a game the instance's template pins",
-                ));
-            }
             if !keys.insert(record.key.as_str()) {
                 return Err(invalid("records", "Report each key once"));
             }
@@ -385,14 +438,44 @@ impl Change for ReportResults {
                     "This network requires the time each game round was sealed",
                 ));
             }
-            if retired(tx, self.network_id, &record.key)?
-                || erasures.expired(record)
-                || tx
-                    .get(RESULTS, &(self.network_id, record.key.clone()))?
-                    .is_some()
-            {
+            if retired(tx, self.network_id, &record.key)? || erasures.expired(record) {
                 duplicates += 1;
                 continue;
+            }
+            let contributions = record.placements.len() + record.stats.len();
+            let mut record = record.clone();
+            erasures.scrub(self.network_id, &mut record);
+            if let Some(stored) = tx.get(RESULTS, &(self.network_id, record.key.clone()))? {
+                // Compare under today's privacy fences. Explicit erasure of
+                // any contributor also removed the stored winner text.
+                let mut previous = stored.value.record;
+                erasures.scrub(self.network_id, &mut previous);
+                if previous.winner.is_none()
+                    && record.placements.len() + record.stats.len() < contributions
+                {
+                    record.winner = None;
+                    record.winner_player = None;
+                }
+                if previous != record {
+                    return Err(invalid(
+                        "records",
+                        "This round already has a different result",
+                    ));
+                }
+                duplicates += 1;
+                continue;
+            }
+            let pin = starts::check(
+                tx,
+                (self.network_id, instance, generation, record.match_id),
+                self.node_id,
+                &record,
+            )?;
+            if !pinned(store, pin, &record)? {
+                return Err(invalid(
+                    "records",
+                    "Report the name and version of the assigned game",
+                ));
             }
             rows.push(StoredResult {
                 development: state.desired.group(assignment.group_id)?.kind
@@ -401,7 +484,8 @@ impl Change for ReportResults {
                 instance_id: self.instance_id,
                 generation,
                 recorded_at: now,
-                record: record.clone(),
+                record,
+                concealed: 0,
             });
         }
         let receipt = ResultsReceipt {
@@ -510,6 +594,22 @@ impl Query for ListGameBests {
     type Output = Vec<GameBest>;
 
     fn query(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<Self::Output, ApiError> {
+        let mut rows = self.ranking(tx, scope)?;
+        rows.truncate(Self::LIMIT);
+        Ok(rows)
+    }
+}
+
+impl ListGameBests {
+    /// Most players in one answer.
+    pub const LIMIT: usize = LISTED;
+
+    /// Every player with a total, best first.
+    pub fn ranking(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: Boundary,
+    ) -> Result<Vec<GameBest>, ApiError> {
         scope.network(self.network_id)?;
         let better = |value: i64, than: i64| match self.order {
             BestOrder::Lowest => value < than,
@@ -526,9 +626,9 @@ impl Query for ListGameBests {
             {
                 return Ok(());
             }
-            let mut totals = std::collections::BTreeMap::<&str, i64>::new();
+            let mut totals = std::collections::BTreeMap::<String, i64>::new();
             for stat in row.record.stats.iter().filter(|s| s.stat == self.stat) {
-                let total = totals.entry(&stat.player).or_default();
+                let total = totals.entry(stat.player.to_ascii_lowercase()).or_default();
                 *total = total.saturating_add(stat.delta);
             }
             for (player, value) in totals {
@@ -538,12 +638,12 @@ impl Query for ListGameBests {
                     key: row.record.key.clone(),
                     recorded_at: row.recorded_at,
                 };
-                match best.get(player) {
+                match best.get(&player) {
                     Some(held)
                         if !better(value, held.value)
                             && !(value == held.value && row.recorded_at < held.recorded_at) => {}
                     _ => {
-                        best.insert(player.to_owned(), candidate);
+                        best.insert(player, candidate);
                     }
                 }
             }
@@ -559,7 +659,6 @@ impl Query for ListGameBests {
             .then_with(|| a.recorded_at.cmp(&b.recorded_at))
             .then_with(|| a.player.cmp(&b.player))
         });
-        rows.truncate(LISTED);
         Ok(rows)
     }
 }
@@ -576,7 +675,12 @@ pub mod privacy {
     use super::{GameRecord, RESULTS, RETIRED};
 
     /// All tables that hold players of game rounds.
-    pub const TABLES: &[&str] = &[RESULTS.name, RETIRED.name, ERASURES.name];
+    pub const TABLES: &[&str] = &[
+        RESULTS.name,
+        RETIRED.name,
+        ERASURES.name,
+        super::starts::TABLE,
+    ];
 
     const ERASURES: Table<NetworkId, Fences> = Table::new("control.round_erasures", 1);
 
@@ -589,7 +693,7 @@ pub mod privacy {
         floor: Option<Timestamp>,
     }
 
-    fn identity(network: NetworkId, player: PlayerId) -> BlobId {
+    pub(super) fn identity(network: NetworkId, player: PlayerId) -> BlobId {
         BlobId::digest(format!("round/player/{network}/{player}").as_bytes())
     }
 
@@ -763,7 +867,7 @@ pub mod privacy {
 
     /// Whether any stored round names the player.
     pub fn discover(tx: &impl ReadTransaction, who: &Subject<'_>) -> Result<bool, ApiError> {
-        let mut found = false;
+        let mut found = super::starts::contains(tx, who.network, who.player)?;
         tx.visit(RESULTS, |(network, _), row| {
             found |= network == who.network && who.mentioned(&row.value.record);
             Ok(())
@@ -795,7 +899,7 @@ pub mod privacy {
 
     /// Number of rounds past their configured lifetime.
     pub fn expired(tx: &impl ReadTransaction, cutoff: Timestamp) -> Result<usize, ApiError> {
-        let mut count = 0;
+        let mut count = super::starts::expired(tx, cutoff)?.len();
         tx.visit(RESULTS, |_, row| {
             count +=
                 usize::from(row.value.record.sealed_at.unwrap_or(row.value.recorded_at) <= cutoff);
@@ -827,7 +931,7 @@ pub mod privacy {
             )?;
             tx.delete(RESULTS, key, Some(*version))?;
         }
-        let mut count = expired.len();
+        let mut count = expired.len() + super::starts::retain(tx, cutoff)?;
         for (network, mut row) in tx.scan(ERASURES)? {
             let pruned = row.value.prune(cutoff);
             if pruned > 0 {
@@ -848,6 +952,7 @@ pub mod privacy {
     ) -> Result<(), ApiError> {
         let mut fences = Fences::load(tx, network)?;
         fences.remember(selectors, at);
+        super::starts::erase(tx, network, selectors)?;
         tx.put(ERASURES, &network, &fences, None)?;
         let mut rows = Vec::new();
         tx.visit(RESULTS, |key, mut row| {
@@ -878,6 +983,7 @@ pub mod privacy {
     pub fn erase(tx: &mut WriteTx, who: &Subject<'_>, now: Timestamp) -> Result<(), ApiError> {
         let mut fences = Fences::load(tx, who.network)?;
         fences.remember(&who.selectors(), now);
+        super::starts::erase(tx, who.network, &who.selectors())?;
         tx.put(ERASURES, &who.network, &fences, None)?;
         let mut rows = Vec::new();
         tx.visit(RESULTS, |key, mut row| {
@@ -927,6 +1033,7 @@ mod tests {
                     delta: 9,
                 }],
             },
+            concealed: 0,
         }
     }
 

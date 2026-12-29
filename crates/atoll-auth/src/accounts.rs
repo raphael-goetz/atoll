@@ -1,5 +1,6 @@
 //! Store the directory separately from passwords so reads can never serialize a hash.
 
+pub(crate) mod passwords;
 pub(crate) mod privacy;
 
 use atoll_ops::{
@@ -63,6 +64,7 @@ fn create(
     display_name: &str,
     hash: &str,
     assignments: Vec<Assignment>,
+    temporary: Option<passwords::Temporary>,
 ) -> Result<AccountId, ApiError> {
     let id = AccountId::generate();
     let account = Account {
@@ -73,6 +75,8 @@ fn create(
         created_at: Timestamp::now(),
         last_login: None,
         assignments,
+        password_expires_at: temporary.map(|password| password.until),
+        password_made_by: temporary.map(|password| password.maker),
     };
     tx.put(HANDLES, &account.handle, &id, Some(0))?;
     tx.put(ACCOUNTS, &id, &account, Some(0))?;
@@ -84,6 +88,22 @@ fn create(
 }
 
 impl Authenticator {
+    /// Return only the authenticated staff member's own sign-in name.
+    /// Delegated credentials do not inherit their issuer's identity.
+    pub fn session_handle(
+        &self,
+        principal: &atoll_ops::Principal,
+    ) -> Result<Option<String>, ApiError> {
+        if principal.kind() != PrincipalKind::Staff {
+            return Ok(None);
+        }
+        let id = principal.id.parse::<AccountId>().map_err(|_| forbidden())?;
+        let row = self.store.read(|tx| tx.get(ACCOUNTS, &id))?;
+        Ok(row
+            .filter(|account| account.value.state == AccountState::Active)
+            .map(|account| account.value.handle))
+    }
+
     /// Check the local bootstrap marker without disclosing any account details.
     pub fn owner_exists(&self) -> Result<bool, ApiError> {
         Ok(self.bootstrap_owner()?.is_some())
@@ -120,7 +140,7 @@ impl Authenticator {
                     role: "owner".into(),
                     scope: None,
                 }];
-                let id = create(tx, handle, display_name, &hash, assignments)?;
+                let id = create(tx, handle, display_name, &hash, assignments, None)?;
                 tx.put(OWNER, &(), &id, Some(0))?;
                 record_exchange(
                     tx,
@@ -178,6 +198,7 @@ impl Change<CreateAccount> for Service {
             &input.display_name,
             &ctx.service::<PreparedPassword>()?.0,
             Vec::new(),
+            Some(passwords::Temporary::new(ctx)?),
         )
     }
 
@@ -372,6 +393,9 @@ impl Change<AssignRole> for Service {
         let grant = assignment(input);
         if target.value.assignments.contains(&grant) != input.remove {
             return Err(conflict("Assignment already in requested state"));
+        }
+        if !input.remove {
+            passwords::check_maker(state, &target.value, &role, input.scope.as_ref())?;
         }
         let mut result = preview(
             input.account_id,

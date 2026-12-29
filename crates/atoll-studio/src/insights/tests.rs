@@ -5,7 +5,7 @@ use atoll_auth::{Authenticator, players::Subject};
 use atoll_store::{Storage, Store};
 use atoll_types::{
     AccountId, InstanceId,
-    insights::{DailyPlayers, PlayerPoint, Timing},
+    insights::{Coverage, DailyPlayers, PlayerPoint, Timing},
     players::{Destination, PlayerRef, Profile},
 };
 use dioxus_history::{History, MemoryHistory};
@@ -15,6 +15,15 @@ use crate::{
     App,
     route_tests::{interact, member, open, sample_network, serve_raw, settle},
 };
+
+fn render_activity(data: &Activity, period: Period, numbers: bool) -> String {
+    dioxus::ssr::render_element(rsx! {
+        p { "{board::summary(data)}" }
+        {board::activity(data, period, numbers)}
+        if numbers { {board::notes(data, period)} }
+        {board::team(Some(data), None, period)}
+    })
+}
 
 #[test]
 fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
@@ -62,43 +71,54 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
         },
         resolution: Timing::default(),
     };
-    let html = dioxus::ssr::render_element(board::activity(&data, PERIODS[1], false));
+    let html = render_activity(&data, PERIODS[1], true);
     for label in [
-        "Players over time · 7 days · Daily · players",
-        "aria-label=\"Players over time by time in UTC\"",
-        "02 Feb UTC · Peak online 47 players · Unique players (estimate) 88 players",
-        "View data",
-        "<table",
+        "<h2>When do people play?</h2>",
+        "When do people play? · Daily for 7 days · players",
+        "When do people play? by time in UTC",
+        "02 Feb UTC · Peak players 47 players · Unique players (estimate) 88 players",
         "Time (UTC)",
         "01 Feb",
         ">93</td>",
         ">153</td>",
         ">47</td>",
         ">88</td>",
-        "Admitted tickets",
-        "Abandoned tickets",
+        "42 players are online, down from a peak of 93.",
+        "How long do they wait?",
+        "19 got in. Half immediately, nine in ten within 2 minutes 10 seconds. 7 left while waiting.",
+        "How quickly does support help?",
+        "First reply",
+        "Conversation closed",
+        "How the team is doing",
+        "Median",
         "90th percentile",
-        ">0s<",
-        "2m 10s",
-        "2h 0m",
-        "1m 1s",
+        ">0s</td>",
+        ">130s</td>",
+        "1 minute 1 second",
         "No sample",
     ] {
         assert!(html.contains(label), "missing {label}");
     }
+    assert_eq!(html.matches("<table").count(), 3);
+    assert_eq!(html.matches(">0s</td>").count(), 1);
+    assert!(html.contains(">19</td>") && html.contains(">6</td>"));
     assert!(!html.contains("View unresolved cases"));
+    data.queue.samples = 9;
+    data.queue.median_seconds = Some(90);
+    data.queue.p90_seconds = Some(180);
     data.players[0].start = "2026-02-01T23:00:00Z".parse().unwrap();
-    let html = dioxus::ssr::render_element(board::activity(&data, PERIODS[0], true));
+    let html = render_activity(&data, PERIODS[0], true);
     for label in [
         "01 Feb 23:00",
         "02 Feb 00:00",
-        "24 hours · Hourly · players",
-        "Estimate since midnight UTC",
-        "View unresolved cases",
+        "Hourly for 24 hours",
+        "9 got in. Half within 1 minute 30 seconds, nine in ten within 3 minutes.",
+        "About 88 players since midnight UTC",
     ] {
         assert!(html.contains(label), "missing {label}");
     }
     assert!(!html.contains("Unique players (estimate)"));
+    assert!(!html.contains("trends-track"));
     let limited = Coverage {
         requested_from: "2025-11-05T00:00:00Z".parse().unwrap(),
         ..data.coverage
@@ -107,15 +127,54 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
         coverage: limited,
         counts: Default::default(),
     };
-    let html = dioxus::ssr::render_element(board::oversight(&review, PERIODS[3]));
-    assert!(html.contains("Entire network · Since 2026-02-01 00:00:00 UTC"));
-    assert!(html.contains("selected range (90 days) starts before available data"));
-    assert!(html.contains("Counting since 2026-02-01"));
+    let html = dioxus::ssr::render_element(board::team(None, Some(&review), PERIODS[3]));
+    assert!(html.contains("Entire network · 90 days"));
+    assert!(html.contains("Counting began ") && !html.contains("Only part of the last"));
+    assert!(html.contains("No appeals decided") && !html.contains("Show the numbers"));
     data.players.clear();
     data.unique.clear();
-    let html = dioxus::ssr::render_element(board::activity(&data, PERIODS[0], false));
-    assert!(html.contains("No player activity in 24 hours"));
-    assert!(!html.contains("role=\"slider\""));
+    data.queue = Timing::default();
+    data.first_reply = Timing::default();
+    let html = render_activity(&data, PERIODS[0], true);
+    assert!(html.contains("No player activity in this period"));
+    assert!(html.contains("<h2>When do people play?</h2>"));
+    assert!(html.contains("7 left while waiting"));
+    assert!(!html.contains("role=\"slider\"") && !html.contains("<table"));
+    assert!(!html.contains("How quickly does support help?"));
+    assert!(!html.contains("midnight UTC") && !html.contains("No sample"));
+    data.queue = Timing {
+        samples: 1,
+        median_seconds: Some(0),
+        p90_seconds: Some(0),
+    };
+    let html = render_activity(&data, PERIODS[0], true);
+    assert!(!html.contains("NaN") && !html.contains("No sample"));
+    assert_eq!(html.matches(">0s</td>").count(), 2);
+}
+
+#[test]
+fn refresh_keeps_only_the_selected_range_and_server_until_access_is_lost() {
+    let source = (Range::Hours24, None);
+    let mut data = None;
+    let failed = || Err(ApiError::new(ErrorCode::Unavailable, "Retry later"));
+    update(&mut data, source, Ok(7));
+    update(&mut data, source, failed());
+    let last = &data.as_ref().unwrap().1;
+    assert_eq!(last.value, Some(7));
+    assert!(last.stale_since().is_some());
+    let filtered = (Range::Hours24, Some(GroupId::generate()));
+    update(&mut data, filtered, failed());
+    assert!(data.as_ref().unwrap().1.value.is_none());
+    update(&mut data, filtered, Ok(4));
+    update(&mut data, (Range::Days7, filtered.1), failed());
+    assert!(data.as_ref().unwrap().1.value.is_none());
+    update(&mut data, source, Ok(8));
+    update(
+        &mut data,
+        source,
+        Err(ApiError::new(ErrorCode::Forbidden, "Access removed")),
+    );
+    assert!(data.unwrap().1.value.is_none());
 }
 
 #[test]
@@ -125,6 +184,7 @@ fn a_retired_group_remains_selectable_without_its_name() {
         &[Group {
             id: active,
             name: "Harbor".into(),
+            kind: "lobby".into(),
         }],
         &[active, retired],
         Some(retired),
@@ -132,15 +192,24 @@ fn a_retired_group_remains_selectable_without_its_name() {
     assert_eq!(choices.len(), 3);
     assert_eq!(choices[0].label, "Entire network");
     assert!(choices.contains(&Choice::new(active.to_string(), "Harbor")));
-    assert!(choices.contains(&Choice::new(retired.to_string(), retired.to_string())));
+    assert!(choices.iter().any(|choice| choice.id == retired.to_string()
+        && choice.label.starts_with("Server ")
+        && !choice.label.contains(&retired.to_string())));
 }
 
 #[tokio::test]
-async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_activity() {
+async fn a_single_numbers_control_is_independent_of_team_access_and_cases_stay_in_the_inbox() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
     let (owner, server, base, _) = serve_raw(&store, Limits::default()).await;
+    open(
+        &owner,
+        "/insights",
+        &["Choose a network to see when people play."],
+    )
+    .await;
     let network = sample_network(&owner, &store).await;
+    open(&owner, "/insights", &["When do people play?", "lagoon"]).await;
     let supporter = member(&owner, &store, &base, network, "supporter").await;
     let groups = control::list::<Group>(
         &owner
@@ -187,12 +256,6 @@ async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_act
         .unwrap()
         .to_string();
 
-    open(
-        &owner,
-        "/insights",
-        &["Select a network to see its insights."],
-    )
-    .await;
     let path = format!("/insights?network={network}");
     let other = NetworkId::generate();
     assert_eq!(
@@ -209,107 +272,61 @@ async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_act
     };
     let mut staff = mount(supporter);
     let html = settle(&mut staff, "staff activity", |html| {
-        html.contains("Queue waits · Since") && html.contains("Players over time")
+        html.contains("Counting began") && html.contains("When do people play?")
     })
     .await;
-    assert!(html.contains("Unresolved cases now"));
+    assert!(!html.contains("Unresolved cases now"));
     assert!(!html.contains("View unresolved cases") && !html.contains("Appeal outcomes"));
     assert!(!html.contains(&id));
     drop(staff);
 
     let mut dom = mount(owner);
     let html = settle(&mut dom, "the owner’s dashboard", |html| {
-        html.contains("View unresolved cases")
+        html.contains("How the team is doing")
+            && html.contains("Show the numbers")
             && html.contains("Appeal outcomes")
-            && html.contains("harbor")
+            && html.contains("insights-group-trigger")
     })
     .await;
     assert!(
         !html.contains(&id),
         "no case is requested on opening the page"
     );
+    assert_eq!(html.matches(">Show the numbers<").count(), 1);
+    assert!(!html.contains("insights-cases") && !html.contains("Unresolved cases now"));
+    interact(&mut dom, "insights-numbers", None);
+    settle(&mut dom, "all activity tables", |html| {
+        html.contains("Hide the numbers") && html.contains("Last updated")
+    })
+    .await;
     for p in &PERIODS[1..] {
         interact(&mut dom, &format!("insights-range-option-{}", p.id), None);
         settle(&mut dom, p.label, |html| {
-            html.contains("Queue waits · Since")
-                && html.contains("Entire network · Since")
-                && html
-                    .matches(&format!(
-                        "selected range ({}) starts before available data",
-                        p.label
-                    ))
-                    .count()
-                    == 2
+            html.contains("When do people play?")
+                && html.contains(&format!("Entire network · {}", p.label))
+                && html.contains("Counting began")
+                && html.contains("Hide the numbers")
         })
         .await;
     }
-    interact(&mut dom, "insights-cases", None);
-    let html = settle(&mut dom, "the scoped case link", |html| html.contains(&id)).await;
-    assert!(
-        html.contains(&format!("/support?network={network}"))
-            && html.contains(&format!("case={id}"))
-    );
+    let html = dioxus::ssr::render(&dom);
     for private in ["Private statement", "Guest41", &subject.to_string()] {
         assert!(!html.contains(private));
     }
-    interact(&mut dom, "insights-cases", None);
-    assert!(!dioxus::ssr::render(&dom).contains(&id));
-    interact(&mut dom, "insights-group", Some(&groups[0].id.to_string()));
+    assert!(!html.contains(&id));
+    interact(&mut dom, "insights-group-trigger", None);
+    let menu = settle(&mut dom, "server choices", |html| {
+        html.contains("insights-group-menu-item-1")
+    })
+    .await;
+    assert!(menu.contains(&groups[0].name) && !menu.contains(">Refresh<"));
+    interact(&mut dom, "insights-group-menu-item-1", None);
     let html = settle(&mut dom, "the empty server group", |html| {
-        html.contains("No player activity since")
+        html.contains("No player activity in this period")
+            && html.contains(&format!("Players and wait times for {}", groups[0].name))
     })
     .await;
-    assert!(html.contains("View unresolved cases") && html.contains("Appeal outcomes"));
-    server.abort();
-}
-
-#[tokio::test]
-async fn insights_loads_all_open_cases_across_api_pages() {
-    let tmp = tempfile::tempdir().unwrap();
-    let store = Store::open(tmp.path()).unwrap();
-    let (owner, server, _, _) = serve_raw(
-        &store,
-        Limits {
-            page_size: 25,
-            ..Limits::default()
-        },
-    )
-    .await;
-    let network = sample_network(&owner, &store).await;
-    store
-        .write(|tx| {
-            let staff = AccountId::generate();
-            for _ in 0..101 {
-                atoll_moderation::cases::open(
-                    tx,
-                    network,
-                    staff,
-                    PlayerRef::generate(),
-                    "Private report".into(),
-                    &[],
-                    Timestamp::now(),
-                )?;
-            }
-            Ok(())
-        })
-        .unwrap();
-    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
-        "/insights?network={network}"
-    )));
-    let mut dom = VirtualDom::new(App)
-        .with_root_context(history)
-        .with_root_context(owner);
-    dom.rebuild_in_place();
-    settle(&mut dom, "the case disclosure", |html| {
-        html.contains("View unresolved cases")
-    })
-    .await;
-    interact(&mut dom, "insights-cases", None);
-    let html = settle(&mut dom, "all 101 cases in the paged table", |html| {
-        html.contains("1–25 of 101")
-    })
-    .await;
-    assert!(!html.contains("Private report"));
+    assert!(html.contains("Hide the numbers") && html.contains("Appeal outcomes"));
     server.abort();
 }
 
@@ -346,10 +363,11 @@ async fn insights_case_reader_without_assist_gets_the_audited_timeline_only() {
     dom.rebuild_in_place();
     let html = settle(&mut dom, "the case timeline without assist", |html| {
         html.contains("Case statement")
+            && html.contains("Preserved evidence requires separate access")
     })
     .await;
     assert!(
-        html.contains("Case timeline")
+        html.contains("Reported by ")
             && html.contains("Preserved evidence requires separate access")
     );
     assert!(

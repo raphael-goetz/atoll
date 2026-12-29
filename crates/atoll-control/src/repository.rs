@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use atoll_store::{BlobId, ReadTransaction, Store, Table, WriteTransaction, WriteTx};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, GroupId, Impact, InstanceId, NetworkId, NodeId, Timestamp, TokenId};
 use schemars::JsonSchema;
 use serde::{Serialize, de::DeserializeOwned};
@@ -122,6 +122,29 @@ pub trait Change: DeserializeOwned + JsonSchema + Send + 'static {
     /// errors with the input until preview so a saved receipt can replay.
     fn prepare_apply(&self, _store: &Store, _scope: Boundary) {}
 
+    /// Resolve possible lobby starts on a read snapshot. Only the immutable
+    /// lighting result survives this preview. A retry receipt takes precedence
+    /// over any error, and the writer rechecks placement and every selector.
+    fn prepare_maps(&self, store: &Store, scope: Boundary) {
+        let _ = store.read(|tx| {
+            self.preview(tx, store, scope, Timestamp::now())?;
+            Ok(())
+        });
+    }
+
+    /// Preview a controller publication with its serving group identified.
+    /// Only the content follower supplies this context. It is never a request field.
+    fn preview_follow(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+        now: Timestamp,
+        _step: &crate::FollowStep,
+    ) -> Result<Prepared<Self::Output>, ApiError> {
+        self.preview(tx, store, scope, now)
+    }
+
     /// Names granted by publishing a revision or binding one to a service.
     /// Scaling and restarting an existing binding do not change its grants.
     /// Check the boundary before reading any state: this runs before
@@ -180,6 +203,14 @@ pub struct Prepared<T> {
 }
 
 impl<T> Prepared<T> {
+    // Only the automatic controller can accept a partial batch of starts.
+    // Keep every other conflict on the normal all-or-nothing commit path.
+    pub(crate) fn defer_placement_shortage(&mut self) -> Option<ApiError> {
+        self.snapshot
+            .blocked
+            .take_if(|error| crate::is_placement_shortage(error))
+    }
+
     /// Before committing a writer drain, check all required names against
     /// the secret store in the same transaction as the placement decision.
     pub fn check_writer_secrets(
@@ -216,10 +247,8 @@ impl<T> Prepared<T> {
 
 impl<T: Clone> Prepared<T> {
     pub(crate) fn changes_desired_state(&self) -> Result<bool, ApiError> {
-        if self.snapshot.blocked {
-            return Err(conflict(
-                "Placement blocked. Review budget and node availability",
-            ));
+        if let Some(error) = &self.snapshot.blocked {
+            return Err(error.clone());
         }
         Ok(self.snapshot.dirty)
     }
@@ -242,7 +271,9 @@ impl<T: Clone> Prepared<T> {
                 .get(NETWORKS, &())?
                 .map(|row| row.value)
                 .unwrap_or_default();
-            atoll_store::insights::start(tx, network.id, Timestamp::now())?;
+            if s.desired_version == 0 {
+                atoll_store::insights::start(tx, network.id, Timestamp::now())?;
+            }
             index.insert(network.id, network.clone());
             tx.put(NETWORKS, &(), &index, Some(version))?;
         }
@@ -269,6 +300,7 @@ impl<T: Clone> Prepared<T> {
         }
         if let Some(sample) = &self.sample {
             crate::scaling::record_idle(tx, sample, &s.desired)?;
+            crate::results::starts::reload(tx, &s.desired, sample)?;
             sample.commit(tx)?;
         }
         if let Some(routing) = &self.routing {
@@ -284,6 +316,7 @@ impl<T: Clone> Prepared<T> {
             scaling.commit(tx, network.id)?;
         }
         if let Some(console) = &self.console {
+            console.record_game(tx, &s.desired)?;
             console.commit(tx)?;
         }
         if let Some(results) = &self.results {
@@ -299,7 +332,7 @@ pub(crate) struct Snapshot {
     pub desired: Desired,
     pub observed: Observed,
     pub dirty: bool,
-    pub blocked: bool,
+    pub blocked: Option<ApiError>,
     // A rollout step addresses one group and one target revision.
     pub writer_grant: Option<crate::SecretGrant>,
     desired_version: u64,
@@ -315,7 +348,7 @@ impl Snapshot {
             desired: Desired::new(network),
             observed: Observed::new(),
             dirty: true,
-            blocked: false,
+            blocked: None,
             writer_grant: None,
             desired_version: 0,
             observed_version: 0,
@@ -339,7 +372,7 @@ impl Snapshot {
             desired,
             observed,
             dirty: false,
-            blocked: false,
+            blocked: None,
             writer_grant: None,
             desired_version: row.version,
             observed_version,
@@ -367,6 +400,18 @@ impl Snapshot {
         Ok(state)
     }
 
+    // ListNetworks reads a copy of the budget. Update it atomically with
+    // desired state and bind the plan to the index revision we read.
+    pub(crate) fn reindex_network(&mut self, tx: &impl ReadTransaction) -> Result<(), ApiError> {
+        let index = tx
+            .get(NETWORKS, &())?
+            .filter(|row| row.value.contains_key(&self.desired.network.id))
+            .ok_or_else(|| missing("Unknown network"))?;
+        self.index_version = Some(index.version);
+        self.dirty = true;
+        Ok(())
+    }
+
     pub(crate) fn generation(&self) -> Result<u64, ApiError> {
         self.desired_version
             .checked_add(self.observed_version)
@@ -376,6 +421,22 @@ impl Snapshot {
     pub(crate) fn record(&mut self, id: InstanceId, transition: Transition) {
         self.observed.insert(id, transition.clone());
         self.pending.entry(id).or_default().push(transition);
+    }
+
+    pub(crate) fn hide_placement_details(&mut self) {
+        if let Some(error) = &mut self.blocked {
+            crate::hide_placement_details(&mut error.message);
+        }
+    }
+
+    // A caller can retain a mutation receipt after losing network.read.
+    // Leave the full placement diagnosis to group.get and group.list.
+    pub(crate) fn prepare_group(
+        self,
+        output: crate::Group,
+        impact: Impact,
+    ) -> Prepared<crate::Group> {
+        self.prepare(output.without_placement_details(), impact)
     }
 
     pub(crate) fn prepare<T>(self, output: T, mut impact: Impact) -> Prepared<T> {

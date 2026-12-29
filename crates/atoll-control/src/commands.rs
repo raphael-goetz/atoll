@@ -1,4 +1,4 @@
-use atoll_store::{BlobId, ReadTransaction, Storage, Store};
+use atoll_store::{BlobId, ReadTransaction, Store};
 use atoll_types::{
     ApiError, GroupId, Impact, InstanceId, NetworkId, NodeId, TemplateId, Timestamp, TokenId,
 };
@@ -11,7 +11,7 @@ use crate::{
     Intent, Manifest, Network, Node, Override, Phase, Policy, PortRange, Prepared, Reconciliation,
     Resources, Revision, RuntimeOutcome, RuntimePhase, Template, Transition, WorldPolicy, child_id,
     conflict, forbidden, invalid, missing,
-    planner::simulate,
+    planner::{reserved, simulate},
     repository::{NETWORKS, Snapshot},
 };
 
@@ -38,6 +38,34 @@ fn limits(total: Resources, headroom: Resources) -> Result<(), ApiError> {
         ));
     }
     Ok(())
+}
+
+fn resize_limits(
+    s: &Snapshot,
+    node: Option<NodeId>,
+    total: Resources,
+    headroom: Resources,
+) -> Result<(), ApiError> {
+    let (cpu, memory) = reserved(&s.desired, &s.observed, node)?;
+    // Even an empty host must leave positive resources after headroom.
+    let cpu = cpu.max(1) + u64::from(headroom.cpu_millis);
+    let memory = memory.max(1) + u64::from(headroom.memory_mib);
+    if cpu <= u64::from(total.cpu_millis) && memory <= u64::from(total.memory_mib) {
+        return Ok(());
+    }
+    let target = if node.is_some() {
+        "node capacity"
+    } else {
+        "network budget"
+    };
+    let minimum = format!(
+        "Current reservations and headroom require a {target} of at least {cpu} thousandths of a CPU and {memory} MiB of memory."
+    );
+    if let Err(mut error) = limits(total, headroom) {
+        error.message = format!("{}. {minimum}", error.message);
+        return Err(error);
+    }
+    Err(ApiError::new(atoll_types::ErrorCode::Conflict, minimum))
 }
 
 fn port_ranges(ports: &[PortRange]) -> Result<Vec<PortRange>, ApiError> {
@@ -114,6 +142,49 @@ impl Change for CreateNetwork {
                 }),
             ),
         ))
+    }
+}
+
+/// Change the aggregate process budget without moving any servers.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetNetworkResources {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Network-wide ceiling, including headroom.
+    pub budget: Resources,
+    /// Reserved control and other service capacity.
+    pub headroom: Resources,
+}
+
+impl Change for SetNetworkResources {
+    type Output = Network;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        _: Timestamp,
+    ) -> Result<Prepared<Network>, ApiError> {
+        scope.network(self.network_id)?;
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        resize_limits(&s, None, self.budget, self.headroom)?;
+        let network = &mut s.desired.network;
+        let effects = impact(
+            self.network_id,
+            json!({
+                "before": {"budget": network.budget, "headroom": network.headroom},
+                "after": {"budget": self.budget, "headroom": self.headroom},
+            }),
+        );
+        if network.budget != self.budget || network.headroom != self.headroom {
+            network.budget = self.budget;
+            network.headroom = self.headroom;
+            s.reindex_network(tx)?;
+        }
+        let output = s.desired.network.clone();
+        Ok(s.prepare(output, effects))
     }
 }
 
@@ -328,6 +399,65 @@ impl Change for CordonNode {
     }
 }
 
+/// Change a host's scheduling limits without moving any servers.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetNodeResources {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Target host.
+    pub node_id: NodeId,
+    /// Total host capacity, including headroom.
+    pub capacity: Resources,
+    /// Reserved host resources.
+    pub headroom: Resources,
+}
+
+impl Change for SetNodeResources {
+    type Output = Node;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        _: Timestamp,
+    ) -> Result<Prepared<Node>, ApiError> {
+        scope.network(self.network_id)?;
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        resize_limits(&s, Some(self.node_id), self.capacity, self.headroom)?;
+        let node = s
+            .desired
+            .nodes
+            .get_mut(&self.node_id)
+            .ok_or_else(|| missing("Unknown node"))?;
+        let effects = impact(
+            self.node_id,
+            json!({
+                "before": {"capacity": node.capacity, "headroom": node.headroom},
+                "after": {"capacity": self.capacity, "headroom": self.headroom},
+            }),
+        );
+        s.dirty = node.capacity != self.capacity || node.headroom != self.headroom;
+        node.capacity = self.capacity;
+        node.headroom = self.headroom;
+        let output = node.clone();
+        Ok(s.prepare(output, effects))
+    }
+}
+
+fn held_ports(s: &Snapshot, node: NodeId) -> std::collections::BTreeSet<u16> {
+    let mut held = s.desired.stopped_writer_ports(&s.observed, node);
+    held.extend(
+        s.desired
+            .assignments
+            .values()
+            .filter(|a| a.node_id == node && !a.phase(&s.observed).terminal())
+            .map(|a| a.port),
+    );
+    held
+}
+
 /// Replace the port ranges a node may assign to game servers.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -353,13 +483,12 @@ impl Change for SetNodePorts {
         scope.network(self.network_id)?;
         let ports = port_ranges(&self.ports)?;
         let mut s = Snapshot::load(tx, self.network_id)?;
-        if s.desired.assignments.values().any(|a| {
-            a.node_id == self.node_id
-                && !a.phase(&s.observed).terminal()
-                && !ports.iter().any(|r| (r.first..=r.last).contains(&a.port))
-        }) {
+        if held_ports(&s, self.node_id)
+            .iter()
+            .any(|port| !ports.iter().any(|r| (r.first..=r.last).contains(port)))
+        {
             return Err(conflict(
-                "Keep the ports of running instances, or stop those instances first",
+                "Keep ports reserved by running servers and in-place upgrades",
             ));
         }
         let node = s
@@ -385,6 +514,13 @@ pub struct CreateTemplate {
     pub name: String,
 }
 
+impl CreateTemplate {
+    /// Stable identity used to plan a group before its first publication.
+    pub fn id_for(network: NetworkId, name: &str) -> TemplateId {
+        TemplateId::from_ulid(child_id(network.into_ulid().into(), "template", name).into())
+    }
+}
+
 impl Change for CreateTemplate {
     type Output = Template;
 
@@ -398,9 +534,7 @@ impl Change for CreateTemplate {
         scope.network(self.network_id)?;
         name(&self.name)?;
         let mut s = Snapshot::load(tx, self.network_id)?;
-        let id = TemplateId::from_ulid(
-            child_id(self.network_id.into_ulid().into(), "template", &self.name).into(),
-        );
+        let id = Self::id_for(self.network_id, &self.name);
         let template = Template {
             id,
             name: self.name.clone(),
@@ -430,6 +564,31 @@ pub struct PublishTemplate {
 impl Change for PublishTemplate {
     type Output = Revision;
 
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        if self.manifest.distro == "lobby" {
+            self.prepare_maps(store, scope);
+        }
+    }
+
+    fn preview_follow(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+        now: Timestamp,
+        step: &crate::FollowStep,
+    ) -> Result<Prepared<Revision>, ApiError> {
+        if scope != Boundary::Installation {
+            return Err(crate::forbidden());
+        }
+        if let Some((bound, project)) = step.map_publication(tx, store, self)? {
+            return bound
+                .preview(tx, store, project, now)
+                .map(|prepared| prepared.map(|output| output.template));
+        }
+        self.preview(tx, store, scope, now)
+    }
+
     fn component(&self) -> bool {
         self.manifest.game.is_some()
     }
@@ -447,20 +606,17 @@ impl Change for PublishTemplate {
         tx: &impl ReadTransaction,
         store: &Store,
         scope: Boundary,
-        _: Timestamp,
+        now: Timestamp,
     ) -> Result<Prepared<Revision>, ApiError> {
-        let (s, output, _) = self.publication(tx, store, scope)?;
-        // Previously supported opaque snapshots can still be pinned here.
-        // An Atoll manifest must go through review and the spawn readiness gate.
-        if let Some(id) = self.manifest.map {
-            let bytes = store.blobs().get(id).map_err(atoll_store::Error::from)?;
-            if serde_json::from_slice::<atoll_world::Manifest>(&bytes).is_ok() {
-                return Err(invalid(
-                    "manifest.map",
-                    "Use map.template.publish for a reviewed world",
-                ));
-            }
+        scope.network(self.network_id)?;
+        if self.manifest.distro == "lobby"
+            && let Some(bound) = crate::maps::published_lobby(tx, store, self)?
+        {
+            return bound
+                .preview(tx, store, Boundary::Network(self.network_id), now)
+                .map(|prepared| prepared.map(|output| output.template));
         }
+        let (s, output, _) = self.publication(tx, store, scope)?;
         let effects = impact(self.template_id, &output);
         Ok(s.prepare(output, effects))
     }
@@ -480,6 +636,7 @@ impl PublishTemplate {
             .templates
             .get_mut(&self.template_id)
             .ok_or_else(|| missing("Unknown template"))?;
+        crate::maps::reject_raw_map(&self.manifest)?;
         let runtime = self.manifest.validate_runtime(store, self.network_id)?;
         let revision = template.revisions.len() as u64 + 1;
         template.revisions.insert(revision, self.manifest.clone());
@@ -526,8 +683,130 @@ pub struct CreateGroup {
     pub follow: Option<String>,
 }
 
+impl CreateGroup {
+    /// Stable route ID for a planned group, before its template exists.
+    pub fn id_for(network: NetworkId, name: &str) -> GroupId {
+        GroupId::from_ulid(child_id(network.into_ulid().into(), "group", name).into())
+    }
+
+    fn proposed(&self, manifest: &Manifest) -> Group {
+        Group {
+            id: Self::id_for(self.network_id, &self.name),
+            name: self.name.clone(),
+            environment: self.environment.clone(),
+            kind: self.kind,
+            template_id: self.template_id,
+            revision: self.revision,
+            capacity: self
+                .capacity
+                .clone()
+                .unwrap_or_else(|| manifest.capacity.clone()),
+            policy: self.policy.unwrap_or_else(|| Policy::for_kind(self.kind)),
+            dev_idle_seconds: self.dev_idle_seconds,
+            counter: None,
+            placement: self.placement.clone(),
+            canary: None,
+            content: None,
+            rollout: None,
+            manual: None,
+        }
+    }
+
+    /// Simulate a launch against the current inventory, including the first
+    /// cold start or the extra replica needed while the old build serves.
+    /// The proposed revision exists only in this private planning snapshot.
+    pub fn arena_placement(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: Boundary,
+        now: Timestamp,
+        manifest: Manifest,
+    ) -> Result<ArenaPlacement, ApiError> {
+        scope.network(self.network_id)?;
+        name(&self.name)?;
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        let proposed = self.proposed(&manifest);
+        let id = proposed.id;
+        let policy = proposed.policy;
+        let group = s.desired.groups.entry(id).or_insert(proposed);
+        if self.kind != GroupKind::Arena
+            || group.kind != GroupKind::Arena
+            || group.environment != self.environment
+            || group.template_id != self.template_id
+        {
+            return Err(conflict("Check the arena group and its environment"));
+        }
+        group.revision = self.revision;
+        group.policy = policy;
+        let template = s
+            .desired
+            .templates
+            .entry(self.template_id)
+            .or_insert_with(|| Template {
+                id: self.template_id,
+                name: self.name.clone(),
+                revisions: Default::default(),
+            });
+        if self.revision != template.revisions.len() as u64 + 1 {
+            return Err(conflict("Check the next arena template revision"));
+        }
+        template.revisions.insert(self.revision, manifest);
+        let target = crate::scaling::current_target(tx, &s, s.desired.group(id)?, now)?;
+        let active = s
+            .desired
+            .assignments
+            .values()
+            .filter(|a| a.group_id == id && !a.phase(&s.observed).terminal());
+        let constraints = crate::planner::Constraints {
+            target: target.max(active.clone().count() as u32 + 1),
+            ready: active
+                .filter(|a| a.intent == Intent::Run && a.phase(&s.observed) == Phase::Ready)
+                .map(|a| a.id)
+                .collect(),
+            ..Default::default()
+        };
+        let startup = simulate(
+            &s.desired,
+            &s.observed,
+            id,
+            now,
+            None,
+            Some(&constraints),
+            |node_id| {
+                crate::NodeHealth {
+                    network_id: self.network_id,
+                    node_id,
+                }
+                .latest_sample(tx)
+            },
+        )?;
+        Ok(ArenaPlacement { target, startup })
+    }
+}
+
+/// Effective demand and the placement needed to open one arena revision.
+pub struct ArenaPlacement {
+    /// Steady demand, including the group's ready buffer and waiting players.
+    pub target: u32,
+    /// Simulation including overlapping or first on-demand starts.
+    pub startup: Reconciliation,
+}
+
+impl ArenaPlacement {
+    /// A zero-demand group with no serving replicas can remain asleep.
+    pub fn sleeping(&self) -> bool {
+        self.target == 0 && self.startup.before.replicas == 0
+    }
+}
+
 impl Change for CreateGroup {
     type Output = Group;
+
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        if self.kind == GroupKind::Lobby {
+            self.prepare_maps(store, scope);
+        }
+    }
 
     fn secret_grants(
         &self,
@@ -553,30 +832,9 @@ impl Change for CreateGroup {
         scope.network(self.network_id)?;
         name(&self.name)?;
         let mut s = Snapshot::load(tx, self.network_id)?;
-        let id = GroupId::from_ulid(
-            child_id(self.network_id.into_ulid().into(), "group", &self.name).into(),
-        );
         let manifest = s.desired.manifest(self.template_id, self.revision)?;
-        let mut group = Group {
-            id,
-            name: self.name.clone(),
-            environment: self.environment.clone(),
-            kind: self.kind,
-            template_id: self.template_id,
-            revision: self.revision,
-            capacity: self
-                .capacity
-                .clone()
-                .unwrap_or_else(|| manifest.capacity.clone()),
-            policy: self.policy.unwrap_or_else(|| Policy::for_kind(self.kind)),
-            dev_idle_seconds: self.dev_idle_seconds,
-            counter: None,
-            placement: self.placement.clone(),
-            canary: None,
-            content: None,
-            rollout: None,
-            manual: None,
-        };
+        let mut group = self.proposed(manifest);
+        let id = group.id;
         s.desired.check_dev_environment(&group)?;
         group.configure_idle()?;
         if let Some(follow) = &self.follow {
@@ -587,7 +845,15 @@ impl Change for CreateGroup {
             return Err(conflict("Group already exists"));
         }
         s.dirty = true;
-        plan_group(s, tx, store, id, now, crate::scaling::Mode::Reconcile)
+        plan_group(
+            s,
+            tx,
+            store,
+            scope,
+            id,
+            now,
+            crate::scaling::Mode::Reconcile,
+        )
     }
 }
 
@@ -607,6 +873,10 @@ pub struct ScaleGroup {
 
 impl Change for ScaleGroup {
     type Output = Group;
+
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        self.prepare_maps(store, scope);
+    }
 
     fn preview(
         &self,
@@ -649,7 +919,7 @@ impl Change for ScaleGroup {
         } else {
             crate::scaling::Mode::Reconcile
         };
-        let mut prepared = plan_group(s, tx, store, self.group_id, now, mode)?;
+        let mut prepared = plan_group(s, tx, store, scope, self.group_id, now, mode)?;
         prepared.impact.recovery.push(
             "Review group.get and instance.list. Plan group.scale with the previous fixed count or wait for the temporary override to expire.".into(),
         );
@@ -659,6 +929,10 @@ impl Change for ScaleGroup {
 
 impl Change for GroupRef {
     type Output = Group;
+
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        self.prepare_maps(store, scope);
+    }
 
     fn preview(
         &self,
@@ -673,6 +947,7 @@ impl Change for GroupRef {
             s,
             tx,
             store,
+            scope,
             self.group_id,
             now,
             crate::scaling::Mode::Reconcile,
@@ -684,6 +959,7 @@ pub(crate) fn plan_group(
     mut s: Snapshot,
     tx: &impl ReadTransaction,
     store: &Store,
+    scope: Boundary,
     id: GroupId,
     now: Timestamp,
     mode: crate::scaling::Mode,
@@ -719,16 +995,34 @@ pub(crate) fn plan_group(
         .ok_or_else(|| missing("Unknown group"))?;
     let expiry = group.kind == GroupKind::Dev && mode != crate::scaling::Mode::FixedScale;
     if expiry && plan.actions.iter().any(|a| matches!(a, Action::Drain(_))) {
-        // A dev target opens sessions once. Persist the reduction with the
-        // drain so neither the next pass nor a controller restart reopens them.
-        if let Policy::Fixed { replicas } = &mut group.policy {
-            *replicas = (*replicas).min(plan.after.replicas);
+        // Persist the new target with the drain. A managed room can wake
+        // another session, up to the old limit. Never reopen a staff-set zero.
+        if let Policy::Fixed { replicas } = group.policy
+            && plan.after.replicas < replicas
+        {
+            let settings = crate::queues::settings(tx, s.desired.network.id)?;
+            group.policy = if settings
+                .policy
+                .rooms
+                .iter()
+                .any(|room| room.group == id && room.matchmaking.is_some())
+            {
+                Policy::ReadyBuffer {
+                    ready: 0,
+                    max: replicas,
+                }
+            } else {
+                Policy::Fixed {
+                    replicas: plan.after.replicas,
+                }
+            };
         }
         if let Some(manual) = &mut group.manual {
             manual.replicas = manual.replicas.min(plan.after.replicas);
         }
     }
-    let output = group.clone();
+    // Scale plans and saved receipts can be read with only a scale grant.
+    let output = group.clone().without_placement_details();
     let scaling = crate::scaling::PendingEvents::from_plan(&plan, expiry);
     let starts = plan.actions.iter().filter_map(|action| match action {
         Action::Start(a) => Some(a),
@@ -736,6 +1030,9 @@ pub(crate) fn plan_group(
     });
     s.maps.reserve(tx, store, &s.desired, starts)?;
     let mut effects = stage(&mut s, plan, now)?;
+    if matches!(scope, Boundary::Group(_)) {
+        s.hide_placement_details();
+    }
     effects.changes["group"] = json!(output);
     effects.changes["forecast"] = json!(forecast);
     let mut result = s.prepare(output, effects);
@@ -825,7 +1122,11 @@ pub(crate) fn stage(
         _ => "Unknown monthly cost (missing host price)".into(),
     });
     effects.warnings.clone_from(&plan.blocked);
-    s.blocked = !plan.blocked.is_empty();
+    // A rollout can stage several plans. Keep the first failed placement
+    // even if a later step can proceed.
+    if s.blocked.is_none() {
+        s.blocked = plan.placement_error();
+    }
     for action in plan.actions {
         let a = action.assignment();
         effects.resources.push(a.id.to_string());
@@ -884,6 +1185,39 @@ pub struct Report {
 }
 
 impl Report {
+    const BUSY_PORT: &'static str = "port_busy_";
+
+    /// Reason code for an agent that found a spare before preparing a
+    /// launch. The next assignment poll tells it which port to use.
+    pub fn busy_port(spare: u16) -> String {
+        format!("{}{spare}", Self::BUSY_PORT)
+    }
+
+    // Both a preflight proposal and a retry after the final monitor probe
+    // are checked against all live reservations in the writer's snapshot.
+    fn spare_port(s: &Snapshot, a: &Assignment, proposal: Option<u16>) -> Option<u16> {
+        let node = s.desired.nodes.get(&a.node_id)?;
+        let held = held_ports(s, a.node_id);
+        if let Some(port) = proposal {
+            return (!held.contains(&port)
+                && node
+                    .ports
+                    .iter()
+                    .any(|r| (r.first..=r.last).contains(&port)))
+            .then_some(port);
+        }
+        // Walk forward across retries instead of bouncing between two
+        // occupied sockets. Wrap around for the last port in a range.
+        let mut free = node
+            .ports
+            .iter()
+            .flat_map(|r| r.first..=r.last)
+            .filter(|port| !held.contains(port));
+        free.clone()
+            .find(|&port| port > a.port)
+            .or_else(|| free.next())
+    }
+
     // A crash can happen before the first PID report. Only explicit failures
     // of preparation or spawn can exclude opening the world.
     fn failed_before_start(&self, before: Phase) -> bool {
@@ -922,6 +1256,12 @@ impl Report {
 
 impl Change for Report {
     type Output = Transition;
+
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        if self.restart && self.phase == Phase::Failed {
+            self.prepare_maps(store, scope);
+        }
+    }
 
     fn preview(
         &self,
@@ -971,18 +1311,32 @@ impl Change for Report {
             }
         }
         let phase = a.phase(&s.observed);
+        let spare = if phase == Phase::Assigned
+            && self.phase == Phase::Preparing
+            && let Some(port) = self.reason.strip_prefix(Self::BUSY_PORT)
+        {
+            let port = port
+                .parse()
+                .map_err(|_| invalid("reason", "Invalid spare port"))?;
+            Some(
+                Self::spare_port(&s, a, Some(port))
+                    .ok_or_else(|| conflict("The spare port is unavailable on this node"))?,
+            )
+        } else {
+            None
+        };
         if let Some(revision) = self.map {
             if self.phase != Phase::Ready
                 || a.intent != Intent::Run
                 || phase.terminal()
                 || !matches!(
                     s.desired.group(a.group_id)?.kind,
-                    GroupKind::Arena | GroupKind::Dev
+                    GroupKind::Lobby | GroupKind::Arena | GroupKind::Dev
                 )
                 || crate::maps::assigned_manifest(tx, &s.desired, a)?.map != Some(revision)
             {
                 return Err(conflict(
-                    "Map acknowledgement differs from the active arena pin",
+                    "Map acknowledgement differs from the active assignment",
                 ));
             }
             s.maps.confirm_arena(tx, a, revision)?;
@@ -1009,12 +1363,26 @@ impl Change for Report {
                     .checked_add(1)
                     .ok_or_else(|| conflict("Instance generation exhausted"))?,
                 restarts: a.restarts + 1,
+                port: if self.reason == "port_busy" && self.failed_before_start(phase) {
+                    Self::spare_port(&s, a, None).unwrap_or(a.port)
+                } else {
+                    a.port
+                },
                 ..a.clone()
             })
         } else {
             None
         };
         let mut warnings = Vec::new();
+        if replacement.is_some()
+            && let Some(reason) =
+                crate::rollout::rollback_blocker(tx, &s.desired, a.group_id, a.revision)?
+        {
+            replacement = None;
+            warnings.push(format!(
+                "Restart blocked. {reason} Use game.launch with a different release."
+            ));
+        }
         if let Some(next) = &replacement
             && !s.maps.restart(tx, store, &s.desired, next)?
         {
@@ -1051,9 +1419,8 @@ impl Change for Report {
             }),
         );
         effects.warnings = warnings;
-        // A report depends only on this assignment and its last observation.
-        // Other replicas can finish booting between plan and apply. The writer
-        // merges this transition into the latest network snapshot.
+        // Other replicas can finish booting between plan and apply. A
+        // proposed port is rechecked above before this transition commits.
         let observed = json!({
             "assignment": a,
             "last": s.observed.get(&self.instance_id),
@@ -1082,6 +1449,15 @@ impl Change for Report {
             s.record(self.instance_id, transition.clone());
             transition
         };
+        if let Some(port) = spare {
+            effects.changes["port"] = json!({"before": reported.port, "after": port});
+            s.desired
+                .assignments
+                .get_mut(&self.instance_id)
+                .ok_or_else(forbidden)?
+                .port = port;
+            s.dirty = true;
+        }
         if let Some(next) = replacement {
             for (phase, reason) in [
                 (Phase::Pending, "restart_requested"),
@@ -1127,6 +1503,7 @@ impl Change for Report {
             s.dirty = true;
         }
         if let Some(rollback) = crate::rollout::check_report(
+            tx,
             &mut s,
             &reported,
             self.phase,

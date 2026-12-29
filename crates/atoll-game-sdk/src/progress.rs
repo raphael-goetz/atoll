@@ -24,17 +24,28 @@ pub fn add_stat(player: PlayerId, stat: &str, delta: i64) -> Result<i64, HostErr
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
     winner: Option<String>,
+    team: bool,
     placements: Vec<Placement>,
     summary: String,
 }
 
 impl Outcome {
-    /// A round won by a team or player label.
+    /// A label that identifies a player if it matches a roster name.
+    /// Use [`Self::team`] for a team or role that can share a player's name.
     pub fn winner(label: &str) -> Self {
         Self {
             winner: Some(label.to_owned()),
+            team: false,
             placements: Vec::new(),
             summary: String::new(),
+        }
+    }
+
+    /// A win for a named team, independent of individual player names.
+    pub fn team(label: &str) -> Self {
+        Self {
+            team: true,
+            ..Self::winner(label)
         }
     }
 
@@ -42,6 +53,7 @@ impl Outcome {
     pub fn draw() -> Self {
         Self {
             winner: None,
+            team: false,
             placements: Vec::new(),
             summary: String::new(),
         }
@@ -80,10 +92,15 @@ impl Outcome {
     /// per round, from a current round only, and refuses players not in the
     /// match.
     pub fn commit(self) -> Result<(), HostError> {
-        results::commit(&RoundResult {
+        let result = RoundResult {
             winner: self.winner,
             placements: self.placements,
             summary: self.summary,
-        })
+        };
+        if self.team {
+            results::commit_team(&result)
+        } else {
+            results::commit(&result)
+        }
     }
 }

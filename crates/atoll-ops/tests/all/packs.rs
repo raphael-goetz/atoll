@@ -172,6 +172,27 @@ async fn only_scoped_verified_builds_can_be_published_and_audit_is_atomic() {
         serde_json::from_value(delivery(reader.fresh()).await.unwrap()).unwrap();
     assert_eq!(result.release, release);
     assert_eq!(result.manifest, manifest);
+    let restricted = reader
+        .fresh()
+        .with_service(atoll_kraken::distribution::Grant::new(
+            "translator",
+            atoll_kraken::distribution::ConsumerKind::Studio,
+            "dev",
+        ));
+    for (name, call) in [
+        ("pack.list", Call::default()),
+        ("pack.delivery", query.clone()),
+    ] {
+        assert_eq!(
+            registry
+                .dispatch(&restricted.fresh(), name, call)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden,
+            "{name}"
+        );
+    }
     let base = &result.packs[0];
     // A client keeps the download under this ID, so every offer repeats it.
     assert!(!base.uuid.is_nil());

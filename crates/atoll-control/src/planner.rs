@@ -15,7 +15,7 @@ use crate::{
 mod placement;
 pub use placement::PlacementPolicy;
 use placement::Reservations;
-pub(crate) use placement::{can_restart, restart_blocker};
+pub(crate) use placement::{can_restart, reserved, restart_blocker};
 
 /// Bound the work and output of a single group operation.
 pub const MAX_REPLICAS: u32 = 4096;
@@ -77,7 +77,7 @@ impl Totals {
     }
 }
 
-/// Complete simulation for one group. Blocked requests are never partially committed.
+/// Complete simulation for one group. Reviewed changes commit all or nothing.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Reconciliation {
     /// The group governed by this decision.
@@ -95,8 +95,74 @@ pub struct Reconciliation {
     pub placement: Vec<String>,
     /// Limiting resources for an infeasible placement.
     pub blocked: Vec<String>,
+    // The conflict for a network operator includes host names and remaining
+    // reservations. Do not copy it into group-scoped plans or saved receipts.
+    #[serde(skip)]
+    failure: Option<(usize, String)>,
     /// No host purchases in v0. Unknown when a required host price is missing.
     pub incremental_monthly_cents: Option<u64>,
+}
+
+impl Reconciliation {
+    // The forecast may append a checkpoint, quarantine or rollout fence to
+    // the placement diagnosis. Those also forbid starting the feasible batch.
+    pub(crate) fn only_placement_blocked(&self) -> bool {
+        self.failure
+            .as_ref()
+            .is_some_and(|(count, _)| *count == self.blocked.len())
+    }
+
+    /// Why this simulation cannot commit. The controller and callers with
+    /// network read access may see the full explanation.
+    pub fn placement_error(&self) -> Option<ApiError> {
+        let (first, rest) = self.blocked.split_first()?;
+        let (mut message, others) = match &self.failure {
+            Some((count, detail)) => (
+                format!("Placement blocked: {detail}"),
+                self.blocked.get(*count..).unwrap_or_default(),
+            ),
+            None if first.starts_with("Placement blocked:") => (first.clone(), rest),
+            None => (format!("Placement blocked. {first}"), rest),
+        };
+        for reason in others {
+            if !message.ends_with('.') {
+                message.push('.');
+            }
+            message.push(' ');
+            message.push_str(reason);
+        }
+        let mut error = ApiError::new(atoll_types::ErrorCode::Conflict, message);
+        if self.only_placement_blocked() {
+            error.details = serde_json::json!({"placement_shortage": true});
+        }
+        Some(error)
+    }
+
+    // The read-only scaling view is also available to group-only callers.
+    // Only network readers can see which hosts are full and by how much.
+    pub(crate) fn for_read(mut self, scope: crate::Boundary) -> Self {
+        if let Some((count, detail)) = self.failure.take()
+            && !matches!(scope, crate::Boundary::Group(_))
+        {
+            self.blocked
+                .splice(..count, [format!("Placement blocked: {detail}")]);
+        }
+        self
+    }
+}
+
+/// Whether only placement prevented reconciliation. A supervisor can leave
+/// this group to the replica controller while keeping management available.
+pub fn is_placement_shortage(error: &ApiError) -> bool {
+    error.code == atoll_types::ErrorCode::Conflict && error.details["placement_shortage"] == true
+}
+
+/// Keep the reason for a failed release visible without disclosing the
+/// network's other workloads or node names to a narrower grant.
+pub fn hide_placement_details(message: &mut String) {
+    if message.starts_with("Placement blocked:") {
+        *message = "Placement blocked. Ask a network operator to check capacity and ports.".into();
+    }
 }
 
 impl Policy {
@@ -217,6 +283,7 @@ pub(crate) fn simulate(
     let mut after = count;
     let mut actions = Vec::new();
     let mut blocked = Vec::new();
+    let mut failure = None;
     let mut retire = |a: &Assignment, phase: Phase, intent| {
         if a.intent == intent {
             return;
@@ -295,8 +362,9 @@ pub(crate) fn simulate(
                 &mut placement,
             ) {
                 Ok(placement) => placement,
-                Err(reasons) => {
+                Err((reasons, detail)) => {
                     blocked = reasons;
+                    failure = Some((blocked.len(), detail));
                     break;
                 }
             };
@@ -350,6 +418,7 @@ pub(crate) fn simulate(
         actions,
         placement,
         blocked,
+        failure,
         incremental_monthly_cents: priced.then_some(0),
     })
 }

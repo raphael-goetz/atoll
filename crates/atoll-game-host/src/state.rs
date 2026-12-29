@@ -10,6 +10,7 @@ use std::{
 };
 
 use uuid::Uuid;
+mod play;
 use wasmtime::{ResourceLimiter, component::ResourceTable};
 use wasmtime_wasi::{
     HostMonotonicClock, HostWallClock, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView,
@@ -66,15 +67,20 @@ pub(crate) struct Member {
     pub(crate) joined: std::time::SystemTime,
 }
 
+pub(crate) type Timers = BTreeMap<(u64, u32), (u32, u32)>;
+
 /// The candidate receives a private copy until all replay callbacks succeed.
 #[derive(Clone, Default)]
 pub(crate) struct MatchData {
+    pub(crate) play: play::Play,
     pub(crate) roster: BTreeMap<u32, Member>,
     pub(crate) next_handle: u32,
+    /// Keep departed names from becoming team labels during the same sample.
+    pub(crate) departing: Vec<String>,
     pub(crate) tick: u64,
     pub(crate) round_active: bool,
     /// Due tick and insertion order, then timer ID and tag.
-    pub(crate) timers: BTreeMap<(u64, u32), (u32, u32)>,
+    pub(crate) timers: Timers,
     pub(crate) next_timer: u32,
     pub(crate) scores: BTreeMap<(String, Uuid), i32>,
     pub(crate) effects: Vec<Effect>,
@@ -90,6 +96,7 @@ pub(crate) struct MatchData {
     pub(crate) result_at: Option<std::time::SystemTime>,
     /// Result committed for the current round.
     pub(crate) result: Option<RoundResult>,
+    pub(crate) team_result: bool,
     /// Last known positions by handle, set by the engine adapter each tick.
     pub(crate) positions: BTreeMap<u32, [f64; 3]>,
 }
@@ -104,14 +111,18 @@ impl MatchData {
 
     /// Forget what the current round counted. A restart seals it elsewhere.
     pub(crate) fn discard_round(&mut self) {
+        self.finish = None;
         self.round_stats.clear();
         self.result = None;
+        self.team_result = false;
         self.result_at = None;
     }
 }
 
 /// Data of one store: one instance of one build serving one match.
 pub(crate) struct MatchState {
+    pub(crate) block_states: Option<fn(&str) -> Option<u16>>,
+    pub(crate) input: Option<wasmtime::component::TypedFunc<(types::InputEvent,), ()>>,
     wasi: WasiCtx,
     table: ResourceTable,
     pub(crate) budget: Budget,
@@ -144,6 +155,8 @@ impl MatchState {
             .monotonic_clock(MatchClock(Arc::clone(clock)))
             .build();
         Self {
+            block_states: None,
+            input: None,
             wasi,
             table: ResourceTable::new(),
             budget,
@@ -164,6 +177,7 @@ impl MatchState {
 
     /// Reset the per-callback counters.
     pub(crate) fn begin_callback(&mut self) {
+        self.data.play.begin_callback(self.data.tick);
         self.calls = 0;
         self.effects = 0;
     }
@@ -183,6 +197,17 @@ impl MatchState {
     }
 
     fn refuse(&mut self, capability: Capability) -> HostError {
+        let tick = self.data.tick;
+        if !self
+            .data
+            .refusals
+            .last()
+            .is_some_and(|last| last.capability == capability && last.tick == tick)
+        {
+            self.push_log(format!(
+                "Denied {capability} at tick {tick}. Check the game's grants."
+            ));
+        }
         if self.data.refusals.len() < 1024 {
             self.data.refusals.push(Refusal {
                 capability,
@@ -222,7 +247,16 @@ impl MatchState {
         if self.effects >= self.budget.effects_per_callback {
             return Err(HostError::LimitExceeded);
         }
+        self.data
+            .play
+            .charge_effect(&effect, self.data.roster.len())?;
         self.effects += 1;
+        if matches!(
+            effect,
+            Effect::Player(_) | Effect::Present(_) | Effect::Teleport { .. } | Effect::Equip { .. }
+        ) {
+            self.data.play.owned = true;
+        }
         self.data.effects.push(effect);
         Ok(())
     }
@@ -262,22 +296,25 @@ impl MatchState {
     pub(crate) fn push_log(&mut self, line: String) {
         let limit = self.budget.text_bytes;
         // Check before truncating so a long credential cannot leak a prefix.
-        let mut line = if self.contains_secret(&line) {
-            "[redacted]".into()
-        } else {
-            line
-        };
-        if line.len() > limit {
-            let mut end = limit;
-            while !line.is_char_boundary(end) {
-                end -= 1;
-            }
-            line.truncate(end);
+        if self.budget.log_lines == 0 {
+            return;
         }
+        let text = if self.contains_secret(&line) {
+            "[redacted]"
+        } else {
+            line.as_str()
+        };
+        // Truncating a guest string would retain its original allocation.
+        let mut end = limit.min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut saved = text[..end].to_owned();
+        saved.retain(|ch| !ch.is_control());
         if self.data.log.len() >= self.budget.log_lines {
             self.data.log.pop_front();
         }
-        self.data.log.push_back(line);
+        self.data.log.push_back(saved);
     }
 }
 
@@ -351,7 +388,10 @@ impl host::Host for MatchState {
         if !self.data.round_active {
             return Err(HostError::InvalidArgument);
         }
-        self.data.finish = Some(outcome.into());
+        // A later callback (including Down after Hit) cannot undo an abort.
+        if self.data.finish != Some(RoundOutcome::Aborted) {
+            self.data.finish = Some(outcome.into());
+        }
         Ok(())
     }
 
@@ -458,22 +498,33 @@ impl timers::Host for MatchState {
     }
 }
 
+const MAX_SCORES: usize = 4096;
+
 impl scores::Host for MatchState {
     fn set_score(&mut self, objective: String, player: u32, value: i32) -> Result<(), HostError> {
         self.call(Some(Capability::Scores))?;
         let player = self.member(player)?;
         self.name(&objective, 16)?;
-        self.data.scores.insert((objective.clone(), player), value);
+        if self.data.play.watching.contains(&player) {
+            return Err(HostError::Denied);
+        }
+        if self.data.scores.len() >= MAX_SCORES
+            && !self.data.scores.contains_key(&(objective.clone(), player))
+        {
+            return Err(HostError::LimitExceeded);
+        }
         self.effect(Effect::Score {
-            objective,
+            objective: objective.clone(),
             player,
             value,
-        })
+        })?;
+        self.data.scores.insert((objective, player), value);
+        Ok(())
     }
 }
 
 /// A namespaced ID such as `minecraft:iron_sword` or a kit ID such as `red`.
-fn identifier(text: &str, namespaced: bool) -> bool {
+pub(crate) fn identifier(text: &str, namespaced: bool) -> bool {
     let allowed = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_.-/".contains(&c);
     match text.split_once(':') {
         Some((namespace, path)) => {
@@ -488,6 +539,19 @@ fn identifier(text: &str, namespaced: bool) -> bool {
 }
 
 impl kits::Host for MatchState {
+    fn released_item(&mut self, key: String) -> Result<Option<String>, HostError> {
+        self.call(Some(Capability::Kits))?;
+        if !identifier(&key, true) || self.contains_secret(&key) {
+            return Err(HostError::InvalidArgument);
+        }
+        Ok(self
+            .data
+            .play
+            .view
+            .as_ref()
+            .and_then(|view| view.released_item(&key)))
+    }
+
     fn equip(
         &mut self,
         player: u32,
@@ -505,7 +569,14 @@ impl kits::Host for MatchState {
             let count = u8::try_from(slot.count).map_err(|_| HostError::InvalidArgument)?;
             if index > 40
                 || !(1..=99).contains(&count)
-                || !identifier(&slot.item, true)
+                || !(identifier(&slot.item, true)
+                    || slot.item.parse::<atoll_types::ContentId>().is_ok())
+                || self
+                    .data
+                    .play
+                    .view
+                    .as_ref()
+                    .is_some_and(|view| !view.kit_stack(&slot.item, count))
                 || self.contains_secret(&slot.item)
             {
                 return Err(HostError::InvalidArgument);
@@ -586,8 +657,21 @@ impl stats::Host for MatchState {
 
 impl results::Host for MatchState {
     fn commit(&mut self, result: results::RoundResult) -> Result<(), HostError> {
+        self.commit_result(result, false)
+    }
+
+    fn commit_team(&mut self, result: results::RoundResult) -> Result<(), HostError> {
+        self.commit_result(result, true)
+    }
+}
+
+impl MatchState {
+    fn commit_result(&mut self, result: results::RoundResult, team: bool) -> Result<(), HostError> {
         self.call(Some(Capability::Results))?;
-        if !self.data.round_active || self.data.result.is_some() {
+        if !self.data.round_active
+            || self.data.result.is_some()
+            || (team && result.winner.is_none())
+        {
             return Err(HostError::InvalidArgument);
         }
         if let Some(winner) = &result.winner
@@ -617,9 +701,10 @@ impl results::Host for MatchState {
             });
         }
         let summary = self.text(result.summary)?;
-        // A guest supplies a label, never the identity. Bind it while the
-        // roster still exists, even when the game awards no placements.
-        let winner_player = result.winner.as_ref().and_then(|winner| {
+        // A team name never grants a player a win. Older components still
+        // use the original label lookup, including its departure check.
+        let individual = result.winner.as_ref().filter(|_| !team);
+        let winner_player = individual.and_then(|winner| {
             let mut matching = self
                 .data
                 .roster
@@ -628,6 +713,17 @@ impl results::Host for MatchState {
             let first = matching.next()?;
             matching.next().is_none().then_some(first.uuid)
         });
+        if winner_player.is_none()
+            && individual.is_some_and(|winner| {
+                self.data
+                    .departing
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(winner))
+            })
+        {
+            return Err(HostError::InvalidHandle);
+        }
+        self.data.team_result = team;
         self.data.result_at = Some(std::time::SystemTime::now());
         self.data.result = Some(RoundResult {
             winner: result.winner,
@@ -663,6 +759,36 @@ mod tests {
         fn expose(&self, name: &str) -> Option<&str> {
             (name == "signing").then_some("synthetic")
         }
+    }
+
+    #[test]
+    fn a_short_log_line_does_not_keep_guest_capacity() {
+        let mut game = state(1);
+        let mut line = String::with_capacity(4 << 20);
+        line.push_str("ok\n");
+        line.extend(std::iter::repeat_n('é', game.budget.text_bytes));
+        game.push_log(line);
+        let saved = game.data.log.front().unwrap();
+        assert!(saved.starts_with("oké"));
+        assert!(saved.capacity() <= game.budget.text_bytes);
+    }
+
+    #[test]
+    fn score_capacity_still_allows_updates_but_no_new_objectives() {
+        let mut game = state(1);
+        game.granted.insert(Capability::Scores);
+        for i in 0..MAX_SCORES {
+            game.begin_callback();
+            scores::Host::set_score(&mut game, format!("score{i}"), 1, 1).unwrap();
+        }
+        game.begin_callback();
+        assert!(matches!(
+            scores::Host::set_score(&mut game, "extra".into(), 1, 1),
+            Err(HostError::LimitExceeded)
+        ));
+        scores::Host::set_score(&mut game, "score0".into(), 1, 2).unwrap();
+        assert_eq!(game.data.scores.len(), MAX_SCORES);
+        assert_eq!(game.data.effects.len(), MAX_SCORES + 1);
     }
 
     #[test]
@@ -713,7 +839,7 @@ mod tests {
     }
 
     /// A match in a running round with `players` handles counted from one.
-    fn state(players: u32) -> MatchState {
+    pub(super) fn state(players: u32) -> MatchState {
         let budget = Budget {
             calls_per_callback: u32::MAX,
             ..Budget::default()
@@ -772,6 +898,35 @@ mod tests {
         assert!(stats::Host::add_stat(&mut state, 2, "hits".into(), 3).is_ok());
         assert_eq!(state.data.round_stats[&1].changes["hits"], 5);
         assert_eq!(state.data.round_stats[&2].changes["hits"], 3);
+    }
+
+    #[test]
+    fn a_departed_name_must_identify_exactly_one_current_winner() {
+        for count in 0..=2 {
+            let mut game = state(count);
+            game.data.departing.push("Blue".into());
+            for member in game.data.roster.values_mut() {
+                member.name = "BLUE".into();
+            }
+            let result = results::Host::commit(
+                &mut game,
+                results::RoundResult {
+                    winner: Some("blue".into()),
+                    summary: String::new(),
+                    placements: Vec::new(),
+                },
+            );
+            if count == 1 {
+                assert!(result.is_ok());
+                assert_eq!(
+                    game.data.result.unwrap().winner_player,
+                    Some(Uuid::from_u128(1))
+                );
+            } else {
+                assert!(matches!(result, Err(HostError::InvalidHandle)));
+                assert!(game.data.result.is_none());
+            }
+        }
     }
 
     #[test]

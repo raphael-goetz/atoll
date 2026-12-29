@@ -11,7 +11,7 @@ use std::{
     io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     str::FromStr,
-    sync::{Arc, RwLock},
+    sync::{Arc, RwLock, Weak},
     time::{Duration, SystemTime},
 };
 
@@ -103,6 +103,14 @@ pub enum BlobError {
     Io(#[from] io::Error),
 }
 
+#[derive(Debug)]
+struct Hold {
+    root: PathBuf,
+    ids: Vec<BlobId>,
+}
+
+type Barrier = Arc<RwLock<Vec<Weak<Hold>>>>;
+
 /// Local, size-bounded blob storage. Clones share a barrier that keeps
 /// collection from touching active staging files or racing publication.
 #[derive(Clone, Debug)]
@@ -110,8 +118,8 @@ pub struct BlobStore {
     root: PathBuf,
     max_bytes: u64,
     verify_on_read: bool,
-    collection: Arc<RwLock<()>>,
-    exports: Arc<RwLock<()>>,
+    collection: Barrier,
+    exports: Barrier,
 }
 
 impl BlobStore {
@@ -280,6 +288,27 @@ impl BlobStore {
         Ok(f())
     }
 
+    /// Keep a known set of digests alive for a local consumer, including
+    /// objects it publishes during the callback. Unlike [Self::pinned], the
+    /// callback can reenter this store and other objects can be collected.
+    /// The hold ends on return, unwinding or process exit.
+    pub fn with_held<T>(
+        &self,
+        ids: impl IntoIterator<Item = BlobId>,
+        consume: impl FnOnce() -> T,
+    ) -> Result<T, BlobError> {
+        let hold = Arc::new(Hold {
+            root: self.root.clone(),
+            ids: ids.into_iter().collect(),
+        });
+        {
+            let mut active = self.collection.write().map_err(lock_error)?;
+            active.retain(|entry| entry.strong_count() > 0);
+            active.push(Arc::downgrade(&hold));
+        }
+        Ok(consume())
+    }
+
     /// Delete unreachable objects whose last publication is at least
     /// `grace_period` old. Return the number of published objects removed.
     /// Expired staging files are removed separately and do not count.
@@ -292,8 +321,8 @@ impl BlobStore {
         reachable: &HashSet<BlobId>,
         grace_period: Duration,
     ) -> Result<usize, BlobError> {
-        let _guard = self.collection.write().map_err(lock_error)?;
-        self.sweep(reachable, grace_period)
+        let active = self.collection.write().map_err(lock_error)?;
+        self.sweep(reachable, grace_period, &active)
     }
 
     /// Take a fresh read snapshot only after pending publications finish.
@@ -302,15 +331,23 @@ impl BlobStore {
         &self,
         roots: impl FnOnce() -> crate::Result<HashSet<BlobId>>,
     ) -> crate::Result<usize> {
-        let _guard = self.collection.write().map_err(lock_error)?;
-        Ok(self.sweep(&roots()?, Duration::ZERO)?)
+        let active = self.collection.write().map_err(lock_error)?;
+        Ok(self.sweep(&roots()?, Duration::ZERO, &active)?)
     }
 
     fn sweep(
         &self,
         reachable: &HashSet<BlobId>,
         grace_period: Duration,
+        active: &[Weak<Hold>],
     ) -> Result<usize, BlobError> {
+        // Uploads and normal blobs share a barrier, but have separate roots.
+        let mut held = HashSet::new();
+        for hold in active.iter().filter_map(Weak::upgrade) {
+            if hold.root == self.root {
+                held.extend(hold.ids.iter().copied());
+            }
+        }
         let now = SystemTime::now();
         let expired = |entry: &fs::DirEntry| -> io::Result<bool> {
             let modified = entry.metadata()?.modified()?;
@@ -338,6 +375,7 @@ impl BlobStore {
                 let object = format!("{name}{}", file.file_name().to_string_lossy());
                 if let Ok(id) = object.parse::<BlobId>()
                     && !reachable.contains(&id)
+                    && !held.contains(&id)
                     && expired(&file)?
                 {
                     fs::remove_file(file.path())?;
@@ -568,6 +606,30 @@ mod tests {
             store.verify(id),
             Err(BlobError::Io(error)) if error.kind() == io::ErrorKind::NotFound
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn scoped_holds_protect_only_the_requested_blobs_in_their_namespace() -> TestResult {
+        let data = tempfile::tempdir()?;
+        let store = BlobStore::open(data.path())?;
+        let other = store.clone();
+        let uploads = store.uploads()?;
+        let id = BlobId::digest(b"replacement");
+        store.with_held([id], || -> TestResult {
+            assert_eq!(other.put(b"replacement")?, id);
+            assert_eq!(uploads.put(b"replacement")?, id);
+            let unused = other.put(b"unused")?;
+            assert_eq!(uploads.gc(&HashSet::new(), Duration::ZERO)?, 1);
+            assert_eq!(other.collect_snapshot(|| Ok(HashSet::new()))?, 1);
+            assert!(!other.contains(unused));
+            store.with_held([id], || ())?;
+            assert_eq!(other.gc(&HashSet::new(), Duration::ZERO)?, 0);
+            other.verify(id)?;
+            Ok(())
+        })??;
+        assert_eq!(other.gc(&HashSet::new(), Duration::ZERO)?, 1);
+        assert!(!other.contains(id));
         Ok(())
     }
 

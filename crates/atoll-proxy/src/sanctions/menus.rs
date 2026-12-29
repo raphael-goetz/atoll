@@ -5,6 +5,7 @@
 use std::{sync::Arc, time::Duration};
 
 use atoll_auth::players::menus::MenuMove;
+use atoll_routing::seats::RequestId;
 use atoll_types::social::{MoveOutcome, MoveRequest, MoveTarget};
 use tokio::{task::JoinSet, time::sleep};
 
@@ -55,8 +56,10 @@ async fn carry_out(remote: Remote, switches: SwitchHandle, task: MenuMove) {
             leader: None,
         })
     });
-    let outcome = switches.request_move(request, resolve).await;
-    if outcome != MoveOutcome::Arrived {
+    let outcome = switches
+        .request_transfer(RequestId::generate(), request, resolve, task.transfer)
+        .await;
+    if !matches!(outcome, MoveOutcome::Arrived | MoveOutcome::Queued) {
         tracing::info!(group = %task.group, ?outcome, "menu transfer refused");
     }
     // Without this report the click ends as failed after a while. The move

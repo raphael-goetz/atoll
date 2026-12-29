@@ -301,7 +301,18 @@ impl ContentSet {
         definitions.retain(|id, _| !self.retired.contains(id));
 
         let mut graph = DependencyGraph::default();
+        let mut automatic = 0;
         for (i, entry) in self.entries.iter().enumerate() {
+            if matches!(&entry.definition, Definition::Scene(scene) if scene.starts.is_some()) {
+                automatic += 1;
+                if automatic > crate::MAX_AUTOMATIC_SCENES {
+                    diagnostics.push(Diagnostic::error(
+                        DiagnosticCode::InvalidRange,
+                        format!("/entries/{i}/definition/data/starts"),
+                        "A release can have up to 32 automatic scenes",
+                    ));
+                }
+            }
             entry.definition.inspect(&mut Inspect {
                 path: format!("/entries/{i}/definition/data"),
                 definitions: &definitions,
@@ -511,12 +522,15 @@ impl Inspect<'_> {
             None => self.error(
                 DiagnosticCode::MissingAsset,
                 &format!("{suffix}/path"),
-                format!("Asset {} is missing from this snapshot", asset.path),
+                format!("The file {} is not in the asset library", asset.path),
             ),
             Some(hash) if hash != &asset.hash => self.error(
                 DiagnosticCode::AssetMismatch,
                 &format!("{suffix}/hash"),
-                format!("Digest does not match the snapshot for {}", asset.path),
+                format!(
+                    "This entry still uses earlier contents of the file {}. Select the file again",
+                    asset.path
+                ),
             ),
             Some(_) => {}
         }

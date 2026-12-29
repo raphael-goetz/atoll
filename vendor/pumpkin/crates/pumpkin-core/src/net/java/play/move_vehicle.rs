@@ -55,6 +55,16 @@ impl JavaClient {
         let pos = Vector3::new(packet.x, packet.y, packet.z);
         let vehicle_entity = vehicle.get_entity();
         let old_pos = vehicle_entity.pos.load();
+        if player.is_movement_locked() {
+            self.try_send_packet(&CMoveVehicle::new(
+                old_pos.x,
+                old_pos.y,
+                old_pos.z,
+                vehicle_entity.yaw.load(),
+                vehicle_entity.pitch.load(),
+            ));
+            return;
+        }
         let world = player.world();
         if let Some(settings) = world.level.static_world {
             if pos.y < f64::from(world.dimension.min_y) {

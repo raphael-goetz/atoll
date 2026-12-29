@@ -3,14 +3,22 @@
 #![cfg(test)]
 #![cfg(unix)]
 
+#[path = "up/calm_lobby.rs"]
+mod calm_lobby;
 #[path = "up/client_rollout.rs"]
 mod client_rollout;
 #[path = "up/dev.rs"]
 mod dev;
+#[path = "support/ghost_guest.rs"]
+mod ghost_guest;
+#[path = "up/ghost_house.rs"]
+mod ghost_house;
 #[path = "up/hot_reload.rs"]
 mod hot_reload;
 #[path = "up/live.rs"]
 mod live;
+#[path = "up/live_games.rs"]
+mod live_games;
 #[path = "up/recovery.rs"]
 mod recovery;
 #[path = "up/redaction.rs"]
@@ -469,8 +477,8 @@ async fn replanned(owner: &Client, name: &str, input: Value) -> Result<Value> {
     change(owner, name, input).await
 }
 
-/// Like [`replanned`] for a change that starts a server. The lobby follows a
-/// publication, and until its old server has stopped there is no memory left.
+/// Like [`replanned`] for a change that starts a server. A lobby rollout
+/// can hold the remaining capacity until its old server stops.
 async fn placed(owner: &Client, name: &str, input: Value) -> Result<Value> {
     timeout(WAIT * 4, async {
         loop {
@@ -1099,6 +1107,73 @@ async fn a_surviving_server_blocks_its_replacement_and_is_named() -> Result<()> 
     ensure!(current.lobby[0]["generation"].as_u64() > Some(generation));
     assert_eq!(exit_receipt(&old)?, atoll_node::MONITOR_LOST);
     restarted.shutdown().await
+}
+
+#[tokio::test]
+async fn up_keeps_studio_and_limbo_open_until_the_lobby_fits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let password = bootstrap(data, true).await?;
+    let (network, ready) = Network::start(data, true).await?;
+    let owner = ready.studio(&password).await?;
+    // The running lobby fits, but its next generation cannot start.
+    let budget = |cpu| {
+        json!({
+            "network_id": ready.network_id,
+            "budget": {"cpu_millis": cpu, "memory_mib": 2816},
+            "headroom": {"cpu_millis": 500, "memory_mib": 256}
+        })
+    };
+    replanned(&owner, "network.resources.set", budget(1_000)).await?;
+    network.shutdown().await?;
+
+    let (mut command, _fixture) = up(data, true, true)?;
+    let log = data.join("restart.log");
+    let mut restarted = Network(command.stderr(fs::File::create(&log)?).spawn()?);
+    let warning = "Waiting for room to start the lobby";
+    timeout(WAIT, async {
+        loop {
+            ensure!(
+                restarted.0.try_wait()?.is_none(),
+                "up stopped without a lobby"
+            );
+            let lines = fs::read_to_string(&log)?;
+            if let Some(line) = lines.lines().find(|line| line.contains(warning)) {
+                ensure!(
+                    line.contains("Placement blocked") && line.contains("network.resources.set"),
+                    "{line}"
+                );
+                return Ok::<_, anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .context("waiting for the lobby budget warning")??;
+    let blocked = status(data).await?;
+    ensure!(!blocked.ready && blocked.limbo);
+    let owner = blocked.studio(&password).await?;
+    let mut bot = Bot::connect(blocked.public, BotOptions::default()).await?;
+    bot.wait_for(
+        |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby")),
+        WAIT,
+    ).await?;
+
+    // The owner fixes only the budget. The controller places the lobby
+    // without another restart or an explicit reconcile.
+    replanned(&owner, "network.resources.set", budget(1_500)).await?;
+    let mut out = BufReader::new(restarted.0.stdout.take().context("stdout")?).lines();
+    let line = timeout(RECOVERY, out.next_line())
+        .await
+        .context("waiting for lobby recovery")??
+        .context("up exited before lobby recovery")?;
+    let recovered: Ready = serde_json::from_str(&line)?;
+    ensure!(recovered.ready && recovered.group_id == blocked.group_id);
+    lobby_echo(&recovered, &owner, &mut bot, "room again").await?;
+    bot.disconnect().await?;
+    restarted.shutdown().await?;
+    assert_eq!(fs::read_to_string(log)?.matches(warning).count(), 1);
+    Ok(())
 }
 
 #[tokio::test]
@@ -2452,6 +2527,49 @@ async fn a_restart_in_the_middle_of_a_content_rollout_recovers_and_finishes_it()
 }
 
 #[tokio::test]
+async fn a_lobby_rollout_skips_ports_taken_since_setup() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let password = bootstrap(data.path(), true).await?;
+    let (network, ready) = Network::start(data.path(), true).await?;
+    let staff = ready
+        .studio(&password)
+        .await?
+        .with_scope(Scope::Network(ready.network_id));
+    let lobby = ready.instance(&staff, "ready").await?;
+    // Keep two of the three otherwise unassigned ports busy until the
+    // replacement has passed its rollout gates. Only the last one works.
+    let mut listeners = (24_580..=24_589)
+        .filter_map(|port| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok())
+        .take(3)
+        .collect::<Vec<_>>();
+    ensure!(listeners.len() == 3, "need three loopback ports");
+    let mut ports = vec![json!({"first": lobby["port"], "last": lobby["port"]})];
+    for listener in &listeners {
+        let port = listener.local_addr()?.port();
+        ports.push(json!({"first": port, "last": port}));
+    }
+    replanned(
+        &staff,
+        "node.ports.set",
+        json!({
+            "network_id": ready.network_id, "node_id": lobby["node_id"], "ports": ports
+        }),
+    )
+    .await?;
+    let spare = listeners
+        .pop()
+        .context("missing spare")?
+        .local_addr()?
+        .port();
+    let release = publish_font(&staff).await?;
+    let replacement = ready.serving_release(&staff, &release).await?;
+    ensure!(replacement["port"] == spare, "{replacement}");
+    ensure!(replacement["node_id"] == lobby["node_id"]);
+    drop(listeners);
+    network.shutdown().await
+}
+
+#[tokio::test]
 async fn server_side_content_needs_no_pack_and_an_arena_group_manages_matches() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let password = bootstrap(dir.path(), true).await?;
@@ -2464,11 +2582,14 @@ async fn server_side_content_needs_no_pack_and_an_arena_group_manages_matches() 
         .with_scope(Scope::Network(ready.network_id));
     let id = json!({"network_id": ready.network_id});
     let nodes = staff.read::<Vec<Value>>("node.list", &id).await?.output;
-    // The two ports of the first start stay, because the lobby holds one.
+    // The automatically chosen ports stay, including the lobby's port.
     let ports = nodes[0]["ports"].as_array().context("no ports")?;
     let (first, last) = range.split_once('-').context("no range")?;
     let added = json!({"first": first.parse::<u16>()?, "last": last.parse::<u16>()?});
-    ensure!(ports.len() == 3 && ports.contains(&added), "{ports:?}");
+    ensure!(
+        (5..=33).contains(&ports.len()) && ports.contains(&added),
+        "{ports:?}"
+    );
 
     change(&staff, "kraken.schema.install_builtins", json!({})).await?;
     let release = publish_entry(
@@ -2566,8 +2687,12 @@ async fn publish_entries(
     let mut ids = Vec::new();
     for (key, schema, payload) in entries {
         let version = match *schema {
-            "atoll.menu" | "atoll.furniture" => 2,
-            "atoll.npc" => 3,
+            "atoll.menu"
+            | "atoll.furniture"
+            | "atoll.scene"
+            | "atoll.sound_emitter"
+            | "atoll.hologram" => 2,
+            "atoll.npc" => 4,
             _ => 1,
         };
         let added = change(
@@ -3076,7 +3201,9 @@ async fn survival_with_stool(
         json!({"network_id": ready.network_id, "template_id": template["id"], "manifest": manifest}),
     )
     .await?;
-    let group = replanned(
+    // The restore drill publishes an entry before this. The new lobby for it
+    // and this server do not fit on the host at the same time.
+    let group = placed(
         staff,
         "group.create",
         json!({
@@ -3594,7 +3721,7 @@ async fn an_npc_in_the_lobby_talks_and_runs_an_approved_operation() -> Result<()
 }
 
 // Log in a staff account through the same REST call Studio uses.
-async fn staff_login(ready: &Ready, handle: &str, password: &str) -> Result<Client> {
+async fn staff_session(ready: &Ready, handle: &str, password: &str) -> Result<Client> {
     let http = reqwest::Client::builder()
         .no_proxy()
         .timeout(WAIT)
@@ -3622,9 +3749,31 @@ async fn staff_login(ready: &Ready, handle: &str, password: &str) -> Result<Clie
         .and_then(|cookie| cookie.strip_prefix("atoll_session="))
         .context("missing staff session")?
         .to_owned();
-    Ok(Client::new(&origin)?
-        .cookie(session)
-        .with_scope(Scope::Network(ready.network_id)))
+    Ok(Client::new(&origin)?.cookie(session))
+}
+
+async fn staff_login(ready: &Ready, handle: &str, password: &str) -> Result<Client> {
+    let client = staff_session(ready, handle, password).await?;
+    Ok(client.with_scope(Scope::Network(ready.network_id)))
+}
+
+/// The temporary password of an invitation.
+fn handed_over(secret: &str) -> String {
+    format!("first-{secret}")
+}
+
+/// Sign in with an invitation and choose the password of later sign-ins.
+async fn accept_invitation(ready: &Ready, handle: &str, secret: &str) -> Result<Client> {
+    let first = handed_over(secret);
+    let client = staff_session(ready, handle, &first).await?;
+    change(
+        &client,
+        "account.password.change",
+        json!({"current_password": first, "new_password": secret}),
+    )
+    .await?;
+    // The session has a new secret now, which only a browser keeps by itself.
+    staff_login(ready, handle, secret).await
 }
 
 async fn refused(client: &Client, name: &str, input: Value, code: ErrorCode, needle: &str) {
@@ -3667,13 +3816,13 @@ async fn two_moderators_run_a_case_and_the_owner_manages_the_staff_directory() -
         let account = change(
             &owner,
             "account.create",
-            json!({"handle": handle, "display_name": handle, "password": secret}),
+            json!({"handle": handle, "display_name": handle, "password": handed_over(&secret)}),
         )
         .await?;
         let assigned = json!({"account_id": account,
             "scope": Scope::Network(ready.network_id), "role": "moderator"});
         change(&owner, "role.assign", assigned).await?;
-        moderators.push((account, staff_login(&ready, handle, &secret).await?));
+        moderators.push((account, accept_invitation(&ready, handle, &secret).await?));
     }
     let (first_id, first) = &moderators[0];
     let (_, second) = &moderators[1];
@@ -4250,13 +4399,17 @@ async fn a_player_and_staff_talk_across_absence_and_a_killed_network() -> Result
         let account = change(
             &owner,
             "account.create",
-            json!({"handle": handle, "display_name": handle, "password": secret}),
+            json!({"handle": handle, "display_name": handle, "password": handed_over(&secret)}),
         )
         .await?;
         let assigned = json!({"account_id": account,
             "scope": Scope::Network(ready.network_id), "role": role});
         change(&owner, "role.assign", assigned).await?;
-        team.push((account, staff_login(&ready, handle, &secret).await?, secret));
+        team.push((
+            account,
+            accept_invitation(&ready, handle, &secret).await?,
+            secret,
+        ));
     }
     let staff = [&team[0].1, &team[1].1];
     let moderator = &team[2].1;
@@ -4644,12 +4797,12 @@ async fn a_builder_enters_a_project_edits_undoes_and_stops_at_a_closed_region() 
         let account = change(
             &owner,
             "account.create",
-            json!({"handle": handle, "display_name": handle, "password": secret}),
+            json!({"handle": handle, "display_name": handle, "password": handed_over(&secret)}),
         )
         .await?;
         let role = json!({"account_id": account, "scope": scope, "role": "builder"});
         change(&owner, "role.assign", role).await?;
-        builders.push((account, staff_login(&ready, handle, &secret).await?));
+        builders.push((account, accept_invitation(&ready, handle, &secret).await?));
     }
     let map = change(
         &staff,
@@ -4930,11 +5083,16 @@ async fn a_builder_enters_a_project_edits_undoes_and_stops_at_a_closed_region() 
 }
 
 /// Wait until the game's only server is ready with a component.
-async fn game_server(staff: &Client, network: &NetworkId, component: &Value) -> Result<Value> {
+async fn game_server(
+    staff: &Client,
+    network: &NetworkId,
+    key: &str,
+    component: &Value,
+) -> Result<Value> {
     timeout(WAIT * 3, async {
         loop {
             let game = staff
-                .read::<Value>("game.get", &json!({"key": "hill"}))
+                .read::<Value>("game.get", &json!({"key": key}))
                 .await?
                 .output;
             let servers = game["servers"].as_array().context("no servers")?;
@@ -5007,7 +5165,7 @@ async fn reload_game(staff: &Client, network: NetworkId, game: &Value) -> Result
     })
     .await
     .context("waiting for the replacement game")??;
-    let active = game_server(staff, &network, &game["component"]).await?;
+    let active = game_server(staff, &network, "hill", &game["component"]).await?;
     ensure!(
         active["servers"]
             .as_array()
@@ -5021,7 +5179,11 @@ async fn reload_game(staff: &Client, network: NetworkId, game: &Value) -> Result
 }
 
 async fn game_report(staff: &Client) -> Result<Value> {
-    let job = change(staff, "game.test", json!({"key": "hill"})).await?;
+    report_for_game(staff, "hill").await
+}
+
+async fn report_for_game(staff: &Client, key: &str) -> Result<Value> {
+    let job = change(staff, "game.test", json!({"key": key})).await?;
     timeout(Duration::from_secs(600), async {
         loop {
             let state = staff.read::<Value>("job.get", &job).await?.output;
@@ -5032,7 +5194,7 @@ async fn game_report(staff: &Client) -> Result<Value> {
             }
         }
         Ok(staff
-            .read::<Value>("game.report", &json!({"key": "hill"}))
+            .read::<Value>("game.report", &json!({"key": key}))
             .await?
             .output)
     })
@@ -5047,17 +5209,102 @@ fn levels(report: &Value) -> Vec<bool> {
         .unwrap_or_default()
 }
 
-// GM-041, GM-043, AI-018, AI-043: a fresh installation makes, tests, plays,
-// publishes and rolls back a game. No model is configured and nothing is
-// compiled on the host.
-#[allow(clippy::too_many_lines)]
+// Exercise the same probe as game.test. The first runner sees a private cue,
+// uses the kit and a block, then receives the other bot's actual attack.
 #[tokio::test]
-async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Result<()> {
+async fn game_check_replays_item_block_and_hit_with_private_feedback() -> Result<()> {
     let guests = atoll_game_host::testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))
         .map_err(anyhow::Error::msg)?;
+    let project = tempfile::tempdir()?;
+    let release = project.path().join("target/wasm32-wasip2/release");
+    fs::create_dir_all(&release)?;
+    fs::copy(guests.play, release.join("game.wasm"))?;
+    let game = json!({
+        "template": "parkour",
+        "settings": {"round_ticks": "160", "spawn": "0.5 64 0.5", "start_sound": "minecraft:unknown_bell"},
+        "capabilities": [
+            "messages", "positions", "kits", "results", "sounds", "screen",
+            "condition", "visibility", "combat", "events", "watching", "world-view", "items", "props", "rules"
+        ],
+        "scenario": {
+            "players": 2,
+            "steps": [
+                {"act": {"do": "walk", "to": {"setting": "spawn"}}},
+                {"told": "Run!", "act": {"do": "see_prop", "slot": 0, "item": "minecraft:lantern"}},
+                {"told": "Run!", "act": {"do": "use_item", "slot": 0}},
+                {"told": "Run!", "act": {"do": "hear", "text": "item used"}},
+                {"act": {"do": "see_prop", "slot": 0}},
+                {"told": "Run!", "act": {"do": "use_block", "at": {"setting": "spawn", "offset": [1, -1, 0]}}},
+                {"told": "Run!", "act": {"do": "hear", "text": "block used"}},
+                {"act": {"do": "hit", "target": 1}},
+                {"told": "Run!", "act": {"do": "hear", "text": "hit"}}
+            ],
+            "expect": {"end": "winner", "name": "pursuer"}
+        }
+    });
+    fs::write(project.path().join("game.json"), serde_json::to_vec(&game)?)?;
+    let result = atoll()
+        .args(["--json", "game", "check"])
+        .arg(project.path())
+        .output()
+        .await?;
+    ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: Value = serde_json::from_slice(&result.stdout)?;
+    ensure!(report["playability"]["passed"] == true, "{report}");
+    let timeline = report["timeline"]
+        .as_array()
+        .context("missing game report timeline")?;
+    ensure!(
+        timeline.iter().any(|entry| entry["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("imports particles without a grant"))),
+        "missing import warning: {report}"
+    );
+    for part in ["objective", "server"] {
+        let seen = |text: &str| {
+            timeline.iter().any(|entry| {
+                entry["part"] == part && entry["text"].as_str().is_some_and(|s| s.contains(text))
+            })
+        };
+        for cue in [
+            "Game log: Starting the chase",
+            "Game log: Denied particles",
+            "Game log: Dropped sound minecraft:unknown_bell",
+            "title to Bot1: Run!",
+            "prop 0 to Bot1: minecraft:lantern",
+            "prop 0 for Bot1 moves to",
+            "remove prop 0",
+            "sound to Bot1: minecraft:block.note_block.pling",
+            "to Bot1: item used",
+            "to Bot1: block used",
+            "to Bot1: hit",
+        ] {
+            ensure!(seen(cue), "{part} missed {cue}: {report}");
+        }
+        ensure!(
+            !seen("sound to Bot1: minecraft:unknown_bell")
+                && !seen("title to Bot2: Run!")
+                && !seen("prop 0 to Bot2")
+                && !seen("sound to Bot2: minecraft:block.note_block.pling"),
+            "{part}: {report}"
+        );
+    }
+    Ok(())
+}
+
+/// Keep the returned Studio fixture alongside the network until shutdown.
+async fn game_network(
+    data: &Path,
+    home: &Path,
+    ports: std::ops::Range<u16>,
+    guests: &atoll_game_host::testing::Fixtures,
+) -> Result<(Network, Ready, Option<tempfile::TempDir>)> {
     // A build from source reads its templates from the working directory.
-    let home = tempfile::tempdir()?;
-    let games = home.path().join("target/games");
+    let games = home.join("target/games");
     fs::create_dir_all(&games)?;
     for (name, from) in [
         ("capture", &guests.capture),
@@ -5068,17 +5315,31 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
         let digest = blake3::hash(&fs::read(from)?).to_hex().to_string();
         fs::write(games.join(format!("{name}.blake3")), digest)?;
     }
-    let dir = tempfile::tempdir()?;
-    let password = bootstrap(dir.path(), true).await?;
-    let range = free_ports(23_200..23_290)?;
-    let (mut command, fixture) = up(dir.path(), true, true)?;
+    let range = free_ports(ports)?;
+    let (mut command, fixture) = up(data, true, true)?;
     if fixture.is_none() && !cfg!(feature = "embed-studio") {
         let bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/studio");
         command.arg("--studio-dir").arg(bundle);
     }
-    command.current_dir(home.path());
+    command.current_dir(home);
     let (network, ready) =
         Network::launch(command, true, &["--game-ports", &range], Stdio::inherit()).await?;
+    Ok((network, ready, fixture))
+}
+
+// GM-041, GM-043, AI-018, AI-043: a fresh installation makes, tests, plays,
+// publishes and rolls back a game. No model is configured and nothing is
+// compiled on the host.
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Result<()> {
+    let guests = atoll_game_host::testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))
+        .map_err(anyhow::Error::msg)?;
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let password = bootstrap(dir.path(), true).await?;
+    let (network, ready, _fixture) =
+        game_network(dir.path(), home.path(), 23_200..23_290, &guests).await?;
     let scope = Scope::Network(ready.network_id);
     let owner = ready.studio(&password).await?;
     let staff = owner.clone().with_scope(scope.clone());
@@ -5180,7 +5441,7 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
     let report = game_report(&staff).await?;
     ensure!(levels(&report) == [true; 5], "{report}");
     let built = change(&staff, "game.deploy", json!({"key": "hill"})).await?;
-    let game = game_server(&staff, &ready.network_id, &built["component"]).await?;
+    let game = game_server(&staff, &ready.network_id, "hill", &built["component"]).await?;
 
     // Two players queue for the game and finish a match.
     change(

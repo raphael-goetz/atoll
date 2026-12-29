@@ -298,6 +298,7 @@ mod tests {
                 group: "dev".into(),
                 online: 0,
                 group_online: 0,
+                destination_online: Default::default(),
                 reload: None,
                 queue: Default::default(),
                 answers: Vec::new(),
@@ -352,6 +353,7 @@ mod tests {
         let spool = dir.path().join(CLICKS_DIR);
         fs::create_dir(&spool).unwrap();
         let click = |sequence, generation| MenuClick {
+            arrival: Some(atoll_types::players::SessionEpoch::generate()),
             release: None,
             instance_id: server.instance,
             generation,

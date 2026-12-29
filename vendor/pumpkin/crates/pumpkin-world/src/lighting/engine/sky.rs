@@ -112,36 +112,38 @@ fn descend_sky_column(
 }
 
 impl SkyLightPropagator {
-    pub fn convert_light(&mut self, cache: &mut Cache) {
+    pub fn convert_light<const SIDE: usize>(&mut self, cache: &mut Cache) {
         self.clear();
 
         let center_x = cache.x + (cache.size / 2);
         let center_z = cache.z + (cache.size / 2);
-        let start_x = center_x * 16 - 1;
-        let start_z = center_z * 16 - 1;
-        let end_x = start_x + 18;
-        let end_z = start_z + 18;
+        let rim = (SIDE as i32 - 16) / 2;
+        let start_x = center_x * 16 - rim;
+        let start_z = center_z * 16 - rim;
+        let end_x = start_x + SIDE as i32;
+        let end_z = start_z + SIDE as i32;
 
         let bottom_y = cache.bottom_y() as i32;
 
-        let mut surface_heights = [0i32; 18 * 18];
+        let mut surface_heights = [[0i32; SIDE]; SIDE];
         for z in start_z..end_z {
             let lz = (z - start_z) as usize;
             for x in start_x..end_x {
                 let lx = (x - start_x) as usize;
-                surface_heights[lx * 18 + lz] = exclusive_column_top(cache, x, z);
+                surface_heights[lx][lz] = exclusive_column_top(cache, x, z);
             }
         }
 
-        // The centre chunk sits at rim offsets 1..17, so its own columns are already in the table.
+        // Generation visits a one-block rim. A private stored neighbourhood
+        // starts unlit, so all of its columns participate in the same pass.
         let center_idx = ((cache.size / 2) * cache.size + (cache.size / 2)) as usize;
-        let center_tops = || {
-            (1..17)
-                .flat_map(|lx: usize| (1..17).map(move |lz: usize| surface_heights[lx * 18 + lz]))
-        };
+        let rim = rim as usize;
+        let center_tops = surface_heights[rim..rim + 16]
+            .iter()
+            .flat_map(|row| row[rim..rim + 16].iter().copied());
         // The centre is always a proto chunk: `bottom_y` above already requires it.
         let center = cache.get_center_chunk_mut();
-        let sky_fill = SkyFill::from_surface(center_tops(), bottom_y, center.light.sky_light.len());
+        let sky_fill = SkyFill::from_surface(center_tops, bottom_y, center.light.sky_light.len());
         sky_fill.mark(&mut center.light.sky_light);
 
         Self::fill_and_descend(
@@ -165,37 +167,37 @@ impl SkyLightPropagator {
     }
 
     /// Queues every lit cell a taller neighbouring column shadows.
-    fn seed_shadowed_columns(
+    fn seed_shadowed_columns<const SIDE: usize>(
         &mut self,
         cache: &Cache,
         (start_x, start_z): (i32, i32),
         bottom_y: i32,
-        surface_heights: &[i32; 18 * 18],
+        surface_heights: &[[i32; SIDE]; SIDE],
         center_idx: usize,
     ) {
-        for z in start_z..start_z + 18 {
+        for z in start_z..start_z + SIDE as i32 {
             let lz = (z - start_z) as usize;
-            for x in start_x..start_x + 18 {
+            for x in start_x..start_x + SIDE as i32 {
                 let lx = (x - start_x) as usize;
-                let top_y = surface_heights[lx * 18 + lz];
+                let top_y = surface_heights[lx][lz];
 
                 let north_top = if lz > 0 {
-                    surface_heights[lx * 18 + (lz - 1)]
+                    surface_heights[lx][lz - 1]
                 } else {
                     top_y
                 };
-                let south_top = if lz + 1 < 18 {
-                    surface_heights[lx * 18 + (lz + 1)]
+                let south_top = if lz + 1 < SIDE {
+                    surface_heights[lx][lz + 1]
                 } else {
                     top_y
                 };
                 let west_top = if lx > 0 {
-                    surface_heights[(lx - 1) * 18 + lz]
+                    surface_heights[lx - 1][lz]
                 } else {
                     top_y
                 };
-                let east_top = if lx + 1 < 18 {
-                    surface_heights[(lx + 1) * 18 + lz]
+                let east_top = if lx + 1 < SIDE {
+                    surface_heights[lx + 1][lz]
                 } else {
                     top_y
                 };
@@ -246,7 +248,7 @@ impl SkyLightPropagator {
 
                     if light == 0 {
                         // Centre descent is monotonic; rim light from disk is not.
-                        if y <= top_y && chunk_idx == center_idx {
+                        if y <= top_y && (SIDE == 48 || chunk_idx == center_idx) {
                             break;
                         }
                         continue;
@@ -271,26 +273,26 @@ impl SkyLightPropagator {
         }
     }
 
-    /// Open sky above each of the 18x18 columns, then the descent through it.
-    fn fill_and_descend(
+    /// Open sky above each column, then the descent through it.
+    fn fill_and_descend<const SIDE: usize>(
         cache: &mut Cache,
         (start_x, start_z): (i32, i32),
         bottom_y: i32,
-        surface_heights: &[i32; 18 * 18],
+        surface_heights: &[[i32; SIDE]; SIDE],
         center_idx: usize,
         sky_fill: SkyFill,
     ) {
-        for z in start_z..start_z + 18 {
+        for z in start_z..start_z + SIDE as i32 {
             let chunk_z = z >> 4;
             let local_z = (z & 15) as usize;
             let lz = (z - start_z) as usize;
 
-            for x in start_x..start_x + 18 {
+            for x in start_x..start_x + SIDE as i32 {
                 let chunk_x = x >> 4;
                 let local_x = (x & 15) as usize;
                 let lx = (x - start_x) as usize;
 
-                let top_y = surface_heights[lx * 18 + lz];
+                let top_y = surface_heights[lx][lz];
 
                 let rel_x = chunk_x - cache.x;
                 let rel_z = chunk_z - cache.z;

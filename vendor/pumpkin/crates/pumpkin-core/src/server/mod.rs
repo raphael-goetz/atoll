@@ -271,6 +271,60 @@ pub struct Server {
     world_info_writer: Arc<dyn WorldInfoWriter>,
 }
 
+/// What the host verified in the snapshot's overworld location tables.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MatchTerrain {
+    Empty,
+    Stored,
+    Lit,
+}
+
+/// A match with active storage workers, outside the server's tick and
+/// admission lists until the host has finished preparing terrain.
+pub struct PreparingMatchWorld {
+    server: Arc<Server>,
+    world: Arc<World>,
+    published: bool,
+}
+
+impl PreparingMatchWorld {
+    pub fn world(&self) -> &Arc<World> {
+        &self.world
+    }
+
+    pub fn publish(mut self) -> Result<Arc<World>, String> {
+        {
+            let _creating = self.server.lock_world_creation();
+            let closed = self
+                .server
+                .admission_closed
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *closed || self.server.stop_token.is_cancelled() {
+                return Err("server stopped while preparing the match".into());
+            }
+            self.server.register_world(&self.world);
+            self.published = true;
+        }
+        self.server.fire_world_init(&self.world);
+        Ok(self.world.clone())
+    }
+}
+
+impl Drop for PreparingMatchWorld {
+    fn drop(&mut self) {
+        if !self.published {
+            // A cancelled or failed open is invisible to the shutdown pass.
+            // Stop its workers without firing unload for an unannounced world.
+            let world = self.world.clone();
+            drop(self.server.spawn_task(async move {
+                world.level.shutdown().await;
+                world.release_references();
+            }));
+        }
+    }
+}
+
 impl Server {
     pub async fn new(
         basic_config: BasicConfiguration,
@@ -1047,6 +1101,17 @@ impl Server {
         dimension: Dimension,
         l_info: Arc<ArcSwap<LevelData>>,
     ) -> Arc<World> {
+        let world = self.prepare_world(level, dimension, l_info);
+        self.register_world(&world);
+        world
+    }
+
+    fn prepare_world(
+        self: &Arc<Self>,
+        level: Arc<Level>,
+        dimension: Dimension,
+        l_info: Arc<ArcSwap<LevelData>>,
+    ) -> Arc<World> {
         let registry = self.block_registry.clone();
         let weak = Arc::downgrade(self);
         let mut world = World::load(level, l_info, dimension, registry, weak);
@@ -1062,12 +1127,15 @@ impl Server {
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
         world.level.world_portal.store(Arc::new(Some(portal)));
         world.attach_level_hooks();
+        world
+    }
+
+    fn register_world(&self, world: &Arc<World>) {
         self.worlds.rcu(|worlds| {
             let mut new_worlds = (**worlds).clone();
             new_worlds.push(world.clone());
             new_worlds
         });
-        world
     }
 
     fn fire_world_init(self: &Arc<Self>, world: &Arc<World>) {
@@ -1346,35 +1414,65 @@ impl Server {
     fn load_player_world(
         &self,
         id: &uuid::Uuid,
-    ) -> Option<(Arc<World>, Option<pumpkin_nbt::compound::NbtCompound>)> {
+    ) -> Result<(Arc<World>, Option<pumpkin_nbt::compound::NbtCompound>), &'static str> {
         if self.worlds.load().is_empty() {
-            return None;
+            return Err(crate::net::UNPLACED_LOGIN);
         }
         if let Some(select) = self.world_selector.get() {
             // Isolated worlds hold no player data. A login without a target is refused.
-            let target = select(*id)?;
-            return self
-                .worlds
-                .load()
-                .iter()
-                .find(|world| world.uuid == target)
-                .map(|world| (Arc::clone(world), None));
+            return select(*id)
+                .and_then(|target| {
+                    let worlds = self.worlds.load();
+                    worlds.iter().find(|world| world.uuid == target).cloned()
+                })
+                .map(|world| (world, None))
+                .ok_or(crate::net::UNPLACED_LOGIN);
         }
         let respawn_world = self.find_respawn_dimension();
         if self.level_options.static_world.is_some() {
-            return Some((respawn_world, None));
+            return Ok((respawn_world, None));
         }
-        let Ok(Some(data)) = self.player_data_storage.load_data(id) else {
-            return Some((respawn_world, None));
+        // The storage names the file in the log.
+        let data = self
+            .player_data_storage
+            .load_data(id)
+            .map_err(|_| crate::net::UNREADABLE_LOGIN)?;
+        let Some(data) = data else {
+            return Ok((respawn_world, None));
         };
         let Some(dimension_key) = data.get_string("Dimension") else {
-            return Some((respawn_world, Some(data)));
+            return Ok((respawn_world, Some(data)));
         };
         let Some(dimension) = Dimension::from_name(dimension_key) else {
-            warn!("Invalid dimension key in player data: {dimension_key}");
-            return Some((respawn_world, Some(data)));
+            // Text of the player's file stays out of the log.
+            warn!("A player's saved dimension does not exist here. They join in the first one");
+            return Ok((respawn_world, Some(data)));
         };
-        Some((self.get_world_from_dimension(dimension), Some(data)))
+        Ok((self.get_world_from_dimension(dimension), Some(data)))
+    }
+
+    /// Waits until the last session of a player is saved and gone. False if that takes
+    /// longer than ten seconds, or if this server stops.
+    pub(crate) async fn wait_for_session_end(&self, id: &uuid::Uuid) -> bool {
+        let ended = async {
+            while self.player_data_storage.has_session(id) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        tokio::select! {
+            result = tokio::time::timeout(std::time::Duration::from_secs(10), ended) => result.is_ok(),
+            () = self.stop_token.cancelled() => false,
+        }
+    }
+
+    /// What a login is told that waited in vain for the last session of its player. A proxy
+    /// sends a player elsewhere if this server stops.
+    pub(crate) fn closing_refusal(&self) -> &'static str {
+        if self.stop_token.is_cancelled() {
+            "Server stopped"
+        } else {
+            crate::net::CLOSING_LOGIN
+        }
     }
 
     pub fn add_player(
@@ -1389,13 +1487,21 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .gamemode;
 
-        let Some((world, nbt)) = self.load_player_world(&profile.id) else {
-            // The placement can disappear after the login check, for example on a reset.
+        // Taken before the data is read and given back after the last save.
+        let Some(session) = self.player_data_storage.open_session(profile.id) else {
             client.try_kick(
                 DisconnectReason::Kicked,
-                &TextComponent::text(crate::net::UNPLACED_LOGIN),
+                &TextComponent::text(self.closing_refusal()),
             );
             return None;
+        };
+        let (world, nbt) = match self.load_player_world(&profile.id) {
+            Ok(loaded) => loaded,
+            Err(refusal) => {
+                // The placement can disappear after the login check, for example on a reset.
+                client.try_kick(DisconnectReason::Kicked, &TextComponent::text(refusal));
+                return None;
+            }
         };
 
         let mut player = Player::new(
@@ -1405,12 +1511,22 @@ impl Server {
             &world,
             gamemode,
         );
+        player.session = std::sync::Mutex::new(Some(session));
 
         if let Some(mut nbt_data) = nbt {
             player.read_nbt(&mut nbt_data);
             // The data file itself proves this is a returning player. Older Bedrock
             // sessions could persist HasPlayedBefore as false and mask a valid Pos.
             player.has_played_before.store(true, Ordering::Relaxed);
+        }
+
+        // Before the host admits the player, so that a refusal leaves nothing behind.
+        if !player.load_advancements() {
+            player.client.try_kick(
+                DisconnectReason::Kicked,
+                &TextComponent::text(crate::net::UNREADABLE_LOGIN),
+            );
+            return None;
         }
 
         if let Some(policy) = self.player_access.get()
@@ -1447,18 +1563,18 @@ impl Server {
                 }
             });
         }
-        {
-            let mut advancements = player
-                .advancements
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Err(e) = advancements.load() {
-                warn!("Error loading player {}: {e}", player.gameprofile.id);
-            }
-            advancements.player = Arc::downgrade(&player);
-        };
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_player(&player);
 
-        self.admit_new_player(player, world, config)
+        let admitted = self.admit_new_player(player.clone(), world, config);
+        if admitted.is_none() {
+            // A background task can keep a refused player in memory for a while.
+            player.end_session();
+        }
+        admitted
     }
 
     fn admit_new_player(
@@ -1607,25 +1723,29 @@ impl Server {
             gamemode,
         );
         if persistent {
+            let Some(session) = self.player_data_storage.open_session(id) else {
+                return Err(if self.get_player_by_name(name).is_some() {
+                    format!("Player '{name}' is already online")
+                } else {
+                    crate::net::CLOSING_LOGIN.to_string()
+                });
+            };
+            player.session = std::sync::Mutex::new(Some(session));
             let server = self.clone();
             player = self
                 .runtime
                 .spawn_blocking(move || {
-                    if let Ok(Some(mut data)) = server.player_data_storage.load_data(&id) {
+                    let data = server.player_data_storage.load_data(&id);
+                    if let Some(mut data) = data.map_err(|_| crate::net::UNREADABLE_LOGIN)? {
                         player.read_nbt(&mut data);
                     }
-                    let mut advancements = player
-                        .advancements
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Err(error) = advancements.load() {
-                        warn!("Error loading player {id}: {error}");
+                    if !player.load_advancements() {
+                        return Err(crate::net::UNREADABLE_LOGIN);
                     }
-                    drop(advancements);
-                    player
+                    Ok(player)
                 })
                 .await
-                .map_err(|error| format!("Failed to load simulated player: {error}"))?;
+                .map_err(|error| format!("Failed to load simulated player: {error}"))??;
         }
         if self.get_player_by_name(name).is_some() {
             return Err(format!("Player '{name}' is already online"));
@@ -1644,8 +1764,10 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .player = Arc::downgrade(&player);
 
-        let Some((player, world)) = self.admit_new_player(player, world.clone(), Some(config))
+        let Some((player, world)) =
+            self.admit_new_player(player.clone(), world.clone(), Some(config))
         else {
+            player.end_session();
             return Err("Simulated player login was cancelled".to_string());
         };
         world.announce_player_join(&player, self).await;
@@ -1673,6 +1795,7 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove_player(player);
         self.forget_player(player);
+        player.end_session();
         // Break the Arc cycle between the player and its client.
         player.client.clear_player();
     }
@@ -1767,6 +1890,10 @@ impl Server {
         self.stop();
         if let Some(done) = self.ticker_done.get() {
             done.cancelled().await;
+        }
+        // Joining players may still be waiting for terrain. They exit before world shutdown.
+        for world in self.worlds.load().iter() {
+            world.level.stop_fetches.cancel();
         }
     }
 
@@ -2073,7 +2200,13 @@ impl Server {
             .is_none_or(|select| select(player).is_some())
     }
 
-    /// Opens a disposable overworld for one match beside the loaded worlds.
+    pub fn match_needs_terrain_index(&self) -> bool {
+        self.level_options.capabilities.dynamic_light
+            || self.level_options.missing_chunks == MissingChunkPolicy::Reject
+    }
+
+    /// Opens a private overworld for one match. Publish it only after
+    /// applying the rules and preparing the pinned terrain and light.
     ///
     /// Terrain, entities and POIs come from the immutable `base` on demand, or
     /// from initialized air without one. Changes stay in this world's memory and
@@ -2085,7 +2218,8 @@ impl Server {
         self: &Arc<Self>,
         root: PathBuf,
         base: Option<PathBuf>,
-    ) -> Result<Arc<World>, String> {
+        terrain: MatchTerrain,
+    ) -> Result<PreparingMatchWorld, String> {
         if self.level_options.capabilities.chunk_saving || self.level_options.static_world.is_some()
         {
             return Err("match worlds need a mutable host without chunk saving".into());
@@ -2093,6 +2227,11 @@ impl Server {
         let mut options = self.level_options.clone();
         options.storage = pumpkin_world::level::StoragePolicy::Managed { base: base.clone() };
         options.keep_changes = true;
+        // Only a bounded, pinned map can keep light across chunk borders.
+        options.capabilities.dynamic_light &= base.is_some() && terrain == MatchTerrain::Lit;
+        if base.is_none() || terrain == MatchTerrain::Empty {
+            options.missing_chunks = MissingChunkPolicy::Empty;
+        }
         let info = match &base {
             Some(base) => AnvilLevelInfo
                 .read_world_info(base)
@@ -2118,10 +2257,13 @@ impl Server {
         .map_err(|err| format!("failed to open match storage: {err}"))?;
         let world = {
             let _creating = self.lock_world_creation();
-            self.publish_world(level, dimension, Arc::new(ArcSwap::from_pointee(info)))
+            self.prepare_world(level, dimension, Arc::new(ArcSwap::from_pointee(info)))
         };
-        self.fire_world_init(&world);
-        Ok(world)
+        Ok(PreparingMatchWorld {
+            server: self.clone(),
+            world,
+            published: false,
+        })
     }
 
     /// Unpublishes a match world and disconnects its players. Returns false for

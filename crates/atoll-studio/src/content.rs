@@ -2,16 +2,17 @@
 //! `atoll-content` next to each field and a live 3D preview drawn from
 //! `atoll-model` geometry. Drafts, review and release stay in Kraken.
 
-mod block;
+pub(crate) mod block;
 pub(crate) mod facts;
 pub(crate) mod give;
-mod java;
+pub(crate) mod java;
 pub(crate) mod mob;
 pub(crate) mod model;
 pub(crate) mod project;
 pub(crate) mod raster;
 pub(crate) mod rig;
 pub(crate) mod sample;
+pub(crate) mod servers;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 pub(crate) mod viewport;
@@ -21,13 +22,47 @@ use std::{collections::BTreeMap, rc::Rc};
 use atoll_content::{Block, Diagnostic, Furniture, Item, Severity};
 use atoll_model::rig::Motion;
 use atoll_ui::{
-    AlertTone, Banner, Button, ButtonVariant, Choice, ChosenFile, FileDropzone, FileEntry,
-    FileStatus, Select, Status, StatusPill, Tag, TagTone,
+    AlertTone, Banner, Button, ButtonVariant, Choice, ChosenFile, ContextMenu, FileDropzone,
+    FileEntry, FileStatus, Glyph, MenuItem, Select, Status, StatusPill, Tag, TagTone,
+    page::Details,
 };
 use dioxus::prelude::*;
 use serde_json::Value;
 
 use model::{Finding, Loaded, Triangle};
+
+/// Reads should follow their own permission boundary. Updating another
+/// operation's description or grants must not start another directory load.
+pub(crate) fn use_allowed(
+    catalog: Signal<Vec<atoll_types::OperationDescriptor>>,
+    names: &'static [&'static str],
+) -> Memo<bool> {
+    use_memo(move || {
+        let catalog = catalog.read();
+        names
+            .iter()
+            .all(|name| catalog.iter().any(|op| op.name == *name))
+    })
+}
+
+/// For checks that authorize an action, also expose the request state.
+/// Keep the previous answer readable but block the action until it is fresh.
+pub(crate) fn use_check<
+    T: 'static,
+    F: Future<Output = Result<T, atoll_types::ApiError>> + 'static,
+>(
+    mut load: impl FnMut() -> F + 'static,
+) -> (Signal<crate::live::Kept<T>>, Resource<()>) {
+    let mut snapshot = use_signal(crate::live::Kept::default);
+    let request = use_resource(move || {
+        let response = load();
+        async move {
+            let result = response.await;
+            snapshot.write().update(result);
+        }
+    });
+    (snapshot, request)
+}
 
 /// Kraken family for furniture. Its model and boxes are under `shape`.
 pub(crate) const FURNITURE: &str = "atoll.furniture";
@@ -96,7 +131,7 @@ pub(crate) fn errors(schema: &str, payload: &Value) -> BTreeMap<String, String> 
 }
 
 /// Furniture display transform from a payload, applied to the preview.
-fn furniture_transform(payload: &Value) -> Option<atoll_model::rig::Affine> {
+pub(crate) fn furniture_transform(payload: &Value) -> Option<atoll_model::rig::Affine> {
     let display = serde_json::from_value::<Furniture>(payload["shape"].clone())
         .ok()?
         .display;
@@ -189,7 +224,7 @@ pub(crate) fn ModelPicker(
     rsx! {
         div { class: "ce-picker",
         FileDropzone { id, label, accept, max_bytes: MAX_MODEL_BYTES,
-            hint: "Checked in this browser. Store it in the asset library to use it in content.",
+            hint: "Only you see this preview. Save to the library for use in game.",
             files: upload.read().entry(),
             on_remove: move |_| upload.set(Upload::Empty),
             on_choose: move |files: Vec<ChosenFile>| {
@@ -209,7 +244,7 @@ pub(crate) fn ModelPicker(
                 });
             }
         }
-            Button { label: "Load generated sample", variant: ButtonVariant::Secondary,
+            Button { id: "ce-model-sample", label: "Load generated sample", variant: ButtonVariant::Secondary,
                 on_press: move |_| upload.set(match sample::project() {
                     Some(bytes) => Upload::from_bytes(sample::NAME.into(), &bytes),
                     None => Upload::Rejected(sample::NAME.into(), model::Rejected { summary: "The sample could not be generated.".into(), findings: Vec::new() }),
@@ -218,21 +253,51 @@ pub(crate) fn ModelPicker(
     }
 }
 
+/// Mount an expensive form only on the first request. Keep it mounted so
+/// closing it cannot drop a pending delivery, typed values or the result.
+#[component]
+pub(crate) fn OnDemand(
+    id: String,
+    label: String,
+    #[props(default)] disabled: bool,
+    children: Element,
+) -> Element {
+    let mut shown = use_signal(|| None::<bool>);
+    let open = shown() == Some(true);
+    let controls = format!("{id}-form");
+    rsx! {
+        div { class:"kr-stack",
+            div { class:"ui-row",
+                Button { id, label, expanded:open, controls:controls.clone(), disabled,
+                    on_press:move |_|shown.set(Some(!open)) }
+            }
+            div { id:controls, hidden:!open,
+                if shown().is_some() { {children} }
+            }
+        }
+    }
+}
+
 /// Import findings with their source pointers.
 #[component]
 pub(crate) fn Findings(findings: Vec<Finding>, summary: Option<String>) -> Element {
+    if findings.is_empty() && summary.is_none() {
+        return rsx! {};
+    }
     rsx! {
         div { class: "ce-findings", role: "group", aria_label: "Import diagnostics",
             if let Some(summary) = summary {
                 Banner { tone: AlertTone::Danger, title: "This model cannot be imported", body: summary }
             }
-            if findings.is_empty() {
-                StatusPill { status: Status::Healthy, label: "No import findings" }
-            } else {
+            if !findings.is_empty() {
                 ul { class: "ce-finding-list",
                     for (i, f) in findings.iter().enumerate() {
                         li { key: "{i}", class: "ce-finding",
-                            Tag { label: f.severity, tone: match f.severity { "error" => TagTone::Red, "warning" => TagTone::Amber, _ => TagTone::Blue } }
+                            match f.severity {
+                                "error" => rsx! { Tag { label: "Error", tone: TagTone::Red } },
+                                "warning" => rsx! { Tag { label: "Warning", tone: TagTone::Amber } },
+                                _ => rsx! { span { class: "ui-field-help", "Info" } },
+                            }
                             code { "{f.path}" }
                             span { "{f.message}" }
                         }
@@ -246,7 +311,15 @@ pub(crate) fn Findings(findings: Vec<Finding>, summary: Option<String>) -> Eleme
 /// Live preview beside the item, block or furniture form. It follows the
 /// current payload: the model hash binding and the furniture transform.
 #[component]
-pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
+pub(crate) fn ContentPreview(
+    schema: String,
+    payload: Value,
+    language: Option<Element>,
+    sprite: Option<Element>,
+) -> Element {
+    let item = schema == "atoll.item";
+    let mut tool = use_signal(String::new);
+    let active = tool();
     let upload = use_signal(|| Upload::Empty);
     let mut appearance = use_signal(|| 0usize);
     let looks = if schema == "atoll.block" {
@@ -272,11 +345,12 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
     // Load the bound library asset from the host, under the session's scope.
     let session = try_use_context::<crate::workspace::Session>();
     let textures = java::bound(&payload);
-    let binding = (expected.clone(), path.clone(), textures.clone());
-    let bound = use_resource(use_reactive!(|binding| async move {
-        let (hash, path, textures) = binding;
+    let flat = sprite.is_some();
+    let binding = (expected.clone(), path.clone(), textures.clone(), flat);
+    let mut bound = use_resource(use_reactive!(|binding| async move {
+        let (hash, path, textures, flat) = binding;
         let session = session?;
-        if hash.len() != 64 {
+        if flat || hash.len() != 64 {
             return None;
         }
         let client = (session.client)();
@@ -297,7 +371,17 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
             ),
         })
     }));
-    let state = match (upload(), bound.read().clone().flatten()) {
+    let local = if flat && active != "local" {
+        Upload::Empty
+    } else {
+        upload()
+    };
+    let loading = expected.len() == 64
+        && matches!(local, Upload::Empty)
+        && bound.state().cloned() != UseResourceState::Ready;
+    let state = match (local, bound.read().clone().flatten()) {
+        (Upload::Empty, _) if flat => Upload::Empty,
+        (Upload::Empty, _) if loading => Upload::Empty,
         (Upload::Empty, Some(from_host)) => from_host,
         (local, _) => local,
     };
@@ -333,49 +417,95 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
         "atoll.block" => "block",
         _ => "furniture",
     };
+    let loaded = geometry.is_some();
+    let local_file = rsx! {
+        p { class: "ui-field-help",
+            if path.is_empty() { "Choose a Blockbench project (.bbmodel) or a Java model (.json)." }
+            else if flat { "Choose a file to compare with the item picture." }
+            else if expected.len() == 64 { "Choose a file to compare with {path}." }
+            else { "Choose {path} to preview it." }
+        }
+        ModelPicker { id: "ce-model-file", label: "Preview model", upload, java: Some(textures) }
+    };
     rsx! {
-        section { class: "ce-preview", aria_label: "Model preview",
-            h3 { "3D preview" }
+        section { class: "ce-preview", aria_label: "3D preview",
+            if item {
+                div { class: if loaded || flat { "ce-picture-tools" } else { "ce-preview-tools" },
+                    ContextMenu { id:"ce-tools", label:"More actions", icon:Glyph::More, subject:"Item preview",
+                        items: {
+                            let mut tools = Vec::new();
+                            if loaded { tools.push(MenuItem::new("view","View details")); }
+                            if loaded || !flat && !path.is_empty() { tools.push(MenuItem::new("model","Model details")); }
+                            tools.push(MenuItem::new("local","Preview a file from this computer"));
+                            if language.is_some() { tools.push(MenuItem::new("language","Language preview")); }
+                            tools
+                        },
+                        on_select:move |action:String| tool.set(action)
+                    }
+                }
+            }
             if let Some(text) = base_look(&schema, &payload) {
                 p { id: "ce-base-look", class: "ui-field-help", role: "note", "{text}" }
             }
-            p { class: "ui-field-help",
-                if path.is_empty() { "Choose the {noun}'s model, a Blockbench project (.bbmodel) or a Java model (.json), to preview it." }
-                else if expected.len() == 64 { "Previewing {path} from the asset library. Choose a local file to compare." }
-                else { "Choose {path} to preview it. Its textures are drawn as in game." }
-            }
             if schema == "atoll.block" && path.ends_with(".bbmodel") {
                 Banner { tone: AlertTone::Warning, title: "This block cannot be built into a pack",
-                    body: "The pack of a block needs a Java block model (.json). Export one from Blockbench and choose it under Model." }
+                    body: "Export a Java block model (.json) from Blockbench and choose it under Model." }
             }
             if looks.len() > 1 {
                 Select { id: "ce-appearance", label: "Appearance", value: index.to_string(),
-                    hint: "The default or one variant, with its model and rotation.",
                     options: looks.iter().enumerate().map(|(i, look)| Choice::new(i.to_string(), look.label.clone())).collect::<Vec<_>>(),
                     on_select: move |value: String| appearance.set(value.parse().unwrap_or_default()) }
             }
-            ModelPicker { id: "ce-model-file", label: "Preview model", upload, java: Some(textures) }
             match (&state, geometry) {
+                (Upload::Empty, _) if flat => rsx! { {sprite} },
                 (Upload::Loaded(_, _), Some((loaded, triangles))) => rsx! {
                     viewport::Viewport { key: "{loaded.0.digest}", id: "ce-viewport", label: "Preview of the {noun} model",
                         framing: framing(&loaded.0, &triangles.0), triangles: triangles.clone(), images: Shared(Rc::new(loaded.0.images.clone())),
-                        lines: Shared::new(guides.clone()), legend: legend.clone() }
-                    facts::ModelFacts { loaded: loaded.clone(), triangles }
-                    if !expected.is_empty() {
-                        if loaded.0.digest == expected {
-                            StatusPill { status: Status::Healthy, label: "Matches model.hash in this definition" }
-                        } else {
-                            StatusPill { status: Status::Degraded, label: "Differs from model.hash in this definition" }
-                            p { class: "ui-field-help", "File BLAKE3 " code { "{loaded.0.digest}" } }
-                        }
+                        lines: Shared::new(guides.clone()), legend: legend.clone(),
+                        view_details:item.then_some(active == "view") }
+                    if !expected.is_empty() && loaded.0.digest != expected {
+                        StatusPill { status: Status::Degraded, label: "This preview differs from the selected model." }
                     }
                     Findings { findings: loaded.0.findings() }
+                    if !item || active == "model" {
+                        {
+                            let facts = rsx! {
+                                if !expected.is_empty() && loaded.0.digest == expected {
+                                    p { class: "ui-field-help", "Matches the selected model" }
+                                }
+                                facts::ModelFacts { loaded: loaded.clone(), triangles }
+                                atoll_ui::page::CopyField { label:"File hash", value:loaded.0.digest.clone(), compact:true }
+                            };
+                            if item { facts } else { rsx! { Details { label:"Model details", {facts} } } }
+                        }
+                    }
                 },
                 (Upload::Rejected(_, rejected), _) => rsx! {
                     Findings { findings: rejected.findings.clone(), summary: rejected.summary.clone() }
+                    if matches!(upload(), Upload::Empty) {
+                        div { class:"ui-row", Button { label:"Try again", on_press:move |_|bound.restart() } }
+                    }
                 },
                 (Upload::Reading(..), _) => rsx! { p { aria_busy: "true", "Importing model…" } },
+                _ if loading => rsx! { p { aria_busy:"true", "Loading the selected model…" } },
+                _ if schema == "atoll.item" && path.is_empty() => rsx! {},
                 _ => rsx! { viewport::Placeholder {} },
+            }
+            if !item {
+                Details { label:"Preview a file from this computer", {local_file} }
+            } else if !active.is_empty() {
+                if active == "model" && !flat && !path.is_empty() {
+                    atoll_ui::page::CopyField { label:"Library path", value:path.clone(), compact:true }
+                    if !expected.is_empty() && state.loaded().is_none_or(|file| file.0.digest != expected) {
+                        atoll_ui::page::CopyField { label:"Selected file hash", value:expected.clone(), compact:true }
+                    }
+                } else if active == "local" {
+                    {local_file}
+                } else if active == "language" {
+                    {language}
+                }
+                Button { label:"Close preview options", icon:Glyph::Close, variant:ButtonVariant::Quiet,
+                    on_press:move |_|tool.set(String::new()) }
             }
         }
     }
@@ -386,12 +516,14 @@ pub(crate) fn base_look(schema: &str, payload: &Value) -> Option<String> {
     if schema != "atoll.item" || !payload["model"].is_null() {
         return None;
     }
-    let material = payload["material"]
-        .as_str()
-        .filter(|m| !m.is_empty())
-        .unwrap_or("its base material");
+    let material = payload["material"].as_str().unwrap_or_default();
+    let look = match material.strip_prefix("minecraft:") {
+        Some(name) if !name.is_empty() => format!("the {}", name.replace('_', " ")),
+        _ if material.is_empty() => "its base material".into(),
+        _ => material.to_owned(),
+    };
     Some(format!(
-        "No custom model: this item uses the look of {material} on every client and keeps its own name, lore and behaviors. Add a model only for a custom look."
+        "This item uses the look of {look} until you add a model."
     ))
 }
 
@@ -427,10 +559,18 @@ pub(crate) fn guides(schema: &str, payload: &Value) -> (Vec<raster::Line>, Vec<S
         ));
     }
     legend.push(format!(
-        "Amber: {} collision boxes · Blue: {} interaction boxes · Green: {} seats",
-        furniture.collision_boxes.len(),
-        furniture.interaction_boxes.len(),
-        furniture.seats.len()
+        "Amber: {}, blue: {}, green: {}",
+        atoll_ui::format_quantity(
+            furniture.collision_boxes.len(),
+            "collision box",
+            "collision boxes"
+        ),
+        atoll_ui::format_quantity(
+            furniture.interaction_boxes.len(),
+            "interaction box",
+            "interaction boxes"
+        ),
+        atoll_ui::format_quantity(furniture.seats.len(), "seat", "seats")
     ));
     (lines, legend)
 }

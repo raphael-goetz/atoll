@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use atoll_content::{Mob, Rig};
 use atoll_types::{ApiError, ErrorCode, Plan};
 use atoll_ui::{
-    AlertTone, Banner, Button, ButtonVariant, Card, Choice, Glyph, Select, Tag, TagTone, TextField,
+    AlertTone, Banner, Button, ButtonVariant, Choice, Glyph, Select, TextField,
+    page::{Details, PageHead},
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -41,7 +42,7 @@ async fn load_mob(cms: Cms, id: String) -> Result<MobEntry, ApiError> {
     let decode = |what: &str| {
         ApiError::new(
             ErrorCode::InvalidInput,
-            format!("This {what} does not match its built-in type. Open it in the explorer."),
+            format!("This {what} does not match its built-in type. Open it in Content."),
         )
     };
     let entry = cms.read("entry.get", json!({ "id": id })).await?;
@@ -77,7 +78,7 @@ async fn load_mob(cms: Cms, id: String) -> Result<MobEntry, ApiError> {
     };
     Ok(MobEntry {
         id,
-        key: entry["key"].as_str().unwrap_or_default().to_owned(),
+        key: super::names::words(entry["key"].as_str().unwrap_or_default()),
         mob: Shared::new(mob),
         items: Shared::new(items),
         model,
@@ -169,7 +170,7 @@ impl Target {
     }
 }
 
-/// The step 73 page, opened from the Kraken bar as "Models".
+/// The workbench for uploaded models and published mobs.
 #[component]
 pub(super) fn Models() -> Element {
     let cms = use_context::<Cms>();
@@ -180,14 +181,15 @@ pub(super) fn Models() -> Element {
     // An open plan belongs to the chosen mob and the fields as they were.
     let planned = use_signal(|| None::<Order>);
     let pending = use_signal(|| false);
-    let entries = use_resource(move || async move {
-        if !cms.can("entry.search") {
+    let can_search = use_memo(move || cms.can("entry.search"));
+    let mut entries = use_resource(move || async move {
+        if !can_search() {
             return Ok(Vec::new());
         }
         cms.pages("entry.search", json!({"schema": "atoll.mob"}))
             .await
     });
-    let chosen = use_resource(move || {
+    let mut chosen = use_resource(move || {
         let id = choice();
         async move {
             if id.is_empty() {
@@ -206,12 +208,14 @@ pub(super) fn Models() -> Element {
         (_, Some(Err(error))) => Some(error.message.clone()),
         _ => None,
     };
-    let mut mobs = vec![Choice::new("", "None, only a rig")];
+    let mut mobs = vec![Choice::new("", "Model only")];
     if let Some(Ok(rows)) = entries.read().as_ref() {
-        mobs.extend(
-            rows.iter()
-                .filter_map(|row| Some(Choice::new(row["id"].as_str()?, row["key"].as_str()?))),
-        );
+        mobs.extend(rows.iter().filter_map(|row| {
+            Some(Choice::new(
+                row["id"].as_str()?,
+                super::names::words(row["key"].as_str()?),
+            ))
+        }));
     }
     // A local file wins, to compare it with the one in the library.
     let state = match (upload(), &mob) {
@@ -220,19 +224,22 @@ pub(super) fn Models() -> Element {
     };
     let definition = mob.as_ref().map(|mob| mob.mob.clone());
     rsx! {
+        PageHead { title:"Model and mob editor", back:super::back(cms) }
         div { class: "ce-models",
-            Card { title: "Model and mob editor",
-                tag: rsx! { Tag { label: "Blockbench", tone: TagTone::Blue } },
-                p { "Import a .bbmodel with the same importer, baker and sampler as the server. Findings point into the file." }
-                Select { id: "ce-mob", label: "Mob entry", value: choice(), options: mobs,
+            section { class:"k-stack", aria_label:"Model source",
+                Select { id: "ce-mob", label: "Published mob", value: choice(), options: mobs,
                     disabled: pending() || planned.read().is_some(),
-                    hint: "Shows the newest published revision on its rig. A server can run an older one from another release.",
                     on_select: move |id: String| {
                         choice.set(id);
                         timeline.set(Timeline::default());
                         selected.set(0);
                     } }
-                if let Some(message) = failed { p { class: "ui-field-error", role: "alert", "{message}" } }
+                if let Some(message) = failed {
+                    p { class: "ui-field-error", role: "alert", "{message}" }
+                    div { class:"ui-row",
+                        Button { label:"Try again", on_press:move |_| { entries.restart(); chosen.restart(); } }
+                    }
+                }
                 else if !choice().is_empty() && mob.is_none() { p { aria_busy: "true", "Loading the mob…" } }
                 ModelPicker { id: "ce-upload", label: "Blockbench project", upload }
                 match &state {
@@ -240,17 +247,15 @@ pub(super) fn Models() -> Element {
                         Findings { findings: rejected.findings.clone(), summary: rejected.summary.clone() }
                     },
                     Upload::Loaded(_, loaded) => rsx! {
-                        p { role: "status",
-                            {[(loaded.0.model().bones.len(), "bone"), (loaded.0.model().animations.len(), "clip"), (loaded.0.images.len(), "texture")]
-                                .map(|(n, one)| content::facts::count(n, one)).join(" · ")}
-                        }
                         Findings { findings: findings(&loaded.0, definition.as_ref()) }
                     },
                     Upload::Reading(..) => rsx! { p { aria_busy: "true", "Importing model…" } },
                     Upload::Empty => rsx! {},
                 }
                 if let Upload::Loaded(name, loaded) = &upload() {
-                    SaveToLibrary { key: "{loaded.0.digest}", name: name.clone(), loaded: loaded.clone() }
+                    library::AssetUpload { key: "{loaded.0.digest}/{name}", id: "ce-library",
+                        label: "Save to the asset library", folder: "models", accept: ".bbmodel",
+                        project: (name.clone(), loaded.0.bytes.clone()) }
                 }
             }
             if let Some(loaded) = state.loaded() {
@@ -260,14 +265,30 @@ pub(super) fn Models() -> Element {
             }
             if let Some(mob) = &mob {
                 // Five columns need the width of the page, not of a grid cell.
-                div { class: "ce-mob-tables",
-                    mob::HitboxTable { mob: mob.mob.clone() }
-                    mob::Behavior { mob: mob.mob.clone(), items: mob.items.clone() }
+                Details { label:"Hitboxes and behavior", remember:"content.mob-facts",
+                    div { class: "ce-mob-tables",
+                        mob::HitboxTable { mob: mob.mob.clone() }
+                        mob::Behavior { mob: mob.mob.clone(), items: mob.items.clone() }
+                    }
                 }
             }
-            PreviewInGame { clip: timeline.read().clip.clone(),
-                mob: mob.map(|mob| (mob.id, mob.key)), planned, pending }
-            if !cms.can("schema.list") { p { "Kraken access is required to save models as drafts." } }
+            content::OnDemand { id:"ce-game-preview", label:"Preview in game",
+                disabled:pending() || planned.read().is_some(),
+                PreviewInGame { clip: timeline.read().clip.clone(),
+                    mob: mob.map(|mob| (mob.id, mob.key)), planned, pending }
+            }
+            if let Some(loaded) = state.loaded() {
+                Details { label:"Technical details", remember:"content.model-ids",
+                    if let Some(bone) = loaded.0.model().bones.get(selected()).or_else(|| loaded.0.model().bones.last()) {
+                        if let Some(id) = &bone.uuid {
+                            atoll_ui::page::CopyField { label:"Selected bone UUID", value:id.clone(), compact:true }
+                        } else {
+                            p { "The selected part has no bone UUID." }
+                        }
+                    }
+                    atoll_ui::page::CopyField { label:"File hash", value:loaded.0.digest.clone(), compact:true }
+                }
+            }
         }
     }
 }
@@ -277,66 +298,6 @@ fn findings(loaded: &content::model::Loaded, mob: Option<&Shared<Mob>>) -> Vec<F
     let mut all = mob.map_or_else(Vec::new, |mob| mob::problems(&mob.0, loaded));
     all.extend(loaded.findings());
     all
-}
-
-/// Store the checked project in the network's asset library.
-#[component]
-fn SaveToLibrary(name: String, loaded: Shared<content::model::Loaded>) -> Element {
-    let cms = use_context::<Cms>();
-    let size = loaded.0.bytes.len() as u64;
-    let phase = use_signal(|| library::Phase::Chosen {
-        name: name.clone(),
-        size,
-    });
-    let mut path = use_signal(|| library::suggest_path("custom", "models", &name));
-    let mut replace = use_signal(|| false);
-    let can = cms
-        .session
-        .catalog
-        .read()
-        .iter()
-        .any(|op| op.name == "asset.register");
-    let current = phase();
-    let save = move |_| {
-        let client = (cms.session.client)();
-        let source = library::Source::Bytes(loaded.0.bytes.clone());
-        let target = path.peek().clone();
-        let overwrite = *replace.peek();
-        spawn(async move {
-            let kind = "blockbench".to_owned();
-            let _ = library::upload_asset(client, phase, source, target, kind, overwrite).await;
-        });
-    };
-    rsx! {
-        div { class: "k-stack", role: "group", aria_label: "Save to the asset library",
-            h4 { "Asset library" }
-            match &current {
-                library::Phase::Done { result, .. } => rsx! {
-                    p { role: "status", "Uploaded as " code { {result["path"].as_str().unwrap_or_default().to_owned()} }
-                        " · " code { {result["hash"].as_str().unwrap_or_default().to_owned()} } }
-                    library::EmbeddedTextures { entry: result.clone() }
-                    p { class: "ui-field-help", "Choose this path in an item, block or furniture model field." }
-                },
-                library::Phase::Sending { percent, .. } => rsx! {
-                    atoll_ui::Progress { label: "Uploading {name}", value: f64::from(*percent) }
-                },
-                library::Phase::Confirming { .. } => rsx! { p { aria_busy: "true", "The host is checking the project…" } },
-                _ => rsx! {
-                    TextField { id: "ce-library-path", label: "Library path", value: path(),
-                        hint: "Where content finds this model, for example mynetwork:models/lantern.bbmodel.",
-                        on_edit: move |v| path.set(v) }
-                    atoll_ui::Checkbox { id: "ce-library-replace", label: library::REPLACE_LABEL, checked: replace(),
-                        hint: library::REPLACE_HINT, on_toggle: move |on| replace.set(on) }
-                    if let library::Phase::Failed { message, .. } = &current {
-                        p { class: "ui-field-error", role: "alert", "{message}" }
-                    }
-                    Button { label: "Save to library", icon: Glyph::Plus, variant: ButtonVariant::Primary,
-                        disabled: !can || path().trim().is_empty(), on_press: save }
-                    if !can { p { class: "ui-field-help", "Saving models needs the content.write permission." } }
-                },
-            }
-        }
-    }
 }
 
 #[component]
@@ -381,55 +342,104 @@ fn Workbench(
                     Banner { tone: AlertTone::Danger, title: "This pose cannot be sampled", body: error }
                 },
             }
-            TimelineControls { loaded: loaded.clone(), timeline }
-            ModelFacts { loaded, triangles: rest }
+            if !loaded.0.model().animations.is_empty() {
+                TimelineControls { loaded: loaded.clone(), timeline }
+            }
+            Details { label:"Model details",remember:"content.model-facts",
+                p { {[(loaded.0.model().bones.len(), "bone"), (loaded.0.model().animations.len(), "clip"), (loaded.0.images.len(), "texture")]
+                    .map(|(n, one)| content::facts::count(n, one)).join(", ")} }
+                if loaded.0.model().animations.is_empty() {
+                    p { "This model has no animations. The bind pose is shown." }
+                }
+                ModelFacts { loaded, triangles: rest }
+            }
         }
     }
 }
 
-/// What a person reads before the confirmation: the server's warnings, and for
-/// `mob.clear` how many mobs it last reported. The label names the instance.
-fn consequences(order: &Order) -> String {
-    let plan = &order.plan;
-    let mut parts = plan.impact.warnings.clone();
-    let mobs = &plan.impact.changes["mobs"];
+/// Keep server names for display and the exact running copy for the request.
+#[derive(Clone, PartialEq)]
+struct Running {
+    name: String,
+    group: String,
+    instance: String,
+    generation: String,
+    release: String,
+}
+
+async fn targets(cms: Cms, game_names: bool) -> Result<(Vec<Running>, Vec<Choice>), ApiError> {
+    let servers =
+        content::servers::Directory::load(cms.session, cms.network, false, game_names).await?;
+    let running = servers
+        .running
+        .into_iter()
+        .filter_map(|(name, row)| {
+            Some(Running {
+                name,
+                group: row["group_id"].as_str()?.into(),
+                instance: row["id"].as_str()?.into(),
+                generation: row["generation"].as_u64()?.to_string(),
+                release: row["runtime"]["release"].as_str()?.into(),
+            })
+        })
+        .collect();
+    let rigs = cms
+        .pages("entry.search", json!({"schema":"atoll.rig"}))
+        .await?;
+    let choices = rigs
+        .iter()
+        .filter_map(|row| {
+            Some(Choice::new(
+                row["id"].as_str()?,
+                super::names::words(row["key"].as_str()?),
+            ))
+        })
+        .collect();
+    Ok((running, choices))
+}
+
+fn consequences(order: &Order) -> Vec<String> {
+    let mut sentences = vec![order.label.clone()];
+    let mobs = &order.plan.impact.changes["mobs"];
     if let (Some(live), Some(saved)) = (mobs["live"].as_u64(), mobs["saved"].as_u64()) {
-        parts.push(format!("Last report: {live} in the world, {saved} saved."));
+        sentences.push(format!(
+            "The server last reported {live} in the world and {saved} saved."
+        ));
     }
-    let instance = order.input["instance_id"].as_str();
-    let others = plan.impact.resources.iter();
-    parts.extend(others.filter(|id| Some(id.as_str()) != instance).cloned());
-    if parts.is_empty() {
-        "Review the target instance before confirming.".to_owned()
-    } else {
-        parts.join(" ")
+    sentences
+}
+
+fn verb(name: &str) -> &'static str {
+    match name {
+        "mob.spawn" => "Spawn mob",
+        "mob.clear" => "Remove all of this mob",
+        "actor.spawn" => "Spawn actor",
+        "actor.play" => "Play clip",
+        _ => "Remove actor",
     }
 }
 
-/// What an operation will do, in words. `key` names the mob entry.
 fn describe(name: &str, input: &Value, key: &str) -> String {
-    let word = |field: &str| match &input[field] {
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
-    };
     let place = || {
-        let axes = input["position"].as_array().into_iter().flatten();
-        let axes: Vec<_> = axes.map(ToString::to_string).collect();
-        format!("at {} from release {}", axes.join(", "), word("release"))
+        input["position"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
     };
-    let action = match name {
-        "mob.spawn" => format!("Spawn {key} {}", place()),
-        "mob.clear" => format!("Remove every {key}"),
-        "actor.spawn" => format!(
-            "Spawn actor {} with rig {} {}",
-            word("actor"),
-            word("rig"),
-            place()
+    let actor = &input["actor"];
+    match name {
+        "mob.spawn" => format!("Spawn {key} at {}.", place()),
+        "mob.clear" => format!("Remove every {key} from this server."),
+        "actor.spawn" => format!("Spawn actor {actor} at {}.", place()),
+        "actor.play" => format!(
+            "Play {} on actor {actor}.",
+            input["clip"].as_str().unwrap_or_default()
         ),
-        "actor.play" => format!("Play clip {} on actor {}", word("clip"), word("actor")),
-        _ => format!("Remove actor {}", word("actor")),
-    };
-    format!("{action} on instance {}", word("instance_id"))
+        _ => format!("Remove actor {actor} from this server."),
+    }
 }
 
 /// A plan that waits for its confirmation.
@@ -440,6 +450,7 @@ struct Order {
     plan: Plan,
     /// What it does, from the planned input.
     label: String,
+    server: String,
     /// An earlier confirmation got no answer.
     open: bool,
 }
@@ -489,36 +500,81 @@ fn PreviewInGame(
     let mut error = use_signal(|| None::<String>);
     let mut done = use_signal(|| None::<String>);
     let network = cms.network();
-    let catalog = cms.session.catalog;
-    let allowed = |name: &str| catalog.read().iter().any(|op| op.name == name);
-    let can_spawn = allowed("actor.spawn");
-    let mut plan = move |name: &'static str, key: &str, input: Result<Value, String>| {
-        let input = match input {
-            Ok(input) => input,
-            Err(message) => return error.set(Some(message)),
-        };
-        let label = describe(name, &input, key);
-        error.set(None);
-        done.set(None);
-        pending.set(true);
-        spawn(async move {
-            match (cms.session.client)().plan(name, &input).await {
-                Ok(plan) => planned.set(Some(Order {
-                    name,
-                    input,
-                    plan,
-                    label,
-                    open: false,
-                })),
-                Err(e) => error.set(Some(e.message)),
+    let can_spawn = content::use_allowed(cms.session.catalog, &["actor.spawn"])();
+    let can_play = content::use_allowed(cms.session.catalog, &["actor.play"])();
+    let can_remove = content::use_allowed(cms.session.catalog, &["actor.remove"])();
+    let spawn_mob = content::use_allowed(cms.session.catalog, &["mob.spawn"])();
+    let clear_mob = content::use_allowed(cms.session.catalog, &["mob.clear"])();
+    let can_list = content::use_allowed(
+        cms.session.catalog,
+        &["group.list", "instance.list", "kraken.entry.search"],
+    );
+    let game_names = content::use_allowed(cms.session.catalog, &["game.get"]);
+    let (result, mut listing) = content::use_check(move || async move {
+        if can_list() {
+            targets(cms, game_names()).await
+        } else {
+            Ok((Vec::new(), Vec::new()))
+        }
+    });
+    let snapshot = result.read();
+    let (servers, rigs) = snapshot.value.clone().unwrap_or_default();
+    let stale = snapshot.stale_since();
+    let rechecking = stale.is_some()
+        || (snapshot.value.is_some() && listing.state().cloned() == UseResourceState::Pending);
+    let t = target();
+    let selected = servers.iter().find(|row| {
+        row.instance == t.instance
+            && row.group == t.group
+            && row.generation == t.generation
+            && row.release == t.release
+    });
+    let server = selected.map_or_else(|| "Manually selected server".to_owned(), |s| s.name.clone());
+    let current = selected.map(|s| s.instance.clone()).unwrap_or_default();
+    let locked = pending() || planned.read().is_some();
+    let prepare = use_callback(
+        move |(name, key, input): (&'static str, String, Result<Value, String>)| {
+            if rechecking || *pending.peek() || planned.peek().is_some() || !cms.connected() {
+                return;
             }
-            pending.set(false);
-        });
-    };
-    let confirm = move |_| {
+            let input = match input {
+                Ok(input) => input,
+                Err(message) => return error.set(Some(message)),
+            };
+            let label = describe(name, &input, &key);
+            let server = server.clone();
+            error.set(None);
+            done.set(None);
+            pending.set(true);
+            spawn(async move {
+                match (cms.session.client)().plan(name, &input).await {
+                    Ok(plan) => planned.set(Some(Order {
+                        name,
+                        input,
+                        plan,
+                        label,
+                        server,
+                        open: false,
+                    })),
+                    Err(e) => error.set(Some(e.message)),
+                }
+                pending.set(false);
+            });
+        },
+    );
+    let plan =
+        move |name: &'static str, key: &str, input| prepare.call((name, key.to_owned(), input));
+    let confirm = move |reviewed: Plan| {
         let Some(order) = planned() else {
             return;
         };
+        if pending()
+            || !cms.connected()
+            || reviewed.plan_id != order.plan.plan_id
+            || reviewed.digest != order.plan.digest
+        {
+            return;
+        }
         error.set(None);
         pending.set(true);
         spawn(async move {
@@ -528,10 +584,9 @@ fn PreviewInGame(
                 .await;
             let kept = match answer {
                 Ok(_) => {
-                    done.set(Some(format!(
-                        "Queued {} on the instance. Its log says if the server refuses it.",
-                        order.name
-                    )));
+                    done.set(Some(
+                        "Request sent. Check the server log for the result.".into(),
+                    ));
                     None
                 }
                 Err(e) => {
@@ -544,7 +599,6 @@ fn PreviewInGame(
             pending.set(false);
         });
     };
-    let t = target();
     let field =
         |id: &'static str, label: &'static str, value: String, set: fn(&mut Target, String)| {
             rsx! {
@@ -553,59 +607,116 @@ fn PreviewInGame(
             }
         };
     rsx! {
-        Card { title: "Preview in game",
-            tag: rsx! { Tag { label: "Running server", tone: TagTone::Green } },
-            p { "Spawn a released rig on any running instance through actor.spawn, then play the timeline's clip. A chosen mob entry appears as a whole mob through mob.spawn, with its health and goals. Use instance.list for the IDs and generation." }
+        section { class:"k-stack", aria_label:"Preview in game",
+            p { "Actors play clips. Mobs follow their own behavior." }
+            if mob.is_some() {
+                p { class:"ui-field-help", "Servers may still use an earlier version." }
+            }
+            if let Some(at)=stale {
+                crate::live::RefreshNotice {last_success:at,on_retry:move |_|listing.restart()}
+            } else if let Some(error) = &snapshot.error {
+                p { role:"alert", class:"ui-field-error", "{error.message}" }
+            }
+            if can_list() {
+                div { class:"ce-target",
+                    if !servers.is_empty() {
+                        Select { id:"ce-server-kind",label:"Server",value:current,disabled:locked,
+                            options:std::iter::once(Choice::new("","Choose a server")).chain(servers.iter().map(|s|Choice::new(s.instance.clone(),s.name.clone()))).collect::<Vec<_>>(),
+                            on_select:move |id:String| {
+                                let mut t = target.write();
+                                if let Some(server) = servers.iter().find(|s| s.instance==id) {
+                                    t.group.clone_from(&server.group);
+                                    t.instance.clone_from(&server.instance);
+                                    t.generation.clone_from(&server.generation);
+                                    t.release.clone_from(&server.release);
+                                } else {
+                                    t.group.clear();
+                                    t.instance.clear();
+                                    t.release.clear();
+                                }
+                            }
+                        }
+                    } else if snapshot.value.is_none() && snapshot.error.is_none() {
+                        p { role:"status", "Looking for servers…" }
+                    } else if snapshot.value.is_some() {
+                        p { "No running server has loaded a content version." }
+                    }
+                    if !rigs.is_empty() {
+                        Select { id:"ce-rig-kind",label:"Published model",value:t.rig.clone(),disabled:locked,
+                            options:std::iter::once(Choice::new("","Choose a model")).chain(rigs).collect::<Vec<_>>(),
+                            on_select:move |id:String|target.write().rig=id }
+                    }
+                }
+                if stale.is_none() {
+                    div { class:"ui-row",
+                        Button { label:"Check servers again",icon:Glyph::Retry,disabled:locked || listing.state().cloned() == UseResourceState::Pending,on_press:move |_|listing.restart() }
+                    }
+                }
+            }
             div { class: "ce-target",
-                {field("ce-group", "Group ID", t.group.clone(), |t, v| t.group = v)}
-                {field("ce-instance", "Instance ID", t.instance.clone(), |t, v| t.instance = v)}
-                {field("ce-generation", "Generation", t.generation.clone(), |t, v| t.generation = v)}
-                {field("ce-release", "Release ID", t.release.clone(), |t, v| t.release = v)}
-                {field("ce-rig-id", "Rig content ID", t.rig.clone(), |t, v| t.rig = v)}
                 {field("ce-actor", "Actor number", t.actor.clone(), |t, v| t.actor = v)}
                 {field("ce-position", "Position (x, y, z)", t.position.clone(), |t, v| t.position = v)}
             }
             if !can_spawn {
-                p { class: "ui-field-help", "Spawning actors requires the console permission on the instance's group." }
+                p { class: "ui-field-help", "You need access to the server console to spawn an actor." }
             }
             if let Some(message) = error() { p { class: "ui-field-error", role: "alert", "{message}" } }
             if let Some(message) = done() { p { role: "status", "{message}" } }
             if let Some(order) = planned() {
-                Banner { tone: AlertTone::Warning, title: "Confirm {order.name}: {order.label}",
-                    body: consequences(&order) }
-                div { class: "ui-row",
-                    Button { id: "ce-order-confirm", label: "Confirm", variant: ButtonVariant::Primary, disabled: pending(), on_press: confirm }
-                    Button { id: "ce-order-cancel", label: "Cancel", variant: ButtonVariant::Ghost, disabled: pending(), on_press: move |_| planned.set(None) }
+                crate::confirm::Confirm {
+                    key:"{order.plan.plan_id}", plan:order.plan.clone(), action:verb(order.name),
+                    scope:atoll_ui::Scope {
+                        network:cms.network(),
+                        environment:"In game".into(), target:order.server.clone()
+                    },
+                    sentences:{
+                        let mut lines = consequences(&order);
+                        if let Some(message)=error(){ lines.push(message); }
+                        lines
+                    },
+                    connected:cms.connected(),
+                    destructive:matches!(order.name,"mob.clear"|"actor.remove"),
+                    pending:pending().then(||"Sending…".to_owned()),
+                    on_confirm:confirm, on_cancel:move |_|planned.set(None)
                 }
             } else {
                 div { class: "ui-row",
-                    Button { label: "Spawn actor", icon: Glyph::Play, variant: ButtonVariant::Primary,
-                        disabled: pending() || !can_spawn,
+                    Button { label: "Spawn actor", icon: Glyph::Play,
+                        disabled: pending() || rechecking || !can_spawn,
                         on_press: move |_| plan("actor.spawn", "", target.read().spawn(&network)) }
-                    Button { label: "Play clip", icon: Glyph::Play, disabled: pending() || clip.is_empty() || !allowed("actor.play"),
+                    Button { label: "Play clip", icon: Glyph::Play, disabled: pending() || rechecking || clip.is_empty() || !can_play,
                         on_press: {
                             let (clip, network) = (clip.clone(), cms.network());
                             move |_| plan("actor.play", "", target.read().request(&network).map(|mut v| { v["clip"] = json!(clip); v }))
                         } }
                     Button { id: "ce-actor-remove", label: "Remove actor", icon: Glyph::Trash, variant: ButtonVariant::Ghost,
-                        disabled: pending() || !allowed("actor.remove"),
+                        disabled: pending() || rechecking || !can_remove,
                         on_press: { let network = cms.network(); move |_| plan("actor.remove", "", target.read().request(&network)) } }
                 }
                 if let Some((id, key)) = mob {
                     div { class: "ui-row", role: "group", aria_label: "Mob {key}",
-                        if allowed("mob.spawn") {
-                            Button { id: "ce-mob-spawn", label: "Spawn {key}", icon: Glyph::Play, variant: ButtonVariant::Primary,
-                                disabled: pending(),
+                        if spawn_mob {
+                            Button { id: "ce-mob-spawn", label: "Spawn {key}", icon: Glyph::Play,
+                                disabled: pending() || rechecking,
                                 on_press: { let (id, key, network) = (id.clone(), key.clone(), cms.network());
                                     move |_| plan("mob.spawn", &key, target.read().spawn_mob(&network, &id)) } }
                         }
-                        if allowed("mob.clear") {
+                        if clear_mob {
                             Button { id: "ce-mob-clear", label: "Remove every {key}", icon: Glyph::Trash, variant: ButtonVariant::Ghost,
-                                disabled: pending(),
+                                disabled: pending() || rechecking,
                                 on_press: { let (id, key, network) = (id.clone(), key.clone(), cms.network());
                                     move |_| plan("mob.clear", &key, target.read().clear_mob(&network, &id)) } }
                         }
                     }
+                }
+            }
+            Details { label:"Enter IDs manually", remember:"content.preview-server",
+                div { class: "ce-target",
+                    {field("ce-group", "Group ID", t.group.clone(), |t, v| t.group = v)}
+                    {field("ce-instance", "Instance ID", t.instance.clone(), |t, v| t.instance = v)}
+                    {field("ce-generation", "Generation", t.generation.clone(), |t, v| t.generation = v)}
+                    {field("ce-release", "Release ID", t.release.clone(), |t, v| t.release = v)}
+                    {field("ce-rig-id", "Rig content ID", t.rig.clone(), |t, v| t.rig = v)}
                 }
             }
         }
@@ -615,6 +726,65 @@ fn PreviewInGame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn save_the_previewed_project_to_the_library_without_choosing_it_again() {
+        use crate::route_tests::{interact, sample_network, serve_raw, settle};
+        use atoll_api::Limits;
+        use atoll_store::Store;
+        use atoll_types::Scope;
+        use dioxus_history::{History, MemoryHistory};
+        use std::rc::Rc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let (client, server, _, _) = serve_raw(
+            &store,
+            Limits {
+                requests_per_minute: 2000,
+                ..Limits::default()
+            },
+        )
+        .await;
+        let network = sample_network(&client, &store).await;
+        let staff = client.clone().with_scope(Scope::Network(network));
+        let path = crate::kraken::View::Models
+            .route(Some(network), "dev")
+            .to_string();
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
+        let mut dom = VirtualDom::new(crate::App)
+            .with_root_context(history)
+            .with_root_context(client);
+        dom.rebuild_in_place();
+        settle(&mut dom, "the model picker", |html| {
+            html.contains("Load generated sample")
+        })
+        .await;
+        interact(&mut dom, "ce-model-sample", None);
+        let preview = settle(&mut dom, "a project ready to save", |html| {
+            html.contains("Save to library")
+                && html.contains("custom:models/sample-lantern.bbmodel")
+        })
+        .await;
+        assert!(!preview.contains("Saved to the asset library."));
+        let destination = "harbor:models/blue-lantern.bbmodel";
+        interact(&mut dom, "ce-library-path", Some(destination));
+        interact(&mut dom, "ce-library-save", None);
+        settle(
+            &mut dom,
+            "the stored project and its file details",
+            |html| {
+                html.contains("Saved to the asset library.")
+                    && html.contains("File details")
+                    && html.contains(destination)
+            },
+        )
+        .await;
+        let models = library::list(&staff, &["blockbench"]).await.unwrap();
+        assert!(models.iter().any(|m| m.path == destination));
+        server.abort();
+    }
 
     fn order(name: &'static str) -> Order {
         let plan = json!({"plan_id": atoll_types::PlanId::generate(), "digest": "d",
@@ -626,25 +796,30 @@ mod tests {
             input: Value::Null,
             plan: serde_json::from_value(plan).unwrap(),
             label: String::new(),
+            server: "Hub 1".into(),
             open: false,
         }
     }
 
     #[test]
-    fn a_confirmation_names_the_instance_once() {
+    fn a_confirmation_names_the_impact_and_leaves_ids_in_the_plan() {
         let mut order = order("mob.clear");
         order.input = json!({"instance_id": "ins_a"});
         order.plan.impact.resources = vec!["ins_a".into(), "other".into()];
         order.plan.impact.changes = json!({"mobs": {"live": 1, "saved": 0}});
+        order.label = "Remove every Wolf from this server.".into();
         assert_eq!(
             consequences(&order),
-            "Last report: 1 in the world, 0 saved. other"
+            [
+                "Remove every Wolf from this server.",
+                "The server last reported 1 in the world and 0 saved."
+            ]
         );
         order.plan.impact.resources.pop();
         order.plan.impact.changes = Value::Null;
         assert_eq!(
             consequences(&order),
-            "Review the target instance before confirming."
+            ["Remove every Wolf from this server."]
         );
     }
 
@@ -681,19 +856,13 @@ mod tests {
         let input = json!({"instance_id":"i","release":"r","mob":"m","position":[0.5, 64.0, -2.0],
             "actor":3,"rig":"lamp","clip":"nod"});
         for (name, expected) in [
-            (
-                "mob.spawn",
-                "Spawn demo:wolf at 0.5, 64.0, -2.0 from release r on instance i",
-            ),
-            ("mob.clear", "Remove every demo:wolf on instance i"),
-            (
-                "actor.spawn",
-                "Spawn actor 3 with rig lamp at 0.5, 64.0, -2.0 from release r on instance i",
-            ),
-            ("actor.play", "Play clip nod on actor 3 on instance i"),
-            ("actor.remove", "Remove actor 3 on instance i"),
+            ("mob.spawn", "Spawn Wolf at 0.5, 64.0, -2.0."),
+            ("mob.clear", "Remove every Wolf from this server."),
+            ("actor.spawn", "Spawn actor 3 at 0.5, 64.0, -2.0."),
+            ("actor.play", "Play nod on actor 3."),
+            ("actor.remove", "Remove actor 3 from this server."),
         ] {
-            assert_eq!(describe(name, &input, "demo:wolf"), expected);
+            assert_eq!(describe(name, &input, "Wolf"), expected);
         }
     }
 

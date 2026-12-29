@@ -1,86 +1,97 @@
-# Menus that reach the whole network
+# Make a lobby menu that sends players to games
 
-A menu can show how many players are online, move a player to another group,
-start an operation and hand out a kit. An account with the role
-`admin` can do all of the following. The role `developer` can write the
-entries and approve operations, but not install schemas or publish. How it
-works inside is described in [HUD and menu runtime](../architecture/hud-menu-runtime.md#actions).
+At the end, players click a text in the lobby, a menu opens and they choose a
+game. The menu can also show how many players are online, start a server and
+give a kit.
+
+You need the role **Administrator** in the network, and a game that is
+[open to players](make-a-game.md#let-players-in).
 
 ## Set it up
 
-1. In Studio, open the content explorer of Kraken CMS and install the pack
-   schemas, the menu, NPC and hologram schemas, and the game, kit and network
-   schemas.
-2. Create a network settings entry. Its `routes` give each destination a
-   name: `{"routes": {"arcade": "grp_…"}}`. The group ID is in the group
-   list.
-3. Create an item for the icons and, if you want one, a kit that contains it.
-   Set `cooldown_seconds` in the kit, up to one hour, to make players wait
-   between two kits. The time starts again when the server restarts and does
-   not follow a player to another server. Do not use it for something a player
-   may get only once. That will be the action `give_reward`, which is refused
-   today.
-4. Create the menu. These are typical slots:
+In several fields Studio wants an ID and has no list to choose from yet:
 
-   | Slot | Setting |
-   | --- | --- |
-   | Players online | Label `<online:int> online`, no action |
-   | Go to the arcade | Action `transfer` with the network settings entry and the route `arcade` |
-   | Start a server | Action `run_operation` with `group.scale` and `{"replicas": 1}` |
-   | Starter kit | Action `give_kit` with the kit |
+- An entry in **Content** has a **Content ID**. It starts with `cnt_`. Save the
+  entry, open **Technical details** and copy it.
+- A server has a **Server ID** and a **Template ID**. Open **Servers**, then the
+  server, then **Technical details**.
 
-5. Publish the draft. The lobby restarts with the new release. The plan names
-   the kind and environment of the group behind each route.
+Enter each text twice: under its language, such as `en`, and under **Packaged**,
+which players see if no language fits.
 
-The same actions work on an [NPC, a reply in its dialogue or a
-hologram](../development/kraken-interactions.md#npc). The approvals and limits
-below hold for all of them together.
+### Name the destination
 
-Moving players works with `atoll up`. A proxy in its own process does not move
-players yet. Players can be sent to groups of the same environment only, never
-to a `build` or `dev` group, and not past a waiting room.
+1. In Studio, open **Content**. If the page offers **Install built-in types**,
+   choose it.
+2. Choose **New**, then **Network setting**.
+3. Under **Routes**, type a name into **New key**, such as `arcade`, and choose
+   **Add key**.
+4. Paste the **Server ID** of the game's server. It starts with `grp_`.
 
-The values `rank` and `queue_position` show a dash. Ranks have no source yet,
-and players cannot queue from a server yet.
+### Make the menu
 
-## Approve an operation
+1. Create an item for each icon.
+2. Choose **New**, then **Menu**. Enter a title and the number of rows.
+3. Under **Slots**, fill in **Index**, the place in the menu: 0 is the top left,
+   9 starts the second row. Paste the Content ID of the icon into **Item** and
+   enter the label.
+4. Open **More options**, choose **Add action**, then the **Kind**. For a label
+   without an action, leave this out.
+5. Choose **Add item** for the next slot.
 
-An operation in a menu does nothing until it is approved. The built-in roles
-`developer` and `admin` can approve, if they also hold the operation's own
-grant. A person has to confirm it.
+| The player | Set in the slot |
+| --- | --- |
+| sees who is online | The label `<online:int> online` and no action |
+| goes to a game | **Transfer**, with the Content ID of your network setting as **Network** and `arcade` as **Route** |
+| gets a kit | **Give kit**, with the Content ID of the [kit](menu-buttons.md#give-a-kit) |
+| starts a server | **Run operation**, with `group.scale` as **Operation** and, under **Parameters**, the key `replicas` with the number 1. [Approve it](menu-buttons.md#approve-an-operation) first. |
 
-**The approval holds for every player who can open the menu, click the NPC or
-hologram, or use a piece of furniture that names the operation.** You cannot
-limit it to some players until Atoll has ranks that can set permission nodes.
+### Put it into the lobby
 
-Run `menu.actions.approve` and confirm it, for example with the input shown
-under [Operations](../architecture/hud-menu-runtime.md#operations). Fix every value
-that players must not choose. `player_wait_seconds` is how long one player
-waits between two runs (normally 5), and `runs_per_minute` is how often all
-players together may run it (normally 30). `menu.actions.list` shows what is
-approved, `menu.actions.revoke` takes it back at once.
+1. In Minecraft, stand in the lobby where the text shall float and press F3.
+   Note the three numbers after `XYZ`.
+2. In Studio, choose **New**, then **Hologram**, and enter a line such as
+   `Click to play`.
+3. Open **More options** and choose **Add on click**. Set **Kind** to **Open
+   menu** and paste the Content ID of the menu.
+4. Choose **Add placements**, then **Add item**. Set **Kind** to **Template**
+   and paste the **Template ID** of the lobby.
+5. Under **Position**, enter the three numbers. Add 2 to the second one, so that
+   the text floats at head height.
+6. Publish the changes. The review names the server behind each route: check
+   that it is the right one. The lobby restarts and shows the text.
 
-For operations with the grant `instance.console`, such as `menu.open`,
-`runs_per_minute` is normally 10. A server accepts 30 console commands a
-minute from everybody together, so staff keep two thirds of them. You can set
-another number. Each approval counts on its own: three such approvals on one
-server can use up the whole allowance.
+A character works too. See the
+[examples](../development/kraken-interactions.md#npc).
 
-Every run is in the audit log under the actor `menu-actions:<network ID>`,
-with the menu slot, its action and the release. It does not say which player
-clicked, because audit rows stay when a player's data is erased.
+An item can also open the menu: add it in the menu under **More options**,
+**Opened by**. It works only for a player who has it, and nothing in the lobby
+gives it out. To try it, use **Give it to me in the game** on the page of the
+item. It is gone when the lobby restarts.
+
+If you later change only the menu, it changes at once and open menus close.
+
+## Join a waiting room
+
+If the game has a waiting room, the player joins the line. They see their
+position and the countdown. Every member of a party has to join. A player who
+does not want to wait types `/cancel`. After the round, players return to the
+lobby.
+
+Keep the waiting room that Atoll made for the game. If you remove it or switch
+off matchmaking, the button stops working.
 
 ## If something does not work
 
-| You see | Reason |
+| The player sees | Do this |
 | --- | --- |
-| A dash instead of a number | The server has no current values. They come a few seconds after it starts. |
-| This action is not enabled on this network. | The operation is not approved, the menu asks for a value outside the approved limits, or the change needs a confirmation by staff. |
-| This destination is not available right now. | The group has no ready server, does not exist, is a `build` or `dev` group, or belongs to another environment. |
-| There is no free place right now. | All servers of the group are full. |
-| This game has a queue. Join it through its own server address. | The group has a waiting room. Players enter it only when they join the network. |
-| Please wait a moment before you do that again. | The player's own waiting time for this operation has not ended. |
-| Too many players are doing this right now. | All players together reached the approval's runs per minute. |
-| That did not work. | The operation failed or took longer than three seconds. The log of the control plane names it. |
-| You are not allowed to do that. | A server module denied the player the action's permission node. Atoll has no operation for this yet. |
-| This kit needs the server resource pack. | An item of the kit has its own model and the player declined the pack. |
+| A dash instead of a number | Wait a few seconds after the server started. The rank is always a dash: Atoll has no ranks yet. |
+| `This destination is not available right now.` | Check that the game has a running server and belongs to the same environment as the lobby. |
+| `There is no free place right now.` | Start more servers for the game. |
+| `The game queue is full or locked. Returning to a lobby.` | Try again when the next round opens. |
+| `The arena could not start this round. Returning to a lobby.` | Read `failures` in `queue.inspect`. |
+| `Your place in the game queue expired. Returning to a lobby.` | Choose the game again. |
+| `You are not allowed to do that.` | A server module refused it. |
+
+The messages of kits and operations are in [Give a kit or run an operation from
+a menu](menu-buttons.md#if-something-does-not-work).

@@ -128,14 +128,14 @@ pub(super) const CSS: &str = r#"
 }
 .ui-fieldset > legend {
     max-inline-size:100%; padding-inline:var(--space-2);
-    font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase;
+    font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:none;
 }
 .ui-fieldset:disabled > legend { color:var(--muted) }
 .ui-form-errors {
     background:var(--danger-soft); color:var(--danger); padding:var(--space-4);
     border-inline-start:var(--stroke-strong) solid currentColor;
 }
-.ui-form-errors strong { font:var(--type-subhead); letter-spacing:var(--tracking-subhead) }
+.ui-form-errors strong { font:var(--type-body); font-weight:600; letter-spacing:var(--tracking-body) }
 .ui-form-errors ul { margin:var(--space-2) 0 0; padding-inline-start:var(--space-5) }
 .ui-form-errors a { color:inherit; max-inline-size:100% }
 .ui-form-errors:focus { outline:var(--stroke-focus) solid var(--focus); outline-offset:var(--stroke-offset) }

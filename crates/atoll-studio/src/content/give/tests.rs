@@ -6,6 +6,7 @@ use std::{rc::Rc, time::Duration};
 
 use atoll_api::Limits;
 use atoll_auth::{Authenticator, players::Subject};
+use atoll_kraken::{BuildOutput, Kraken};
 use atoll_ops::{
     AuditEvent, AuditSink, Authority, Call, Context, Mode, Plan, Principal, PrincipalKind,
     Registry, WriteServices, control as nodes, follow::follow_content, instances::NODE_ACCESS,
@@ -21,8 +22,30 @@ use dioxus_history::{History, MemoryHistory};
 use super::*;
 use crate::{
     library::{Source, send},
-    route_tests::{change, interact, open, serve_raw, settle},
+    route_tests::{change, interact, serve_raw, settle},
 };
+
+async fn expand(dom: &mut VirtualDom) {
+    let html = settle(dom, "the in-game button", |html| {
+        html.contains("Give it to me in the game")
+    })
+    .await;
+    assert!(!html.contains("ce-give-send"));
+    interact(dom, "ce-give", None);
+}
+
+async fn open(base: &Client, path: &str, expected: &[&str]) {
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
+    let mut dom = VirtualDom::new(crate::App)
+        .with_root_context(history)
+        .with_root_context(base.clone());
+    dom.rebuild_in_place();
+    expand(&mut dom).await;
+    settle(&mut dom, "the way to try this in game", |html| {
+        expected.iter().all(|text| html.contains(text))
+    })
+    .await;
+}
 
 #[test]
 fn a_request_names_the_running_generation_the_player_and_one_stack() {
@@ -99,11 +122,11 @@ fn every_blocked_group_keeps_its_own_reason_and_none_is_blamed_on_an_entry() {
     for part in [
         undone,
         writable,
-        "hub cannot run that release",
-        "survival cannot run that release",
+        "hub cannot load this version",
+        "survival cannot load this version",
         "If the message is about the pack",
-        "Open the pack check of dev",
-        "Open the pack check of production",
+        "Check the pack in Development",
+        "Check the pack in Live",
     ] {
         assert!(html.contains(part), "{part} is not in {html}");
     }
@@ -176,7 +199,7 @@ impl AuditSink for Trusted {
 
 /// The parts of an installation that Studio does not play: the content
 /// controller and one node with a running server.
-struct Machine {
+pub(crate) struct Machine {
     registry: Registry,
     store: Store,
     network: NetworkId,
@@ -185,6 +208,59 @@ struct Machine {
 }
 
 impl Machine {
+    /// A machine with one empty lobby group, and the ID of that group.
+    pub(crate) async fn new(base: &Client, store: &Store, n: NetworkId) -> (Self, Value) {
+        let small = json!({"cpu_millis":200,"memory_mib":256});
+        let credential = TokenId::generate();
+        change(
+            base,
+            "environment.create",
+            json!({"network_id":n,"name":"dev"}),
+        )
+        .await;
+        let node = change(
+            base,
+            "node.register",
+            json!({"network_id":n,"name":"local","credential_id":credential,
+                "capacity":{"cpu_millis":4000,"memory_mib":4096},"ports":[{"first":27000,"last":27009}]}),
+        )
+        .await;
+        let template = change(
+            base,
+            "template.create",
+            json!({"network_id":n,"name":"hub"}),
+        )
+        .await;
+        change(
+            base,
+            "template.publish",
+            json!({"network_id":n,"template_id":template["id"],"manifest":{
+                "runtime_digest":store.blobs().put(b"runtime").unwrap(),
+                "configuration":store.blobs().put(b"config").unwrap(),
+                "protocol":779,"distro":"lobby","capacity":{"players":20},
+                "resources":{"steady":small,"startup":small}
+            }}),
+        )
+        .await;
+        let group = change(
+            base,
+            "group.create",
+            json!({"network_id":n,"name":"hub","environment":"dev","kind":"lobby",
+                "template_id":template["id"],"revision":1,"policy":{"fixed":{"replicas":0}}}),
+        )
+        .await;
+        let mut registry = Registry::standard().unwrap();
+        nodes::register(&mut registry).unwrap();
+        let machine = Self {
+            registry,
+            store: store.clone(),
+            network: n,
+            credential,
+            node: node["id"].clone(),
+        };
+        (machine, group["id"].clone())
+    }
+
     fn context(&self, principal: Principal) -> Context {
         Context::new(principal).with_service(WriteServices::new(self.store.clone(), Trusted))
     }
@@ -221,7 +297,7 @@ impl Machine {
 
     /// One pass of the controller that moves groups to a new release.
     /// Returns how many groups could not follow.
-    async fn follow(&self) -> usize {
+    pub(crate) async fn follow(&self) -> usize {
         let ctx = self.context(Principal::new("rollout-controller", ["network.write"]));
         follow_content(&self.registry, &ctx).await.unwrap().len()
     }
@@ -231,7 +307,7 @@ impl Machine {
             .await
     }
 
-    async fn heartbeat(&self, instances: Value) {
+    pub(crate) async fn heartbeat(&self, instances: Value) {
         let mut sample = self.reference();
         for (field, value) in [
             ("generation", self.poll().await["generation"].clone()),
@@ -250,7 +326,7 @@ impl Machine {
         self.call(nodes::NODE_HEARTBEAT, sample, true).await;
     }
 
-    async fn start(&self) -> Value {
+    pub(crate) async fn start(&self) -> Value {
         let assignment = self.poll().await["assignments"][0].clone();
         for phase in ["preparing", "starting", "ready"] {
             let mut report = self.reference();
@@ -263,8 +339,9 @@ impl Machine {
         assignment
     }
 
-    /// The server confirms its release and the item build `manifest`.
-    async fn serve(&self, assignment: &Value, manifest: &str) {
+    /// The server confirms its release and one more capability, which for
+    /// items is the build `manifest`.
+    pub(crate) async fn serve(&self, assignment: &Value, manifest: &str) {
         self.heartbeat(json!([{
             "instance_id": assignment["id"], "generation": assignment["generation"],
             "live": true, "ready": true, "cpu_millis": 100, "rss_bytes": 512,
@@ -364,61 +441,14 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     let placed = add(2, "demo:placed", "atoll.block", placed).await;
 
     // A machine with one empty group.
-    let small = json!({"cpu_millis":200,"memory_mib":256});
-    let credential = TokenId::generate();
-    change(
-        &base,
-        "environment.create",
-        json!({"network_id":n,"name":"dev"}),
-    )
-    .await;
-    let node = change(
-        &base,
-        "node.register",
-        json!({"network_id":n,"name":"local","credential_id":credential,
-            "capacity":{"cpu_millis":4000,"memory_mib":4096},"ports":[{"first":27000,"last":27009}]}),
-    )
-    .await;
-    let template = change(
-        &base,
-        "template.create",
-        json!({"network_id":n,"name":"hub"}),
-    )
-    .await;
-    change(
-        &base,
-        "template.publish",
-        json!({"network_id":n,"template_id":template["id"],"manifest":{
-            "runtime_digest":store.blobs().put(b"runtime").unwrap(),
-            "configuration":store.blobs().put(b"config").unwrap(),
-            "protocol":779,"distro":"lobby","capacity":{"players":20},
-            "resources":{"steady":small,"startup":small}
-        }}),
-    )
-    .await;
-    let group = change(
-        &base,
-        "group.create",
-        json!({"network_id":n,"name":"hub","environment":"dev","kind":"lobby",
-            "template_id":template["id"],"revision":1,"policy":{"fixed":{"replicas":0}}}),
-    )
-    .await;
-    let mut registry = Registry::standard().unwrap();
-    nodes::register(&mut registry).unwrap();
-    let machine = Machine {
-        registry,
-        store: store.clone(),
-        network: n,
-        credential,
-        node: node["id"].clone(),
-    };
+    let (machine, group) = Machine::new(&base, &store, n).await;
 
     // Every step before that is named, with the way to it.
     open(
         &base,
         &entry(n, "atoll.item", &Value::Null, &Value::Null),
         &[
-            "Missing step: save this item, then publish it to dev.",
+            "Save this item, then publish it to try it in the game.",
             "Open the publish page",
         ],
     )
@@ -428,7 +458,7 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
         &base,
         &staged,
         &[
-            "Missing step: no server group follows an environment.",
+            "No server follows your content yet.",
             "/operations/group.content.set",
         ],
     )
@@ -436,13 +466,13 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     change(
         &base,
         "group.content.set",
-        json!({"network_id":n,"group_id":group["id"],"follow":"dev"}),
+        json!({"network_id":n,"group_id":group,"follow":"dev"}),
     )
     .await;
     open(
         &base,
         &staged,
-        &["Missing step: publish this item to dev.", "screen=release"],
+        &["Publish this item to Development", "screen=review"],
     )
     .await;
     let requested = change(
@@ -458,12 +488,7 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     )
     .await;
     let item = entry(n, "atoll.item", &coin, &Value::Null);
-    open(
-        &base,
-        &item,
-        &["is published, but no server of hub runs that release yet"],
-    )
-    .await;
+    open(&base, &item, &["hub has not loaded this version yet"]).await;
 
     // The server starts and confirms the release.
     assert_eq!(machine.follow().await, 0);
@@ -471,7 +496,7 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     change(
         &base,
         "group.scale",
-        json!({"network_id":n,"group_id":group["id"],"replicas":1}),
+        json!({"network_id":n,"group_id":group,"replicas":1}),
     )
     .await;
     let assignment = machine.start().await;
@@ -498,7 +523,7 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     open(
         &base,
         &entry(n, "atoll.block", &bare, &Value::Null),
-        &["This block cannot be given"],
+        &["Choose an item that places this block"],
     )
     .await;
 
@@ -507,6 +532,7 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
         .with_root_context(history)
         .with_root_context(base.clone());
     dom.rebuild_in_place();
+    expand(&mut dom).await;
     let html = settle(&mut dom, "the form", |html| html.contains("ce-give-send")).await;
     assert!(!html.contains("Missing step"));
 
@@ -561,6 +587,9 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
 
     // The form still waits for the server's answer. A second press, which
     // would be a second stack, queues nothing.
+    interact(&mut dom, "ce-give", None);
+    interact(&mut dom, "ce-give", None);
+    assert!(dioxus::ssr::render(&dom).contains("Accepted and queued."));
     interact(&mut dom, "ce-give-send", None);
     let again = tokio::time::timeout(Duration::from_millis(500), async {
         loop {
@@ -588,10 +617,24 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     assert_eq!((grant.player, grant.count), (player, 8));
     assert_eq!(json!(grant.id), coin);
 
-    a_plan_on_the_models_page_is_fixed_until_it_ends(&base, n, &group, &assignment).await;
+    a_plan_on_the_models_page_is_fixed_until_it_ends(&base, n, &assignment).await;
+
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&item));
+    let mut unsent = VirtualDom::new(crate::App)
+        .with_root_context(history)
+        .with_root_context(base.clone());
+    unsent.rebuild_in_place();
+    expand(&mut unsent).await;
+    settle(&mut unsent, "another delivery", |html| {
+        html.contains("ce-give-send")
+    })
+    .await;
+    interact(&mut unsent, "ce-give-player", Some("Recipient"));
+    interact(&mut unsent, "ce-give-count", Some("6"));
 
     // A release that no pack can be built from never reaches the server. The
-    // editor says so instead of asking to wait.
+    // editor says so instead of asking to wait. The review request refuses
+    // such a draft, so this one comes from before that check.
     let model = br#"{"parent":"minecraft:block/cube_all","textures":{"all":"demo:block/none"}}"#;
     let source = Source::Bytes(Rc::new(model.to_vec()));
     let receipt = send(
@@ -626,24 +669,19 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     )
     .await["entry_id"]
         .clone();
-    let requested = change(
-        &staff,
-        "kraken.review.request",
-        json!({"draft_id":draft,"expected":1}),
-    )
-    .await;
-    change(
-        &staff,
-        "kraken.release.publish",
-        json!({"draft_id":draft,"candidate":requested["candidate"]}),
-    )
-    .await;
+    let id = serde_json::from_value(draft.clone()).unwrap();
+    let cms = Kraken::new(store.clone(), n);
+    let unchecked = cms
+        .submit_with(id, 1, |_| Ok(BuildOutput::default()))
+        .unwrap();
+    let author = cms.draft(id).unwrap().author;
+    cms.publish(id, unchecked.digest, author).unwrap();
     assert_eq!(machine.follow().await, 1);
     open(
         &base,
         &entry(n, "atoll.block", &broken, &Value::Null),
         &[
-            "This block is published, but hub cannot run that release. The host says:",
+            "This block is published, but hub cannot load this version.",
             "Pack validation failed. Check the release for diagnostics.",
             "screen=packs",
             "The asset library has no texture demo:block/none.",
@@ -651,13 +689,59 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     )
     .await;
     server.abort();
+    let _ = server.await;
+    interact(&mut unsent, "ce-give-refresh", None);
+    let stale = settle(&mut unsent, "the retained player and amount", |html| {
+        html.contains("Couldn’t refresh")
+    })
+    .await;
+    assert!(stale.contains("Recipient") && stale.contains(r#"value="6""#));
+    assert!(
+        stale
+            .split('<')
+            .any(|tag| tag.contains("ce-give-send") && tag.contains(" disabled"))
+    );
+}
+
+/// The shared dialog generates its own IDs. Select its destructive action,
+/// rather than assuming an element number or the order of the buttons.
+fn confirm_removal(dom: &mut VirtualDom) {
+    use dioxus::dioxus_core::{AttributeValue, DynamicNode, ElementId, VNode};
+    use dioxus_html::{PlatformEventData, SerializedMouseData};
+    fn find(dom: &VirtualDom, node: &VNode) -> Option<ElementId> {
+        for (index, attrs) in node.dynamic_attrs.iter().enumerate() {
+            if attrs.iter().any(|a| {
+                a.name == "data-variant"
+                    && matches!(&a.value,AttributeValue::Text(v) if v=="destructive")
+            }) {
+                return node.mounted_dynamic_attribute(index, dom);
+            }
+        }
+        node.dynamic_nodes
+            .iter()
+            .enumerate()
+            .find_map(|(i, child)| match child {
+                DynamicNode::Component(c) => {
+                    find(dom, c.mounted_scope(i, node, dom)?.try_root_node()?)
+                }
+                DynamicNode::Fragment(children) => children.iter().find_map(|n| find(dom, n)),
+                _ => None,
+            })
+    }
+    let target = find(dom, dom.base_scope().root_node()).unwrap();
+    let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
+    dom.runtime().handle_event(
+        "click",
+        Event::new(Rc::new(data) as Rc<dyn std::any::Any>, true),
+        target,
+    );
+    dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
 }
 
 /// The confirmation says what it does, and nothing on the page can change it.
 async fn a_plan_on_the_models_page_is_fixed_until_it_ends(
     base: &Client,
     network: NetworkId,
-    group: &Value,
     assignment: &Value,
 ) {
     let path = screen(Some(network), "dev".into(), "models");
@@ -666,8 +750,14 @@ async fn a_plan_on_the_models_page_is_fixed_until_it_ends(
         .with_root_context(history)
         .with_root_context(base.clone());
     dom.rebuild_in_place();
-    settle(&mut dom, "the Models page", |html| {
-        html.contains("ce-actor-remove")
+    let initial = settle(&mut dom, "the Models page", |html| {
+        html.contains("ce-game-preview")
+    })
+    .await;
+    assert!(!initial.contains("ce-actor-remove"));
+    interact(&mut dom, "ce-game-preview", None);
+    settle(&mut dom, "the available servers", |html| {
+        html.contains("ce-actor-remove") && html.contains("ce-server-kind")
     })
     .await;
     let locked = |html: &str, id: &str| {
@@ -676,23 +766,24 @@ async fn a_plan_on_the_models_page_is_fixed_until_it_ends(
         tag.split('>').next().unwrap().contains("disabled")
     };
     let instance = text(&assignment["id"]);
-    interact(&mut dom, "ce-group", Some(&text(&group["id"])));
-    interact(&mut dom, "ce-instance", Some(&instance));
-    let generation = assignment["generation"].to_string();
-    interact(&mut dom, "ce-generation", Some(&generation));
+    interact(&mut dom, "ce-server-kind", Some(&instance));
+    interact(&mut dom, "ce-game-preview", None);
+    interact(&mut dom, "ce-game-preview", None);
     interact(&mut dom, "ce-actor-remove", None);
-    let planned = format!("Confirm actor.remove: Remove actor 1 on instance {instance}");
     let html = settle(&mut dom, "the plan", |html| {
-        html.contains(&planned) && !locked(html, "ce-order-confirm")
+        html.contains("What will happen")
+            && html.contains("Remove actor 1 from this server.")
+            && html.contains("hub")
+            && !html.contains("hub 1")
     })
     .await;
     for id in ["ce-group", "ce-instance", "ce-position", "ce-mob"] {
         assert!(locked(&html, id), "{id} can change under the plan");
     }
-    interact(&mut dom, "ce-order-confirm", None);
-    assert!(locked(&dioxus::ssr::render(&dom), "ce-order-cancel"));
+    confirm_removal(&mut dom);
+    assert!(dioxus::ssr::render(&dom).contains("Sending…"));
     let html = settle(&mut dom, "the queued order", |html| {
-        html.contains("Queued actor.remove on the instance.")
+        html.contains("Request sent.")
     })
     .await;
     assert!(!locked(&html, "ce-group") && !locked(&html, "ce-mob"));

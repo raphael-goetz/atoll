@@ -7,6 +7,7 @@ use dioxus::prelude::*;
 /// interactions outside dismiss without moving focus back. An optional
 /// decorative `icon` precedes the visible trigger label. For a narrow toolbar,
 /// `compact_label` replaces the visible text while retaining the full name.
+/// An empty one leaves only the icon.
 #[component]
 pub fn Popover(
     id: String,
@@ -16,10 +17,12 @@ pub fn Popover(
     compact_label: Option<String>,
     #[props(default)] side: Side,
     #[props(default)] initial_open: bool,
+    expanded: Option<Signal<bool>>,
     #[props(default)] disabled: bool,
     children: Element,
 ) -> Element {
-    let mut expanded = use_signal(|| initial_open);
+    let local = use_signal(|| initial_open);
+    let mut expanded = expanded.unwrap_or(local);
     use_effect(use_reactive((&disabled,), move |(disabled,)| {
         if disabled {
             expanded.set(false);
@@ -49,7 +52,9 @@ pub fn Popover(
                 aria_haspopup: "dialog", aria_expanded: "{open}", aria_controls: open.then(|| format!("{id}-panel")),
                 disabled, onclick: move |_| if !disabled { expanded.set(!open); },
                 if let Some(glyph) = icon { Icon { glyph } }
-                span { class: "ui-btn-text", title: "{label}", span { {compact_label.as_deref().unwrap_or(&label)} } }
+                if compact_label.as_deref() != Some("") {
+                    span { class: "ui-btn-text", title: "{label}", span { {compact_label.as_deref().unwrap_or(&label)} } }
+                }
                 if compact_label.is_none() {
                     Icon { glyph: if open { Glyph::ChevronUp } else { Glyph::ChevronDown } }
                 }

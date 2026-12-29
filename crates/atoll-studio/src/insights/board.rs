@@ -1,40 +1,102 @@
-//! Aggregate views. A missing duration is distinct from a wait of zero seconds.
+//! Charts for activity and completed waits. The API returns one histogram
+//! summary per period, so compare durations rather than inventing time points.
 
-use atoll_types::insights::{Activity, Coverage, OversightReport, Range, Timing};
+use atoll_types::insights::{Activity, Coverage, Oversight, OversightReport, Range, Timing};
 use atoll_ui::{
-    Card, Chart, ChartSeries, EmptyKind, EmptyState, Reading, SeriesSlot, StatTile, format_number,
+    Chart, ChartSeries, SeriesSlot, format_number,
+    page::{Ago, Details},
 };
 use dioxus::prelude::*;
 
-use super::{CaseDisclosure, Period, stamp};
-use crate::overview::duration;
+use super::{Period, local_stamp};
 
-fn window(period: Period, coverage: Coverage) -> Element {
+pub(super) fn summary(data: &Activity) -> String {
+    let peak = format_number(data.peak);
+    let online = match data.online {
+        0 if data.peak == 0 => return "Nobody played during this time.".into(),
+        0 => "Nobody is online".into(),
+        1 => "1 player is online".into(),
+        n => format!("{} players are online", format_number(n)),
+    };
+    if data.online == data.peak {
+        format!("{online}, matching the peak.")
+    } else {
+        format!("{online}, down from a peak of {peak}.")
+    }
+}
+
+fn window(coverage: Coverage) -> Element {
     rsx! {
-        p { class: "ui-caption",
-            "Counting since {stamp(coverage.counted_since)} UTC. Updated {stamp(coverage.as_of)} UTC."
-            if coverage.from > coverage.requested_from {
-                " The selected range ({period.label}) starts before available data. Figures start at {stamp(coverage.from)} UTC."
+        if coverage.from > coverage.requested_from {
+            p { class: "ui-caption",
+                if coverage.from == coverage.counted_since {
+                    "Counting began "
+                } else {
+                    "The first available figures are from "
+                }
+                Ago { at: coverage.from.to_string() }
+                "."
             }
         }
     }
 }
 
-fn players(data: &Activity, period: Period, label: &str) -> Element {
-    let hourly = period.range == Range::Hours24;
+fn collection(period: Period, coverage: Coverage) -> Element {
+    rsx! {
+        p { class: "ui-caption",
+            if coverage.from <= coverage.requested_from || coverage.from != coverage.counted_since {
+                "Counting began "
+                Ago { at: coverage.counted_since.to_string() }
+                ". "
+            }
+            "Last updated "
+            Ago { at: coverage.as_of.to_string() }
+            if period.range == Range::Hours24 {
+                ", including this hour so far."
+            } else {
+                ", including today so far."
+            }
+        }
+    }
+}
+
+// Daily counts are defined by UTC midnight. An hourly point is an instant,
+// so show it on the local clock unless two labels coincide when clocks go
+// back. The plot needs a distinct label for each keyboard and pointer target.
+fn axis(data: &Activity, hourly: bool) -> (Vec<String>, &'static str) {
+    if hourly && cfg!(target_arch = "wasm32") {
+        let local: Vec<_> = data
+            .players
+            .iter()
+            .map(|p| local_stamp(p.start, "%d %b %H:%M"))
+            .collect();
+        if local
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            == local.len()
+        {
+            return (local, "local time");
+        }
+    }
     let pattern = if hourly { "%d %b %H:%M" } else { "%d %b" };
-    let unit = if hourly { "Hourly" } else { "Daily" };
-    let timestamps: Vec<_> = data
+    let stamps = data
         .players
         .iter()
         .map(|p| p.start.into_jiff().strftime(pattern).to_string())
         .collect();
+    (stamps, "UTC")
+}
+
+fn players(data: &Activity, period: Period, numbers: bool) -> Element {
+    let hourly = period.range == Range::Hours24;
+    let (timestamps, time_zone) = axis(data, hourly);
     let mut series = vec![ChartSeries {
-        name: "Peak online".into(),
+        name: "Peak players".into(),
         slot: SeriesSlot::Circle,
         values: data.players.iter().map(|p| Some(p.peak as f64)).collect(),
     }];
-    if !hourly {
+    if !hourly && !data.unique.is_empty() {
         series.push(ChartSeries {
             name: "Unique players (estimate)".into(),
             slot: SeriesSlot::Square,
@@ -56,147 +118,216 @@ fn players(data: &Activity, period: Period, label: &str) -> Element {
         .any(|n| *n > 0.0)
     {
         return rsx! {
-            EmptyState { kind: EmptyKind::NoMatches, compact: true,
-                title: if data.coverage.from > data.coverage.requested_from {
-                    format!("No player activity since {} UTC", stamp(data.coverage.from))
-                } else {
-                    format!("No player activity in {label}")
-                },
-                guidance: "Choose a longer range or check another group." }
+            p { "No player activity in this period. Try a longer range or another server." }
         };
     }
+    let unit = if hourly { "Hourly" } else { "Daily" };
+    let solo_line = series.len() == 1 && timestamps.len() > 1;
     rsx! {
-        Chart { title: "Players over time", period: "{label} · {unit}",
-            unit: "players", time_zone: "UTC", timestamps, series }
-    }
-}
-
-fn player_count(n: Option<u64>, context: &str) -> Reading {
-    Reading::Available {
-        value: n.map_or_else(|| "No sample".into(), format_number),
-        unit: match n {
-            Some(1) => "player",
-            Some(_) => "players",
-            None => "",
+        div { "data-solo-line": solo_line,
+            Chart { title: "When do people play?", period: "{unit} for {period.label}",
+                unit: "players", time_zone, timestamps, series, show_data: numbers }
         }
-        .into(),
-        comparison: context.into(),
-        samples: vec![],
     }
 }
 
-fn row(label: &str, value: String) -> Element {
+fn elapsed(seconds: u64) -> String {
+    fn amount(n: u64, unit: &str) -> String {
+        let plural = if n == 1 { "" } else { "s" };
+        format!("{} {unit}{plural}", format_number(n))
+    }
+    // Never round a histogram upper bound down when dropping smaller units.
+    let (total, divisor, large, small) = match seconds {
+        86_400.. => (seconds.div_ceil(3600), 24, "day", "hour"),
+        3600.. => (seconds.div_ceil(60), 60, "hour", "minute"),
+        60.. => (seconds, 60, "minute", "second"),
+        _ => return amount(seconds, "second"),
+    };
+    let mut time = amount(total / divisor, large);
+    if !total.is_multiple_of(divisor) {
+        time.push(' ');
+        time.push_str(&amount(total % divisor, small));
+    }
+    time
+}
+
+fn timing_summary(times: Timing) -> String {
+    fn within(seconds: u64) -> String {
+        if seconds == 0 {
+            "immediately".into()
+        } else {
+            format!("within {}", elapsed(seconds))
+        }
+    }
+    match (times.median_seconds, times.p90_seconds) {
+        (Some(half), Some(nine)) => format!("Half {}, nine in ten {}.", within(half), within(nine)),
+        (Some(half), None) => format!("Half {}.", within(half)),
+        (None, Some(nine)) => format!("Nine in ten {}.", within(nine)),
+        (None, None) => String::new(),
+    }
+}
+
+pub(super) fn bar(label: &str, value: u64, longest: u64, reading: String) -> Element {
+    let width = value as f64 * 100.0 / longest.max(1) as f64;
+    rsx! {
+        div { class: "trends-bar",
+            span { "{label}" }
+            svg { class: "trends-track", "aria-hidden": "true", view_box: "0 0 100 1",
+                preserve_aspect_ratio: "none",
+                rect { width: "{width}", height: "1" }
+            }
+            strong { "{reading}" }
+        }
+    }
+}
+
+fn exact(seconds: Option<u64>) -> String {
+    seconds.map_or_else(|| "No sample".into(), |n| format!("{}s", format_number(n)))
+}
+
+fn waits(title: &str, times: &[(&str, Timing)]) -> Element {
+    rsx! {
+        div { role: "region", aria_label: "{title} estimates", tabindex: "0", class: "ui-data-scroll",
+            table { class: "ui-samples",
+                caption { "Estimated times, rounded up. Only completed waits count." }
+                thead { tr {
+                    th { scope: "col", "Wait" }
+                    th { scope: "col", "Count" }
+                    th { scope: "col", "Median" }
+                    th { scope: "col", "90th percentile" }
+                } }
+                tbody {
+                    for (name, data) in times {
+                        tr { key: "{name}",
+                            th { scope: "row", "{name}" }
+                            td { "{format_number(data.samples)}" }
+                            td { "{exact(data.median_seconds)}" }
+                            td { "{exact(data.p90_seconds)}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn activity(data: &Activity, period: Period, numbers: bool) -> Element {
+    let mut admissions = Vec::new();
+    if data.queue.samples > 0 {
+        admissions.push(format!("{} got in.", format_number(data.queue.samples)));
+        let summary = timing_summary(data.queue);
+        if !summary.is_empty() {
+            admissions.push(summary);
+        }
+    }
+    if data.abandoned > 0 {
+        admissions.push(format!(
+            "{} left while waiting.",
+            format_number(data.abandoned)
+        ));
+    }
+    rsx! {
+        section { class: "trends-section", aria_label: "Player activity",
+            h2 { "When do people play?" }
+            {players(data, period, numbers)}
+            {window(data.coverage)}
+        }
+        if data.queue.samples > 0 || data.abandoned > 0 {
+            section { class: "trends-section",
+                h2 { "How long do they wait?" }
+                p { {admissions.join(" ")} }
+                if numbers && data.queue.samples > 0 {
+                    {waits("Time to join", &[("To join", data.queue)])}
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn notes(data: &Activity, period: Period) -> Element {
+    rsx! {
+        div { class: "trends-section",
+            if let Some(day) = data.unique.last() {
+                p {
+                    "About {format_number(day.estimated)} "
+                    if day.estimated == 1 { "player since " } else { "players since " }
+                    if day.start < data.coverage.counted_since {
+                        "counting began."
+                    } else {
+                        "midnight UTC."
+                    }
+                }
+            }
+            {collection(period, data.coverage)}
+        }
+    }
+}
+
+fn row(label: &str, value: u64) -> Element {
     rsx! {
         div {
             dt { "{label}" }
-            dd { "{value}" }
+            dd { "{format_number(value)}" }
         }
     }
 }
 
-fn elapsed(seconds: Option<u64>) -> String {
-    // Preserve histogram upper bounds when dropping smaller units.
-    match seconds {
-        None => "No sample".into(),
-        Some(s) if s >= 86_400 => {
-            let hours = s.div_ceil(3600);
-            format!("{}d {}h", format_number(hours / 24), hours % 24)
-        }
-        Some(s) if s >= 3600 => {
-            let minutes = s.div_ceil(60);
-            format!("{}h {}m", minutes / 60, minutes % 60)
-        }
-        Some(s) => duration(s),
+pub(super) fn team(
+    activity: Option<&Activity>,
+    report: Option<&OversightReport>,
+    period: Period,
+) -> Element {
+    let support =
+        activity.filter(|data| data.first_reply.samples > 0 || data.resolution.samples > 0);
+    if report.is_none() && support.is_none() {
+        return rsx! {};
     }
-}
-
-fn timing(label: &str, measure: &str, data: &Timing) -> Element {
-    let count = format_number(data.samples);
     rsx! {
-        {row(label, count)}
-        {row(&format!("Median {measure}"), elapsed(data.median_seconds))}
-        {row(&format!("90th percentile · {measure}"), elapsed(data.p90_seconds))}
-    }
-}
-
-pub(super) fn activity(data: &Activity, period: Period, cases: bool) -> Element {
-    let label = period.label_for(data.coverage);
-    let unique_label = if data
-        .unique
-        .last()
-        .is_some_and(|point| point.start < data.coverage.counted_since)
-    {
-        format!("Estimate since {} UTC", stamp(data.coverage.counted_since))
-    } else {
-        "Estimate since midnight UTC".to_owned()
-    };
-    let today = data.unique.last().map(|day| day.estimated);
-    rsx! {
-        {window(period, data.coverage)}
-        div { class: "studio-metrics",
-            StatTile { label: "Online now", reading: player_count(Some(data.online), "At last update") }
-            StatTile { label: "Peak online", reading: player_count(Some(data.peak), &label) }
-            StatTile { label: "Unique players today", reading: player_count(today, &unique_label) }
-        }
-        {players(data, period, &label)}
-        div { class: "insights-panels",
-            Card { title: "Queue waits · {label}",
-                dl { class: "insights-values",
-                    {timing("Admitted tickets", "wait", &data.queue)}
-                    {row("Abandoned tickets", format_number(data.abandoned))}
+        Details { label: "How the team is doing", remember: "trends-staff",
+            p { class: "ui-caption", "Entire network · {period.label}" }
+            if let Some(data) = support {
+                h2 { "How quickly does support help?" }
+                for (name, times) in [("First reply", data.first_reply), ("Conversation closed", data.resolution)] {
+                    if times.samples > 0 {
+                        p { strong { "{name}. " } "{timing_summary(times)}" }
+                    }
                 }
+                {waits("Support", &[("First reply", data.first_reply), ("Conversation closed", data.resolution)])}
             }
-            Card { title: "Support · {label}",
-                p { class: "ui-caption", "Entire network" }
-                dl { class: "insights-values",
-                    {timing("First replies", "time to first reply", &data.first_reply)}
-                    {timing("Resolutions", "time to resolution", &data.resolution)}
+            if let Some(report) = report {
+                if report.counts == Oversight::default() {
+                    p { "No appeals decided or exceptions recorded in this period." }
                 }
-            }
-        }
-        p { class: "ui-caption", "Wait and support times are estimates. No sample means no recorded duration." }
-        Card { title: "Unresolved cases now",
-            div { class: "ui-stack",
-                p { class: "ui-caption", "Entire network · Open and claimed cases, including older cases" }
-                dl { class: "insights-values",
-                    {row("Unresolved cases", format_number(data.unresolved))}
-                    {row("Oldest case", elapsed(data.oldest_seconds))}
-                }
-                if cases && data.unresolved > 0 {
-                    CaseDisclosure { key: "{data.coverage.as_of}" }
-                }
+                {decisions(&report.counts)}
+                {window(report.coverage)}
+                {collection(period, report.coverage)}
             }
         }
     }
 }
 
-pub(super) fn oversight(report: &OversightReport, period: Period) -> Element {
-    let data = &report.counts;
-    let label = period.label_for(report.coverage);
+fn decisions(data: &Oversight) -> Element {
     rsx! {
-        section { class: "ui-stack", aria_label: "Oversight",
-            h2 { "Oversight" }
-            p { class: "ui-caption", "Entire network · {label}" }
-            {window(period, report.coverage)}
-            div { class: "insights-panels",
-                Card { title: "Reports and actions",
-                    dl { class: "insights-values",
-                        {row("Repeat reports", format_number(data.repeat_reports))}
-                        {row("Reversed sanctions", format_number(data.reversals))}
-                        {row("Explicit chat filter overrides", format_number(data.filter_overrides))}
-                        {row("Failed deliveries", format_number(data.delivery_failures))}
-                        {row("Authorized economy adjustments", format_number(data.economy_adjustments))}
-                    }
-                    if data.economy_adjustments == 0 {
-                        p { class: "ui-caption", "Atoll has no built-in economy ledger." }
-                    }
+        div { class: "trends-columns",
+            div {
+                h2 { "Reports and actions" }
+                dl { class: "trends-values",
+                    {row("Repeat reports", data.repeat_reports)}
+                    {row("Sanctions reversed", data.reversals)}
+                    {row("Chat filter overrides", data.filter_overrides)}
+                    {row("Failed deliveries", data.delivery_failures)}
+                    {row("Approved economy adjustments", data.economy_adjustments)}
                 }
-                Card { title: "Appeal outcomes",
-                    dl { class: "insights-values",
-                        {row("Sanctions upheld", format_number(data.upheld))}
-                        {row("Sanctions reduced", format_number(data.reduced))}
-                        {row("Sanctions lifted", format_number(data.lifted))}
-                    }
+                if data.economy_adjustments == 0 {
+                    p { class: "ui-caption", "Atoll has no built-in economy ledger." }
+                }
+            }
+            div {
+                h2 { "Appeal outcomes" }
+                dl { class: "trends-values",
+                    {row("Sanctions upheld", data.upheld)}
+                    {row("Sanctions reduced", data.reduced)}
+                    {row("Sanctions lifted", data.lifted)}
                 }
             }
         }
@@ -205,8 +336,9 @@ pub(super) fn oversight(report: &OversightReport, period: Period) -> Element {
 
 #[test]
 fn insights_durations_never_round_down() {
-    assert_eq!(elapsed(Some(3601)), "1h 1m");
-    assert_eq!(elapsed(Some(7199)), "2h 0m");
-    assert_eq!(elapsed(Some(86_400)), "1d 0h");
-    assert_eq!(elapsed(Some(2_592_001)), "30d 1h");
+    assert_eq!(elapsed(90), "1 minute 30 seconds");
+    assert_eq!(elapsed(3601), "1 hour 1 minute");
+    assert_eq!(elapsed(7199), "2 hours");
+    assert_eq!(elapsed(86_400), "1 day");
+    assert_eq!(elapsed(2_592_001), "30 days 1 hour");
 }

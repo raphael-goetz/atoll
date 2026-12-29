@@ -28,7 +28,13 @@ impl JavaClient {
             use_max,
         );
         click_event = server.plugin_manager.fire_blocking(server, click_event);
-        if click_event.cancelled {
+        if click_event.cancelled
+            || player
+                .world()
+                .player_policy
+                .get()
+                .is_some_and(|policy| policy.locked_slots(player) != 0)
+        {
             return;
         }
 

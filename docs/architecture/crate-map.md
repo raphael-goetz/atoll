@@ -25,7 +25,7 @@ Licensing note: Pumpkin is GPL-3.0-only, so every crate that links Pumpkin, and 
 | `atoll-pack` | lib | Deterministic multi-target resource pack compiler and the embedded pack host | GPL | no | no |
 | `atoll-kraken` | lib | Kraken CMS: schemas, revisions, drafts, reviews, immutable releases, environments, distribution; `client` feature for servers and proxies | GPL | no | no |
 | `atoll-import` | lib | Read-only Octopus sources and reviewed imports into Kraken development drafts | GPL | no | no |
-| `atoll-world` | lib | World formats (Anvil, Pumpkin storage), immutable map snapshots, schematics, map metadata | GPL | no | no |
+| `atoll-world` | lib | World formats (Anvil, Pumpkin storage), immutable map snapshots, schematics, map metadata. Its build script reads the block list in `vendor/pumpkin/assets` as data, without a dependency on the engine | GPL | no | no |
 | `atoll-build` | lib | Creative project sessions, bulk edits with undo, builder commands and permissions, physics profiles and saved checkpoints. `atoll up` hosts them | GPL | via `atoll-pumpkin` | no |
 | `atoll-mapgen` | lib | Block-model meshing with resource-pack textures, hires and lowres LOD tiles, thumbnails | GPL | no | no |
 | `atoll-mapview` | lib | 3D map renderer for Studio (wgpu on WebGPU with WebGL2 fallback) | GPL | no | yes |
@@ -37,6 +37,7 @@ Licensing note: Pumpkin is GPL-3.0-only, so every crate that links Pumpkin, and 
 | `atoll-mcp` | lib | MCP server (rmcp) generated from `atoll-ops`: tools, resources, prompts | GPL | no | no |
 | `atoll-ai` | lib | Optional model providers (bring your own key, local models), context for Tern, the Studio assistant, AI content pipelines | GPL | no | no |
 | `atoll-ui` | lib | Dioxus component library implementing the style guide and design tokens; defines `ASSISTANT_NAME`, the display name of Tern, the Studio assistant | GPL | no | yes |
+| `atoll-site` | bin | Native Dioxus renderer for the [static site](../development/site.md), original SVG illustrations and portable HTML, invoked by `cargo xtask site` | GPL | no | no |
 | `atoll-studio` | bin | Studio web app (Dioxus, client-side WASM), served as static assets by `atoll` | GPL | no | yes |
 | `atoll` | bin | The single executable: CLI, `atoll up` all-in-one mode, control plane, node agent, proxy, API, MCP, Kraken, Studio assets | GPL | via proxy | no |
 | `atoll-server` | bin | Game server runtime: Pumpkin plus content runtime, game host and distro features | GPL | yes | no |

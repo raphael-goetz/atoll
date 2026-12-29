@@ -1,0 +1,986 @@
+//! Local decisions for one world incarnation. Engine hooks only consult this
+//! match's data. Input delivery and guest execution happen on later boundaries.
+
+mod condition;
+mod items;
+mod view;
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak, atomic::Ordering::Relaxed},
+};
+
+use atoll_types::play::{MatchInput, PlayerAction};
+use pumpkin_core::{
+    entity::player::Player,
+    world::{World, player_policy::PlayerPolicy},
+};
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_util::{
+    Hand,
+    math::{position::BlockPos, vector3::Vector3},
+};
+use uuid::Uuid;
+
+use self::{condition::Condition, items::Inventory, view::View};
+use super::{lock, presentation::GamePresentation};
+
+/// An identity alone cannot distinguish a reconnect between two game ticks.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Session {
+    player: Uuid,
+    entity: i32,
+}
+
+impl Session {
+    fn of(player: &Player) -> Self {
+        Self {
+            player: player.gameprofile.id,
+            entity: player.entity_id(),
+        }
+    }
+
+    fn online(self, world: &World) -> Option<Arc<Player>> {
+        world
+            .get_online_player_by_uuid(self.player)
+            .filter(|p| p.entity_id() == self.entity && crate::scenes::connected(p))
+    }
+}
+
+#[derive(Default)]
+struct Actor {
+    swings: u32,
+    connection: Weak<Player>,
+    start: Option<Pending<Vector3<f64>>>,
+    kit: Option<Pending<Kit>>,
+    team: u8,
+    down: bool,
+    condition: Condition,
+    view: View,
+    inventory: Inventory,
+}
+
+type Kit = Vec<(usize, ItemStack)>;
+
+// Keep the same revocable lease as the originating batch. The next
+// capture can precede the cleanup command for a just-ended round.
+struct Pending<T> {
+    value: T,
+    delivery: Option<Weak<()>>,
+}
+
+impl<T> Pending<T> {
+    fn current(&self) -> bool {
+        self.delivery
+            .as_ref()
+            .is_none_or(|lease| lease.strong_count() != 0)
+    }
+}
+
+fn equip_now(player: &Player, kit: Kit) {
+    use pumpkin_inventory::inventory::{Clearable, Inventory as _};
+    player.inventory.clear();
+    for (slot, stack) in kit {
+        player.inventory.set_stack(slot, stack);
+    }
+    if crate::scenes::connected(player) {
+        player.sync_inventory_to_client();
+    }
+}
+
+impl Actor {
+    fn inactive(&self) -> bool {
+        self.down || self.view.watching()
+    }
+
+    fn restore(self, world: &World, player: &Arc<Player>) {
+        if self.inactive() {
+            items::sync_selected(player);
+        }
+        if self.down {
+            // The round can end before the guest answers the down.
+            view::return_to_spawn(world, player);
+        }
+        self.condition.restore(player);
+        self.inventory.restore(player);
+        self.view.restore(world, player);
+    }
+}
+
+const INPUTS_PER_TICK: usize = 16;
+const BACKLOG: usize = 64;
+const PLAYER_SHARE: usize = 8;
+
+/// Ordinary inputs share a bounded FIFO. Death notifications have their own
+/// lane, including deaths confirmed only after checking for a totem.
+#[derive(Default)]
+struct Inputs {
+    owner: Option<(u32, u32)>,
+    sequence: u64,
+    sessions: BTreeMap<Uuid, i32>,
+    ordinary: VecDeque<(u64, Uuid, MatchInput)>,
+    shares: BTreeMap<Uuid, usize>,
+    pending_lethal: BTreeMap<Uuid, (u64, f32)>,
+    downs: VecDeque<Reserved>,
+}
+
+struct Reserved {
+    after: u64,
+    player: Uuid,
+    attacker: Option<Uuid>,
+    damage: Option<f32>,
+    intercepted: bool,
+}
+
+impl Inputs {
+    fn remember(&mut self, player: &Player) -> Uuid {
+        let session = Session::of(player);
+        if self
+            .sessions
+            .get(&session.player)
+            .is_some_and(|&entity| entity != session.entity)
+        {
+            self.leave(session.player);
+        }
+        self.sessions.insert(session.player, session.entity);
+        session.player
+    }
+
+    fn producer(event: &MatchInput) -> Uuid {
+        match event {
+            MatchInput::Hit {
+                player, attacker, ..
+            } => attacker.unwrap_or(*player),
+            MatchInput::ItemUsed { player, .. }
+            | MatchInput::BlockUsed { player, .. }
+            | MatchInput::Down { player, .. } => *player,
+        }
+    }
+
+    fn has_share(&self, player: Uuid) -> bool {
+        self.shares.get(&player).copied().unwrap_or_default() < PLAYER_SHARE
+    }
+
+    fn remove(&mut self, index: usize) -> Option<(u64, MatchInput)> {
+        let (seq, producer, event) = self.ordinary.remove(index)?;
+        if let Some(count) = self.shares.get_mut(&producer) {
+            *count -= 1;
+            if *count == 0 {
+                self.shares.remove(&producer);
+            }
+        }
+        Some((seq, event))
+    }
+
+    fn push(&mut self, event: MatchInput) {
+        if self.owner.is_none() {
+            return;
+        }
+        self.sequence += 1;
+        let producer = Self::producer(&event);
+        if !self.has_share(producer) {
+            return;
+        }
+        if self.ordinary.len() == BACKLOG {
+            // Make room for a quieter player, but never displace another
+            // player's only pending click. Keep the oldest events first.
+            let current = self.shares.get(&producer).copied().unwrap_or_default();
+            let Some((&largest, _)) = self
+                .shares
+                .iter()
+                .max_by_key(|(_, n)| **n)
+                .filter(|(_, n)| **n > current + 1)
+            else {
+                return;
+            };
+            let Some(index) = self.ordinary.iter().rposition(|(_, id, _)| *id == largest) else {
+                return;
+            };
+            self.remove(index);
+        }
+        *self.shares.entry(producer).or_default() += 1;
+        self.ordinary.push_back((self.sequence, producer, event));
+    }
+
+    fn hit(&mut self, player: Uuid, attacker: Option<Uuid>, damage: f32, lethal: bool) {
+        self.push(MatchInput::Hit {
+            player,
+            attacker,
+            damage,
+        });
+        if lethal {
+            // Death is confirmed later. Even a full ordinary queue must
+            // retain the damage for the eventual hit/down pair.
+            self.pending_lethal.insert(player, (self.sequence, damage));
+        } else {
+            self.pending_lethal.remove(&player);
+        }
+    }
+
+    fn died(&mut self, player: Uuid, attacker: Option<Uuid>) {
+        let damage = self.pending_lethal.remove(&player).map(|(seq, damage)| {
+            if let Some(index) = self.ordinary.iter().position(|(id, ..)| *id == seq) {
+                self.remove(index);
+            }
+            damage
+        });
+        self.downs.push_back(Reserved {
+            after: self.sequence,
+            player,
+            attacker,
+            damage,
+            intercepted: false,
+        });
+    }
+
+    fn reserve(&mut self, player: Uuid, attacker: Option<Uuid>, damage: f32) {
+        self.downs.push_back(Reserved {
+            after: self.sequence,
+            player,
+            attacker,
+            damage: Some(damage),
+            intercepted: true,
+        });
+    }
+
+    fn leave(&mut self, id: Uuid) {
+        self.sessions.remove(&id);
+        self.pending_lethal.remove(&id);
+        self.ordinary.retain_mut(|(_, _, input)| match input {
+            MatchInput::ItemUsed { player, .. } | MatchInput::BlockUsed { player, .. } => {
+                *player != id
+            }
+            MatchInput::Hit {
+                player, attacker, ..
+            }
+            | MatchInput::Down { player, attacker } => {
+                if *attacker == Some(id) {
+                    *attacker = None;
+                }
+                *player != id
+            }
+        });
+        self.shares.clear();
+        for (_, producer, _) in &self.ordinary {
+            *self.shares.entry(*producer).or_default() += 1;
+        }
+        self.downs.retain_mut(|down| {
+            if down.attacker == Some(id) {
+                down.attacker = None;
+            }
+            down.player != id
+        });
+    }
+
+    fn drain_ordinary(&mut self, count: usize, batch: &mut Vec<MatchInput>) {
+        for _ in 0..count {
+            let Some((seq, event)) = self.remove(0) else {
+                break;
+            };
+            if let MatchInput::Hit { player, .. } = &event
+                && self
+                    .pending_lethal
+                    .get(player)
+                    .is_some_and(|(id, _)| *id == seq)
+            {
+                // A totem may have saved the victim, or the death may still
+                // be in progress. Never deliver this hit a second time.
+                self.pending_lethal.remove(player);
+            }
+            batch.push(event);
+        }
+    }
+
+    fn drain(&mut self, owner: Option<(u32, u32)>) -> Vec<MatchInput> {
+        // A restart can happen between engine ticks, without an intervening
+        // tick with input disabled. Discard the whole previous backlog.
+        if owner.is_none() || self.owner != owner {
+            *self = Self {
+                owner,
+                ..Self::default()
+            };
+            return Vec::new();
+        }
+        let mut batch = Vec::new();
+        let cost = |d: &Reserved| 1 + usize::from(d.damage.is_some());
+        let reserved = self
+            .downs
+            .iter()
+            .take(INPUTS_PER_TICK + 1)
+            .map(cost)
+            .sum::<usize>();
+        let backlog = self.ordinary.len() + reserved > INPUTS_PER_TICK;
+        while let Some(down) = self.downs.front() {
+            if batch.len() + cost(down) > INPUTS_PER_TICK {
+                break;
+            }
+            let Some(Reserved {
+                after,
+                player,
+                attacker,
+                damage,
+                ..
+            }) = self.downs.pop_front()
+            else {
+                break;
+            };
+            // Preserve capture order unless clicks would defer a downed player.
+            if backlog {
+                // This notification overtakes ordinary input. Never deliver
+                // a pre-death action or hit as if it happened after revival.
+                let earlier = self.ordinary.partition_point(|(seq, ..)| *seq <= after);
+                for index in (0..earlier).rev() {
+                    let (_, producer, event) = &self.ordinary[index];
+                    if *producer == player
+                        || matches!(event, MatchInput::Hit { player: victim, .. } if *victim == player)
+                    {
+                        self.remove(index);
+                    }
+                }
+            } else {
+                let earlier = self.ordinary.partition_point(|(seq, ..)| *seq <= after);
+                self.drain_ordinary(earlier, &mut batch);
+            }
+            if let Some(damage) = damage {
+                batch.push(MatchInput::Hit {
+                    player,
+                    attacker,
+                    damage,
+                });
+            }
+            batch.push(MatchInput::Down { player, attacker });
+        }
+        let count = self.ordinary.len().min(INPUTS_PER_TICK - batch.len());
+        self.drain_ordinary(count, &mut batch);
+        batch
+    }
+}
+
+#[derive(Default)]
+struct State {
+    actors: BTreeMap<Session, Actor>,
+    denied: [[bool; 16]; 16],
+    intercept: bool,
+    inputs: Inputs,
+}
+
+impl State {
+    fn get(&self, player: &Player) -> Option<&Actor> {
+        self.actors.get(&Session::of(player))
+    }
+
+    fn get_mut(&mut self, player: &Player) -> Option<&mut Actor> {
+        self.actors.get_mut(&Session::of(player))
+    }
+
+    fn actor(&mut self, player: &Arc<Player>) -> &mut Actor {
+        self.actors
+            .entry(Session::of(player))
+            .or_insert_with(|| Actor {
+                connection: Arc::downgrade(player),
+                ..Actor::default()
+            })
+    }
+
+    fn take(&mut self, session: Session) -> (Option<Actor>, Vec<Session>) {
+        if self
+            .inputs
+            .sessions
+            .get(&session.player)
+            .is_none_or(|&entity| entity == session.entity)
+        {
+            self.inputs.leave(session.player);
+        }
+        let changed = self
+            .actors
+            .iter_mut()
+            .filter_map(|(id, actor)| actor.view.forget(session).then_some(*id))
+            .collect();
+        (self.actors.remove(&session), changed)
+    }
+
+    fn permits(&self, victim: &Player, attacker: Option<&Player>) -> bool {
+        let target = self.get(victim);
+        if target.is_some_and(Actor::inactive) {
+            return false;
+        }
+        let Some(attacker) = attacker else {
+            return true;
+        };
+        if victim.world().uuid != attacker.world().uuid
+            || (victim.entity_id() != attacker.entity_id()
+                && target.is_some_and(|actor| !actor.view.visible_to(attacker)))
+        {
+            return false;
+        }
+        let source = self.get(attacker);
+        let side = |actor: Option<&Actor>| actor.map_or(0, |a| usize::from(a.team));
+        !source.is_some_and(Actor::inactive) && !self.denied[side(source)][side(target)]
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct GamePlayers {
+    // Only the tick-boundary writer, departure and teardown take this lock.
+    // A hit, use or tracker callback must never wait for an engine operation.
+    retired: Mutex<bool>,
+    state: Mutex<State>,
+    world: OnceLock<Uuid>,
+    presentation: OnceLock<Arc<GamePresentation>>,
+}
+
+impl GamePlayers {
+    pub(super) fn install(self: &Arc<Self>, world: &World, presentation: Arc<GamePresentation>) {
+        if self.world.set(world.uuid).is_err()
+            || self.presentation.set(presentation).is_err()
+            || world.player_policy.set(self.clone()).is_err()
+        {
+            tracing::error!("A match world already has a player policy");
+        }
+    }
+
+    pub(super) fn swing(&self, player: &Arc<Player>) {
+        let mut state = self.state();
+        if self.attached(player).is_some() && !state.get(player).is_some_and(Actor::inactive) {
+            let actor = state.actor(player);
+            actor.swings = actor.swings.wrapping_add(1);
+        }
+    }
+
+    pub(super) fn swings(&self, player: &Player) -> u32 {
+        self.state().get(player).map_or(0, |actor| actor.swings)
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        lock(&self.state)
+    }
+
+    pub(super) fn watchers(&self) -> BTreeSet<(Uuid, i32)> {
+        self.state()
+            .actors
+            .iter()
+            .filter(|(_, actor)| actor.view.watching())
+            .map(|(session, _)| (session.player, session.entity))
+            .collect()
+    }
+
+    pub(super) fn pending_downs(&self) -> BTreeMap<Uuid, i32> {
+        self.state()
+            .actors
+            .iter()
+            .filter(|(_, actor)| actor.down)
+            .map(|(session, _)| (session.player, session.entity))
+            .collect()
+    }
+
+    // Called with State locked. A concurrent departure either already removed
+    // the connection or will reclaim the actor and purge these observations.
+    fn attached(&self, player: &Player) -> Option<Arc<Player>> {
+        let world = player.world();
+        if self.world.get() != Some(&world.uuid) || player.is_observing() {
+            return None;
+        }
+        Session::of(player).online(&world)
+    }
+
+    pub(crate) fn tick(&self, world: &Arc<World>, owner: Option<(u32, u32)>) -> Vec<MatchInput> {
+        self.poll(world, owner, true)
+    }
+
+    pub(super) fn poll(
+        &self,
+        world: &Arc<World>,
+        owner: Option<(u32, u32)>,
+        ready: bool,
+    ) -> Vec<MatchInput> {
+        self.capture(world, owner, ready).0
+    }
+
+    pub(super) fn capture(
+        &self,
+        world: &Arc<World>,
+        owner: Option<(u32, u32)>,
+        ready: bool,
+    ) -> (Vec<MatchInput>, BTreeMap<Uuid, i32>) {
+        let retired = lock(&self.retired);
+        if *retired {
+            return Default::default();
+        }
+        // A game with no persistent changes need not send a clear, and
+        // another round can start without an intervening idle boundary.
+        let between_rounds = owner.is_none() || self.state().inputs.owner != owner;
+        for player in world.players.load().iter() {
+            if !crate::scenes::connected(player) {
+                continue;
+            }
+            self.expire(player);
+            if (between_rounds || player.needs_respawn_retry())
+                && !player.is_observing()
+                && player.living_entity.is_dead_or_dying()
+            {
+                player.request_respawn();
+            }
+            if player.has_client_loaded()
+                && !player.living_entity.is_dead_or_dying()
+                && !player.is_respawning()
+            {
+                let (kit, start) = self
+                    .state()
+                    .get_mut(player)
+                    .map(|actor| (actor.kit.take(), actor.start.take()))
+                    .unwrap_or_default();
+                let kit = kit.filter(Pending::current);
+                let start = start.filter(Pending::current);
+                let cost = usize::from(kit.is_some()) + usize::from(start.is_some());
+                if cost != 0 && !self.reserve_delivery(cost) {
+                    // The client is ready, but the boundary is full. Keep
+                    // both leases and try again before the next prop catch-up.
+                    if let Some(actor) = self.state().get_mut(player) {
+                        actor.kit = kit;
+                        actor.start = start;
+                    }
+                    continue;
+                }
+                if let Some(kit) = kit {
+                    equip_now(player, kit.value);
+                }
+                if let Some(at) = start {
+                    player.request_teleport(at.value, 0., 0.);
+                }
+            }
+        }
+        let mut state = self.state();
+        if ready || owner.is_none() || state.inputs.owner != owner {
+            let inputs = state.inputs.drain(owner);
+            let sessions = if inputs.is_empty() {
+                BTreeMap::new()
+            } else {
+                state.inputs.sessions.clone()
+            };
+            (inputs, sessions)
+        } else {
+            Default::default()
+        }
+    }
+
+    pub(crate) fn clear(&self, world: &Arc<World>, player: Option<Uuid>) {
+        let retired = lock(&self.retired);
+        self.release(world, player);
+        if player.is_none() && !*retired {
+            for p in world.players.load().iter() {
+                if crate::scenes::connected(p)
+                    && !p.is_observing()
+                    && p.living_entity.is_dead_or_dying()
+                {
+                    p.request_respawn();
+                }
+            }
+        }
+    }
+
+    fn reserve_delivery(&self, cost: usize) -> bool {
+        self.presentation.get().is_some_and(|p| p.reserve(cost))
+    }
+
+    fn awaiting_spawn(&self, player: &Player) -> bool {
+        player.living_entity.is_dead_or_dying()
+            || player.is_respawning()
+            || (!player.has_client_loaded() && player.is_awaiting_teleport())
+            || self
+                .state()
+                .get(player)
+                .is_some_and(|a| a.kit.is_some() || a.start.is_some())
+    }
+
+    // The actor is owned by a single connection and round. Releasing it
+    // discards both commands even if no input subscription was installed.
+    pub(super) fn equip<'a>(
+        &self,
+        world: impl Into<super::Audience<'a>>,
+        id: Uuid,
+        kit: Kit,
+    ) -> bool {
+        let world = world.into();
+        let retired = lock(&self.retired);
+        let Some(player) = world.member(id) else {
+            return false;
+        };
+        if *retired {
+            return false;
+        }
+        if self.awaiting_spawn(&player) {
+            self.state().actor(&player).kit = Some(Pending {
+                value: kit,
+                delivery: world.delivery.cloned(),
+            });
+            player.request_respawn();
+        } else if self.reserve_delivery(1) {
+            equip_now(&player, kit);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Retain the latest round start through an asynchronous real respawn.
+    /// Departure or another release also discards the queued move.
+    pub(super) fn teleport<'a>(
+        &self,
+        world: impl Into<super::Audience<'a>>,
+        id: Uuid,
+        at: [f64; 3],
+    ) -> bool {
+        let world = world.into();
+        let retired = lock(&self.retired);
+        let Some(player) = world.member(id) else {
+            return false;
+        };
+        if *retired {
+            return false;
+        }
+        let [x, y, z] = at;
+        let at = Vector3::new(x, y, z);
+        if self.awaiting_spawn(&player) {
+            self.state().actor(&player).start = Some(Pending {
+                value: at,
+                delivery: world.delivery.cloned(),
+            });
+            player.request_respawn();
+        } else if self.reserve_delivery(1) {
+            player.request_teleport(at, 0., 0.);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn retire(&self, world: &Arc<World>) {
+        let mut retired = lock(&self.retired);
+        *retired = true;
+        self.release(world, None);
+    }
+
+    pub(super) fn clear_connection(&self, world: &World, viewer: &Arc<Player>) {
+        let _guard = lock(&self.retired);
+        self.release_one(world, viewer);
+    }
+
+    fn release_one(&self, world: &World, viewer: &Arc<Player>) {
+        let (actor, affected) = self.state().take(Session::of(viewer));
+        if let Some(actor) = actor {
+            actor.restore(world, viewer);
+        }
+        for subject in affected {
+            if let Some(tracked) = world.entity_tracker.get_tracked_entity(subject.entity) {
+                tracked.update_player(viewer, world);
+                tracked.refresh_player_flags(viewer);
+            }
+        }
+    }
+
+    fn release(&self, world: &World, player: Option<Uuid>) {
+        if let Some(player) = player {
+            let Some(viewer) = world.get_player_by_uuid(player) else {
+                self.state().inputs.leave(player);
+                return;
+            };
+            self.release_one(world, &viewer);
+            return;
+        }
+        let released = {
+            let mut state = self.state();
+            std::mem::take(&mut *state).actors
+        };
+        // Release ownership before restoring. Engine transitions may themselves
+        // synchronously check this policy, and a repeated cleanup must do nothing.
+        // A transfer can already have removed the body from World::players
+        // while its departure hook waits here. Restore the original socket.
+        for actor in released.into_values() {
+            if let Some(player) = actor.connection.upgrade() {
+                actor.restore(world, &player);
+            }
+        }
+    }
+
+    pub(crate) fn apply<'a>(
+        &self,
+        world: impl Into<super::Audience<'a>>,
+        action: PlayerAction,
+    ) -> bool {
+        use PlayerAction as A;
+        let world: &super::Audience<'_> = &world.into();
+        let work = match &action {
+            A::Hide { viewer: None, .. } | A::Watch { .. } | A::Revive { .. } => {
+                world.public().len().saturating_mul(8)
+            }
+            A::Hide { .. } | A::Glow { .. } => 8,
+            A::Allow { .. } | A::Side { .. } | A::Intercept { .. } | A::Lock { .. } => 0,
+            _ => 1,
+        };
+        let charged = self.reserve_delivery(work);
+        let retired = lock(&self.retired);
+        if *retired {
+            return false;
+        }
+        let online = |id| world.member(id);
+        if !charged {
+            // Giving control back to a held body is mandatory cleanup. In
+            // particular, a flood must not suppress the host's deadline.
+            let (A::Watch { player, .. } | A::Revive { player, .. }) = &action else {
+                return false;
+            };
+            if !online(*player).is_some_and(|p| self.state().get(&p).is_some_and(|a| a.down)) {
+                return false;
+            }
+        }
+        // A caught hit leaves one health point. A real death requires the
+        // client's respawn handshake, even if a command was queued earlier.
+        let alive = |id| online(id).filter(|p| !p.living_entity.is_dead_or_dying());
+        match action {
+            PlayerAction::Allow { from, to, damage } => {
+                let mut state = self.state();
+                let Some(cell) = state
+                    .denied
+                    .get_mut(usize::from(from))
+                    .and_then(|row| row.get_mut(usize::from(to)))
+                else {
+                    return false;
+                };
+                *cell = !damage;
+            }
+            PlayerAction::Intercept { enabled } => self.state().intercept = enabled,
+            PlayerAction::Side { player, team } => {
+                let Some(player) = online(player).filter(|_| team < 16) else {
+                    return false;
+                };
+                self.state().actor(&player).team = team;
+            }
+            PlayerAction::Effect {
+                player,
+                kind,
+                ticks,
+                level,
+            } => {
+                return online(player).is_some_and(|p| self.effect(&p, kind, ticks, level));
+            }
+            PlayerAction::Health {
+                player,
+                current,
+                maximum,
+            } => {
+                let Some(player) = alive(player) else {
+                    return false;
+                };
+                self.state().actor(&player).condition.save_health(&player);
+                player.set_max_health(maximum);
+                player.set_health(current);
+            }
+            PlayerAction::Heal { player, amount } => {
+                let Some(player) = alive(player) else {
+                    return false;
+                };
+                self.state().actor(&player).condition.save_health(&player);
+                player.heal(amount);
+            }
+            PlayerAction::Push {
+                player,
+                velocity: [x, y, z],
+            } => {
+                let Some(player) = online(player) else {
+                    return false;
+                };
+                player.set_velocity(Vector3::new(x, y, z));
+                if y > 0.
+                    && let Some(client) = player.client.java()
+                {
+                    client.reset_flying_ticks();
+                }
+            }
+            PlayerAction::Hold { player, still } => {
+                let Some(player) = online(player) else {
+                    return false;
+                };
+                self.hold(&player, still);
+            }
+            PlayerAction::Watch { player, enabled } => {
+                return alive(player).is_some_and(|p| self.watch(world, &p, enabled, true));
+            }
+            PlayerAction::Revive {
+                player,
+                at: [x, y, z],
+            } => {
+                let Some(player) = alive(player) else {
+                    return false;
+                };
+                if !self.watch(world, &player, false, false) {
+                    return false;
+                }
+                player.living_entity.reset_respawn_motion();
+                let (yaw, pitch) = player.rotation();
+                player.request_teleport(Vector3::new(x, y, z), yaw, pitch);
+                player.set_health(player.living_entity.get_max_health());
+            }
+            PlayerAction::Hide {
+                player,
+                viewer,
+                hidden,
+            } => {
+                let Some(player) = online(player) else {
+                    return false;
+                };
+                return self.hide(world, &player, viewer, hidden);
+            }
+            PlayerAction::Glow {
+                player,
+                viewer,
+                glowing,
+            } => {
+                let (Some(player), Some(viewer)) = (online(player), online(viewer)) else {
+                    return false;
+                };
+                self.glow(world, &player, &viewer, glowing);
+            }
+            PlayerAction::Lock {
+                player,
+                slot,
+                locked,
+            } => {
+                let Some(player) = online(player).filter(|_| slot <= 40) else {
+                    return false;
+                };
+                self.state().actor(&player).inventory.lock(slot, locked);
+            }
+            PlayerAction::Cooldown {
+                player,
+                item,
+                ticks,
+            } => {
+                return online(player).is_some_and(|p| self.cooldown(&p, &item, ticks));
+            }
+        }
+        true
+    }
+}
+
+impl PlayerPolicy for GamePlayers {
+    fn hunger(&self) -> bool {
+        self.presentation
+            .get()
+            .is_none_or(|p| p.rules.hunger.load(Relaxed))
+    }
+
+    fn may_place(&self) -> bool {
+        self.presentation
+            .get()
+            .is_none_or(|p| p.rules.placing.load(Relaxed))
+    }
+
+    fn may_break(&self) -> bool {
+        self.presentation
+            .get()
+            .is_none_or(|p| p.rules.breaking.load(Relaxed))
+    }
+
+    fn allow_drops(&self) -> bool {
+        self.presentation
+            .get()
+            .is_none_or(|p| p.rules.drops.load(Relaxed))
+    }
+
+    fn allow_damage(&self, victim: &Player, attacker: Option<&Player>) -> bool {
+        self.state().permits(victim, attacker)
+    }
+
+    fn hit(&self, victim: &Player, attacker: Option<&Player>, damage: f32, lethal: bool) -> bool {
+        let mut state = self.state();
+        if state.inputs.owner.is_none() {
+            return false;
+        }
+        let Some(connection) = self.attached(victim) else {
+            return false;
+        };
+        let player = state.inputs.remember(victim);
+        let attacker = attacker
+            .filter(|p| self.attached(p).is_some())
+            .map(|p| state.inputs.remember(p));
+        if lethal && state.intercept {
+            let actor = state.actor(&connection);
+            if !actor.down {
+                actor.down = true;
+                actor.condition.down(victim);
+                state.inputs.reserve(player, attacker, damage);
+                drop(state);
+                victim.stop_interacting();
+                victim.close_handled_screen();
+            }
+            return true;
+        }
+        state.inputs.hit(player, attacker, damage, lethal);
+        false
+    }
+
+    fn died(&self, victim: &Player, attacker: Option<&Player>) {
+        let mut state = self.state();
+        if let Some(actor) = state.get_mut(victim) {
+            actor.condition.after_death();
+        }
+        if state.inputs.owner.is_none() || self.attached(victim).is_none() {
+            return;
+        }
+        let player = state.inputs.remember(victim);
+        let attacker = attacker
+            .filter(|p| self.attached(p).is_some())
+            .map(|p| state.inputs.remember(p));
+        state.inputs.died(player, attacker);
+    }
+
+    fn may_interact(&self, player: &Player) -> bool {
+        !player.living_entity.is_dead_or_dying()
+            && !self.state().get(player).is_some_and(Actor::inactive)
+    }
+
+    fn locked_slots(&self, player: &Player) -> u64 {
+        self.state()
+            .get(player)
+            .map_or(0, |actor| actor.inventory.locks())
+    }
+
+    fn use_item(
+        &self,
+        player: &Player,
+        hand: Hand,
+        stack: &ItemStack,
+        at: Option<BlockPos>,
+        sequence: i32,
+    ) -> bool {
+        // Record the click first, even when the carrier may not be placed.
+        self.used(player, hand, stack, at, sequence)
+            && (at.is_none() || crate::items::vanilla_block_use(stack))
+    }
+
+    fn visible_to(&self, player: &Player, viewer: &Player) -> bool {
+        self.state()
+            .get(player)
+            .is_none_or(|actor| actor.view.visible_to(viewer))
+    }
+
+    fn glowing_to(&self, player: &Player, viewer: &Player) -> bool {
+        self.state()
+            .get(player)
+            .is_some_and(|actor| actor.view.glowing_to(viewer))
+    }
+
+    fn departed(&self, world: &World, player: &Arc<Player>) {
+        if let Some(presentation) = self.presentation.get() {
+            presentation.departed(player);
+        }
+        let _guard = lock(&self.retired);
+        let (actor, _) = self.state().take(Session::of(player));
+        if let Some(actor) = actor {
+            actor.restore(world, player);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

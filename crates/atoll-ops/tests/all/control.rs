@@ -19,6 +19,8 @@ mod matchmaking;
 mod placement;
 #[path = "control/player_console.rs"]
 mod player_console;
+#[path = "control/resources.rs"]
+mod resources;
 #[path = "control/results.rs"]
 mod results;
 #[path = "control/rollout.rs"]
@@ -112,30 +114,34 @@ impl Host {
     }
 
     fn login(&self, network: NetworkId, name: &str) -> Member {
-        let auth = Authenticator::new(self.store.clone());
-        let raw: u128 = OperationId::generate().into_ulid().into();
-        let player = format!("{raw:032x}").parse().unwrap();
-        let proxy = InstanceId::generate();
-        let session = auth
-            .player_login(
-                Subject { network, player },
-                Profile {
-                    name: name.into(),
-                    skin: None,
-                },
-                Destination {
-                    proxy,
-                    backend: proxy,
-                    world: "atoll:holding".into(),
-                },
-            )
-            .unwrap();
-        let subject = &auth.player_context(&session).unwrap().principal.id;
-        Member {
-            player,
-            reference: Some(subject.parse().unwrap()),
-            epoch: session.session().epoch,
-        }
+        holding_player(&self.store, network, name)
+    }
+}
+
+pub(super) fn holding_player(store: &Store, network: NetworkId, name: &str) -> Member {
+    let auth = Authenticator::new(store.clone());
+    let raw: u128 = OperationId::generate().into_ulid().into();
+    let player = format!("{raw:032x}").parse().unwrap();
+    let proxy = InstanceId::generate();
+    let session = auth
+        .player_login(
+            Subject { network, player },
+            Profile {
+                name: name.into(),
+                skin: None,
+            },
+            Destination {
+                proxy,
+                backend: proxy,
+                world: "atoll:holding".into(),
+            },
+        )
+        .unwrap();
+    let subject = &auth.player_context(&session).unwrap().principal.id;
+    Member {
+        player,
+        reference: Some(subject.parse().unwrap()),
+        epoch: session.session().epoch,
     }
 }
 
@@ -271,6 +277,7 @@ impl FakeNode {
             phase: RuntimePhase::Ready,
             capabilities: required.required_capabilities,
             release: required.release,
+            map: required.map,
             connection_limit: required.connection_limit,
             participant_limit: required.participant_limit,
             connections: Some(0),
@@ -402,7 +409,7 @@ impl Fixture {
             "network_id":network,"template_id":template["id"],
             "manifest":{
                 "runtime_digest":host.store.blobs().put(b"runtime").unwrap(),
-                "configuration":host.store.blobs().put(b"config").unwrap(),
+                "configuration":host.store.blobs().put(b"[server]").unwrap(),
                 "content_release":release(&host.store, network),
                 "protocol":779,"distro":distro,"game":game,"game_manifest":named,"capacity":capacity,
                 "resources":{
@@ -812,6 +819,260 @@ async fn party_seats_require_the_committed_roster_and_pinned_role_limits() {
         )
         .unwrap();
     assert_eq!(op.read("reservation.inspect", scope).await["held"], 3);
+}
+
+#[tokio::test]
+async fn join_addresses_use_the_scoped_java_listener_and_the_current_host_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_distro(&host, json!({"players":20,"matches":8}), "arena").await;
+    let op = host.operator();
+    let join = "network.join";
+    let scoped = |grant| {
+        let mut reader = Principal::new("reader", [grant]);
+        reader.scope = format!("network:{}", f.network);
+        host.client(reader)
+    };
+    let friends = std::sync::Arc::new(control::Friends {
+        home: || vec!["192.168.1.20".parse().unwrap(), "fd00::20".parse().unwrap()],
+        pack_port: Some(8081),
+        open: "atoll up --friends".into(),
+        close: "atoll up".into(),
+    });
+    let with_proxy = |network, address: &str| {
+        let mut client = scoped("network.read");
+        client.ctx = client.ctx.with_service(control::JavaListener {
+            network,
+            address: address.parse().unwrap(),
+            accounts_checked: true,
+            friends: Some(friends.clone()),
+        });
+        client
+    };
+    op.denied(join, json!({})).await;
+    scoped("system.read").denied(join, json!({})).await;
+    let local = with_proxy(f.network, "127.0.0.1:23456");
+    let result = local.read(join, json!({})).await;
+    assert_eq!(result["address"], "127.0.0.1:23456");
+    assert_eq!(result["port"], 23456);
+    assert_eq!(result["local_only"], true);
+    assert_eq!(result["hosts"], json!([]));
+    assert_eq!(result["access"], "everyone");
+    for (bind, expected) in [
+        ("0.0.0.0:25565", "127.0.0.1"),
+        ("[::]:24444", "[::1]:24444"),
+    ] {
+        let result = with_proxy(f.network, bind).read(join, json!({})).await;
+        assert_eq!(result["address"], expected);
+        assert_eq!(result["local_only"], true);
+    }
+    // Where this machine is in its own network is no business of a reader.
+    for bind in [
+        "10.0.0.5:25566",
+        "169.254.1.1:25566",
+        "100.64.0.9:25566",
+        "100.127.255.1:25566",
+        "[fd00::5]:25566",
+        "[fe80::5]:25566",
+        "[::ffff:192.168.0.5]:25566",
+    ] {
+        let reader = with_proxy(f.network, bind);
+        let result = reader.read(join, json!({})).await;
+        assert!(result["address"].is_null());
+        assert_eq!(
+            (&result["port"], &result["local_only"]),
+            (&json!(25566), &json!(false))
+        );
+        let mut manager = Principal::new("manager", ["network.read", "network.write"]);
+        manager.scope = format!("network:{}", f.network);
+        let ctx = Context::new(manager)
+            .with_service(WriteServices::new(host.store.clone(), Audit))
+            .with_service(control::JavaListener {
+                network: f.network,
+                address: bind.parse().unwrap(),
+                accounts_checked: true,
+                friends: None,
+            });
+        let registry = &host.registry;
+        let result = Client { registry, ctx }.read(join, json!({})).await;
+        assert_eq!(result["address"], bind);
+        assert!(result["friends"].is_null());
+    }
+    // How friends get in: before the network is open to them, and after.
+    for (bind, open, address, addresses) in [
+        (
+            "127.0.0.1:25565",
+            false,
+            "127.0.0.1",
+            json!(["192.168.1.20"]),
+        ),
+        (
+            "0.0.0.0:25570",
+            true,
+            "192.168.1.20:25570",
+            json!(["192.168.1.20:25570"]),
+        ),
+        (
+            "[::]:25570",
+            true,
+            "192.168.1.20:25570",
+            json!(["192.168.1.20:25570", "[fd00::20]:25570"]),
+        ),
+        (
+            "192.168.1.9:25565",
+            true,
+            "192.168.1.9",
+            json!(["192.168.1.9"]),
+        ),
+    ] {
+        let reader = with_proxy(f.network, bind);
+        let seen = reader.read(join, json!({})).await;
+        assert_eq!(seen["open"], open, "{bind}");
+        assert!(seen["friends"].is_null());
+        let text = seen.to_string();
+        assert!(!text.contains("192.168.1") && !text.contains("atoll up"));
+
+        let mut manager = Principal::new("manager", ["network.read", "network.write"]);
+        manager.scope = format!("network:{}", f.network);
+        let mut client = host.client(manager);
+        client.ctx = client.ctx.with_service(control::JavaListener {
+            network: f.network,
+            address: bind.parse().unwrap(),
+            accounts_checked: true,
+            friends: Some(friends.clone()),
+        });
+        let seen = client.read(join, json!({})).await;
+        assert_eq!(seen["address"], address, "{bind}");
+        assert_eq!(seen["local_only"], !open);
+        assert_eq!(seen["friends"]["addresses"], addresses);
+        assert_eq!(seen["friends"]["ports"], json!([seen["port"], 8081]));
+        assert_eq!(seen["friends"]["open_command"], "atoll up --friends");
+    }
+    for address in ["203.0.113.7", "100.63.0.1", "100.128.0.1"] {
+        let public = with_proxy(f.network, &format!("{address}:25565"));
+        assert_eq!(public.read(join, json!({})).await["address"], address);
+    }
+    for other in [
+        scoped("network.read"),
+        with_proxy(NetworkId::generate(), "127.0.0.1:23456"),
+    ] {
+        let result = other.read(join, json!({})).await;
+        assert!(result["address"].is_null() && result["port"].is_null());
+    }
+
+    op.change(
+        "queue.settings.set",
+        json!({
+            "network_id": f.network, "expected_revision":0,
+            "policy":{"rooms":[{
+                "host":"game.localhost", "group":f.group["group_id"], "minimum":1,
+                "shorten_at":2, "capacity":2, "countdown_seconds":2, "short_seconds":0
+            }]}
+        }),
+    )
+    .await;
+    let result = local.read(join, json!({})).await;
+    let game = &result["hosts"][0];
+    assert_eq!(game["group_id"], f.group["group_id"]);
+    assert_eq!(game["address"], "game.localhost:23456");
+    assert_eq!(game["room"], true);
+
+    op.change(
+        "routing.policy.publish",
+        json!({
+            "network_id": f.network, "expected_revision":0,
+            "policy": {"rules":[
+                {"name":"protected","when":{"host":"*.private.invalid"},"selection":"deny"},
+                {"name":"shadowed","when":{"host":"hub.private.invalid"},"selection":"lobby"},
+                {"name":"public","when":{"host":"Play.Example.Invalid."},"selection":"lobby"},
+                {"name":"default"}
+            ]}
+        }),
+    )
+    .await;
+    let published = with_proxy(f.network, "0.0.0.0:25565")
+        .read(join, json!({}))
+        .await;
+    assert_eq!(published["address"], "play.example.invalid");
+    assert_eq!(published["port"], 25565);
+    assert_eq!(published["local_only"], false);
+    let hosts = published["hosts"].as_array().unwrap();
+    assert_eq!(hosts.len(), 3);
+    assert_eq!(hosts[0]["address"], "game.localhost");
+    assert_eq!(hosts[0]["local_only"], true);
+    assert_eq!(hosts[1]["host"], "hub.private.invalid");
+    assert!(hosts[1]["address"].is_null());
+    assert_eq!(hosts[2]["selection"], "lobby");
+    assert_eq!(
+        local.read(join, json!({})).await["address"],
+        "127.0.0.1:23456"
+    );
+
+    op.change(
+        "routing.policy.publish",
+        json!({
+            "network_id": f.network, "expected_revision":1,
+            "policy": {"rules":[
+                {"name":"game","when":{"host":"arena.example.invalid"},
+                    "group":f.group["group_id"]},
+                {"name":"second","when":{"host":"play.example.invalid"}},
+                {"name":"third","when":{"host":"beta.example.invalid"},"selection":"lobby"},
+                {"name":"default"}
+            ]}
+        }),
+    )
+    .await;
+    // The first rule for a lobby wins, with or without a selection, and not
+    // the first name in the alphabet or the name of a game.
+    let ordered = with_proxy(f.network, "0.0.0.0:25565")
+        .read(join, json!({}))
+        .await;
+    assert_eq!(ordered["address"], "play.example.invalid");
+    assert_eq!(ordered["local_only"], false);
+
+    op.change(
+        "routing.policy.publish",
+        json!({
+            "network_id": f.network, "expected_revision":2,
+            "policy": {"rules":[{"name":"closed","selection":"deny"}]}
+        }),
+    )
+    .await;
+    let closed = local.read(join, json!({})).await;
+    assert_eq!(closed["port"], 23456);
+    assert!(closed["address"].is_null() && closed["hosts"][0]["address"].is_null());
+}
+
+#[tokio::test]
+async fn a_rule_that_names_the_lobby_itself_is_the_way_into_the_network() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let op = host.operator();
+    op.change(
+        "routing.policy.publish",
+        json!({
+            "network_id": f.network, "expected_revision":0,
+            "policy": {"rules":[
+                {"name":"lobby","when":{"host":"play.example.invalid"},
+                    "group":f.group["group_id"]},
+                {"name":"default"}
+            ]}
+        }),
+    )
+    .await;
+    let mut reader = Principal::new("reader", ["network.read"]);
+    reader.scope = format!("network:{}", f.network);
+    let mut reader = host.client(reader);
+    reader.ctx = reader.ctx.with_service(control::JavaListener {
+        network: f.network,
+        address: "0.0.0.0:25565".parse().unwrap(),
+        accounts_checked: true,
+        friends: None,
+    });
+    let result = reader.read("network.join", json!({})).await;
+    assert_eq!(result["address"], "play.example.invalid");
+    assert_eq!(result["local_only"], false);
 }
 
 #[tokio::test]

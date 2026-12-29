@@ -1,7 +1,7 @@
 //! Exercise the full registry path, including real transaction aborts and replay.
 #![cfg(test)]
 
-#[path = "../../../atoll-world/tests/support/arena.rs"]
+#[path = "../../../atoll-world/tests/support/managed.rs"]
 mod fixture;
 
 use std::sync::{
@@ -48,10 +48,14 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_world(fixture::arena).await
+    }
+
+    async fn with_world(stage: fn(&Store) -> (atoll_world::Prepared, ValidationProfile)) -> Self {
         let root = tempfile::tempdir().unwrap();
         let store = Store::open(root.path()).unwrap();
         let maps = MapStore::new(store.clone());
-        let (staged, profile) = fixture::arena(&store);
+        let (staged, profile) = stage(&store);
         let map = store
             .write(|tx| Ok(maps.create(tx, "local", "Arena", None, &staged)?.id))
             .unwrap();
@@ -515,7 +519,7 @@ async fn branch_pins_come_from_the_configured_inventory_and_require_a_fresh_revi
 
 #[tokio::test]
 async fn production_consumer_protects_a_channel_even_under_another_name() {
-    let mut f = Fixture::new().await;
+    let mut f = Fixture::with_world(fixture::managed).await;
     atoll_ops::control::register(&mut f.registry).unwrap();
     let net = f
         .change(

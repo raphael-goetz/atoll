@@ -3,12 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use atoll_types::{Impact, InstanceId};
+use atoll_types::Impact;
 use atoll_ui::{Alert, AlertTone, KeyValue, format_number, format_quantity};
 use dioxus::prelude::*;
 use serde::Deserialize;
-
-use super::short;
 
 /// Only an explicit policy requires fresh inventory even on a single node.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -24,7 +22,7 @@ pub(crate) struct PlacementPolicy {
 impl PlacementPolicy {
     pub(super) fn render(&self) -> Element {
         let mut items = vec![(
-            "Node inventory".to_owned(),
+            "Machine inventory".to_owned(),
             "Current report required".to_owned(),
         )];
         if !self.required_labels.is_empty() {
@@ -50,10 +48,7 @@ impl PlacementPolicy {
             ));
         }
         if let Some(key) = &self.distinct_domain {
-            items.push((
-                "Failure domain".into(),
-                format!("Distinct {key} per replica"),
-            ));
+            items.push(("Failure domain".into(), format!("Distinct {key} per copy")));
         }
         rsx! {
             section {aria_label:"Placement requirements",
@@ -103,8 +98,6 @@ struct Totals {
 #[derive(Clone, PartialEq, Deserialize)]
 struct Instruction {
     action: String,
-    id: InstanceId,
-    generation: u64,
 }
 
 impl Scaling {
@@ -129,7 +122,7 @@ impl Scaling {
                 ),
             ),
             (
-                "Warm pool".to_owned(),
+                "Kept ready".to_owned(),
                 format!(
                     "{} of {} ready · {} starting",
                     format_number(f.warm_ready),
@@ -158,8 +151,8 @@ impl Projection {
     fn diagnostics(&self) -> Element {
         rsx! {
             if let Some((first, rest)) = self.blocked.split_first() {
-                Alert {title:"Scaling blocked", tone:AlertTone::Warning,
-                    body:format!("{first}. No changes will apply. Resolve the limit and request a new plan.")}
+                Alert {title:"Cannot change how many run", tone:AlertTone::Warning,
+                    body:format!("{}. No changes will apply. Resolve the limit and request a new plan.", first.trim_end_matches('.'))}
                 {more(rest, "more blocking reason", "more blocking reasons")}
             }
             if let Some((first, rest)) = self.placement.split_first() {
@@ -168,36 +161,10 @@ impl Projection {
                         if self.blocked.is_empty() { "First proposed start" } else { "First simulated start" }
                     }
                     p { "{first}" }
-                    {more(rest,"other node","other nodes")}
+                    {more(rest,"other machine","other machines")}
                 }
             }
         }
-    }
-
-    fn summary(&self) -> String {
-        if self.actions.is_empty() {
-            return "No instances change".to_owned();
-        }
-        let mut actions = self
-            .actions
-            .iter()
-            .take(8)
-            .map(|a| {
-                format!(
-                    "{} {} · generation {}",
-                    a.action,
-                    short(&a.id.to_string()),
-                    a.generation
-                )
-            })
-            .collect::<Vec<_>>();
-        if self.actions.len() > actions.len() {
-            actions.push(format!(
-                "{} more",
-                format_number(self.actions.len() - actions.len())
-            ));
-        }
-        actions.join(", ")
     }
 }
 
@@ -212,105 +179,85 @@ fn more(entries: &[String], singular: &str, plural: &str) -> Element {
     }
 }
 
-pub(super) fn review(impact: &Impact) -> Element {
-    let mut items = Vec::new();
-    let mut reasons = Vec::new();
-    let projection = serde_json::from_value::<Projection>(impact.changes.clone()).ok();
-    if let Some(plan) = &projection {
-        let simulated = !plan.blocked.is_empty();
-        if simulated {
-            // The after totals include feasible placements up to the first
-            // rejected start. None of those actions can be applied.
-            items.push(("Requested replicas".into(), format_number(plan.target)));
-            items.push((
-                "Current replicas".into(),
-                format_number(plan.before.replicas),
+/// Explain only the facts in the signed preview. A feasible prefix of a
+/// blocked simulation does not represent a partial change.
+pub(super) fn sentences(operation: &str, impact: &Impact) -> Vec<String> {
+    let changes = &impact.changes;
+    if let Some(lines) = crate::machines::summary(operation, changes)
+        .or_else(|| crate::queues::summary(operation, changes))
+    {
+        return lines;
+    }
+    let Ok(plan) = serde_json::from_value::<Projection>(changes.clone()) else {
+        return vec![];
+    };
+    if !plan.blocked.is_empty() {
+        return vec![format!(
+            "Atoll cannot reach the requested count of {}. No changes will apply.",
+            plan.target
+        )];
+    }
+    let mut lines = vec![];
+    if let Ok(group) = serde_json::from_value::<super::GroupInfo>(changes["group"].clone()) {
+        if let Some(manual) = group.manual {
+            let time = manual
+                .expires_at
+                .into_jiff()
+                .duration_since(atoll_types::Timestamp::now().into_jiff())
+                .as_secs();
+            let duration = (time.max(0) as u64).div_ceil(3600);
+            lines.push(format!(
+                "Keep {} running for about {}.",
+                format_quantity(manual.replicas as usize, "copy", "copies"),
+                format_quantity(duration as usize, "hour", "hours")
             ));
-            items.push(("Changes to apply".into(), "0".into()));
-        } else {
-            items.push(("Affected instances".into(), plan.summary()));
-            items.push(("Target replicas".into(), format_number(plan.target)));
-            items.push((
-                "Current → proposed".into(),
-                format!(
-                    "{} → {}",
-                    format_number(plan.before.replicas),
-                    format_quantity(plan.after.replicas as usize, "replica", "replicas")
-                ),
-            ));
-            for (unit, before) in &plan.before.capacity {
-                if let Some(after) = plan.after.capacity.get(unit)
-                    && (*before != 0 || *after != 0)
-                {
-                    items.push((
-                        format!("Capacity · {unit}"),
-                        format!("{} → {}", format_number(before), format_number(after)),
-                    ));
-                }
-            }
+        } else if operation == "group.scaling.set" {
+            lines.push(super::settings::sentence(&group));
         }
-        if let Ok(forecast) = serde_json::from_value::<Forecast>(impact.changes["forecast"].clone())
-        {
-            reasons = forecast.reasons;
-        }
-    } else {
-        let resources = impact
-            .resources
-            .iter()
-            .filter_map(|id| id.parse::<InstanceId>().ok())
-            .map(|id| short(&id.to_string()))
-            .collect::<Vec<_>>();
-        items.push((
-            "Affected instances".into(),
-            if resources.is_empty() {
-                "No instances change".into()
-            } else {
-                resources.join(", ")
-            },
+    }
+    let starts = plan.actions.iter().filter(|a| a.action == "start").count();
+    let stops = plan.actions.iter().filter(|a| a.action == "stop").count();
+    let drains = plan.actions.iter().filter(|a| a.action == "drain").count();
+    if starts > 0 {
+        lines.push(format!(
+            "Start {}.",
+            format_quantity(starts, "copy", "copies")
         ));
     }
-    let cost = impact.cost.clone().unwrap_or_else(|| "Unknown".into());
-    let mut simulation = Vec::new();
-    if let Some(plan) = projection.as_ref().filter(|plan| !plan.blocked.is_empty()) {
-        simulation.push((
-            "Simulated replicas".into(),
-            format_number(plan.after.replicas),
+    if stops > 0 {
+        lines.push(format!(
+            "Stop {} now. Players on them may lose their connection.",
+            format_quantity(stops, "copy", "copies")
         ));
-        simulation.push(("Simulated actions".into(), plan.summary()));
-        for (unit, after) in &plan.after.capacity {
-            if *after != 0
-                || plan
-                    .before
-                    .capacity
-                    .get(unit)
-                    .is_some_and(|count| *count != 0)
-            {
-                simulation.push((format!("Simulated capacity · {unit}"), format_number(after)));
-            }
-        }
-        simulation.push(("Simulated cost".into(), cost));
-    } else {
-        items.push(("Estimated cost".into(), cost));
     }
-    // Control mirrors placement blockers in warnings. Render them once,
-    // preserving any additional warnings, including on non-scaling plans.
-    let warnings = impact.warnings.iter().filter(|warning| {
-        projection
-            .as_ref()
-            .is_none_or(|plan| !plan.blocked.contains(warning))
-    });
-    rsx! {
-        KeyValue { items }
-        for reason in reasons { p { class: "ui-caption", "{reason}" } }
-        if let Some(plan) = &projection { {plan.diagnostics()} }
-        if !simulation.is_empty() {
-            details {class:"ui-disclosure",
-                summary { "Partial simulation only" }
-                KeyValue {items:simulation}
-            }
-        }
-        for warning in warnings {
-            Alert { title: "Blocked or deferred", tone: AlertTone::Warning, body: warning.clone() }
-        }
+    if drains > 0 {
+        lines.push(format!(
+            "Let players finish before stopping {}.",
+            format_quantity(drains, "copy", "copies")
+        ));
     }
+    if plan.before.replicas != plan.after.replicas {
+        let before = plan
+            .before
+            .capacity
+            .get("players")
+            .copied()
+            .unwrap_or_default();
+        let after = plan
+            .after
+            .capacity
+            .get("players")
+            .copied()
+            .unwrap_or_default();
+        lines.push(format!(
+            "The number running will change from {} to {}, with {after} seats instead of {before}.",
+            plan.before.replicas, plan.after.replicas
+        ));
+    } else if plan.actions.is_empty() {
+        lines.push("No copies need to start or stop now.".into());
+    }
+    if let Some(cost) = &impact.cost {
+        lines.push(format!("Additional cost · {cost}"));
+    }
+    lines
 }

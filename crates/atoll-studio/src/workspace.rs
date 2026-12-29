@@ -1,13 +1,17 @@
 //! Shared authenticated shell, scope switcher and route-owned work.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+
+mod navigation;
+mod search;
+mod status;
+pub(crate) use search::Lookup;
 
 use atoll_client::Client;
-use atoll_types::{ErrorCode, NetworkId, OperationDescriptor};
+use atoll_types::{ErrorCode, NetworkId, OperationDescriptor, access::Access};
 use atoll_ui::{
-    ASSISTANT_NAME, AlertTone, AppShell, Banner, Button, ButtonVariant, Command, CommandIntent,
-    Destination, Glyph, NavGroup, Notification, NotificationCenter, ReadState, Scope, ShellAction,
-    ShellNavigation, WriteState,
+    ASSISTANT_NAME, AlertTone, Banner, Button, ButtonVariant, Command, CommandIntent, Destination,
+    Glyph, Modal, Popover, ReadState, Scope, Sheet, ShellNavigation, StudioFrame, WriteState,
 };
 use dioxus::prelude::*;
 
@@ -18,6 +22,18 @@ use crate::{
     networks,
 };
 
+/// One network-scoped answer about the way in. Any part can change while the
+/// others stay the same.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct JoinAddress {
+    pub address: Option<String>,
+    /// The address works only on the machine that runs Atoll.
+    pub local_only: bool,
+    pub access: Access,
+    /// This person may let other computers in.
+    pub shares: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Session {
     pub client: Signal<Client>,
@@ -25,7 +41,6 @@ pub(super) struct Session {
     pub network: Option<NetworkId>,
     pub networks: Signal<ReadState<Vec<Network>>>,
     pub reload_networks: UseFuture,
-    pub groups: Signal<control::Groups>,
     pub switch_network: EventHandler<()>,
     pub live: Signal<Live>,
     pub refresh: UseFuture,
@@ -68,168 +83,60 @@ pub(crate) fn assistant_available(
     network.is_some() && catalog.iter().any(|op| op.name == "assistant.status")
 }
 
-fn destinations(
-    network: Option<NetworkId>,
-    catalog: &[OperationDescriptor],
-) -> (Vec<NavGroup>, Vec<Command>) {
-    let mut links = vec![
-        Destination {
-            name: "Overview".into(),
-            href: Route::overview(network).to_string(),
-            icon: Glyph::Overview,
-            count: None,
-        },
-        Destination {
-            name: "Operations".into(),
-            href: Route::operations(network, String::new()).to_string(),
-            icon: Glyph::Terminal,
-            count: None,
-        },
-    ];
-    if network.is_some() && catalog.iter().any(|op| op.name == "group.list") {
-        links.insert(
-            1,
-            Destination {
-                name: "Server groups".into(),
-                href: Route::groups(network).to_string(),
-                icon: Glyph::Servers,
-                count: None,
-            },
-        );
-    }
-    if network.is_some() && crate::insights::available(catalog) {
-        links.insert(
-            1,
-            Destination {
-                name: "Insights".into(),
-                href: Route::insights(network).to_string(),
-                icon: Glyph::Activity,
-                count: None,
-            },
-        );
-    }
-    if network.is_some() && crate::queues::available(catalog) {
-        links.insert(
-            links.len() - 1,
-            Destination {
-                name: "Queues and matches".into(),
-                href: Route::queues(network).to_string(),
-                icon: Glyph::Clock,
-                count: None,
-            },
-        );
-    }
-    if network.is_some() && crate::staff::directory_available(catalog) {
-        links.insert(
-            links.len() - 1,
-            Destination {
-                name: "Live players".into(),
-                href: Route::players(network).to_string(),
-                icon: Glyph::Players,
-                count: None,
-            },
-        );
-    }
-    if network.is_some() && crate::staff::chat_available(catalog) {
-        links.insert(
-            links.len() - 1,
-            Destination {
-                name: "Chat".into(),
-                href: Route::chat(network).to_string(),
-                icon: Glyph::Chat,
-                count: None,
-            },
-        );
-    }
-    if network.is_some() && crate::games::available(catalog) {
-        links.push(Destination {
-            name: "Games".into(),
-            href: Route::games(network, None).to_string(),
-            icon: Glyph::Play,
-            count: None,
-        });
-    }
-    crate::support::navigation(network, catalog, &mut links);
-    if catalog.iter().any(|op| op.name == "kraken.schema.list") {
-        links.push(Destination {
-            name: "Kraken CMS".into(),
-            href: Route::kraken(network).to_string(),
-            icon: Glyph::Files,
-            count: None,
-        });
-    }
-    if catalog.iter().any(|op| op.name == "map.list") {
-        links.push(Destination {
-            name: "Maps".into(),
-            href: Route::maps(network).to_string(),
-            icon: Glyph::Map,
-            count: None,
-        });
-    }
-    crate::assistant::settings::navigation(network, catalog, &mut links);
-    crate::integrations::navigation(network, catalog, &mut links);
-    if network.is_none() && crate::retention::available(catalog) {
-        links.push(Destination {
-            name: "Data retention".into(),
-            href: crate::retention::route().to_string(),
-            icon: Glyph::Settings,
-            count: None,
-        });
-    }
-    let mut commands: Vec<_> = links
-        .iter()
-        .map(|link| Command {
-            id: format!("page-{}", link.name.to_lowercase().replace(' ', "-")),
-            label: link.name.clone(),
-            icon: link.icon,
-            group: "Network".into(),
-            context: "Open page".into(),
-            shortcut: None,
-            intent: CommandIntent::Navigate(link.href.clone()),
-        })
-        .collect();
-    commands.extend(
-        catalog
-            .iter()
-            .filter(|op| console::available(op))
-            .map(|op| Command {
-                id: op.name.clone(),
-                label: op.name.clone(),
-                icon: Glyph::Terminal,
-                group: "Operations".into(),
-                context: op.summary.clone(),
-                shortcut: None,
-                intent: CommandIntent::Navigate(
-                    Route::operations(network, op.name.clone()).to_string(),
-                ),
-            }),
-    );
-    (
-        vec![NavGroup {
-            name: "Network".into(),
-            id: "network".into(),
-            links,
-        }],
-        commands,
-    )
+#[derive(Debug, PartialEq)]
+struct Change {
+    cursor: u64,
+    at: Option<atoll_types::Timestamp>,
+    summary: String,
+    unread: bool,
 }
 
-// Subscriptions carry an ordered commit cursor, not a wall-clock event time.
-// Always derive the bell from the same paused, permission-filtered window as
-// the overview. The owner remembers only acknowledged cursors in this scope.
-fn notifications(snapshot: &live::Snapshot, read: &BTreeSet<u64>) -> Vec<Notification> {
+// Use the same paused, permission-filtered window as Home. Event cursors
+// establish order, but only the event itself supplies a time.
+fn changes(snapshot: &live::Snapshot, read: &BTreeSet<u64>) -> Vec<Change> {
     snapshot
         .events
         .iter()
         .rev()
-        .map(|(cursor, name)| Notification {
-            id: cursor.to_string(),
-            day: "Committed changes".into(),
-            time: format!("Cursor {cursor}"),
-            summary: name.clone(),
+        .filter(|(_, name)| crate::overview::lines::listed(name))
+        .map(|(cursor, name)| Change {
+            cursor: *cursor,
+            at: snapshot.occurred.get(cursor).copied(),
+            summary: format!("Someone {}", crate::overview::lines::action(name)),
             unread: !read.contains(cursor),
         })
         .collect()
+}
+
+#[component]
+fn RecentChanges(mut read: Signal<BTreeSet<u64>>, on_dismiss: EventHandler<()>) -> Element {
+    let session = use_context::<Session>();
+    let items = changes(session.live.read().visible(), &read.read());
+    // Acknowledge only what was on screen when the button was pressed.
+    let shown: BTreeSet<_> = items.iter().map(|item| item.cursor).collect();
+    rsx! {
+        Sheet { id: "studio-changes", title: "Latest changes", on_dismiss,
+            if items.is_empty() {
+                p { class: "ui-caption", "No changes yet." }
+            }
+            if items.iter().any(|item| item.unread) {
+                Button { label: "Mark all read", variant: ButtonVariant::Quiet,
+                    on_press: move |_| read.set(shown.clone()) }
+            }
+            for item in items {
+                div { key: "{item.cursor}", class: "ui-page-row",
+                    div { class: "ui-row-text",
+                        if item.unread {
+                            strong { span { class: "ui-sr-only", "Unread. " } "{item.summary}" }
+                        } else { "{item.summary}" }
+                        if let Some(at) = item.at {
+                            div { class: "ui-page-detail", atoll_ui::page::Ago { at: at.to_string() } }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[component]
@@ -237,23 +144,59 @@ pub(super) fn Workspace(
     client: Signal<Client>,
     installation: Signal<Client>,
     network: Option<NetworkId>,
+    /// Networks that this person reaches through a role for just them.
+    reach: Signal<Vec<NetworkId>>,
     catalog: Signal<Vec<OperationDescriptor>>,
     on_expired: EventHandler<()>,
 ) -> Element {
+    let (networks, reload) = networks::use_directory(installation, catalog, reach, on_expired);
+    let route = use_route::<Route>();
+    let nav = use_navigator();
+    let directory = networks.read();
+    let sole = networks::sole(&directory);
+    // Retention deliberately runs on the installation client. Its header and
+    // outgoing links can still point to the sole network.
+    let select = network.is_none() && !matches!(route, Route::RetentionSettings { .. });
+    let target = sole.filter(|_| select).map(|id| route.in_network(id));
+    use_effect(use_reactive((&target,), move |(target,)| {
+        if let Some(target) = target {
+            nav.replace(target);
+        }
+    }));
+    if target.is_some() || (select && matches!(*directory, ReadState::Loading)) {
+        return rsx! {
+            main { class: "studio-entry", atoll_ui::page::Waiting { what: "your network" } }
+        };
+    }
+    rsx! { ScopedWorkspace { client, network, networks, reload_networks: reload, catalog, on_expired } }
+}
+
+#[component]
+fn ScopedWorkspace(
+    client: Signal<Client>,
+    network: Option<NetworkId>,
+    networks: Signal<ReadState<Vec<Network>>>,
+    mut reload_networks: UseFuture,
+    catalog: Signal<Vec<OperationDescriptor>>,
+    on_expired: EventHandler<()>,
+) -> Element {
+    let address = use_context_provider(|| Signal::new(JoinAddress::default()));
+    let readings = crate::overview::Readings::provide();
+    crate::games::provide_start();
     let mut switcher = use_signal(|| false);
     let mut assistant = use_signal(|| false);
     let mut signing_out = use_signal(WriteState::default);
     let mut attempts = use_signal(|| 0u64);
     let mut generation = use_signal(|| 0u64);
     let mut live = use_signal(Live::default);
-    let mut read = use_signal(BTreeSet::new);
+    let read = use_signal(BTreeSet::new);
+    let mut changes_open = use_signal(|| false);
     let route = use_route::<Route>();
     let overview = matches!(route, Route::Overview { .. });
-    let mut refresh = live::use_refresh(client, catalog, live, on_expired, overview);
-    let (networks, mut reload_networks) =
-        networks::use_directory(installation, catalog, network.map(|_| client), on_expired);
-    let groups = use_signal(control::Groups::default);
+    let heartbeat = use_signal(live::Heartbeat::default);
+    let mut refresh = live::use_refresh(client, catalog, live, on_expired, heartbeat);
     crate::insights::use_filters();
+    navigation::use_last_tab(&route);
     let switch_network = use_callback(move |()| switcher.set(true));
     let retry = use_callback(move |_| {
         live.write().reconnect();
@@ -266,7 +209,6 @@ pub(super) fn Workspace(
         network,
         networks,
         reload_networks,
-        groups,
         switch_network,
         catalog,
         live,
@@ -276,78 +218,127 @@ pub(super) fn Workspace(
         signing_out,
     });
     let nav = use_navigator();
+    let location = router();
     let guard = crate::kraken::use_guard();
+    let mut lookup = use_context_provider(|| search::Lookup(Signal::new(None)));
     let navigate = use_callback(move |path: String| {
         if let Ok(route) = path.parse::<Route>() {
+            // A search somebody left to keep their edits must not come back.
+            if lookup.0.peek().is_some() {
+                lookup.0.set(None);
+            }
             guard.open(route);
         }
     });
     use_context_provider(|| ShellNavigation(navigate));
-    let (title, current) = match &route {
-        Route::Overview { .. } => ("Network overview", Route::overview(network)),
-        Route::Insights { .. } => ("Insights", Route::insights(network)),
-        Route::Queues { .. } => ("Queues and matches", Route::queues(network)),
-        Route::Games { .. } => ("Games", Route::games(network, None)),
-        Route::Players { .. } => ("Live players", Route::players(network)),
-        Route::Chat { .. } => ("Chat", Route::chat(network)),
-        Route::Support { .. } | Route::PlayerStats { .. } => {
-            (crate::support::title(&route), route.clone())
-        }
-        Route::Maps { .. } | Route::MapViewer { .. } => ("Maps", Route::maps(network)),
-        Route::Kraken { .. } => ("Kraken CMS", Route::kraken(network)),
-        Route::TernSettings { .. } => ("Tern settings", crate::assistant::settings::route(network)),
-        Route::IntegrationSettings { .. } => ("Integrations", crate::integrations::route(network)),
-        Route::RetentionSettings { .. } => ("Data retention", crate::retention::route()),
-        Route::Groups { .. } | Route::Group { .. } | Route::Instance { .. } => {
-            ("Server groups", Route::groups(network))
-        }
-        _ => (
-            "Operations console",
-            Route::operations(network, String::new()),
-        ),
+    let find = use_callback(move |text: String| {
+        lookup.0.set(Some(text));
+        guard.open(Route::players(network));
+    });
+    let find_player = use_callback(move |()| find.call(String::new()));
+    let title = match &route {
+        Route::Overview { .. } => "Network overview",
+        Route::Insights { .. } => "Trends",
+        Route::Queues { .. } => "Servers",
+        Route::Games { .. } | Route::Game { .. } => "Games",
+        Route::Reports { .. } => "Inbox",
+        Route::Machines { .. } => "Machines",
+        Route::Settings { .. } => "Settings",
+        Route::AppearanceSettings { .. } => "Appearance",
+        Route::JoiningSettings { .. } => "Joining",
+        Route::TeamSettings { .. } => "Team",
+        Route::NetworkSettings { .. } => "This installation",
+        Route::Players { .. } => "Players",
+        Route::Chat { .. } => "Chat",
+        Route::Support { .. } | Route::PlayerStats { .. } => crate::support::title(&route),
+        Route::Maps { .. } | Route::MapViewer { .. } => "Maps",
+        Route::Kraken { .. } => "Content",
+        Route::TernSettings { .. } => "Tern settings",
+        Route::IntegrationSettings { .. } => "Discord and webhooks",
+        Route::RetentionSettings { .. } => "Data retention",
+        Route::Groups { .. } | Route::Group { .. } | Route::Instance { .. } => "Servers",
+        Route::Operations { .. } | Route::Operation { .. } => "Developer console",
     };
-    let topics = if overview {
+    let topics = if overview || changes_open() {
         live::topics(&catalog.read())
     } else {
         Vec::new()
     };
-    let mut scope = session.scope();
-    if let Route::Kraken { environment, .. } = &route {
-        scope.environment =
-            crate::kraken::environment_label(environment.as_deref().unwrap_or("dev"));
-    }
-    scope.network = networks::label(network, &networks.read());
     let connection = live.read().connection(&topics);
     let throttled = live.read().throttled;
-    let (groups, commands) = destinations(network, &catalog.read());
-    let items = notifications(live.read().visible(), &read.read());
-    let editor = !matches!(
+    let registry = crate::actions::use_registry();
+    let details = use_context_provider(|| {
+        try_consume_context::<atoll_ui::page::TechnicalDetails>()
+            .unwrap_or_else(atoll_ui::page::TechnicalDetails::load)
+    });
+    let show_details = (details.0)();
+    let toggle_details = use_callback(move |()| details.set(!(details.0)()));
+    let show_changes = use_callback(move |()| changes_open.set(true));
+    let mut actions = search::player_actions(session, find_player);
+    actions.extend([
+        crate::actions::Action::callback(
+            if show_details {
+                "Hide technical details"
+            } else {
+                "Show technical details"
+            },
+            "show hide technical details identifiers",
+            Glyph::Settings,
+            toggle_details,
+        ),
+        crate::actions::Action::callback(
+            "Latest changes",
+            "recent changes notifications bell events history",
+            Glyph::Clock,
+            show_changes,
+        ),
+    ]);
+    crate::actions::use_actions(actions);
+    crate::actions::provide_feedback();
+    let feedback = try_consume_context::<crate::actions::Feedback>();
+    crate::games::provide_updates();
+    crate::integrations::settings::joining::provide();
+    let palette_open = use_signal(|| false);
+    let index = search::use_index(session, palette_open);
+    let offered = index.clone();
+    let fallback = use_callback(move |text: String| offered.earlier(session, text));
+    let waiting = crate::support::use_waiting(session, heartbeat);
+    let attention = readings.needs();
+    let selected = network.or_else(|| networks::sole(&networks.read()));
+    let navigation::Navigation {
+        links,
+        settings,
+        current,
+        pages,
+    } = navigation::destinations(selected, &catalog.read(), &route, attention, waiting);
+    let commands = if palette_open() {
+        let mut pages = navigation::commands(pages, selected, &catalog.read(), &route);
+        pages.extend(search::sections(
+            selected,
+            &catalog.read(),
+            readings.backups(),
+        ));
+        index.commands(session, registry.commands(), pages)
+    } else {
+        Vec::new()
+    };
+    let editor = matches!(
         route,
-        Route::Overview { .. }
-            | Route::Insights { .. }
-            | Route::Maps { .. }
-            | Route::Queues { .. }
-            | Route::Games { .. }
-            | Route::Players { .. }
-            | Route::Chat { .. }
-            | Route::Support { .. }
-            | Route::PlayerStats { .. }
-            | Route::TernSettings { .. }
-            | Route::IntegrationSettings { .. }
-            | Route::RetentionSettings { .. }
-            | Route::Groups { .. }
-            | Route::Group { .. }
+        Route::MapViewer { .. }
+            | Route::Operation { .. }
+            | Route::Operations { .. }
+            | Route::Instance { .. }
     );
-    let ancestors = vec![Destination {
-        name: "Studio".into(),
-        href: Route::overview(network).to_string(),
-        icon: Glyph::Overview,
-        count: None,
-    }];
-    let descriptions = BTreeMap::from([(
-        Route::kraken(network).to_string(),
-        "Schemas, entries and releases".into(),
-    )]);
+    let mut shortcuts = use_signal(|| false);
+    let mut changing_password = use_signal(|| false);
+    let crate::integrations::settings::InstallationClient(own) = use_context();
+    let account = use_context::<Signal<auth::SignedIn>>();
+    let handle = account().0;
+    // Never guess a letter. Until the name is known, show a person.
+    let initial: String = handle
+        .as_deref()
+        .and_then(|s| s.chars().next())
+        .map_or_else(String::new, |c| c.to_uppercase().collect());
     let busy = matches!(signing_out(), WriteState::Pending { .. });
     let sign_out = move |_| {
         if matches!(*signing_out.peek(), WriteState::Pending { .. }) {
@@ -382,46 +373,91 @@ pub(super) fn Workspace(
             Watch { key: "{generation}-{name}", operation: name.clone(), client, live, on_expired,
                 on_forbidden: move |_| refresh.restart() }
         }
-        AppShell {
-            title, route: current.to_string(), scope, connection, groups, commands, ancestors, descriptions, editor,
+        StudioFrame {
+            title, current, location: route.to_string(), links, settings, commands, editor, palette_open, fallback,
+            home: Route::overview(selected).to_string(), address: address.read().address.clone(), local_only: address.read().local_only,
+            door: crate::integrations::settings::door(address.read().access),
+            share: address.read().shares.then(|| Route::JoiningSettings { network: selected.map(|id| id.to_string()) }.to_string()),
+            network: rsx! { networks::Menu { disabled: busy, expanded: switcher } },
+            notice: rsx! { status::ConnectionLine { connection, throttled, heartbeat } },
+            on_shortcuts: move |_| shortcuts.set(true),
             on_command: move |intent| {
-                if let CommandIntent::Navigate(path) = intent { navigate.call(path); }
+                match intent {
+                    CommandIntent::Navigate(path) => navigate.call(path),
+                    CommandIntent::Inspect(key) => {
+                        if let Some(address) = search::panel(&location.full_route_string(), network, &key) {
+                            // Over the Players pages the panel is a fragment.
+                            // Everywhere else it is a page of its own.
+                            if address.contains('#') { nav.push(address); } else { navigate.call(address); }
+                        }
+                    }
+                    CommandIntent::Find(text) => find.call(text),
+                    CommandIntent::Action { owner, index, name } => registry.dispatch(owner, index, &name),
+                    CommandIntent::Review(_) => {}
+                }
             },
-            on_action: move |action| {
-                if action == ShellAction::SwitchNetwork && !busy { switch_network.call(()); }
-                if action == ShellAction::Assistant { assistant.toggle(); }
-            },
-            actions: rsx! { Palette {} },
             tools: rsx! {
                 if assistant_available(network, &catalog.read()) {
                     Button { id: "studio-assistant-open", label: ASSISTANT_NAME, variant: ButtonVariant::Quiet,
                         icon: Glyph::Assistant, on_press: move |_| assistant.toggle() }
                 }
-                NotificationCenter { id: "studio-notifications", compact: true, items,
-                    empty_guidance: "Changes you follow on the overview will appear here.",
-                    on_mark_all_read: move |_| read.set(live.peek().visible().events.keys().copied().collect())
-                }
-                Button { label: "Sign out", variant: ButtonVariant::Ghost, on_press: sign_out,
-                    pending: busy.then(|| "Signing out".to_string()) }
-                if let WriteState::Failed {message} = signing_out() {
-                    div { class: "studio-sheet-feedback",
-                        Banner { tone: AlertTone::Danger, title: "Sign-out failed", body: message }
+                Popover { id: "studio-account", label: "Account", title: "Account",
+                    icon: initial.is_empty().then_some(Glyph::Person), compact_label: initial,
+                    if let Some(handle) = &handle {
+                        p { "Signed in as " strong { "{handle}" } }
+                        Button { label: "Change password", id: "studio-change-password", variant: ButtonVariant::Quiet,
+                            on_press: move |_| changing_password.set(true) }
                     }
+                    div { class: "ui-row", "Theme" Palette {} }
+                    atoll_ui::Switch { id: "studio-show-technical", label: "Show technical details",
+                        checked: show_details, on_toggle: move |value| details.set(value) }
+                    Button { label: "Keyboard shortcuts", id: "studio-shortcuts", variant: ButtonVariant::Quiet,
+                        on_press: move |_| shortcuts.set(true) }
+                    Button { label: "Sign out", variant: ButtonVariant::Ghost, on_press: sign_out,
+                        pending: busy.then(|| "Signing out".to_string()) }
                 }
             },
             if let WriteState::Failed {message} = signing_out() {
                 Banner { tone: AlertTone::Danger, title: "Sign-out failed", body: message }
             }
-            if throttled {
-                Banner { tone: AlertTone::Warning, title: "The API limit was reached.",
-                    body: "Close unused Studio tabs. Updates will retry automatically." }
-            }
             Outlet::<Route> {}
+        }
+        crate::overview::HomeReadings { on_home: overview }
+        crate::actions::Receipts {}
+        if changes_open() {
+            RecentChanges { read, on_dismiss: move |_| changes_open.set(false) }
+        }
+        if let Some(value) = address.read().address.clone().filter(|s| !s.trim().is_empty()) {
+            search::CopyAddress { value }
+        }
+        if changing_password() {
+            crate::passwords::ChangeOwn { client: own, handle: handle.clone(), on_expired,
+                on_close: move |_| changing_password.set(false),
+                on_done: move |warnings: String| {
+                    changing_password.set(false);
+                    if let Some(feedback) = feedback {
+                        let text = format!("Your password has changed. You are signed out everywhere else. {warnings}");
+                        feedback.here(text.trim_end());
+                    }
+                } }
+        }
+        if shortcuts() {
+            Modal { id: "studio-keys", title: "Keyboard shortcuts", on_dismiss: move |_| shortcuts.set(false),
+                dl { class: "studio-keys",
+                    for (key, action) in [("⌘ K, Ctrl K or /", "Find a page, a player or an action"),
+                        ("g then h", "Home"), ("g then g", "Games"), ("g then s", "Servers"),
+                        ("g then p", "Players"), ("g then c", "Content"), ("g then m", "Maps"),
+                        ("n", "Use the blue button"), ("?", "Show keyboard shortcuts"),
+                        ("↑ or ↓", "Move through results"), ("Enter", "Choose a result"), ("Esc", "Close the top window")] {
+                        dt { kbd { "{key}" } } dd { "{action}" }
+                    }
+                }
+            }
         }
         if assistant() && network.is_some() {
             crate::assistant::AssistantDrawer { client, on_dismiss: move |_| assistant.set(false) }
         }
-        if switcher() {
+        if switcher() && !networks::multiple(&networks.read()) {
             networks::Picker { network, on_dismiss: move |_| switcher.set(false), on_select: move |id| {
                 switcher.set(false);
                 if id != network { guard.open(route.with_network(id)); }
@@ -470,18 +506,19 @@ mod tests {
     }
 
     #[test]
-    fn bell_tracks_the_visible_window_and_does_not_acknowledge_late_events() {
+    fn recent_changes_track_the_visible_window_without_acknowledging_late_events() {
         let mut frame = live::Snapshot::default();
         frame.events.insert(8, "group.scale".into());
         let read = BTreeSet::from([8]);
         frame.events.insert(6, "role.create".into());
-        let items = notifications(&frame, &read);
+        let items = changes(&frame, &read);
         assert_eq!(items.len(), 2);
-        assert_eq!(items[0].summary, "group.scale");
+        assert_eq!(items[0].summary, "Someone changed how many servers run");
         assert!(!items[0].unread);
-        assert_eq!(items[1].time, "Cursor 6");
+        assert_eq!(items[1].summary, "Someone created a role");
         assert!(items[1].unread);
         frame.events.remove(&8);
-        assert_eq!(notifications(&frame, &read), items[1..]);
+        frame.events.insert(9, "auth.login".into());
+        assert_eq!(changes(&frame, &read), items[1..]);
     }
 }

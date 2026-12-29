@@ -257,17 +257,24 @@ pub fn run_once(store: &Store, now: Timestamp) -> Result<BTreeMap<GroupId, ApiEr
                         }
                     }
                     match super::evaluate(tx, &s, id, now, super::Mode::Automatic) {
-                        Ok((_, plan)) if !plan.blocked.is_empty() => {
-                            errors.insert(
-                                id,
-                                crate::conflict("Placement blocked. Review scaling plan"),
-                            );
+                        Ok((_, plan)) if !plan.blocked.is_empty()
+                            && (plan.actions.is_empty() || !plan.only_placement_blocked()) => {
+                            if let Some(error) = plan.placement_error() {
+                                errors.insert(id, error);
+                            }
                         }
                         Ok((_, plan))
                             if !plan.actions.is_empty()
                                 || group.manual.is_some_and(|m| m.expires_at <= now) =>
                         {
-                            groups.push((network, id));
+                            match crate::maps::MapChanges::for_scaling(
+                                tx, store, &s.desired, group, &plan.actions,
+                            ) {
+                                Ok(maps) => groups.push((network, id, maps)),
+                                Err(error) => {
+                                    errors.insert(id, error);
+                                }
+                            }
                         }
                         Err(error) => {
                             errors.insert(id, error);
@@ -279,16 +286,87 @@ pub fn run_once(store: &Store, now: Timestamp) -> Result<BTreeMap<GroupId, ApiEr
         }
         Ok(groups)
     })?;
-    for (network, id) in groups {
-        let result = store.write(|tx| {
-            let s = Snapshot::load(tx, network)?;
-            let prepared = plan_group(s, tx, store, id, now, super::Mode::Automatic)?;
-            prepared.commit(tx)?;
-            Ok(())
-        });
-        if let Err(error) = result {
-            errors.insert(id, error.into());
+    for (network, id, maps) in groups {
+        if let Err(error) = place_group(store, network, id, now, maps) {
+            errors.insert(id, error);
         }
     }
     Ok(errors)
+}
+
+fn place_group(
+    store: &Store,
+    network: NetworkId,
+    id: GroupId,
+    now: Timestamp,
+    maps: crate::maps::MapChanges,
+) -> Result<(), ApiError> {
+    let place = |maps: crate::maps::MapChanges| -> Result<bool, ApiError> {
+        let (current, shortage) = store.write(|tx| {
+            // Map preparation and earlier groups may outlast a lease. A new
+            // heartbeat can also have arrived while we waited for the writer.
+            // Keep an explicitly advanced controller clock as a lower bound.
+            let now = Timestamp::now().max(now);
+            if !maps.selection_current(tx)? {
+                return Ok((false, None));
+            }
+            let mut s = Snapshot::load(tx, network)?;
+            s.maps = maps;
+            let mut prepared = plan_group(
+                s,
+                tx,
+                store,
+                crate::Boundary::Installation,
+                id,
+                now,
+                super::Mode::Automatic,
+            )?;
+            // Recheck the feasible batch and all safety fences on the writer.
+            // Returning a shortage from inside this transaction would undo
+            // the starts that can release their peaks for the next pass.
+            let shortage = if prepared
+                .scaling
+                .as_ref()
+                .is_some_and(|s| s.delta.starts > 0)
+            {
+                prepared.defer_placement_shortage()
+            } else {
+                None
+            };
+            prepared.commit(tx)?;
+            Ok((true, shortage))
+        })?;
+        shortage.map_or(Ok(current), Err)
+    };
+    if place(maps)? {
+        return Ok(());
+    }
+
+    // A competing variant moved while light was being prepared. Re-evaluate
+    // this group alone, outside the writer. If the channels keep moving,
+    // defer to the next pass so other groups still get a turn.
+    let replacement = store.read(|tx| {
+        let s = Snapshot::load(tx, network)?;
+        let group = s.desired.group(id)?;
+        let (_, plan) = super::evaluate(
+            tx,
+            &s,
+            id,
+            Timestamp::now().max(now),
+            super::Mode::Automatic,
+        )?;
+        Ok(crate::maps::MapChanges::for_scaling(
+            tx,
+            store,
+            &s.desired,
+            group,
+            &plan.actions,
+        )?)
+    })?;
+    if !place(replacement)? {
+        return Err(crate::conflict(
+            "Lobby map channels changed again. Retry the placement",
+        ));
+    }
+    Ok(())
 }

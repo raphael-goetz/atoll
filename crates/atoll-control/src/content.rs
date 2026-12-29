@@ -62,6 +62,75 @@ pub struct FollowBlock {
     pub retrying: bool,
 }
 
+// Existing stores have the complete placement message, without a separate
+// cause. Ignore only the quantities printed by Used::shortage. Quoted node
+// names (including numeric ones) and any other diagnostics stay significant.
+fn placement_words(message: &str) -> impl Iterator<Item = &str> {
+    let mut words = message.split(' ').peekable();
+    std::iter::from_fn(move || {
+        let word = words.next()?;
+        Some(
+            if matches!(words.peek().copied(), Some("MiB" | "thousandths"))
+                && word.bytes().all(|b| b.is_ascii_digit() || b == b',')
+            {
+                "<amount>"
+            } else {
+                word
+            },
+        )
+    })
+}
+
+impl FollowBlock {
+    fn placement(&self) -> bool {
+        self.retrying
+            && self.code == ErrorCode::Conflict
+            && self.message.starts_with("Placement blocked:")
+    }
+
+    fn same_placement(&self, other: &Self) -> bool {
+        self.placement()
+            && other.placement()
+            && self.release == other.release
+            && placement_words(&self.message).eq(placement_words(&other.message))
+    }
+}
+
+impl Group {
+    // Overlay current observations only on the network reader's answer.
+    // Feeding them into a planning snapshot would change reviewed effects.
+    pub(crate) fn with_latest_placement(
+        mut self,
+        tx: &impl ReadTransaction,
+        network: NetworkId,
+    ) -> Result<Self, ApiError> {
+        if let Some(blocked) = self
+            .content
+            .as_mut()
+            .and_then(|policy| policy.blocked.as_mut())
+            && blocked.placement()
+            && let Some(latest) = tx
+                .get(RETRIES, &(network, self.id))?
+                .and_then(|row| row.value.latest_placement)
+            && blocked.same_placement(&latest)
+        {
+            *blocked = latest;
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn without_placement_details(mut self) -> Self {
+        if let Some(blocked) = self
+            .content
+            .as_mut()
+            .and_then(|policy| policy.blocked.as_mut())
+        {
+            crate::hide_placement_details(&mut blocked.message);
+        }
+        self
+    }
+}
+
 /// When the controller tries a blocked release again. Apart from the desired
 /// state, because a new version of that makes every open plan of the network
 /// stale. Counts only while the group shows a passing problem.
@@ -69,6 +138,8 @@ pub struct FollowBlock {
 struct Retry {
     attempts: u32,
     at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    latest_placement: Option<FollowBlock>,
 }
 
 const RETRIES: Table<(NetworkId, GroupId), Retry> = Table::new("control.follow_retries", 1);
@@ -271,12 +342,79 @@ pub struct FollowStep {
     pub template_id: atoll_types::TemplateId,
     /// Revision the group serves now.
     pub expected_revision: u64,
-    /// An existing revision with exactly this manifest, if any.
+    /// An existing revision with exactly this manifest and map selection, if any.
     pub revision: Option<u64>,
     /// The serving manifest with the followed release pinned.
     pub manifest: Manifest,
     /// The release the environment points to.
     pub release: ReleaseId,
+}
+
+impl FollowStep {
+    fn publication(&self) -> crate::PublishTemplate {
+        crate::PublishTemplate {
+            network_id: self.network_id,
+            template_id: self.template_id,
+            manifest: self.manifest.clone(),
+        }
+    }
+
+    pub(crate) fn map_publication(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        input: &crate::PublishTemplate,
+    ) -> Result<Option<(crate::PublishMapTemplate, Boundary)>, ApiError> {
+        if self.manifest.distro != "lobby" {
+            return Ok(None);
+        }
+        let state = Snapshot::load(tx, self.network_id)?;
+        let group = state.desired.group(self.group_id)?;
+        let cms = Kraken::new(store.clone(), self.network_id);
+        let serving = state.desired.manifest(group.template_id, group.revision)?;
+        if group.revision != self.expected_revision
+            || group.template_id != self.template_id
+            || input.network_id != self.network_id
+            || input.template_id != self.template_id
+            || group.content.as_ref().map(|p| &p.follow) != Some(&self.follow)
+            || input.manifest != self.manifest
+            || self.manifest != follow(&cms, serving, self.release)?
+        {
+            return Err(crate::conflict("The lobby changed before publication"));
+        }
+        let binding = crate::maps::checked_following_binding(
+            tx,
+            &cms,
+            self.network_id,
+            group,
+            self.release,
+            self.revision,
+        )?;
+        binding
+            .map(|binding| binding.publication(self.publication()))
+            .transpose()
+    }
+
+    /// Validate the next release against the selected map outside the writer,
+    /// even when the process revision already exists. Its channels can move.
+    pub fn check_lobby_map(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+    ) -> Result<(), ApiError> {
+        if let Some((publication, scope)) = self.map_publication(tx, store, &self.publication())? {
+            publication
+                .preview(tx, store, scope, Timestamp::now())
+                .map_err(|mut error| {
+                    error.message = format!(
+                        "Cannot use this content release with the lobby map. {}",
+                        error.message
+                    );
+                    error
+                })?;
+        }
+        Ok(())
+    }
 }
 
 /// Why a pass did not begin the rollout of a followed release.
@@ -338,7 +476,13 @@ pub fn record_follow(
     if policy.retry && blocked.is_some_and(Blocked::rolled_back) {
         return Ok(());
     }
-    if let Some(b) = blocked.filter(|b| b.retrying) {
+    let blocked = blocked.map(|b| FollowBlock {
+        release: b.release,
+        code: b.error.code,
+        message: b.error.message.clone(),
+        retrying: b.retrying,
+    });
+    if let Some(b) = blocked.as_ref().filter(|b| b.retrying) {
         let key = (network_id, group_id);
         let again = policy
             .blocked
@@ -349,14 +493,20 @@ pub fn record_follow(
             .map_or(0, |row| row.value.attempts)
             .saturating_add(1);
         let at = now.checked_add(pause(attempts));
-        tx.put(RETRIES, &key, &Retry { attempts, at }, None)?;
+        let figures_only = policy
+            .blocked
+            .as_ref()
+            .is_some_and(|old| old != b && old.same_placement(b));
+        let retry = Retry {
+            attempts,
+            at,
+            latest_placement: figures_only.then(|| b.clone()),
+        };
+        tx.put(RETRIES, &key, &retry, None)?;
+        if figures_only {
+            return Ok(());
+        }
     }
-    let blocked = blocked.map(|b| FollowBlock {
-        release: b.release,
-        code: b.error.code,
-        message: b.error.message.clone(),
-        retrying: b.retrying,
-    });
     if policy.blocked == blocked {
         return Ok(());
     }
@@ -453,7 +603,7 @@ pub fn pending_follows(
             let key = (network_id, group.id);
             let retry = tx.get(RETRIES, &key)?.and_then(|row| row.value.at);
             let paused = retry.is_some_and(|at| at > now);
-            match next(&s, &cms, group, policy, (paused, now)) {
+            match next(tx, &s, &cms, group, policy, (paused, now)) {
                 Next::Step(step) => follows.steps.push(*step),
                 Next::Settled => follows.settled.push(key),
                 Next::Blocked(blocked) => follows.blocked.push((key, blocked)),
@@ -465,6 +615,7 @@ pub fn pending_follows(
 }
 
 fn next(
+    tx: &impl ReadTransaction,
     s: &Snapshot,
     cms: &Kraken,
     group: &Group,
@@ -542,12 +693,27 @@ fn next(
         Ok(manifest) => manifest,
         Err(error) => return blocked(Some(release), error),
     };
-    let revision = s.desired.templates.get(&group.template_id).and_then(|t| {
-        t.revisions
-            .iter()
-            .find(|(_, m)| **m == manifest)
-            .map(|(revision, _)| *revision)
-    });
+    let network = s.desired.network.id;
+    let template = group.template_id;
+    let mut candidates = s
+        .desired
+        .templates
+        .get(&template)
+        .into_iter()
+        .flat_map(|t| &t.revisions)
+        .filter_map(|(&revision, m)| (m == &manifest).then_some(revision));
+    let revision = if manifest.distro == "lobby" {
+        let expected = match crate::maps::following_binding(tx, cms, network, group, release) {
+            Ok(source) => source,
+            Err(error) => return blocked(Some(release), error),
+        };
+        match crate::maps::followed_revision(tx, network, template, candidates, expected.as_ref()) {
+            Ok(revision) => revision,
+            Err(error) => return blocked(Some(release), error),
+        }
+    } else {
+        candidates.next()
+    };
     // A rollout to this pin that rolled back stays the last word until the
     // environment moves again or an operator sets the policy again. One that
     // only a shutdown interrupted starts again.
@@ -606,23 +772,26 @@ fn same_content(cms: &Kraken, serving: ReleaseId, release: ReleaseId) -> bool {
             if a.digest == b.digest && a.environment == b.environment)
 }
 
-// Pin the release and the pack it declares. A pack that only the previous
-// release declared leaves with it; any other template pack stays.
+impl Manifest {
+    /// The template's own pack survives a content change. A pack declared by
+    /// the current release leaves with that release unless the next pins it.
+    pub fn independent_pack(&self, cms: &Kraken) -> Option<atoll_store::BlobId> {
+        let current = self
+            .content_release
+            .and_then(|id| cms.release(id).ok())
+            .and_then(|r| r.artifacts.get("pack").copied());
+        self.pack.filter(|&pin| Some(pin) != current)
+    }
+}
+
 fn follow(cms: &Kraken, serving: &Manifest, release: ReleaseId) -> Result<Manifest, ApiError> {
     let mut manifest = serving.clone();
     let next = cms.release(release)?;
-    let previous = match serving.content_release {
-        Some(id) => cms
-            .release(id)
-            .ok()
-            .and_then(|r| r.artifacts.get("pack").copied()),
-        None => None,
-    };
-    manifest.pack = match next.artifacts.get("pack") {
-        Some(pack) => Some(*pack),
-        None if previous.is_some() && previous == serving.pack => None,
-        None => serving.pack,
-    };
+    manifest.pack = next
+        .artifacts
+        .get("pack")
+        .copied()
+        .or_else(|| serving.independent_pack(cms));
     manifest.content_release = Some(release);
     Ok(manifest)
 }

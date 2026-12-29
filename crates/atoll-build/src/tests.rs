@@ -342,6 +342,74 @@ async fn branch_grants_and_physics_are_local_and_revocable() -> Result {
 }
 
 #[tokio::test]
+async fn a_sole_host_shares_a_failed_load_with_waiting_visitors() -> Result {
+    let fixture = Fixture::new()?;
+    let map = fixture.create("Sky", Generator::Void)?;
+    let project = Project::hosted(
+        fixture.store.clone(),
+        fixture.root.path().join("instances"),
+        "local".into(),
+        map,
+        "main".into(),
+        Physics {
+            redstone: true,
+            ..Physics::default()
+        },
+        GRACE,
+        crate::Hosting {
+            sole: true,
+            ..Default::default()
+        },
+    );
+    let (a, b, edit) = tokio::join!(
+        project.visit(writer(), id("A")),
+        project.visit(writer(), id("B")),
+        project.edit(writer())
+    );
+    let errors = [a.err(), b.err(), edit.err()];
+    assert_eq!(
+        errors
+            .iter()
+            .filter(|e| matches!(e, Some(Error::Engine(_))))
+            .count(),
+        1
+    );
+    assert_eq!(
+        errors
+            .iter()
+            .filter(|e| matches!(e, Some(Error::Unavailable)))
+            .count(),
+        2
+    );
+    // A later request gets a fresh attempt.
+    assert!(matches!(
+        project.visit(writer(), id("C")).await,
+        Err(Error::Engine(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn who_waited_for_a_failed_load_gets_into_a_world_that_opened_since() -> Result {
+    let fixture = Fixture::new()?;
+    let map = fixture.create("Sky", Generator::Void)?;
+    let project = fixture.host(map, Physics::default());
+    // A count from before the last failure.
+    let seen = project.failed_loads().wrapping_sub(1);
+    assert!(matches!(
+        project.edit_after(writer(), seen).await,
+        Err(Error::Unavailable)
+    ));
+    let visit = project.visit(writer(), id("A")).await?;
+    drop(project.edit_after(writer(), seen).await?);
+    drop(visit);
+    let now = Instant::now();
+    assert!(project.evict_idle(now).await?.is_none());
+    assert!(project.evict_idle(now + GRACE).await?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
 async fn failed_load_is_shared_and_releases_writer() -> Result {
     let fixture = Fixture::new()?;
     let map = fixture.create("Sky", Generator::Void)?;

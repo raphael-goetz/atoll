@@ -35,6 +35,7 @@
 //! | [`cooldowns`] | per-player cooldowns, pausable countdowns | none |
 //! | [`progress`] | statistics and the durable round result | `stats`, `results` |
 //! | [`zones`] | box regions and who stands in them | `positions` |
+//! | [`play`] | player interactions, presentation and match rules | one per group |
 //!
 //! Timers are host timers ([`Ctx::after`]), delivered to [`Game::timer`] in
 //! due-tick and insertion order. Progress is never written by the guest: the
@@ -51,17 +52,18 @@ pub mod cooldowns;
 mod game;
 pub mod kits;
 pub mod objectives;
+pub mod play;
 pub mod progress;
 mod rng;
 pub mod teams;
 pub mod zones;
 
-/// Generated bindings of the `game` world. Prefer the re-exports at the crate root.
+/// Generated bindings of the `interactive-game` world. Prefer the re-exports at the crate root.
 #[allow(missing_docs, unreachable_pub, clippy::all)]
 pub mod bindings {
     wit_bindgen::generate!({
         path: "wit",
-        world: "game",
+        world: "interactive-game",
         pub_export_macro: true,
         export_macro_name: "__export_game_world",
         default_bindings_module: "atoll_game_sdk::bindings",
@@ -70,12 +72,22 @@ pub mod bindings {
 }
 
 pub use bindings::atoll::game::types::{
-    BlockPos, GameEvent, HostError, MatchInfo, Player, PlayerId, RoundOutcome, Setting, Signal,
-    TimerFired, Vec3,
+    BlockPos, BlockUse, DownInfo, GameEvent, HitInfo, HostError, InputEvent, ItemUse, MatchInfo,
+    Player, PlayerId, RoundOutcome, Setting, Signal, TimerFired, Vec3,
 };
 pub use bindings::atoll::game::{blocks, figures, host, messages, scores, teleport, timers};
+pub use bindings::atoll::game::{
+    condition::{Status, Vitality},
+    particles::Dust,
+    props::{Body as Prop, Transform as PropTransform},
+    rules::{Restrictions, Weather},
+    screen::{Bar, BarColor, TitleCard},
+    sounds::{Category, Sound},
+};
 /// The raw callback interface. Implement [`Game`] instead unless you need it.
 pub use bindings::exports::atoll::game::callbacks::Guest as RawGame;
+/// The additional input callback available to games with the `events` grant.
+pub use bindings::exports::atoll::game::events::Guest as RawEvents;
 pub use game::{Ctx, Game};
 pub use rng::Rng;
 
@@ -130,6 +142,12 @@ macro_rules! export_game {
 
         struct __AtollGameExport;
 
+        impl $crate::RawEvents for __AtollGameExport {
+            fn on_input(input: $crate::InputEvent) {
+                __atoll_game(|runner| runner.on_input(input));
+            }
+        }
+
         impl $crate::RawGame for __AtollGameExport {
             fn match_created(
                 info: $crate::MatchInfo,
@@ -163,9 +181,16 @@ macro_rules! export_game {
 }
 
 /// Export a type implementing [`RawGame`] directly as this component's callbacks.
+/// Use `export_raw_game!(MyGame, events)` to also implement [`RawEvents`] yourself.
 #[macro_export]
 macro_rules! export_raw_game {
     ($game:ident) => {
+        impl $crate::RawEvents for $game {
+            fn on_input(_: $crate::InputEvent) {}
+        }
+        $crate::export_raw_game!($game, events);
+    };
+    ($game:ident, events) => {
         $crate::bindings::__export_game_world!($game);
     };
 }

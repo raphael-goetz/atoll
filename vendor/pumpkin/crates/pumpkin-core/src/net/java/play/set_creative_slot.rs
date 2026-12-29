@@ -28,6 +28,12 @@ impl JavaClient {
         if creative_event.cancelled {
             return Ok(());
         }
+        if let Some(policy) = player.world().player_policy.get()
+            && (policy.locked_slots(player) != 0 || (is_negative && !policy.allow_drops()))
+        {
+            player.sync_inventory_to_client();
+            return Ok(());
+        }
 
         let hook = player
             .world()

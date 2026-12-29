@@ -1,18 +1,20 @@
 //! Managed and in-process Java connections share the engine's login and shutdown.
 
 use std::{
+    collections::BTreeMap,
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     pin::Pin,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
 
-use atoll_types::{PlayerId, Timestamp};
+use atoll_types::{PlayerId, Timestamp, players::SessionEpoch};
 use pumpkin_core::{
+    entity::player::Player,
     net::{PacketRateLimiter, java::pending::PendingConnection},
     serve_java_connection,
     server::Server,
@@ -22,7 +24,7 @@ use tokio::{
     io::{DuplexStream, duplex, split},
     net::{TcpListener, TcpStream},
     sync::Semaphore,
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout},
 };
 
 use crate::{EngineError, RunningEngine};
@@ -34,6 +36,8 @@ pub struct ManagedArrival {
     pub slot: Option<(crate::MatchId, u64)>,
     /// Expected Java identity.
     pub player: PlayerId,
+    /// The epoch on the authenticated reservation, before the move.
+    pub epoch: SessionEpoch,
     /// Whether this admission can consume only a spectator seat.
     pub spectator: bool,
     /// Exclusive deadline, including login and configuration.
@@ -51,6 +55,45 @@ pub type AdmissionGate = dyn for<'a> Fn(
     + Send
     + Sync;
 
+/// One managed socket per entry. A player can revisit the same process
+/// before its previous connection has finished disconnecting.
+#[derive(Default)]
+pub(super) struct Visits(Mutex<BTreeMap<u64, SessionEpoch>>);
+
+impl Visits {
+    fn enter(&self, id: u64, epoch: SessionEpoch) -> Visit<'_> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, epoch);
+        Visit { visits: self, id }
+    }
+
+    pub(super) fn arrival(&self, player: &Player) -> Option<SessionEpoch> {
+        let id = player.client.java()?.id;
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .copied()
+    }
+}
+
+struct Visit<'a> {
+    visits: &'a Visits,
+    id: u64,
+}
+
+impl Drop for Visit<'_> {
+    fn drop(&mut self) {
+        self.visits
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
+    }
+}
+
 pub(super) async fn listen(
     server: Arc<Server>,
     listener: TcpListener,
@@ -58,6 +101,7 @@ pub(super) async fn listen(
     gate: Arc<AdmissionGate>,
     arena: Option<Arc<crate::arena::Arena>>,
     ids: Arc<AtomicU64>,
+    visits: Arc<Visits>,
 ) {
     // Bound unauthenticated prefaces independently of established play.
     let prefaces = Arc::new(Semaphore::new(128));
@@ -85,6 +129,7 @@ pub(super) async fn listen(
         let gate = gate.clone();
         let arena = arena.clone();
         let ids = ids.clone();
+        let visits = visits.clone();
         drop(server.spawn_task(async move {
             let network = &engine.advanced_config.networking;
             let key = network.proxy.velocity.secret.as_bytes();
@@ -107,6 +152,7 @@ pub(super) async fn listen(
                 None
             };
             let id = ids.fetch_sub(1, Ordering::Release);
+            let _visit = visits.enter(id, seat.epoch);
             let pending = PendingConnection::new(
                 stream,
                 peer,
@@ -115,12 +161,26 @@ pub(super) async fn listen(
                 Arc::downgrade(&engine),
             );
             let close = pending.close_token.clone();
-            let connection = serve_named(engine.clone(), pending, seat.player);
+            let started = Instant::now();
+            let player = seat.player;
+            let connection = serve_named(engine.clone(), pending, player);
             tokio::pin!(connection);
             tokio::select! {
                 () = &mut connection => return,
                 result = timeout(limit, confirm(&engine, seat, id, placement.as_ref())) => {
-                    if !matches!(result, Ok(Ok(()))) {
+                    let reason = match result {
+                        Ok(Ok(())) => None,
+                        Ok(Err(error)) => Some(error.kind()),
+                        Err(_) => Some(io::ErrorKind::TimedOut),
+                    };
+                    if let Some(reason) = reason {
+                        // An arrival that the proxy gave up ends here as well.
+                        tracing::warn!(
+                            %reason,
+                            seconds = started.elapsed().as_secs(),
+                            loaded = crate::arrival::loaded(&engine, player, Some(id)),
+                            "The server gives up an arriving player"
+                        );
                         close.cancel();
                     }
                 }
@@ -282,6 +342,7 @@ mod tests {
         let id = player.client.java().ok_or("no Java client")?.id;
         let arrive = || {
             let seat = ManagedArrival {
+                epoch: SessionEpoch::generate(),
                 slot: None,
                 player: PlayerId(player.gameprofile.id),
                 spectator: false,

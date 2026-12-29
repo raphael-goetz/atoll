@@ -4,7 +4,7 @@
 use std::{net::IpAddr, time::Duration};
 
 use atoll_control::handoff::{self, Proof};
-use atoll_routing::{RouteRequest, seats::RequestId};
+use atoll_routing::{Purpose, RouteRequest, seats::RequestId};
 use atoll_types::moderation::Check;
 use atoll_wire::{
     ConfigPacket, LoginPacket, PROTOCOL_VERSION, decode_config, decode_login, edge, limbo,
@@ -21,7 +21,7 @@ use crate::{
     Assignment, Profile, Proxy, ProxyError,
     control::Registration,
     forwarding, revoked,
-    routing::{Attempt, Standing},
+    routing::{Attempt, Standing, now},
     sanctions::{Gate, Identity},
     transport::{Link, Peer, Phase, Side},
 };
@@ -86,7 +86,7 @@ impl Target<'_> {
         {
             return Err(ProxyError::Backend);
         }
-        self.gate.verify().await
+        self.gate.settled().await
     }
 }
 
@@ -141,6 +141,25 @@ impl Proxy {
         let mut failed = Vec::new();
         let identity = registration.identity.as_ref();
         let mut action = identity.map_or(Check::Login, Identity::initial);
+        // Someone who left from a lobby and comes back to an address that leads
+        // elsewhere starts a new visit. A lost match leads to a lobby instead.
+        // The authority knows the waiting rooms and refuses the lobby for them.
+        let view = self.directory.snapshot();
+        let lobby = grant.as_ref().and_then(|kept| {
+            view.backends()
+                .iter()
+                .find(|b| b.lobby && b.replica == kept.replica && b.generation == kept.generation)
+        });
+        if let Some(lobby) = lobby {
+            let visit = RouteRequest {
+                purpose: Purpose::Join,
+                ..route.clone()
+            };
+            if !view.policy.allows_held(&visit, &lobby.candidate(), now()) {
+                route = visit;
+                grant = None;
+            }
+        }
         if grant.is_some() && action == Check::Login {
             action = Check::Reconnect;
         }
@@ -157,6 +176,11 @@ impl Proxy {
             let assignment = match self.assign(route.clone(), attempt).await {
                 Ok(assignment) => assignment,
                 Err(_) if grant.take().is_some() => {
+                    if lobby.is_some() {
+                        route.purpose = Purpose::Join;
+                        action = identity.map_or(Check::Login, Identity::initial);
+                        continue;
+                    }
                     // A stale or inaccessible match gives no rights to a
                     // replacement generation. Look for an eligible lobby.
                     route = route.fallback();

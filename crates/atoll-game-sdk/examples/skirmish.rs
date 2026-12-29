@@ -42,7 +42,7 @@ impl Skirmish {
     fn conclude(&mut self, ctx: &Ctx, winner: Option<&str>, why: &str) {
         self.live = false;
         let outcome = match winner {
-            Some(team) => Outcome::winner(team),
+            Some(team) => Outcome::team(team),
             None => Outcome::draw(),
         };
         let outcome = outcome

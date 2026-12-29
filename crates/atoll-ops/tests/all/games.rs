@@ -2,6 +2,8 @@
 //! to play. The lab of the host is tested in `crates/atoll`.
 #![cfg(test)]
 
+mod launch;
+
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -69,9 +71,11 @@ impl GameLab for FakeLab {
         Ok(format!("component {}", template.name()).into_bytes())
     }
 
-    fn check(&self, _: &GuestManifest, component: Vec<u8>) -> Result<(), ApiError> {
-        if component.starts_with(b"component") {
-            Ok(())
+    fn check(&self, _: &GuestManifest, component: Vec<u8>) -> Result<Vec<String>, ApiError> {
+        if component == b"component of an author" {
+            Ok(vec!["The component imports sounds without a grant.".into()])
+        } else if component.starts_with(b"component") {
+            Ok(vec![])
         } else {
             Err(ApiError::new(ErrorCode::InvalidInput, "not a component"))
         }
@@ -335,6 +339,11 @@ impl Fixture {
         let job = self
             .change("game.test", json!({"key": key, "draft_id": draft}))
             .await;
+        self.finish(key, &job).await
+    }
+
+    /// Run a job of `game.test` to its end and return its report.
+    async fn finish(&self, key: &str, job: &Value) -> Value {
         for _ in 0..600 {
             // A waiting run releases its slot for a moment.
             if !self
@@ -370,6 +379,58 @@ fn capture(values: Value) -> Value {
     json!({"template": "capture", "key": "hill", "name": "Hill", "values": values})
 }
 
+#[tokio::test]
+async fn a_translation_grant_does_not_expose_the_asset_library_or_games() {
+    use atoll_kraken::distribution::{ConsumerKind, EntryRule, Grant};
+
+    let f = Fixture::new().await;
+    let upload = f.upload(br#"{"parent":"minecraft:block/stone"}"#).await;
+    let path = "demo:models/stone.json";
+    let asset = f
+        .change(
+            "asset.register",
+            json!({
+                "upload":upload,"path":path,"used_as":"model"
+            }),
+        )
+        .await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    let reader =
+        f.ctx
+            .fresh()
+            .with_service(
+                Grant::new("translator", ConsumerKind::Studio, "dev").allow(EntryRule {
+                    schema: atoll_kraken::builtin::MESSAGE.into(),
+                    fields: ["/locales/de".into()].into(),
+                    ..EntryRule::default()
+                }),
+            );
+    let mut exposed = Vec::new();
+    for (name, input) in [
+        ("asset.list", json!({})),
+        ("asset.get", json!({"path":path})),
+        ("asset.get", json!({"hash":asset["hash"]})),
+        ("game.list", json!({})),
+        ("game.get", json!({"key":"hill"})),
+        ("game.report", json!({"key":"hill"})),
+        // The dry run includes the component, scenario and draft candidate.
+        ("game.test", json!({"key":"hill"})),
+        ("game.publish", json!({"key":"hill"})),
+    ] {
+        f.read(name, input.clone()).await;
+        let call = Call {
+            input,
+            ..Call::default()
+        };
+        match f.ops.dispatch(&reader.fresh(), name, call).await {
+            Ok(_) => exposed.push(name),
+            Err(error) => assert_eq!(error.code, ErrorCode::Forbidden, "{name}"),
+        }
+    }
+    assert!(exposed.is_empty(), "{exposed:?}");
+}
+
 fn id_of(written: &Value, key: &str) -> Value {
     written["entries"]
         .as_array()
@@ -381,9 +442,97 @@ fn id_of(written: &Value, key: &str) -> Value {
 }
 
 #[tokio::test]
+async fn a_bundled_game_plans_every_file_and_preserves_a_changed_item() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    let input = json!({"template":"ghost-house","key":"hall","name":"Hall"});
+    let plan = f.call("game.scaffold", Mode::DryRun, &input).await.unwrap();
+    let files = plan["changes"]["assets"].as_object().unwrap();
+    assert_eq!(files.len(), 43);
+    for path in [
+        "models/ghost.json",
+        "models/eyes.json",
+        "textures/item/shroud.png",
+        "sounds/hunt.ogg",
+        "textures/font/face.png",
+    ] {
+        assert_eq!(files[&format!("ghost_house:{path}")]["add"], true);
+    }
+    assert_eq!(f.read("asset.list", json!({})).await["total"], 0);
+    let written = f.change("game.scaffold", input.clone()).await;
+    let draft = &written["draft_id"];
+    let font = id_of(&written, "ghost_house:face");
+    let hud = id_of(&written, "ghost_house:caught");
+    let title = f.entry(draft, &hud).await;
+    assert_eq!(title["payload"]["layers"][0]["glyph"]["font"], font);
+    assert_eq!(title["payload"]["width"], 101);
+    let mask = id_of(&written, "ghost_house:ghost");
+    f.patch(draft, &mask, "/display_name/0/text", json!("The visitor"))
+        .await;
+    let version = f.version(draft).await;
+    let repeat = f.change("game.scaffold", input).await;
+    assert_eq!(repeat["entries"], json!([]));
+    assert_eq!(version, f.version(draft).await);
+    assert_eq!(
+        f.entry(draft, &mask).await["payload"]["display_name"][0]["text"],
+        "The visitor"
+    );
+    assert_eq!(f.read("asset.list", json!({})).await["total"], 43);
+    let game = json!({"key":"hall"});
+    assert_eq!(f.test("hall").await["passed"], true);
+    let plan = f.call("game.deploy", Mode::DryRun, &game).await.unwrap();
+    assert!(plan["changes"]["content_release"].is_null());
+    let release = f.change("game.publish", game.clone()).await["release_id"].clone();
+    let selection = json!({"release": release});
+    f.change("pack.build", selection.clone()).await;
+    f.change("pack.publish", selection).await;
+    let plan = f.call("game.deploy", Mode::DryRun, &game).await.unwrap();
+    assert_eq!(plan["changes"]["content_release"], release);
+    f.change("game.deploy", game).await;
+
+    // Another template can use the published head by ID in a fixed slot.
+    let values = json!({"kits":{"red":[{"item":mask, "slot":39}]}});
+    f.change("game.scaffold", capture(values)).await;
+    let hill = json!({"key":"hill"});
+    let current = f.read("game.get", hill.clone()).await;
+    assert_eq!(current["values"]["kits"]["red"][0]["item"], mask);
+    assert_eq!(current["values"]["kits"]["red"][0]["slot"], 39);
+    assert_eq!(f.test("hill").await["passed"], true);
+    let plan = f.call("game.deploy", Mode::DryRun, &hill).await.unwrap();
+    assert_eq!(plan["changes"]["content_release"], release);
+    f.change("game.deploy", hill).await;
+}
+
+#[tokio::test]
+async fn scaffolding_keeps_the_texture_an_author_chose_for_a_bundled_path() {
+    let f = Fixture::new().await;
+    let input = json!({"template":"ghost-house","key":"hall","name":"Hall"});
+    f.change("game.scaffold", input.clone()).await;
+    let path = "ghost_house:textures/item/runner.png";
+    let replacement =
+        include_bytes!("../../../atoll-game-sdk/examples/ghost-house/look/textures/item/shade.png");
+    let upload = f.upload(replacement).await;
+    let entry = f
+        .change(
+            "asset.register",
+            json!({"upload":upload,"path":path,"used_as":"item_texture","replace":true}),
+        )
+        .await;
+    let plan = f.call("game.scaffold", Mode::DryRun, &input).await.unwrap();
+    let file = &plan["changes"]["assets"][path];
+    assert_eq!(file["add"], false);
+    assert_eq!(file["keep"], entry["hash"]);
+    assert_ne!(file["keep"], file["hash"]);
+    f.change("game.scaffold", input).await;
+    let listed = f.read("asset.list", json!({"query":path})).await;
+    assert_eq!(listed["total"], 1);
+    assert_eq!(listed["items"][0]["hash"], entry["hash"]);
+}
+
+#[tokio::test]
 async fn every_template_makes_a_definition_without_problems() {
     let f = Fixture::new().await;
-    for template in ["capture", "ring", "parkour"] {
+    for template in Template::ALL.map(Template::name) {
         let input = json!({"template": template, "key": template, "name": "A game"});
         // The plan names the entries before anything is written.
         let plan = f.call("game.scaffold", Mode::DryRun, &input).await.unwrap();
@@ -397,6 +546,7 @@ async fn every_template_makes_a_definition_without_problems() {
 
         let game = f.read("game.get", json!({"key": template})).await;
         assert_eq!(game["problems"], json!([]));
+        assert_eq!(game["values"]["dynamic_light"], template == "ghost-house");
         assert_eq!(game["releasable"], false);
         assert_eq!(game["blocked_by"], "This game has not been tested");
 
@@ -406,7 +556,7 @@ async fn every_template_makes_a_definition_without_problems() {
     }
     // The bots play what the manifest shows.
     let trials = f.lab.trials.lock().unwrap();
-    assert_eq!(trials.len(), 3);
+    assert_eq!(trials.len(), Template::ALL.len());
     assert_eq!(trials[0].manifest.settings["target"], "3");
     assert_eq!(trials[0].manifest.settings["zone"], "9 64 -2 14 71 4");
     assert_eq!(
@@ -414,6 +564,176 @@ async fn every_template_makes_a_definition_without_problems() {
         "e1=minecraft:iron_sword*1@0, e2=minecraft:bread*4@8"
     );
     assert_eq!(trials[2].manifest.settings["fall_y"], "61");
+    let house = &trials[3];
+    assert!(house.dynamic_light);
+    assert!(trials[..3].iter().all(|trial| !trial.dynamic_light));
+    let settings = &house.manifest.settings;
+    assert_eq!(settings["timing"], "45 6 120 10 15 3 30 20 8");
+    assert_eq!(settings["ranges"], "24 7 12 10 8 30 50");
+    assert_eq!(settings["scoreboard"], "keys locks escapes kills deaths");
+    assert_eq!(settings["house"], "1");
+    assert_eq!(settings["turns"], "0");
+    assert_eq!(settings["house_motion"], "24 39 46 50 10 20 3");
+    assert_eq!(settings["house_senses"], "16 8 24 12 4 8 45");
+    assert_eq!(settings["house_touch"], "10 8 7 2 12 15 24 12 10 5");
+    assert_eq!(house.scenario.players, 1);
+    assert_eq!(settings["keys"], "carried");
+    assert_eq!(settings["weapon"], "sword");
+    assert_eq!(settings["face"], "true");
+    assert!(settings["kit.ghost"].contains("minecraft:iron_sword*1@0"));
+    assert!(settings["kit.escape"].contains("minecraft:arrow*2@3"));
+    assert!(settings.len() <= 64 && settings.values().all(|v| v.len() <= 1024));
+    for (name, minimum) in [
+        ("ghost", 10),
+        ("haunted", 16),
+        ("lock", 16),
+        ("key", 24),
+        ("exit", 2),
+        ("lamp", 1),
+        ("door", 1),
+        ("candle", 1),
+        ("sound", 1),
+        ("sound_upstairs", 1),
+        ("sound_cellar", 1),
+    ] {
+        assert!(
+            settings[name].split(';').count() >= minimum,
+            "missing {name}"
+        );
+    }
+    assert_eq!(
+        json!(house.scenario.expect),
+        json!({"end":"opponents","winner":"haunted","opponent":"ghost"})
+    );
+    assert!(house.scenario.check(settings).is_ok());
+}
+
+#[tokio::test]
+async fn ghost_house_settings_drive_the_map_kits_and_bot_route() {
+    let f = Fixture::new().await;
+    let input = |values: Value| json!({"template":"ghost-house", "key":"manor", "name":"Manor", "seed":17, "values":values});
+    let error = f.call("game.scaffold", Mode::DryRun, &input(json!({
+        "players":1, "numbers":{"house":0,"whisper_min_seconds":70,"whisper_max_seconds":65,"quota":49,"wish_seconds":21}
+    }))).await.unwrap_err();
+    let paths = error.details["field_paths"].as_array().unwrap();
+    for path in [
+        "/values/players",
+        "/values/numbers/quota",
+        "/values/numbers/wish_seconds",
+        "/values/numbers/whisper_max_seconds",
+    ] {
+        assert!(paths.contains(&json!(path)), "{error:?}");
+    }
+    let written = f
+        .change(
+            "game.scaffold",
+            input(json!({
+                "players":1,"dynamic_light":false,"numbers":{"arrows":0,"weapon":2,"face":0,"keys":0,"hunt_minutes":3,"wish_seconds":0}
+            })),
+        )
+        .await;
+    let manifest = &written["manifest"];
+    let settings = &manifest["guest"]["settings"];
+    assert_eq!(settings["keys"], "hidden");
+    assert_eq!(manifest["scenario"]["players"], 1);
+    assert_eq!(
+        f.read("game.get", json!({"key":"manor"})).await["values"]["dynamic_light"],
+        false
+    );
+    assert_eq!(settings["weapon"], "scythe");
+    assert_eq!(settings["face"], "false");
+    assert_eq!(settings["timing"], "45 3 120 10 15 3 30 20 0");
+    assert!(
+        settings["kit.ghost"]
+            .as_str()
+            .unwrap()
+            .contains("minecraft:iron_hoe*1@0")
+    );
+    assert!(
+        !settings["kit.escape"]
+            .as_str()
+            .unwrap()
+            .contains("minecraft:arrow")
+    );
+    let steps = manifest["scenario"]["steps"].as_array().unwrap();
+    let pickups = steps.iter().filter(|s| s["act"]["do"] == "use_block");
+    assert_eq!(pickups.count(), 3);
+    let plates = settings["lock"].as_str().unwrap();
+    assert!(
+        plates
+            .split(';')
+            .all(|plate| matches!(plate.split_whitespace().nth(3), Some("N" | "E" | "S" | "W")))
+    );
+    assert!(plates.split(';').any(|plate| plate == "-4 65 16 N"));
+    let map = f.read("game.get", json!({"key":"manor"})).await;
+    assert_eq!(map["problems"], json!([]));
+    assert_eq!(map["values"]["numbers"]["wish_seconds"], 0);
+}
+
+#[tokio::test]
+async fn deployment_pins_the_light_of_the_tested_game_definition() {
+    let f = Fixture::new().await;
+    let node = f.servers(false).await;
+    let hill = json!({"key": "hill"});
+    let written = f
+        .change("game.scaffold", capture(json!({"dynamic_light": true})))
+        .await;
+    let draft = &written["draft_id"];
+    let id = id_of(&written, "games:hill/game");
+    let entry = f.entry(draft, &id).await;
+    assert_eq!(entry["payload"]["settings"]["dynamic_light"], true);
+    assert_eq!(
+        entry["payload"]["settings_schema"]["dynamic_light"],
+        json!({"kind": "boolean", "default": false})
+    );
+    let game = f.read("game.get", hill.clone()).await;
+    assert_eq!(game["values"]["dynamic_light"], true);
+    f.test("hill").await;
+    let plan = f.call("game.deploy", Mode::DryRun, &hill).await.unwrap();
+    assert_eq!(plan["changes"]["dynamic_light"], true);
+    assert!(plan["warnings"].to_string().contains("24 by 24 chunks"));
+    assert!(
+        plan["warnings"]
+            .to_string()
+            .contains("without stored terrain")
+    );
+    f.change("game.deploy", hill.clone()).await;
+    let game = f.read("game.get", hill.clone()).await;
+    f.stop(node, &game["group_id"]).await;
+
+    // A Kraken edit supersedes the scaffold form and needs fresh evidence.
+    f.patch(draft, &id, "/settings/dynamic_light", json!(false))
+        .await;
+    let edited = f.read("game.get", hill.clone()).await;
+    assert_eq!(edited["values"]["dynamic_light"], false);
+    let error = f.refused("game.deploy", hill.clone()).await;
+    assert_eq!(error.code, ErrorCode::Conflict);
+    f.test("hill").await;
+    f.change("game.deploy", hill).await;
+    let templates = f
+        .read("template.list", json!({"network_id": f.network()}))
+        .await;
+    let revisions = &templates[0]["revisions"];
+    assert_eq!(
+        revisions["1"]["required_capabilities"],
+        json!(["dynamic_light"])
+    );
+    assert_eq!(revisions["2"]["required_capabilities"], json!([]));
+    // Both revisions run on Dev. Its lighting is available to map selection
+    // even when a game no longer requires that capability on Arena.
+    for revision in [1, 2] {
+        let binding = f
+            .read(
+                "map.template.get",
+                json!({
+                    "network_id": f.network(),
+                    "template_id": templates[0]["id"],
+                    "revision": revision,
+                }),
+            )
+            .await;
+        assert_eq!(binding["roster"]["capabilities"], json!(["dynamic_light"]));
+    }
 }
 
 #[tokio::test]
@@ -435,6 +755,44 @@ async fn equal_input_gives_equal_manifests_and_changes_nothing_twice() {
     assert_eq!(again["draft_id"], one["draft_id"]);
 }
 
+/// Values that change the world, and an upgrade of Atoll, give another
+/// revision of the same map.
+#[tokio::test]
+async fn a_game_keeps_its_map_when_its_world_changes() {
+    let f = Fixture::new().await;
+    let maps = async || {
+        let maps = f.read("map.list", json!({})).await;
+        maps.as_array().unwrap().clone()
+    };
+    let smaller = |seats| capture(json!({"teams": {"red": seats, "blue": seats}}));
+    f.change("game.scaffold", capture(json!({}))).await;
+    let first = maps().await;
+    assert_eq!(first.len(), 1);
+    let id = first[0]["id"].clone();
+    let written = f.change("game.scaffold", smaller(2)).await;
+    let second = maps().await;
+    assert_eq!(second.len(), 1, "{second:?}");
+    assert_eq!(second[0]["id"], id);
+    assert_ne!(second[0]["branches"]["main"], first[0]["branches"]["main"]);
+    let map = f
+        .entry(&written["draft_id"], &id_of(&written, "games:hill/map"))
+        .await;
+    assert_eq!(map["payload"]["world"], id);
+    let release = json!({"map": id, "release": map["payload"]["release"]});
+    let release = f.read("map.release.get", release).await;
+    assert_eq!(
+        release["candidate"]["revision"],
+        second[0]["branches"]["main"]
+    );
+
+    // A map that somebody has put away is left alone.
+    f.change("map.archive", json!({"map": id, "archived": true}))
+        .await;
+    f.change("game.scaffold", smaller(3)).await;
+    let third = maps().await;
+    assert!(third.iter().any(|map| map["id"] != id), "{third:?}");
+}
+
 #[tokio::test]
 async fn every_wrong_value_is_reported_at_its_field() {
     let f = Fixture::new().await;
@@ -445,7 +803,7 @@ async fn every_wrong_value_is_reported_at_its_field() {
             &capture(json!({
                 "numbers": {"target": 0, "speed": 1},
                 "teams": {"red": 9},
-                "kits": {"red": [{"item": "sword", "slot": 40}]},
+                "kits": {"red": [{"item": "sword", "slot": 41}]},
                 "markers": {"hill": {"kind": "zone", "min": [5, 64, 0], "max": [1, 64, 0]}},
             })),
         )
@@ -470,6 +828,61 @@ async fn every_wrong_value_is_reported_at_its_field() {
             "/values/teams/red",
         ]
     );
+}
+
+#[tokio::test]
+async fn editing_a_kit_item_keeps_its_id_and_requires_that_release_at_deploy() {
+    let f = Fixture::new().await;
+    let written = f.change("game.scaffold", capture(json!({}))).await;
+    let draft = &written["draft_id"];
+    let item = id_of(&written, "games:hill/item/iron_sword");
+    f.patch(
+        draft,
+        &item,
+        "/display_name/0/text",
+        json!("The last blade"),
+    )
+    .await;
+    assert_eq!(f.test("hill").await["passed"], true);
+    let id = item.as_str().unwrap();
+    {
+        let trials = f.lab.trials.lock().unwrap();
+        let spec = &trials.last().unwrap().manifest.settings["kit.red"];
+        assert!(spec.contains(&format!("={id}@0")), "{spec}");
+        assert!(spec.contains("minecraft:bread*4@8"));
+        let registry = trials
+            .last()
+            .unwrap()
+            .items
+            .as_ref()
+            .unwrap()
+            .registry()
+            .unwrap();
+        assert_eq!(registry.iter().count(), 1);
+        assert!(registry.get(id.parse().unwrap()).is_some());
+    }
+    let error = f
+        .call("game.deploy", Mode::Plan, &json!({"key":"hill"}))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains(id), "{error}");
+    assert!(error.message.contains("dev release"));
+
+    let game = json!({"key":"hill"});
+    let release = f.change("game.publish", game.clone()).await["release_id"].clone();
+    let pack = json!({"release":release});
+    // A staged pack is private. Neither an unbuilt nor a private pack can
+    // supply the server's registry when a kit explicitly requires the ID.
+    let unbuilt = f.call("game.deploy", Mode::Plan, &game).await.unwrap_err();
+    assert!(unbuilt.message.contains("Java pack"), "{unbuilt}");
+    f.change("pack.build", pack.clone()).await;
+    let private = f.call("game.deploy", Mode::Plan, &game).await.unwrap_err();
+    assert!(private.message.contains("Java pack"), "{private}");
+    let private = f.call("game.launch", Mode::Plan, &game).await.unwrap_err();
+    assert!(private.message.contains("Java pack"), "{private}");
+    f.change("pack.publish", pack).await;
+    let plan = f.call("game.deploy", Mode::DryRun, &game).await.unwrap();
+    assert_eq!(plan["changes"]["content_release"], release);
 }
 
 #[tokio::test]
@@ -709,7 +1122,28 @@ async fn a_token_needs_a_person_to_scaffold_push_deploy_and_roll_back() {
         json!(f.ctx.principal.id)
     );
 
+    // The rules now belong to the token, not to the person who issued it.
+    let mut issuer = f.agent();
+    issuer.ctx.principal = Principal::new(
+        &agent.ctx.principal.id,
+        [
+            "content.read",
+            "content.publish",
+            "cms.write",
+            "network.read",
+        ],
+    )
+    .authenticated(PrincipalKind::Staff, TokenId::generate(), TestHost);
+    issuer.ctx.principal.scope = f.ctx.principal.scope.clone();
+    let hill = json!({"key": "hill"});
+    for (who, own) in [(&agent, true), (&issuer, false), (&f, false)] {
+        assert_eq!(who.read("game.get", hill.clone()).await["draft_own"], own);
+    }
     agent.test("hill").await;
+    for who in [&issuer, &f] {
+        let refused = who.refused("game.publish", hill.clone()).await;
+        assert_eq!(refused.code, ErrorCode::Forbidden, "{refused}");
+    }
     let first = agent
         .confirmed(&f, "game.deploy", json!({"key": "hill"}))
         .await;
@@ -897,6 +1331,64 @@ async fn a_release_asks_for_every_changed_game_and_for_no_other() {
 }
 
 #[tokio::test]
+async fn a_test_of_a_draft_reports_that_its_pack_does_not_compile() {
+    let f = Fixture::new().await;
+    let hill = f.change("game.scaffold", capture(json!({}))).await;
+    let draft = &hill["draft_id"];
+    let model = json!({"path": "demo:models/gone.json", "hash": "0".repeat(64)});
+    f.change(
+        "kraken.draft.add",
+        json!({
+            "draft_id": draft, "expected": f.version(draft).await, "key": "demo:token",
+            "schema": atoll_kraken::builtin::ITEM, "version": 1, "payload": {
+                "material": "minecraft:paper", "display_name": [{"text": "Token"}],
+                "model": model,
+            },
+        }),
+    )
+    .await;
+    // The job is accepted without the compiler. The last level names the file.
+    let report = f.test_draft("hill", draft).await;
+    assert_eq!(report["passed"], false, "{report}");
+    let levels = report["report"]["levels"].as_array().unwrap();
+    assert_eq!(levels[3]["passed"], true, "{report}");
+    let release = levels[4]["detail"].as_str().unwrap();
+    assert!(release.contains("demo:models/gone.json"), "{report}");
+}
+
+#[tokio::test]
+async fn a_test_counts_only_for_the_version_of_the_draft_that_was_played() {
+    let f = Fixture::new().await;
+    let hill = f.change("game.scaffold", capture(json!({}))).await;
+    let draft = &hill["draft_id"];
+    *f.lab.endless.lock().unwrap() = true;
+    let job = f.change("game.test", json!({"key": "hill"})).await;
+    while f.lab.runs.lock().unwrap().is_empty() {
+        f.ops.run_job_step(&f.store, |_| Ok(f.ctx.fresh())).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    // The game does not use this item, but the same release would hold it.
+    f.change(
+        "kraken.draft.add",
+        json!({
+            "draft_id": draft, "expected": f.version(draft).await, "key": "demo:token",
+            "schema": atoll_kraken::builtin::ITEM, "version": 1, "payload": {
+                "material": "minecraft:paper", "display_name": [{"text": "Token"}],
+            },
+        }),
+    )
+    .await;
+    *f.lab.endless.lock().unwrap() = false;
+    let report = f.finish("hill", &job).await;
+    let levels = report["report"]["levels"].as_array().unwrap();
+    assert_eq!(levels[3]["passed"], true, "{report}");
+    assert_eq!(levels[4]["passed"], false, "{report}");
+    let detail = levels[4]["detail"].as_str().unwrap();
+    assert!(detail.contains("changed after the test began"), "{report}");
+    assert_eq!(f.test("hill").await["passed"], true);
+}
+
+#[tokio::test]
 async fn an_older_release_and_another_draft_need_their_own_evidence() {
     let f = Fixture::new().await;
     let written = f.change("game.scaffold", capture(json!({}))).await;
@@ -937,6 +1429,25 @@ async fn an_older_release_and_another_draft_need_their_own_evidence() {
     assert!(refused.message.starts_with("hill: "), "{refused}");
     f.test_draft("hill", &other["draft_id"]).await;
     f.change("kraken.release.publish", publish).await;
+}
+
+#[tokio::test]
+async fn a_game_submitted_before_the_upgrade_is_submitted_again_when_it_is_published() {
+    let f = Fixture::new().await;
+    let hill = f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    let draft = serde_json::from_value(hill["draft_id"].clone()).unwrap();
+    // Without the check of the host, like an earlier version.
+    let network = serde_json::from_value(f.network()).unwrap();
+    let cms =
+        atoll_kraken::Kraken::new(f.store.clone(), network).with_binding_permissions(["cms.write"]);
+    let version = cms.draft(draft).unwrap().edit_version;
+    let old = cms.submit_draft(draft, version).unwrap();
+    assert!(!old.checked);
+    let published = f.change("game.publish", json!({"key": "hill"})).await;
+    assert!(published["release_id"].is_string(), "{published}");
+    let now = cms.draft(draft).unwrap().candidate.unwrap();
+    assert!(cms.candidate(now).unwrap().checked);
 }
 
 #[tokio::test]
@@ -1061,6 +1572,10 @@ async fn an_author_suite_is_named_in_the_plan_the_report_and_the_release() {
         },
     });
     let plan = f.call("game.build.push", Mode::Plan, &input).await.unwrap();
+    assert_eq!(
+        plan["impact"]["warnings"][0],
+        "The component imports sounds without a grant."
+    );
     let changes = &plan["impact"]["changes"];
     assert_eq!(changes["before"]["suite"], "template");
     assert_eq!(changes["after"]["suite"], "author");
@@ -1540,4 +2055,53 @@ async fn a_production_environment_is_not_a_development_server() {
         .read("kraken.draft.get", json!({"draft_id": game["draft_id"]}))
         .await;
     assert_eq!(draft["status"], "editing", "{draft}");
+}
+
+#[tokio::test]
+async fn the_first_manor_deployment_opens_one_room_and_preserves_operator_edits() {
+    let f = Fixture::new().await;
+    let node = f.servers(false).await;
+    let network = json!({"network_id": f.network()});
+    f.change(
+        "game.scaffold",
+        json!({
+            "template":"ghost-house", "key":"manor", "name":"Manor", "values":{"players":8}
+        }),
+    )
+    .await;
+    f.test("manor").await;
+    let game = json!({"key":"manor"});
+    let plan = f.call("game.deploy", Mode::DryRun, &game).await.unwrap();
+    let first = &plan["changes"]["add_room"];
+    assert_eq!(first["host"], "game-manor.localhost");
+    assert_eq!(first["minimum"], 1);
+    assert_eq!(first["capacity"], 8);
+    assert_eq!(first["matchmaking"]["team_size"], 8);
+    assert_eq!(first["countdown_seconds"], 2);
+    let before = f.read("queue.settings.get", network.clone()).await;
+    assert_eq!(before["policy"]["rooms"], json!([]));
+    f.change("game.deploy", game.clone()).await;
+    let group = f.read("game.get", game.clone()).await;
+    let mut after = f.read("queue.settings.get", network.clone()).await;
+    assert_eq!(after["policy"]["rooms"][0]["group"], group["group_id"]);
+    assert_eq!(after["policy"]["rooms"][0]["minimum"], 1);
+    after["policy"]["rooms"][0]["host"] = json!("manor.example");
+    f.change("queue.settings.set", json!({
+        "network_id": f.network(), "expected_revision": after["revision"], "policy": after["policy"]
+    })).await;
+    f.stop(node, &group["group_id"]).await;
+    let edited = f.read("queue.settings.get", network.clone()).await;
+    let plan = f.call("game.deploy", Mode::DryRun, &game).await.unwrap();
+    assert!(plan["warnings"].to_string().contains("stays closed"));
+    f.change("game.deploy", game).await;
+    assert_eq!(f.read("queue.settings.get", network).await, edited);
+    let closed = f
+        .read(
+            "group.get",
+            json!({
+                "network_id": f.network(), "group_id":group["group_id"]
+            }),
+        )
+        .await;
+    assert_eq!(closed["policy"], json!({"fixed":{"replicas":0}}));
 }

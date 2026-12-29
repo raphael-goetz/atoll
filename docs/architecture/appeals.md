@@ -52,7 +52,8 @@ is released.
 | `moderation.appeal.mine` | Linked player's `social.read` | Own sanctions, appeal status and reasoned outcomes |
 
 Decide with the appeal `id`, the case `expected_revision`, an `outcome`
-(`uphold`, `lift` or `{"reduce": {"expires_at": ...}}`), a staff `reason`
+(`uphold`, `lift` or `{"reduce": {"duration_seconds": ...}}`, counted from the
+confirmation, or `expires_at` for a fixed end), a staff `reason`
 and a player-facing `response`. The requester must hold the claim on the
 case and have authority to change the sanction under the network policy,
 even to uphold it. A permanent restriction needs `moderation.permanent`
@@ -66,6 +67,10 @@ sanction has a human confirmer, including one proposed by an agent or an
 automation, so those parties are excluded the same way. A future
 automation that issues without a human confirmer would record its own
 service account, which is excluded and can never decide.
+
+An owner may take back a decision of their own
+([Staff directory](cases.md#staff-directory)), but not while an appeal against
+it is pending. The appeal then needs another moderator.
 
 A reduction or lift is an ordinary `sanction.reduce` or `sanction.revoke`
 decision in the same transaction. It appends to the sanction history and

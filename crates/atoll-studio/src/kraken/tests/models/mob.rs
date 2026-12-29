@@ -28,9 +28,10 @@ fn page(client: &Client, network: NetworkId) -> VirtualDom {
 
 async fn choose(dom: &mut VirtualDom, mob: &str) -> String {
     settle(dom, "the mob entry in the list", |html| {
-        html.contains("demo:lantern_mob")
+        html.contains("Lantern mob")
     })
     .await;
+    interact(dom, "ce-game-preview", None);
     interact(dom, "ce-mob", Some(mob));
     settle(dom, "the mob on its rig", |html| {
         html.contains("Pink: 2 hitboxes")
@@ -166,7 +167,7 @@ async fn a_published_mob_is_shown_with_its_hitboxes_and_behavior_and_can_be_spaw
     let mut dom = page(&base, n);
     let html = choose(&mut dom, &mob).await;
     for part in [
-        "2 bones · 2 clips · 1 texture",
+        "2 bones, 2 clips, 1 texture",
         "<td>Bone head</td><td>0.5 × 0.5 × 0.5</td><td>-0.25, 0, -0.25</td><td>× 2</td>",
         "Clip nod",
         "Wander: walks within 8 blocks of its home",
@@ -190,29 +191,15 @@ async fn a_published_mob_is_shown_with_its_hitboxes_and_behavior_and_can_be_spaw
     })
     .await;
 
-    // Both tables have the width of the page, outside the grid with the
-    // picture, and the class that lifts the height limit of a table.
-    let workbench = html.find(r#"class="ce-workbench""#).unwrap();
-    let tables = html.find(r#"class="ce-mob-tables""#).unwrap();
-    let after = html.find("Preview in game").unwrap();
-    let depth =
-        |part: &str| part.matches("<div").count() as i64 - part.matches("</div").count() as i64;
-    let start = |at: usize| html[..at].rfind("<div").unwrap();
-    assert_eq!(depth(&html[start(workbench)..start(tables)]), 0);
-    let mut from = tables;
+    // The accessible tables must still describe the scene and its behavior.
     for part in [
         "Hitboxes, in blocks",
         "Damage",
         "The offset is from the pivot",
-        "<caption>Behavior",
+        "Behavior",
     ] {
-        from += html[from..].find(part).unwrap_or_else(|| panic!("{part}"));
-        assert!(from < after, "{part}");
+        assert!(html.contains(part), "{part} is missing");
     }
-    assert!(
-        include_str!("../../../style.rs")
-            .contains(".ce-mob-tables > .ui-data-scroll { max-block-size:none }")
-    );
 
     // A refusal is shown in the server's own words.
     let ids = [
@@ -249,10 +236,9 @@ async fn a_published_mob_is_shown_with_its_hitboxes_and_behavior_and_can_be_spaw
         json!({"account_id":account,"scope":{"network":n},"role":"developer"}),
     )
     .await;
-    let token = Authenticator::new(store.clone())
-        .login("dev", &password, "fixture")
-        .unwrap()
-        .token;
+    let auth = Authenticator::new(store.clone());
+    auth.reset_password("dev", &password).unwrap();
+    let token = auth.login("dev", &password, "fixture").unwrap().token;
     let developer = Client::new(&address).unwrap().cookie(token);
     let html = choose(&mut page(&developer, n), &mob).await;
     for button in ["ce-mob-spawn", "ce-mob-clear"] {

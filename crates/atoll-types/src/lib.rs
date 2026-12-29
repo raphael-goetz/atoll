@@ -5,6 +5,7 @@
 //! [social operations](social) refer to network-scoped opaque players.
 //! Timestamps serialize in UTC.
 
+pub mod access;
 pub mod chat;
 mod error;
 mod id;
@@ -12,6 +13,7 @@ pub mod insights;
 pub mod instances;
 pub mod moderation;
 mod operations;
+pub mod play;
 pub mod players;
 pub mod sanctions;
 pub mod social;

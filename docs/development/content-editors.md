@@ -4,10 +4,75 @@ Items, blocks and furniture are Kraken entries. They use the same drafts,
 reviews and releases as every other entry (see [Kraken in Studio](kraken-studio.md)).
 This page covers what the typed editors add.
 
+## An editor for a kind
+
+A person who opens an entry sees the thing as players see it, and beside it the
+few questions that matter. The code is in
+`crates/atoll-studio/src/kraken/editor/`. A kind without an editor, and every
+type that a network made itself, opens as the form of its type. The same form
+stands behind the technical details of a kind with an editor.
+
+To add an editor:
+
+1. Write `kinds/<kind>.rs` with a `Kind` and add it to `KINDS` in `kinds.rs`.
+   Take the kind out of `WAITING` there. `kinds/hologram.rs` is the shortest
+   example.
+2. `page` draws the preview (`aside.ce-preview-column`) and the controls inside
+   `Fields`, which locks them for people without the right to change them. The
+   page around it saves, keeps, undoes, merges and shows technical details.
+3. Give every field of the type a place: `shown` (in the picture or beside it),
+   `more` (under **More options**) or `technical` (only in the form). `*` is any
+   list position or name, and a path includes all that is below it. The test
+   `no_field_of_a_built_in_kind_is_lost` fails for a field without a place.
+4. `check` finds what the type alone cannot say, such as an empty text
+   (`controls::text::check`). Its sentences are for people.
+5. `name` gives a place the name that it has on the page. The line at the head
+   uses it: "Still missing: line 1."
+6. `start` in `kinds.rs` returns a complete first version from a name. If the
+   kind cannot exist without a file, another entry or a place, add that to
+   `needs`; the New dialog then asks for it.
+
+The controls read and write one place of the document, by its JSON Pointer:
+
+| Control | Question |
+| --- | --- |
+| `TextBox`, `LanguageTabs`, `Languages` | A text with styles, in one or more languages |
+| `picker::EntryPicker` | Another entry, by picture and name, or a new one |
+| `ActionField`, `action::ServerField` | What a click does, and where it leads |
+| `PlaceList`, `place::PlaceField` | A server or a map, and the point in it |
+| `Amount`, `YesNo` | How much, with words for common numbers |
+| `Rows` | Things in an order, with a name for each |
+| `MoreOptions`, `Group` | What people rarely need |
+
+`Form::id(path)` is the ID of the control for a place. `controls::at` reads a
+value and `Body::set` writes one as one step of undo. To change several places
+in one step, build the new document and call `set("", document)`.
+
+**References.** `references.rs` lists every place of the built-in types that
+holds the ID of another entry. A test compares it with the types. Read IDs
+through this table and never show one.
+
+**Things that a save makes.** Where a person chooses a server, the document
+needs a route in the network settings. Write `settle::server(group)` into the
+two fields; the save finds or adds the route in the same draft.
+`settle::new_entry(family, name)` stands for an entry that does not exist yet.
+The document holds these wishes only in the browser. A save that stops halfway
+finds what it already made.
+
+**Saving.** A document without problems saves itself. New things join the draft
+that this person has open, because an entry can only refer to published content
+and to its own draft. Until a save succeeds, the edits are kept in the storage
+of this browser, for this account and entry (`kept.rs`). They are gone once the
+entry is saved or the person discards them.
+
+**Sentences.** No text of the host reaches the page. `refusal.rs` has the words
+for its refusals; add a line there for a new one. A control turns red only after
+somebody changed that place or after the host refused it (`Body::wrong`).
+
 ## Items, blocks and furniture
 
-Open an `atoll.item`, `atoll.block` or `atoll.furniture` entry from the
-explorer. Below the fields, the editor shows:
+Open an `atoll.item`, `atoll.block` or `atoll.furniture` entry on the page
+**Content**. The editor shows:
 
 - **Checks next to each field.** Besides the JSON Schema checks, Studio runs
   the content model's own checks (`Item::analyze`, `Block::analyze` and
@@ -87,7 +152,7 @@ working.
 
 Under the preview, enter the name of an online player and an amount, then
 press **Give to player**. Studio looks up the UUID with `player.resolve`,
-plans and applies [`item.deliver`](../guide/publish-content.md#hand-it-to-a-player)
+plans and applies [`item.deliver`](../api/README.md#give-items-and-open-menus)
 and shows the refusal or, from `item.delivery.get`, what the server did. The
 amount cannot exceed one stack of the published item. The player gets the
 published item, without the unsaved or unpublished edits on the page. If the
@@ -120,28 +185,29 @@ could not place, such as one that fills more than 64 blocks. Install the type
 with the other pack schemas (`kraken.schema.install_packs`). See
 [Furniture](../architecture/furniture.md) for what the server does with it.
 
-Until step 38, Studio registered a version 1 of this schema by hand, with the
-shape alone. The built-in type is version 2. Entries of version 1 stay
+The built-in type is version 2. An old installation can still have version 1,
+which has the shape alone. Entries of version 1 stay
 readable and can be released, but nobody can place them, and they cannot be
 edited: rename the old entry, then create a new one with an item.
 
 ## Models and mobs
 
-**Kraken → Models** (`/operations/kraken?screen=models`) is the workbench
-for rigs and the mobs that stand on them:
+**Content**, **More actions**, **Model editor**
+(`/operations/kraken?screen=models`) is the workbench for rigs and the mobs that
+stand on them:
 
-- **Mob entry.** Choose an `atoll.mob` entry of the network. The page reads the
+- **Published mob.** Choose an `atoll.mob` entry of the network. The page reads the
   entry, its rig (`atoll.rig`) and the model from the asset library. The list
   has published entries. A mob that is only in a draft is not in it. The page
   shows the newest published revision, and a server can run an older one. A
   local file chosen at the same time takes the place of the library's model,
   so you can try a new export under the same hitboxes.
-- **Upload.** Choose a `.bbmodel`, or **Load generated sample** for a
+- **Blockbench project.** Choose a `.bbmodel`, or **Load generated sample** for a
   two-bone rig with a procedural texture and two clips (`nod`, `spin`). Import
   and bake findings appear with their JSON Pointer into the file, for example
   `/elements/3` for a polygon mesh. A rejected file shows every finding at
   once.
-- **Rig inspector.** The bone tree lists every bone with its cube count.
+- **Bones.** The bone tree lists every bone with its cube count.
   Select one to see its UUID, parent-relative pivot, rest rotation, locators
   and its world position at the playhead.
 - **Timeline.** Pick a clip, play, pause, scrub and loop. A single clip is
@@ -158,8 +224,9 @@ for rigs and the mobs that stand on them:
   no pack can be built with it.
 - **Behavior** (mob only). Stats, goals in their order, drops and spawn rules,
   to read. Change them in the entry editor.
-- **Preview in game.** Enter a running instance (group, instance and
-  generation from `instance.list`) and a published release. Every button plans
+- **Preview in game.** Choose a running server that has loaded a content
+  version, and a published model. **Enter IDs manually** takes the group,
+  instance and generation from `instance.list` instead. Every button plans
   its operation, says what it will do and where, and applies it after
   confirmation. Until then nothing on the page can change the plan. A refusal
   is shown in the server's words. An accepted order is only queued: the
@@ -179,6 +246,6 @@ permission `instance.console`. Removing mobs also needs `ops.production`.
 
 A Tern draft for an item links to the item editor once it is staged. A menu
 or a mob links to the entry editor, which shows and changes every field of
-the draft. The Models page has a mob only once it is published. Until then,
+the draft. The model editor has a mob only once it is published. Until then,
 choose the `.bbmodel` file there to look at the model, and use **Verify** in
 Tern to find a wrong bone, clip or reference.

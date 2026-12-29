@@ -1,15 +1,16 @@
 //! The form of a template. It edits the JSON of `game.scaffold` in place: a
 //! field holds the text a person typed until the input is built.
 
+use super::duration::{self, Unit};
 use atoll_types::ApiError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub(super) struct Number {
-    name: String,
+    pub(super) name: String,
     group: String,
-    label: String,
+    pub(super) label: String,
     min: i64,
     max: i64,
 }
@@ -19,8 +20,78 @@ pub(super) struct Template {
     pub(super) template: String,
     pub(super) title: String,
     pub(super) summary: String,
-    numbers: Vec<Number>,
-    values: Value,
+    pub(super) numbers: Vec<Number>,
+    pub(super) values: Value,
+}
+
+impl Template {
+    pub(super) fn fractional_times(&self, saved: &Form) -> Vec<String> {
+        self.numbers
+            .iter()
+            .filter_map(|n| {
+                let ticks = saved.values["numbers"][&n.name].as_u64()?;
+                (Unit::at(&format!("/values/numbers/{}", n.name)) == Some(Unit::Ticks)
+                    && !ticks.is_multiple_of(20))
+                .then(|| format!("{} · {ticks} ticks", duration::label(&n.name, &n.label)))
+            })
+            .collect()
+    }
+
+    pub(super) fn description(&self) -> String {
+        let sentence = self.summary.split('.').next().unwrap_or_default();
+        let min = minimum(&self.values);
+        format!("{sentence}. {min} to 16 players")
+    }
+}
+
+pub(super) fn places(values: &Value) -> u64 {
+    values["players"].as_u64().unwrap_or_else(|| {
+        values["teams"]
+            .as_object()
+            .into_iter()
+            .flat_map(|teams| teams.values())
+            .filter_map(Value::as_u64)
+            .sum()
+    })
+}
+
+/// Team games need an opponent. Without the house, the ghost needs one too.
+pub(super) fn minimum(values: &Value) -> u32 {
+    if values["teams"]
+        .as_object()
+        .is_some_and(|teams| !teams.is_empty())
+        || matches!(&values["numbers"]["house"], Value::String(s) if s == "0")
+        || values["numbers"]["house"] == 0
+    {
+        2
+    } else {
+        1
+    }
+}
+
+/// Keep generated keys legible and leave room for a collision suffix. Never
+/// silently point a new game at a key that would edit an existing game.
+pub(super) fn key_for(name: &str, taken: &[String]) -> String {
+    let words = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase();
+    let base = if words.is_empty() {
+        "game"
+    } else {
+        &words[..words.len().min(32)]
+    };
+    let mut key = base.trim_end_matches('-').to_string();
+    let mut number = 2;
+    while taken.contains(&key) {
+        let suffix = format!("-{number}");
+        let stem = &base[..base.len().min(32 - suffix.len())];
+        key = format!("{}{suffix}", stem.trim_end_matches('-'));
+        number += 1;
+    }
+    key
 }
 
 /// A value to repair, by its path in the input or in an entry.
@@ -30,6 +101,16 @@ pub(super) struct Problem {
     pub(super) message: String,
     #[serde(default)]
     pub(super) entry: Option<String>,
+}
+
+impl Problem {
+    pub(super) fn new(path: &str, message: &str) -> Self {
+        Self {
+            path: path.into(),
+            message: message.into(),
+            entry: None,
+        }
+    }
 }
 
 /// The problems of a refused plan.
@@ -46,7 +127,7 @@ pub(super) fn error_at(problems: &[Problem], path: &str) -> Option<String> {
         .map(|problem| problem.message.clone())
 }
 
-fn covers(problem: &str, field: &str) -> bool {
+pub(super) fn covers(problem: &str, field: &str) -> bool {
     field
         .strip_prefix(problem)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -72,6 +153,10 @@ pub(super) struct Field {
     pub(super) hint: Option<String>,
 }
 
+/// The first group of every game.
+pub(super) const BEFORE: &str = "Before a round starts";
+
+#[derive(Clone, PartialEq)]
 pub(super) struct Section {
     pub(super) title: String,
     pub(super) fields: Vec<Field>,
@@ -84,11 +169,11 @@ pub(super) struct Form {
     pub(super) template: String,
     pub(super) key: String,
     pub(super) name: String,
-    seed: u64,
-    values: Value,
+    pub(super) seed: String,
+    pub(super) values: Value,
 }
 
-fn title(name: &str) -> String {
+pub(super) fn title(name: &str) -> String {
     let name = name.replace('_', " ");
     let mut chars = name.chars();
     chars
@@ -103,7 +188,7 @@ impl Form {
             template: template.map(|t| t.template.clone()).unwrap_or_default(),
             key: String::new(),
             name: template.map(|t| t.title.clone()).unwrap_or_default(),
-            seed: 1,
+            seed: "1".into(),
             values: template.map(|t| t.values.clone()).unwrap_or_default(),
         }
     }
@@ -113,31 +198,103 @@ impl Form {
             template: template.into(),
             key: key.into(),
             name: name.into(),
-            seed,
+            seed: seed.to_string(),
             values,
         }
     }
 
-    /// Choose another template and keep the key.
-    pub(super) fn switch(&mut self, next: Self) {
-        let key = std::mem::take(&mut self.key);
-        *self = Self { key, ..next };
+    pub(super) fn identity_problems(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        if self.name.trim().is_empty()
+            || self.name.trim().len() > 64
+            || self.name.chars().any(char::is_control)
+        {
+            problems.push(Problem::new(
+                "/name",
+                "Enter a short name on one line (up to 64 bytes).",
+            ));
+        }
+        let key = self.key.trim();
+        if !(1..=32).contains(&key.len())
+            || !key
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
+        {
+            problems.push(Problem::new(
+                "/key",
+                "Use 1 to 32 lowercase letters, digits, hyphens or underscores.",
+            ));
+        }
+        if self.seed.trim().parse::<u64>().is_err() {
+            problems.push(Problem::new(
+                "/seed",
+                "Use a whole number from 0 to 18446744073709551615.",
+            ));
+        }
+        problems
+    }
+
+    pub(super) fn set_places(&mut self, places: u32) {
+        if self.values["teams"].get("red").is_some() {
+            self.values["teams"]["red"] = json!(places.div_ceil(2));
+            self.values["teams"]["blue"] = json!(places / 2);
+        } else {
+            self.values["players"] = json!(places);
+        }
+    }
+
+    /// The phases of a Ghost House round follow one another. Whoever changes
+    /// one of them wants to know what that means for the whole round.
+    pub(super) fn longest(&self) -> Option<String> {
+        let number = |name: &str| self.number(&format!("/values/numbers/{name}")).as_u64();
+        let seconds = number("hide_seconds")?
+            .checked_add(number("hunt_minutes")?.checked_mul(60)?)?
+            .checked_add(number("escape_seconds")?)?;
+        let minutes = seconds.div_ceil(60);
+        Some(format!("A round takes at most about {minutes} minutes."))
+    }
+
+    pub(super) fn dynamic_light(&self) -> bool {
+        self.values["dynamic_light"] == true
+    }
+
+    pub(super) fn set_dynamic_light(&mut self, enabled: bool) {
+        self.values["dynamic_light"] = Value::Bool(enabled);
+    }
+
+    pub(super) fn text(&self, path: &str) -> String {
+        let value = path
+            .strip_prefix("/values")
+            .and_then(|path| self.values.pointer(path));
+        match value {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Null) | None => String::new(),
+            Some(value) => match (Unit::at(path), value.as_i64()) {
+                (Some(unit), Some(n)) => unit.display(n),
+                _ => value.to_string(),
+            },
+        }
+    }
+
+    /// The number that a field stands for, as the server would store it.
+    pub(super) fn number(&self, path: &str) -> Value {
+        let mut value = path
+            .strip_prefix("/values")
+            .and_then(|path| self.values.pointer(path))
+            .cloned()
+            .unwrap_or_default();
+        let mut wrong = Vec::new();
+        parse(&mut value, path, &mut wrong);
+        if wrong.is_empty() { value } else { Value::Null }
     }
 
     fn field(&self, path: String, label: String, hint: Option<String>) -> Field {
-        let kind = if path.ends_with("/item") {
+        let kind = if path.ends_with("/item") || Unit::at(&path).is_some() {
             Kind::Text
         } else {
             Kind::Number
         };
-        let value = path
-            .strip_prefix("/values")
-            .and_then(|path| self.values.pointer(path));
-        let value = match value {
-            Some(Value::String(text)) => text.clone(),
-            Some(Value::Null) | None => String::new(),
-            Some(value) => value.to_string(),
-        };
+        let value = self.text(&path);
         Field {
             path,
             label,
@@ -165,29 +322,49 @@ impl Form {
             .map(|team| {
                 self.field(
                     format!("/values/teams/{team}"),
-                    format!("Seats of {team}"),
-                    None,
+                    format!("Places on the {team} team"),
+                    Some("1 to 8".into()),
                 )
             })
             .collect();
         if !self.values["players"].is_null() {
-            seats.push(self.field("/values/players".into(), "Most players".into(), None));
+            seats.push(self.field(
+                "/values/players".into(),
+                "Places per round".into(),
+                Some("1 to 16".into()),
+            ));
         }
-        sections.push(plain("Teams", seats));
+        sections.push(plain(BEFORE, seats));
         for (group, title) in [
-            ("phase", "Phases, in ticks (20 are one second)"),
-            ("objective", "Objective"),
+            ("phase", "Timing"),
+            ("objective", "How to win"),
+            ("duration", "How long"),
+            ("count", "How many"),
+            ("strength", "How strong"),
         ] {
-            let fields = template
+            let fields: Vec<_> = template
                 .into_iter()
                 .flat_map(|t| &t.numbers)
                 .filter(|number| number.group == group)
                 .map(|n| {
-                    self.field(
-                        format!("/values/numbers/{}", n.name),
-                        n.label.clone(),
-                        Some(format!("{} to {}", n.min, n.max)),
-                    )
+                    let path = format!("/values/numbers/{}", n.name);
+                    if let Some(unit) = Unit::at(&path) {
+                        self.field(
+                            path,
+                            duration::label(&n.name, &n.label),
+                            Some(format!(
+                                "{} to {}",
+                                unit.display(n.min),
+                                unit.display(n.max)
+                            )),
+                        )
+                    } else {
+                        self.field(
+                            path,
+                            n.label.clone(),
+                            Some(format!("{} to {}", n.min, n.max)),
+                        )
+                    }
                 })
                 .collect();
             sections.push(plain(title, fields));
@@ -200,13 +377,19 @@ impl Form {
                         self.field(
                             format!("/values/kits/{team}/{index}/{part}"),
                             format!("{} {}", title(part), index + 1),
-                            None,
+                            match part {
+                                "item" => Some("Item name or published item ID".into()),
+                                "slot" => {
+                                    Some("0–35 inventory, 36–39 feet to head, 40 offhand".into())
+                                }
+                                _ => None,
+                            },
                         )
                     })
                 })
                 .collect();
             sections.push(Section {
-                title: format!("Kit of {team}"),
+                title: format!("What the {team} team starts with"),
                 fields,
                 list: Some(format!("kit-{team}")),
             });
@@ -240,7 +423,7 @@ impl Form {
                                 format!("/values/markers/{name}/{part}/{axis}"),
                                 format!("{} {end} {}", title(&name), ["X", "Y", "Z"][axis])
                                     .replace("  ", " "),
-                                None,
+                                Some("Blocks".into()),
                             )
                         })
                     })
@@ -327,17 +510,74 @@ impl Form {
         control(&found)
     }
 
+    /// The allowed values of a counted field.
+    fn range(template: &Template, path: &str) -> Option<(i64, i64)> {
+        if path == "/values/players" {
+            return Some((1, 16));
+        }
+        if path.starts_with("/values/teams/") {
+            return Some((1, 8));
+        }
+        let name = path.strip_prefix("/values/numbers/")?;
+        let rule = template.numbers.iter().find(|n| n.name == name)?;
+        Some((rule.min, rule.max))
+    }
+
+    /// What a person has to correct before the server sees the rules. One
+    /// short sentence for each field, in the units that the field shows.
+    pub(super) fn wrong(&self, template: &Template) -> Vec<Problem> {
+        let mut problems = self.identity_problems();
+        let mut values = self.values.clone();
+        parse(&mut values, "/values", &mut problems);
+        let fields = self.sections(Some(template));
+        for field in fields.iter().flat_map(|section| &section.fields) {
+            let Some((min, max)) = Self::range(template, &field.path) else {
+                continue;
+            };
+            let unit = Unit::at(&field.path);
+            let given = field
+                .path
+                .strip_prefix("/values")
+                .and_then(|path| values.pointer(path));
+            if let Some(Value::Number(given)) = given
+                && given.as_i64().is_some_and(|n| (min..=max).contains(&n))
+            {
+                continue;
+            }
+            // Say how to write a time that cannot be read at all.
+            if unit.is_some() && !given.is_some_and(Value::is_number) {
+                continue;
+            }
+            problems.retain(|problem| problem.path != field.path);
+            let show = |n| unit.map_or_else(|| format!("{n}"), |unit| unit.display(n));
+            problems.push(Problem::new(
+                &field.path,
+                &format!("Choose {} to {}", show(min), show(max)),
+            ));
+        }
+        problems
+    }
+
+    pub(super) fn rules_input(&self, template: &Template) -> Result<Value, Vec<Problem>> {
+        let problems = self.wrong(template);
+        if problems.is_empty() {
+            self.input()
+        } else {
+            Err(problems)
+        }
+    }
+
     /// Build the input. Text that is no number is a problem of its field.
     pub(super) fn input(&self) -> Result<Value, Vec<Problem>> {
         let mut values = self.values.clone();
-        let mut problems = Vec::new();
+        let mut problems = self.identity_problems();
         parse(&mut values, "/values", &mut problems);
         if problems.is_empty() {
             Ok(json!({
                 "template": self.template,
                 "key": self.key.trim(),
                 "name": self.name.trim(),
-                "seed": self.seed,
+                "seed": self.seed.trim().parse::<u64>().ok(),
                 "values": values,
             }))
         } else {
@@ -369,6 +609,13 @@ fn parse(value: &mut Value, path: &str, problems: &mut Vec<Problem>) {
             }
         }
         Value::String(text) if !path.ends_with("/item") && !path.ends_with("/kind") => {
+            if let Some(unit) = Unit::at(path) {
+                match unit.parse(text) {
+                    Ok(n) => *value = json!(n),
+                    Err(message) => problems.push(Problem::new(path, message)),
+                }
+                return;
+            }
             let text = text.trim();
             let number = text.parse::<i64>().map(|n| json!(n)).ok().or_else(|| {
                 let number = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
@@ -409,6 +656,126 @@ mod tests {
                 },
             }),
         )
+    }
+
+    #[test]
+    fn game_settings_show_clocks_counts_and_strengths_in_separate_groups() {
+        let template: Template = serde_json::from_value(json!({
+            "template":"ghost-house", "title":"Ghost House", "summary":"",
+            "numbers":[
+                {"group":"strength","name":"health","label":"Health","min":2,"max":20},
+                {"group":"duration","name":"hide_seconds","label":"Hiding (seconds)","min":20,"max":120},
+                {"group":"count","name":"arrows","label":"Arrows","min":0,"max":5}
+            ],
+            "values":{"players":16, "numbers":{"health":8,"hide_seconds":45,"arrows":2}}
+        })).unwrap();
+        let mut form = Form::new(Some(&template));
+        let sections = form.sections(Some(&template));
+        let names: Vec<_> = sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(names, [BEFORE, "How long", "How many", "How strong"]);
+        form.key = "house".into();
+        assert_eq!(sections[0].fields[0].path, "/values/players");
+        let duration = &sections[1].fields[0];
+        assert_eq!(duration.value, "45 s");
+        assert_eq!(duration.hint.as_deref(), Some("20 s to 2 min"));
+        form.set(&duration.path, "1 min 0 s".into());
+        assert_eq!(
+            form.input().unwrap()["values"]["numbers"]["hide_seconds"],
+            60
+        );
+    }
+
+    #[test]
+    fn the_phases_of_a_round_add_up() {
+        let mut form = form();
+        assert_eq!(form.longest(), None);
+        form.values["numbers"] = json!({"hide_seconds":45,"hunt_minutes":6,"escape_seconds":120});
+        let about = |minutes| Some(format!("A round takes at most about {minutes} minutes."));
+        assert_eq!(form.longest(), about(9));
+        form.set("/values/numbers/hunt_minutes", "10 min".into());
+        assert_eq!(form.longest(), about(13));
+        form.set("/values/numbers/hunt_minutes", "ten".into());
+        assert_eq!(form.longest(), None);
+    }
+
+    #[test]
+    fn editing_another_rule_keeps_the_exact_saved_tick_count() {
+        let template: Template = serde_json::from_value(json!({
+            "template":"parkour","title":"Parkour","summary":"",
+            "numbers":[{"group":"phase","name":"time_limit","label":"Time on the course","min":200,"max":72000}],
+            "values":{"players":8,"numbers":{"time_limit":12001}}
+        })).unwrap();
+        let mut form = Form::new(Some(&template));
+        form.key = "steps".into();
+        let path = "/values/numbers/time_limit";
+        assert_eq!(form.text(path), "10 min 0.05 s");
+        assert_eq!(
+            template.fractional_times(&form),
+            ["Time on the course · 12001 ticks"]
+        );
+        form.set("/values/players", "6".into());
+        assert_eq!(form.input().unwrap().pointer(path), Some(&json!(12001)));
+        form.set(path, "4 min 10 s".into());
+        assert_eq!(form.input().unwrap().pointer(path), Some(&json!(5000)));
+        form.set(path, "1:01:00".into());
+        assert_eq!(form.rules_input(&template).unwrap_err()[0].path, path);
+        form.set(path, "61 min".into());
+        assert_eq!(
+            form.rules_input(&template).unwrap_err()[0].message,
+            "Choose 10 s to 60 min"
+        );
+        form.set(path, "2:".into());
+        assert_eq!(form.input().unwrap_err()[0].path, path);
+        assert_eq!(form.text(path), "2:");
+    }
+
+    #[test]
+    fn a_wrong_number_has_one_short_answer() {
+        let template: Template = serde_json::from_value(json!({
+            "template":"parkour","title":"Parkour","summary":"",
+            "numbers":[{"group":"count","name":"runs","label":"Runs per player","min":1,"max":10}],
+            "values":{"players":8,"numbers":{"runs":2}}
+        }))
+        .unwrap();
+        let mut form = Form::new(Some(&template));
+        form.key = "steps".into();
+        assert!(form.wrong(&template).is_empty());
+        let path = "/values/numbers/runs";
+        for text in ["23", "0", "2.5", "many", ""] {
+            form.set(path, text.into());
+            let wrong = form.wrong(&template);
+            assert_eq!(wrong.len(), 1, "{text}");
+            assert_eq!(wrong[0].path, path);
+            assert_eq!(wrong[0].message, "Choose 1 to 10");
+            assert!(form.rules_input(&template).is_err());
+        }
+        form.set("/values/players", "17".into());
+        assert_eq!(form.wrong(&template).len(), 2);
+        form.set(path, "10".into());
+        form.set("/values/players", "16".into());
+        assert!(form.rules_input(&template).is_ok());
+    }
+
+    #[test]
+    fn older_games_start_bright_and_light_is_saved_as_a_switch() {
+        let mut form = form();
+        assert!(!form.dynamic_light());
+        form.set_dynamic_light(true);
+        assert!(form.dynamic_light());
+        assert_eq!(form.input().unwrap()["values"]["dynamic_light"], true);
+        form.set_dynamic_light(false);
+        assert_eq!(form.input().unwrap()["values"]["dynamic_light"], false);
+    }
+
+    #[test]
+    fn kit_form_preserves_a_released_head_item() {
+        let mut form = form();
+        let id = "cnt_00000000000000000000000001";
+        form.set("/values/kits/red/0/item", id.into());
+        form.set("/values/kits/red/0/slot", "39".into());
+        let input = form.input().unwrap();
+        assert_eq!(input["values"]["kits"]["red"][0]["item"], id);
+        assert_eq!(input["values"]["kits"]["red"][0]["slot"], 39);
     }
 
     #[test]

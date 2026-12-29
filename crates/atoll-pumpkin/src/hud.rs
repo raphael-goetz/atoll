@@ -136,6 +136,8 @@ struct Viewer {
     scopes: BTreeMap<HudScopeId, (HudScope, Uuid)>,
     shown: BTreeMap<HudHandleId, Shown>,
     sent: Sent,
+    /// The game's short notice temporarily covers the ordinary HUD.
+    game_action: Option<Uuid>,
     next: u64,
 }
 
@@ -188,7 +190,9 @@ fn row(handle: &HudHandle) -> String {
 }
 
 fn send(player: &Player, packet: &impl pumpkin_protocol::ClientPacket) {
-    if let Some(java) = player.client.java() {
+    if crate::scenes::connected(player)
+        && let Some(java) = player.client.java()
+    {
         // A full queue closes the connection. Its leave event drops the viewer.
         let _ = java.try_send_packet(packet);
     }
@@ -204,7 +208,7 @@ impl HudContent {
             return self.direct_pack;
         };
         match crate::packs::current(server, viewer) {
-            Some(gate) => gate.base_usable(release),
+            Some(gate) => crate::packs::usable(&gate, release),
             None => self.direct_pack,
         }
     }
@@ -303,7 +307,7 @@ impl Viewer {
             (Some(_), None) => true,
             (None, None) => false,
         };
-        if due(&self.sent.action_bar) {
+        if self.game_action.is_none() && due(&self.sent.action_bar) {
             let line = action.clone().unwrap_or_else(empty);
             send(player, &CActionBar::new(&line));
             self.sent.action_bar = action.map(|line| (line, now));
@@ -420,6 +424,61 @@ impl Viewer {
     }
 }
 
+/// A temporary owner supplies the whole card under the connection's title guard.
+pub(crate) fn write_card(
+    player: &Player,
+    [fade_in, stay, fade_out]: [i32; 3],
+    title: &TextComponent,
+    subtitle: &TextComponent,
+) {
+    send(player, &CTitleAnimation::new(fade_in, stay, fade_out));
+    send(player, &CSubtitle::new(subtitle));
+    send(player, &CTitleText::new(title));
+}
+
+/// Keep HUD refreshes from overwriting the notice, then show the latest
+/// underlying line on expiry, including changes made while it was covered.
+pub(crate) fn game_action(huds: Option<&Huds>, player: &Player, owner: Uuid, text: Option<&str>) {
+    let id = player.gameprofile.id;
+    let mut viewers = huds.map(Huds::viewers);
+    if let Some(text) = text {
+        if let Some(viewers) = &mut viewers {
+            viewers.entry(id).or_default().game_action = Some(owner);
+        }
+        send(
+            player,
+            &CActionBar::new(&TextComponent::text(text.to_owned())),
+        );
+        return;
+    }
+    let connected = crate::scenes::connected(player);
+    let mut line = None;
+    if let Some(viewers) = &mut viewers
+        && let Some(viewer) = viewers.get_mut(&id)
+    {
+        // The HUD service might have been installed after the game wrote
+        // directly to this player. Leave any new owner's line alone.
+        if viewer.game_action.is_some_and(|active| active != owner)
+            || (viewer.game_action.is_none() && viewer.sent.action_bar.is_some())
+        {
+            return;
+        }
+        viewer.game_action = None;
+        if connected {
+            line = viewer
+                .top(&[HudSurface::Notice, HudSurface::ActionBar])
+                .map(|s| s.component.clone());
+        }
+        viewer.sent.action_bar = line.clone().map(|text| (text, Instant::now()));
+        if viewer.scopes.is_empty() && viewer.shown.is_empty() {
+            viewers.remove(&id);
+        }
+    }
+    if connected {
+        send(player, &CActionBar::new(&line.unwrap_or_else(empty)));
+    }
+}
+
 fn write_title(player: &Player, title: Option<&TextComponent>, subtitle: Option<&TextComponent>) {
     if title.is_none() && subtitle.is_none() {
         send(player, &CClearTitle::new(false));
@@ -436,12 +495,7 @@ fn write_title(player: &Player, title: Option<&TextComponent>, subtitle: Option<
 
 // Keep the same lock order as Viewer::flush. Read live HUD state instead
 // of replaying a snapshot which may have expired while the scene ran.
-pub(crate) fn restore_scene_title(
-    huds: Option<&Huds>,
-    player: &Player,
-    owner: Uuid,
-    keep_claim: bool,
-) {
+pub(crate) fn restore_title(huds: Option<&Huds>, player: &Player, owner: Uuid, keep_claim: bool) {
     let viewers = huds.map(Huds::viewers);
     let mut current = player
         .title_owner
@@ -452,6 +506,9 @@ pub(crate) fn restore_scene_title(
     }
     if !keep_claim {
         *current = None;
+    }
+    if !crate::scenes::connected(player) {
+        return;
     }
     send(player, &CClearTitle::new(true));
     if let Some(viewer) = viewers.as_ref().and_then(|v| v.get(&player.gameprofile.id))
@@ -476,6 +533,27 @@ fn remove_sidebar() -> CUpdateObjectives {
 }
 
 impl Huds {
+    /// Render a released title directly under the match's temporary title
+    /// claim. No persistent HUD handle can outlive that claim.
+    pub(crate) fn picture(&self, player: &Player, key: &str) -> Option<TextComponent> {
+        let content = self.snapshot();
+        let server = self.inner.server.upgrade()?;
+        if !content.has_pack(&server, PlayerId(player.gameprofile.id)) {
+            return None;
+        }
+        let key: atoll_content::Key = key.parse().ok()?;
+        let hud = content.registry.huds().find(|hud| hud.key == key)?;
+        if hud.hud.surface != HudSurface::Title || hud.hud.layers.is_empty() {
+            return None;
+        }
+        let locale = player.config.load().locale.replace('_', "-");
+        let image = content
+            .registry
+            .preview(hud.id, &locale, &Default::default())
+            .ok()?;
+        serde_json::from_value(image.component).ok()
+    }
+
     // Take only the immutable registry handle and its matching pack policy.
     // Delivery, including waiting for the viewer lock, owns no read guard.
     fn snapshot(&self) -> HudContent {
@@ -717,7 +795,10 @@ impl Huds {
         let now = Instant::now();
         let ids: Vec<_> = self.viewers().keys().copied().collect();
         for id in ids {
-            let Some(player) = server.get_player_by_uuid(id) else {
+            let Some(player) = server
+                .get_player_by_uuid(id)
+                .filter(|p| crate::scenes::connected(p))
+            else {
                 continue;
             };
             let mut viewers = self.viewers();
@@ -769,10 +850,10 @@ impl Huds {
     }
 }
 
-struct Hooks(Weak<Inner>);
+pub(crate) struct Hooks(Weak<Inner>);
 
 impl Hooks {
-    fn huds(&self) -> Option<Huds> {
+    pub(crate) fn huds(&self) -> Option<Huds> {
         self.0.upgrade().map(|inner| Huds { inner })
     }
 }
@@ -841,6 +922,9 @@ impl RunningEngine {
         }
         let manager = &self.server.plugin_manager;
         let hooks = Arc::new(Hooks(Arc::downgrade(&inner)));
+        if let Some(arena) = &self.arena {
+            arena.presentation.set_huds(Arc::clone(&hooks));
+        }
         manager.register_blocking::<PlayerLeaveEvent, _>(
             hooks.clone(),
             EventPriority::Lowest,

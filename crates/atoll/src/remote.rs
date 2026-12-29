@@ -396,6 +396,11 @@ impl Remote {
         input: &Value,
     ) -> Result<Value, ApiError> {
         let plan = client.plan(name, input).await?;
+        if name == "game.build.push" {
+            for warning in &plan.impact.warnings {
+                let _ = writeln!(io::stderr().lock(), "{warning}");
+            }
+        }
         if !plan.impact.approvals.is_empty() {
             // An upload in the input stays usable for the confirmed plan.
             let mut error = ApiError::new(
@@ -483,6 +488,7 @@ impl Remote {
         file: &std::path::Path,
         name: &str,
         category: Option<&str>,
+        recovered: bool,
     ) -> Result<Value, ApiError> {
         let file_name = file.file_name().and_then(|n| n.to_str());
         let receipt = self.send_file("world", file, file_name).await?;
@@ -490,12 +496,20 @@ impl Remote {
             let path = finding["path"].as_str().unwrap_or_default();
             let _ = writeln!(io::stderr().lock(), "Left out of the import: {path}");
         }
-        let job = self
-            .change(
-                "map.import",
-                &serde_json::json!({"name":name,"category":category,"upload":receipt["map_upload"]}),
-            )
-            .await?;
+        let mut input = serde_json::json!({
+            "name": name,
+            "category": category,
+            "upload": receipt["map_upload"],
+        });
+        if recovered {
+            // The rules of the old map are not in its files.
+            input["restricted"] = true.into();
+            let _ = writeln!(
+                io::stderr().lock(),
+                "Only you can open the recovered map until you share it with map.access.set, which needs the grant maps.release. Access rules, protected regions, starts, objectives, markers and undo history of the old map are missing."
+            );
+        }
+        let job = self.change("map.import", &input).await?;
         // The host's job worker verifies and publishes the world.
         for _ in 0..1200 {
             let state = self.client.read::<Value>("job.get", &job).await?.output;

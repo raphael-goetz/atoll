@@ -1,6 +1,6 @@
 # Custom items and the inventory hook
 
-This is the step 35A contract for CT-002, CT-003, CT-012, CT-022–024 and the
+This is the contract for CT-002, CT-003, CT-012, CT-022–024 and the
 item side of RT-019. The [registry](../../crates/atoll-content/src/items/registry.rs)
 is pure Rust. See the [item runtime](../architecture/items.md) for the engine
 implementation, its current limits and the managed delivery operations.

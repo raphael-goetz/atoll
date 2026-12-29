@@ -1,13 +1,20 @@
 //! Case operations: revision-pinned plans, exactly one concurrent claim and duty checks.
 #![cfg(test)]
 
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use atoll_chat::{Audience, Enforcement, Pipeline, Preference};
 use atoll_moderation::cases::{self, Filing, Reporter, Status};
 use atoll_ops::{
     AuditEvent, AuditSink, Authority, Call, Context, Mode, Plan, Principal, PrincipalKind,
-    Registry, WriteServices, audit::AuditRow,
+    RecentReads, Registry, WriteServices,
+    audit::{AuditRow, Outcome},
 };
 use atoll_store::{Storage, Store, WriteTx};
 use atoll_types::{
@@ -405,4 +412,238 @@ async fn linked_reports_preserve_delivered_sources_and_only_evidence_readers_see
         .unwrap();
     assert_eq!(filed["evidence"], "unavailable");
     assert_eq!(filed["case_id"], *case);
+}
+
+#[tokio::test]
+async fn inbox_filters_mine_and_orders_by_wait_before_limiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = Registry::standard().unwrap();
+    let network = NetworkId::generate();
+    let first = staff(&store, network, &["moderation.read"]);
+    let second = staff(&store, network, &["moderation.read"]);
+    let now = Timestamp::now();
+    let assigned = |owner: &Context, seconds| {
+        let actor = owner.principal.id.parse().unwrap();
+        let at = now.checked_sub(Duration::from_secs(seconds)).unwrap();
+        store
+            .write(|tx| {
+                let filed = cases::report(
+                    tx,
+                    network,
+                    Filing {
+                        statement: CaseId::generate(),
+                        reporter: Reporter::Player(PlayerRef::generate()),
+                        subject: PlayerRef::generate(),
+                        reason: "Chat".into(),
+                        evidence: vec![],
+                        at,
+                    },
+                )?;
+                cases::edit(
+                    tx,
+                    network,
+                    filed.case_id,
+                    1,
+                    actor,
+                    cases::Edit::Claim,
+                    now,
+                )?;
+                Ok(filed.case_id)
+            })
+            .unwrap()
+    };
+    let oldest = assigned(&second, 90);
+    let mine = assigned(&first, 60);
+    let newest = assigned(&second, 30);
+    let list = |input| Call {
+        input,
+        ..Call::default()
+    };
+    let name = "moderation.case.list";
+    for (input, expected) in [
+        (json!({"limit":1}), newest),
+        (json!({"limit":1,"oldest_first":true}), oldest),
+        (json!({"limit":1,"mine":true}), mine),
+        (
+            json!({"limit":1,"mine":true,"oldest_first":true,"status":"claimed"}),
+            mine,
+        ),
+    ] {
+        let result = registry
+            .dispatch(&first.fresh(), name, list(input))
+            .await
+            .unwrap();
+        assert_eq!(result.as_array().unwrap().len(), 1);
+        assert_eq!(result[0]["case"]["id"], json!(expected));
+    }
+    let empty = registry
+        .dispatch(
+            &first.fresh(),
+            name,
+            list(json!({"limit":10,"mine":true,"status":"open"})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(empty, json!([]));
+}
+
+#[tokio::test]
+async fn cases_of_one_person_are_found_behind_any_number_of_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = Registry::standard().unwrap();
+    let network = NetworkId::generate();
+    let reader = staff(&store, network, &["moderation.read"]);
+    let actor = reader.principal.id.parse().unwrap();
+    let person = PlayerRef::generate();
+    let now = Timestamp::now();
+    let open = |network, subject, seconds| {
+        let at = now.checked_sub(Duration::from_secs(seconds)).unwrap();
+        store
+            .write(|tx| {
+                Ok(cases::open(
+                    tx,
+                    network,
+                    actor,
+                    subject,
+                    "Chat".into(),
+                    &[],
+                    at,
+                )?)
+            })
+            .unwrap()
+            .case_id
+    };
+    let closed = open(network, person, 500);
+    store
+        .write(|tx| {
+            for (revision, edit) in [
+                (1, cases::Edit::Claim),
+                (
+                    2,
+                    cases::Edit::Resolve(cases::Resolution::NoAction, "Talked".into()),
+                ),
+            ] {
+                cases::edit(tx, network, closed, revision, actor, edit, now)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let waiting = open(network, person, 400);
+    open(NetworkId::generate(), person, 300);
+    for _ in 0..5 {
+        open(network, PlayerRef::generate(), 10);
+    }
+    let ids = async |input| {
+        let call = Call {
+            input,
+            ..Call::default()
+        };
+        let rows = registry
+            .dispatch(&reader.fresh(), "moderation.case.list", call)
+            .await
+            .unwrap();
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["case"]["id"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(json!({"limit":2, "subject":person})).await,
+        [json!(waiting), json!(closed)]
+    );
+    assert_eq!(
+        ids(json!({"limit":1, "subject":person, "status":"open"})).await,
+        [json!(waiting)]
+    );
+    assert!(
+        ids(json!({"limit":9, "subject":PlayerRef::generate()}))
+            .await
+            .is_empty()
+    );
+}
+
+#[derive(Default)]
+struct Rows(Arc<Mutex<Vec<AuditRow>>>);
+impl AuditSink for Rows {
+    fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+        Ok(())
+    }
+    fn access(&self, _: &mut WriteTx, row: AuditRow) -> Result<(), ApiError> {
+        self.0.lock().unwrap().push(row);
+        Ok(())
+    }
+}
+
+struct Revocable(Arc<AtomicBool>);
+impl Authority for Revocable {
+    fn check(&self, _: &Principal, _: &str, _: Option<&WriteTx>) -> Result<(), ApiError> {
+        if self.0.load(Ordering::SeqCst) {
+            return Err(ApiError::new(ErrorCode::Forbidden, "Role changed"));
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_repeated_read_is_checked_each_time_and_recorded_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = Registry::standard().unwrap();
+    let network = NetworkId::generate();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Arc::new(Mutex::new(vec![]));
+    let recent = Arc::new(RecentReads::default());
+    let reader = || {
+        let mut principal = Principal::new(AccountId::generate().to_string(), ["moderation.read"])
+            .authenticated(
+                PrincipalKind::Staff,
+                TokenId::generate(),
+                Revocable(revoked.clone()),
+            );
+        principal.scope = format!("network:{network}");
+        // Each request builds its own services, as the host does.
+        let services =
+            WriteServices::new(store.clone(), Rows(rows.clone())).with_recent_reads(recent.clone());
+        Context::new(principal).with_service(services)
+    };
+    let read = async |ctx: &Context, input: Value| {
+        let call = Call {
+            input,
+            ..Call::default()
+        };
+        registry
+            .dispatch(&ctx.fresh(), "moderation.case.list", call)
+            .await
+    };
+    let first = reader();
+    let any = json!({"limit":5});
+    for _ in 0..4 {
+        read(&first, any.clone()).await.unwrap();
+    }
+    assert_eq!(rows.lock().unwrap().len(), 1);
+    // Another subject and another session are other reads.
+    let one = json!({"limit":5, "subject":PlayerRef::generate()});
+    read(&first, one.clone()).await.unwrap();
+    read(&first, one).await.unwrap();
+    assert_eq!(rows.lock().unwrap().len(), 2);
+    read(&reader(), any.clone()).await.unwrap();
+    assert_eq!(rows.lock().unwrap().len(), 3);
+    // So is every other filter, also without a subject to name.
+    let closed = json!({"limit":5, "status":"resolved"});
+    read(&first, closed.clone()).await.unwrap();
+    read(&first, closed).await.unwrap();
+    assert_eq!(rows.lock().unwrap().len(), 4);
+
+    // A lost right refuses the next read, and each refusal is on record.
+    revoked.store(true, Ordering::SeqCst);
+    for _ in 0..2 {
+        let error = read(&first, any.clone()).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden);
+    }
+    let seen = rows.lock().unwrap();
+    assert_eq!(seen.len(), 6);
+    assert!(seen[4..].iter().all(|row| row.outcome == Outcome::Denied));
 }

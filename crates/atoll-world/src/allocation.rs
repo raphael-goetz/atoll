@@ -1,7 +1,7 @@
 //! Concrete allocation pins and the trusted runtime boundary. A channel is
 //! consulted once per lifetime. Neither polling nor recovery follows it again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use atoll_store::{BlobId, ReadTransaction, Storage, Table, WriteTransaction, WriteTx};
 use atoll_types::InstanceId;
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CandidateKey, MapAction, MapId, MapMetadata, MapRelease, MapReleaseId, MapStore, Result,
-    WorldError, invalid, release,
+    WorldError, catalog, invalid, release,
 };
 
 /// An immutable release or a channel resolved at allocation.
@@ -60,6 +60,8 @@ pub struct ReleaseRuntime {
     pub registry: Option<BlobId>,
 }
 
+type ChannelHeads = BTreeMap<MapId, BTreeMap<String, (u64, MapReleaseId)>>;
+
 /// Trusted selection, serializable for plan inspection but never decoded from a request.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 pub struct ResolvedMap {
@@ -79,6 +81,54 @@ pub struct ResolvedMap {
     pub channel: Option<(String, u64)>,
     #[serde(skip)]
     scope: String,
+    /// Every channel consulted, including those that did not fit at the time.
+    #[serde(skip)]
+    heads: ChannelHeads,
+    /// Proof binding the exact reviewed source to its private lighting copy.
+    #[serde(skip)]
+    lighting: Option<(BlobId, BlobId)>,
+}
+
+impl ResolvedMap {
+    /// The digest sent to the server. A lobby with missing or stale light
+    /// receives a derived snapshot. Its publication still names `revision`.
+    pub fn delivery_revision(&self) -> BlobId {
+        self.lighting
+            .map_or(self.revision, |(_, delivery)| delivery)
+    }
+
+    /// Fence a prepared selection against concurrent channel moves. A change
+    /// to any candidate can change the smallest fitting map. On conflict the
+    /// caller must select again on a fresh snapshot, outside the writer.
+    pub fn recheck(&self, tx: &impl ReadTransaction) -> Result<()> {
+        let release = release::release(tx, &self.scope, self.map, self.release)?;
+        if release.candidate.revision != self.revision
+            || self
+                .lighting
+                .is_some_and(|(source, _)| source != self.revision)
+        {
+            return Err(WorldError::Conflict);
+        }
+        if let Some((name, generation)) = &self.channel
+            && self.heads.get(&self.map).and_then(|heads| heads.get(name))
+                != Some(&(*generation, self.release))
+        {
+            return Err(WorldError::Conflict);
+        }
+        for (&map, channels) in &self.heads {
+            let index = release::index(tx, &self.scope, map)?;
+            for (name, &(generation, release)) in channels {
+                if !index
+                    .channels
+                    .get(name)
+                    .is_some_and(|head| head.generation == generation && head.release == release)
+                {
+                    return Err(WorldError::Conflict);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 impl MapSource {
@@ -148,6 +198,17 @@ pub struct InstancePin {
     pub ready: bool,
     #[schemars(skip)]
     scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    reviewed: Option<BlobId>,
+}
+
+impl InstancePin {
+    /// The publication is the durable root. A private lighting copy can
+    /// always be reconstructed from it, even after a process restart.
+    pub fn source(&self) -> BlobId {
+        self.reviewed.unwrap_or(self.revision)
+    }
 }
 
 type Lifetime = (InstanceId, u64);
@@ -162,7 +223,7 @@ pub(crate) fn roots(tx: &impl ReadTransaction) -> Result<Vec<BlobId>> {
                 tx.get(INSTANCES, &key)?
                     .ok_or(WorldError::Conflict)?
                     .value
-                    .revision,
+                    .source(),
             );
         }
     }
@@ -255,6 +316,44 @@ impl MapRuntime for MemoryRuntime {
 }
 
 impl MapStore {
+    // Read the same pinned TOML and use the same size limit as the node.
+    // Parse only the settings involved in selection. Diagnostics must never
+    // include an offending line from a server configuration.
+    fn lobby_diameter(&self, configuration: BlobId) -> Result<u32> {
+        #[derive(Deserialize)]
+        struct Config {
+            server: Server,
+        }
+        #[derive(Deserialize)]
+        struct Server {
+            #[serde(default)]
+            lobby: Lobby,
+        }
+        #[derive(Default, Deserialize)]
+        struct Lobby {
+            border_diameter: Option<u32>,
+        }
+        let bytes = self
+            .store
+            .blobs()
+            .clone()
+            .with_max_bytes(1 << 20)
+            .get(configuration)?;
+        let malformed = || {
+            invalid(
+                "manifest.configuration",
+                "choose a server configuration with a valid lobby border",
+            )
+        };
+        let text = std::str::from_utf8(&bytes).map_err(|_| malformed())?;
+        let config: Config = toml::from_str(text).map_err(|_| malformed())?;
+        Ok(config
+            .server
+            .lobby
+            .border_diameter
+            .unwrap_or(atoll_types::play::LobbyBorder::DEFAULT_DIAMETER))
+    }
+
     /// Pick the smallest sufficient world, then break ties by stable IDs.
     /// Full graph verification belongs to [Self::prepare_instance], off the writer.
     pub fn resolve_map(
@@ -265,6 +364,61 @@ impl MapStore {
         roster: &Roster,
         runtime: ReleaseRuntime,
     ) -> Result<ResolvedMap> {
+        self.resolve_checked(tx, scope, sources, roster, runtime, |_| Ok(()))
+    }
+
+    /// Select a world for delivery to a managed arena or development server.
+    /// A smaller variant that cannot be delivered must not hide a playable one.
+    pub fn resolve_arena(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: &str,
+        sources: &[MapSource],
+        roster: &Roster,
+        runtime: ReleaseRuntime,
+    ) -> Result<ResolvedMap> {
+        self.resolve_checked(tx, scope, sources, roster, runtime, |selection| {
+            self.check_arena_delivery(selection.revision)
+        })
+    }
+
+    /// Resolve a static lobby against the same publication, roster and
+    /// runtime checks as an arena. Skip variants whose starts do not fit
+    /// the pinned server configuration or whose lighting cannot be baked.
+    /// A writer may only consume light already prepared by a reader.
+    pub fn resolve_lobby(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: &str,
+        sources: &[MapSource],
+        roster: &Roster,
+        runtime: ReleaseRuntime,
+        configuration: BlobId,
+    ) -> Result<ResolvedMap> {
+        let diameter = self.lobby_diameter(configuration)?;
+        self.resolve_checked(tx, scope, sources, roster, runtime, |selection| {
+            let source = selection.revision;
+            let metadata = self.metadata(source)?;
+            crate::lobby_time(&metadata.fields)?;
+            metadata.check_lobby_starts(diameter)?;
+            self.check_arena_delivery(source)?;
+            let delivery = self.lobby_revision(source, tx.is_writer())?;
+            if source != delivery {
+                selection.lighting = Some((source, delivery));
+            }
+            Ok(())
+        })
+    }
+
+    fn resolve_checked(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: &str,
+        sources: &[MapSource],
+        roster: &Roster,
+        runtime: ReleaseRuntime,
+        check: impl Fn(&mut ResolvedMap) -> Result<()>,
+    ) -> Result<ResolvedMap> {
         if roster.players == 0
             || !roster.teams.is_empty()
                 && roster.teams.values().map(|n| u64::from(*n)).sum::<u64>()
@@ -272,9 +426,37 @@ impl MapStore {
         {
             return Err(invalid("roster", "invalid player or team count"));
         }
+        // A damaged variant must not keep another one from starting. A cold
+        // cache says nothing about the variant. Retry outside the writer
+        // instead of silently assigning a different world.
+        let skip = |choice: &MapSource, release: MapReleaseId, error: WorldError| {
+            let map = choice.map;
+            let reason = match error {
+                WorldError::Store(_) | WorldError::LightingRequired => return Err(error),
+                WorldError::Invalid { reason, .. } => reason,
+                _ => "stored data is missing or damaged",
+            };
+            tracing::warn!(%map, %release, %error, "skipped a map variant that cannot start");
+            Ok(WorldError::Undeliverable {
+                map: catalog::record(tx, scope, map)?.value.name,
+                variant: match &choice.selector {
+                    MapSelector::Release(id) => format!("release {id}"),
+                    MapSelector::Channel(name) => format!("channel \"{name}\", release {release}"),
+                },
+                reason,
+            })
+        };
+        let mut refusal = None;
         let mut choices = Vec::new();
+        let mut heads = ChannelHeads::new();
         for source in sources {
             let (record, channel) = source.resolve(tx, scope)?;
+            if let Some((name, generation)) = &channel {
+                heads
+                    .entry(source.map)
+                    .or_default()
+                    .insert(name.clone(), (*generation, record.id));
+            }
             let profile = &record.profile.profile;
             let deps = &profile.target.dependencies;
             if profile.runtime_digest != runtime.runtime_digest
@@ -285,14 +467,25 @@ impl MapStore {
                 continue;
             }
             let revision = record.candidate.revision;
-            let capabilities = self.manifest(revision)?.dependencies.capabilities;
+            let documents = self
+                .manifest(revision)
+                .and_then(|manifest| Ok((manifest, self.metadata(revision)?)));
+            let (manifest, metadata) = match documents {
+                Ok(documents) => documents,
+                Err(error) => {
+                    let error = skip(source, record.id, error)?;
+                    refusal.get_or_insert(error);
+                    continue;
+                }
+            };
+            let capabilities = manifest.dependencies.capabilities;
             if !capabilities.is_subset(&roster.capabilities) {
                 continue;
             }
-            let metadata = self.metadata(revision)?;
             if roster.fits(&metadata) && profile.check_metadata(&metadata).is_ok() {
                 choices.push((
                     metadata.players.max,
+                    source,
                     ResolvedMap {
                         scope: scope.into(),
                         map: source.map,
@@ -301,20 +494,37 @@ impl MapStore {
                         capabilities,
                         registry: deps.registry,
                         channel,
+                        heads: ChannelHeads::new(),
+                        lighting: None,
                     },
                 ));
             }
         }
-        choices
-            .into_iter()
-            .min_by_key(|(max, choice)| (*max, choice.map, choice.release, choice.channel.clone()))
-            .map(|(_, choice)| choice)
-            .ok_or_else(|| {
-                invalid(
-                    "sources",
-                    "no released variant fits the roster, team layout, spawn capacity and runtime",
-                )
-            })
+        choices.sort_by_key(|(max, _, choice)| {
+            (*max, choice.map, choice.release, choice.channel.clone())
+        });
+        let mut tried = HashSet::new();
+        for (_, source, mut choice) in choices {
+            if !tried.insert(choice.revision) {
+                continue;
+            }
+            match check(&mut choice) {
+                Ok(()) => {
+                    choice.heads = heads;
+                    return Ok(choice);
+                }
+                Err(error) => {
+                    let error = skip(source, choice.release, error)?;
+                    refusal.get_or_insert(error);
+                }
+            }
+        }
+        Err(refusal.unwrap_or_else(|| {
+            invalid(
+                "sources",
+                "no released variant fits the roster, team layout, spawn capacity and runtime",
+            )
+        }))
     }
 
     /// Reserve a single generation in the same writer as the assignment.
@@ -334,22 +544,12 @@ impl MapStore {
         lifetimes: &[(InstanceId, u64)],
         resolved: &ResolvedMap,
     ) -> Result<()> {
-        let release = release::release(tx, &resolved.scope, resolved.map, resolved.release)?;
-        if release.candidate.revision != resolved.revision {
-            return Err(WorldError::Conflict);
-        }
-        if let Some((name, generation)) = &resolved.channel {
-            let index = release::index(tx, &resolved.scope, resolved.map)?;
-            if !index.channels.get(name).is_some_and(|head| {
-                head.generation == *generation && head.release == resolved.release
-            }) {
-                return Err(WorldError::Conflict);
-            }
-        }
+        resolved.recheck(tx)?;
         let pin = InstancePin {
             map: resolved.map,
             release: resolved.release,
-            revision: resolved.revision,
+            revision: resolved.delivery_revision(),
+            reviewed: resolved.lighting.map(|(source, _)| source),
             capabilities: resolved.capabilities.clone(),
             ready: false,
             scope: resolved.scope.clone(),
@@ -391,7 +591,7 @@ impl MapStore {
         profile: &crate::ValidationProfile,
         runtime: &mut impl MapRuntime,
     ) -> Result<()> {
-        self.validate_release(revision, profile)?;
+        self.validate_published(revision, profile)?;
         let metadata = self.metadata(revision)?;
         let spawns = metadata.spawns.clone();
         runtime.restore(PrivateWorld {
@@ -410,16 +610,16 @@ impl MapStore {
         instance: InstanceId,
         generation: u64,
         revision: BlobId,
-    ) -> Result<crate::ValidationProfile> {
+    ) -> Result<(BlobId, crate::ValidationProfile)> {
         let (pin, record) = self.store.read(|tx| {
             let pin = Self::instance_pin(tx, instance, generation)?.ok_or(WorldError::NotFound)?;
             let record = release::release(tx, &pin.scope, pin.map, pin.release)?;
             Ok((pin, record))
         })?;
-        if pin.revision != revision || record.candidate.revision != revision {
+        if pin.revision != revision || record.candidate.revision != pin.source() {
             return Err(WorldError::Conflict);
         }
-        Ok(record.profile.profile)
+        Ok((pin.source(), record.profile.profile))
     }
 
     /// Commit authenticated remote preparation in the same transaction as
@@ -457,10 +657,18 @@ impl MapStore {
             let record = release::release(tx, &pin.scope, pin.map, pin.release)?;
             Ok((row, record))
         })?;
-        if row.value.ready || row.value.revision != release.candidate.revision {
+        if row.value.ready || row.value.source() != release.candidate.revision {
             return Err(WorldError::Conflict);
         }
-        self.restore(row.value.revision, &release.profile.profile, runtime)?;
+        let mut restore = || self.restore(row.value.revision, &release.profile.profile, runtime);
+        if let Some(source) = row.value.reviewed {
+            // A local runtime exports by digest from the store itself. Stage
+            // its derived objects after checking the publication off the writer.
+            self.validate_published(source, &release.profile.profile)?;
+            self.with_lobby_copy(source, row.value.revision, restore)?;
+        } else {
+            restore()?;
+        }
         row.value.ready = true;
         self.store.write(|tx| {
             tx.put(INSTANCES, &key, &row.value, Some(row.version))?;

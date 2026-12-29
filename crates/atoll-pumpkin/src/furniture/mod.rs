@@ -204,6 +204,8 @@ pub enum FurnitureStage {
 pub struct FurnitureUse {
     /// Who clicked.
     pub player: PlayerId,
+    /// The managed visit that used the piece, when present.
+    pub arrival: Option<atoll_types::players::SessionEpoch>,
     /// Which piece.
     pub piece: Uuid,
     /// Its kind.
@@ -241,6 +243,8 @@ enum Refusal {
     Build,
     #[error("You may not place this.")]
     Permission,
+    #[error("Update this map's pack before placing this furniture.")]
+    MissingRule,
     #[error("There is not enough room.")]
     Room,
     #[error("That is too far away.")]
@@ -447,6 +451,7 @@ enum Step {
 }
 
 pub(crate) struct FurnitureRuntime {
+    visits: Arc<crate::transport::Visits>,
     content: Mutex<Arc<FurnitureContent>>,
     /// Kind by the item that places it.
     by_item: HashMap<ContentId, ContentId>,
@@ -756,7 +761,7 @@ impl FurnitureRuntime {
     /// Whether a saved player paid for this change. `None` if the player's file
     /// cannot be read, which says neither.
     fn paid(server: &Server, player: Uuid, change: &str) -> Option<bool> {
-        match server.player_data_storage.read_data(&player) {
+        match server.player_data_storage.load_data(&player) {
             Ok(data) => Some(
                 data.as_ref()
                     .and_then(|data| data.get_compound("data"))
@@ -965,6 +970,11 @@ impl FurnitureRuntime {
         let definition = *self.by_item.get(&order.item).ok_or(Refusal::Kind)?;
         let content = self.content();
         let kind = content.kinds.get(&definition).ok_or(Refusal::Kind)?;
+        // Build reads packed shapes. Older packs do not say whether this
+        // piece was restricted. They can still show existing pieces.
+        if kind.shape.item.is_some() && kind.shape.permission.is_none() {
+            return Err(Refusal::MissingRule);
+        }
         if let Some(node) = &kind.permission
             && !server.permission_manager.has_permission(
                 &player.gameprofile.id,
@@ -1643,6 +1653,7 @@ impl FurnitureRuntime {
             runtime.sit(player, &piece, ray[1])?;
             (runtime.listener)(&FurnitureUse {
                 player: PlayerId(player.gameprofile.id),
+                arrival: runtime.visits.arrival(player),
                 piece: piece.id,
                 definition: piece.definition,
             });
@@ -1855,6 +1866,7 @@ impl RunningEngine {
             .map(|(id, kind)| (kind.item, *id))
             .collect();
         let runtime = Arc::new(FurnitureRuntime {
+            visits: Arc::clone(&self.visits),
             content: Mutex::new(Arc::new(content)),
             by_item,
             items: Arc::clone(&self.items),

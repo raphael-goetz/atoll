@@ -3,7 +3,7 @@ pub mod predicate;
 pub mod trigger;
 mod visibility_evaluator;
 
-use crate::data::advancement_data::AdvancementManager;
+use crate::data::advancement_data::{AdvancementManager, replace_file};
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use indexmap::IndexMap;
@@ -450,6 +450,7 @@ impl PlayerAdvancement {
 
     /// Saves the player's advancement progress to disk as JSON.
     pub async fn save(&self) -> Result<(), AdvancementDataError> {
+        let _writes = self.manager.writes.lock().await;
         let Some(json) = self.serialize_for_save()? else {
             return Ok(());
         };
@@ -460,7 +461,7 @@ impl PlayerAdvancement {
             error!("Failed to create player advancement directory : {e}");
             return Err(AdvancementDataError::Io(e));
         }
-        tokio::fs::write(&self.path, json)
+        replace_file(&self.path, json)
             .await
             .map_err(AdvancementDataError::Io)?;
         Ok(())
@@ -475,9 +476,13 @@ impl PlayerAdvancement {
 
         // Don't replace data we couldn't read or understand.
         self.load_failed = true;
+        self.active_listeners.clear();
         let json = match read(&self.path) {
             Ok(json) => json,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // A link to a missing file is a failed read: a save would replace the link.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound && !self.path.is_symlink() =>
+            {
                 self.load_failed = false;
                 self.unloaded_progress.clear();
                 self.register_all_listeners();
@@ -622,7 +627,9 @@ impl PlayerAdvancement {
         criterion: &str,
     ) -> AdvancementAward {
         let mut result = AdvancementAward::default();
-        if !self.manager.enabled {
+        // Progress that is not loaded is not saved either. Its rewards would come again
+        // with every login.
+        if !self.manager.enabled || self.load_failed {
             return result;
         }
         let (granted, now_done) = {
@@ -886,7 +893,7 @@ mod tests {
         std::fs::write(&pa.path, &unreadable).unwrap();
 
         assert!(matches!(pa.load(), Err(AdvancementDataError::Json(_))));
-        assert!(pa.award(Advancement::STORY_ROOT, "crafting_table").awarded);
+        assert!(!pa.award(Advancement::STORY_ROOT, "crafting_table").awarded);
         pa.save().await.unwrap();
 
         assert_eq!(std::fs::read(&pa.path).unwrap(), unreadable.as_bytes());

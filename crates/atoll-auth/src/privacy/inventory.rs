@@ -16,6 +16,7 @@ use super::Registry;
 const OTHER: &str = "
     __atoll.catalog __atoll.meta __atoll.migrations __atoll.outbox
     auth.audit_head auth.audit_pruned auth.audit_pruned_through
+    auth.audit_changes auth.audit_changes_from
     auth.roles auth.role_names auth.agent_policy
     privacy.policy privacy.next_sweep privacy.holds privacy.erasure_sequence
     privacy.restore_review_until backup.review_pending
@@ -26,13 +27,16 @@ const OTHER: &str = "
     social.head moderation.head moderation.compaction
     moderation.edge.progress moderation.subject_count
 
+    network.access proxy.door
     control.admission_directory control.desired control.follow_retries
     control.health control.health_cursor control.health_latest control.health_partial control.idle
+    control.lobby_maps control.lobby_settings
     control.map_bindings control.menu_operations control.networks control.observed
     control.queue_settings control.reservation_limits control.routing_head
     control.routing_revisions control.scale_demand control.scale_events
     control.seat_edge_seen control.secret_versions control.seat_losses control.seat_receipt_cursor
-    control.seat_receipt_log control.seat_receipts control.transitions up.followed_lobbies
+    control.seat_receipt_log control.seat_receipts control.transitions
+    up.followed_lobbies up.local_resources up.local_ports
 
     assets.index
     import.octopus.latest import.octopus.owners import.octopus.reports
@@ -45,7 +49,7 @@ const OTHER: &str = "
     kraken.schemas kraken.search_version
     packs.archives packs.builds packs.index packs.scopes
     mapgen.cache mapgen.observed mapgen.vanilla_clients
-    ops.games ops.map_builds ops.map_render_roots uploads.staged_worlds
+    ops.games ops.lobby_drafts ops.lobby_worlds ops.map_builds ops.map_preview_attempts ops.map_render_roots uploads.staged_worlds
     world.active_instances world.by_scope world.closing world.collection_epoch
     world.instance_pins world.maps world.retained world.scopes
     world.upload_batches world.upload_checks world.uploads world.writers
@@ -64,7 +68,7 @@ const WRITERS: &[(&str, usize, &str)] = &[
     ("atoll/src/session.rs", 3, "local login"),
     ("atoll/src/up/seed.rs", 1, "bootstrap"),
     ("atoll/src/up/status.rs", 1, "health"),
-    ("atoll-build/src/journal.rs", 3, "edits"),
+    ("atoll-build/src/journal.rs", 5, "edits"),
     (
         "atoll-content/src/rich_text/metrics/measure.rs",
         2,
@@ -73,7 +77,7 @@ const WRITERS: &[(&str, usize, &str)] = &[
     ("atoll-control/src/server_privacy.rs", 3, "world"),
     ("atoll-node/src/access.rs", 2, "console"),
     ("atoll-node/src/artifacts.rs", 2, "instance configuration"),
-    ("atoll-node/src/content.rs", 1, "published content"),
+    ("atoll-node/src/content.rs", 3, "published content"),
     ("atoll-node/src/game_reload.rs", 1, "verified game build"),
     ("atoll-node/src/live.rs", 1, "world"),
     ("atoll-node/src/local.rs", 4, "instance leases"),
@@ -116,6 +120,8 @@ const WRITERS: &[(&str, usize, &str)] = &[
         2,
         "benchmark",
     ),
+    // Saves a draft through an operation. The browser writes no file.
+    ("atoll-studio/src/kraken/editor.rs", 1, "draft operations"),
     ("atoll-testkit/src/bin/atoll-bench/procs.rs", 1, "benchmark"),
     ("atoll-world/src/archive.rs", 1, "map import"),
     ("atoll-world/src/player_files.rs", 4, "world"),
@@ -128,8 +134,13 @@ const WRITERS: &[(&str, usize, &str)] = &[
 // Include shared filename constants even when their writer lives in the
 // engine. Content names, templates and read-only compatibility inputs are
 // listed explicitly to keep new formats visible.
+//
+// The two recovery keys are downloads which the browser of an owner makes. The
+// host never receives them. {name}-{n} is a free folder that the setup of
+// backups suggests; the encrypted copies in it follow the rules of `backup`.
 const KINDS: &str = "
     atoll.redb backup.key atoll-backup.json assistant.key identity.key
+    atoll-recovery.key atoll-recovery-{mark}.key {name}-{n}
     .backup-erasures.key erasures.json erasures.pending
     secrets.key webhook-urls.key webhooks.key forwarding.secret sessions.json
     atoll.toml node.toml proxy.toml pumpkin.toml capacity.toml lobby.toml
@@ -141,6 +152,7 @@ const KINDS: &str = "
     level.dat chunk_tickets.dat forced_chunks.dat {prefix}level.dat
     {stem}.mca c.{x}.{z}.mcc r.{x}.{z}.pump entities edit.json cursor.json arena-map.json
     content.json manifest.json registry.json game.json job.json crate.json
+    assets.json entries.json titles.json lobby.json
     data.json README.txt Thumbs.db ehthumbs.db default.json materials.json
     sounds.json furniture-v1-{page}.json ascii_columns.json unicode_columns.bin unifont.json
     results.jsonl {digest}.json {name}.log profile-{scenario}-{bots}-{}.{extension}
@@ -155,14 +167,14 @@ const KINDS: &str = "
     results refused clicks sanctions db store tmp dev lobby
     proxy.prom cpu.max memory.max .rustc_info.json README.md summary.md
     atoll-proxy atoll-server crates docs game-guests src target release
-    game.wasm test_game.wasm test_game_next.wasm examples completions
+    player-data.zip game.wasm test_game.wasm test_game_next.wasm legacy.wasm play.wasm examples completions
     upload offline .atoll-privacy privacy-nodes
     arena.json space.json new.toml unifont.hex
-    base published capture.wasm skirmish.wasm parkour.wasm ring.wasm
+    picture.json base published capture.wasm skirmish.wasm parkour.wasm ring.wasm
     {number}.batch {batches}.batch {}.batch {id}.0 {id}.{} {name}.1 {name}.base
-    {name}.prom {name}.{extension} {name}-data .tmp-retired-{id}
+    {name}.prom {name}.{extension} {name}-data .tmp-retired-{id} .tmp-atoll-map
     rollout-checkpoint rollout-checkpoint.json {prefix}{digest}
-    kraken-live-v1 reload.json game-reload.wasm game-reload.json dev.json isolation_failed
+    kraken-live-v1 previous reload.json game-reload.wasm game-reload.json dev.json isolation_failed
     atoll-edit restored PENDING .backup-restore-incomplete
     atoll-{}-{} closed-{} probe-{} {scenario}-{bots}
     {scenario}-{label} atoll floor home host index.html studio server-data
@@ -181,18 +193,21 @@ fn production(text: &str) -> String {
     // Match the workspace's rustfmt layout. Skip test modules, including
     // feature-gated ones, without discarding production items after them.
     let mut in_tests = false;
+    let mut test_only = false;
     let mut code = String::new();
     for line in text.lines() {
         if in_tests {
             in_tests = line != "}";
         } else if matches!(line, "mod tests {" | "pub(crate) mod tests {")
             || line.ends_with("_tests {") && line.starts_with("mod ")
+            || test_only && line.starts_with("pub(crate) mod ") && line.ends_with(" {")
         {
             in_tests = true;
         } else if !line.trim_start().starts_with("//") {
             code.push_str(line);
             code.push('\n');
         }
+        test_only = line == "#[cfg(test)]";
     }
     code
 }
@@ -253,7 +268,7 @@ impl Found {
             if let Some(literal) = arg.strip_prefix("format!(").unwrap_or(arg).strip_prefix('"')
                 && let Some((path, _)) = literal.split_once('"')
                 // Separators in calls to slice::join.
-                && !matches!(path, "or" | "%20" | "\\n" | "\\0")
+                && !matches!(path, "and" | "or" | "%20" | "\\n" | "\\0")
                 && let Some(name) = Path::new(path).file_name().and_then(|s| s.to_str())
                 && name.bytes().any(|b| b.is_ascii_alphanumeric())
             {
@@ -290,7 +305,11 @@ impl Found {
         for entry in fs::read_dir(path).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_str().unwrap();
-            if name == "tests" || name == "tests.rs" || name.ends_with("_tests.rs") {
+            if name == "tests"
+                || name == "tests.rs"
+                || name.ends_with("_tests")
+                || name.ends_with("_tests.rs")
+            {
                 continue;
             }
             if path.is_symlink() {
@@ -317,7 +336,16 @@ fn storage_declarations_and_file_kinds_have_a_reviewed_owner() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut found = Found::default();
     for entry in fs::read_dir(root).unwrap() {
-        let src = entry.unwrap().path().join("src");
+        let member = entry.unwrap().path();
+        // Like xtask, a developer runs this one to write the project's own
+        // page. Nothing it is built from can open the data of a network.
+        if member.ends_with("atoll-site") {
+            let manifest = fs::read_to_string(member.join("Cargo.toml")).unwrap();
+            let ours = manifest.lines().filter(|line| line.starts_with("atoll-"));
+            assert_eq!(ours.collect::<Vec<_>>(), ["atoll-ui.workspace = true"]);
+            continue;
+        }
+        let src = member.join("src");
         if src.is_dir() {
             found.walk(root, &src);
         }
@@ -353,6 +381,28 @@ fn storage_declarations_and_file_kinds_have_a_reviewed_owner() {
         found.kinds,
         found.writers
     );
+}
+
+#[test]
+fn shared_test_fixtures_do_not_register_temporary_world_paths() {
+    let fixture = r#"pub(crate) mod fixture {
+    fn setup(root: &Path) {
+        fs::write(root.join("partial"), []).unwrap();
+    }
+}
+fn save(root: &Path) {
+    fs::write(root.join("world"), []).unwrap();
+}"#;
+    let mut found = Found::default();
+    found.scan("lighting.rs", &format!("#[cfg(test)]\n{fixture}"));
+    assert_eq!(found.writers["lighting.rs"], 1);
+    assert!(found.kinds.contains("world"));
+    assert!(!found.kinds.contains("partial"));
+
+    // The same module in a production build must still be inspected.
+    found.scan("published.rs", fixture);
+    assert_eq!(found.writers["published.rs"], 2);
+    assert!(found.kinds.contains("partial"));
 }
 
 #[test]

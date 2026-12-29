@@ -1,8 +1,10 @@
 # Moderation integrations: Discord, account linking and AI moderation assist
 
-This page covers step 88 (Discord and webhooks) and step 89 (AI moderation
-assist), plus the support and player dashboards of step 90. Delivery itself
-is the [webhook worker](webhooks.md); cases are described in [cases.md](cases.md).
+This page covers Discord and webhooks, the AI moderation assist and the figures
+about support and players. Delivery itself is the
+[webhook worker](webhooks.md); cases are described in [cases.md](cases.md).
+[Get notifications in Discord](../guide/notifications.md) has the steps in
+Studio.
 
 ## Moderation events
 
@@ -56,8 +58,8 @@ error.
 When all attempts fail, the delivery is marked `failed`, an audit row and an
 outbox fact `webhook.delivery.failed` are written, and the case stays as it was.
 Studio lists the destinations with their state and the last failed deliveries
-under **Integrations** (`/settings/integrations`), from `webhook.list` and
-`webhook.history`.
+under **Settings**, **Connections**, **Discord and webhooks**
+(`/settings/integrations`), from `webhook.list` and `webhook.history`.
 
 ## Linking a Minecraft player to Discord
 
@@ -89,8 +91,8 @@ has no command for it.
 
 Whoever controls the Discord application, or can change the saved key, can
 assert any Discord account. `discord.configure` therefore needs a signed-in
-staff session that holds the grant `discord.manage`, to plan and to apply. The
-grant cannot be delegated: API tokens, agents and characters that act for a staff
+staff session that holds the grant `discord.manage`, to plan and to apply.
+`discord.get` shows the path of the endpoint. The grant cannot be delegated: API tokens, agents and characters that act for a staff
 account never have it. An installed verifier for other providers cannot assert a
 Discord account.
 
@@ -122,7 +124,7 @@ that, so the time does not tell a used code from one that never existed.
 
 Atoll never trusts forwarding headers. Behind a reverse proxy all requests share
 the proxy's address and so one budget, which unsigned requests can use up. Set a
-[limit per client at the proxy](../guide/discord.md#before-you-start). At most
+[limit per client at the proxy](../guide/discord.md#limit-requests). At most
 16,384 sources are counted at a time; while the table is full, new sources share
 one budget.
 
@@ -160,7 +162,7 @@ Turning Discord linking off or changing the key keeps existing links.
 the Discord account ID from whoever held `discord.link`. They are removed. No
 installation could use them: a code needed a player's web session, and no route
 creates one. The upgrade deletes what that flow stored, see
-[the upgrade guide](../guide/upgrades.md#before-the-upgrade-discord-links-are-dropped).
+[the upgrade guide](../guide/release-notes.md#players-link-discord-again).
 The built-in role `integration.discord` still exists, so assignments stay
 valid, but it only holds the grants every role has.
 
@@ -336,14 +338,19 @@ A case keeps its 16 most recent failed attempts. They hold no case or answer tex
 
 | Route | Operation | Shows |
 | --- | --- | --- |
-| `/support` | `moderation.support.summary` (`moderation.read`) | Open, claimed and resolved cases, high priority, oldest and median unresolved age, median time to resolve, outcomes, pending appeals and appeal outcomes. With `case=…` also the case's assist panel. Also open conversations, longest wait, first reply and resolution times of [live support](../guide/support.md), read from counters. |
-| `/players` | `player.summary` (`players.read`) | Online now, active and sessions in 24 hours, known players, session starts per hour. |
+| `/support` | `moderation.support.summary` (`moderation.read`) | Open, claimed and resolved cases, high priority, oldest and median unresolved age, median time to resolve, outcomes, pending appeals and appeal outcomes. With `case=…` also the case's assist panel. Also open conversations, longest wait, first reply and resolution times of [support conversations](support.md), read from counters. |
+| `/players` | `player.summary` (`players.read`) | Online now, active and sessions in 24 hours, known players, session starts per hour. A known player is online or has a visit within the retention period. |
 | `/queues` | `queue.inspect`, `reservation.inspect` | Waiting players, oldest wait, rooms and matches (step 53). |
 | `/insights` | `insights.activity` (`insights.read`) | Player peaks and daily unique estimates, admitted waits, abandoned tickets, unresolved cases and support times. |
 | `/insights` | `insights.oversight` (`insights.oversight`) | Network outcomes and exceptions, without case material. |
 | `/insights` | `insights.cases` (`moderation.read`) | All unresolved case IDs, opening times and claim states, oldest first. |
 
 ### Reading Insights
+
+Studio shows these figures on the page [Trends](../guide/trends.md). Over the
+CLI, REST and MCP, use `insights.activity` with `{"range":"7d"}` and optionally
+a `group` ID, `insights.oversight` with the same range, or `insights.cases` with
+`{}`. Range values are `24h` (the default), `7d`, `30d` and `90d`.
 
 All three Insights operations require an exact network scope. The registry
 checks and audits each read. Opening the dashboard does not request case
@@ -422,11 +429,12 @@ minute or hour for long durations. A missing percentile means no samples.
 | `moderation.assist` | moderator, duty.evidence | Triage reads case material and, with the evidence duty, preserved chat. It works only together with `moderation.read`, which `duty.evidence` does not carry: the base role has to. |
 | `moderation.assist.manage` | admin | Turning the assist on decides what leaves the network, like other integration settings. |
 | `moderation.read` | moderator | Reads cases, the assist status and the support summary, and is needed for every assessment. No other built-in role except the owner carries it, so `supporter` with `duty.evidence` can use no assessment. |
-| `support.read` | supporter, moderator, admin | Reads [support conversations](../guide/support.md). |
+| `support.read` | supporter, moderator, admin | Reads [support conversations](support.md). |
 | `support.respond`, `support.notes` | supporter | Answering players is a duty of its own. |
 | `support.assign` | moderator, admin | Assigns and escalates conversations. |
 | `insights.read` | supporter, moderator, admin, duty.audit | Reads aggregate activity without opening case files. |
 | `insights.oversight` | admin, duty.audit | Reads aggregate decisions and exceptions. |
-| `players.read` | supporter, moderator and every duty | Reads the player summary. |
+| `players.read` | supporter, moderator and every duty | Reads the player summary, the list of known players with their name and last visit, who is online and where, and looks up a player by exact name. |
+| `players.sessions` | moderator | Reads when, how often and how long a player was here, and the exact session. |
 
 The owner holds every grant.

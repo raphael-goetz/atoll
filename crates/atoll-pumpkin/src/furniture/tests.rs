@@ -1033,16 +1033,26 @@ async fn the_list_of_freed_cells_stays_short_while_the_server_runs() -> Result {
         waiting(&short) < SAVE_FREED && !lock(&short.state).freed.contains_key(&SPOT)
     })
     .await?;
-    // The next change writes the shorter list. Then the process dies.
-    around(2, 7).await?;
+    // Hold back further saves. How many ran until here depends on the machine.
+    let held = Arc::clone(&shared);
+    until(engine, "no save running", &[], move |_| {
+        !held.settling.swap(true, Ordering::AcqRel)
+    })
+    .await?;
+    // The next change writes the shorter list and frees two new cells.
+    let earlier = lock(&shared.state).freed.len();
+    assert!(earlier < SAVE_FREED);
+    around(4, 9).await?;
     let left = tempfile::tempdir()?;
     copy(live.path(), left.path())?;
     let listed = store::load(&shared.path)?.freed;
-    assert!(listed.len() < SAVE_FREED && !listed.contains(&SPOT));
+    assert!(!listed.contains(&SPOT));
+    assert!(listed.contains(&[4, FLOOR + 1, 9]), "{listed:?}");
+    assert!(listed.contains(&[5, FLOOR + 1, 9]), "{listed:?}");
+    assert_eq!(listed.len(), earlier + 2, "{listed:?}");
     assert_eq!(restart(left.path()).await?, outcome(0, 1, &[]));
 
     // While the terrain cannot be saved, no change makes the list longer.
-    shared.settling.store(true, Ordering::Release);
     for x in 0..MAX_FREED as i32 {
         lock(&shared.state).settle([1000 + x, FLOOR, 0]);
     }
@@ -1613,6 +1623,12 @@ async fn each_match_shows_the_pieces_of_its_map() -> Result {
         kind.transform(0.),
     );
     from_map.map = vec![piece.ok_or("no piece")?];
+    // A piece without a model and a second one with the same ID are left out.
+    let mut missing = from_map.map[0].clone();
+    missing.id = Uuid::new_v4();
+    missing.definition = ContentId::generate();
+    from_map.map.push(missing);
+    from_map.map.push(from_map.map[0].clone());
     engine.show_map_furniture(from_map);
     let template = crate::MatchTemplate {
         map: "duel".into(),

@@ -57,6 +57,8 @@ pub fn NavigationGallery() -> Element {
     rsx! {
         div { class: "ui-stack",
             h3 { "Workspace header" }
+            frame::StudioHeader { home: "#navigation", network: rsx! { "Island" }, tools: rsx! { "Account" },
+                open: false, on_search: |_| {}, on_menu: |_| {} }
             SampleBar {}
             for (state, caption) in [("hover","Hover"), ("focus","Keyboard focus"), ("press","Pressed")] {
                 div { class: "ui-nav-{state}", key: "{state}",
@@ -93,6 +95,7 @@ pub fn NavigationGallery() -> Element {
             pagination::PaginationGallery {}
             switching::SwitchingGallery {}
             progress::ProgressGallery {}
+            crate::page::PageGallery {}
         }
     }
 }

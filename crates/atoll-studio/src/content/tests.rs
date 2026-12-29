@@ -14,6 +14,32 @@ use super::{
     rig::{Timeline, evaluate},
 };
 
+#[test]
+fn discovery_changes_only_wake_a_content_read_when_its_permission_changes() {
+    fn probe() -> Element {
+        use dioxus::dioxus_core::ReactiveContext;
+        use futures_util::{FutureExt, StreamExt};
+        let item = serde_json::from_value(json!({
+            "name":"game.list","version":1,"summary":"","description":"",
+            "capability":"game.read","risk":"read","idempotent":true,
+            "supports_plan":false,"input_schema":{},"output_schema":{}
+        }))
+        .unwrap();
+        let mut catalog = Signal::new(vec![item]);
+        let allowed = super::use_allowed(catalog, &["game.list"]);
+        let (page, mut reads) = ReactiveContext::new();
+        page.run_in(|| assert!(allowed()));
+        catalog.write()[0].output_schema = json!({"type":"array"});
+        assert!(allowed());
+        assert_eq!(reads.next().now_or_never(), None);
+        catalog.write().clear();
+        assert!(!allowed());
+        assert_eq!(reads.next().now_or_never(), Some(Some(())));
+        rsx! {}
+    }
+    VirtualDom::new(probe).rebuild_in_place();
+}
+
 mod base64_fixture {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -279,7 +305,9 @@ fn the_preview_renders_its_states_on_the_server() {
         super::ContentPreview { schema: "atoll.item", payload: json!({"model":{"path":"demo:models/sword.bbmodel","hash":""}}) }
     });
     assert!(item.contains("3D preview"));
-    assert!(item.contains("Choose demo:models/sword.bbmodel to preview it."));
+    assert!(item.contains("ce-tools-trigger"));
+    assert!(item.contains("More actions for Item preview"));
+    assert!(!item.contains("Preview model"));
     assert!(item.contains("No model loaded"));
     let furniture = dioxus::ssr::render_element(rsx! {
         super::ContentPreview { schema: super::FURNITURE, payload: json!({"shape":
@@ -314,10 +342,16 @@ fn the_rig_inspector_and_timeline_render_on_the_server() {
             super::rig::TimelineControls { loaded: model, timeline }
         }
     }
-    let model = Shared::new(loaded());
+    let mut source = project();
+    source["outliner"][0]["children"] =
+        json!([{"uuid":"arm","name":"arm","origin":[0,8,0],"children":["cube"]}]);
+    let model = Shared::new(Loaded::from_bbmodel(&serde_json::to_vec(&source).unwrap()).unwrap());
     let html = dioxus::ssr::render_element(rsx! { Fixture { model } });
     for text in [
         "Bone tree",
+        "padding-inline-start",
+        "calc(0 * var(--space-4))",
+        "calc(1 * var(--space-4))",
         "body",
         "Pivot (sixteenths, parent-relative)",
         "Timeline",
@@ -342,7 +376,10 @@ fn furniture_boxes_and_seats_are_drawn_as_guides() {
         10 + 3 * 12,
         "grid, two boxes and one seat marker"
     );
-    assert!(legend[1].contains("1 collision boxes"));
+    assert_eq!(
+        legend[1],
+        "Amber: 1 collision box, blue: 1 interaction box, green: 1 seat"
+    );
     let (item, _) = super::guides("atoll.item", &payload);
     assert_eq!(item.len(), 10);
     let camera = Camera::framing(&loaded().triangles(Motion::Rest).unwrap());
@@ -380,7 +417,12 @@ fn the_generated_sample_imports_cleanly_and_animates() {
 #[test]
 fn an_item_without_a_model_says_which_look_it_uses() {
     let text = super::base_look("atoll.item", &json!({"material":"minecraft:iron_sword"})).unwrap();
-    assert!(text.contains("uses the look of minecraft:iron_sword"));
+    assert_eq!(
+        text,
+        "This item uses the look of the iron sword until you add a model."
+    );
+    let custom = super::base_look("atoll.item", &json!({"material":"demo:iron_sword"})).unwrap();
+    assert!(custom.contains("demo:iron_sword"));
     let new = super::base_look("atoll.item", &json!({"material":""})).unwrap();
     assert!(new.contains("the look of its base material"));
     let modeled = json!({"material":"minecraft:iron_sword","model":{"path":"a:b.json","hash":"a"}});
@@ -910,7 +952,7 @@ async fn a_block_with_a_java_model_is_previewed_from_the_library() {
         "<td>32 × 32 pixels</td>",
         "12 triangles · 12 textured",
         "Default · turned 0° around X and 0° around Y",
-        "Matches model.hash in this definition",
+        "Matches the selected model",
     ] {
         assert!(html.contains(part), "missing {part}");
     }

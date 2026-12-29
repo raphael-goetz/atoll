@@ -264,10 +264,69 @@ struct Decision {
     sanction: Option<Receipt>,
 }
 
+/// What the reviewer decides for the sanction.
+#[derive(Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(rename = "AppealRuling")]
+enum Ruling {
+    /// The sanction stays unchanged.
+    Uphold,
+    /// The restriction ends earlier. Supply one of the two fields.
+    Reduce {
+        /// Remaining length in seconds, counted from the confirmation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_seconds: Option<u64>,
+        /// New end at a fixed time, earlier than the current end.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_at: Option<Timestamp>,
+    },
+    /// The sanction is withdrawn.
+    Lift,
+}
+
+/// A reviewer's decision on one appeal.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "DecideAppeal")]
+struct DecideInput {
+    /// Appeal to decide.
+    id: AppealId,
+    /// Case revision you last observed. A stale value returns a conflict.
+    expected_revision: u64,
+    /// Outcome for the sanction.
+    outcome: Ruling,
+    /// Staff rationale recorded with any sanction change.
+    reason: String,
+    /// Reasoned outcome shown to the player.
+    response: String,
+}
+
+impl DecideInput {
+    /// The decision as it stands if it is confirmed at `now`.
+    fn at(&self, now: Timestamp) -> Result<Decide, ApiError> {
+        Ok(Decide {
+            id: self.id,
+            expected_revision: self.expected_revision,
+            outcome: match self.outcome {
+                Ruling::Uphold => Outcome::Uphold,
+                Ruling::Lift => Outcome::Lift,
+                Ruling::Reduce {
+                    duration_seconds,
+                    expires_at,
+                } => Outcome::Reduce {
+                    expires_at: crate::sanctions::reduced_end(duration_seconds, expires_at, now)?,
+                },
+            },
+            reason: self.reason.clone(),
+            response: self.response.clone(),
+        })
+    }
+}
+
 struct DecideAppeal;
 
 impl Operation for DecideAppeal {
-    type Input = Decide;
+    type Input = DecideInput;
     type Output = Decision;
     const NAME: &'static str = "moderation.appeal.decide";
     const SUMMARY: &'static str = "Uphold, reduce or lift an appealed sanction";
@@ -279,12 +338,13 @@ impl Operation for DecideAppeal {
 
 fn inspect(
     ctx: &Context,
-    input: &Decide,
+    input: &DecideInput,
     tx: &impl ReadTransaction,
 ) -> Result<appeals::Review, ApiError> {
     let (network, requester) = staff(ctx)?;
     let actor = crate::moderation_staff::requester(ctx, requester);
-    let review = appeals::inspect_by(tx, network, actor, input, Timestamp::now())?;
+    let now = Timestamp::now();
+    let review = appeals::inspect_by(tx, network, actor, &input.at(now)?, now)?;
     if review.permanent && !ctx.principal.allows(PERMANENT) {
         return Err(ApiError::new(
             ErrorCode::Forbidden,
@@ -297,13 +357,13 @@ fn inspect(
 impl Mutation for DecideAppeal {
     const HUMAN_CONFIRMATION: bool = true;
 
-    fn normalized_input(input: &Decide, _: &Value) -> Result<Value, ApiError> {
+    fn normalized_input(input: &DecideInput, _: &Value) -> Result<Value, ApiError> {
         encode(input)
     }
 
     fn review_rules(
         ctx: &Context,
-        input: &Decide,
+        input: &DecideInput,
         tx: &impl ReadTransaction,
     ) -> Result<ReviewRules, ApiError> {
         let review = inspect(ctx, input, tx)?;
@@ -319,13 +379,14 @@ impl Mutation for DecideAppeal {
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
+            ..Default::default()
         })
     }
 
     fn preview(
         &self,
         ctx: &Context,
-        input: &Decide,
+        input: &DecideInput,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         let review = inspect(ctx, input, tx)?;
@@ -353,7 +414,12 @@ impl Mutation for DecideAppeal {
         })
     }
 
-    fn apply(&self, ctx: &Context, input: Decide, tx: &mut WriteTx) -> Result<Decision, ApiError> {
+    fn apply(
+        &self,
+        ctx: &Context,
+        input: DecideInput,
+        tx: &mut WriteTx,
+    ) -> Result<Decision, ApiError> {
         let (network, requester) = staff(ctx)?;
         let verified = ctx.service::<VerifiedReview>()?;
         let denied = || {
@@ -367,6 +433,7 @@ impl Mutation for DecideAppeal {
         };
         let managers = crate::moderation_staff::managers(ctx, tx, &verified.reviewer);
         let now = Timestamp::now();
+        let input = input.at(now)?;
         let decided = appeals::decide_by(tx, network, confirmation, managers, &input, now)?;
         let mut sanction = None;
         if let Some((amendment, receipt)) = decided.amendment {

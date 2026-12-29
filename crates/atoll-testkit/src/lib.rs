@@ -34,6 +34,7 @@
 
 mod interactions;
 mod items;
+pub mod navigation;
 mod session;
 mod terrain;
 
@@ -53,8 +54,9 @@ use tokio::{
 };
 use uuid::Uuid;
 
-pub use atoll_wire::{PROTOCOL_VERSION, serverbound::ChatMode};
+pub use atoll_wire::{PROTOCOL_VERSION, blocks::LightSample, serverbound::ChatMode};
 pub use interactions::InteractionChange;
+pub use terrain::Terrain;
 
 /// Packs a player has on disk. A Minecraft client keeps a server's pack under
 /// its ID and hash, so the same file under a new ID is downloaded again.
@@ -88,7 +90,7 @@ pub struct BotOptions {
     pub observe_effects: bool,
     /// Deadline for initial connection and for each subsequent reconfiguration.
     pub connect_timeout: Duration,
-    /// Include decoded chunk coordinates and the original packet in the event stream.
+    /// Include chunk and light update packets. Read levels with [`BotEvent::light_at`].
     /// Off for load tests so idle bots do not retain terrain.
     pub observe_chunks: bool,
     /// Include block changes in the event stream without the terrain packets.
@@ -261,6 +263,10 @@ pub enum BotEvent {
     Figure(atoll_wire::figures::FigurePacket),
     /// A system message or overlay.
     SystemMessage(String),
+    /// What the server offers to complete a line with.
+    Completions(Vec<String>),
+    /// The commands this player can type, as the tree of the packet.
+    Commands(Vec<u8>),
     /// A boss bar appeared with this identifier.
     BossbarAdded(Uuid),
     /// A boss bar with this identifier was hidden or removed.
@@ -269,6 +275,18 @@ pub enum BotEvent {
     ChunkBatchFinished,
     /// A complete terrain and lighting packet, when requested in the bot options.
     Chunk {
+        /// Chunk coordinates in the dimension.
+        position: [i32; 2],
+        /// Packet ID and payload, without framing or compression.
+        packet: std::sync::Arc<[u8]>,
+    },
+    /// The client must discard this chunk and subsequent local changes to it.
+    ChunkForgotten([i32; 2]),
+    /// Offline profile names from the player list, when observing the world.
+    /// A missing name removes this profile from the list.
+    PlayerNames(Vec<(Uuid, Option<String>)>),
+    /// Changed light layers, when chunk observation is enabled.
+    LightUpdate {
         /// Chunk coordinates in the dimension.
         position: [i32; 2],
         /// Packet ID and payload, without framing or compression.
@@ -572,6 +590,12 @@ impl Bot {
         self.send(serverbound::command(text)?, Change::None).await
     }
 
+    /// Ask the server to complete a line in the chat field, with its slash.
+    pub async fn complete(&self, line: &str) -> Result<(), BotError> {
+        self.send(serverbound::completion(0, line)?, Change::None)
+            .await
+    }
+
     /// Change the chat visibility, as in the client's options screen. The
     /// text filtering setting stays as it is.
     pub async fn set_chat_mode(&self, mode: ChatMode) -> Result<(), BotError> {
@@ -604,7 +628,21 @@ impl Bot {
         pitch: f32,
         on_ground: bool,
     ) -> Result<(), BotError> {
-        let from = self.position();
+        self.step_from(self.position(), position, yaw, pitch, on_ground)
+            .await
+    }
+
+    /// Send a planned step only if the socket task still has the position
+    /// the planner used. A teleport during planning returns
+    /// [`BotError::MovementInterrupted`] without sending stale movement.
+    pub async fn step_from(
+        &self,
+        from: [f64; 3],
+        position: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        on_ground: bool,
+    ) -> Result<(), BotError> {
         self.send(
             serverbound::move_look(position, yaw, pitch, on_ground)?,
             Change::Step {
@@ -637,9 +675,14 @@ impl Bot {
             .await
     }
 
+    /// Swing the main hand without an entity target.
+    pub async fn swing(&self) -> Result<(), BotError> {
+        self.send(serverbound::swing()?, Change::None).await
+    }
+
     /// Swing the main hand and attack an entity in the current world.
     pub async fn attack(&self, entity_id: i32) -> Result<(), BotError> {
-        self.send(serverbound::swing()?, Change::None).await?;
+        self.swing().await?;
         self.send(serverbound::attack(entity_id)?, Change::None)
             .await
     }

@@ -10,7 +10,8 @@ use std::marker::PhantomData;
 use atoll_store::{BlobId, ReadTransaction, Storage, WriteTx};
 use atoll_types::{ApiError, ErrorCode};
 use atoll_world::{
-    Generator, MapEdit, MapId, MapMetadata, MapRecord, MapStore, PreparedEdit, UploadId, WorldError,
+    Generator, MapEdit, MapId, MapMetadata, MapObservation, MapRecord, MapStore, PreparedEdit,
+    UploadId, WorldError,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -57,11 +58,11 @@ trait Edit: DeserializeOwned + Serialize + JsonSchema + Clone + Into<MapEdit> + 
 }
 
 macro_rules! edit {
-    ($variant:ident, $name:literal, $summary:literal, { $($field:ident: $ty:ty),+ }) => {
+    ($variant:ident, $name:literal, $summary:literal, { $($(#[$note:meta])* $field:ident: $ty:ty),+ }) => {
         #[derive(Clone, Deserialize, Serialize, JsonSchema)]
         #[serde(deny_unknown_fields)]
         struct $variant {
-            $($field: $ty),+
+            $($(#[$note])* $field: $ty),+
         }
 
         impl From<$variant> for MapEdit {
@@ -81,7 +82,9 @@ edit!(Create, "map.create", "Create a void or flat map with a main branch", {
     name: String, category: Option<String>, generator: Generator
 });
 edit!(Import, "map.import", "Queue verification and import of a scoped Anvil upload", {
-    name: String, category: Option<String>, upload: UploadId
+    name: String, category: Option<String>, upload: UploadId,
+    /// Give only yourself access to the new map until you share it.
+    restricted: Option<bool>
 });
 edit!(CloneMap, "map.clone", "Copy a branch into a new independent map", {
     map: MapId, branch: String, name: String, category: Option<String>
@@ -117,12 +120,40 @@ fn preview_edit(
     let policy = maps(ctx)?.authorize_edit(tx, &ctx.principal.scope, &ctx.principal.id, &edit)?;
     let observed = edit.observe(tx, &ctx.principal.scope).map_err(diagnostic)?;
     let mut warnings = Vec::new();
+    if matches!(edit, MapEdit::Import { .. }) {
+        let spawn = match ctx.service::<SpawnReview>() {
+            Ok(review) if review.observed == observed => review.empty,
+            Ok(_) => return Err(WorldError::Conflict.into()),
+            // Plans and dry runs use a read transaction.
+            Err(_) => observed.empty_import_spawn(&maps(ctx)?)?,
+        };
+        if let Some([x, y, z]) = spawn {
+            warnings.push(format!(
+                "The spawn column at ({x}, {y}, {z}) is empty and no ground will appear there. Move the spawn or build a floor before players join."
+            ));
+        }
+    }
     if let MapEdit::CloneMap { map, branch, .. } | MapEdit::Branch { map, branch, .. } = &edit
         && maps(ctx)?.is_held(tx, &ctx.principal.scope, *map, branch)?
     {
         warnings.push(format!(
             "Branch \"{branch}\" is open in a build session. The copy is its last saved revision, without what was built since"
         ));
+    }
+    if let MapEdit::Import {
+        restricted: Some(true),
+        ..
+    } = &edit
+    {
+        warnings.push(if ctx.principal.allows("maps.release") {
+            "Only you can open the new map until you share it with map.access.set".into()
+        } else {
+            "Only you can open the new map, and you may not share it: map.access.set needs the grant maps.release, which admins and owners have. Ask an owner for it, or have one of them run this import instead of you".into()
+        });
+        warnings.push(
+            "An import brings the world alone. Access rules, protected regions, starts, objectives, markers and undo history of an earlier map are missing"
+                .into(),
+        );
     }
     Ok(Preview {
         observed: encode((&observed, policy))?,
@@ -182,6 +213,11 @@ impl<I: Edit> Mutation for Change<I> {
 
 struct ImportJob;
 
+struct SpawnReview {
+    observed: MapObservation,
+    empty: Option<[i32; 3]>,
+}
+
 impl Operation for ImportJob {
     type Input = Import;
     type Output = JobRef;
@@ -198,6 +234,23 @@ impl Operation for ImportJob {
 }
 
 impl JobOperation for ImportJob {
+    fn prepare_review(&self, ctx: &Context, input: &Import) -> Result<Context, ApiError> {
+        // Admission and publication repeat the preview under the writer lock.
+        // Read the chunk first, then compare the scoped revision under the lock.
+        let edit = MapEdit::from(input.clone());
+        let observed = ctx
+            .service::<WriteServices>()?
+            .store
+            .read(|tx| Ok(edit.observe(tx, &ctx.principal.scope)))?;
+        let Ok(observed) = observed else {
+            // A retry can still have a receipt after the upload was consumed.
+            // The preview checks the upload again if no receipt exists.
+            return Ok(ctx.clone());
+        };
+        let empty = observed.empty_import_spawn(&maps(ctx)?)?;
+        Ok(ctx.clone().with_service(SpawnReview { observed, empty }))
+    }
+
     fn preview(
         &self,
         ctx: &Context,
@@ -234,6 +287,7 @@ impl JobOperation for ImportJob {
             &maps(ctx)?,
             tx,
             &ctx.principal.scope,
+            &ctx.principal.id,
             check,
         )?;
         Ok(Some(map.revision("main")?))

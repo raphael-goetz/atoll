@@ -6,11 +6,11 @@ Studio gives game art room to stand out. A builder can scan a map for hours on a
 
 ## Principles
 
-- **Keep the target visible.** Show the network, environment, connection and affected resource. Repeat the scope before confirming an operation. Prefer “Restart lobby” to “Continue”.
-- **Establish hierarchy with type and space.** Use a short pixel heading, a compact category label and plain body copy. Reserve the brightest neutral fill for one primary action per task.
+- **Keep the target clear.** Use the network name in the desktop header unless the only network is still called “default”. Check the environment, affected resource and network again in “What will happen”. Name the action on the confirmation button, for example “Restart lobby”.
+- **Establish hierarchy with type and space.** Give each page one question and one heading. Use at most one raised blue button. Write labels and actions in sentence case.
 - **Preserve the reading position.** Align digits and reserve space for changing values. Keep the current row, log position and draft through refreshes. Show “No sample” for missing values and the last update for stale ones.
 - **Use color with words.** Pair status with a symbol and a specific label. Distinguish a saved draft from a published change. Give failures a recovery action.
-- **Keep the frame quiet.** Square, opaque panels surround the work. Save the strongest colors for game media, tags and state changes.
+- **Keep the frame quiet.** Put lists and text directly on the canvas. Separate rows with hairlines. Reserve cards for things such as games, maps and items. Keep technical information in a named disclosure.
 
 ## Applying the tokens
 
@@ -110,43 +110,46 @@ The `--rarity-*` aliases for common, uncommon, rare, epic, legendary and mythic 
 
 ## Typography
 
-All four faces are [self-hosted Latin and Latin Extended subsets](../../design/fonts/README.md) with local fallbacks. Measurements below assume a 16px root. Sizes use rem and unitless leading. Use normal weight for pixel type and limit uppercase to short labels.
+The [local fonts](../../design/fonts/README.md) include Latin and Latin Extended subsets. Measurements assume a 16px root. Sizes use rem and unitless leading. Reserve pixel type for page and section headings, large figures, card names and the raised blue button. Set labels, table heads, chips, plain buttons and fields in Noto Sans. Preserve names and acronyms as written.
 
 | Role | Face | Size / line in CSS px | Tracking |
 |---|---|---|---|
 | `--type-display` | Jersey 10 | 72 / 56 | −0.02rem |
-| `--type-title` · h1 | Jersey 10 | 60 / 48 | −0.02rem |
-| `--type-heading` · h2 | Jersey 10 | 48 / 40 | −0.02rem |
-| `--type-metric` · h3 | Jersey 10 | 36 / 32 | 0 |
-| `--type-subhead` · h4 | Jersey 10 | 30 / 24 | 0 |
-| h5, h6 | Jersey 10 | 24 / 21, 20 / 20 | 0 |
+| `--type-title` · h1 | Jersey 10 | 48 / 48 | −0.02rem |
+| `--type-heading` · h2 | Jersey 10 | 28 / 28 | −0.02rem |
+| `--type-metric` | Jersey 10 | 36 / 32 | 0 |
+| `--type-subhead` · h3 | Jersey 10 | 24 / 24 | 0 |
+| h4–h6 | Noto Sans semibold | 15 / 22 | 0 |
 | `--type-lead` | Noto Sans | 20 / 32 | 0 |
-| `--type-body` | Noto Sans | 16 / 24 | 0 |
-| `--type-label`, `--type-caption` | Tiny5 | 16 / 20 | 0 |
-| `--type-eyebrow` | Tiny5 | 16 / 16 | 0 |
+| `--type-body`, fields | Noto Sans | 15 / 22 | 0 |
+| Plain buttons | Noto Sans semibold | 14 / 20 | 0 |
+| `--type-label`, `--type-eyebrow` | Noto Sans medium | 13 / 19 | 0 |
+| `--type-caption` | Noto Sans | 13 / 19 | 0 |
 | `--type-code` | Noto Sans Mono | 14 / 20 | 0 |
 
-Below 768px step display, h1, h2 and h3 down one size. Lower-level headings have enough leading for accents and wrapped words. Keep running text within about 65 characters per line. Use tabular figures for counters and tables. Preserve capitalization and allow copying for names, paths, IDs and code.
+Below 768px use 36px page titles and 24px section titles. Let text grow and wrap. Keep running text within about 65 characters per line. Use muted ink for second lines, tabular figures for counters and tables, and monospaced text for paths, IDs and code.
 
 ## Layout and motion
 
-Use a 4px grid. The number in `--space-6` means six steps, or 24px. Use 2px for optical alignment, 6px between a field and hint, 8px between controls, 12–16px within a group, 24px inside cards, 32px around desktop work, and 48–80px between editorial sections. Use 16px gutters on narrow application screens and 24–32px for reading pages.
+Use a 4px grid. The number in `--space-6` means six steps, or 24px. Use 2px for optical alignment, 6px between a field and hint, 8px between controls, 12–16px within a group and 24px between related sections.
 
 | Width | Navigation | Columns | Gap | Gutter |
 |---|---|---|---|---|
-| ≥1200px | 224px sidebar | 12 | 16px | 32px |
+| ≥1200px | 216px sidebar | 12 | 16px | 40px |
 | 768–1199px | 64px rail | 8 | 16px | 24px |
 | <768px | 288px drawer capped to viewport | 4 | 12px | 16px |
 
-Give the header's first row at least 60px. Let the bar grow to fit the scope, connection state and wrapped tools. Cap regular workspaces at 1600px. Editors can use the full width. Fold an inspector into a drawer before the main view becomes unreadable. Let long tables and code scroll inside labeled regions. Stack layers in order from base (0), sticky (10), popover (20), scrim (30), dialog (40) to toast (50).
+Use one 56px header row. Show a separate line only for a lost connection, a request limit or data more than 30 seconds old. Left-align the workspace and cap it at 1200px. Editors can use the full width. Keep long tables and code in labeled scrolling regions. Use 52px table rows, 13px headings and a footer only when there is another page. Stack layers in order from base (0), sticky (10), popover (20), scrim (30), dialog (40) to toast (50).
 
 ## Shared interaction states
 
-Use the [shared button](components/controls.md) for actions and button-style links. Keep its label on one line. Let groups wrap between actions, and give the password reveal action its full width. If a long label needs an ellipsis, keep its complete accessible name and show the full text in a tooltip.
+Use the [shared button](components/controls.md) for actions and button-style links. Size an action to its label and keep that label on one line. Let groups wrap between actions, and give the password reveal action its full width. If a long label needs an ellipsis, keep its complete accessible name and show the full text in a tooltip.
+
+Stack toasts upward from the bottom right, above the workspace. Keep them clear of the focused control. Route changes move reading focus to the main landmark, which carries the name of the page, without a caret or outline. Preserve the focus ring on every interactive control.
 
 Use muted ink, canvas fill and a fine border for a disabled control. Preserve the label's opacity and explain why an action is unavailable. Use native `disabled` where possible. If a disabled action must remain discoverable by keyboard, set `aria-disabled` and block activation.
 
-Keep the current target focused during a write. Mark the action `aria-busy` and `aria-disabled`, reserve its space and expose a progress name. For a read, mark only the updating region busy. Keep the last confirmed value and timestamp visible while refreshing.
+Keep the current target focused during a write. Mark the action `aria-busy` and `aria-disabled`, reserve its space and expose a progress name. For a read, mark only the updating region busy. Keep the last confirmed value while refreshing. Show elapsed time and expose the full local time on hover and to screen readers.
 
 Reserve 4px inside scrollable content for the 2px focus ring and its 2px offset. For carousels, put this space inside each slide so its width still matches the scroll distance. Keep video focus on the surrounding surface so the ring stays visible over bright and dark frames.
 

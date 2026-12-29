@@ -62,6 +62,26 @@ struct Presentation {
     icon: Option<String>,
     /// The longest answer that fits, found by [`Self::fitted`].
     fits: Option<ServerStatus>,
+    /// Whether this one is for a network that is closed for players.
+    maintenance: bool,
+    /// The one to show instead while the network is closed.
+    closed: Option<Arc<Presentation>>,
+}
+
+/// The second line of a closed network whose content has no maintenance text.
+const CLOSED: &str = "Closed right now";
+
+/// The configured text of a closed network.
+pub(crate) fn closed_motd(motd: &str) -> String {
+    format!("{}\n{CLOSED}", motd.lines().next().unwrap_or_default())
+}
+
+/// Tell in the second line that the network is closed.
+fn close(mut description: serde_json::Value, authored: bool) -> serde_json::Value {
+    if !authored && let Some(line) = description.pointer_mut("/extra/2") {
+        *line = serde_json::json!({ "text": CLOSED });
+    }
+    description
 }
 
 /// The last evaluation. A failed one keeps the packet of the one before.
@@ -126,14 +146,18 @@ impl Presentation {
                 "time".into(),
                 Value::Text(clock.get(11..16).unwrap_or_default().into()),
             ),
-            ("maintenance".into(), Value::Bool(false)),
+            ("maintenance".into(), Value::Bool(self.maintenance)),
         ]);
         // A status request carries no language, so the entry's own default applies.
         if let Some(list) = &self.list {
             let view = list.render(list.default_locale(), &values)?;
             return Ok(Some(ServerStatus {
-                description: view.motd.description(),
-                version: Some(view.version_name),
+                description: close(
+                    view.motd.description(),
+                    !self.maintenance || list.has_maintenance(),
+                ),
+                // An entry without a label leaves the real game version.
+                version: Some(view.version_name).filter(|name| !name.is_empty()),
                 players: view.players.map(|p| (p.online, p.max)),
                 favicon: view.icon.and(self.icon.clone()),
             }));
@@ -142,7 +166,10 @@ impl Presentation {
             return Ok(None);
         };
         Ok(Some(ServerStatus {
-            description: motd.render(motd.default_locale(), &values)?.description(),
+            description: close(
+                motd.render(motd.default_locale(), &values)?.description(),
+                !self.maintenance || motd.has_maintenance(),
+            ),
             version: None,
             players: Some((online, max)),
             favicon: None,
@@ -209,8 +236,18 @@ impl Presentation {
 
 impl LiveContent {
     /// The encoded answer. `None` keeps the configured MOTD.
-    fn answer(&self, online: u32, max: u32, at: Instant, now: Timestamp) -> Option<Arc<[u8]>> {
-        let shown = self.shown.borrow().clone();
+    fn answer(
+        &self,
+        closed: bool,
+        online: u32,
+        max: u32,
+        at: Instant,
+        now: Timestamp,
+    ) -> Option<Arc<[u8]>> {
+        let mut shown = self.shown.borrow().clone();
+        if closed && let Some(other) = shown.closed.clone() {
+            shown = other;
+        }
         // Concurrent pings wait for one evaluation instead of repeating it.
         let mut last = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
         let same = last
@@ -269,8 +306,9 @@ impl Proxy {
         self
     }
 
-    pub(crate) fn content_status(&self, online: u32) -> Option<Arc<[u8]>> {
+    pub(crate) fn content_status(&self, closed: bool, online: u32) -> Option<Arc<[u8]>> {
         self.content.as_ref()?.answer(
+            closed,
             online,
             self.config.max_players,
             Instant::now(),
@@ -330,6 +368,9 @@ impl Consumer {
             let message = feed.next().await?;
             exchange(&mut client, &mut feed, message).await?;
             let staged = client.hello().cursor;
+            if staged.is_none() && client.view().is_none() {
+                self.clear();
+            }
             if let Some(cursor) = staged
                 && client.view().is_none_or(|view| view.cursor() != cursor)
             {
@@ -348,6 +389,21 @@ impl Consumer {
                     feed.receive(reply).await?;
                 }
             }
+        }
+    }
+
+    /// Go back to the configured text, for example after a restore to before
+    /// the first publication.
+    fn clear(&self) {
+        let cleared = self.shown.send_if_modified(|shown| {
+            let stale = shown.release.is_some();
+            if stale {
+                *shown = Arc::default();
+            }
+            stale
+        });
+        if cleared {
+            tracing::info!("Proxy content withdrawn");
         }
     }
 
@@ -379,17 +435,34 @@ impl Consumer {
             motd: first(MOTD).and_then(|id| view.get::<CompiledMotd>(id).cloned()),
             icon: None,
             fits: None,
+            maintenance: false,
+            closed: None,
         };
-        // The proxy never shows the maintenance variant, so its icon is not read.
-        let hash = list
-            .and_then(|id| snapshot.entries.get(&id))
-            .and_then(|row| row.payload.pointer("/normal/icon/hash")?.as_str())
-            .map(String::from);
-        if let Some(hash) = hash {
+        let entry = list.and_then(|id| snapshot.entries.get(&id));
+        let icon_of = async |variant: &str| {
+            let hash = entry
+                .and_then(|row| row.payload.pointer(variant)?.as_str())
+                .map(String::from);
+            let Some(hash) = hash else {
+                return Ok(None);
+            };
             let store = self.config.store.clone();
             let network = self.config.network;
-            next.icon = blocking(move || icon(&store, network, &hash)).await?;
+            blocking(move || icon(&store, network, &hash)).await
+        };
+        next.icon = icon_of("/normal/icon/hash").await?;
+        let mut closed = Presentation {
+            maintenance: true,
+            ..next.clone()
+        };
+        if next
+            .list
+            .as_ref()
+            .is_some_and(CompiledServerList::has_maintenance)
+        {
+            closed.icon = icon_of("/maintenance/icon/hash").await?;
         }
+        next.closed = Some(Arc::new(closed.fitted()));
         let next = next.fitted();
         self.shown.send_replace(Arc::new(next));
         tracing::info!(
@@ -534,7 +607,7 @@ mod tests {
     impl Live {
         fn ping(&self, online: u32, seconds: u64) -> Option<Arc<[u8]>> {
             let at = self.start + Duration::from_secs(seconds);
-            self.content.answer(online, 20, at, Timestamp::now())
+            self.content.answer(false, online, 20, at, Timestamp::now())
         }
 
         fn text(&self, online: u32, seconds: u64) -> anyhow::Result<String> {
@@ -579,7 +652,7 @@ mod tests {
             shown,
             answer: Arc::default(),
         };
-        let packet = content.answer(i32::MAX as u32, 20, Instant::now(), Timestamp::now());
+        let packet = content.answer(false, i32::MAX as u32, 20, Instant::now(), Timestamp::now());
         let packet = packet.ok_or(anyhow::anyhow!("no answer"))?;
         assert!(decode_status_response(&packet)?.motd.contains("iiii"));
         Ok(())
@@ -612,13 +685,42 @@ mod tests {
             answer: Arc::default(),
         };
         let text = |online| -> anyhow::Result<String> {
-            let packet = content.answer(online, 20, Instant::now(), Timestamp::now());
+            let packet = content.answer(false, online, 20, Instant::now(), Timestamp::now());
             let packet = packet.ok_or(anyhow::anyhow!("no answer"))?;
             Ok(decode_status_response(&packet)?.motd)
         };
         assert!(text(1250)?.contains("Earlier"));
         sender.send_replace(long);
         assert!(text(1250)?.contains("i9"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_restore_to_before_the_first_release_brings_the_configured_text_back()
+    -> anyhow::Result<()> {
+        let bench = Bench::new()?;
+        let live = bench.show(MOTD, motd("Earlier")).await?;
+        let earlier = live.content.shown.borrow().clone();
+        drop(live);
+        let restored = Bench::new()?;
+        Kraken::new(restored.store.clone(), bench.network)
+            .register_builtins(&BindingCatalog::default())?;
+        let (consumer, mut content) = follow(FollowConfig {
+            store: restored.store.clone(),
+            network: bench.network,
+            environment: "dev".into(),
+            consumer: "edge".into(),
+            cache: bench.data.path().join("cache"),
+        });
+        // As after a restart, before the proxy reached the publisher.
+        consumer.shown.send_replace(earlier);
+        assert!(content.shown.borrow().motd.is_some());
+        let task = tokio::spawn(consumer.run());
+        let cleared = content.shown.wait_for(|shown| shown.release.is_none());
+        tokio::time::timeout(Duration::from_secs(30), cleared).await??;
+        task.abort();
+        let packet = content.answer(false, 0, 20, Instant::now(), Timestamp::now());
+        assert!(packet.is_none());
         Ok(())
     }
 
@@ -642,6 +744,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_closed_network_says_so_with_or_without_a_text_of_its_own() -> anyhow::Result<()> {
+        let line = |text: &str| json!({"translations":{}, "packaged":text});
+        let mut own = motd("Harbor");
+        own["maintenance"] = json!([line("We build"), line("Back soon")]);
+        let listing = |text: &str| {
+            json!({
+            "lines":[line(text), line("<online:int> online")], "version":line("Atoll"),
+            "players":{"online_binding":"online", "display_max":20}})
+        };
+        let list = json!({"locales":{"network_default":"en", "required":[]},
+            "refresh_ticks":1200, "normal":listing("Harbor")});
+        let mut full = list.clone();
+        full["maintenance"] = listing("We build");
+        for (schema, payload, first, second) in [
+            (MOTD, motd("Harbor"), "Harbor", CLOSED),
+            (MOTD, own, "We build", "Back soon"),
+            (SERVER_LIST, list, "Harbor", CLOSED),
+            (SERVER_LIST, full, "We build", "3 online"),
+        ] {
+            let live = Bench::new()?.show(schema, payload).await?;
+            // The change shows at once, also within one refresh interval.
+            let text = |closed| -> anyhow::Result<String> {
+                let answer = live
+                    .content
+                    .answer(closed, 3, 20, live.start, Timestamp::now());
+                let packet = answer.ok_or(anyhow::anyhow!("no answer"))?;
+                Ok(decode_status_response(&packet)?.motd)
+            };
+            let open = text(false)?;
+            assert!(
+                open.contains("Harbor") && open.contains("3 online"),
+                "{open}"
+            );
+            let closed = text(true)?;
+            assert!(
+                closed.contains(first) && closed.contains(second),
+                "{closed}"
+            );
+            assert_eq!(closed.contains("3 online"), second == "3 online");
+            assert_eq!(text(false)?, open);
+        }
+        assert_eq!(closed_motd("Reef\nCome in"), "Reef\nClosed right now");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_empty_version_label_leaves_the_real_game_version() -> anyhow::Result<()> {
+        let text = |text: &str| json!({"translations":{}, "packaged":text});
+        for (label, shown) in [("", atoll_wire::GAME_VERSION), ("Harbor 2", "Harbor 2")] {
+            let bench = Bench::new()?;
+            let payload = json!({
+                "locales":{"network_default":"en", "required":[]}, "refresh_ticks":20,
+                "normal":{"lines":[text("Harbor"), text("")], "version":text(label),
+                    "players":{"online_binding":"online", "display_max":20}}
+            });
+            let live = bench.show(SERVER_LIST, payload).await?;
+            let packet = live.ping(0, 0).ok_or(anyhow::anyhow!("no answer"))?;
+            assert_eq!(decode_status_response(&packet)?.version, shown);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn many_pings_evaluate_the_entry_once_per_refresh() -> anyhow::Result<()> {
         let bench = Bench::new()?;
         let live = bench.show(MOTD, motd("Harbor")).await?;
@@ -660,7 +825,7 @@ mod tests {
         let bench = Bench::new()?;
         let cms = &bench.cms;
         let text = |live: &LiveContent| -> anyhow::Result<Option<String>> {
-            live.answer(3, 20, Instant::now(), Timestamp::now())
+            live.answer(false, 3, 20, Instant::now(), Timestamp::now())
                 .map(|packet| Ok(decode_status_response(&packet)?.motd))
                 .transpose()
         };

@@ -42,7 +42,15 @@ async fn designer(base: &Client, network: atoll_types::NetworkId, version: u32) 
         .with_root_context(history)
         .with_root_context(base.clone());
     dom.rebuild_in_place();
-    wait_for(&mut dom, &["Check compatibility", "Register version"]).await;
+    wait_for(&mut dom, &["Check compatibility", "Type fields"]).await;
+    let clean = dioxus::ssr::render(&dom);
+    for premature in [
+        "Name this field.",
+        "Use a type key without spaces",
+        "Register version",
+    ] {
+        assert!(!clean.contains(premature));
+    }
     dom
 }
 
@@ -71,18 +79,18 @@ async fn register_publish_promote_and_evolve_a_custom_schema_from_studio() {
     interact(&mut dom, "kr-schema", Some("game.quest"));
     interact(&mut dom, "kr-field-1-name", Some("title"));
     interact(&mut dom, "kr-schema-check", None);
-    wait_for(&mut dom, &["No incompatible entries found."]).await;
-    interact(&mut dom, "kr-schema-register", None);
     wait_for(
         &mut dom,
         &[
-            "Registered game.quest · Version 1",
-            "Content explorer",
-            "game.quest",
-            "Create entry",
+            "Once registered, this version cannot change.",
+            "Register version 1",
         ],
     )
     .await;
+    interact(&mut dom, "kr-schema-register", None);
+    wait_for(&mut dom, &["Added Game quest · Version 1", "New"]).await;
+    interact(&mut dom, "kr-new", None);
+    wait_for(&mut dom, &["New Game quest", "Name"]).await;
     drop(dom);
 
     let new_entry = View::Entry {
@@ -94,7 +102,7 @@ async fn register_publish_promote_and_evolve_a_custom_schema_from_studio() {
     open(
         &base,
         &new_entry.route(Some(n), "dev").to_string(),
-        &["New entry", "Title", "Save draft"],
+        &["New Game quest", "Title", "Technical details"],
     )
     .await;
     let draft = change(
@@ -157,17 +165,16 @@ async fn register_publish_promote_and_evolve_a_custom_schema_from_studio() {
     interact(&mut dom, "kr-field-1-type", Some("string"));
     interact(&mut dom, "kr-label", Some("Quest title"));
     interact(&mut dom, "kr-schema-check", None);
-    wait_for(&mut dom, &["No incompatible entries found."]).await;
-    interact(&mut dom, "kr-schema-register", None);
     wait_for(
         &mut dom,
         &[
-            "Registered game.quest · Version 2",
-            "Content explorer",
-            "Version 2",
+            "Once registered, this version cannot change.",
+            "Register version 2",
         ],
     )
     .await;
+    interact(&mut dom, "kr-schema-register", None);
+    wait_for(&mut dom, &["Added Game quest · Version 2"]).await;
     let second = read(
         &staff,
         "schema.get",

@@ -198,7 +198,7 @@ unreadable for good. There are two ways out:
 
 1. Put the original file back into the data directory, readable by the service
    account only. Backups made with `backup.create` hold it, and
-   [`atoll restore`](../guide/upgrades.md#restore) writes it with everything
+   [`atoll restore`](../guide/restore.md) writes it with everything
    else; restore into a new directory and copy the file from there.
 2. Without the file, delete every destination with `webhook.delete`, in every
    network, move a damaged key file away, and create the destinations again

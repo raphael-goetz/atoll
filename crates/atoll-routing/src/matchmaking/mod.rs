@@ -164,6 +164,8 @@ pub enum Deferred {
 pub struct Roster {
     /// One-based team number by ticket.
     pub teams: BTreeMap<ReservationId, u8>,
+    /// Tickets excluded by their own party or measurement constraints.
+    pub deferred: BTreeMap<ReservationId, Deferred>,
     /// Friendly-fire setting at this revision.
     pub friendly_fire: bool,
 }
@@ -197,6 +199,8 @@ impl Entry<'_> {
 
 struct Search<'a> {
     entries: Vec<(&'a Entry<'a>, Option<u8>)>,
+    // Bit n means the remaining whole parties can supply n players.
+    suffix: Vec<u32>,
     used: Vec<u8>,
     remaining: u32,
     budget: usize,
@@ -229,7 +233,9 @@ impl Search<'_> {
             self.budget = self.budget.checked_sub(1).ok_or(Deferred::Budget)?;
             let (entry, _) = self.entries[index];
             let count = entry.players.len() as u32;
-            if count > self.remaining {
+            if count > self.remaining
+                || self.suffix[index + 1] & (1 << (self.remaining - count)) == 0
+            {
                 continue;
             }
             let window = window.or_else(|| {
@@ -298,12 +304,30 @@ impl Search<'_> {
 /// Select the oldest feasible roster for a single mode. Filter incompatible
 /// rules and capabilities first. Search bounds cannot cause a partial roster.
 pub fn select(group: GroupId, rules: &Rules, entries: &[Entry<'_>]) -> Result<Roster, Deferred> {
-    if !rules.valid() || entries.len() > 4096 {
+    select_ready(group, rules, entries, rules.seats())
+}
+
+/// Select the largest feasible ready group down to the room's minimum.
+/// Only a single team can flex. Parties stay whole, and every attempted
+/// size shares the same bounded search budget.
+pub fn select_ready(
+    group: GroupId,
+    rules: &Rules,
+    entries: &[Entry<'_>],
+    minimum: u32,
+) -> Result<Roster, Deferred> {
+    if !rules.valid()
+        || entries.len() > 4096
+        || !(1..=rules.seats()).contains(&minimum)
+        || (rules.teams != 1 && minimum != rules.seats())
+    {
         return Err(Deferred::Invalid);
     }
     let mut tickets = BTreeSet::new();
+    let mut deferred = BTreeMap::new();
     let mut search = Search {
         entries: Vec::new(),
+        suffix: Vec::new(),
         used: vec![0; usize::from(rules.teams)],
         remaining: rules.seats(),
         budget: 65_536,
@@ -318,6 +342,7 @@ pub fn select(group: GroupId, rules: &Rules, entries: &[Entry<'_>]) -> Result<Ro
             Ok(team) => team,
             Err(reason) => {
                 search.deferred = reason;
+                deferred.extend(entry.players.iter().map(|p| (p.id, reason)));
                 continue;
             }
         };
@@ -326,15 +351,25 @@ pub fn select(group: GroupId, rules: &Rules, entries: &[Entry<'_>]) -> Result<Ro
         }
         search.entries.push((entry, team));
     }
-    if tickets.len() < rules.seats() as usize {
-        return Err(search.deferred);
-    }
+    let maximum = rules.seats().min(tickets.len() as u32);
     search.entries.sort_by_key(|(e, _)| e.sequence);
-    if !search.fill(0, None, &mut Vec::new())? {
-        return Err(search.deferred);
+    // The roster has at most 16 seats. Prune impossible sizes without
+    // changing ticket order, rating windows or the search budget.
+    search.suffix.resize(search.entries.len() + 1, 1);
+    for (index, (entry, _)) in search.entries.iter().enumerate().rev() {
+        let next = search.suffix[index + 1];
+        search.suffix[index] = next | (next << entry.players.len());
     }
-    Ok(Roster {
-        teams: search.chosen,
-        friendly_fire: rules.friendly_fire,
-    })
+    let mut subset = Vec::new();
+    for size in (minimum..=maximum).rev() {
+        search.remaining = size;
+        if search.fill(0, None, &mut subset)? {
+            return Ok(Roster {
+                teams: search.chosen,
+                deferred,
+                friendly_fire: rules.friendly_fire,
+            });
+        }
+    }
+    Err(search.deferred)
 }

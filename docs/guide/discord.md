@@ -1,110 +1,124 @@
-# Discord
+# Link Minecraft and Discord accounts
 
-Atoll uses Discord for two separate things. Both are optional and off by
-default, and Atoll works fully without them.
+At the end, a player can type `/link discord` in the game and connect their
+Discord account to their character. You do this once for each network. It takes
+about 20 minutes.
 
-| Feature | Needs |
-| --- | --- |
-| [Notifications](#notifications) about cases and appeals in a channel | A webhook address of that channel |
-| [Account linking](#account-linking), so players connect their Discord account | A Discord application of your network, and a public HTTPS address of Atoll |
-
-No bot runs inside Atoll, and Atoll never asks for a bot token.
-
-## Notifications
-
-1. In Discord, open the channel's settings, then **Integrations** and
-   **Webhooks**, create a webhook and copy its address. The address is a secret.
-2. Run `webhook.create` with that address, `format: "discord"`, a description
-   that names the channel, and the events you want, for example `case.opened`
-   and `appeal.filed`.
-3. Look at **Integrations** in Studio. It shows each destination, its state and
-   the last failed deliveries.
-
-A notification contains the category, the priority, a short case reference and,
-if you set `studio_url`, a link that requires sign-in. If Discord does not
-answer, the case is still complete in Studio.
+For messages about reports in a Discord channel, see [Get notifications in
+Discord](notifications.md). That needs none of the steps on this page.
 
 ## Account linking
 
-A player types `/link discord` in the game and gets a code. They enter it in the
-`/link` command of your Discord application. Discord signs that command, and
-Atoll checks the signature. [How it works](../architecture/moderation-integrations.md#linking-a-minecraft-player-to-discord)
-says what this proves.
-
-The update to this version removes all links that an earlier version stored,
-because they never proved who owns the Discord account; players link again. Going
-back to the earlier version means restoring the
-[backup taken before the update](upgrades.md#steps).
+A player gets a code in the game and types it in Discord. Discord signs that
+message, and Atoll checks the signature.
 
 ### Before you start
 
-- Atoll must be reachable from the internet at an HTTPS address with a valid
-  certificate, such as `https://studio.example.com`. Discord accepts no other.
-- The clock of the host must be right. Atoll refuses commands that are more than
-  60 seconds old.
-- You need the role `admin` or `owner` in the network.
-- Limit requests per client at your reverse proxy, for example to 300 a minute
-  for each address on the path `/v1/discord/interactions/`. Atoll does not trust
-  forwarding headers, so behind a proxy all requests share one budget of 600 a
-  minute. Without a limit at the proxy, a stranger who floods the address can use
-  that budget up, and then nobody can link.
-- Use a new Discord application for this. Once an application has an endpoint
-  address, Discord sends its commands there and no longer to a bot that uses the
-  same application.
+You need
+
+- the role **Administrator** or **Owner** in the network,
+- a domain whose name leads to the machine that runs Atoll, such as
+  `atoll.example.com`,
+- a web server on that machine, such as Caddy. The [next
+  part](#open-one-path-to-the-internet) has its settings,
+- the right time on the machine that runs Atoll. A difference of more than 60
+  seconds is refused,
+- a **new** Discord application. An application that already runs a bot would
+  stop getting its commands.
+
+The command in step 4 needs a terminal of Linux, macOS or WSL on Windows.
+
+### Open one path to the internet
+
+Atoll listens only on its own machine. Discord has to reach one path of it, so a
+web server forwards **only** `/v1/discord/interactions/`. **Forward nothing
+else: the rest is Studio and must stay closed.**
+
+1. [Install Caddy](https://caddyserver.com/docs/install) on the machine that
+   runs Atoll.
+2. Open the TCP ports 80 and 443 in the firewall. Caddy needs them to get the
+   certificate by itself.
+3. Write this into `/etc/caddy/Caddyfile`, with your own domain.
+
+   ```text
+   atoll.example.com {
+       handle /v1/discord/interactions/* {
+           reverse_proxy 127.0.0.1:8080
+       }
+       handle {
+           respond 404
+       }
+   }
+   ```
+
+4. Run `sudo systemctl reload caddy`.
+5. Open `https://atoll.example.com/` in a browser. It must show an error 404 and
+   not Studio.
+
+<a id="limit-requests"></a>
+Also limit this path to about 300 requests a minute for each address, if your
+web server can. Without that, one stranger can block linking for everybody, but
+nothing else. Caddy needs an extra module for it, nginx has it built in as
+`limit_req`. [The
+endpoint](../architecture/moderation-integrations.md#the-endpoint) says why.
 
 ### 1. Create the application
 
-1. Open the [Discord Developer Portal](https://discord.com/developers/applications)
-   and create an application. Players see its name when they use the command.
+1. Open the [Discord Developer
+   Portal](https://discord.com/developers/applications) and create an
+   application. Players see its name.
 2. On **General Information**, copy the **Application ID** and the
-   **Public Key**. The public key has 64 characters and is not a secret.
+   **Public Key**.
 
 ### 2. Save the public key in Atoll
 
-1. In Studio, choose the network and open **Integrations**.
-2. Paste the public key, review the change and apply it.
-3. Copy the address shown as **Interactions Endpoint URL**. It ends with
-   `/v1/discord/interactions/` and the ID of your network.
-
-After `atoll auth login`, `discord.configure {public_key}` does the same on the
-command line, and `discord.get` shows the path. Both need a signed-in staff member
-with the grant `discord.manage`. API tokens and agents cannot use them.
+1. In Studio, open **Settings**, **Connections**, then **Discord and webhooks**.
+2. Beside **Discord account linking**, choose **Set up**.
+3. Paste the public key, choose **Save key** and confirm.
+4. Copy the **Interactions Endpoint URL**. Replace everything before
+   `/v1/discord/interactions/` with your own address, such as
+   `https://atoll.example.com`. Keep the rest.
 
 ### 3. Enter the address in Discord
 
-On **General Information**, paste the address into **Interactions Endpoint URL**
-and save. Discord sends a test at once and saves the address only if Atoll
-answers correctly. If it refuses the address, see
-[Problems](#problems).
+1. On **General Information**, paste the address into **Interactions Endpoint
+   URL**.
+2. Save. Discord tests the address at once and keeps it only if Atoll answers.
+   If it refuses, see [Problems](#problems).
 
 ### 4. Register the command
 
-Discord has no page for this. Send one request from your own computer. It needs
-a bot token of the application, which you create on the page **Bot**. Do not give
-the token to Atoll. Reset it afterwards if you do not need it.
+Discord has no page for this step. You send one request from a terminal on your
+own computer.
 
-```sh
-read -rs DISCORD_BOT_TOKEN
-curl -X POST "https://discord.com/api/v10/applications/<application ID>/commands" \
-  -H "Authorization: Bot $DISCORD_BOT_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "link",
-    "description": "Link your Minecraft character",
-    "options": [{
-      "type": 3, "name": "code", "required": true,
-      "description": "The code from /link discord in the game"
-    }]
-  }'
-unset DISCORD_BOT_TOKEN
-```
+1. In the Developer Portal, open **Bot** and create a token.
+2. Replace `<application ID>` below and run the lines. Paste the token when the
+   terminal waits. It shows nothing while you paste.
 
-The names `link` and `code` must stay as they are. You can translate the
-descriptions.
+   ```sh
+   read -rs DISCORD_BOT_TOKEN
+   curl -X POST "https://discord.com/api/v10/applications/<application ID>/commands" \
+     -H "Authorization: Bot $DISCORD_BOT_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "name": "link",
+       "description": "Link your Minecraft character",
+       "options": [{
+         "type": 3, "name": "code", "required": true,
+         "description": "The code from /link discord in the game"
+       }]
+     }'
+   unset DISCORD_BOT_TOKEN
+   ```
+
+3. Reset the token on the page **Bot**. Atoll does not need it.
+
+You can translate the two descriptions. The names `link` and `code` must stay.
 
 ### 5. Add the application to your server
 
-Open this address and choose your server. The application needs no permissions.
+Replace `<application ID>`, open this address and choose your server. The
+application needs no permissions.
 
 ```text
 https://discord.com/oauth2/authorize?client_id=<application ID>&scope=applications.commands
@@ -112,41 +126,41 @@ https://discord.com/oauth2/authorize?client_id=<application ID>&scope=applicatio
 
 ### 6. Try it
 
-1. Join the network and type `/link discord`. You get a code.
-2. In Discord, type `/link` and enter the code. Only you see the answer.
-3. Type `/link discord` in the game again. It now shows the end of the linked
-   account's ID.
+1. Join the network and type `/link discord`. You get a code that works for ten
+   minutes.
+2. In Discord, type `/link` and enter the code. Only you see the answer. It
+   names your character.
+3. Type `/link discord` in the game again. It shows the end of the ID of your
+   Discord account.
 
-The answer in Discord names the character that is now linked. A player removes
-the link with `/link discord remove`. Staff with `players.links` (the role
-`duty.links`, or the owner) use `player.unlink`.
+A player removes the link with `/link discord remove`.
 
 ### What is not proved
 
-A link proves that somebody controlled both accounts at that time, not that both
-belong to one person.
+A link proves that somebody had both accounts at that moment. It does not prove
+that both belong to one person.
 
-- A player who gives a code away gets linked to the Discord account of whoever
-  types it. The game therefore tells players to show the code to nobody.
-- Somebody can be talked into typing a stranger's code. Their Discord account is
-  then linked to the stranger's character, and they cannot undo that in Discord.
-  They see the name of the character in the answer and should send it to your
-  staff. Somebody with the role `duty.links`, or the owner, finds the player with
-  `player.lookup {name}` and runs
-  `player.unlink {reference, provider: "discord"}`.
+- A player who gives away a code is linked to the Discord account of whoever
+  types it.
+- Somebody can be talked into typing the code of a stranger. They cannot undo
+  that in Discord. They should tell your staff the name of the character.
+
+To remove such a link you need the role **Account reviewer** or **Owner**. In
+Studio, open **Settings**, **Developer console** and find the player with
+`player.lookup`. Then open `player.unlink`. Enter the answer as `reference` and
+`discord` as `provider`.
 
 ### Problems
 
-| What you see | Check |
+| What you see | Do this |
 | --- | --- |
-| The game says that Discord linking is not set up | Save the public key for the network the player is on. |
-| Discord does not accept the address | Save the key in Atoll first. Open the address from outside your network. A browser shows an error (405), because the address only takes requests from Discord; that is expected and shows that Atoll is reachable. The address must use HTTPS, and a reverse proxy must pass on the body and the headers `X-Signature-Ed25519` and `X-Signature-Timestamp` unchanged. |
-| Discord says that the application did not respond | If the clock of the host is wrong, the log says `Refused a signed Discord interaction` with the network and `offset_seconds`, at most once a minute. If many requests arrive, check the [limit at your proxy](#before-you-start). Otherwise check that the saved key belongs to this application. |
-| "This code does not work" | The code is older than ten minutes, was used, or was replaced by a newer one. Get a new one in the game. |
-| The command `/link` is missing in Discord | Repeat steps 4 and 5, then restart the Discord app. |
+| The game says that Discord linking is not set up | Save the public key for the network that the player is on. |
+| Discord does not accept the address | Save the key in Atoll first. Then open the address in a browser outside your network. The error 405 is right: it shows that Atoll can be reached. The web server must pass on the body and the headers `X-Signature-Ed25519` and `X-Signature-Timestamp` unchanged. |
+| Discord says that the application did not respond | Set the clock of the machine. Atoll logs `Refused a signed Discord interaction` when it is wrong. Then check that the saved key belongs to this application, and the [limit at your web server](#limit-requests). |
+| `This code does not work` | The code is older than ten minutes, was used or was replaced. Get a new one in the game. |
+| The command `/link` is missing in Discord | Repeat steps 4 and 5, then restart Discord. |
 
 ### Turn it off
 
-Choose **Turn off** under **Integrations** in Studio. The endpoint then answers
-404 and the game gives out no codes. Existing links stay until a player or staff
-remove them.
+In **Discord and webhooks**, choose **Turn off**. Players get no more codes. The
+links that exist stay.

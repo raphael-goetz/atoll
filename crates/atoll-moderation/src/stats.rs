@@ -5,7 +5,9 @@
 //! The summary carries numbers, never text, player references or staff
 //! identities, so it can back an overview without the evidence duty.
 
-use atoll_store::ReadTransaction;
+use std::sync::{Mutex, PoisonError};
+
+use atoll_store::{ReadTransaction, Table};
 use atoll_types::{ApiError, NetworkId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -115,63 +117,152 @@ fn median(mut values: Vec<u64>) -> u64 {
     values[(values.len() - 1) / 2]
 }
 
+/// What the closed cases of a network add up to.
+#[derive(Clone, Copy, Default)]
+struct Closed {
+    resolved: u64,
+    median_resolution_seconds: u64,
+    no_action: u64,
+    sanctioned: u64,
+}
+
+#[derive(Clone, Default)]
+struct Decided {
+    pending: Vec<Timestamp>,
+    upheld: u64,
+    reduced: u64,
+    lifted: u64,
+}
+
+/// The figures that need every case and appeal ever filed, kept in memory
+/// until one of them changes. Use one per network and installation.
+#[derive(Default)]
+pub struct Cache {
+    closed: Kept<Closed>,
+    decided: Kept<Decided>,
+}
+
+/// A result with the state of the table it was derived from.
+struct Kept<T>(Mutex<Option<((u64, u64), T)>>);
+
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Self(Mutex::new(None))
+    }
+}
+
+impl<T: Clone> Kept<T> {
+    // The lock is held over the scan. Everybody who asks meanwhile needs the
+    // same figures, and one processor core is enough to find them.
+    fn get<K: ?Sized, V>(
+        &self,
+        tx: &impl ReadTransaction,
+        table: Table<K, V>,
+        scan: impl FnOnce() -> Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
+        let Some(state) = tx.table_state(table)? else {
+            return scan();
+        };
+        // A panic leaves the previous complete entry behind.
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((known, value)) = kept.as_ref()
+            && *known == state
+        {
+            return Ok(value.clone());
+        }
+        let value = scan()?;
+        *kept = Some((state, value.clone()));
+        Ok(value)
+    }
+}
+
+fn closed(tx: &impl ReadTransaction, network: NetworkId) -> Result<Closed, ApiError> {
+    let mut totals = Closed::default();
+    let mut resolution = Vec::new();
+    cases::visit(tx, network, |case| {
+        if case.status != Status::Resolved {
+            return Ok(());
+        }
+        totals.resolved += 1;
+        let closing = case
+            .timeline
+            .iter()
+            .rev()
+            .find_map(|event| match &event.kind {
+                EventKind::Resolved { resolution, .. } => Some((event.at, *resolution)),
+                _ => None,
+            });
+        if let Some((at, outcome)) = closing {
+            resolution.push(age(at, case.created_at));
+            match outcome {
+                Resolution::NoAction => totals.no_action += 1,
+                Resolution::Sanctioned(_) => totals.sanctioned += 1,
+            }
+        }
+        Ok(())
+    })?;
+    totals.median_resolution_seconds = median(resolution);
+    Ok(totals)
+}
+
+fn decided(tx: &impl ReadTransaction, network: NetworkId) -> Result<Decided, ApiError> {
+    let mut totals = Decided::default();
+    appeals::visit(tx, network, |appeal| match &appeal.verdict {
+        None if !appeal.pending() => {}
+        None => totals.pending.push(appeal.filed_at),
+        Some(verdict) => match verdict.outcome {
+            Outcome::Uphold => totals.upheld += 1,
+            Outcome::Reduce { .. } => totals.reduced += 1,
+            Outcome::Lift => totals.lifted += 1,
+        },
+    })?;
+    Ok(totals)
+}
+
 /// Count every case and appeal of `network` as of `now` and read the totals
-/// of its support conversations.
+/// of its support conversations. Unresolved cases come from their own index.
+/// All others are read only if one changed since `cache` was filled. Blocks.
 pub fn support(
     tx: &impl ReadTransaction,
     network: NetworkId,
     now: Timestamp,
+    cache: &Cache,
 ) -> Result<SupportSummary, ApiError> {
+    let closed = cache.closed.get(tx, cases::CASES, || closed(tx, network))?;
+    let decided = cache
+        .decided
+        .get(tx, appeals::APPEALS, || decided(tx, network))?;
     let mut summary = SupportSummary {
         conversations: conversations(tx, network, now)?,
+        resolved: closed.resolved,
+        median_resolution_seconds: closed.median_resolution_seconds,
+        no_action: closed.no_action,
+        sanctioned: closed.sanctioned,
+        appeals_pending: decided.pending.len() as u64,
+        oldest_appeal_seconds: decided
+            .pending
+            .iter()
+            .map(|filed| age(now, *filed))
+            .max()
+            .unwrap_or(0),
+        appeals_upheld: decided.upheld,
+        appeals_reduced: decided.reduced,
+        appeals_lifted: decided.lifted,
         ..SupportSummary::default()
     };
     let mut unresolved = Vec::new();
-    let mut resolution = Vec::new();
-    cases::visit(tx, network, |case| {
+    cases::visit_unresolved(tx, network, |case| {
         match case.status {
             Status::Open => summary.open += 1,
             Status::Claimed => summary.claimed += 1,
-            Status::Resolved => summary.resolved += 1,
+            Status::Resolved => {}
         }
-        if case.status == Status::Resolved {
-            let closing = case
-                .timeline
-                .iter()
-                .rev()
-                .find_map(|event| match &event.kind {
-                    EventKind::Resolved { resolution, .. } => Some((event.at, *resolution)),
-                    _ => None,
-                });
-            if let Some((at, outcome)) = closing {
-                resolution.push(age(at, case.created_at));
-                match outcome {
-                    Resolution::NoAction => summary.no_action += 1,
-                    Resolution::Sanctioned(_) => summary.sanctioned += 1,
-                }
-            }
-        } else {
-            unresolved.push(age(now, case.created_at));
-            if case.priority == Priority::High {
-                summary.high_priority += 1;
-            }
+        unresolved.push(age(now, case.created_at));
+        if case.priority == Priority::High {
+            summary.high_priority += 1;
         }
     })?;
     summary.oldest_unresolved_seconds = unresolved.iter().copied().max().unwrap_or(0);
     summary.median_unresolved_seconds = median(unresolved);
-    summary.median_resolution_seconds = median(resolution);
-    appeals::visit(tx, network, |appeal| match &appeal.verdict {
-        None if !appeal.pending() => {}
-        None => {
-            summary.appeals_pending += 1;
-            summary.oldest_appeal_seconds =
-                summary.oldest_appeal_seconds.max(age(now, appeal.filed_at));
-        }
-        Some(verdict) => match verdict.outcome {
-            Outcome::Uphold => summary.appeals_upheld += 1,
-            Outcome::Reduce { .. } => summary.appeals_reduced += 1,
-            Outcome::Lift => summary.appeals_lifted += 1,
-        },
-    })?;
     Ok(summary)
 }

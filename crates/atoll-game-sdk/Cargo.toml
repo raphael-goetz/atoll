@@ -23,13 +23,21 @@ crate-type = ["cdylib"]
 name = "test_game_next"
 crate-type = ["cdylib"]
 
+[[example]]
+name = "legacy"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "play"
+crate-type = ["cdylib"]
+
 # Uses every part of the standard library; the host's tests play it.
 [[example]]
 name = "skirmish"
 crate-type = ["cdylib"]
 
 # Reference minigames (step 93). They read maps, kits and texts from settings.
-# `cargo xtask games` builds these three for release: they are the components
+# `cargo xtask games` builds the reference games for release: they are the components
 # of the game templates.
 [[example]]
 name = "capture"
@@ -43,6 +51,12 @@ crate-type = ["cdylib"]
 [[example]]
 name = "parkour"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "ghost-house"
+path = "examples/ghost-house/main.rs"
+crate-type = ["cdylib"]
+test = true
 
 [lints]
 workspace = true

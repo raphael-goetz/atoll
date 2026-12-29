@@ -49,7 +49,8 @@ use wasmtime::{
 };
 use wasmtime_wasi::p2::DynPollable;
 
-pub use game_match::{GameMatch, MatchStatus};
+pub use atoll_types::play::{self, MatchInput, PlayerAction, Presentation, WorldView};
+pub use game_match::{GameMatch, MAX_PENDING_ROUNDS, MatchStatus};
 pub use manifest::{Capability, GameManifest, ReloadPolicy};
 pub use policy::{Budget, HostPolicy};
 pub use progress::{
@@ -107,6 +108,14 @@ impl From<RoundOutcome> for bindings::atoll::game::types::RoundOutcome {
 /// resolved from match-scoped handles at call time.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
+    /// A match-local change to player state or combat policy.
+    Player(PlayerAction),
+    /// A viewer-scoped cue or an environmental change.
+    Present(Presentation),
+    /// Restore controls and world rules, allowing the last cues to run out.
+    RoundEnded,
+    /// Undo all changes for a departing player or the entire guest.
+    Clear(Option<Uuid>),
     /// A system message to every player in the match.
     Broadcast {
         /// Message text.
@@ -158,6 +167,51 @@ pub enum Effect {
         /// New value.
         value: i32,
     },
+}
+
+impl Effect {
+    /// Check every named subject and viewer before binding this effect to
+    /// a connection. Global operations and teardown have no such target.
+    pub fn targets_current(&self, current: impl Fn(Uuid) -> bool) -> bool {
+        use crate::{PlayerAction as A, Presentation as P};
+        match self {
+            Effect::Message { player, .. }
+            | Effect::Teleport { player, .. }
+            | Effect::Equip { player, .. } => current(*player),
+            Effect::Player(action) => match action {
+                A::Side { player, .. }
+                | A::Health { player, .. }
+                | A::Heal { player, .. }
+                | A::Hold { player, .. }
+                | A::Push { player, .. }
+                | A::Effect { player, .. }
+                | A::Watch { player, .. }
+                | A::Revive { player, .. }
+                | A::Lock { player, .. }
+                | A::Cooldown { player, .. } => current(*player),
+                A::Hide { player, viewer, .. } => current(*player) && viewer.is_none_or(current),
+                A::Glow { player, viewer, .. } => current(*player) && current(*viewer),
+                A::Allow { .. } | A::Intercept { .. } => true,
+            },
+            Effect::Present(cue) => match cue {
+                P::Prop { viewer, .. }
+                | P::Play { viewer, .. }
+                | P::Stop { viewer, .. }
+                | P::Title { viewer, .. }
+                | P::Picture { viewer, .. }
+                | P::ActionBar { viewer, .. }
+                | P::BossBar { viewer, .. }
+                | P::Dust { viewer, .. } => viewer.is_none_or(current),
+                P::Restrict(_) | P::Sky { .. } | P::Lightning { .. } => true,
+            },
+            Effect::Broadcast { .. }
+            | Effect::SetBlock { .. }
+            | Effect::Figure { .. }
+            | Effect::Score { .. }
+            | Effect::RoundEnded
+            | Effect::Clear(_) => true,
+        }
+    }
 }
 
 /// A host call refused because the match was not granted its capability.
@@ -256,12 +310,20 @@ pub enum MatchError {
 
 /// A validated and compiled game build.
 pub struct GameBuild {
+    ungranted: Vec<Capability>,
+    block_states: Option<fn(&str) -> Option<u16>>,
     manifest: GameManifest,
     digest: blake3::Hash,
     pre: bindings::GamePre<MatchState>,
 }
 
 impl GameBuild {
+    /// Imports that will answer Denied. Older guests can deliberately probe
+    /// optional interfaces, so surface these at push without changing grants.
+    pub fn ungranted_imports(&self) -> &[Capability] {
+        &self.ungranted
+    }
+
     /// The manifest the build was loaded with.
     pub fn manifest(&self) -> &GameManifest {
         &self.manifest
@@ -310,6 +372,7 @@ pub trait SecretSource: Send + Sync {
 
 /// One per server process: the Wasmtime engine, linker, policy and active builds.
 pub struct GameHost {
+    block_states: Option<fn(&str) -> Option<u16>>,
     engine: Engine,
     linker: Linker<MatchState>,
     policy: HostPolicy,
@@ -383,6 +446,7 @@ impl GameHost {
             .and_then(|()| refuse_waiting(&mut linker))
             .map_err(|error| component_error(&error))?;
         Ok(Self {
+            block_states: None,
             engine,
             linker,
             policy,
@@ -391,6 +455,13 @@ impl GameHost {
             progress: None,
             secrets: None,
         })
+    }
+
+    /// Resolve vanilla state names even during the activation probe, before
+    /// the first sample of a real or simulated world is available.
+    pub fn with_block_states(mut self, resolve: fn(&str) -> Option<u16>) -> Self {
+        self.block_states = Some(resolve);
+        self
     }
 
     /// Make the template's credentials available to games that request them.
@@ -427,20 +498,27 @@ impl GameHost {
         }
         let component =
             Component::new(&self.engine, bytes).map_err(|error| component_error(&error))?;
-        self.check_imports(&component)?;
+        let ungranted = self.check_imports(&component, &manifest)?;
         let pre = self
             .linker
             .instantiate_pre(&component)
             .and_then(bindings::GamePre::new)
             .map_err(|error| component_error(&error))?;
         Ok(Arc::new(GameBuild {
+            ungranted,
+            block_states: self.block_states,
             manifest,
             digest: blake3::hash(bytes),
             pre,
         }))
     }
 
-    fn check_imports(&self, component: &Component) -> Result<(), BuildError> {
+    fn check_imports(
+        &self,
+        component: &Component,
+        manifest: &GameManifest,
+    ) -> Result<Vec<Capability>, BuildError> {
+        let mut ungranted = Vec::new();
         let ty = component.component_type();
         for (name, item) in ty.imports(&self.engine) {
             if let Some(rest) = name.strip_prefix("atoll:game/") {
@@ -451,6 +529,11 @@ impl GameHost {
                 if let Some(capability) = Capability::from_interface(interface) {
                     if !self.policy.permitted.contains(&capability) {
                         return Err(BuildError::NotPermitted(capability));
+                    }
+                    if !manifest.capabilities.contains(&capability)
+                        && !ungranted.contains(&capability)
+                    {
+                        ungranted.push(capability);
                     }
                 } else if !matches!(interface, "types" | "host") {
                     return Err(BuildError::UnsupportedImport(name.to_owned()));
@@ -469,7 +552,7 @@ impl GameHost {
                 return Err(BuildError::UnsupportedImport(name.to_owned()));
             }
         }
-        Ok(())
+        Ok(ungranted)
     }
 
     /// Validate, compile and trial-start a build, then make it the active build

@@ -38,6 +38,18 @@ impl JavaClient {
             return;
         }
 
+        if let Some(policy) = player.world().player_policy.get()
+            && !policy.use_item(player, hand, &item_in_hand, None, use_item.sequence.0)
+        {
+            let slot = if hand == Hand::Right {
+                usize::from(inventory.get_selected_slot())
+            } else {
+                PlayerInventory::OFF_HAND_SLOT
+            };
+            player.sync_hand_slot(slot, item_in_hand);
+            return;
+        }
+
         let mut consume_event =
             crate::plugin::api::events::player::player_item_consume::PlayerItemConsumeEvent::new(
                 player.clone(),
@@ -149,6 +161,22 @@ impl JavaClient {
             })
             .map(|equippable| equippable.slot.clone());
         if let Some(slot) = equipment_slot {
+            if let Some(policy) = player.world().player_policy.get() {
+                let source = if hand == Hand::Right {
+                    usize::from(inventory.get_selected_slot())
+                } else {
+                    PlayerInventory::OFF_HAND_SLOT
+                };
+                let destination = if slot == EquipmentSlot::OFF_HAND {
+                    PlayerInventory::OFF_HAND_SLOT
+                } else {
+                    36 + slot.get_entity_slot_id() as usize
+                };
+                if policy.locked_slots(player) & ((1 << source) | (1 << destination)) != 0 {
+                    player.sync_inventory_to_client();
+                    return;
+                }
+            }
             if !crate::item::hooks::allow(
                 player,
                 &crate::item::hooks::ItemAction::Equip(slot.clone()),

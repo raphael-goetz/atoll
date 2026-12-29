@@ -40,7 +40,8 @@ whole revision goes through the usual surge or writer restart.
 
 | Change | Boundary |
 | --- | --- |
-| Messages, menus and their actions, fonts and HUDs | Live. Open menus close and existing HUD layers redraw. |
+| Messages, menus and their actions, fonts and HUDs | Live. A menu or dialogue that did not change stays open while the Java pack keeps its build. The others close. Existing HUD layers redraw. |
+| Games, their maps, kits and rewards | Live on a lobby and on every other server without matches, also when the game's program changes. Such a server never runs the program. It reads the names and kits for its menus and figures. |
 | MOTD, server list, sidebar and tab list templates | Live. The proxy consumes its own status entries. Sidebar and tab list templates are available to SDK consumers. |
 | Item definitions, including additions, removals and model changes | Live with the same base material and schema. A running cooldown keeps its group and duration. Changing the group or removing the cooldown needs replacement. A saved count or wear stays inert until a definition can hold it. |
 | Recordings, sound settings and emitter placements | Live. Changing a sound key needs replacement because block effects keep the key. |
@@ -50,14 +51,18 @@ whole revision goes through the usual surge or writer restart.
 | NPCs and holograms | Existing NPCs can change names, translations, dialogue and click actions. Non-clickable holograms can change text and translations. Clickable ones can change their action. Geometry, skins and placements stay fixed. |
 | Resource pack from a compatible edit | Per player after application. Previously applied, identical pack bytes require no new offer. |
 | Block definitions or state allocations, rig geometry or clips, spawn rules, new kinds of placed objects and other unlisted types | Replacement. This includes changes the client can learn only at join or in configuration. There is no separate live registry for recipes or standalone action rules. |
-| Scenes | Replacement when a scene changes. A live switch of other content ends every running scene and gives the viewer camera, title and sound back. Playback then uses the new release. |
-| Match servers, game components and map bindings | Use the existing deployment and match boundaries. A running match retains its release and pack. This includes development servers with match slots. |
+| Scenes | Replacement when a scene changes. A live switch of other content leaves a running scene and music alone while the Java pack keeps its build. A new build ends every running scene, gives the viewer camera, title and sound back, and starts sounds again. Playback then uses the new release. |
+| Network settings | Replacement. |
+| The map of a lobby | A lobby whose template binds a map follows live while the new revision selects the same map, map release, world and lighting as the running server. Another map, another release of it or a channel that moved in the meantime needs replacement, because a server loads its map only at start. |
+| Match servers and other groups with a map | Use the existing deployment and match boundaries. A running match retains its release and pack. This includes development servers with match slots. |
 
 First deployment, manual pin changes, schema changes, altered compatibility
 requirements or release artifacts, other template changes and a
 generation-based disconnect limit also use replacement. Building a new
 Java pack alongside a release is separate from changing artifacts embedded
-in the release. A failed build blocks publication to servers before rollout.
+in the release. The files of the asset library that a release is bound to do
+not count as launch artifacts, so a new texture alone stays live. A failed
+build blocks publication to servers before rollout.
 
 For unchanged custom blocks, control also checks the active assignments in
 both hosted Java packs. Building retained releases out of order can assign
@@ -69,6 +74,64 @@ An item without an explicit cooldown group uses its model selector or, if
 it has no model, its permanent ID. Adding or removing that model changes
 the group. Replacing one model with another preserves the selector. A
 change to the cooldown duration takes effect on the next use.
+
+## What players see during a live update
+
+Update the control plane, nodes and game servers together.
+
+On a compatible release players who load the new pack stay on the same
+server. They keep their position and inventory. Keep the same explicit cooldown group
+to preserve a running cooldown across model changes. The server changes all its
+definitions together between ticks. Each player gets an offer in play if
+the pack changed. A balance change with the same pack needs no download.
+Players can finish loading at different times.
+
+- A held item keeps its identity. Its name and appearance update when the
+  player has the pack it needs. An item whose definition disappeared stays
+  in the inventory as an inactive fallback. Restoring a compatible
+  definition brings it back. Worn armor stays on its owner without giving
+  protection. Stored and dropped items update when a player moves or picks
+  them up.
+- Open menus and conversations close. Open them again for the new text
+  and actions. NPCs stay in place. HUD layers redraw, with text fallbacks
+  while icons are unavailable.
+- A placed stool stays where it is. Someone sitting on it keeps their seat
+  until they stand. The next rider gets the new height. Living mobs keep
+  their health and use the new drops when they die.
+- Emitters start on the new schedule as each player becomes ready.
+  A long sound triggered by a block can keep playing after the switch.
+  You can repaint a rig by changing its texture bindings while the same
+  actor keeps moving.
+- Only your own inventory waits for your pack. What other players hold,
+  wear or drop changes at the switch, so until your pack is ready you can see
+  a missing model on their equipment or on the ground.
+- If the new definition has a lower stack limit or durability, stacks that are
+  larger or more worn become inactive. They keep their count and wear, and
+  work again once a release allows them.
+- A running scene ends at the switch. Its viewer gets their camera, title and
+  sound back and can start it again from the new release. A change to a scene
+  itself needs a new server.
+
+Kraken packs are required. If a player declines, the download fails or
+it times out during play, the proxy moves that player to the waiting room
+and asks them to reconnect. If the waiting room is unavailable, the player
+disconnects. See [pack behavior](pack-hosting.md#declining-during-play).
+
+In Studio, **Content**, **More actions**, **Versions**, **Servers using this
+version** shows the release each server has applied. In the API, compare `instance.list` fields
+`content_release`, `runtime.release` and `generation`. A live update keeps
+the same generation. `group.get` shows `rollout.strategy` and `rollout.reason`.
+
+A change such as adding a custom block requires a new server. The whole
+release then takes the [replacement path](rollouts.md).
+Lobby players move to another lobby. A writable world restarts in place.
+A match in progress keeps its original release and pack. See the
+[complete list of live changes](content-delivery.md#which-changes-are-live).
+
+Menus, kits, rewards, games and NPCs can refer to your items, blocks,
+fonts and HUDs, and games to your mobs. An entry that refers to a definition
+of your own schemas keeps the whole release off your servers. `group.get`
+then names the entry under `content.blocked`.
 
 ## The live boundary
 
@@ -113,18 +176,29 @@ registries and a player can always join. The proxy offers the pack of the
 release the instance runs. A release without such content is joinable
 without an offer.
 
-A restored release gets the Java pack it had. If an earlier release of the
-same environment has a build and the same content digest, that build is
-used again, byte for byte. A promoted release takes over the build of its
-source only while its own environment has no build. A new build extends the
+A restored release gets the build of the release it restores, byte for byte.
+Any other release takes the build of the one before it if neither the pack
+entries nor the recorded files changed, so a change to texts or to other
+entries outside the pack builds no pack. A release that records its files
+never takes the build of one that does not. A promoted release takes over the
+build of its source only while its own environment has no build. A new build extends the
 carrier table of the nearest ancestor that has one, so custom blocks keep
 their carriers when releases in between were never built.
 
-**Known gap:** library files are bound by path when a pack is compiled, and
-the release does not record the file hashes. A release that was never built
-is therefore compiled with the files the library holds at that moment, also
-when it is restored. For the same reason a replaced library file alone does
-not change the pack: the release needs a content change.
+A release is bound to the files it was reviewed with. The review request
+compiles the pack once, and the release lists each file of the asset library
+that the pack uses with its digest, as the artifact `file:<path>`. The
+release digest covers them. A file that somebody replaces later changes
+neither the approved release nor a copy of it in another environment, and a
+replaced file reaches players with the next release that changes the pack. A
+file that the pack does not use is named neither in the release nor in the
+registry that servers download. An upload during a review stops the review
+only if the pack compiler looked for a file at that path. Two limits remain. A
+release from before this rule does not say which files it uses. Until it has a
+build it is compiled with the files the library holds at that moment. And the
+carriers of custom blocks
+belong to the environment: a promoted release has the same blocks and files,
+but its blocks can use other carriers there.
 
 A release that cannot be used is not pinned: its pack does not build, it
 targets another distro, or it requires a capability the distro lacks. The
@@ -183,7 +257,7 @@ allows exactly the definitions that the server's compiler registers
 (`Compiler::server`, the one profile that control, node and server share),
 every release output and the item allocation. Items, blocks, furniture,
 fonts, HUDs, rigs, mobs, sounds, emitters and
-[scenes](../guide/publish-content.md#publish-a-scene) are part of it.
+[scenes](../development/scenes.md) are part of it.
 Menus, kits, rewards, games and NPCs that refer to them stay in the
 server's view and resolve against the staged Java build. The proxy
 delivers the pack itself. A scene uses the rigs, clips, fonts and sounds
@@ -201,6 +275,30 @@ lacks one the release needs, the Kraken compiler rejects the view and the
 server does not become ready.
 
 ## Failure and recovery
+
+If the controller cannot use a release, for example because its pack does
+not build, no server is touched. `group.get` shows the release and the
+reason under `content.blocked`. Publish a corrected release, or call
+`group.content.set` again to retry the same one. A release whose rollout
+failed shows up there too. Short errors go away by themselves: the entry
+says `retrying`, and the next attempt comes within five minutes.
+
+If a live update fails verification or installation, the server keeps its
+working release. The rollout asks any servers that already switched to
+return to the previous release. Look for the reason in `group.get` and
+the affected server's entry in `kraken.consumer.list`.
+If a server misses the deadline for restoring the previous release,
+`group.get` shows `restore_failed`. The unconfirmed servers drain.
+Run `group.reconcile` after they exit to restore capacity.
+
+A new server that cannot fetch or verify its release does not start. Its
+status shows `failed` with a reason such as `content_unavailable`, and
+during a rollout the previous lobby keeps serving. If you stop Atoll in
+the middle of a rollout, the next start restores the previous lobby and
+then begins the rollout again. A server that restarts
+while the control plane is away reuses the release it already verified.
+
+### Every case
 
 - **No pin:** nothing is fetched and no section is written, so the server
   runs vanilla.
@@ -226,8 +324,15 @@ server does not become ready.
 - **Host stopped during a rollout:** the rollout rolls back with the gate
   `interrupted`, which says nothing about the release. The next start
   restores the previous revision and the controller begins again.
-- **Another release in the data directory:** the node discards the cache
-  first, so the server cannot restore a different slot.
+- **Another release in the data directory:** the node fills a new cache in
+  `kraken-live-v1/staging` and replaces the old one when it is complete, so
+  the server cannot restore a different slot. If a file cannot be fetched or
+  does not match, the earlier release stays and can still start. The same
+  holds for a failure or a crash while the new cache takes its place: the
+  earlier one waits in `kraken-live-v1/previous` until the new one is
+  recorded. During the download the disk needs room for both. If the earlier
+  release cannot be moved back, the server does not start, the node reports
+  `content_staging_failed` and the copy stays where it is.
 
 The instance status (`instance.list`, and so the CLI, MCP and Studio)
 reports the release assigned to the lifetime as `content_release` and the
@@ -263,7 +368,8 @@ running server reports `distro.<name>` among its capabilities.
 - `crates/atoll-node/src/content.rs`: provisioning and the rendered
   sections.
 - `crates/atoll-server/src/content.rs`: the release-level `[content]`
-  section. A standalone host can still name one required entry and its
-  schema instead.
+  section. A template or a standalone host can also name one required entry
+  and its schema. The server then refuses a release without this entry, at
+  the start and in a live update.
 - `crates/atoll-kraken`: `Grant::pinned` projects one exact release, and
   `View::release` names the restored release.

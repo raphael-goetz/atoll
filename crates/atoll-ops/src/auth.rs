@@ -63,6 +63,13 @@ pub struct Account {
     pub last_login: Option<Timestamp>,
     /// Current role grants.
     pub assignments: Vec<Assignment>,
+    /// Set while somebody else has given this person their password. It signs
+    /// them in until this time, and only to choose a password of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_expires_at: Option<Timestamp>,
+    /// Who gave them this password and can sign in with it as well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_made_by: Option<AccountId>,
 }
 
 /// Password exchange. The source is always supplied by the transport.
@@ -85,7 +92,40 @@ pub struct CreateAccount {
     pub handle: String,
     /// Name shown in staff tools.
     pub display_name: String,
-    /// Initial secret.
+    /// Temporary secret. It works for 7 days, and the first sign-in asks for
+    /// a new one.
+    pub password: String,
+}
+
+/// Replace the caller's own password. Only the signed-in session itself may.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangePassword {
+    /// The password that works now.
+    pub current_password: String,
+    /// The password that replaces it.
+    pub new_password: String,
+}
+
+/// Give somebody else a new temporary password.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResetPassword {
+    /// Staff identity.
+    pub account_id: AccountId,
+    /// Temporary secret. It works for 7 days, and the next sign-in asks for a
+    /// new one.
+    pub password: String,
+}
+
+/// Let a disabled account sign in again, always with a new password.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EnableAccount {
+    /// Staff identity.
+    pub account_id: AccountId,
+    /// Temporary secret. It works for 7 days, and the next sign-in asks for a
+    /// new one.
     pub password: String,
 }
 
@@ -302,6 +342,38 @@ contract!(
     CONFIRM
 );
 contract!(
+    ChangePassword,
+    Issued,
+    "account.password.change",
+    "auth.password",
+    Write,
+    "Change your own password, end your other sessions and give this one a new secret",
+    SENSITIVE,
+    ONE_TIME,
+    PRIVATE_EVENTS,
+    CONFIRM
+);
+contract!(
+    ResetPassword,
+    AccountId,
+    "account.password.reset",
+    "auth.admin",
+    Write,
+    "Give somebody a temporary password and end their sessions",
+    SENSITIVE,
+    CONFIRM
+);
+contract!(
+    EnableAccount,
+    AccountId,
+    "account.enable",
+    "auth.admin",
+    Write,
+    "Let a disabled staff account sign in again with a temporary password",
+    SENSITIVE,
+    CONFIRM
+);
+contract!(
     ListAccounts,
     Vec<Account>,
     "account.list",
@@ -500,6 +572,9 @@ where
         + Change<Login>
         + Change<Logout>
         + Change<CreateAccount>
+        + Change<ChangePassword>
+        + Change<ResetPassword>
+        + Change<EnableAccount>
         + Change<DisableAccount>
         + Change<AssignRole>
         + Change<Role>
@@ -514,6 +589,9 @@ where
     registry.register_mutation(Handler::<S, Login>(PhantomData))?;
     registry.register_mutation(Handler::<S, Logout>(PhantomData))?;
     registry.register_mutation(Handler::<S, CreateAccount>(PhantomData))?;
+    registry.register_mutation(Handler::<S, ChangePassword>(PhantomData))?;
+    registry.register_mutation(Handler::<S, ResetPassword>(PhantomData))?;
+    registry.register_mutation(Handler::<S, EnableAccount>(PhantomData))?;
     registry.register_mutation(Handler::<S, DisableAccount>(PhantomData))?;
     registry.register_mutation(Handler::<S, AssignRole>(PhantomData))?;
     registry.register_mutation(Handler::<S, Role>(PhantomData))?;

@@ -121,12 +121,33 @@ pub enum BackendPacket {
     Other,
 }
 
+/// Why this kick was sent, for a log. Only a translation key: free text can name
+/// a person or quote a ban.
+pub fn kick_key(packet: &[u8]) -> Option<String> {
+    let mut fields = packet;
+    let id = PacketId(read_varint(&mut fields).ok()?);
+    if id != cb::play::DISCONNECT && id != cb::config::DISCONNECT {
+        return None;
+    }
+    match fields
+        .get_component(&CURRENT_MC_VERSION)
+        .ok()?
+        .0
+        .content
+        .as_ref()
+    {
+        TextContent::Translate { translate, .. } => Some(translate.to_string()),
+        TextContent::Text { text } if text == "Server stopped" => Some(text.to_string()),
+        _ => None,
+    }
+}
+
 fn respawns(packet: &[u8]) -> bool {
     decode::<play::SClientCommand>(packet)
         .is_ok_and(|command| command.action_id.0 == play::SClientCommand::PERFORM_RESPAWN)
 }
 
-fn recoverable(reason: &TextComponent) -> bool {
+fn recoverable(reason: &TextComponent, in_play: bool) -> bool {
     if !reason.0.extra.is_empty() {
         return false;
     }
@@ -141,7 +162,9 @@ fn recoverable(reason: &TextComponent) -> bool {
         ),
         // The pinned engine's shutdown path uses this exact literal in
         // vendor/pumpkin/crates/pumpkin-core/src/lib.rs.
-        TextContent::Text { text } => text == "Server stopped",
+        TextContent::Text { text } => {
+            text == "Server stopped" || (in_play && text == "The match was reset or closed.")
+        }
         _ => false,
     }
 }
@@ -149,7 +172,8 @@ fn recoverable(reason: &TextComponent) -> bool {
 /// Apply the same strict kick policy to a login refusal, whose component is JSON.
 pub fn recoverable_login(packet: &[u8]) -> Result<bool, WireError> {
     let reason = decode::<CLoginDisconnect>(packet)?.json_reason;
-    Ok(serde_json::from_str::<TextComponent>(&reason).is_ok_and(|reason| recoverable(&reason)))
+    Ok(serde_json::from_str::<TextComponent>(&reason)
+        .is_ok_and(|reason| recoverable(&reason, false)))
 }
 
 /// Inspect one backend packet without decoding ordinary gameplay or world data.
@@ -175,7 +199,7 @@ pub fn backend(packet: &[u8], in_play: bool) -> Result<BackendPacket, WireError>
             // Unknown rich-text forms must never turn a ban into fallback.
             let transient = fields
                 .get_component(&CURRENT_MC_VERSION)
-                .is_ok_and(|reason| fields.is_empty() && recoverable(&reason));
+                .is_ok_and(|reason| fields.is_empty() && recoverable(&reason, in_play));
             Ok(BackendPacket::Disconnect {
                 recoverable: transient,
             })
@@ -279,6 +303,21 @@ fn valid_channel(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_CHANNEL_BYTES && !name.chars().any(char::is_control)
 }
 
+/// How long a play packet can wait for the server to confirm its player.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Hold {
+    /// Not at all. The client says it once and waits for the answer, so
+    /// holding it back would leave the player in place for good.
+    Pass,
+    /// It says nothing once its moment has passed.
+    Drop,
+    /// A step of the player, by packet number and whether it ends on the
+    /// ground. Only the newest one of an unbroken way matters.
+    Move(i32, bool),
+    /// As long as necessary, in order.
+    Keep,
+}
+
 /// Bounded, per-connection state that a new backend needs. No chat messages,
 /// receipt offsets, arbitrary custom payloads or old registry replies are cached.
 #[derive(Default)]
@@ -338,20 +377,30 @@ impl ClientState {
         registration(&names, true, true).map(Some)
     }
 
-    /// Validate one packet and retain only state that survives a switch.
-    /// Whether this play packet must reach a server that has not confirmed the
-    /// player yet. The client says each of them once and waits for the answer,
-    /// so holding one back would leave the player in place for good. Records
-    /// nothing: the packet still goes through [`Self::observe`].
-    pub fn cannot_wait(packet: &[u8]) -> bool {
+    /// What to do with this play packet while the server has not confirmed the
+    /// player yet. Records nothing: a packet that goes on still passes
+    /// [`Self::observe`].
+    #[must_use]
+    pub fn hold(packet: &[u8]) -> Hold {
         let mut fields = packet;
         match read_varint(&mut fields).map(PacketId) {
-            Ok(sb::play::PLAYER_LOADED | sb::play::KEEP_ALIVE) => true,
-            Ok(sb::play::CLIENT_COMMAND) => respawns(packet),
-            _ => false,
+            Ok(sb::play::PLAYER_LOADED | sb::play::KEEP_ALIVE) => Hold::Pass,
+            Ok(sb::play::CLIENT_COMMAND) if respawns(packet) => Hold::Pass,
+            Ok(sb::play::CLIENT_TICK_END) => Hold::Drop,
+            Ok(
+                id @ (sb::play::MOVE_PLAYER_POS
+                | sb::play::MOVE_PLAYER_POS_ROT
+                | sb::play::MOVE_PLAYER_ROT
+                | sb::play::MOVE_PLAYER_STATUS_ONLY),
+                // All of them end with the flags. The lowest bit is the ground.
+            ) => Hold::Move(id.0, packet.last().is_some_and(|flags| flags & 1 != 0)),
+            // A swing uses the player's position and aim to detect an air
+            // click. Keep it in order, just like a dismount between steps.
+            _ => Hold::Keep,
         }
     }
 
+    /// Validate one packet and retain only state that survives a switch.
     /// An acknowledgement is valid only when explicitly requested by the proxy.
     pub fn observe<'a>(
         &mut self,
@@ -563,19 +612,56 @@ mod tests {
     }
 
     #[test]
+    fn digging_and_vehicle_moves_keep_their_place_in_the_walk() -> Result<(), WireError> {
+        let dig = encode(&play::SPlayerAction {
+            status: VarInt(0),
+            position: pumpkin_util::math::position::BlockPos::new(0, 64, 0),
+            face: 1,
+            sequence: VarInt(1),
+        })?;
+        let ride = encode(&play::SMoveVehicle {
+            x: 1.0,
+            y: 64.0,
+            z: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: true,
+        })?;
+        for packet in [
+            dig,
+            ride,
+            serverbound::swing()?,
+            serverbound::input(serverbound::SNEAK)?,
+            serverbound::input(0)?,
+        ] {
+            assert_eq!(ClientState::hold(&packet), Hold::Keep);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn only_a_complete_player_loaded_acknowledges_the_world() -> Result<(), WireError> {
         let mut state = ClientState::default();
         let mut loaded = serverbound::player_loaded()?;
         assert_eq!(state.observe(&loaded, true)?, ClientPacket::PlayerLoaded);
-        assert!(ClientState::cannot_wait(&loaded));
+        assert_eq!(ClientState::hold(&loaded), Hold::Pass);
         loaded.push(0);
         assert!(state.observe(&loaded, true).is_err());
         let respawn = serverbound::respawn()?;
         assert_eq!(state.observe(&respawn, true)?, ClientPacket::Respawn);
-        assert!(ClientState::cannot_wait(&respawn));
-        assert!(!ClientState::cannot_wait(&serverbound::move_player(
-            [1.0; 3], true
-        )?));
+        assert_eq!(ClientState::hold(&respawn), Hold::Pass);
+        let tick = serverbound::client_tick_end()?;
+        assert_eq!(ClientState::hold(&tick), Hold::Drop);
+        assert_eq!(ClientState::hold(&serverbound::attack(1)?), Hold::Keep);
+        for ground in [true, false] {
+            for step in [
+                serverbound::move_player([1.0; 3], ground)?,
+                serverbound::look(1.0, 1.0, ground)?,
+                serverbound::move_look([1.0; 3], 1.0, 1.0, ground)?,
+            ] {
+                assert!(matches!(ClientState::hold(&step), Hold::Move(_, end) if end == ground));
+            }
+        }
         for reply in [
             serverbound::confirm_teleport(1, [0.0; 3], 0.0, 0.0)?,
             serverbound::chunk_batch_received()?,
@@ -770,6 +856,21 @@ mod tests {
         session.expires_at = 0;
         state.observe(&encode(&session)?, true)?;
         assert!(state.chat_session().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn arena_closure_returns_only_players_already_in_play() -> Result<(), WireError> {
+        let reason = "The match was reset or closed.";
+        let play = encode(&CPlayDisconnect::new(&TextComponent::text(reason)))?;
+        assert_eq!(
+            backend(&play, true)?,
+            BackendPacket::Disconnect { recoverable: true }
+        );
+        assert_eq!(
+            backend(&encode(&CConfigDisconnect::new(reason))?, false)?,
+            BackendPacket::Disconnect { recoverable: false }
+        );
         Ok(())
     }
 

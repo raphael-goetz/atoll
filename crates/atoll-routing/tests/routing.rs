@@ -293,6 +293,47 @@ fn games_fill_the_fullest_waiting_instance_that_fits_and_fallback_uses_its_own_r
     );
 }
 
+/// The server of a round says `waiting` until the last player has arrived.
+#[test]
+fn an_ordinary_login_never_enters_a_server_that_belongs_to_one_round() {
+    let policy = CompiledPolicy::default();
+    let entries = [
+        lobby("hub", 1, 1),
+        Replica {
+            lobby: false,
+            group: "duels".into(),
+            phase: Some("waiting".into()),
+            exclusive: true,
+            ..lobby("duel", 2, 1)
+        },
+    ];
+    let login = policy.evaluate(&RouteRequest::default(), &entries, 1);
+    assert_eq!(login.outcome, Outcome::NoDestination);
+    let mut reasons: Vec<_> = login
+        .rejected
+        .iter()
+        .map(|r| (r.target.replica.as_str(), r.reason))
+        .collect();
+    reasons.sort_by_key(|(replica, _)| *replica);
+    assert_eq!(
+        reasons,
+        [("duel", Rejection::Phase), ("hub", Rejection::Full)]
+    );
+    for request in [
+        RouteRequest {
+            group: Some("duels".into()),
+            ..RouteRequest::default()
+        },
+        RouteRequest {
+            instance: Some("duel".into()),
+            ..RouteRequest::default()
+        },
+    ] {
+        let named = policy.evaluate(&request, &entries, 1);
+        assert_eq!(named.selected.unwrap().replica, "duel");
+    }
+}
+
 #[test]
 fn direct_and_automatic_routes_never_relax_health_or_capacity_checks() {
     let policy = CompiledPolicy::default();
@@ -513,4 +554,47 @@ fn an_unmatched_request_cannot_use_an_implicit_default() {
     assert_eq!(denied.matched_rule, None);
     assert_eq!(denied.outcome, Outcome::NoDestination);
     assert_eq!(denied.rejected[0].reason, Rejection::NoRule);
+}
+
+#[test]
+fn a_waiting_room_needs_a_rule_that_leads_to_its_own_group() {
+    let at = |host: &str, group: Option<&str>, permission: Option<&str>, selection| {
+        let mut clause = rule(host, selection);
+        clause.when.host = Some(host.into());
+        clause.when.permissions = permission.into_iter().map(Into::into).collect();
+        clause.group = group.map(Into::into);
+        clause
+    };
+    let policy = CompiledPolicy::compile(
+        1,
+        &RuleSet {
+            rules: vec![
+                at("hill.example", Some("hill"), None, Selection::Game),
+                at("open.example", None, None, Selection::Auto),
+                at("moved.example", Some("other"), None, Selection::Game),
+                at("lobby.example", None, None, Selection::Lobby),
+                at("shut.example", None, None, Selection::Deny),
+                at("team.example", None, Some("team"), Selection::Game),
+            ],
+        },
+    )
+    .unwrap();
+    let leads = |host: &str, permissions: &[&str]| {
+        policy.leads_to_group(&RouteRequest {
+            host: host.into(),
+            group: Some("hill".into()),
+            permissions: permissions.iter().map(|&p| p.into()).collect(),
+            ..RouteRequest::default()
+        })
+    };
+    assert!(leads("hill.example", &[]) && leads("Open.example.", &[]));
+    for host in [
+        "moved.example",
+        "lobby.example",
+        "shut.example",
+        "none.example",
+    ] {
+        assert!(!leads(host, &[]), "{host}");
+    }
+    assert!(!leads("team.example", &[]) && leads("team.example", &["team"]));
 }

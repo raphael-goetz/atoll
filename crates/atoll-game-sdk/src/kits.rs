@@ -40,7 +40,7 @@ pub enum KitError {
 pub struct KitEntry {
     /// Permanent entry ID, stable across kit edits.
     pub id: String,
-    /// Namespaced item ID.
+    /// Vanilla registry name or permanent content ID.
     pub item: String,
     /// Stack size.
     pub count: u32,
@@ -73,8 +73,15 @@ impl Kit {
                 None => (rest, 1),
             };
             let (entry, item) = (entry.trim(), item.trim());
+            let content = item.strip_prefix("cnt_").is_some_and(|id| {
+                id.len() == 26
+                    && id.as_bytes()[0] <= b'7'
+                    && id
+                        .bytes()
+                        .all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b))
+            });
             if entry.is_empty()
-                || !item.contains(':')
+                || !(item.contains(':') || content)
                 || !(1..=99).contains(&count)
                 || slot.is_some_and(|slot| slot > LAST_SLOT)
             {
@@ -111,7 +118,11 @@ impl Kit {
             free
         }
         for (index, entry) in self.entries.iter().enumerate() {
+            if entry.slot.is_some_and(|slot| slot > 35) {
+                continue;
+            }
             if let Some((_, slot)) = saved.iter().find(|(id, _)| *id == entry.id)
+                && *slot <= 35
                 && claim(*slot, &mut taken)
             {
                 placed[index] = Some(*slot);
@@ -217,6 +228,16 @@ mod tests {
                 (8, "minecraft:arrow", 16),
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn saved_layout_moves_released_items_but_leaves_armor_in_place() -> Result<(), KitError> {
+        let id = "cnt_01J00000000000000000000002";
+        let kit = Kit::parse("hall", &format!("key={id}@2,mask={id}@39"))?;
+        let saved = [("mask", 1), ("key", 7)];
+        assert_eq!(slots(&kit.layout(&saved)?), [(7, id, 1), (39, id, 1)]);
+        assert!(Kit::parse("hall", "key=cnt_unknown").is_err());
         Ok(())
     }
 

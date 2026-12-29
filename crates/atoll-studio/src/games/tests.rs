@@ -1,66 +1,66 @@
-use std::rc::Rc;
+use super::{Route, game_route};
 
-use atoll_api::Limits;
-use atoll_store::Store;
-use atoll_types::NetworkId;
-use dioxus::prelude::*;
-use dioxus_history::{History, MemoryHistory};
-use serde_json::json;
+#[test]
+fn an_address_says_who_can_use_it() {
+    use super::reach;
+    let local = Some("Only from this computer.");
+    assert_eq!(reach("play.localhost:25566", true), local);
+    assert_eq!(
+        reach("192.168.1.20:25565", false),
+        Some("Only from your own network.")
+    );
+    assert_eq!(reach("play.example:25566", false), None);
+    assert_eq!(reach("play.example", false), None);
+}
 
-use crate::{
-    App, Route,
-    route_tests::{change, interact, open, serve_raw, settle},
-};
+#[test]
+fn public_and_private_games_copy_only_their_own_routable_proxy_addresses() {
+    let public = atoll_types::GroupId::generate();
+    let private = atoll_types::GroupId::generate();
+    let closed = atoll_types::GroupId::generate();
+    let join = serde_json::from_value(serde_json::json!({
+        "address":"127.0.0.1:25566","local_only":true,
+        "hosts":[
+            {"group_id":public,"selection":"deny","address":"blocked.localhost:25566","room":true,"local_only":true},
+            {"group_id":public,"selection":"game","address":"play-hill.localhost:25566","room":true,"local_only":true},
+            {"group_id":private,"selection":"game","address":"game-hill.localhost:25566","room":true,"local_only":true},
+            {"group_id":closed,"selection":"game","address":null,"room":true,"local_only":true}
+        ]
+    })).unwrap();
+    let render = |group, private| {
+        dioxus::ssr::render_element(super::join_field(Some(&join), group, private))
+    };
+    let live = render(public, false);
+    assert!(live.contains("play-hill.localhost:25566") && live.contains("Straight into this game"));
+    assert!(
+        !live.contains("blocked") && !live.contains("game-hill") && !live.contains("127.0.0.1")
+    );
+    let test = render(private, true);
+    assert!(
+        test.contains("game-hill.localhost:25566") && test.contains("Address of your private copy")
+    );
+    assert!(!test.contains("play-hill"));
+    assert!(!render(closed, false).contains("Straight into this game"));
+    assert!(!render(atoll_types::GroupId::generate(), false).contains("Straight into this game"));
+    assert!(
+        !dioxus::ssr::render_element(super::join_field(None, public, false))
+            .contains("Straight into this game")
+    );
+}
 
-#[tokio::test]
-async fn the_form_shows_the_template_and_leads_to_a_field_that_needs_repair() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let (client, server, _, _) = serve_raw(&store, Limits::default()).await;
-    open(
-        &client,
-        "/games",
-        &["Select a network to make a game for it."],
-    )
-    .await;
-    let network = change(
-        &client,
-        "network.create",
-        json!({"name": "pier", "budget": {"cpu_millis": 1000, "memory_mib": 1024}}),
-    )
-    .await;
-    let network: NetworkId = serde_json::from_value(network["id"].clone()).unwrap();
-    let path = Route::games(Some(network), None).to_string();
-    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
-    let mut dom = VirtualDom::new(App)
-        .with_root_context(history)
-        .with_root_context(client.clone());
-    dom.rebuild_in_place();
-    let html = settle(&mut dom, "the form of the first template", |html| {
-        html.contains("Kit of red")
-    })
-    .await;
-    for section in ["Teams", "Phases", "Objective", "Rewards", "Map markers"] {
-        assert!(html.contains(section), "{section}");
-    }
-    assert!(html.contains("Add an item to the kit of red"));
-    assert!(html.contains("Remove the last item of the kit of blue"));
-
-    interact(&mut dom, "game-key", Some("hill"));
-    interact(&mut dom, "game-values-numbers-target", Some("many"));
-    interact(&mut dom, "game-save", None);
-    let html = settle(&mut dom, "the problem", |html| {
-        html.contains("Fields to repair")
-    })
-    .await;
-    assert!(html.contains("Enter a number") && html.contains("/values/numbers/target"));
-
-    // Another template brings its own form and keeps the key.
-    interact(&mut dom, "game-kind", Some("parkour"));
-    let html = settle(&mut dom, "the course", |html| {
-        html.contains("game-add-checkpoints")
-    })
-    .await;
-    assert!(html.contains("value=\"hill\"") && !html.contains("Kit of red"));
-    server.abort();
+#[test]
+fn game_links_keep_the_network_game_and_tab() {
+    let id = atoll_types::NetworkId::generate();
+    let route = game_route(Some(id), "hill", "versions");
+    let url = route.to_string();
+    assert!(url.starts_with("/games/hill?"));
+    assert_eq!(url.parse::<Route>().unwrap(), route);
+    assert_eq!(
+        game_route(Some(id), "../other", "rules"),
+        Route::games(Some(id), None)
+    );
+    assert_eq!(
+        "/games/hill".parse::<Route>().unwrap(),
+        Route::games(None, Some("hill".into()))
+    );
 }

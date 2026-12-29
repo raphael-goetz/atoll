@@ -8,14 +8,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
-    BuildOutput, Draft, DraftId, DraftStatus, Environment, Kraken, ReleaseAudit, ReleaseKind,
-    ReleaseManifest, Result, Review, ReviewDecision, RevisionMetadata, canonical_json,
+    BuildOutput, Draft, DraftId, DraftStatus, Environment, Kraken, ProposedRelease, ReleaseAudit,
+    ReleaseCheck, ReleaseKind, ReleaseManifest, Result, Review, ReviewDecision, RevisionMetadata,
+    canonical_json,
     draft::{DRAFTS, draft, rebase},
     graph,
     release::{
-        AUDIT, ENVIRONMENTS, RELEASES, conflict, environment, environments, release,
-        unknown_environment,
+        AUDIT, ENVIRONMENTS, RELEASES, conflict, environment, environments, file_artifacts,
+        library_file, release, unknown_environment,
     },
+    restore::Mix,
     schema::{invalid, valid_id},
     storage,
 };
@@ -32,6 +34,11 @@ pub struct Candidate {
     pub settings_version: u64,
     /// Approval token for this exact submission, distinct from the reusable snapshot digest.
     pub digest: BlobId,
+    /// Whether the check of a host saw this submission, see
+    /// [Kraken::with_release_check]. Submissions of earlier versions do not say
+    /// it, and a host with a check accepts none without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checked: bool,
     /// Fully resolved, verified proposal. Only publication adds it to history.
     pub manifest: ReleaseManifest,
 }
@@ -112,8 +119,28 @@ fn resolve_changes(
 }
 
 enum Inputs {
-    Changes(Content),
+    Changes {
+        content: Content,
+        restores: Option<ReleaseId>,
+    },
     Retained(Box<ReleaseManifest>),
+}
+
+/// Who provides the artifacts of new content.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Provider {
+    /// A callback with a compiler of its own.
+    Caller,
+    /// The host's check, with the library files that the content uses.
+    Check,
+    /// Nobody. The content is JSON only.
+    Nobody,
+}
+
+impl From<Option<&ReleaseCheck>> for Provider {
+    fn from(check: Option<&ReleaseCheck>) -> Self {
+        check.map_or(Self::Nobody, |_| Self::Check)
+    }
 }
 
 // Provisional rows have no globally allocated revision until publication.
@@ -163,7 +190,7 @@ fn inputs(
     item: &Draft,
     expected: u64,
     pending: &Content,
-    json_only: bool,
+    provider: Provider,
 ) -> Result<(Environment, Inputs)> {
     item.check_version(expected)?;
     let env = environment(tx, network, &item.environment)?;
@@ -177,26 +204,58 @@ fn inputs(
     let inputs = match item.kind {
         ReleaseKind::Changes => {
             let head = env.active.map(|id| release(tx, network, id)).transpose()?;
-            if json_only
-                && head.as_ref().is_some_and(|m| {
-                    !m.artifacts.is_empty() || m.compatibility != crate::Compatibility::default()
-                })
-            {
+            let lacking = head.as_ref().is_some_and(|m| match provider {
+                Provider::Caller => false,
+                Provider::Check => m.compiled(),
+                Provider::Nobody => m.compiled() || !m.artifacts.is_empty(),
+            });
+            if lacking {
                 return Err(invalid("provide an explicit build for compiled content"));
             }
-            Inputs::Changes(resolve_changes(tx, network, item, head.as_ref(), pending)?)
+            Inputs::Changes {
+                content: resolve_changes(tx, network, item, head.as_ref(), pending)?,
+                restores: None,
+            }
         }
-        ReleaseKind::Rollback(_) => {
-            Inputs::Retained(Box::new(crate::restore::snapshot(tx, network, item)?))
+        ReleaseKind::Rollback(source) => {
+            let restored = crate::restore::snapshot(tx, network, item)?;
+            match restored.mix {
+                Some(_) if provider == Provider::Check => Inputs::Changes {
+                    content: restored.manifest.content,
+                    restores: Some(source),
+                },
+                Some(Mix { files: true }) => return Err(crate::restore::mixed_build()),
+                _ => Inputs::Retained(Box::new(restored.manifest)),
+            }
         }
         ReleaseKind::Promotion(source) => {
             if env.active == Some(source) {
                 return Err(conflict("source is already active"));
             }
-            Inputs::Retained(Box::new(release(tx, network, source)?))
+            let source = release(tx, network, source)?;
+            if let Some(head) = env.active {
+                crate::restore::keeps_migrations(&source, &release(tx, network, head)?)?;
+            }
+            Inputs::Retained(Box::new(source))
         }
     };
     Ok((env, inputs))
+}
+
+/// The entries that a submission would release now, without the host's check.
+/// Who only wants to look at them need not wait for a compiler.
+pub(crate) fn proposed_content(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    item: &Draft,
+    expected: u64,
+    pending: &Content,
+) -> Result<Content> {
+    let (_, inputs) = inputs(tx, network, item, expected, pending, Provider::Check)?;
+    Ok(match inputs {
+        Inputs::Changes { content, .. } => content,
+        Inputs::Retained(source) => source.content,
+    })
 }
 
 fn candidate_digest(
@@ -231,23 +290,29 @@ fn build_candidate(
     env: &Environment,
     inputs: Inputs,
     pending: &Content,
-    build: impl FnOnce(&Content) -> Result<BuildOutput>,
+    build: impl FnOnce(&ProposedRelease<'_>) -> Result<Built>,
 ) -> Result<Candidate> {
-    let (content, artifacts, compatibility, digest) = match inputs {
-        Inputs::Changes(content) => {
+    let (content, artifacts, bound, compatibility, digest) = match inputs {
+        Inputs::Changes { content, restores } => {
+            let Built { output, bound } = build(&ProposedRelease {
+                content: &content,
+                parent: env.active,
+                restores,
+            })?;
             let BuildOutput {
                 artifacts,
                 compatibility,
-            } = build(&content)?;
+            } = output;
             if !valid_id(&compatibility.compiler) || artifacts.keys().any(|name| !valid_id(name)) {
                 return Err(invalid("provide a compiler identity and named artifacts"));
             }
             let digest = hash(("kraken.snapshot.v1", &content, &artifacts, &compatibility))?;
-            (content, artifacts, compatibility, digest)
+            (content, artifacts, bound, compatibility, digest)
         }
         Inputs::Retained(source) => (
             source.content,
             source.artifacts,
+            source.bound,
             source.compatibility,
             source.digest,
         ),
@@ -263,6 +328,7 @@ fn build_candidate(
         parent: env.active,
         content,
         artifacts,
+        bound,
         compatibility,
         digest,
     };
@@ -272,20 +338,43 @@ fn build_candidate(
         edit_version: item.edit_version,
         settings_version: env.settings_version,
         digest: candidate_digest(network, item, env, &manifest, pending)?,
+        checked: false,
         manifest,
     })
 }
 
+/// Resolve a JSON-only submission. A changeset passes the host's check, a
+/// retained snapshot keeps the outputs it was reviewed with.
 pub(crate) fn submission(
     tx: &impl ReadTransaction,
     network: NetworkId,
     item: &Draft,
     expected: u64,
     pending: &Content,
+    check: Option<&ReleaseCheck>,
 ) -> Result<Candidate> {
-    let (env, inputs) = inputs(tx, network, item, expected, pending, true)?;
-    build_candidate(network, item, &env, inputs, pending, |_| {
-        Ok(BuildOutput::default())
+    let (env, inputs) = inputs(tx, network, item, expected, pending, check.into())?;
+    let mut proposal = build_candidate(network, item, &env, inputs, pending, |proposed| {
+        checked(check, proposed)
+    })?;
+    proposal.checked = check.is_some();
+    Ok(proposal)
+}
+
+/// The outputs of new content, and whether they name all files it uses.
+struct Built {
+    output: BuildOutput,
+    bound: bool,
+}
+
+fn checked(check: Option<&ReleaseCheck>, proposed: &ProposedRelease<'_>) -> Result<Built> {
+    let files = check.map(|check| check(proposed)).transpose()?.flatten();
+    Ok(Built {
+        bound: files.is_some(),
+        output: BuildOutput {
+            artifacts: file_artifacts(files.unwrap_or_default()),
+            ..BuildOutput::default()
+        },
     })
 }
 
@@ -473,8 +562,13 @@ pub(crate) fn deploy(
     check_target(proposal, env)?;
     let manifest = &proposal.manifest;
     let release = manifest.release;
+    let replaced_halted = recovery.is_none()
+        && crate::distribution::rollout::Policy::load(tx, &(network, env.name.clone()))?
+            .rollout
+            .is_some_and(|gate| gate.plan.generation == env.generation && gate.halted());
     let audit = ReleaseAudit {
         guard_recovery: recovery.is_some(),
+        replaced_halted,
         automatic_rejections: recovery.and_then(|recovery| recovery.rejections),
         network,
         release,
@@ -523,37 +617,64 @@ impl<S: Storage> Kraken<S> {
     /// Submit a JSON-only changeset or a retained snapshot. A changeset on top
     /// of compiled outputs requires an explicit builder via [Self::submit_with].
     pub fn submit_draft(&self, id: DraftId, expected: u64) -> Result<Candidate> {
-        self.submit(id, expected, true, |_| Ok(BuildOutput::default()))
+        let check = self.release_check.as_deref();
+        self.submit(id, expected, check.into(), |proposed| {
+            checked(check, proposed)
+        })
     }
 
     /// Freeze and automatically rebase the draft, then build outside the
     /// transaction. The builder receives the entire pinned graph. It must stage
     /// all declared outputs in this store and maintain in-flight GC roots.
     /// Promotions and rollbacks reuse their source verbatim and skip the builder.
+    ///
+    /// Only for a handle without [Self::with_release_check]. That check cannot
+    /// see the outputs of another builder, so nobody could publish them.
     pub fn submit_with(
         &self,
         id: DraftId,
         expected: u64,
         build: impl FnOnce(&Content) -> Result<BuildOutput>,
     ) -> Result<Candidate> {
-        self.submit(id, expected, false, build)
+        if self.release_check.is_some() {
+            return Err(invalid(
+                "this host builds releases itself, submit the draft without a build of your own",
+            ));
+        }
+        self.submit(id, expected, Provider::Caller, |proposed| {
+            let output = build(proposed.content)?;
+            if output
+                .artifacts
+                .keys()
+                .any(|name| library_file(name).is_some())
+            {
+                return Err(invalid(
+                    "a build output cannot have a name that starts with file:",
+                ));
+            }
+            Ok(Built {
+                output,
+                bound: false,
+            })
+        })
     }
 
     fn submit(
         &self,
         id: DraftId,
         expected: u64,
-        json_only: bool,
-        build: impl FnOnce(&Content) -> Result<BuildOutput>,
+        provider: Provider,
+        build: impl FnOnce(&ProposedRelease<'_>) -> Result<Built>,
     ) -> Result<Candidate> {
         let network = self.network;
         let (item, env, inputs, pending) = self.store.read(|tx| {
             let item = draft(tx, network, id)?;
             let pending = crate::operations::pending(tx, network, item.id)?;
-            let (env, inputs) = inputs(tx, network, &item, expected, &pending, json_only)?;
+            let (env, inputs) = inputs(tx, network, &item, expected, &pending, provider)?;
             Ok((item, env, inputs, pending))
         })?;
-        let proposal = build_candidate(network, &item, &env, inputs, &pending, build)?;
+        let mut proposal = build_candidate(network, &item, &env, inputs, &pending, build)?;
+        proposal.checked = provider == Provider::Check;
         self.verify_draft(&proposal.manifest, item.kind, &|capability| {
             self.binding_permissions.contains(capability)
         })?;
@@ -573,13 +694,67 @@ impl<S: Storage> Kraken<S> {
         Ok(proposal)
     }
 
+    /// Whether this handle's host may approve and publish the submission. An
+    /// earlier version let pass what the check of this one can refuse.
+    pub(crate) fn accepts(&self, proposal: &Candidate) -> bool {
+        self.release_check.is_none() || proposal.checked
+    }
+
+    pub(crate) fn accept(&self, proposal: &Candidate) -> Result<()> {
+        if self.accepts(proposal) {
+            return Ok(());
+        }
+        Err(conflict(
+            "This submission is from before the upgrade, and nobody checked the files of its resource pack. Submit the draft again and have it approved again",
+        ))
+    }
+
     pub(crate) fn verify(&self, manifest: &ReleaseManifest) -> Result<()> {
         // A reviewer or publisher inspects an immutable, previously authorized
         // submission. The reviewer's permissions cannot authorize a draft.
-        self.verify_with(manifest, None, &|_, _| true)
+        let check = hash(("kraken.verified", manifest.digest))?;
+        self.verify_once(&[check], || self.verify_with(manifest, None, &|_, _| true))
+    }
+
+    /// Skip a check that this handle's [Verified](crate::Verified) contains.
+    /// All of them count as done when the first one is.
+    fn verify_once(&self, checks: &[BlobId], check: impl FnOnce() -> Result<()>) -> Result<()> {
+        let Some(verified) = &self.verified else {
+            return check();
+        };
+        if let Some(first) = checks.first()
+            && verified.contains(*first)?
+        {
+            return Ok(());
+        }
+        check()?;
+        verified.done().extend(checks);
+        Ok(())
     }
 
     pub(crate) fn verify_draft(
+        &self,
+        manifest: &ReleaseManifest,
+        kind: ReleaseKind,
+        allows: &dyn Fn(&str) -> bool,
+    ) -> Result<()> {
+        let permissions: BTreeSet<_> = self.binding_permissions.iter().collect();
+        let draft = hash((
+            "kraken.verified.draft",
+            manifest.digest,
+            manifest.parent,
+            kind,
+            permissions,
+            ["content.read", "cms.write"].map(allows),
+        ))?;
+        // Whoever reads the frozen candidate later asks for less.
+        let frozen = hash(("kraken.verified", manifest.digest))?;
+        self.verify_once(&[draft, frozen], || {
+            self.verify_editable(manifest, kind, allows)
+        })
+    }
+
+    fn verify_editable(
         &self,
         manifest: &ReleaseManifest,
         kind: ReleaseKind,
@@ -612,6 +787,13 @@ impl<S: Storage> Kraken<S> {
                     })
                 {
                     inherited.insert(row.id);
+                }
+            }
+        }
+        if kind == ReleaseKind::Changes && self.operations.is_some() {
+            for row in manifest.content.values() {
+                if !inherited.contains(&row.id) {
+                    self.check_operations(row.id, &row.schema, &self.payload(row.digest)?)?;
                 }
             }
         }
@@ -690,7 +872,11 @@ impl<S: Storage> Kraken<S> {
                 ReviewDecision::Comment(_) => "kraken.review.comment",
                 ReviewDecision::RequestChanges(_) => "kraken.review.request_changes",
             };
+            let approves = decision == ReviewDecision::Approve;
             let saved = reviewed(tx, network, &item, digest, reviewer, None, decision)?;
+            if approves {
+                self.accept(&candidate(tx, network, digest)?)?;
+            }
             tx.put(DRAFTS, &(network, id), &saved, None)?;
             crate::history::record(
                 tx,
@@ -726,6 +912,7 @@ impl<S: Storage> Kraken<S> {
         if item.status != DraftStatus::Approved {
             return Err(conflict("approval required before publication"));
         }
+        self.accept(&proposal)?;
         // Never hold the writer while hashing files. Re-read all mutable gates
         // inside the transaction, including votes cast during verification.
         self.verify(&proposal.manifest)?;
@@ -884,7 +1071,7 @@ mod tests {
         let pending = Content::from([(card.id, row.clone())]);
         let resolve = || {
             cms.store
-                .read(|tx| Ok(submission(tx, network, &item, 0, &pending)?))
+                .read(|tx| Ok(submission(tx, network, &item, 0, &pending, None)?))
         };
         let preview = resolve()?;
         assert_eq!(preview.manifest.content[&card.id], row);

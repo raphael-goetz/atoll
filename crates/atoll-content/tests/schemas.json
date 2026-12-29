@@ -892,7 +892,7 @@
             "description": "Typed data for this track.",
             "type": "array",
             "items": {
-              "$ref": "#/$defs/TextSpan"
+              "$ref": "#/$defs/SceneDisplay"
             }
           }
         },
@@ -903,6 +903,30 @@
         ]
       },
       "Cue6": {
+        "description": "An event or keyframe at a scene-relative tick.",
+        "type": "object",
+        "properties": {
+          "tick": {
+            "description": "Tick in the inclusive range from zero to the scene duration.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "value": {
+            "description": "Typed data for this track.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/TextSpan"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "tick",
+          "value"
+        ]
+      },
+      "Cue7": {
         "description": "An event or keyframe at a scene-relative tick.",
         "type": "object",
         "properties": {
@@ -1221,6 +1245,37 @@
           "min",
           "max",
           "chance"
+        ]
+      },
+      "EmitterSound": {
+        "description": "A released recording or an event built into the Java client.",
+        "anyOf": [
+          {
+            "description": "Permanent ID of a sound in this release.",
+            "$ref": "#/$defs/ContentId"
+          },
+          {
+            "description": "Play by name without shipping a recording.",
+            "type": "object",
+            "properties": {
+              "duration_ticks": {
+                "description": "Estimated length at the selected pitch, for scheduling and stops.",
+                "type": "integer",
+                "format": "uint32",
+                "maximum": 12000,
+                "minimum": 1
+              },
+              "event": {
+                "description": "A `minecraft:` event known to the pinned Java client.",
+                "$ref": "#/$defs/Key"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "event",
+              "duration_ticks"
+            ]
+          }
         ]
       },
       "Entry": {
@@ -2786,6 +2841,30 @@
             "format": "uint32",
             "minimum": 1
           },
+          "origin": {
+            "description": "Optional fixed world origin for all tracks. Omit for the viewer's feet.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "maxItems": 3,
+            "minItems": 3
+          },
+          "starts": {
+            "description": "Automatic starts. Omit for playback only by a game or an operator.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SceneStarts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "tracks": {
             "description": "Parallel, ordered tracks.",
             "type": "array",
@@ -2861,6 +2940,214 @@
             ]
           }
         ]
+      },
+      "SceneArrival": {
+        "description": "Whether returning to a world starts the arrival scene again.",
+        "oneOf": [
+          {
+            "description": "Play once per player and scene.",
+            "type": "string",
+            "const": "once"
+          },
+          {
+            "description": "Play on each arrival.",
+            "type": "string",
+            "const": "always"
+          }
+        ]
+      },
+      "SceneDisplay": {
+        "description": "One picture drawn only for the viewer, with no change to the world.",
+        "oneOf": [
+          {
+            "description": "A vanilla block at its default state.",
+            "type": "object",
+            "properties": {
+              "block": {
+                "description": "Namespaced Minecraft block name.",
+                "$ref": "#/$defs/Key"
+              },
+              "brightness": {
+                "description": "Fixed light level for this picture. Omit for local lighting.",
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint8",
+                "maximum": 15,
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "const": "block"
+              },
+              "position": {
+                "description": "Scene-local minimum corner, in blocks.",
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "float"
+                },
+                "maxItems": 3,
+                "minItems": 3
+              },
+              "scale": {
+                "description": "Positive size in blocks, up to eight per axis.",
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "float"
+                },
+                "maxItems": 3,
+                "minItems": 3
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "block",
+              "position",
+              "scale"
+            ]
+          },
+          {
+            "description": "An item of the active release.",
+            "type": "object",
+            "properties": {
+              "brightness": {
+                "description": "Fixed light level for this picture. Omit for local lighting.",
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint8",
+                "maximum": 15,
+                "minimum": 0
+              },
+              "head": {
+                "description": "Use the model's worn head transform instead of the item frame transform.",
+                "type": "boolean",
+                "default": false
+              },
+              "item": {
+                "description": "Released item with its pack model.",
+                "$ref": "#/$defs/ContentId"
+              },
+              "kind": {
+                "type": "string",
+                "const": "item"
+              },
+              "pitch": {
+                "description": "Vertical tilt, in degrees.",
+                "type": "number",
+                "format": "float",
+                "default": 0.0,
+                "maximum": 90,
+                "minimum": -90
+              },
+              "position": {
+                "description": "Scene-local anchor, in blocks.",
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "float"
+                },
+                "maxItems": 3,
+                "minItems": 3
+              },
+              "scale": {
+                "description": "Uniform scale.",
+                "type": "number",
+                "format": "float",
+                "default": 1.0,
+                "maximum": 8,
+                "minimum": 0.001
+              },
+              "yaw": {
+                "description": "Minecraft yaw, in degrees.",
+                "type": "number",
+                "format": "float",
+                "default": 0.0
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "item",
+              "position"
+            ]
+          }
+        ]
+      },
+      "SceneInterval": {
+        "description": "Inclusive range. Draw a new delay after each start.",
+        "type": "object",
+        "properties": {
+          "max_ticks": {
+            "description": "Longest delay in server ticks.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 1
+          },
+          "min_ticks": {
+            "description": "Shortest delay in server ticks.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "min_ticks",
+          "max_ticks"
+        ]
+      },
+      "SceneStarts": {
+        "description": "Independent ways to start the same timeline on an idle viewer.",
+        "type": "object",
+        "properties": {
+          "arrival": {
+            "description": "Fire when a viewer joins the world and their pack is ready.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SceneArrival"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enter": {
+            "description": "Fire when the viewer steps into this named region of the active map.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "interval": {
+            "description": "Fire for all eligible viewers together, on the server clock.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SceneInterval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "map_revision": {
+            "description": "Restrict automatic starts to this immutable world.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AssetHash"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "Seat": {
         "description": "One rider position relative to a furnishing.",
@@ -3081,7 +3368,7 @@
         ]
       },
       "SoundEmitter": {
-        "description": "A placed sound with its own schedule per viewer. It starts when a viewer\nenters the area and stops when they leave.",
+        "description": "A placed sound with its own schedule per viewer. The schedule starts when\na viewer enters the area and stops when they leave.",
         "type": "object",
         "properties": {
           "area": {
@@ -3101,8 +3388,22 @@
             "$ref": "#/$defs/SoundChannel",
             "default": "ambient"
           },
+          "delay_first": {
+            "description": "Wait one interval before the first start on entry.",
+            "type": "boolean"
+          },
           "interval_ticks": {
             "description": "Ticks between two starts. Defaults to the length of the recording.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "maximum": 1728000,
+            "minimum": 10
+          },
+          "max_interval_ticks": {
+            "description": "If present, draw a fresh delay between `interval_ticks` and this value, inclusive.",
             "type": [
               "integer",
               "null"
@@ -3136,7 +3437,7 @@
           },
           "sound": {
             "description": "Sound to play.",
-            "$ref": "#/$defs/ContentId"
+            "$ref": "#/$defs/EmitterSound"
           },
           "volume": {
             "description": "Volume multiplier. Above one it only extends the audible distance.",
@@ -3609,6 +3910,30 @@
             ]
           },
           {
+            "description": "Replace the private, non-interactive displays of this scene.",
+            "type": "object",
+            "properties": {
+              "cues": {
+                "description": "Each frame lists up to eight pieces. An empty frame clears them.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Cue5"
+                },
+                "maxItems": 4096,
+                "minItems": 1
+              },
+              "kind": {
+                "type": "string",
+                "const": "display"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "cues"
+            ]
+          },
+          {
             "description": "Localizable text overlays.",
             "type": "object",
             "properties": {
@@ -3616,7 +3941,7 @@
                 "description": "Text to display at each tick.",
                 "type": "array",
                 "items": {
-                  "$ref": "#/$defs/Cue5"
+                  "$ref": "#/$defs/Cue6"
                 },
                 "maxItems": 4096,
                 "minItems": 1
@@ -3640,7 +3965,7 @@
                 "description": "Timings for each fade.",
                 "type": "array",
                 "items": {
-                  "$ref": "#/$defs/Cue6"
+                  "$ref": "#/$defs/Cue7"
                 },
                 "maxItems": 4096,
                 "minItems": 1

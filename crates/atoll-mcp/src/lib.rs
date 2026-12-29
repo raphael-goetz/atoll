@@ -359,10 +359,21 @@ fn output_schema(op: &Descriptor) -> Option<JsonObject> {
         } else {
             &schema
         };
-        json!({
+        let mut page = json!({
             "type": "object", "required": ["items", "next_cursor", "result_ref"],
             "properties": {"items": items, "next_cursor": cursor, "result_ref": reference},
-        })
+        });
+        // The other fields of a domain page, such as a summary, stay on it.
+        if pages::domain_page(op)
+            && let Some(fields) = schema["properties"].as_object()
+        {
+            for (name, field) in fields {
+                if page["properties"].get(name).is_none() {
+                    page["properties"][name.as_str()] = field.clone();
+                }
+            }
+        }
+        page
     } else if schema["type"] == "object" {
         schema
     } else {

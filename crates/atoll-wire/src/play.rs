@@ -1,5 +1,5 @@
 use pumpkin_data::{
-    data_component_impl::ItemModelImpl,
+    data_component_impl::{CustomDataImpl, ItemModelImpl},
     entity::EntityType,
     meta_data_type::MetaDataType,
     packet::{CURRENT_MC_VERSION, PacketId, clientbound::play as id},
@@ -66,6 +66,10 @@ pub struct DisplayData {
     pub brightness: Option<i32>,
     /// View range multiplier.
     pub view_range: Option<f32>,
+    /// Release item ID, or the namespaced vanilla material of a plain stack.
+    pub item: Option<String>,
+    /// Java item display context (head is 5, fixed is 8).
+    pub item_transform: Option<u8>,
     /// `minecraft:item_model` component of the displayed stack.
     pub item_model: Option<String>,
 }
@@ -101,6 +105,10 @@ pub enum PlayPacket {
     },
     /// Plain text of a system message.
     SystemMessage(String),
+    /// Replacements offered for a line in the chat field.
+    Completions(Vec<String>),
+    /// The commands this player can type, as the tree of the packet.
+    Commands(Vec<u8>),
     /// A boss bar appeared with this identifier.
     BossbarAdded(Uuid),
     /// A boss bar with this identifier was hidden or removed.
@@ -218,6 +226,9 @@ fn display_data(input: &mut &[u8]) -> Result<PlayPacket, WireError> {
                 17 => data.view_range = Some(value),
                 _ => {}
             }
+        } else if r#type == kind(MetaDataType::BYTE) && index == 24 {
+            data.item_transform = Some(input.get_u8().map_err(WireError::codec)?);
+            display = true;
         } else if r#type == kind(MetaDataType::BYTE) || r#type == kind(MetaDataType::BOOLEAN) {
             input.get_u8().map_err(WireError::codec)?;
         } else if r#type == kind(MetaDataType::VECTOR3) {
@@ -241,6 +252,18 @@ fn display_data(input: &mut &[u8]) -> Result<PlayPacket, WireError> {
         } else if r#type == kind(MetaDataType::ITEM_STACK) && index == 23 {
             let stack = ItemStackSerializer::read_with_version(input, &CURRENT_MC_VERSION)
                 .map_err(WireError::codec)?;
+            data.item = Some(
+                stack
+                    .0
+                    .get_data_component::<CustomDataImpl>()
+                    .and_then(|component| {
+                        component
+                            .data
+                            .get_string("atoll:id")
+                            .map(|id| id.to_string())
+                    })
+                    .unwrap_or_else(|| format!("minecraft:{}", stack.0.item.registry_key)),
+            );
             data.item_model = stack
                 .0
                 .get_data_component::<ItemModelImpl>()
@@ -350,6 +373,25 @@ pub fn decode_play(mut input: &[u8]) -> Result<PlayPacket, WireError> {
             let text = component(&mut input)?;
             let _overlay = input.get_bool().map_err(WireError::codec)?;
             PlayPacket::SystemMessage(text)
+        }
+        id::COMMANDS => return Ok(PlayPacket::Commands(input.to_vec())),
+        id::COMMAND_SUGGESTIONS => {
+            for _ in ["request", "start", "length"] {
+                read_varint(&mut input)?;
+            }
+            let mut offers = Vec::new();
+            for _ in 0..read_varint(&mut input)? {
+                offers.push(
+                    input
+                        .get_str_borrowed()
+                        .map_err(WireError::codec)?
+                        .to_owned(),
+                );
+                if input.get_bool().map_err(WireError::codec)? {
+                    component(&mut input)?;
+                }
+            }
+            PlayPacket::Completions(offers)
         }
         id::DISCONNECT => PlayPacket::Disconnect(component(&mut input)?),
         id::SET_HEALTH => {
@@ -461,6 +503,36 @@ mod tests {
 
     use super::*;
     use crate::encode;
+
+    /// Nothing here reads the tree, so nothing may count its bytes as left over.
+    #[test]
+    fn a_command_tree_arrives_whole() -> Result<(), WireError> {
+        use pumpkin_protocol::java::client::play::CCommands;
+        let frame = encode(&CCommands::new(Vec::new().into(), VarInt(0)))?;
+        let mut body = &frame[..];
+        assert_eq!(read_varint(&mut body)?, id::COMMANDS);
+        assert!(!body.is_empty());
+        assert_eq!(decode_play(&frame)?, PlayPacket::Commands(body.to_vec()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_display_can_change_just_its_item_context() -> Result<(), WireError> {
+        use pumpkin_protocol::java::client::play::CSetEntityMetadata;
+        let metadata = [24, MetaDataType::BYTE.id(CURRENT_MC_VERSION) as u8, 8, 0xff];
+        let packet = CSetEntityMetadata::new(54.into(), Box::new(metadata));
+        assert_eq!(
+            decode_play(&encode(&packet)?)?,
+            PlayPacket::DisplayData {
+                entity_id: 54,
+                data: DisplayData {
+                    item_transform: Some(8),
+                    ..DisplayData::default()
+                },
+            }
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_display_can_send_just_the_movement_window() -> Result<(), WireError> {

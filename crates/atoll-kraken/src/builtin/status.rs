@@ -122,6 +122,11 @@ impl CompiledMotd {
         &self.locales.network_default
     }
 
+    /// Whether the entry has its own text for a closed network.
+    pub fn has_maintenance(&self) -> bool {
+        self.maintenance.is_some()
+    }
+
     /// Select a maintenance variant and resolve the two lines.
     pub fn render(&self, locale: &str, values: &Values) -> Result<MotdPreview, Problem> {
         let lines = select(&self.lines, self.maintenance.as_ref(), values)?;
@@ -282,6 +287,11 @@ impl CompiledServerList {
     /// The entry's own default language, for a viewer without a known one.
     pub fn default_locale(&self) -> &str {
         &self.locales.network_default
+    }
+
+    /// Whether the entry has its own presentation for a closed network.
+    pub fn has_maintenance(&self) -> bool {
+        self.maintenance.is_some()
     }
 
     /// Resolve display counts, components and the string version label.

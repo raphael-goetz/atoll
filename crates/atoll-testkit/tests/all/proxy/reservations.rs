@@ -103,13 +103,22 @@ async fn a_player_without_a_server_waits_until_the_authority_answers_again() -> 
     .await?
     .with_authority(authority.clone());
     let edge = launch(listener, proxy)?;
-    let mut bot = Bot::connect(edge.addr, BotOptions::named("Staying")).await?;
+    let options = BotOptions {
+        locale: "de_de".into(),
+        ..BotOptions::named("Staying")
+    };
+    let mut bot = Bot::connect(edge.addr, options).await?;
     chat_echo(&mut bot, "ready to play").await?;
 
     authority.suspend()?;
     timeout(Duration::from_secs(10), server.shutdown()).await??;
     bot.wait_for(|event| matches!(event, BotEvent::Reconfigured { .. }), WAIT)
         .await?;
+    bot.wait_for(
+        |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Du bleibst verbunden")),
+        WAIT,
+    )
+    .await?;
     // Several attempts to take a place in the queue fail in the meantime.
     sleep(Duration::from_millis(2500)).await;
     timeout(WAIT, async {
@@ -120,7 +129,7 @@ async fn a_player_without_a_server_waits_until_the_authority_answers_again() -> 
     })
     .await?;
     bot.wait_for(
-        |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby")),
+        |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Warte auf eine Lobby")),
         WAIT,
     )
     .await?;

@@ -16,6 +16,9 @@ use crate::invalid;
 /// Java 26.4.1, the engine pin in ADR-0003.
 pub const JAVA_PROTOCOL: u32 = 779;
 
+/// Match lighting that follows the map and subsequent block changes.
+pub const DYNAMIC_LIGHT_CAPABILITY: &str = "dynamic_light";
+
 /// Maximum number of credentials in one process bootstrap.
 pub const MAX_SERVICE_SECRETS: usize = 16;
 
@@ -212,6 +215,7 @@ impl GroupKind {
                 !matches!(self, Self::Proxy | Self::Limbo)
             }
             "games" => matches!(self, Self::Game | Self::Arena | Self::Dev),
+            DYNAMIC_LIGHT_CAPABILITY => matches!(self, Self::Arena | Self::Dev),
             "saving" | "generation" | "redstone" => {
                 matches!(self, Self::Build | Self::Survival | Self::Dev)
             }
@@ -225,7 +229,6 @@ impl GroupKind {
             | "items"
             | "block_ticks"
             | "fluids"
-            | "dynamic_light"
             | "daylight_cycle"
             | "weather_cycle" => self == Self::Dev,
             _ => false,
@@ -237,8 +240,16 @@ impl GroupKind {
         required: &BTreeSet<String>,
         path: &'static str,
     ) -> Result<(), ApiError> {
-        if let Some(index) = required.iter().position(|name| !self.supports(name)) {
+        if let Some((index, name)) = required
+            .iter()
+            .enumerate()
+            .find(|(_, name)| !self.supports(name))
+        {
             let mut error = ManifestError::MissingCapability.at(path);
+            if name == DYNAMIC_LIGHT_CAPABILITY {
+                error.message =
+                    "Choose Arena or Dev for match lighting that follows the map".into();
+            }
             error.details["index"] = json!(index);
             return Err(error);
         }
@@ -349,6 +360,14 @@ impl Manifest {
         network: NetworkId,
     ) -> Result<atoll_world::ReleaseRuntime, ApiError> {
         let distro = self.check_profile()?;
+        // An arena refuses to start without it. Groups that already use such a template
+        // can still be planned, so this is no part of the profile.
+        if self.game.is_some() && self.game_manifest.is_none() {
+            return Err(invalid(
+                "manifest.game_manifest",
+                "Pin a manifest for the game",
+            ));
+        }
         let mut registry = None;
         let mut verified = HashSet::new();
         let mut verify = |path, pin| {
@@ -397,10 +416,13 @@ impl Manifest {
                     return Err(ManifestError::ArtifactMismatch.at(path));
                 }
             }
+            // The files of the asset library went into the pack. No server
+            // loads them, so a damaged one must not stop a deployment.
             for pin in release
                 .artifacts
-                .values()
-                .copied()
+                .iter()
+                .filter(|(name, _)| atoll_kraken::library_file(name).is_none())
+                .map(|(_, pin)| *pin)
                 .chain(release.compatibility.allocation)
                 .chain(release.content.values().map(|item| item.digest))
             {
@@ -489,6 +511,29 @@ mod tests {
             "capacity": {"players": 16, "custom": {"teams": 4}}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn an_arena_without_a_game_can_request_map_lighting() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut template = lobby(&store);
+        template
+            .required_capabilities
+            .insert(DYNAMIC_LIGHT_CAPABILITY.into());
+        let error = template.check_profile().unwrap_err();
+        assert!(error.message.contains("match lighting"));
+        assert_eq!(error.field_paths(), ["manifest.required_capabilities"]);
+        template.distro = "arena".into();
+        template.capacity.matches = 1;
+        assert_eq!(template.check_profile().unwrap(), GroupKind::Arena);
+        let runtime = crate::RuntimeRequirements::from(&template);
+        assert!(!runtime.game);
+        assert!(
+            runtime
+                .required_capabilities
+                .contains(DYNAMIC_LIGHT_CAPABILITY)
+        );
     }
 
     #[test]
@@ -593,6 +638,15 @@ mod tests {
             assert_eq!(error.code, ErrorCode::InvalidInput);
             assert_eq!(error.field_paths(), [format!("manifest.{field}")]);
         }
+        for distro in ["arena", "game"] {
+            let mut input = json!(manifest);
+            input["distro"] = json!(distro);
+            input["capacity"]["matches"] = json!(1);
+            input["game"] = json!(manifest.configuration);
+            let game: Manifest = serde_json::from_value(input).unwrap();
+            let error = game.validate(&store, network).unwrap_err();
+            assert_eq!(error.field_paths(), ["manifest.game_manifest"], "{distro}");
+        }
         let mut invalid = manifest;
         invalid.capacity.custom.insert("players".into(), 1);
         assert!(invalid.validate(&store, network).is_err());
@@ -627,6 +681,7 @@ mod tests {
             .unwrap();
         let pack = store.blobs().put(b"pack").unwrap();
         let registry = store.blobs().put(b"registry").unwrap();
+        let texture = store.blobs().put(b"texture").unwrap();
         let candidate = cms
             .submit_with(draft.id, draft.edit_version, |_| {
                 Ok(BuildOutput {
@@ -680,9 +735,28 @@ mod tests {
             sandbox.validate(&store, network).unwrap_err().field_paths(),
             ["manifest.pack"]
         );
-        // Simulate an incomplete artifact cache by removing only the registry.
+        // A server does not load the files that its pack was built from.
+        let files = BTreeMap::from([("hub:textures/menu.png".to_owned(), texture)]);
+        let checked = cms
+            .clone()
+            .with_release_check(move |_| Ok(Some(files.clone())));
+        let draft = cms.create_draft("staging", "Files", author).unwrap();
+        let edits = [DraftEdit::Pin(menu.reference())];
+        let draft = cms
+            .save_draft(draft.id, draft.edit_version, &edits)
+            .unwrap();
+        let candidate = checked.submit_draft(draft.id, draft.edit_version).unwrap();
+        let bound = cms.publish(draft.id, candidate.digest, author).unwrap();
+        let mut other = lobby(&store);
+        other.content_release = Some(bound.release);
         let mut roots = cms.retained_blobs().unwrap();
         roots.extend(manifest.retained_blobs());
+        assert!(roots.remove(&texture));
+        store.blobs().gc(&roots, std::time::Duration::ZERO).unwrap();
+        assert!(store.blobs().verify(texture).is_err());
+        other.validate(&store, network).unwrap();
+        manifest.validate(&store, network).unwrap();
+        // Simulate an incomplete artifact cache by removing only the registry.
         roots.remove(&registry);
         store.blobs().gc(&roots, std::time::Duration::ZERO).unwrap();
         let error = manifest.validate(&store, network).unwrap_err();

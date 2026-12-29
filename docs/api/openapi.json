@@ -943,7 +943,7 @@
             "type": "string"
           },
           "password": {
-            "description": "Initial secret.",
+            "description": "Temporary secret. It works for 7 days, and the first sign-in asks for\na new one.",
             "type": "string"
           }
         },
@@ -982,6 +982,37 @@
         "type": "object"
       },
       "account.disable.Output": {
+        "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+        "title": "AccountId",
+        "type": "string"
+      },
+      "account.enable.Input": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Let a disabled account sign in again, always with a new password.",
+        "properties": {
+          "account_id": {
+            "$ref": "#/components/schemas/account.enable.Input/$defs/AccountId",
+            "description": "Staff identity."
+          },
+          "password": {
+            "description": "Temporary secret. It works for 7 days, and the next sign-in asks for a\nnew one.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "password"
+        ],
+        "title": "EnableAccount",
+        "type": "object"
+      },
+      "account.enable.Output": {
         "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
         "title": "AccountId",
         "type": "string"
@@ -1030,6 +1061,28 @@
                   }
                 ],
                 "description": "Last successful login."
+              },
+              "password_expires_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/account.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set while somebody else has given this person their password. It signs\nthem in until this time, and only to choose a password of their own."
+              },
+              "password_made_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/account.list.Output/$defs/AccountId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who gave them this password and can sign in with it as well."
               },
               "state": {
                 "$ref": "#/components/schemas/account.list.Output/$defs/AccountState",
@@ -1155,6 +1208,100 @@
         },
         "title": "Array_of_Account",
         "type": "array"
+      },
+      "account.password.change.Input": {
+        "additionalProperties": false,
+        "description": "Replace the caller's own password. Only the signed-in session itself may.",
+        "properties": {
+          "current_password": {
+            "description": "The password that works now.",
+            "type": "string"
+          },
+          "new_password": {
+            "description": "The password that replaces it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "title": "ChangePassword",
+        "type": "object"
+      },
+      "account.password.change.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "TokenId": {
+            "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Credential returned exactly once.",
+        "properties": {
+          "account_id": {
+            "$ref": "#/components/schemas/account.password.change.Output/$defs/AccountId",
+            "description": "Staff subject."
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/account.password.change.Output/$defs/Timestamp",
+            "description": "Current lifetime boundary."
+          },
+          "id": {
+            "$ref": "#/components/schemas/account.password.change.Output/$defs/TokenId",
+            "description": "Non-secret reference for auditing and revocation."
+          },
+          "token": {
+            "description": "Returned once to non-browser callers without an Origin header.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "expires_at"
+        ],
+        "title": "Issued",
+        "type": "object"
+      },
+      "account.password.reset.Input": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Give somebody else a new temporary password.",
+        "properties": {
+          "account_id": {
+            "$ref": "#/components/schemas/account.password.reset.Input/$defs/AccountId",
+            "description": "Staff identity."
+          },
+          "password": {
+            "description": "Temporary secret. It works for 7 days, and the next sign-in asks for a\nnew one.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "password"
+        ],
+        "title": "ResetPassword",
+        "type": "object"
+      },
+      "account.password.reset.Output": {
+        "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+        "title": "AccountId",
+        "type": "string"
       },
       "actor.play.Input": {
         "$defs": {
@@ -6046,6 +6193,13 @@
                   "null"
                 ]
               },
+              "changes": {
+                "description": "Only committed changes, without the reads between them. What the\ninstallation does on its own all day is left out, such as heartbeats,\nlogins and finished jobs.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
               "cursor": {
                 "anyOf": [
                   {
@@ -6260,6 +6414,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "own_decision": {
+                "description": "They took back a decision that they had made themselves. Absent\notherwise.",
+                "type": "boolean"
               },
               "plan_id": {
                 "anyOf": [
@@ -6686,6 +6844,13 @@
               "null"
             ]
           },
+          "changes": {
+            "description": "Only committed changes, without the reads between them. What the\ninstallation does on its own all day is left out, such as heartbeats,\nlogins and finished jobs.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "cursor": {
             "description": "Pass the continuation in the outer call envelope.",
             "type": "null"
@@ -6815,6 +6980,10 @@
                   "string",
                   "null"
                 ]
+              },
+              "own_decision": {
+                "description": "They took back a decision that they had made themselves. Absent\notherwise.",
+                "type": "boolean"
               },
               "plan_id": {
                 "anyOf": [
@@ -7726,6 +7895,31 @@
               "max_bytes"
             ],
             "type": "object"
+          },
+          "Suggestion": {
+            "description": "A folder that does not exist yet, or is empty.",
+            "properties": {
+              "free_bytes": {
+                "description": "Free space there in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "other_disk": {
+                "description": "The folder survives a broken data disk.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "Full path on the host, outside the data folder.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "free_bytes",
+              "other_disk"
+            ],
+            "type": "object"
           }
         },
         "description": "Settings, the latest results and every unmet backup policy.",
@@ -7806,6 +8000,17 @@
               "null"
             ]
           },
+          "suggested_folder": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/backup.status.Output/$defs/Suggestion"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A place for the first backups, or for new ones after a restore. Needs\nbackups.manage."
+          },
           "suspended": {
             "description": "Writing, pruning and erasure expiry wait for reattachment after restore.",
             "type": "boolean"
@@ -7829,7 +8034,8 @@
           "last_prune",
           "pending",
           "suspended",
-          "unsatisfied"
+          "unsatisfied",
+          "suggested_folder"
         ],
         "title": "StatusOutput",
         "type": "object"
@@ -15134,7 +15340,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Wait for a message that contains this text and came after the last one\nwaited for.",
+                "description": "Wait for a message, screen text or sound name containing this text\nthat came after the last one waited for.",
                 "properties": {
                   "do": {
                     "const": "hear",
@@ -15171,6 +15377,109 @@
                   "ticks"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Use the item in this slot without a block target.",
+                "properties": {
+                  "do": {
+                    "const": "use_item",
+                    "type": "string"
+                  },
+                  "slot": {
+                    "description": "Hotbar slot 0 to 8, or 40 for the off hand.",
+                    "format": "uint8",
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "do",
+                  "slot"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Use the block containing a point from the settings.",
+                "properties": {
+                  "at": {
+                    "$ref": "#/components/schemas/game.build.push.Input/$defs/Place",
+                    "description": "Block under the crosshair."
+                  },
+                  "do": {
+                    "const": "use_block",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "do",
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Attack another bot once. The target never attacks itself.",
+                "properties": {
+                  "do": {
+                    "const": "hit",
+                    "type": "string"
+                  },
+                  "target": {
+                    "description": "Bot number, from 1 to the number of bots in this scenario.",
+                    "format": "uint8",
+                    "maximum": 8,
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "do",
+                  "target"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Wait for a prop or an empty slot.",
+                "properties": {
+                  "at": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/game.build.push.Input/$defs/Place"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional destination, including the target of an unfinished glide."
+                  },
+                  "do": {
+                    "const": "see_prop",
+                    "type": "string"
+                  },
+                  "item": {
+                    "description": "Vanilla item or content ID. Omit for an empty slot.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "slot": {
+                    "description": "Match display slot.",
+                    "format": "uint8",
+                    "maximum": 31,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "do",
+                  "slot"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -15196,6 +15505,30 @@
                 },
                 "required": [
                   "end"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Two opposing sides. Each has to win its own script.",
+                "properties": {
+                  "end": {
+                    "const": "opponents",
+                    "type": "string"
+                  },
+                  "opponent": {
+                    "description": "Winner when the bots prevent it.",
+                    "type": "string"
+                  },
+                  "winner": {
+                    "description": "Winner when the bots complete the objective.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "end",
+                  "winner",
+                  "opponent"
                 ],
                 "type": "object"
               }
@@ -15236,7 +15569,7 @@
           },
           "Scenario": {
             "additionalProperties": false,
-            "description": "The suite of one game. The round has to end by itself after `steps` with\n`expect`, and after `failure` without a winner. Both runs are repeated with\nthe same seed and must give the same effects.",
+            "description": "The round ends by itself after each script. Unless an opponent is named,\nthe failure path must end without a winner. Both runs are repeated with\nthe same seed and must give the same effects.",
             "properties": {
               "expect": {
                 "$ref": "#/components/schemas/game.build.push.Input/$defs/Expect",
@@ -15281,7 +15614,7 @@
                 "description": "What they do."
               },
               "told": {
-                "description": "Only the bots that were sent a message with this text, for example\ntheir team. Every bot if absent.",
+                "description": "Only bots that received this text in a message, on screen or in a\nsound name, for example their team. Every bot if absent.",
                 "type": [
                   "string",
                   "null"
@@ -15598,6 +15931,53 @@
             "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Deployment": {
+            "description": "The group's current revision, including when it has no running processes.",
+            "properties": {
+              "environment": {
+                "type": "string"
+              },
+              "group_id": {
+                "$ref": "#/components/schemas/game.get.Output/$defs/GroupId"
+              },
+              "host": {
+                "description": "Address of the group's waiting room, if configured.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "release_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/game.get.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Content pinned to this revision. A development server can run without a release."
+              },
+              "revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "description": "Rollout progress or the state of the group's servers.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "group_id",
+              "environment",
+              "revision",
+              "release_id",
+              "state",
+              "host"
+            ],
+            "type": "object"
+          },
           "DraftId": {
             "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
@@ -15660,7 +16040,7 @@
             "description": "One stack of a kit.",
             "properties": {
               "item": {
-                "description": "Vanilla item, such as `minecraft:iron_sword`.",
+                "description": "Vanilla item such as `minecraft:iron_sword`, or a released item ID (`cnt_…`).",
                 "type": "string"
               },
               "quantity": {
@@ -15672,9 +16052,9 @@
                 "type": "integer"
               },
               "slot": {
-                "description": "Inventory slot; 0 to 8 are the hotbar.",
+                "description": "Slots 0–35 are inventory, 36–39 feet to head and 40 offhand.",
                 "format": "uint8",
-                "maximum": 35,
+                "maximum": 40,
                 "minimum": 0,
                 "type": "integer"
               }
@@ -16001,6 +16381,11 @@
                 "const": "parkour",
                 "description": "Players run a course with checkpoints against the clock.",
                 "type": "string"
+              },
+              {
+                "const": "ghost-house",
+                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "type": "string"
               }
             ]
           },
@@ -16013,6 +16398,10 @@
             "additionalProperties": false,
             "description": "What a creator chooses. A value that is left out keeps the template's own.",
             "properties": {
+              "dynamic_light": {
+                "description": "Follow the map's light and block changes. Only Ghost House defaults to this.",
+                "type": "boolean"
+              },
               "kits": {
                 "additionalProperties": {
                   "items": {
@@ -16114,6 +16503,17 @@
             "description": "Development build.",
             "type": "string"
           },
+          "development": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.get.Output/$defs/Deployment"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Development group and its current content pin. Requires network.read."
+          },
           "draft_id": {
             "anyOf": [
               {
@@ -16124,6 +16524,13 @@
               }
             ],
             "description": "Open draft with changes that players do not see."
+          },
+          "draft_own": {
+            "description": "Whether the caller wrote that draft. Before its approval, only the same\naccount with the same credential can change, submit or publish it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "entries": {
             "description": "Entries of the game and all it uses.",
@@ -16145,6 +16552,17 @@
           },
           "key": {
             "type": "string"
+          },
+          "live": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.get.Output/$defs/Deployment"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Live arena and its current content pin. Requires network.read."
           },
           "name": {
             "type": "string"
@@ -16200,7 +16618,7 @@
           },
           "values": {
             "$ref": "#/components/schemas/game.get.Output/$defs/Values",
-            "description": "Values of the last scaffold. Edits of single entries are not in here."
+            "description": "Last scaffold values, with the current light setting when the definition is valid."
           }
         },
         "required": [
@@ -16213,6 +16631,7 @@
           "component",
           "pushed",
           "draft_id",
+          "draft_own",
           "problems",
           "candidate",
           "releasable",
@@ -16221,9 +16640,155 @@
           "builds",
           "group_id",
           "servers",
-          "release_id"
+          "release_id",
+          "development",
+          "live"
         ],
         "title": "GameView",
+        "type": "object"
+      },
+      "game.launch.Input": {
+        "$defs": {
+          "LaunchRoom": {
+            "additionalProperties": false,
+            "properties": {
+              "capacity": {
+                "default": null,
+                "description": "Seats in a round.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "countdown_seconds": {
+                "default": null,
+                "description": "Seconds to wait after reaching the minimum. A full room starts immediately.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "minimum": {
+                "default": null,
+                "description": "Players needed to start the countdown.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "description": "Key given to `game.scaffold`.",
+            "type": "string"
+          },
+          "release": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.launch.Input/$defs/ReleaseId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Published release to open. Omit for the newest publication that Kraken has not withdrawn."
+          },
+          "replicas": {
+            "default": null,
+            "description": "Fixed replica count. Zero starts one server on demand. Omit to keep the policy or start one.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "room": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.launch.Input/$defs/LaunchRoom"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Waiting room settings within the published player bounds. A value that is\nleft out stays as it is in the room, or is that of the game in a new room."
+          },
+          "secrets": {
+            "description": "Requested secret names to grant to this revision. Omit to grant none.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "LaunchInput",
+        "type": "object"
+      },
+      "game.launch.Output": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "properties": {
+          "blocked": {
+            "description": "Placement limits that currently prevent a sleeping arena from starting.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "group_id": {
+            "$ref": "#/components/schemas/game.launch.Output/$defs/GroupId",
+            "description": "Use this group as the destination of a transfer route."
+          },
+          "host": {
+            "description": "Waiting room address.",
+            "type": "string"
+          },
+          "release_id": {
+            "$ref": "#/components/schemas/game.launch.Output/$defs/ReleaseId",
+            "description": "Published release requested for new matches."
+          },
+          "revision": {
+            "description": "Target template revision. Check game.get for rollout progress.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "group_id",
+          "release_id",
+          "host",
+          "revision"
+        ],
+        "title": "LaunchOutput",
         "type": "object"
       },
       "game.list.Input": {
@@ -16282,6 +16847,11 @@
               {
                 "const": "parkour",
                 "description": "Players run a course with checkpoints against the clock.",
+                "type": "string"
+              },
+              {
+                "const": "ghost-house",
+                "description": "Escape a haunted manor before the ghosts catch everyone.",
                 "type": "string"
               }
             ]
@@ -16853,6 +17423,36 @@
                 "const": "figure",
                 "description": "An NPC or hologram was shown or removed.",
                 "type": "string"
+              },
+              {
+                "const": "sound",
+                "description": "A sound started or stopped.",
+                "type": "string"
+              },
+              {
+                "const": "screen",
+                "description": "A title, action bar or boss bar changed.",
+                "type": "string"
+              },
+              {
+                "const": "particles",
+                "description": "A viewer saw particles.",
+                "type": "string"
+              },
+              {
+                "const": "player",
+                "description": "A player's condition, kit controls, side or visibility changed.",
+                "type": "string"
+              },
+              {
+                "const": "rules",
+                "description": "The match rules or environment changed.",
+                "type": "string"
+              },
+              {
+                "const": "input",
+                "description": "The game received an item, block or combat event.",
+                "type": "string"
               }
             ]
           },
@@ -17341,6 +17941,12 @@
             "additionalProperties": false,
             "description": "A stored round result.",
             "properties": {
+              "concealed": {
+                "description": "People of this round whom the reader may not see. Only in an answer,\nnever in the store.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "development": {
                 "description": "Played on a development server and excluded from released game bests.",
                 "type": "boolean"
@@ -17466,7 +18072,7 @@
             "description": "One stack of a kit.",
             "properties": {
               "item": {
-                "description": "Vanilla item, such as `minecraft:iron_sword`.",
+                "description": "Vanilla item such as `minecraft:iron_sword`, or a released item ID (`cnt_…`).",
                 "type": "string"
               },
               "quantity": {
@@ -17478,9 +18084,9 @@
                 "type": "integer"
               },
               "slot": {
-                "description": "Inventory slot; 0 to 8 are the hotbar.",
+                "description": "Slots 0–35 are inventory, 36–39 feet to head and 40 offhand.",
                 "format": "uint8",
-                "maximum": 35,
+                "maximum": 40,
                 "minimum": 0,
                 "type": "integer"
               }
@@ -17574,6 +18180,11 @@
                 "const": "parkour",
                 "description": "Players run a course with checkpoints against the clock.",
                 "type": "string"
+              },
+              {
+                "const": "ghost-house",
+                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "type": "string"
               }
             ]
           },
@@ -17581,6 +18192,10 @@
             "additionalProperties": false,
             "description": "What a creator chooses. A value that is left out keeps the template's own.",
             "properties": {
+              "dynamic_light": {
+                "description": "Follow the map's light and block changes. Only Ghost House defaults to this.",
+                "type": "boolean"
+              },
               "kits": {
                 "additionalProperties": {
                   "items": {
@@ -17660,7 +18275,7 @@
           },
           "seed": {
             "default": 1,
-            "description": "Seed of the test matches.",
+            "description": "Seed of the test matches and any generated terrain.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -17716,7 +18331,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Wait for a message that contains this text and came after the last one\nwaited for.",
+                "description": "Wait for a message, screen text or sound name containing this text\nthat came after the last one waited for.",
                 "properties": {
                   "do": {
                     "const": "hear",
@@ -17751,6 +18366,109 @@
                 "required": [
                   "do",
                   "ticks"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Use the item in this slot without a block target.",
+                "properties": {
+                  "do": {
+                    "const": "use_item",
+                    "type": "string"
+                  },
+                  "slot": {
+                    "description": "Hotbar slot 0 to 8, or 40 for the off hand.",
+                    "format": "uint8",
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "do",
+                  "slot"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Use the block containing a point from the settings.",
+                "properties": {
+                  "at": {
+                    "$ref": "#/components/schemas/game.scaffold.Output/$defs/Place",
+                    "description": "Block under the crosshair."
+                  },
+                  "do": {
+                    "const": "use_block",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "do",
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Attack another bot once. The target never attacks itself.",
+                "properties": {
+                  "do": {
+                    "const": "hit",
+                    "type": "string"
+                  },
+                  "target": {
+                    "description": "Bot number, from 1 to the number of bots in this scenario.",
+                    "format": "uint8",
+                    "maximum": 8,
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "do",
+                  "target"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Wait for a prop or an empty slot.",
+                "properties": {
+                  "at": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/game.scaffold.Output/$defs/Place"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Optional destination, including the target of an unfinished glide."
+                  },
+                  "do": {
+                    "const": "see_prop",
+                    "type": "string"
+                  },
+                  "item": {
+                    "description": "Vanilla item or content ID. Omit for an empty slot.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "slot": {
+                    "description": "Match display slot.",
+                    "format": "uint8",
+                    "maximum": 31,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "do",
+                  "slot"
                 ],
                 "type": "object"
               }
@@ -17854,6 +18572,30 @@
                   "name"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Two opposing sides. Each has to win its own script.",
+                "properties": {
+                  "end": {
+                    "const": "opponents",
+                    "type": "string"
+                  },
+                  "opponent": {
+                    "description": "Winner when the bots prevent it.",
+                    "type": "string"
+                  },
+                  "winner": {
+                    "description": "Winner when the bots complete the objective.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "end",
+                  "winner",
+                  "opponent"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -17950,7 +18692,7 @@
           },
           "Scenario": {
             "additionalProperties": false,
-            "description": "The suite of one game. The round has to end by itself after `steps` with\n`expect`, and after `failure` without a winner. Both runs are repeated with\nthe same seed and must give the same effects.",
+            "description": "The round ends by itself after each script. Unless an opponent is named,\nthe failure path must end without a winner. Both runs are repeated with\nthe same seed and must give the same effects.",
             "properties": {
               "expect": {
                 "$ref": "#/components/schemas/game.scaffold.Output/$defs/Expect",
@@ -17996,7 +18738,7 @@
                 "description": "What they do."
               },
               "told": {
-                "description": "Only the bots that were sent a message with this text, for example\ntheir team. Every bot if absent.",
+                "description": "Only bots that received this text in a message, on screen or in a\nsound name, for example their team. Every bot if absent.",
                 "type": [
                   "string",
                   "null"
@@ -18024,6 +18766,11 @@
               {
                 "const": "parkour",
                 "description": "Players run a course with checkpoints against the clock.",
+                "type": "string"
+              },
+              {
+                "const": "ghost-house",
+                "description": "Escape a haunted manor before the ghosts catch everyone.",
                 "type": "string"
               }
             ]
@@ -18105,7 +18852,7 @@
             "description": "One stack of a kit.",
             "properties": {
               "item": {
-                "description": "Vanilla item, such as `minecraft:iron_sword`.",
+                "description": "Vanilla item such as `minecraft:iron_sword`, or a released item ID (`cnt_…`).",
                 "type": "string"
               },
               "quantity": {
@@ -18117,9 +18864,9 @@
                 "type": "integer"
               },
               "slot": {
-                "description": "Inventory slot; 0 to 8 are the hotbar.",
+                "description": "Slots 0–35 are inventory, 36–39 feet to head and 40 offhand.",
                 "format": "uint8",
-                "maximum": 35,
+                "maximum": 40,
                 "minimum": 0,
                 "type": "integer"
               }
@@ -18250,6 +18997,21 @@
                 "const": "objective",
                 "description": "A value of the objective.",
                 "type": "string"
+              },
+              {
+                "const": "duration",
+                "description": "Phase lengths, cooldowns and effect durations.",
+                "type": "string"
+              },
+              {
+                "const": "count",
+                "description": "Roster, equipment and objective counts.",
+                "type": "string"
+              },
+              {
+                "const": "strength",
+                "description": "Health, ranges and ability strengths.",
+                "type": "string"
               }
             ]
           },
@@ -18269,6 +19031,11 @@
               {
                 "const": "parkour",
                 "description": "Players run a course with checkpoints against the clock.",
+                "type": "string"
+              },
+              {
+                "const": "ghost-house",
+                "description": "Escape a haunted manor before the ghosts catch everyone.",
                 "type": "string"
               }
             ]
@@ -18318,6 +19085,10 @@
             "additionalProperties": false,
             "description": "What a creator chooses. A value that is left out keeps the template's own.",
             "properties": {
+              "dynamic_light": {
+                "description": "Follow the map's light and block changes. Only Ghost House defaults to this.",
+                "type": "boolean"
+              },
               "kits": {
                 "additionalProperties": {
                   "items": {
@@ -34143,7 +34914,7 @@
             ]
           },
           "Reconciliation": {
-            "description": "Complete simulation for one group. Blocked requests are never partially committed.",
+            "description": "Complete simulation for one group. Reviewed changes commit all or nothing.",
             "properties": {
               "actions": {
                 "description": "Ordered, generation-specific instructions.",
@@ -38005,6 +38776,10 @@
                   }
                 ],
                 "description": "Assigned release, updated with the heartbeat that acknowledges a live\nactivation. A server reports the release it verified as `runtime.release`."
+              },
+              "exclusive": {
+                "description": "The process hosts one round at a time. A login without a named target never enters it.",
+                "type": "boolean"
               },
               "generation": {
                 "description": "One-based process lifetime.",
@@ -45895,6 +46670,13 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "warnings": {
+                "description": "Effects outside the draft that a reviewer should know, such as files\nwith other contents than in the running release.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -47287,6 +48069,13 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "warnings": {
+            "description": "Effects outside the draft that a reviewer should know, such as files\nwith other contents than in the running release.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -49932,6 +50721,10 @@
             },
             "description": "Complete immutable build outputs by logical name.",
             "type": "object"
+          },
+          "bound": {
+            "description": "Whether the artifacts name every file of the asset library that the\ncontent uses, which can be none. Releases of earlier versions do not\nsay it.",
+            "type": "boolean"
           },
           "compatibility": {
             "$ref": "#/components/schemas/kraken.release.get.Output/$defs/Compatibility",
@@ -53302,6 +54095,99 @@
         "title": "GetSchema",
         "type": "object"
       },
+      "lobby.scaffold.Input": {
+        "$defs": {
+          "LobbyTemplate": {
+            "enum": [
+              "ghost-house"
+            ],
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "description": "Key of the game opened with game.launch.",
+            "maxLength": 32,
+            "minLength": 1,
+            "type": "string"
+          },
+          "template": {
+            "$ref": "#/components/schemas/lobby.scaffold.Input/$defs/LobbyTemplate",
+            "description": "Lobby to make."
+          }
+        },
+        "required": [
+          "template",
+          "key"
+        ],
+        "title": "LobbyInput",
+        "type": "object"
+      },
+      "lobby.scaffold.Output": {
+        "$defs": {
+          "DraftId": {
+            "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "MapReleaseId": {
+            "pattern": "^mrel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "properties": {
+          "destination": {
+            "$ref": "#/components/schemas/lobby.scaffold.Output/$defs/GroupId",
+            "description": "Waiting room behind the gate."
+          },
+          "draft_id": {
+            "$ref": "#/components/schemas/lobby.scaffold.Output/$defs/DraftId",
+            "description": "Submit this draft for review."
+          },
+          "edit_version": {
+            "description": "Expected version for kraken.review.request.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lobby": {
+            "$ref": "#/components/schemas/lobby.scaffold.Output/$defs/GroupId",
+            "description": "Lobby group following the proposal's environment."
+          },
+          "map": {
+            "$ref": "#/components/schemas/lobby.scaffold.Output/$defs/MapId",
+            "description": "Approved map and immutable release."
+          },
+          "map_release": {
+            "$ref": "#/components/schemas/lobby.scaffold.Output/$defs/MapReleaseId"
+          },
+          "previous_revision": {
+            "description": "Revision to select to restore the previous lobby.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "draft_id",
+          "edit_version",
+          "lobby",
+          "previous_revision",
+          "destination",
+          "map",
+          "map_release"
+        ],
+        "title": "LobbyDraft",
+        "type": "object"
+      },
       "map.access.get.Input": {
         "$defs": {
           "MapId": {
@@ -56170,6 +57056,13 @@
           },
           "name": {
             "type": "string"
+          },
+          "restricted": {
+            "description": "Give only yourself access to the new map until you share it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "upload": {
             "$ref": "#/components/schemas/map.import.Input/$defs/UploadId"
@@ -63165,8 +64058,8 @@
             "pattern": "^apl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
-          "AppealOutcome": {
-            "description": "What the reviewer decided for the sanction.",
+          "AppealRuling": {
+            "description": "What the reviewer decides for the sanction.",
             "oneOf": [
               {
                 "const": "uphold",
@@ -63175,19 +64068,32 @@
               },
               {
                 "additionalProperties": false,
-                "description": "The restriction ends earlier, at this exclusive instant.",
+                "description": "The restriction ends earlier. Supply one of the two fields.",
                 "properties": {
                   "reduce": {
                     "additionalProperties": false,
                     "properties": {
+                      "duration_seconds": {
+                        "description": "Remaining length in seconds, counted from the confirmation.",
+                        "format": "uint64",
+                        "minimum": 0,
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
                       "expires_at": {
-                        "$ref": "#/components/schemas/moderation.appeal.decide.Input/$defs/Timestamp",
-                        "description": "New end, earlier than the current end."
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.appeal.decide.Input/$defs/Timestamp"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "New end at a fixed time, earlier than the current end."
                       }
                     },
-                    "required": [
-                      "expires_at"
-                    ],
                     "type": "object"
                   }
                 },
@@ -63223,7 +64129,7 @@
             "description": "Appeal to decide."
           },
           "outcome": {
-            "$ref": "#/components/schemas/moderation.appeal.decide.Input/$defs/AppealOutcome",
+            "$ref": "#/components/schemas/moderation.appeal.decide.Input/$defs/AppealRuling",
             "description": "Outcome for the sanction."
           },
           "reason": {
@@ -63242,7 +64148,7 @@
           "reason",
           "response"
         ],
-        "title": "Decide",
+        "title": "DecideAppeal",
         "type": "object"
       },
       "moderation.appeal.decide.Output": {
@@ -64145,7 +65051,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "channels": {
-                        "description": "Canonical channel names, including registered custom channels.",
+                        "description": "Canonical channel names, including registered custom channels.\n`atoll:all` stands for every chat of the network.",
                         "items": {
                           "type": "string"
                         },
@@ -68220,6 +69126,10 @@
       },
       "moderation.case.list.Input": {
         "$defs": {
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
           "Status": {
             "description": "Lifecycle state.",
             "oneOf": [
@@ -68249,6 +69159,16 @@
             "minimum": 1,
             "type": "integer"
           },
+          "mine": {
+            "default": false,
+            "description": "Only cases assigned to the authenticated account.",
+            "type": "boolean"
+          },
+          "oldest_first": {
+            "default": false,
+            "description": "Start with the longest wait. An appeal starts a new wait.",
+            "type": "boolean"
+          },
           "status": {
             "anyOf": [
               {
@@ -68259,6 +69179,18 @@
               }
             ],
             "default": null
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.case.list.Input/$defs/PlayerRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only cases about this player."
           }
         },
         "required": [
@@ -71219,6 +72151,253 @@
         "title": "SupportSummary",
         "type": "object"
       },
+      "network.access.get.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "network.access.get.Output": {
+        "$defs": {
+          "Access": {
+            "description": "The people a network lets in.",
+            "oneOf": [
+              {
+                "const": "everyone",
+                "description": "Everybody who is not banned.",
+                "type": "string"
+              },
+              {
+                "const": "invited",
+                "description": "The invited people and the team.",
+                "type": "string"
+              },
+              {
+                "const": "team",
+                "description": "The team alone: people whose Minecraft account is linked to a Studio\naccount with a role in the network.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Answer of `network.access.get` and `network.access.set`.",
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/network.access.get.Output/$defs/Access",
+            "description": "Who may join right now."
+          },
+          "accounts_checked": {
+            "description": "Whether the proxy on this host checks accounts with Mojang. If `false`,\nanybody can use any name, and names prove nothing. Absent if this host\nruns no proxy for the network.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "guests": {
+            "description": "Number of invited people, also while the setting does not ask for them.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "message": {
+            "description": "The owner's own sentence for refused people.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reopens_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/network.access.get.Output/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When a closed network opens again by itself."
+          },
+          "reopens_for": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/network.access.get.Output/$defs/Access"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whom it lets in then."
+          }
+        },
+        "required": [
+          "access",
+          "reopens_at",
+          "reopens_for",
+          "message",
+          "guests",
+          "accounts_checked"
+        ],
+        "title": "AccessView",
+        "type": "object"
+      },
+      "network.access.set.Input": {
+        "$defs": {
+          "Access": {
+            "description": "The people a network lets in.",
+            "oneOf": [
+              {
+                "const": "everyone",
+                "description": "Everybody who is not banned.",
+                "type": "string"
+              },
+              {
+                "const": "invited",
+                "description": "The invited people and the team.",
+                "type": "string"
+              },
+              {
+                "const": "team",
+                "description": "The team alone: people whose Minecraft account is linked to a Studio\naccount with a role in the network.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Request of `network.access.set`.",
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/network.access.set.Input/$defs/Access",
+            "description": "Who may join from now on."
+          },
+          "message": {
+            "description": "A sentence of your own that refused people read, as plain text. Not\nwith `everyone`.",
+            "maxLength": 120,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reopens_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/network.access.set.Input/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only with `team`: the network then opens again by itself, for the\npeople it let in before. Omit it to stay closed until the next change."
+          },
+          "send_home": {
+            "default": false,
+            "description": "Also send home who is online and could not join again. Otherwise they\nstay until they leave.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "access"
+        ],
+        "title": "SetAccess",
+        "type": "object"
+      },
+      "network.access.set.Output": {
+        "$defs": {
+          "Access": {
+            "description": "The people a network lets in.",
+            "oneOf": [
+              {
+                "const": "everyone",
+                "description": "Everybody who is not banned.",
+                "type": "string"
+              },
+              {
+                "const": "invited",
+                "description": "The invited people and the team.",
+                "type": "string"
+              },
+              {
+                "const": "team",
+                "description": "The team alone: people whose Minecraft account is linked to a Studio\naccount with a role in the network.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Answer of `network.access.get` and `network.access.set`.",
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/network.access.set.Output/$defs/Access",
+            "description": "Who may join right now."
+          },
+          "accounts_checked": {
+            "description": "Whether the proxy on this host checks accounts with Mojang. If `false`,\nanybody can use any name, and names prove nothing. Absent if this host\nruns no proxy for the network.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "guests": {
+            "description": "Number of invited people, also while the setting does not ask for them.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "message": {
+            "description": "The owner's own sentence for refused people.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reopens_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/network.access.set.Output/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When a closed network opens again by itself."
+          },
+          "reopens_for": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/network.access.set.Output/$defs/Access"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whom it lets in then."
+          }
+        },
+        "required": [
+          "access",
+          "reopens_at",
+          "reopens_for",
+          "message",
+          "guests",
+          "accounts_checked"
+        ],
+        "title": "AccessView",
+        "type": "object"
+      },
       "network.create.Input": {
         "$defs": {
           "Resources": {
@@ -71330,6 +72509,393 @@
         "title": "Network",
         "type": "object"
       },
+      "network.guest.add.Input": {
+        "additionalProperties": false,
+        "description": "Request of `network.guest.add`.",
+        "properties": {
+          "names": {
+            "description": "Minecraft names. Upper and lower case do not matter.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "names"
+        ],
+        "title": "AddGuests",
+        "type": "object"
+      },
+      "network.guest.add.Output": {
+        "description": "What one change did to the list. The names stay out of it: the answer is\nkept for a repeated request.",
+        "properties": {
+          "added": {
+            "description": "People who are invited now and were not before.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "already": {
+            "description": "Names that were on the list already, or twice in the request.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "guests": {
+            "description": "Number of invited people after the change.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "removed": {
+            "description": "People who are not invited any more.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "added",
+          "already",
+          "removed",
+          "guests"
+        ],
+        "title": "GuestReceipt",
+        "type": "object"
+      },
+      "network.guest.list.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "network.guest.list.Output": {
+        "$defs": {
+          "Guest": {
+            "description": "One invited person.",
+            "properties": {
+              "invited_at": {
+                "$ref": "#/components/schemas/network.guest.list.Output/$defs/Timestamp",
+                "description": "Time of the invitation."
+              },
+              "joined_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/network.guest.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of the last visit. Absent for somebody who never joined."
+              },
+              "name": {
+                "description": "Current Minecraft name, or the invited one as long as nobody joined.",
+                "type": "string"
+              },
+              "online": {
+                "description": "Whether the person is here now.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "invited_at",
+              "joined_at",
+              "online"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Answer of `network.guest.list`, ordered by name.",
+        "properties": {
+          "guests": {
+            "description": "Everybody who is invited.",
+            "items": {
+              "$ref": "#/components/schemas/network.guest.list.Output/$defs/Guest"
+            },
+            "type": "array"
+          },
+          "visits_shown": {
+            "description": "Whether you may see who has joined. That needs `players.read`. If\n`false`, `joined_at` and `online` say nothing.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "guests",
+          "visits_shown"
+        ],
+        "title": "Guests",
+        "type": "object"
+      },
+      "network.guest.remove.Input": {
+        "additionalProperties": false,
+        "description": "Request of `network.guest.remove`.",
+        "properties": {
+          "name": {
+            "description": "The name as `network.guest.list` shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "RemoveGuest",
+        "type": "object"
+      },
+      "network.guest.remove.Output": {
+        "description": "What one change did to the list. The names stay out of it: the answer is\nkept for a repeated request.",
+        "properties": {
+          "added": {
+            "description": "People who are invited now and were not before.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "already": {
+            "description": "Names that were on the list already, or twice in the request.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "guests": {
+            "description": "Number of invited people after the change.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "removed": {
+            "description": "People who are not invited any more.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "added",
+          "already",
+          "removed",
+          "guests"
+        ],
+        "title": "GuestReceipt",
+        "type": "object"
+      },
+      "network.join.Input": {
+        "additionalProperties": false,
+        "title": "JoinInput",
+        "type": "object"
+      },
+      "network.join.Output": {
+        "$defs": {
+          "Access": {
+            "description": "The people a network lets in.",
+            "oneOf": [
+              {
+                "const": "everyone",
+                "description": "Everybody who is not banned.",
+                "type": "string"
+              },
+              {
+                "const": "invited",
+                "description": "The invited people and the team.",
+                "type": "string"
+              },
+              {
+                "const": "team",
+                "description": "The team alone: people whose Minecraft account is linked to a Studio\naccount with a role in the network.",
+                "type": "string"
+              }
+            ]
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "JoinFriends": {
+            "properties": {
+              "addresses": {
+                "description": "Addresses of this machine in its home network, ready to type.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "close_command": {
+                "description": "Command that keeps it to this computer.",
+                "type": "string"
+              },
+              "open_command": {
+                "description": "Command that starts this installation open to other computers.",
+                "type": "string"
+              },
+              "ports": {
+                "description": "TCP ports that a router has to forward for players from elsewhere:\nJava first, then the resource packs.",
+                "items": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "addresses",
+              "ports",
+              "open_command",
+              "close_command"
+            ],
+            "type": "object"
+          },
+          "JoinHost": {
+            "properties": {
+              "address": {
+                "description": "Copyable address, absent without a listener or a matching open route.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "group_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/network.join.Output/$defs/GroupId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "A fixed server destination, if specified."
+              },
+              "host": {
+                "description": "Name sent by the Java client in its handshake.",
+                "type": "string"
+              },
+              "instance": {
+                "description": "A fixed instance, if specified by the route.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "local_only": {
+                "description": "The displayed address works only on the machine running Atoll.",
+                "type": "boolean"
+              },
+              "room": {
+                "description": "Whether the name enters a game's waiting room.",
+                "type": "boolean"
+              },
+              "selection": {
+                "$ref": "#/components/schemas/network.join.Output/$defs/Selection",
+                "description": "Selection for a new player without special permissions."
+              }
+            },
+            "required": [
+              "host",
+              "address",
+              "local_only",
+              "group_id",
+              "instance",
+              "selection",
+              "room"
+            ],
+            "type": "object"
+          },
+          "Selection": {
+            "description": "Destination class for the first matching rule.",
+            "oneOf": [
+              {
+                "const": "auto",
+                "description": "Prefer lobbies, then other eligible replicas.",
+                "type": "string"
+              },
+              {
+                "const": "lobby",
+                "description": "Spread over eligible lobbies by weighted utilization.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "Fill compatible waiting games first.",
+                "type": "string"
+              },
+              {
+                "const": "deny",
+                "description": "Close this route, including direct requests.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/network.join.Output/$defs/Access",
+            "description": "Who may join right now. The address works for nobody else."
+          },
+          "address": {
+            "description": "Address to type in Java Multiplayer, absent without a known proxy.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "friends": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/network.join.Output/$defs/JoinFriends"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How players on other computers get in. Needs network.write."
+          },
+          "hosts": {
+            "description": "Exact virtual hosts, including the games' waiting rooms.",
+            "items": {
+              "$ref": "#/components/schemas/network.join.Output/$defs/JoinHost"
+            },
+            "type": "array"
+          },
+          "local_only": {
+            "description": "The displayed address works only on the machine running Atoll.",
+            "type": "boolean"
+          },
+          "open": {
+            "description": "The listener accepts players from other computers.",
+            "type": "boolean"
+          },
+          "port": {
+            "description": "Bound Java port, including the default port when omitted from addresses.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "address",
+          "port",
+          "local_only",
+          "open",
+          "friends",
+          "hosts",
+          "access"
+        ],
+        "title": "JoinAddresses",
+        "type": "object"
+      },
       "network.list.Input": {
         "additionalProperties": false,
         "description": "List the networks visible in this boundary.",
@@ -71399,6 +72965,118 @@
         },
         "title": "Array_of_Network",
         "type": "array"
+      },
+      "network.resources.set.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Resources": {
+            "additionalProperties": false,
+            "description": "Process budget in thousandths of a CPU and binary mebibytes.",
+            "properties": {
+              "cpu_millis": {
+                "description": "One core is 1000.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "memory_mib": {
+                "description": "Memory in MiB.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "cpu_millis",
+              "memory_mib"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Change the aggregate process budget without moving any servers.",
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/network.resources.set.Input/$defs/Resources",
+            "description": "Network-wide ceiling, including headroom."
+          },
+          "headroom": {
+            "$ref": "#/components/schemas/network.resources.set.Input/$defs/Resources",
+            "description": "Reserved control and other service capacity."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/network.resources.set.Input/$defs/NetworkId",
+            "description": "Owning network."
+          }
+        },
+        "required": [
+          "network_id",
+          "budget",
+          "headroom"
+        ],
+        "title": "SetNetworkResources",
+        "type": "object"
+      },
+      "network.resources.set.Output": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Resources": {
+            "additionalProperties": false,
+            "description": "Process budget in thousandths of a CPU and binary mebibytes.",
+            "properties": {
+              "cpu_millis": {
+                "description": "One core is 1000.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "memory_mib": {
+                "description": "Memory in MiB.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "cpu_millis",
+              "memory_mib"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Independent scheduling and identity boundary.",
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/network.resources.set.Output/$defs/Resources",
+            "description": "Aggregate process ceiling, including concurrent startup reservations."
+          },
+          "headroom": {
+            "$ref": "#/components/schemas/network.resources.set.Output/$defs/Resources",
+            "description": "Part of the ceiling reserved for non-game work."
+          },
+          "id": {
+            "$ref": "#/components/schemas/network.resources.set.Output/$defs/NetworkId",
+            "description": "Installation-unique identity."
+          },
+          "name": {
+            "description": "Operator-selected name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "budget",
+          "headroom"
+        ],
+        "title": "Network",
+        "type": "object"
       },
       "node.access.Input": {
         "$defs": {
@@ -73186,6 +74864,14 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "reviewed_map": {
+                "description": "Reviewed scene map when the server loads a private lighting copy.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "revision": {
                 "description": "Immutable template revision. A live rollout keeps this generation\nwhile changing its release at the acknowledged tick boundary.",
                 "format": "uint64",
@@ -73321,7 +75007,7 @@
           },
           "node": {
             "$ref": "#/components/schemas/node.assignments.Output/$defs/Node",
-            "description": "Exact host limits, port ranges and deployment boundary."
+            "description": "Host limits, deployment boundary and ports available to this agent.\nStopped writers waiting for an in-place replacement retain their ports."
           },
           "unchanged": {
             "description": "If true, retain the previous snapshot unchanged.",
@@ -75956,6 +77642,17 @@
             "additionalProperties": false,
             "description": "One click on a menu slot, an NPC, a hologram or a piece of furniture whose\naction needs the control plane. It names the place only: the control plane\nreads the action from the release.",
             "properties": {
+              "arrival": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.live.Input/$defs/SessionEpoch"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Epoch of the reservation that admitted the player to this visit."
+              },
               "at": {
                 "$ref": "#/components/schemas/node.live.Input/$defs/Timestamp",
                 "description": "When the player clicked, by the clock of the server's host."
@@ -76037,6 +77734,10 @@
           },
           "ReleaseId": {
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SessionEpoch": {
+            "pattern": "^epoch_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
           "Timestamp": {
@@ -76125,7 +77826,7 @@
               },
               {
                 "const": "queued",
-                "description": "The destination has a queue, which a click does not bypass.",
+                "description": "The player joined the destination's waiting room.",
                 "type": "string"
               },
               {
@@ -76178,6 +77879,18 @@
                   "type": "integer"
                 },
                 "type": "array"
+              },
+              "destination_online": {
+                "additionalProperties": false,
+                "description": "Players in each same-environment destination named by a sign in the release.",
+                "patternProperties": {
+                  "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
               },
               "generation": {
                 "description": "Process lifetime the values are for.",
@@ -77273,6 +78986,206 @@
           "reason"
         ],
         "title": "Transition",
+        "type": "object"
+      },
+      "node.resources.set.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Resources": {
+            "additionalProperties": false,
+            "description": "Process budget in thousandths of a CPU and binary mebibytes.",
+            "properties": {
+              "cpu_millis": {
+                "description": "One core is 1000.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "memory_mib": {
+                "description": "Memory in MiB.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "cpu_millis",
+              "memory_mib"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Change a host's scheduling limits without moving any servers.",
+        "properties": {
+          "capacity": {
+            "$ref": "#/components/schemas/node.resources.set.Input/$defs/Resources",
+            "description": "Total host capacity, including headroom."
+          },
+          "headroom": {
+            "$ref": "#/components/schemas/node.resources.set.Input/$defs/Resources",
+            "description": "Reserved host resources."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/node.resources.set.Input/$defs/NetworkId",
+            "description": "Owning network."
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/node.resources.set.Input/$defs/NodeId",
+            "description": "Target host."
+          }
+        },
+        "required": [
+          "network_id",
+          "node_id",
+          "capacity",
+          "headroom"
+        ],
+        "title": "SetNodeResources",
+        "type": "object"
+      },
+      "node.resources.set.Output": {
+        "$defs": {
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PortRange": {
+            "additionalProperties": false,
+            "description": "Inclusive process port interval.",
+            "properties": {
+              "first": {
+                "description": "First usable port.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "last": {
+                "description": "Last usable port.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "first",
+              "last"
+            ],
+            "type": "object"
+          },
+          "Resources": {
+            "additionalProperties": false,
+            "description": "Process budget in thousandths of a CPU and binary mebibytes.",
+            "properties": {
+              "cpu_millis": {
+                "description": "One core is 1000.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "memory_mib": {
+                "description": "Memory in MiB.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "cpu_millis",
+              "memory_mib"
+            ],
+            "type": "object"
+          },
+          "TokenId": {
+            "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "A registered host. No machine addresses or credential material are stored.",
+        "properties": {
+          "capacity": {
+            "$ref": "#/components/schemas/node.resources.set.Output/$defs/Resources",
+            "description": "Total resources."
+          },
+          "cordoned": {
+            "description": "Prevent new placements while retaining existing assignments.",
+            "type": "boolean"
+          },
+          "credential_id": {
+            "$ref": "#/components/schemas/node.resources.set.Output/$defs/TokenId",
+            "description": "Non-secret reference to this agent's delegated credential."
+          },
+          "enrollment_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/node.resources.set.Output/$defs/TokenId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Bootstrap credential. Until redeemed, no placements or polls are allowed."
+          },
+          "environment": {
+            "default": null,
+            "description": "Restrict this agent to a single deployment environment.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headroom": {
+            "$ref": "#/components/schemas/node.resources.set.Output/$defs/Resources",
+            "description": "Reserved host resources."
+          },
+          "id": {
+            "$ref": "#/components/schemas/node.resources.set.Output/$defs/NodeId",
+            "description": "Stable host identity."
+          },
+          "monthly_cost_cents": {
+            "description": "Fixed cost of the existing host, in monthly euro cents. Absent if unknown.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Network-local name.",
+            "type": "string"
+          },
+          "ports": {
+            "description": "Assignable process ports, ordered and disjoint.",
+            "items": {
+              "$ref": "#/components/schemas/node.resources.set.Output/$defs/PortRange"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "credential_id",
+          "enrollment_id",
+          "environment",
+          "capacity",
+          "headroom",
+          "ports",
+          "monthly_cost_cents",
+          "cordoned"
+        ],
+        "title": "Node",
         "type": "object"
       },
       "node.results.Input": {
@@ -80061,6 +81974,10 @@
                 },
                 "type": "array"
               },
+              "former_name": {
+                "description": "Somebody else has this name now. The person gets their new one when\nthey connect again.",
+                "type": "boolean"
+              },
               "name": {
                 "type": "string"
               },
@@ -80385,23 +82302,228 @@
         "title": "Challenge",
         "type": "object"
       },
+      "player.list.Input": {
+        "$defs": {
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "description": "Pass the continuation in the outer call envelope.",
+            "type": "null"
+          },
+          "limit": {
+            "description": "Page size, 50 by default.",
+            "format": "uint16",
+            "maximum": 100,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "prefix": {
+            "description": "Case-insensitive beginning of the current Minecraft name, or of one\nthat went to somebody else since the last visit.",
+            "maxLength": 16,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/player.list.Input/$defs/PlayerRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exactly this person, or an empty page. Not together with a prefix."
+          }
+        },
+        "title": "PlayerListQuery",
+        "type": "object"
+      },
+      "player.list.Output": {
+        "$defs": {
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          },
+          "KnownPlayer": {
+            "properties": {
+              "first_seen": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/player.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of the earliest retained visit. Needs `players.sessions`."
+              },
+              "former_name": {
+                "description": "Somebody else has this name now. The person gets their new one when\nthey connect again.",
+                "type": "boolean"
+              },
+              "last_seen": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/player.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last departure or most recent live confirmation, if retained."
+              },
+              "name": {
+                "type": "string"
+              },
+              "online": {
+                "type": "boolean"
+              },
+              "reference": {
+                "$ref": "#/components/schemas/player.list.Output/$defs/PlayerRef"
+              },
+              "seconds": {
+                "description": "Time connected across retained sessions, including the current one.\nNeeds `players.sessions`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "visits": {
+                "description": "Continuous visits, including the current one. Transfers do not add\nvisits. Needs `players.sessions`.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "reference",
+              "name",
+              "online",
+              "last_seen"
+            ],
+            "type": "object"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A batch of results and an optional continuation for the same query.",
+        "properties": {
+          "items": {
+            "description": "Results in the order defined by the operation.",
+            "items": {
+              "$ref": "#/components/schemas/player.list.Output/$defs/KnownPlayer"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/player.list.Output/$defs/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Continuation token, or `null` when this is the last page."
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
       "player.lookup.Input": {
         "additionalProperties": false,
         "properties": {
           "name": {
             "type": "string"
+          },
+          "session": {
+            "default": false,
+            "description": "Also return the live session, which a kick needs. The answer is then an\nobject.",
+            "type": "boolean"
           }
         },
         "required": [
           "name"
         ],
-        "title": "ByName",
+        "title": "LookupInput",
         "type": "object"
       },
       "player.lookup.Output": {
-        "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-        "title": "PlayerRef",
-        "type": "string"
+        "$defs": {
+          "Actionable": {
+            "description": "A person whom the caller may act on.",
+            "properties": {
+              "reference": {
+                "$ref": "#/components/schemas/player.lookup.Output/$defs/PlayerRef"
+              },
+              "session": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/player.lookup.Output/$defs/SessionEpoch"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Epoch of the live session, or `null` while the player is away."
+              }
+            },
+            "required": [
+              "reference",
+              "session"
+            ],
+            "type": "object"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SessionEpoch": {
+            "pattern": "^epoch_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/player.lookup.Output/$defs/PlayerRef",
+            "description": "The reference alone."
+          },
+          {
+            "$ref": "#/components/schemas/player.lookup.Output/$defs/Actionable",
+            "description": "The answer to a request with `session`."
+          }
+        ],
+        "title": "Found"
       },
       "player.resolve.Input": {
         "$defs": {
@@ -80685,10 +82807,11 @@
             "type": "string"
           }
         },
+        "description": "Retained sessions of one person.",
         "items": {
           "$ref": "#/components/schemas/player.sessions.Output/$defs/Session"
         },
-        "title": "Array_of_Session",
+        "title": "History",
         "type": "array"
       },
       "player.summary.Input": {
@@ -80715,7 +82838,7 @@
             "type": "array"
           },
           "known": {
-            "description": "Players with a profile in this network.",
+            "description": "Players who are online or have a visit within the retention period.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -81855,6 +83978,10 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "announce_games": {
+                "description": "Tell players who arrive in a lobby which games are open, unless the\nlobby's own content leads to a game. `/play` works either way. Stored\nonly when off, so that an earlier version can still read the settings.",
+                "type": "boolean"
+              },
               "capacity": {
                 "default": 4096,
                 "description": "Maximum number of outstanding admission tickets, including grace.",
@@ -81880,6 +84007,10 @@
                 ],
                 "default": null,
                 "description": "Optional lobby that receives admission demand even at zero replicas."
+              },
+              "player_commands": {
+                "description": "Let the proxy answer `/play`, `/lobby` and `/hub` on every server. When\noff, these commands reach the servers. Stored only when off.",
+                "type": "boolean"
               },
               "priorities": {
                 "additionalProperties": {
@@ -81989,7 +84120,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Enable managed matchmaking at a fixed team shape and rules revision."
+                "description": "Enable managed matchmaking. A single team can start below its size at the room minimum."
               },
               "minimum": {
                 "description": "Minimum ready population that starts the clock.",
@@ -82157,6 +84288,10 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "announce_games": {
+                "description": "Tell players who arrive in a lobby which games are open, unless the\nlobby's own content leads to a game. `/play` works either way. Stored\nonly when off, so that an earlier version can still read the settings.",
+                "type": "boolean"
+              },
               "capacity": {
                 "default": 4096,
                 "description": "Maximum number of outstanding admission tickets, including grace.",
@@ -82182,6 +84317,10 @@
                 ],
                 "default": null,
                 "description": "Optional lobby that receives admission demand even at zero replicas."
+              },
+              "player_commands": {
+                "description": "Let the proxy answer `/play`, `/lobby` and `/hub` on every server. When\noff, these commands reach the servers. Stored only when off.",
+                "type": "boolean"
               },
               "priorities": {
                 "additionalProperties": {
@@ -82282,7 +84421,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Enable managed matchmaking at a fixed team shape and rules revision."
+                "description": "Enable managed matchmaking. A single team can start below its size at the room minimum."
               },
               "minimum": {
                 "description": "Minimum ready population that starts the clock.",
@@ -82447,6 +84586,10 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "announce_games": {
+                "description": "Tell players who arrive in a lobby which games are open, unless the\nlobby's own content leads to a game. `/play` works either way. Stored\nonly when off, so that an earlier version can still read the settings.",
+                "type": "boolean"
+              },
               "capacity": {
                 "default": 4096,
                 "description": "Maximum number of outstanding admission tickets, including grace.",
@@ -82472,6 +84615,10 @@
                 ],
                 "default": null,
                 "description": "Optional lobby that receives admission demand even at zero replicas."
+              },
+              "player_commands": {
+                "description": "Let the proxy answer `/play`, `/lobby` and `/hub` on every server. When\noff, these commands reach the servers. Stored only when off.",
+                "type": "boolean"
               },
               "priorities": {
                 "additionalProperties": {
@@ -82581,7 +84728,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Enable managed matchmaking at a fixed team shape and rules revision."
+                "description": "Enable managed matchmaking. A single team can start below its size at the room minimum."
               },
               "minimum": {
                 "description": "Minimum ready population that starts the clock.",
@@ -85635,6 +87782,10 @@
                   }
                 ],
                 "description": "A strictly shorter expiry, or null for a full revocation."
+              },
+              "own_decision": {
+                "description": "The person who confirmed this change had also made the original\ndecision. Absent when somebody else confirmed it.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -85879,7 +88030,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "channels": {
-                        "description": "Canonical channel names, including registered custom channels.",
+                        "description": "Canonical channel names, including registered custom channels.\n`atoll:all` stands for every chat of the network.",
                         "items": {
                           "type": "string"
                         },
@@ -86138,7 +88289,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "channels": {
-                        "description": "Canonical channel names, including registered custom channels.",
+                        "description": "Canonical channel names, including registered custom channels.\n`atoll:all` stands for every chat of the network.",
                         "items": {
                           "type": "string"
                         },
@@ -86242,7 +88393,7 @@
           }
         },
         "additionalProperties": false,
-        "description": "Propose a sanction in the authenticated network. Times are absolute so a\ndelayed confirmation cannot silently extend the reviewed terms.",
+        "description": "Propose a sanction in the authenticated network. Say how long it lasts with\n`duration_seconds`. It then starts at the moment of the confirmation.",
         "properties": {
           "address": {
             "anyOf": [
@@ -86259,6 +88410,15 @@
             "$ref": "#/components/schemas/sanction.issue.Input/$defs/CaseId",
             "description": "Owning moderation case."
           },
+          "duration_seconds": {
+            "description": "Length in seconds, counted from the confirmation. Null means without an\nend. More than ten years count as no end and need the same grant. A\nwarning or a kick needs none.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "expected_revision": {
             "description": "Last observed subject revision, initially zero.",
             "format": "uint64",
@@ -86274,7 +88434,8 @@
                 "type": "null"
               }
             ],
-            "description": "Exclusive end. Omit for a one-shot or permanent action."
+            "default": null,
+            "description": "Exclusive end at a fixed time, only together with `starts_at`."
           },
           "explanation": {
             "$ref": "#/components/schemas/sanction.issue.Input/$defs/Explanation",
@@ -86293,8 +88454,15 @@
             "description": "Where this action applies."
           },
           "starts_at": {
-            "$ref": "#/components/schemas/sanction.issue.Input/$defs/Timestamp",
-            "description": "Inclusive start."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sanction.issue.Input/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inclusive start at a fixed time. Leave it out with `duration_seconds`."
           },
           "subject": {
             "$ref": "#/components/schemas/sanction.issue.Input/$defs/PlayerRef",
@@ -86308,10 +88476,9 @@
           "reason",
           "kind",
           "scope",
-          "explanation",
-          "starts_at"
+          "explanation"
         ],
-        "title": "Issue",
+        "title": "IssueSanction",
         "type": "object"
       },
       "sanction.issue.Output": {
@@ -86427,6 +88594,10 @@
                   }
                 ],
                 "description": "A strictly shorter expiry, or null for a full revocation."
+              },
+              "own_decision": {
+                "description": "The person who confirmed this change had also made the original\ndecision. Absent when somebody else confirmed it.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -86516,6 +88687,44 @@
           "InstanceId": {
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "OwnLimits": {
+            "description": "How far one account may go with decisions for the whole network, so that a\nclient offers nothing that the server refuses. Every decision is checked\nagain when it is made.",
+            "properties": {
+              "account": {
+                "$ref": "#/components/schemas/sanction.list.Output/$defs/AccountId",
+                "description": "The account that these limits belong to."
+              },
+              "actions": {
+                "description": "Actions it may take: `warn`, `kick`, `mute`, `ban`, `confine`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "max_duration_seconds": {
+                "description": "Longest restriction with an end, in seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "own_decisions": {
+                "description": "Whether it may take back its own decisions, as an owner may.",
+                "type": "boolean"
+              },
+              "permanent": {
+                "description": "Whether it may decide restrictions without an end.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "account",
+              "actions",
+              "max_duration_seconds",
+              "permanent",
+              "own_decisions"
+            ],
+            "type": "object"
           },
           "PlayerRef": {
             "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -86671,7 +88880,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "channels": {
-                        "description": "Canonical channel names, including registered custom channels.",
+                        "description": "Canonical channel names, including registered custom channels.\n`atoll:all` stands for every chat of the network.",
                         "items": {
                           "type": "string"
                         },
@@ -86782,6 +88991,17 @@
               "$ref": "#/components/schemas/sanction.list.Output/$defs/Sanction"
             },
             "type": "array"
+          },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sanction.list.Output/$defs/OwnLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the reader may decide themselves. Absent when they decide nothing."
           },
           "next_after": {
             "description": "Pass as `after` to scan the next window.",
@@ -87063,17 +89283,26 @@
                 "type": "null"
               }
             ],
-            "description": "Evaluation instant. Defaults to now."
+            "description": "Evaluate at a fixed time. Defaults to now."
           },
           "context": {
             "$ref": "#/components/schemas/sanction.preview.Input/$defs/CheckContext",
             "description": "Final resolved action, session and destination."
+          },
+          "duration_seconds": {
+            "description": "Evaluate this many seconds from now, for example to see whether a\nrestriction still applies then. Leave out `at`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
           "context"
         ],
-        "title": "PreviewPolicy",
+        "title": "PreviewSanctionPolicy",
         "type": "object"
       },
       "sanction.preview.Output": {
@@ -87158,7 +89387,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "channels": {
-                        "description": "Canonical channel names, including registered custom channels.",
+                        "description": "Canonical channel names, including registered custom channels.\n`atoll:all` stands for every chat of the network.",
                         "items": {
                           "type": "string"
                         },
@@ -87250,8 +89479,17 @@
           }
         },
         "additionalProperties": false,
-        "description": "Shorten one restriction without changing its original terms.",
+        "description": "Shorten one restriction without changing its original terms. Supply either\n`duration_seconds` or `expires_at`.",
         "properties": {
+          "duration_seconds": {
+            "description": "Remaining length in seconds, counted from the confirmation. It must end\nbefore the current end, if one exists.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "expected_revision": {
             "description": "Last observed subject revision.",
             "format": "uint64",
@@ -87259,8 +89497,15 @@
             "type": "integer"
           },
           "expires_at": {
-            "$ref": "#/components/schemas/sanction.reduce.Input/$defs/Timestamp",
-            "description": "New exclusive end, earlier than the current end if one exists."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sanction.reduce.Input/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New exclusive end at a fixed time, before the current end."
           },
           "id": {
             "$ref": "#/components/schemas/sanction.reduce.Input/$defs/SanctionId",
@@ -87279,10 +89524,9 @@
           "subject",
           "id",
           "expected_revision",
-          "expires_at",
           "reason"
         ],
-        "title": "Reduce",
+        "title": "ReduceSanction",
         "type": "object"
       },
       "sanction.reduce.Output": {
@@ -87570,6 +89814,10 @@
                   }
                 ],
                 "description": "A strictly shorter expiry, or null for a full revocation."
+              },
+              "own_decision": {
+                "description": "The person who confirmed this change had also made the original\ndecision. Absent when somebody else confirmed it.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -87659,6 +89907,44 @@
           "InstanceId": {
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "OwnLimits": {
+            "description": "How far one account may go with decisions for the whole network, so that a\nclient offers nothing that the server refuses. Every decision is checked\nagain when it is made.",
+            "properties": {
+              "account": {
+                "$ref": "#/components/schemas/sanction.search.Output/$defs/AccountId",
+                "description": "The account that these limits belong to."
+              },
+              "actions": {
+                "description": "Actions it may take: `warn`, `kick`, `mute`, `ban`, `confine`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "max_duration_seconds": {
+                "description": "Longest restriction with an end, in seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "own_decisions": {
+                "description": "Whether it may take back its own decisions, as an owner may.",
+                "type": "boolean"
+              },
+              "permanent": {
+                "description": "Whether it may decide restrictions without an end.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "account",
+              "actions",
+              "max_duration_seconds",
+              "permanent",
+              "own_decisions"
+            ],
+            "type": "object"
           },
           "PlayerRef": {
             "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -87814,7 +90100,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "channels": {
-                        "description": "Canonical channel names, including registered custom channels.",
+                        "description": "Canonical channel names, including registered custom channels.\n`atoll:all` stands for every chat of the network.",
                         "items": {
                           "type": "string"
                         },
@@ -87925,6 +90211,17 @@
               "$ref": "#/components/schemas/sanction.search.Output/$defs/Sanction"
             },
             "type": "array"
+          },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sanction.search.Output/$defs/OwnLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the reader may decide themselves. Absent when they decide nothing."
           },
           "next_after": {
             "description": "Pass as `after` to scan the next window.",
@@ -91756,11 +94053,42 @@
         "type": "object"
       },
       "system.info.Output": {
+        "$defs": {
+          "DataFolder": {
+            "description": "The data folder this installation really uses.",
+            "properties": {
+              "default": {
+                "description": "Commands find this folder without `--data-dir`.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "Full path on the host.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "default"
+            ],
+            "type": "object"
+          }
+        },
         "description": "Build and runtime information for this control process.",
         "properties": {
           "build": {
             "description": "Build target and assertion profile, without host-specific identifiers.",
             "type": "string"
+          },
+          "data_folder": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/system.info.Output/$defs/DataFolder"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where this installation keeps its data. Needs network.write or\nbackups.manage."
           },
           "operation_count": {
             "description": "Number of operation definitions visible to this caller.",
@@ -91783,7 +94111,8 @@
           "version",
           "build",
           "uptime_seconds",
-          "operation_count"
+          "operation_count",
+          "data_folder"
         ],
         "title": "SystemInfoOutput",
         "type": "object"
@@ -96514,6 +98843,139 @@
         "x-version": 1
       }
     },
+    "/v1/operations/account.enable": {
+      "post": {
+        "description": "Let a disabled staff account sign in again with a temporary password",
+        "operationId": "account.enable",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/account.enable.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/account.enable.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Let a disabled staff account sign in again with a temporary password",
+        "x-capability": "auth.admin",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/account.list": {
       "post": {
         "description": "Inspect staff accounts and role assignments",
@@ -96594,6 +99056,278 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/account.password.change": {
+      "post": {
+        "description": "Change your own password, end your other sessions and give this one a new secret",
+        "operationId": "account.password.change",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/account.password.change.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/account.password.change.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Set-Cookie": {
+                "description": "Successful browser apply sets or expires the HttpOnly staff session cookie.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Change your own password, end your other sessions and give this one a new secret",
+        "x-capability": "auth.password",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/account.password.reset": {
+      "post": {
+        "description": "Give somebody a temporary password and end their sessions",
+        "operationId": "account.password.reset",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/account.password.reset.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/account.password.reset.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Give somebody a temporary password and end their sessions",
+        "x-capability": "auth.admin",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },
@@ -99718,7 +102452,7 @@
     },
     "/v1/operations/backup.status": {
       "post": {
-        "description": "Lists every unmet policy, such as a failed latest run, an overdue backup or a repository over its storage limit.",
+        "description": "Lists every unmet policy, such as a failed latest run, an overdue backup or a repository over its storage limit. While no repository is in use, backups.manage also shows a folder on this machine that would do, preferably on another disk. Nothing is created.",
         "operationId": "backup.status",
         "parameters": [
           {
@@ -104064,7 +106798,7 @@
     },
     "/v1/operations/game.get": {
       "post": {
-        "description": "Shows which build each development server runs, and whether the newest report still belongs to the game as it is now.",
+        "description": "Shows the state and release of the development and live groups, each development server's build, and whether the newest report still matches the game.",
         "operationId": "game.get",
         "parameters": [
           {
@@ -104145,6 +106879,139 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/game.launch": {
+      "post": {
+        "description": "Open a tested release in an arena group in the lobby's environment. Return its group ID for transfer routes. Later launches roll out to the same group while current matches finish. Choose an earlier published release to go back. The plan flags a release still on trial. Withdrawn releases cannot be opened.",
+        "operationId": "game.launch",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/game.launch.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/game.launch.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Open a published game to players",
+        "x-capability": "network.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },
@@ -104585,7 +107452,7 @@
     },
     "/v1/operations/game.results.best": {
       "post": {
-        "description": "Each player's best round total of one game statistic, such as a fastest run time, from durable round results",
+        "description": "Each player's best round total of one game statistic, such as a fastest run time, from durable round results. Hidden people are left out, unless you hold a grant to act on people.",
         "operationId": "game.results.best",
         "parameters": [
           {
@@ -104671,7 +107538,7 @@
     },
     "/v1/operations/game.results.list": {
       "post": {
-        "description": "List durable game round results, winners, placements and statistic changes, newest first",
+        "description": "List durable game round results, winners, placements and statistic changes, newest first. Hidden people are left out and counted in concealed, unless you hold a grant to act on people.",
         "operationId": "game.results.list",
         "parameters": [
           {
@@ -114998,6 +117865,139 @@
         "x-version": 1
       }
     },
+    "/v1/operations/lobby.scaffold": {
+      "post": {
+        "description": "Bake and approve the map and prepare a dev draft with the route, caretaker, signs, sounds and scenes. The lobby follows the release after review and publication.",
+        "operationId": "lobby.scaffold",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/lobby.scaffold.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/lobby.scaffold.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Make a lobby for an open game",
+        "x-capability": "cms.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/map.access.get": {
       "post": {
         "description": "Only administrators of the world and every restricted region may read its policy.",
@@ -120878,7 +123878,7 @@
     },
     "/v1/operations/moderation.case.list": {
       "post": {
-        "description": "Optionally filter by status. Evidence is always withheld from listings.",
+        "description": "Filter by status, by player or by assignment to yourself. Newest first by default. Use oldest_first for the longest wait, counting from the appeal when reopened. Listings withhold evidence.",
         "operationId": "moderation.case.list",
         "parameters": [
           {
@@ -120954,7 +123954,7 @@
             "session": []
           }
         ],
-        "summary": "List the newest cases",
+        "summary": "List moderation cases",
         "x-capability": "moderation.read",
         "x-idempotent": true,
         "x-risk": "read",
@@ -121926,6 +124926,222 @@
         "x-version": 1
       }
     },
+    "/v1/operations/network.access.get": {
+      "post": {
+        "description": "Shows whether everyone, only invited people or only the team may join, when a closed network opens again, your own sentence for refused people and the number of invited people. If accounts_checked is false, the proxy does not check accounts, and names prove nothing.",
+        "operationId": "network.access.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/network.access.get.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/network.access.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Show who may join this network",
+        "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/network.access.set": {
+      "post": {
+        "description": "everyone lets in everybody who is not banned. invited lets in the people of network.guest.list and the team. team lets in only people whose Minecraft account is linked to a Studio account with a role in this network, until reopens_at if you set it. The plan says how many people who are online now could not join again and whether you could. They stay until they leave, unless send_home is true. People who are hidden from the player list are not counted. A ban is stronger than every setting.",
+        "operationId": "network.access.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/network.access.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/network.access.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Choose who may join this network",
+        "x-capability": "network.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/network.create": {
       "post": {
         "description": "Create a network and set its process budget",
@@ -122059,6 +125275,438 @@
         "x-version": 1
       }
     },
+    "/v1/operations/network.guest.add": {
+      "post": {
+        "description": "Adds up to 100 names. The list decides who joins while network.access.set says invited. A name belongs to the account that first joins with it, or at once to a player this network knows. After that a new name changes nothing for that person, and nobody else gets in with the old one. A network has at most 1000 invited people.",
+        "operationId": "network.guest.add",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/network.guest.add.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/network.guest.add.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Invite people by their Minecraft names",
+        "x-capability": "network.write",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/network.guest.list": {
+      "post": {
+        "description": "Lists every invitation by name. With players.read it also says when each person last joined, as player.list does. A person whom player.list does not show looks as if they never joined.",
+        "operationId": "network.guest.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/network.guest.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/network.guest.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List the people who are invited to this network",
+        "x-capability": "network.write",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/network.guest.remove": {
+      "post": {
+        "description": "Takes the name as network.guest.list shows it to you. Somebody who is online stays until they leave.",
+        "operationId": "network.guest.remove",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/network.guest.remove.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/network.guest.remove.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Take back the invitation of one person",
+        "x-capability": "network.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/network.join": {
+      "post": {
+        "description": "Show the local Java proxy address, port and exact host names for games and other routes, and who may join. Addresses are absent when this host runs no proxy for the selected network. With network.write it also shows the addresses of this machine in its home network, and the commands that let other computers join or keep them out. Everybody else gets only the port of a listener on a private address. DNS and free places are not checked.",
+        "operationId": "network.join",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/network.join.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/network.join.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Show the address players use to join this network",
+        "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/network.list": {
       "post": {
         "description": "List visible network budgets",
@@ -122139,6 +125787,139 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/network.resources.set": {
+      "post": {
+        "description": "Set the network's CPU and memory budget and headroom while keeping all server reservations",
+        "operationId": "network.resources.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/network.resources.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/network.resources.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Set the network's CPU and memory budget and headroom while keeping all server reservations",
+        "x-capability": "network.write",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },
@@ -123656,6 +127437,139 @@
         "summary": "Acknowledge one lifecycle transition for this node's assignment",
         "x-capability": "node.report",
         "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/node.resources.set": {
+      "post": {
+        "description": "Set a node's CPU and memory capacity and headroom while keeping all server reservations",
+        "operationId": "node.resources.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/node.resources.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/node.resources.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Set a node's CPU and memory capacity and headroom while keeping all server reservations",
+        "x-capability": "network.write",
+        "x-idempotent": true,
         "x-risk": "write",
         "x-supports-plan": true,
         "x-version": 1
@@ -125842,9 +129756,92 @@
         "x-version": 1
       }
     },
+    "/v1/operations/player.list": {
+      "post": {
+        "description": "Find players by name prefix or by reference in this network. former_name marks somebody whose name belongs to another player now. Lists people who are online or have a visit within the retention period. The first visit, the number of visits and the connected seconds need players.sessions and are left out without it. Continue with the same prefix and the returned cursor.",
+        "operationId": "player.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/player.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/player.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List known players by newest visit",
+        "x-capability": "players.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/player.lookup": {
       "post": {
-        "description": "Find an opaque network reference by current name",
+        "description": "Find an opaque network reference by the exact current name. With session it also returns the live session of the player, for a kick. That needs moderation.sanction, players.identity, players.links or social.moderate. A concealed person is found only with one of these or with privacy.export or privacy.erase.",
         "operationId": "player.lookup",
         "parameters": [
           {
@@ -128396,7 +132393,7 @@
     },
     "/v1/operations/sanction.issue": {
       "post": {
-        "description": "Supply the current subject revision and exact effects in network scope. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation.",
+        "description": "Supply the current subject revision and exact effects in network scope. A length in duration_seconds counts from the confirmation, not from the plan. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation. One exception: a person with moderation.staff and moderation.permanent, such as an owner, may take back a decision of their own while no appeal against it waits. The history and the audit log mark it.",
         "operationId": "sanction.issue",
         "parameters": [
           {
@@ -128701,7 +132698,7 @@
     },
     "/v1/operations/sanction.reduce": {
       "post": {
-        "description": "Supply the current subject revision and exact effects in network scope. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation.",
+        "description": "Supply the current subject revision and exact effects in network scope. A length in duration_seconds counts from the confirmation, not from the plan. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation. One exception: a person with moderation.staff and moderation.permanent, such as an owner, may take back a decision of their own while no appeal against it waits. The history and the audit log mark it.",
         "operationId": "sanction.reduce",
         "parameters": [
           {
@@ -128824,7 +132821,7 @@
             "session": []
           }
         ],
-        "summary": "Shorten a restriction after independent staff review",
+        "summary": "Shorten a restriction after staff review",
         "x-capability": "moderation.sanction",
         "x-idempotent": true,
         "x-risk": "write",
@@ -128834,7 +132831,7 @@
     },
     "/v1/operations/sanction.revoke": {
       "post": {
-        "description": "Supply the current subject revision and exact effects in network scope. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation.",
+        "description": "Supply the current subject revision and exact effects in network scope. A length in duration_seconds counts from the confirmation, not from the plan. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation. One exception: a person with moderation.staff and moderation.permanent, such as an owner, may take back a decision of their own while no appeal against it waits. The history and the audit log mark it.",
         "operationId": "sanction.revoke",
         "parameters": [
           {
@@ -128957,7 +132954,7 @@
             "session": []
           }
         ],
-        "summary": "Withdraw a sanction after independent staff review",
+        "summary": "Withdraw a sanction after staff review",
         "x-capability": "moderation.sanction",
         "x-idempotent": true,
         "x-risk": "write",
@@ -132253,7 +136250,7 @@
     },
     "/v1/operations/system.info": {
       "post": {
-        "description": "Return the version, build target, uptime and number of registered operations.",
+        "description": "Return the version, build target, uptime and number of registered operations. With network.write or backups.manage it also names the data folder on the host.",
         "operationId": "system.info",
         "parameters": [
           {

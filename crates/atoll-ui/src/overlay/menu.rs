@@ -97,7 +97,8 @@ impl MenuItem {
 
 /// A menu button. Down opens the first item, Up opens the last. Pass an
 /// `initial_submenu` ID with `initial_open` to start inside a specific branch.
-/// An optional `icon` precedes the label. For repeated triggers, pass a
+/// An optional `icon` precedes the label. Use `Glyph::More` to show only
+/// the dots and keep the label as the accessible name. For repeated triggers, pass a
 /// `subject` to name the button “Actions for reef-02” while showing “Actions”.
 #[component]
 pub fn DropdownMenu(
@@ -195,9 +196,13 @@ fn MenuButton(
     let shown = opening().filter(|_| !disabled);
     let open = shown.is_some();
     let trigger = format!("{id}-trigger");
+    let ellipsis = matches!(label.as_str(), "⋯" | "…" | "...");
+    let dots = ellipsis || icon == Some(Glyph::More);
+    let description = if ellipsis { "More actions" } else { &label };
     let name = subject
         .filter(|value| !value.trim().is_empty())
-        .map(|value| format!("{label} for {value}"));
+        .map(|value| format!("{description} for {value}"))
+        .or_else(|| dots.then(|| description.to_owned()));
     let panel = format!("{id}-menu");
     let origin = trigger.clone();
     let close = use_callback(move |()| {
@@ -266,6 +271,7 @@ fn MenuButton(
                 button {
                     class: "ui-btn ui-menu-trigger", id: "{trigger}", r#type: "button", disabled,
                     "data-variant": "neutral", "data-size": "md",
+                    "data-square": dots.then_some("true"),
                     aria_label: name,
                     aria_haspopup: "menu", aria_expanded: "{open}", aria_controls: open.then(|| panel.clone()),
                     tabindex: open.then_some("-1"),
@@ -288,9 +294,13 @@ fn MenuButton(
                         }
                     },
                     ..watch_trigger,
-                    if let Some(glyph) = icon { Icon { glyph } }
-                    span { class: "ui-btn-text", title: "{label}", span { "{label}" } }
-                    Icon { glyph: if context { Glyph::More } else { Glyph::ChevronDown } }
+                    if dots {
+                        Icon { glyph: Glyph::More }
+                    } else {
+                        if let Some(glyph) = icon { Icon { glyph } }
+                        span { class: "ui-btn-text", title: "{label}", span { "{label}" } }
+                        Icon { glyph: if context { Glyph::More } else { Glyph::ChevronDown } }
+                    }
                 }
             }
             if let Some(at) = shown {
@@ -517,14 +527,14 @@ pub(super) const CSS: &str = r#"
 .ui .ui-menu-item {
   display:flex; flex-wrap:wrap; gap:var(--space-2); align-items:center; text-align:start;
   inline-size:100%; min-block-size:max(var(--size-md),var(--ui-target)); padding:var(--space-1h) var(--space-2);
-  font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase;
+  font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:none;
   color:var(--text); background:transparent; border-radius:var(--radius-control);
   border-inline-start:var(--stroke-strong) solid transparent; scroll-margin-block:var(--space-1)
 }
 .ui-menu-label { flex:1 1 5rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .ui .ui-menu-item kbd {
   font:var(--type-label); letter-spacing:var(--tracking-label); background:var(--canvas); border:var(--stroke-hairline) solid var(--edge);
-  color:inherit; border-radius:var(--radius-sm); text-transform:uppercase; white-space:normal; overflow-wrap:anywhere; max-inline-size:100%
+  color:inherit; border-radius:var(--radius-sm); text-transform:none; white-space:normal; overflow-wrap:anywhere; max-inline-size:100%
 }
 .ui-menu-check { display:grid; place-items:center; border:var(--stroke-hairline) solid var(--edge); inline-size:18px; block-size:18px }
 .ui .ui-menu-item[aria-checked=true] .ui-menu-check { background:var(--action); color:var(--on-action); border-color:var(--action-edge) }
@@ -551,6 +561,23 @@ mod tests {
         let mut dom = VirtualDom::new(root);
         dom.rebuild_in_place();
         dioxus::ssr::render(&dom)
+    }
+
+    #[test]
+    fn more_buttons_have_one_icon_and_a_spoken_action() {
+        let html = render(|| {
+            rsx! {
+                DropdownMenu { id:"server", label:"⋯", subject:"Lobby", items:vec![], on_select: |_| {} }
+                DropdownMenu { id:"choose", label:"Choose a server", icon:Glyph::More, items:vec![], on_select: |_| {} }
+                ContextMenu { id:"game", label:"More actions", icon:Glyph::More, items:vec![], on_select: |_| {} }
+            }
+        });
+        assert!(html.contains(r#"aria-label="More actions for Lobby""#));
+        assert!(html.contains(r#"aria-label="Choose a server""#));
+        assert!(html.contains(r#"aria-label="More actions""#));
+        assert_eq!(html.matches("data-square=").count(), 3);
+        assert_eq!(html.matches("<svg").count(), 3);
+        assert!(!html.contains("ui-btn-text"));
     }
 
     #[test]

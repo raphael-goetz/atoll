@@ -42,7 +42,7 @@ become off. An empty chunk is initialized air. No generation worker runs for
 | Redstone | `redstone` | Absent | Absent | Off | On | On | Restart |
 | Scheduled, random and block entity ticks | `block-ticks` | Absent | Absent | Off | On | On | Restart |
 | Flowing fluids | `fluids` | Absent | Absent | Off | On | On | Restart |
-| Dynamic lighting | `dynamic-light` | Absent | Absent | On | On | On | Restart |
+| Dynamic lighting | `dynamic-light` | Absent | Off | On | On | On | Restart |
 | Built-in commands and datapack functions | Always | Off | Off | On | On | On | Restart |
 | View distance in chunks | Always | 6 | 6 | 10 | 8 | 6 | Restart |
 | Simulation distance in chunks | Always | 3 | 4 | 4 | 6 | 4 | **Live** |
@@ -57,8 +57,9 @@ become off. An empty chunk is initialized air. No generation worker runs for
 | Game components with explicit host imports | Managed match host | Absent | Supported | Absent | Absent | Supported | Dev can reload |
 | Private outlines and tick profiling | Managed Dev | Absent | Absent | Absent | Absent | On request | Live |
 
-Lobby reads baked light from the published map. Arena retains uniform
-full brightness and hosts several matches, see [Hosting arena matches](#hosting-arena-matches). Automatic spawning controls natural,
+Lobby reads baked light from the published map. Arena hosts several matches
+and defaults to full brightness. Games can [use the map's light](#dynamic-lighting).
+Automatic spawning controls natural,
 special, world generation and spawner populations. Explicit summons and saved
 mobs have separate lifecycles. Player movement, collision and projectiles stay
 available with environmental updates disabled. The host command queue stays
@@ -67,13 +68,14 @@ available when game commands are disabled. The
 answers `list` and `say`.
 
 The [server features](../../crates/atoll-server/Cargo.toml) select the
-[adapter features](../../crates/atoll-pumpkin/Cargo.toml). The static build
+[adapter features](../../crates/atoll-pumpkin/Cargo.toml). The Lobby build
 omits generation dispatch and its pools, the AI driver and goal registration,
 automatic spawners, optional redstone and fluid behaviors, tick dispatch,
 light propagation and the region write worker. It retains shared entity and
 chunk types, generator metadata, collision, region readers and temporary
-level initialization. Build includes the three optional environmental systems
-so builders can enable them independently, subject to the dependencies below.
+level initialization. Arena also includes light propagation. Build includes
+the three optional environmental systems so builders can enable them
+independently, subject to the dependencies below.
 All Atoll artifacts omit Pumpkin's native loader and watcher dependencies.
 Velocity forwarding replaces direct authentication when configured. The
 listener, authentication policy, MOTD and data directory require a restart.
@@ -162,8 +164,34 @@ startup budget. A local lobby and a session can occupy both default ports.
 Stop the session before a lobby rollout if there is no replacement capacity.
 An empty session [expires automatically](autoscaling.md#development-sessions).
 
+**Servers**, **Add servers**, **Development** in Studio creates a group from a
+template of its own. This input to `group.create` does it with the starter
+template and follows a Kraken environment from the start.
+
+```json
+{
+  "network_id": "<network>",
+  "name": "workshop",
+  "environment": "dev",
+  "kind": "dev",
+  "template_id": "<template>",
+  "revision": 1,
+  "follow": "dev"
+}
+```
+
+Omit `follow` to use the template's release. A session without match slots takes
+most releases while it runs, and players stay connected. A session with match
+slots always gets a new server, and its current matches finish on the old one.
+A host shared with production is supported only with enforced kernel filesystem
+isolation and delegated cgroup v2 limits for CPU, memory and process counts.
+
+`group.scale` with zero replicas closes an empty session at once. One with
+players, a reserved seat or a waiting match command stays until it has been
+empty for the idle time. Capacity returns after the node confirms exit.
+
 Publish a revision with `world` set to `writable` for persistent terrain and
-player saves. For matches choose a disposable world and set
+player saves. Omit `follow` for lasting world edits. For matches choose a disposable world and set
 `capacity.matches` to 1–32. This enables the [arena interfaces](#hosting-arena-matches)
 on Dev. A game needs both a component and its manifest. Each match opens a
 private world from the assigned map or empty terrain.
@@ -178,8 +206,8 @@ overworld keeps the creative mode and the cycles of Dev.
 Some differences from Arena remain, because they are fixed per server.
 Redstone, scheduled block ticks and flowing fluids run on Dev, so a lamp
 switches, sand falls and water spreads where Arena leaves them still. Vanilla
-mobs that a game spawns have AI on Dev and stand still on Arena. Dark places
-are dark, while Arena is fully bright. The built-in commands work on Dev only.
+mobs that a game spawns have AI on Dev and stand still on Arena. Dev uses
+the map's light by default. The built-in commands work on Dev only.
 Neither profile saves players of a server with match slots. Test a game that
 depends on one of these on an `arena` server before you publish it.
 
@@ -197,6 +225,18 @@ the release the server reports as active. The managed `dev_debug` and
 game build. No profiler listener, file watcher or native plugin is required.
 
 The [development guide](../guide/dev-server.md) explains the controls.
+The developer and admin roles include `dev.debug`. `viewers` in
+`dev.profile.get` lists up to 256 Java logins. Its answer reports the `sequence`
+of the last command and whether the server `accepted` it, so wait for it before
+sending another command. A reconnect clears the overlay and assigns a new
+connection number. Delayed commands for the old login are refused. The action
+bar shows tick time, entity and chunk counts, resident memory where available,
+the release suffix and the viewer's game build prefix.
+
+A capture stops at the requested time or 1,200 ticks, whichever comes first. The
+summary has the final tick count, missed deadlines and mean and peak times in
+nanoseconds. Systems appear in descending order of mean time.
+
 Viewer state belongs to one Java connection. Private block displays outline
 nearby objects and regions without placing blocks or changing collisions.
 Each refresh considers up to three nearby objects of each kind within 12
@@ -216,7 +256,25 @@ before running different environments on the same host.
 
 ## Serving a lobby
 
-Point `server.storage.source` at a complete native world directory exported by
+For a managed lobby, publish a read-only `lobby` template with
+`map.template.publish`. Choose a reviewed map release or channel. Each new
+server pins one revision. Include at least one neutral `start` or `player`
+spawn. The first in map key order sets the spawn and border centre. Arrivals
+rotate through the starts, including their facing. Keep them inside the
+border. Set the integer map field `lobby_time` to a tick from 0 to 23999
+to override the group clock. For example, the
+[Ghost House forecourt](../guide/lobby.md#open-the-ghost-house-gate) uses 18000 for midnight.
+
+Generated maps get sky and block light during staging. The plan shows the
+reviewed and delivered digests. If the light is incomplete or stale, the
+controller bakes it into a private copy and caches the result by source
+digest. It leaves the approved map untouched. Use fully generated, current
+Java chunks in native regions, within 24 by 24 overworld chunks and the
+8 MiB delivery limit. Save older Pumpkin chunks or Anvil terrain in Build
+before selecting them.
+
+For a standalone server, point `server.storage.source` at a complete
+native world directory exported by
 [`MapStore::export`](../../crates/atoll-world/README.md) or a self-contained
 Atoll checkpoint. Choose a safe spawn on the published terrain. The map must
 already contain `level.dat` and native Pumpkin regions with baked light. Convert
@@ -227,9 +285,7 @@ instance.
 Without a source, or with one that stores no overworld chunk, players find a
 [platform](../../crates/atoll-pumpkin/src/lobby/platform.rs) of 9 by 9 stone
 blocks directly under the spawn and nothing else. The bundled lobby of
-`atoll up` starts like this, and so does every deployed lobby: the
-[node](../../crates/atoll-node/src/artifacts.rs) accepts a map in a template
-only for Arena and Dev matches. The server writes the platform into a temporary
+`atoll up` starts like this. The server writes the platform into a temporary
 world in its data directory before the engine starts, reads it like any other
 map and deletes it at shutdown, so it still generates nothing. After a process
 was killed, its `.atoll-platform-*` folder stays in the data directory and can be
@@ -256,9 +312,10 @@ capabilities, no player persistence and no built-in commands even in the full
 binary. The three `server.lobby` fields above show the defaults. Spawn is the
 feet block, centered on X and Z. The border width is in blocks, centered on
 spawn, with a minimum of two. Crossing it corrects the client position.
-A player in the air more than 32 blocks below the spawn returns to it at the
-end of the tick, without damage, and looks as on joining; one who stands on the
-ground there, or rides something that does, stays until the next jump or step
+A player in the air more than 40 blocks below the lowest map start returns to
+the shared spawn at the end of the tick, without damage. A lobby without map
+starts uses the original limit of 32 blocks below spawn. A player on solid
+ground or riding something on solid ground stays until the next jump or step
 down. Time is fixed at 0–23999 ticks and the weather stays clear. Players take
 no damage and do not spend food. Block interactions still reach event handlers
 so a sign or button can act as a trigger. The built-in use, placement, break and
@@ -331,24 +388,31 @@ primary world stays empty. `RunningEngine::create_match` opens a separate
 Pumpkin overworld per match from a published revision, the directory that
 [`MapStore::export`](../../crates/atoll-world/README.md) wrote for it.
 The snapshot is checked like a lobby source and held with a shared lock while
-any match uses it. Terrain, entities and POIs are read from it on demand.
-Without a snapshot a match starts on initialized air. The
-[arena adapter](../../crates/atoll-pumpkin/src/arena.rs) returns once the
-pinned area is loaded. The match is then `ready`. Every chunk of the pinned
-area must be complete in the snapshot or absent. A chunk saved halfway through
-generation never finishes loading without a generator, and creation fails
-after ten seconds. `start_match` marks it
-`running` for a game host. A full instance refuses another match.
+any match uses it. A match with map lighting pins the entire stored overworld,
+including gaps and one surrounding ring of air. The loader creates the known
+gaps, margin and empty spawn slots in memory even on a host that rejects
+missing chunks. The storage policy still applies elsewhere. A full-bright
+match loads terrain outside the spawn area on demand.
+
+The [arena adapter](../../crates/atoll-pumpkin/src/arena.rs) reports a refused
+read immediately with the chunk coordinates. For example, a host without a
+generator refuses a stored chunk saved halfway through generation. The read
+deadline is ten seconds, or 60 seconds for lit maps. This limit excludes
+the initial light calculation. The server publishes the world
+for ticking and admission only after preparation finishes, including on Dev.
+The match is then `ready`. The game calls `start_match` to mark it `running`.
+A full instance refuses another match.
 
 Each match keeps its overlay in memory: changed chunks, block entities,
 entities, scheduled ticks, scoreboard, weather and time. Nothing is written.
 The private match directory holds only empty storage folders and is removed
-with the match. Chunks in the pinned area never unload. Elsewhere, unchanged
-chunks unload as usual. A changed chunk stays in memory when it unloads,
+with the match. Chunks in the pinned area never unload. Unchanged chunks
+outside the pinned area unload as usual. A changed chunk stays in memory when it unloads,
 together with its block entities, scheduled ticks and entity records, and the
 next load returns it instead of the snapshot.
 Entity records count as changed once their entities were active.
-`MatchInfo::kept_chunks` counts the kept chunks. Matches share the snapshot
+`MatchInfo::kept_chunks` counts changed chunks kept after unload. It excludes
+chunks that have stayed loaded throughout the match. Matches share the snapshot
 files and the operating system's page cache. They do not yet share encoded
 chunk packets. The lobby's packet cache requires frozen terrain.
 
@@ -356,15 +420,17 @@ Kept chunks cost memory until the match resets or closes. Each holds its block
 sections: about 4 KiB for every 16-block section that mixes block types, or
 8 KiB past 256 states, and almost nothing for a uniform section. Heightmaps
 add about 1 KiB, and block entities, scheduled ticks and entity records add
-their own data. The arena's full-bright light is dropped when a chunk unloads
+their own data. The default full-bright light is dropped when a chunk unloads
 and applied again when it loads. A chunk with four mixed sections therefore
 costs about 17 KiB, and 1,000 changed chunks about 17 MiB. Loaded chunks cost
-about 96 KiB more each for their full-bright light. No limit applies yet, so
+about 96 KiB more each for their full-bright light. With full brightness,
 a long match on a large map grows with the area its players change.
 
 `reset_match` opens a fresh world from the same revision, waits for its
-pinned area and swaps it in. It then disconnects the players of the old
-world and stops that world without saving it. All of its overlay is dropped.
+pinned area and swaps it in. If preparation fails or is cancelled before
+the swap, the original round remains playable. After the swap the server
+disconnects players from the old world and stops it without saving.
+All of its overlay is dropped.
 Placed players can rejoin at once. `close_match` discards the world, frees
 the slot and forgets the placements.
 
@@ -425,9 +491,11 @@ The authenticated `node.map` read checks ownership, generation, run intent and
 the exact map revision. It revalidates the publication and delivers only the
 world files, metadata and referenced region objects. The delivery limit is
 8 MiB of decoded objects counting repeated file references, 4,096 references
-and 256 regions. Native terrain and entity regions are required. No implicit
-Anvil conversion runs. The publication validator must be able to inspect the
-spawn terrain, so opaque PCHK records at required positions remain unsupported.
+and 256 regions. A release checks the same limits, so a map that is too
+large is refused there and not at the first match. Native terrain and entity regions are required. No implicit
+Anvil conversion runs. Template and channel plans skip variants outside these
+limits and report the reason when none can start. Open an Anvil import or an
+older PCHK revision in Build and publish its new save to prepare it for play.
 
 The child [verifies each object](../../crates/atoll-world/src/delivery.rs)
 against the assigned revision, creates a private tree and opens a disposable
@@ -450,6 +518,41 @@ same players. Bots see only their own bar, and a reset clears it in one
 match while the other can still remove its bar. A second test changes a
 block 40 chunks from spawn and schedules a tick in another untouched chunk.
 Both changes survive unloading and reloading until reset.
+
+### Dynamic lighting
+
+In Studio choose **Light → As on the map** for a game with dark rooms or
+working lamps. Ghost House selects this by default. Other templates start
+with **Always bright**. In `game.scaffold` set
+`values.dynamic_light` to `true`. The Boolean setting `dynamic_light` in the
+tested game definition makes `game.deploy` add `"dynamic_light"` to the
+manifest's `required_capabilities`. An Arena group without a game can add
+the same requirement directly. For a standalone Arena set `dynamic_light = true`
+under `[server.capabilities]`. Restart to change the setting for all match slots.
+
+With the default, Arena sends uniform level 15 in both layers and schedules
+no lighting work. A match without a snapshot or without stored overworld
+chunks also stays uniformly bright, even on Dev or when the game requests
+map lighting. With map lighting, the loader reuses saved sky and block
+light. It rebuilds unmarked chunks and checks dark layers for missing light
+from emitters, open sky and adjacent chunks. Even empty chunks beyond the
+map can receive light. A map that marks incorrect nonzero values as complete
+can still show daylight under a roof. The client applies the game's time
+and weather to sky light.
+
+On Dev and on Arena with map lighting, the stored overworld must fit within
+24 by 24 chunks, counting gaps. Deployment checks the revision index and
+the server checks the mounted map. Each match holds that rectangle and a
+one-chunk margin until reset or close. The margin covers the full horizontal
+reach of a level 15 source. The compute pool checks each chunk against its
+eight neighbours before play. The snapshot stays unchanged.
+
+Each match propagates block changes on its own tick budget. Players watching
+the affected chunks receive changed light sections after the block updates.
+Large changes can take several ticks. Each nonuniform section adds about
+2 KiB per light layer. Reset opens the original map again.
+See [P210–P214 and P228](../../vendor/PATCHES.md) and the
+[Java bot test](../../crates/atoll-server/tests/all/arena_light.rs).
 
 ## Hosting a build project
 
@@ -711,6 +814,9 @@ with line tables. Use the results for comparison on this host. Release builds
 under load are measured in [Benchmarks per distro](benchmarks.md#server-distros).
 
 ### Specialized binaries
+
+The Arena measurement in this table predates the addition of `dynamic-light`
+to the specialized binary.
 
 | Distro | Disk size (MiB) | First launch (ms) | Warm startup (ms) | Idle RSS (MiB) |
 |---|---:|---:|---:|---:|

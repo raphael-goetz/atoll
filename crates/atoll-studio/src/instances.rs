@@ -2,28 +2,34 @@
 //! plan, lifecycle history, live console, log streaming and a read-only
 //! workspace browser. Every change goes through plan, review and apply.
 
+mod create;
 mod detail;
+mod failed;
 mod files;
 mod groups;
+mod health;
+mod history;
+mod overview;
+pub(crate) mod polling;
 mod scaling;
+mod settings;
 mod streams;
+mod summary;
 #[cfg(test)]
 mod tests;
+mod versions;
 
 use atoll_client::Client;
 use atoll_types::{
-    ApiError, ErrorCode, GroupId, Impact, InstanceId, NetworkId, NodeId, Plan, TemplateId,
-    Timestamp,
+    ApiError, ErrorCode, GroupId, InstanceId, NetworkId, NodeId, Plan, TemplateId, Timestamp,
 };
-use atoll_ui::{
-    Alert, AlertTone, Button, ButtonVariant, KeyValue, Modal, ModalKind, Scope, Status, StatusPill,
-};
+use atoll_ui::{Alert, AlertTone, Button, ButtonVariant, Modal, ModalKind, Scope, Status};
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::Value;
 
-pub(super) use detail::InstanceScreen;
-pub(super) use groups::{GroupScreen, GroupsScreen};
+pub(super) use detail::{GroupScreen, InstanceScreen};
+pub(super) use groups::{GroupsScreen, ServerLink, ServersBeside};
 
 use crate::{Route, control};
 
@@ -62,8 +68,19 @@ impl Route {
     }
 
     pub(super) fn group(network: Option<NetworkId>, group: GroupId) -> Self {
+        Self::group_tab(network, group, None)
+    }
+
+    fn group_tab(network: Option<NetworkId>, group: GroupId, tab: Option<&str>) -> Self {
         Self::Group {
             group: Ident(group.to_string()),
+            network: network.map(|id| id.to_string()),
+            tab: tab.map(str::to_owned),
+        }
+    }
+
+    pub(super) fn machines(network: Option<NetworkId>) -> Self {
+        Self::Machines {
             network: network.map(|id| id.to_string()),
         }
     }
@@ -103,6 +120,63 @@ pub(crate) struct GroupInfo {
     pub placement: Option<scaling::PlacementPolicy>,
     pub target: Option<u32>,
     pub manual: Option<control::Override>,
+    pub counter: Option<Counter>,
+    pub dev_idle_seconds: Option<u32>,
+    pub rollout: Option<Rollout>,
+    content: Option<FollowedContent>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub(crate) struct Counter {
+    unit: String,
+    minimum: u32,
+    burst: u32,
+    idle_seconds: u32,
+    // Keep every scheduled window when editing the ordinary limits.
+    schedule: Vec<Value>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub(crate) struct Rollout {
+    strategy: String,
+    status: String,
+    from: u64,
+    to: u64,
+    recovery: Option<String>,
+    #[serde(default)]
+    slots: Vec<Replacement>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct Replacement {
+    old: Lifetime,
+    new: Option<Lifetime>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+struct Lifetime {
+    instance: InstanceId,
+    generation: u64,
+}
+
+impl Rollout {
+    fn pending(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "running" | "rolling_back" | "restoring" | "halted"
+        )
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct FollowedContent {
+    blocked: Option<BlockedRelease>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct BlockedRelease {
+    message: String,
+    retrying: bool,
 }
 
 /// Published per-process limits. Only player seats are shown.
@@ -134,6 +208,10 @@ pub(crate) struct Replica {
     pub port: u16,
     pub revision: u64,
     #[serde(default)]
+    pub retiring: bool,
+    #[serde(default)]
+    pub canary: bool,
+    #[serde(default)]
     pub transitions: Vec<Transition>,
 }
 
@@ -151,25 +229,8 @@ impl Replica {
         !self.base.phase.terminal() && self.base.intent == control::Intent::Run
     }
 
-    pub(crate) fn short(&self) -> String {
-        short(&self.base.id.to_string())
-    }
-
     pub(crate) fn connections(&self) -> Option<u32> {
         self.base.runtime.as_ref().and_then(|r| r.connections)
-    }
-}
-
-/// The last six characters identify a replica within its group.
-pub(crate) fn short(id: &str) -> String {
-    id[id.len().saturating_sub(6)..].to_owned()
-}
-
-pub(crate) fn status_pill(replica: &Replica) -> Element {
-    let status = replica.status();
-    let phase = replica.base.phase;
-    rsx! {
-        StatusPill { status, label: control::state_label(format!("{phase:?}"), phase, status) }
     }
 }
 
@@ -179,7 +240,8 @@ pub(crate) async fn read<T: serde::de::DeserializeOwned>(
     operation: &str,
     input: &Value,
 ) -> Result<T, ApiError> {
-    Ok(client.read::<T>(operation, input).await?.output)
+    let answer = crate::live::reads::patient(async || client.read::<T>(operation, input).await);
+    Ok(answer.await?.output)
 }
 
 /// Short, user-facing text for a failed request. Never echoes input values.
@@ -189,10 +251,10 @@ pub(crate) fn failure(error: &ApiError) -> String {
         ErrorCode::NotFound => "Not found. It may have been removed.".into(),
         ErrorCode::RateLimited => "Too many requests. Wait a moment and try again.".into(),
         ErrorCode::Unavailable => {
-            "The node did not answer. It may be offline or busy. Try again.".into()
+            "The machine did not answer. It may be offline or busy. Try again.".into()
         }
         ErrorCode::Conflict => {
-            "The instance changed, for example after a restart. Reload and review again.".into()
+            "Something changed while you were working. Reload and review again.".into()
         }
         _ => error.message.clone(),
     }
@@ -234,20 +296,8 @@ pub(crate) enum Review {
     },
 }
 
-/// Display only the immutable impact included in this reviewed plan.
-#[component]
-pub(crate) fn PlanSummary(impact: Same<Impact>) -> Element {
-    let impact = impact.0;
-    rsx! {
-        div { class: "ui-stack",
-            {scaling::review(&impact)}
-            for approval in &impact.approvals { p { "Approval required · {approval}" } }
-            for recovery in &impact.recovery { p { class: "ui-caption", "Recovery · {recovery}" } }
-        }
-    }
-}
-
-/// Presentational review: scope, plan summary and the confirm control.
+/// The frame's review is shared across servers, machines and waiting players.
+/// The retention form also calls ChangeDialog and owns its signed hold diff.
 #[component]
 pub(crate) fn ReviewPanel(
     proposal: Proposal,
@@ -255,63 +305,120 @@ pub(crate) fn ReviewPanel(
     connected: bool,
     on_confirm: EventHandler<Plan>,
     on_dismiss: EventHandler<()>,
-    summary: Option<Element>,
+    #[props(default)] sentences: Vec<String>,
 ) -> Element {
-    let pending = matches!(review, Review::Planning | Review::Applying(_));
-    let plan = match &review {
-        Review::Ready(plan) | Review::Applying(plan) => Some(plan.0.clone()),
-        Review::Failed { plan, .. } => plan.as_ref().map(|plan| plan.0.clone()),
+    let pending = matches!(review, Review::Applying(_));
+    let error = match &review {
+        Review::Failed { message, .. } => Some(message.clone()),
+        _ => None,
+    };
+    let plan = match review {
+        Review::Ready(plan) | Review::Applying(plan) => Some(plan.0),
+        Review::Failed { plan, .. } => plan.map(|p| p.0),
         Review::Planning => None,
     };
-    let ready = matches!(review, Review::Ready(_))
-        && connected
-        && !plan.as_ref().is_some_and(|p| scaling::blocked(&p.impact));
-    let confirm = plan.clone();
-    let variant = if proposal.destructive {
-        ButtonVariant::Destructive
-    } else {
-        ButtonVariant::Primary
+    let Some(plan) = plan else {
+        return rsx! {
+            Modal { id:"instance-review", title:"What will happen",on_dismiss,
+                if let Some(message) = error {
+                    Alert { title:"Couldn’t prepare this change",tone:AlertTone::Danger,body:message }
+                } else { p { role:"status","Checking the change. Nothing changes until you confirm." } }
+            }
+        };
     };
-    let label = proposal.title.clone();
-    let actions = rsx! {
-        Button { label, variant, disabled: !ready,
-            id: (proposal.operation == crate::retention::CHANGE).then(|| "retention-apply".to_owned()),
-            pending: matches!(review, Review::Applying(_)).then(|| "Applying".to_owned()),
-            on_press: move |_| if ready && let Some(plan) = confirm.clone() { on_confirm.call(plan); } }
+    if proposal.operation == crate::retention::CHANGE {
+        let id = plan.plan_id;
+        return rsx! {
+            RetentionReview { key:"{id}", plan:Same(plan), proposal, pending, connected, error, on_dismiss, on_confirm }
+        };
+    }
+    let mut lines = sentences;
+    lines.extend(scaling::sentences(proposal.operation, &plan.impact));
+    let mut scope = proposal.scope;
+    // Confirm checks the immutable network ID against the active session
+    // and resolves its display name separately.
+    scope.environment = crate::words::environment(&scope.environment).to_owned();
+    let players = if proposal.operation.starts_with("group.")
+        || proposal.operation.starts_with("instance.")
+    {
+        crate::confirm::Players::Server
+    } else {
+        crate::confirm::Players::Unspecified
     };
     rsx! {
-        Modal { id: "instance-review", title: "Review · {proposal.title}", kind: ModalKind::Confirmation,
-            pending, actions, on_dismiss,
-            div { class: "ui-stack",
-                KeyValue { compact_terms: true, items: vec![
-                    ("Network".into(), proposal.scope.network.clone()),
-                    ("Environment".into(), proposal.scope.environment.clone()),
-                    ("Target".into(), proposal.scope.target.clone()),
-                ] }
-                if !connected {
-                    Alert { title: "Review paused", tone: AlertTone::Danger,
-                        body: "Disconnected. Reconnect before confirming." }
-                }
-                match &review {
-                    Review::Planning => rsx! { p { role: "status", "Preparing the plan. Nothing changes until you confirm." } },
-                    _ => rsx! {},
-                }
-                if let Some(plan) = &plan {
-                    if let Some(summary) = summary {
-                        {summary}
-                    } else if proposal.operation == crate::retention::CHANGE {
-                        {crate::retention::summary(&plan.impact.changes)}
-                    } else {
-                        PlanSummary { impact: Same(plan.impact.clone()) }
-                    }
-                    p { class: "ui-caption", "Plan {plan.plan_id} · expires {plan.expires_at}" }
-                }
-                if let Review::Failed { message, .. } = &review {
-                    Alert { title: "Change not applied", tone: AlertTone::Danger, body: message.clone() }
-                }
-            }
+        crate::confirm::Confirm { plan,action:proposal.title,scope,players,connected,destructive:proposal.destructive,
+            sentences:lines, pending:pending.then(||"Applying".to_owned()),error,on_confirm,on_cancel:on_dismiss }
+    }
+}
+
+#[component]
+fn RetentionReview(
+    plan: Same<Plan>,
+    proposal: Proposal,
+    pending: bool,
+    connected: bool,
+    error: Option<String>,
+    on_dismiss: EventHandler<()>,
+    on_confirm: EventHandler<Plan>,
+) -> Element {
+    let plan = plan.0;
+    let (clock, expired) = crate::confirm::use_review_clock(&plan);
+    let ready = connected && !pending && error.is_none() && !expired();
+    let approved = plan.clone();
+    rsx! {
+        Modal { id:"instance-review", title:proposal.title.clone(), kind:ModalKind::Confirmation, pending, on_dismiss,
+            actions:rsx! {
+                Button { id:"retention-apply",label:proposal.title,disabled:!ready,
+                    variant:if proposal.destructive {ButtonVariant::Destructive} else {ButtonVariant::Primary},
+                    on_press:move |_| if ready && !clock.remaining().is_zero() {on_confirm.call(approved.clone());} }
+            },
+            p { "{proposal.scope.network} · {proposal.scope.environment} · {proposal.scope.target}" }
+            if !connected { p { role:"alert","Review paused. Reconnect before confirming." } }
+            if expired() { p { role:"alert","This review expired. Close it and check the action again." } }
+            {crate::retention::summary(&plan.impact.changes)}
+            for warning in &plan.impact.warnings { p { role:"alert","{warning}" } }
+            if let Some(message) = error { p { role:"alert","{message}" } }
         }
     }
+}
+
+/// Link back to the acknowledged resource, even if a different tab or
+/// server is already open by the time the receipt arrives.
+fn outcome(request: &Proposal, output: &Value) -> Option<(&'static str, Route)> {
+    let network = Some(request.input["network_id"].as_str()?.parse().ok()?);
+    let summary = match request.operation {
+        "group.create" => "Server added.",
+        "group.scale" => "Atoll accepted the new count.",
+        "group.scaling.set" => "Server rules saved.",
+        "group.reconcile" => "The server is starting again.",
+        "instance.stop" => "Stop requested.",
+        "instance.drain" => "Players can finish before the server stops.",
+        "group.rollout.begin" => "Atoll accepted the update.",
+        "queue.settings.set" => "Waiting room settings saved.",
+        "node.cordon" => "Machine availability updated.",
+        "node.ports.set" => "Ports saved.",
+        "node.resources.set" | "network.resources.set" => "Resource limits saved.",
+        _ => return None,
+    };
+    let group = || request.input["group_id"].as_str()?.parse::<GroupId>().ok();
+    let route = match request.operation {
+        "queue.settings.set" => Route::queues(network),
+        "group.create" => Route::group(network, output["id"].as_str()?.parse().ok()?),
+        "group.rollout.begin" | "group.reconcile" => Route::group(network, group()?),
+        "group.scale" | "group.scaling.set" => {
+            Route::group_tab(network, group()?, Some("settings"))
+        }
+        "instance.stop" | "instance.drain" => Route::instance(
+            network,
+            group()?,
+            request.input["instance_id"].as_str()?.parse().ok()?,
+            Some("history"),
+            None,
+            None,
+        ),
+        _ => Route::machines(network),
+    };
+    Some((summary, route))
 }
 
 /// Plan on mount, then apply the reviewed plan only after confirmation.
@@ -323,6 +430,44 @@ pub(crate) fn ChangeDialog(
     on_close: EventHandler<()>,
     on_applied: EventHandler<()>,
 ) -> Element {
+    rsx! { ReviewedChange { client, proposal, connected, on_close,
+        on_result: move |_| { on_applied.call(()); on_close.call(()); }
+    } }
+}
+
+/// A multi-step action must use the exact receipt, never guess which version
+/// was published or which resource was just created by this request.
+#[component]
+fn ReviewedChange(
+    client: Signal<Client>,
+    proposal: Proposal,
+    connected: bool,
+    on_close: EventHandler<()>,
+    on_result: EventHandler<Value>,
+    #[props(default)] sentences: Vec<String>,
+) -> Element {
+    // Consecutive setup steps each need a new plan and confirmation. A new
+    // target within one step must never inherit an already-open review.
+    rsx! {
+        for request in [proposal] {
+            BoundChange { key: "{request.operation}", client, proposal:request.clone(), connected,
+                on_close, on_result, sentences:sentences.clone() }
+        }
+    }
+}
+
+#[component]
+fn BoundChange(
+    client: Signal<Client>,
+    proposal: Proposal,
+    connected: bool,
+    on_close: EventHandler<()>,
+    on_result: EventHandler<Value>,
+    sentences: Vec<String>,
+) -> Element {
+    let original = use_hook(|| (proposal.clone(), sentences));
+    let connected = connected && original.0 == proposal;
+    let (proposal, sentences) = original;
     let mut review = use_signal(|| Review::Planning);
     let planned = proposal.clone();
     use_future(move || {
@@ -339,7 +484,16 @@ pub(crate) fn ChangeDialog(
         }
     });
     let applying = proposal.clone();
+    let feedback = try_consume_context::<crate::actions::Feedback>();
     let confirm = move |plan: Plan| {
+        // Both review dialogs check elapsed time on click. The server
+        // validates the signed deadline again when applying this exact plan.
+        if !connected
+            || !matches!(&*review.peek(), Review::Ready(p) if p.0.plan_id == plan.plan_id && p.0.digest == plan.digest)
+            || scaling::blocked(&plan.impact)
+        {
+            return;
+        }
         let proposal = applying.clone();
         review.set(Review::Applying(Same(plan.clone())));
         spawn(async move {
@@ -348,9 +502,13 @@ pub(crate) fn ChangeDialog(
                 .apply::<Value>(proposal.operation, &proposal.input, plan.plan_id, None)
                 .await;
             match result {
-                Ok(_) => {
-                    on_applied.call(());
-                    on_close.call(());
+                Ok(receipt) => {
+                    if let Some(feedback) = feedback
+                        && let Some((summary, route)) = outcome(&proposal, &receipt.output)
+                    {
+                        feedback.saved(format!("{} · {summary}", proposal.scope.target), route);
+                    }
+                    on_result.call(receipt.output);
                 }
                 Err(error) => review.set(Review::Failed {
                     plan: Some(Same(plan)),
@@ -360,6 +518,6 @@ pub(crate) fn ChangeDialog(
         });
     };
     rsx! {
-        ReviewPanel { proposal, review: review(), connected, on_confirm: confirm, on_dismiss: on_close }
+        ReviewPanel { proposal, review: review(), connected, sentences, on_confirm: confirm, on_dismiss: on_close }
     }
 }

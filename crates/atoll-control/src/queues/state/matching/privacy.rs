@@ -145,6 +145,7 @@ mod tests {
                 roster,
                 game: None,
                 game_sequence: None,
+                finished: false,
             },
         );
         assert_eq!(book.player_activity(players[0], now).len(), 2);

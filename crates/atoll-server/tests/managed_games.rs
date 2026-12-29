@@ -39,9 +39,7 @@ use atoll_api::{Api, Limits};
 use atoll_auth::Authenticator;
 use atoll_client::Client;
 use atoll_control::{
-    Assignment, GameBest, Instance, Phase, StoredResult,
-    admission::Authority,
-    queues::{MatchPhase, MatchView},
+    Assignment, GameBest, Instance, Phase, StoredResult, admission::Authority, queues::MatchView,
 };
 use atoll_game_host::{Capability, GameManifest, testing};
 use atoll_node::Agent;
@@ -79,6 +77,14 @@ async fn main() -> Result<()> {
         .map(str::to_owned)
         .collect();
     let wanted = |name: &str| only.is_empty() || only.iter().any(|o| name.contains(o.as_str()));
+    if wanted("drain") {
+        timeout(Duration::from_secs(150), drain_round()).await??;
+        println!("drain: the match ran until departure and sealed one abort");
+    }
+    if wanted("missing_manifest") {
+        timeout(Duration::from_secs(90), missing_manifest()).await??;
+        println!("missing_manifest: the template was refused");
+    }
     if wanted("capture") {
         timeout(Duration::from_secs(240), capture_round()).await??;
         println!("capture: managed game acceptance passed");
@@ -752,6 +758,17 @@ async fn launch_with_grants(
     access: Access,
     grants: &[&str],
 ) -> Result<(Host, Assignment)> {
+    let (mut host, assignment) = assign_game(component, Some(manifest), access, grants).await?;
+    host.ready(&assignment).await?;
+    Ok((host, assignment))
+}
+
+async fn assign_game(
+    component: &[u8],
+    manifest: Option<&GameManifest>,
+    access: Access,
+    grants: &[&str],
+) -> Result<(Host, Assignment)> {
     let (mut host, runtime) = install(1).await?;
     if !grants.is_empty() {
         host.tick().await?;
@@ -770,7 +787,10 @@ async fn launch_with_grants(
     }
     // The build and its manifest are ordinary content-addressed pins.
     let game = store.blobs().put(component)?;
-    let pinned = store.blobs().put(&serde_json::to_vec(manifest)?)?;
+    let pinned = match manifest {
+        Some(manifest) => Some(store.blobs().put(&serde_json::to_vec(manifest)?)?),
+        None => None,
+    };
     let config = r#"
         [server]
         distro = "arena"
@@ -819,7 +839,6 @@ async fn launch_with_grants(
     if access == Access::Proxy {
         host.place_key(&assignment)?;
     }
-    host.ready(&assignment).await?;
     Ok((host, assignment))
 }
 
@@ -840,6 +859,17 @@ async fn service_credential() -> Result<()> {
     host.arena("arena.match.game", attach).await?;
     host.arena("arena.match.close", target).await?;
     host.finish(Vec::new(), &assignment).await
+}
+
+async fn missing_manifest() -> Result<()> {
+    let bytes = fs::read(fixtures()?.first)?;
+    let refused = assign_game(&bytes, None, Access::Direct, &[]).await.err();
+    let error = refused.context("a template without the manifest of its game was published")?;
+    ensure!(
+        format!("{error:?}").contains("Pin a manifest for the game"),
+        "{error:?}"
+    );
+    Ok(())
 }
 
 fn manifest(name: &str, capabilities: &[Capability], settings: &[(&str, &str)]) -> GameManifest {
@@ -1108,18 +1138,48 @@ async fn queued_ring() -> Result<()> {
             .any(|best| best.value == 1 && best.player == red[0].to_string()),
         "{won:?}"
     );
-    // The lease that owns this match ran it: nothing else created or started it.
-    let queue = host.queue().await?;
-    let leases: Vec<MatchView> = serde_json::from_value(queue["matches"].clone())?;
-    ensure!(
-        leases.len() == 1
-            && leases[0].phase == MatchPhase::Running
-            && leases[0].instance == assignment.id
-            && leases[0].slot == Some(record.match_id)
-            && leases[0].reason.is_none(),
-        "{queue}"
-    );
-    ensure!(queue["failures"] == json!({}), "{queue}");
+    // Both clients stay online and return to the mode's waiting room.
+    // A replacement may already be preparing by the next observation.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        host.tick().await?;
+        let queue = host.queue().await?;
+        let leases: Vec<MatchView> = serde_json::from_value(queue["matches"].clone())?;
+        ensure!(queue["failures"] == json!({}), "{queue}");
+        if !leases
+            .iter()
+            .any(|lease| lease.instance == assignment.id && lease.slot == Some(record.match_id))
+        {
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "finished match still owns its slot: {queue}"
+        );
+        sleep(Duration::from_millis(100)).await;
+    }
+    for bot in &mut bots {
+        host.handed_over(bot).await?;
+    }
+    // This network has no lobby, so both wait for the mode again. The next
+    // match of the group needs both of them.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        host.tick().await?;
+        let queue = host.queue().await?;
+        let waiting = queue["tickets"]
+            .as_array()
+            .context("no tickets")?
+            .iter()
+            .filter(|ticket| ticket["room"] == json!(assignment.group_id))
+            .count();
+        let again = queue["matches"].as_array().is_some_and(|m| !m.is_empty());
+        if waiting == bots.len() || again {
+            break;
+        }
+        ensure!(Instant::now() < deadline, "nobody waits: {queue}");
+        sleep(Duration::from_millis(100)).await;
+    }
     host.finish(bots, &assignment).await
 }
 
@@ -1131,6 +1191,58 @@ fn ticks_in(text: &str) -> Result<u64> {
     text.split_whitespace()
         .find_map(|word| word.parse().ok())
         .with_context(|| format!("no tick count in {text:?}"))
+}
+
+async fn drain_round() -> Result<()> {
+    let component = fs::read(fixtures()?.parkour)?;
+    let manifest = manifest(
+        "parkour",
+        &[
+            Capability::Messages,
+            Capability::Teleport,
+            Capability::Stats,
+            Capability::Results,
+            Capability::Positions,
+        ],
+        &[
+            ("spawn", "0.5 150 0.5"),
+            ("start", "-1 148 -1 2 160 2"),
+            ("finish", "9 148 -1 11 160 2"),
+            ("fall_y", "147"),
+        ],
+    );
+    let (mut host, assignment) = launch(&component, &manifest, Access::Direct).await?;
+    let mut bot = host
+        .play(&assignment, &["Runner"])
+        .await?
+        .pop()
+        .context("no bot")?;
+    host.message(&mut bot, "go when ready").await?;
+    host.moved_to(&mut bot, SPAWN).await?;
+    apply(&host.owner, "instance.drain", host.target(&assignment)).await?;
+    loop {
+        host.tick().await?;
+        let instance = host.instance().await?;
+        if instance
+            .runtime
+            .is_some_and(|r| r.phase == atoll_control::RuntimePhase::Draining)
+        {
+            break;
+        }
+        ensure!(
+            !matches!(instance.phase, Phase::Failed | Phase::Stopped),
+            "stopped before drain"
+        );
+        sleep(Duration::from_millis(75)).await;
+    }
+    // The guest can only see this movement after the gate has closed.
+    walk(&mut bot, 4.0, 150.0, 0.5).await?;
+    host.message(&mut bot, "run started").await?;
+    bot.disconnect().await?;
+    host.wait_stopped(&assignment).await?;
+    let record = host.result("parkour", &assignment).await?.record;
+    ensure!(record.round == 1 && record.outcome == atoll_control::RoundEnd::Aborted);
+    Ok(())
 }
 
 /// Two runs on the course: the first falls back to checkpoint 1 until the

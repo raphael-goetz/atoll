@@ -1,6 +1,6 @@
 # Rig playback and display planning
 
-[Step 43](../ROADMAP.md) part A lives in the [`atoll_model::rig` module](../../crates/atoll-model/src/rig/mod.rs).
+Rig playback lives in the [`atoll_model::rig` module](../../crates/atoll-model/src/rig/mod.rs).
 It implements the engine-independent parts of [CT-040, CT-041, CT-043, CT-044 and CT-048](../requirements/content.md#models-animation-and-actors)
 and the adapter contract for [RT-020](../requirements/runtime.md#tick-policy-and-content-hooks).
 
@@ -29,7 +29,7 @@ Roots inherit the actor transform. `Pose::worlds` returns every matrix in double
 
 1. Maintain one [`ViewerIndex`](../../crates/atoll-model/src/rig/viewers.rs) from authenticated session, party, position and world updates. Use fresh handles for new connections, world incarnations and actor generations. Remove disconnected sessions.
 2. Update the instance's transform, audience and options. Call [`RigInstance::plan_for`](../../crates/atoll-model/src/rig/tracking.rs) once per tick with the host's pairing, chunk and applied-pack readiness predicate. The shorter `plan` assumes the index is already eligible. Audience membership, world and distance are always checked.
-3. Consume `TickPlan::hitboxes` for `Relevance::Hitboxes`. These matrices are current even on a tick with no visible work. A cosmetic actor with no due viewers skips pose evaluation. Gameplay collision and authorization belong to step 45.
+3. Consume `TickPlan::hitboxes` for `Relevance::Hitboxes`. These matrices are current even on a tick with no visible work. A cosmetic actor with no due viewers skips pose evaluation. Gameplay collision and authorization belong to the callers of the [actor runtime](../architecture/actor-runtime.md).
 4. Apply each plan in order. A batch groups sessions with a common prior sample and interpolation interval. All eligible sessions share one current snapshot. A new pairing receives a complete, immediate pose. Subsequent diffs compare only against that session's last target. Each changed display carries its new target and interpolation window. Resend the start delta even when it stays zero. Transformation interpolation and anchor teleport interpolation are separate settings in [the pinned display implementation](../../vendor/pumpkin/crates/pumpkin-core/src/entity/decoration/display.rs).
 5. Unpair on loss of readiness, audience or range. Call `clear` before replacing a rig, reloading a world or despawning. For an unexpected engine-side child loss, call `unpair` on the affected session to release siblings and request a full pose next tick. Retain a failed plan for retry, including removals for sessions already dropped from the planner. Recheck session eligibility before delivery.
 

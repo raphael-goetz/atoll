@@ -5,7 +5,7 @@ mod bookmarks;
 
 use atoll_mapview::camera::{Camera, Mode};
 use atoll_ui::{
-    Button, ButtonVariant, ControlSize, Glyph, TextField, TextKind, Toolbar, ToolbarAction,
+    Button, ControlSize, TextField, TextKind, Toolbar, ToolbarAction,
     ToolbarPriority::{Primary, Secondary, Tertiary},
 };
 use dioxus::{
@@ -43,6 +43,16 @@ pub(crate) fn focus(_id: &str) {
 
 /// Whether the person asked the system for less motion.
 pub(crate) fn reduced_motion() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.document_element())
+        .and_then(|el| el.get_attribute("data-motion"))
+        .as_deref()
+        == Some("reduce")
+    {
+        return true;
+    }
     #[cfg(target_arch = "wasm32")]
     if let Some(query) = web_sys::window().and_then(|w| {
         w.match_media("(prefers-reduced-motion: reduce)")
@@ -128,7 +138,7 @@ fn navigate(view: &mut Camera, key: Key, shift: bool, aspect: f64) -> bool {
 }
 
 #[component]
-fn Canvas(
+pub(super) fn Canvas(
     mut camera: Signal<Camera>,
     mut zoom: Signal<Option<Zoom>>,
     aspect: Signal<f64>,
@@ -240,9 +250,12 @@ fn Canvas(
             {children}
             span { class: "map-reticle", aria_hidden: "true", "+" }
         }
-        p { class: "ui-pane-meta", id: "map-camera-help",
+        details { class:"ui-disclosure map-help",
+            summary { "Keyboard and mouse controls" }
+            p { class: "ui-caption", id: "map-camera-help",
             "Click a block or press Enter to pick at the crosshair. Drag to turn, Shift-drag to pan and scroll over the focused map to zoom. "
-            "Arrows pan, Shift + arrows turn, + or − zoom and Home fits the map. In free flight, use WASD to move and Q or E to descend or rise. Hold Shift to fly faster. Escape returns to Fit map."
+            "Arrows pan, Shift + arrows turn, + or − zoom and Home fits the map. In free flight, use WASD to move and Q or E to descend or rise. Hold Shift to fly faster. Escape returns to the Fit button."
+            }
         }
     }
 }
@@ -251,7 +264,6 @@ fn Canvas(
 fn CameraToolbar(
     mut camera: Signal<Camera>,
     aspect: Signal<f64>,
-    on_fit: EventHandler<()>,
     on_pick: EventHandler<[f64; 2]>,
 ) -> Element {
     let active = camera().mode;
@@ -262,15 +274,8 @@ fn CameraToolbar(
                 .pressed(mode == active)
         })
         .collect::<Vec<_>>();
-    // Escape from the canvas always returns to an inline focus target.
-    actions.push(
-        ToolbarAction::new("Fit map", Primary, move || on_fit.call(()))
-            .id("map-fit")
-            .icon(Glyph::Map)
-            .variant(ButtonVariant::Primary),
-    );
     for (label, factor) in [("Zoom in", 0.8), ("Zoom out", 1.25)] {
-        actions.push(ToolbarAction::new(label, Tertiary, move || {
+        actions.push(ToolbarAction::new(label, Primary, move || {
             camera.write().zoom(factor, CENTER, aspect());
         }));
     }
@@ -281,7 +286,7 @@ fn CameraToolbar(
 }
 
 #[component]
-fn Clip(mut camera: Signal<Camera>) -> Element {
+pub(super) fn Clip(mut camera: Signal<Camera>) -> Element {
     let view = camera();
     let mut height = use_signal(|| view.clip.unwrap_or(view.target[1].floor()).to_string());
     let limit = height()
@@ -307,17 +312,13 @@ fn Clip(mut camera: Signal<Camera>) -> Element {
 }
 
 #[component]
-pub(super) fn Stage(
+pub(super) fn Movement(
     selection: Selection,
     mut camera: Signal<Camera>,
-    zoom: Signal<Option<Zoom>>,
     dimension: Signal<String>,
     aspect: Signal<f64>,
     on_pick: EventHandler<[f64; 2]>,
-    on_ready: EventHandler<()>,
-    on_fit: EventHandler<()>,
     on_restore: EventHandler<(Camera, String)>,
-    children: Element,
 ) -> Element {
     let network = use_context::<Session>().network;
     let view = camera();
@@ -332,8 +333,7 @@ pub(super) fn Stage(
         "Focus"
     };
     rsx! {
-        CameraToolbar { camera, aspect, on_fit, on_pick }
-        Canvas { camera, zoom, aspect, on_pick, on_ready, on_fit, {children} }
+        CameraToolbar { camera, aspect, on_pick }
         div { class: "ui-row",
             code { "{location} · X {x:.1} · Y {y:.1} · Z {z:.1}" }
             if view.mode != Mode::TopDown {
@@ -344,7 +344,7 @@ pub(super) fn Stage(
             }
         }
         details { class: "ui-disclosure map-camera-settings",
-            summary { "Camera steps, height clipping, bookmarks and sharing" }
+            summary { "Move one step at a time" }
             div { class: "ui-stack",
                 div { class: "ui-row", role: "group", aria_label: "Move camera one block or turn 15 degrees",
                     for (label, key) in [("Pan left", Key::ArrowLeft), ("Pan right", Key::ArrowRight), ("Pan up", Key::ArrowUp), ("Pan down", Key::ArrowDown)] {
@@ -358,10 +358,10 @@ pub(super) fn Stage(
                         }
                     }
                 }
-                Clip { key: "{view.clip:?}", camera }
-                Bookmarks { selection, network, camera, dimension, on_restore }
             }
         }
+        h3 { "Bookmarks and sharing" }
+        Bookmarks { selection, network, camera, dimension, on_restore }
     }
 }
 
@@ -375,7 +375,8 @@ mod tests {
         let zoom = use_signal(|| None);
         let aspect = use_signal(|| 1.5);
         rsx! {
-            CameraToolbar { camera, aspect, on_fit: |_| {}, on_pick: |_| {} }
+            Button { id:"map-fit", label:"Fit map" }
+            CameraToolbar { camera, aspect, on_pick: |_| {} }
             Canvas { camera, zoom, aspect, on_pick: |_| {}, on_ready: |_| {}, on_fit: |_| {},
                 span { "Marker overlay" }
             }
@@ -393,20 +394,13 @@ mod tests {
             "aria-pressed=\"true\"",
             "3D map viewer",
             "map-camera-help",
-            "Escape returns to Fit map",
+            "Escape returns to the Fit button",
             "Hide terrain above Y",
             "Marker overlay",
         ] {
             assert!(html.contains(expected), "missing {expected}");
         }
-        let primary = html.split_once("data-priority=\"primary\"").unwrap().1;
-        assert!(
-            primary
-                .split_once("</button>")
-                .unwrap()
-                .0
-                .contains("id=\"map-fit\"")
-        );
+        assert!(html.contains("Zoom in") && html.contains("Pick center"));
     }
 
     #[test]

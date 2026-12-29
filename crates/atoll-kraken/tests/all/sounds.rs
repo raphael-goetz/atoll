@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use atoll_content::{Definition, SCHEMA_VERSION, Sound};
 use atoll_kraken::{
     BuildOutput, DraftEdit, Kraken, Schema,
-    builtin::{BindingCatalog, SOUND, SOUND_EMITTER},
+    builtin::{BindingCatalog, SOUND, SOUND_EMITTER, SOUND_EMITTER_VERSION},
 };
 use atoll_store::Store;
 use atoll_types::{AccountId, ContentId, ErrorCode, NetworkId};
@@ -43,7 +43,7 @@ fn drafts_report_the_field_and_link_the_emitter_to_its_sound() -> TestResult {
     let placed = cms.create(
         "harbor:pier".parse()?,
         SOUND_EMITTER,
-        SCHEMA_VERSION,
+        SOUND_EMITTER_VERSION,
         pier(sound.id),
     )?;
     assert_eq!(placed.dependencies.len(), 1);
@@ -59,13 +59,13 @@ fn drafts_report_the_field_and_link_the_emitter_to_its_sound() -> TestResult {
         .ok_or("not an object")?
         .remove("place");
     assert!(
-        cms.update(placed.id, placed.revision, SCHEMA_VERSION, nowhere)
+        cms.update(placed.id, placed.revision, SOUND_EMITTER_VERSION, nowhere)
             .is_err()
     );
     let mut empty = pier(sound.id);
     empty["area"] = json!({"kind":"region","min":[0,0,0],"max":[16,0,16]});
     let error = cms
-        .update(placed.id, placed.revision, SCHEMA_VERSION, empty)
+        .update(placed.id, placed.revision, SOUND_EMITTER_VERSION, empty)
         .unwrap_err();
     assert_eq!(error.details["path"], "/area/max/1");
     // An emitter cannot point at another emitter.
@@ -73,7 +73,7 @@ fn drafts_report_the_field_and_link_the_emitter_to_its_sound() -> TestResult {
         .create(
             "harbor:other".parse()?,
             SOUND_EMITTER,
-            SCHEMA_VERSION,
+            SOUND_EMITTER_VERSION,
             pier(placed.id),
         )
         .unwrap_err();
@@ -93,7 +93,7 @@ fn a_sound_schema_registered_by_hand_is_kept_unless_its_rules_differ() -> TestRe
     cms.register_sounds()?;
     cms.register_builtins(&BindingCatalog::default())?;
     assert_eq!(cms.schema(SOUND, SCHEMA_VERSION)?, Some(by_hand));
-    assert!(cms.schema(SOUND_EMITTER, SCHEMA_VERSION)?.is_some());
+    assert!(cms.schema(SOUND_EMITTER, SOUND_EMITTER_VERSION)?.is_some());
     cms.create("harbor:waves".parse()?, SOUND, SCHEMA_VERSION, waves())?;
 
     let other = Kraken::new(store, NetworkId::generate());
@@ -103,7 +103,11 @@ fn a_sound_schema_registered_by_hand_is_kept_unless_its_rules_differ() -> TestRe
     assert_eq!(error.details["schema"], SOUND);
     assert!(error.message.contains(SOUND), "{}", error.message);
     // Nothing of the set was installed.
-    assert!(other.schema(SOUND_EMITTER, SCHEMA_VERSION)?.is_none());
+    assert!(
+        other
+            .schema(SOUND_EMITTER, SOUND_EMITTER_VERSION)?
+            .is_none()
+    );
     Ok(())
 }
 
@@ -116,7 +120,7 @@ fn a_release_of_sounds_alone_supplies_the_pack_compiler() -> TestResult {
     let placed = cms.create(
         "harbor:pier".parse()?,
         SOUND_EMITTER,
-        SCHEMA_VERSION,
+        SOUND_EMITTER_VERSION,
         pier(sound.id),
     )?;
     let author = AccountId::generate();
@@ -140,6 +144,58 @@ fn a_release_of_sounds_alone_supplies_the_pack_compiler() -> TestResult {
     assert_eq!(entry.key.as_str(), "harbor:waves");
     assert!(matches!(entry.definition, Definition::Sound(_)));
     let entry = set.entry(placed.id).ok_or("missing emitter")?;
-    assert!(matches!(&entry.definition, Definition::SoundEmitter(e) if e.sound == sound.id));
+    assert!(
+        matches!(&entry.definition, Definition::SoundEmitter(e) if e.sound.content_id() == Some(sound.id))
+    );
+    Ok(())
+}
+
+#[test]
+fn placed_sounds_upgrade_without_changing_a_frozen_schema_or_recording() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let cms = Kraken::new(Store::open(dir.path())?, NetworkId::generate());
+    let original = Schema::new(SOUND_EMITTER, SCHEMA_VERSION, json!({"type":"object"}));
+    cms.register_schema(original.clone())?;
+    cms.register_sounds()?;
+    assert_eq!(cms.schema(SOUND_EMITTER, SCHEMA_VERSION)?, Some(original));
+    let sound = cms.create("harbor:waves".parse()?, SOUND, SCHEMA_VERSION, waves())?;
+    let before = cms.create(
+        "harbor:pier".parse()?,
+        SOUND_EMITTER,
+        SCHEMA_VERSION,
+        pier(sound.id),
+    )?;
+    let after = cms.update(
+        before.id,
+        before.revision,
+        SOUND_EMITTER_VERSION,
+        pier(sound.id),
+    )?;
+    assert_eq!(before.dependencies, after.dependencies);
+    let mut storm = pier(sound.id);
+    storm["sound"] =
+        json!({"event":"minecraft:entity.lightning_bolt.thunder","duration_ticks":160});
+    storm["interval_ticks"] = json!(1400);
+    storm["max_interval_ticks"] = json!(2800);
+    storm["delay_first"] = json!(true);
+    let placed = cms.create(
+        "harbor:storm".parse()?,
+        SOUND_EMITTER,
+        SOUND_EMITTER_VERSION,
+        storm,
+    )?;
+    assert!(placed.dependencies.is_empty());
+    let author = AccountId::generate();
+    let draft = cms.create_draft("dev", "Storm", author)?;
+    let draft = cms.save_draft(
+        draft.id,
+        draft.edit_version,
+        &[DraftEdit::Pin(placed.reference())],
+    )?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    let live = cms.publish(draft.id, candidate.digest, author)?;
+    let set = cms.hud_content(&live.content, BTreeMap::new())?;
+    assert_eq!(set.entries.len(), 1);
+    assert!(set.entry(placed.id).is_some());
     Ok(())
 }

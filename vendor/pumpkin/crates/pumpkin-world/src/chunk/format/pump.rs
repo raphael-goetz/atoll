@@ -6,7 +6,7 @@ use std::{
 
 use bytes::{Buf, BufMut, Bytes};
 use pumpkin_util::math::vector2::Vector2;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::warn;
 use xxhash_rust::xxh64::xxh64;
 
@@ -60,12 +60,18 @@ pub struct PumpFile {
     file_len: u64,
     offsets: Box<[u32]>,
     lengths: Box<[u32]>,
+    /// Chunks whose table entry points nowhere. They can neither be read nor replaced.
+    damaged: FxHashSet<usize>,
     used_sectors: SectorBitmap,
     staged: FxHashMap<usize, Bytes>,
     unsynced: bool,
 }
 
 impl PumpFile {
+    /// The table entry of a damaged chunk in a header that is written anew. It never points
+    /// into the file, also when the file grows. An empty entry would mean a missing chunk.
+    const DAMAGED: u32 = u32::MAX;
+
     /// Inspect an existing native region without write access or a writable overlay.
     pub fn open_read_only(path: &Path, region: Vector2<i32>) -> Result<Self, ChunkReadingError> {
         let file = File::open(path).map_err(ChunkReadingError::IoError)?;
@@ -78,13 +84,49 @@ impl PumpFile {
     ) -> Result<bool, ChunkReadingError> {
         let reader = Self::open_read_only(path, region)?;
         for index in 0..CHUNK_COUNT {
-            if let Some(raw) = reader.read_chunk(index)?
-                && Self::payload_requires_upgrade(&Self::decode_chunk(raw)?)?
-            {
+            // One damaged chunk must not keep the whole world closed. The log names it, and
+            // the running world refuses to load it.
+            if reader.damaged.contains(&index) {
+                continue;
+            }
+            let Some(raw) = reader.read_chunk(index)? else {
+                continue;
+            };
+            let payload = match Self::decode_chunk(raw) {
+                Ok(payload) => payload,
+                Err(error) => {
+                    let (chunk_x, chunk_z) = Self::chunk_at(region, index);
+                    warn!(
+                        chunk_x,
+                        chunk_z,
+                        "{} holds a damaged chunk: {error}",
+                        Self::place(path)
+                    );
+                    continue;
+                }
+            };
+            if Self::payload_requires_upgrade(&payload)? {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    const fn chunk_at(region: Vector2<i32>, index: usize) -> (i32, i32) {
+        let index = index as i32;
+        (region.x * 32 + index % 32, region.y * 32 + index / 32)
+    }
+
+    /// Dimension, folder and name of a region file, without the folders of the host.
+    fn place(path: &Path) -> String {
+        let mut parts: Vec<_> = path
+            .iter()
+            .rev()
+            .take(3)
+            .map(|part| part.to_string_lossy())
+            .collect();
+        parts.reverse();
+        parts.join("/")
     }
 
     /// The container version and Minecraft `DataVersion` advance independently.
@@ -125,6 +167,7 @@ impl PumpFile {
             file_len: 0,
             offsets: vec![0; CHUNK_COUNT].into_boxed_slice(),
             lengths: vec![0; CHUNK_COUNT].into_boxed_slice(),
+            damaged: FxHashSet::default(),
             used_sectors: SectorBitmap::default(),
             staged: FxHashMap::default(),
             unsynced: false,
@@ -157,10 +200,17 @@ impl PumpFile {
             let count = sector_count(len);
             let end_byte = u64::from(offset) * SECTOR_BYTES as u64 + u64::from(len);
             if offset < HEADER_SECTORS || len == 0 || end_byte > file_len {
+                // There was a chunk. An empty one must not replace it.
+                let (chunk_x, chunk_z) = Self::chunk_at(region, index);
                 warn!(
-                    "Pump region {} has an invalid entry at index {index}: offset {offset}, len {len}",
-                    path.display()
+                    chunk_x,
+                    chunk_z,
+                    offset,
+                    len,
+                    "{} has an invalid entry. This chunk is damaged",
+                    Self::place(path)
                 );
+                this.damaged.insert(index);
                 continue;
             }
             this.offsets[index] = offset;
@@ -199,6 +249,12 @@ impl PumpFile {
         let mut staged: Vec<_> = self.staged.iter().collect();
         staged.sort_unstable_by_key(|(index, _)| **index);
         for (&index, chunk) in staged {
+            if self.damaged.contains(&index) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "the stored chunk is damaged and is not replaced",
+                ));
+            }
             let len = u32::try_from(chunk.len()).map_err(|_| {
                 std::io::Error::new(std::io::ErrorKind::InvalidInput, "chunk too large")
             })?;
@@ -290,6 +346,11 @@ impl PumpFile {
         header.put_i32(self.region.y);
         header.resize(SECTOR_BYTES, 0);
         for index in 0..CHUNK_COUNT {
+            if self.damaged.contains(&index) {
+                header.put_u32(Self::DAMAGED);
+                header.put_u32(Self::DAMAGED);
+                continue;
+            }
             header.put_u32(self.offsets[index]);
             header.put_u32(self.lengths[index]);
         }
@@ -383,10 +444,26 @@ impl RegionFile for PumpFile {
     }
 
     fn has_chunk(&self, index: usize) -> bool {
-        self.staged.contains_key(&index) || (self.offsets[index] != 0 && self.lengths[index] != 0)
+        self.staged.contains_key(&index)
+            || self.damaged.contains(&index)
+            || (self.offsets[index] != 0 && self.lengths[index] != 0)
+    }
+
+    fn is_damaged(&self, index: usize) -> bool {
+        self.damaged.contains(&index)
     }
 
     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool> {
+        if self.damaged.remove(&index) {
+            let header = self.header_bytes();
+            let written = self.file().and_then(|file| write_all_at(file, &header, 0));
+            if let Err(error) = written {
+                self.damaged.insert(index);
+                return Err(error);
+            }
+            self.unsynced = true;
+            return Ok(true);
+        }
         let was_staged = self.staged.remove(&index).is_some();
         let offset = self.offsets[index];
         let len = self.lengths[index];
@@ -422,6 +499,9 @@ impl RegionFile for PumpFile {
     fn read_chunk(&self, index: usize) -> Result<Option<Bytes>, ChunkReadingError> {
         if let Some(staged) = self.staged.get(&index) {
             return Ok(Some(staged.clone()));
+        }
+        if self.damaged.contains(&index) {
+            return Err(ChunkReadingError::InvalidHeader);
         }
         let offset = self.offsets[index];
         let len = self.lengths[index];
@@ -586,21 +666,42 @@ mod tests {
         assert_eq!(decoded, expected);
     }
 
+    /// Neither the damaged chunk is taken for a missing one, nor do the others suffer.
     #[test]
-    fn a_chunk_pointing_into_the_header_is_skipped() {
+    fn a_table_entry_that_points_nowhere_damages_only_its_chunk() {
         let temp_dir = TempDir::new().unwrap();
         let file_path = temp_dir.path().join("r.0.0.pump");
 
         let mut header = Vec::with_capacity(HEADER_BYTES + SECTOR_BYTES);
         header.put_slice(&SIGNATURE);
         header.resize(SECTOR_BYTES, 0);
+        // Into the header, and beyond the end of the file.
         header.put_u32(HEADER_SECTORS - 1);
+        header.put_u32(16);
+        header.put_u32(HEADER_SECTORS + 1);
         header.put_u32(16);
         header.resize(HEADER_BYTES + SECTOR_BYTES, 0);
         std::fs::write(&file_path, header).unwrap();
 
-        let region = PumpFile::open(&file_path, Vector2::new(0, 0)).unwrap();
+        let encoded = PumpFile::encode_chunk(Bytes::from(vec![3; 600]), &()).unwrap();
+        for _ in 0..2 {
+            let mut region = PumpFile::open(&file_path, Vector2::new(0, 0)).unwrap();
+            for index in 0..2 {
+                assert!(region.is_damaged(index) && region.has_chunk(index));
+                assert!(region.read_chunk(index).is_err());
+            }
+            assert!(region.read_chunk(2).is_ok());
+            // The file grows over the place that the second entry named.
+            region.stage_chunk(2, encoded.clone());
+            region.flush(true).unwrap();
+            region.stage_chunk(0, encoded.clone());
+            assert!(region.flush(true).is_err());
+        }
+        let mut region = PumpFile::open(&file_path, Vector2::new(0, 0)).unwrap();
+        assert_eq!(region.read_chunk(2).unwrap().unwrap(), encoded);
+        assert!(region.delete_chunk(0).unwrap());
         assert!(region.read_chunk(0).unwrap().is_none());
+        assert!(region.read_chunk(1).is_err());
     }
 
     #[test]

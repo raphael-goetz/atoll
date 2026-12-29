@@ -3,6 +3,9 @@
 #[path = "../../crates/atoll-studio/src/style.rs"]
 mod style;
 
+#[path = "../../crates/atoll/src/studio_gzip.rs"]
+mod gzip;
+
 // Exercise the exact allowlist used by directory hosting and embed-studio
 // without bringing the server runtime into the UI build.
 #[cfg(test)]
@@ -68,6 +71,8 @@ pub(super) fn build(root: &Path) -> Result<()> {
         .status()
         .context("generating Studio bindings")?;
     ensure!(status.success(), "wasm-bindgen exited with {status}");
+    let bytes = fs::metadata(bindings.join("studio_bg.wasm"))?.len();
+    println!("Studio WASM is {bytes} bytes after binding generation");
 
     let site = staging.path().join("site");
     fs::create_dir(&site)?;
@@ -177,7 +182,8 @@ fn build_app(root: &Path) -> Result<PathBuf> {
         .args([
             "build",
             "--locked",
-            "--release",
+            "--profile",
+            "studio-wasm",
             "--target",
             "wasm32-unknown-unknown",
             "-p",
@@ -211,9 +217,17 @@ fn build_app(root: &Path) -> Result<PathBuf> {
     anyhow::bail!("Cargo did not report the Studio executable")
 }
 
+fn write_asset(path: &Path, data: &[u8]) -> Result<()> {
+    fs::write(path, data)?;
+    if let Some(encoded) = gzip::smaller(data)? {
+        fs::write(path.with_added_extension("gz"), encoded)?;
+    }
+    Ok(())
+}
+
 fn asset(site: &Path, extension: &str, data: &[u8]) -> Result<String> {
     let name = format!("studio-{}.{extension}", blake3::hash(data).to_hex());
-    fs::write(site.join(&name), data)?;
+    write_asset(&site.join(&name), data)?;
     Ok(name)
 }
 
@@ -319,7 +333,7 @@ fn package(bindings: &Path, site: &Path, stylesheet: &str) -> Result<()> {
 </body></html>
 "#
     );
-    fs::write(site.join("index.html"), index)?;
+    write_asset(&site.join("index.html"), index.as_bytes())?;
     Ok(())
 }
 
@@ -397,6 +411,8 @@ studio_bg.wasm WebAssembly.instantiateStreaming( wasm.__wbindgen_start()
         let mut fonts = BTreeSet::new();
         let mut stylesheet = String::new();
         let served = host_assets::names(site.path())?;
+        assert!(served.iter().any(|name| name == "index.html.gz"));
+        assert!(!served.iter().any(|name| name.ends_with(".wasm.gz")));
         for entry in fs::read_dir(site.path())? {
             let path = entry?.path();
             if path.ends_with("index.html") {
@@ -408,11 +424,22 @@ studio_bg.wasm WebAssembly.instantiateStreaming( wasm.__wbindgen_start()
                 .file_name()
                 .and_then(|n| n.to_str())
                 .context("asset name")?;
-            assert!(name.starts_with(&format!("studio-{digest}.")));
             assert!(
                 served.iter().any(|asset| asset == name),
                 "host skips {name}"
             );
+            if let Some(plain) = name.strip_suffix(".gz") {
+                use std::io::Read;
+                let source = fs::read(site.path().join(plain))?;
+                assert!(data.len() < source.len());
+                assert_eq!(gzip::smaller(&source)?.as_ref(), Some(&data));
+                let mut decoded = Vec::new();
+                flate2::read::GzDecoder::new(data.as_slice()).read_to_end(&mut decoded)?;
+                assert_eq!(decoded, source);
+                assert!(!html.contains(name));
+                continue;
+            }
+            assert!(name.starts_with(&format!("studio-{digest}.")));
             if name.ends_with(".woff2") {
                 assert_eq!(host_assets::content_type(name), Some("font/woff2"));
                 assert!(data.starts_with(b"wOF2"));

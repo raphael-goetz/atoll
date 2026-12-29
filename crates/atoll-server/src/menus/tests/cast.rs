@@ -448,22 +448,7 @@ async fn live_captions_keep_figure_ids_and_close_the_previous_dialogue() -> Resu
     assert!(!lock(shared).cast.same_places(&different));
     let mut edited = snapshot(next);
     edited.cast = Cast::prepare([(npc, &speaker)], [(sign, &board("Platform")?)])?;
-    let mut pending = Prepared(edited);
-    timeout(WAIT, async {
-        loop {
-            let target = commands.clone();
-            let receipt = engine.commands().try_enqueue_content(move |_| {
-                let result = target.switch(old, &mut pending, || {});
-                (pending, result)
-            })?;
-            let (_, (previous, applied)) = receipt.wait().await?;
-            if applied? {
-                return Ok::<(), anyhow::Error>(());
-            }
-            pending = previous;
-        }
-    })
-    .await??;
+    apply(&engine, &commands, old, edited, true).await?;
     viewer
         .wait_for(
             |e| matches!(e, BotEvent::Figure(FigurePacket::DialogClosed)),
@@ -478,6 +463,14 @@ async fn live_captions_keep_figure_ids_and_close_the_previous_dialogue() -> Resu
     let current = dialogue(&mut visitor).await?;
     assert_eq!(current.title, "Conductor");
     assert_eq!(current.text, "Tickets please!");
+
+    // Another text changes. Nobody talks to somebody else because of it.
+    let mut again = snapshot(ReleaseId::generate());
+    again.cast = Cast::prepare([(npc, &speaker)], [(sign, &board("Track 2")?)])?;
+    apply(&engine, &commands, next, again, false).await?;
+    assert_eq!(pair(&mut visitor, "Conductor", "Track 2").await?, ids);
+    visitor.answer_dialog(&current.buttons[0].1).await?;
+    assert_eq!(dialogue(&mut visitor).await?.text, "Step on the plate.");
     viewer.disconnect().await?;
     visitor.disconnect().await?;
     engine.shutdown().await?;
@@ -627,6 +620,63 @@ async fn only_a_figure_in_reach_and_the_own_open_dialogue_take_a_click() -> Resu
 
     viewer.disconnect().await?;
     other.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn destination_sign_follows_the_route_and_never_treats_stale_counts_as_zero() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let engine = engine(&dir.path().join("engine")).await?;
+    let [x, y, z] = start_point(&engine).await?;
+    let template = TemplateId::generate();
+    let network = ContentId::generate();
+    let group = atoll_types::GroupId::generate();
+    let sign: Hologram = serde_json::from_value(json!({
+        "locales": {"network_default":"en","required":[]},
+        "lines": [{"translations":{}, "packaged":"Inside: <destination_online:int>"}],
+        "destination": {"network":network,"route":"game",
+            "empty":{"translations":{},"packaged":"No players yet"}},
+        "placements":[{"place":{"kind":"template","template":template},"position":[x,y,z+2.]}]
+    }))?;
+    let boards = BTreeMap::from([(ContentId::generate(), sign)]);
+    let (cast, events) = Cast::of(&engine, template, BTreeMap::new(), boards)?;
+    let link = (atoll_types::InstanceId::generate(), 1);
+    let mut state = state(Content::default());
+    state.content.settings.insert(
+        network,
+        serde_json::from_value(json!({"routes":{"game":group}}))?,
+    );
+    state.network = Network::open(dir.path(), link)?;
+    state.cast = cast;
+    super::answer(dir.path(), Timestamp::now(), link, 5, &[])?;
+    let path = dir.path().join(atoll_control::LIVE_FILE);
+    let mut file: atoll_control::LiveFile = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let _commands = start(&engine, state, None, Some(events), None);
+    let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
+    let mut sign_id = None;
+    for (count, stale, expected) in [
+        (0, false, "No players yet"),
+        (2, false, "Inside: 2"),
+        (0, true, "Inside: –"),
+    ] {
+        file.at = Timestamp::now()
+            .checked_sub(Duration::from_secs(if stale { 60 } else { 0 }))
+            .context("time")?;
+        file.values.destination_online.insert(group, count);
+        let next = dir.path().join("next");
+        std::fs::write(&next, serde_json::to_vec(&file)?)?;
+        std::fs::rename(next, &path)?;
+        let event = bot.wait_for(
+            |e| matches!(e, BotEvent::Figure(FigurePacket::Data { data, .. }) if data.text.as_deref() == Some(expected)),
+            WAIT,
+        ).await.with_context(|| format!("waiting for sign {expected}"))?;
+        let BotEvent::Figure(FigurePacket::Data { entity, .. }) = event else {
+            unreachable!()
+        };
+        assert_eq!(*sign_id.get_or_insert(entity), entity);
+    }
+    bot.disconnect().await?;
     engine.shutdown().await?;
     Ok(())
 }

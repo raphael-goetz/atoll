@@ -67,6 +67,8 @@ network and credential. The grant limits search, entry and manifest reads to
 its active environment, allowed namespaces, schemas, fields and artifacts.
 Text and reference filters run after projection. Hidden dependencies remove
 their referrers. Raw history, schema and draft reads and writes fail closed.
+So do the operations about the asset library, packs, items, blocks, HUDs and
+games, because their answers describe whole files and entries.
 Revoke the old grant and credential when narrowing access. A distribution
 grant alone does not revoke previous management rights or plan access.
 
@@ -77,12 +79,13 @@ entry then needs no setup step. In another network a staff member plans and
 applies `kraken.schema.install_builtins` with `{}` once.
 
 Two types need more than an entry. A map comes from a published world through
-`Kraken::import_map`, never from a draft, and a game needs such a map. The
-routes and events of the network settings need the trusted server groups of a
-catalog. The built-in catalog has none, so there only flags and maintenance
-can be used. A Rust host sets these groups, more bindings and more actions in
-its own [catalog](kraken-gameplay.md) and calls `Kraken::register_builtins`
-instead of the operation.
+`Kraken::import_map`, never from a draft, and a game needs such a map. A
+route in the network settings can name any group in a draft. The review
+request refuses one that does not exist, if the draft adds or changes that
+route. A
+Rust host can allow only certain groups and set more bindings and more
+actions in its own [catalog](kraken-gameplay.md), and it then calls
+`Kraken::register_builtins` instead of the operation.
 
 ## Environments
 
@@ -109,6 +112,7 @@ promotion or restore, and without a restart:
 - the server list shows the `atoll.server_list` entry, or the `atoll.motd`
   entry without one. With several entries of one type the first key counts.
   A server list ping carries no language, so the `network_default` of the entry applies.
+  An empty `version` leaves the game version of the proxy.
   An icon must be a registered asset and a PNG of 64 × 64 pixels. The whole
   answer has room for 32,767 bytes, so keep the icon below 10 KiB. One that
   does not fit is left out, and the proxy log names the content release.
@@ -210,7 +214,14 @@ does not migrate existing entries or move an environment head.
    `bindings`, for example `{"player":"Sailor"}`. Validate with
    `kraken_draft_validate` and submit with `kraken_review_request`. Both
    accept `draft_id` and `expected`. Submission freezes the revision graph,
-   target, settings, generation, artifacts and candidate digest.
+   target, settings, generation, artifacts and candidate digest. Both compile
+   the resource pack of everything the release would hold and refuse a
+   missing file, bone or clip. The error names the entry, the field and the
+   file. The plan of the submission also names each entry that the draft uses
+   but does not hold, if the release under the draft has another version of
+   it or none. The checks and the plan of the publication say the same, and all
+   three list the files of the asset library that have other contents than in
+   the running release.
 
 ## Review and release
 
@@ -233,7 +244,9 @@ against the current schema. History advances by one revision.
 
 To transfer the same snapshot use `release.promote` with `release_id` and
 `environment`. Applying it opens a submitted promotion draft. Review and
-publish it under the destination policy. Both a production promotion and
+publish it under the destination policy. A promotion that would take an entry
+back to an earlier schema version than the destination has is refused, like a
+restore. Both a production promotion and
 production publication require a human with `ops.production` to confirm
 the exact plan digest in a trusted session. The default production review
 policy additionally requires an independent content reviewer.
