@@ -1932,7 +1932,7 @@ mod tests {
             true,
         )
         .await?;
-        let second = turn(&mut bot, first, 8, "Previous Page").await?;
+        let second = turn(&mut bot, first, 8, "Previous Page (1/2)").await?;
         turn(&mut bot, second, 0, "Shop").await?;
         // Its own text changed.
         apply(
