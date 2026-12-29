@@ -2,6 +2,7 @@
 //! Every view starts as an ordinary image and can fall back independently.
 
 mod audio;
+mod bots;
 mod controls;
 mod paint;
 mod scroll;
@@ -233,7 +234,10 @@ impl Player {
                     // On a phone the game controls and the canvas can be a
                     // screen apart. An explicit edit gets one silent step,
                     // never a running match below the fold.
-                    let edit = !v.stage && v.subject.name() == "arena" && !v.commands.is_empty();
+                    let edit = !v.stage
+                        && v.subject.name() == "arena"
+                        && (!v.commands.is_empty()
+                            || self.controls.trial.pending() && !v.visible());
                     (i, if edit { 1.0 } else { v.ratio }, v.priority())
                 }),
         );

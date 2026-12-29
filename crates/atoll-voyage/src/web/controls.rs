@@ -21,6 +21,7 @@ struct Destination {
 #[derive(Default)]
 pub(super) struct Controls {
     pub debug: bool,
+    pub trial: super::bots::Trial,
     destinations: Vec<Destination>,
     swatches: Vec<(String, i32, Element)>,
     buttons: Vec<(usize, Element)>,
@@ -32,6 +33,9 @@ pub(super) struct Controls {
 impl Controls {
     pub(super) fn deliver(&mut self, view: &View, index: usize, out: &Out) -> Result<()> {
         for &(key, ref text) in &out.messages {
+            if SCENES[index] == "arena" && key == "checks" {
+                self.trial.update(text);
+            }
             if SCENES[index] == "workshop" {
                 if matches!(key, "colour" | "preset")
                     && let Ok(value) = text.parse::<i32>()
@@ -141,6 +145,7 @@ pub(super) fn install(host: &Rc<Host>) -> Result<()> {
             Ok(())
         })?;
     }
+    host.player.borrow_mut().controls.trial = super::bots::Trial::install(&root)?;
     each(&root, "[data-say]", |el| say(host, el))?;
     each(&root, "[data-sound],[data-pause]", |el| {
         let button = el.clone();
@@ -219,6 +224,9 @@ fn say(host: &Rc<Host>, el: Element) -> Result<()> {
         } else {
             n
         };
+        if SCENES[i] == "arena" && key == "update" {
+            p.controls.trial.start();
+        }
         p.say(i, &key, value);
         Ok(())
     })
