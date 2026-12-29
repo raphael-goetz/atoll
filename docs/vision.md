@@ -4,20 +4,9 @@
 
 Atoll is a free, Rust-only game maker for Minecraft Java Edition. A small team should be able to run a lobby and several games on one inexpensive machine. When it fills up, they should know what ran out and what another node would buy them.
 
-## Why a good network can close
+## What an empty server costs
 
-A well-loved community network closed because hosting became too expensive. Bills can stay high between busy evenings. Each Paper server running in its own Java Virtual Machine (JVM) needs room for its heap and other memory. Spare servers multiply that cost across game modes. Kubernetes must fit those reservations even when servers sit empty.
-
-The [Atoll cloud study](#evidence) compared **resource requests** for a previous network. The first two rows show the same ten groups, first as configured and then sized by autoscaling policy. Count only one of those rows.
-
-| What the scheduler has to fit | CPU units | Memory |
-|---|---:|---:|
-| 28 explicitly configured game replicas | 58.5 | 322 GiB |
-| 35 game replicas at the estimated autoscaling minimum | 77 | 402 GiB |
-| Three proxies with waiting rooms | 12.75 | 48.75 GiB |
-| Two replicated databases and a search cluster | 48 | 192 GiB |
-
-The estimated minimum uses declared capacity per replica. It brings the total to **642.75 GiB** before messaging, monitoring and cluster overhead. Live player counts, measured usage and invoices were **not found**. This network ran its data services in the cluster. Choosing managed databases or search would add separate service charges.
+Imagine a network with one lobby, four game servers, one survival server and 200 players at peak. On a quiet morning only a few people visit survival. If the team keeps every game ready, it still pays for enough capacity to run all six servers. Even empty worlds can take memory and CPU time.
 
 Atoll aims to cut those costs by removing unused simulation, sharing processes across matches and embedding storage. Stopping an empty process frees capacity. The bill drops when the team can rent a smaller machine or give one up.
 
@@ -83,12 +72,12 @@ For the proposed test to pass, all three steady runs must meet the active-play a
 3. **Find the limit.** Separately, stop a replica and record fallback, replacement time and affected sessions. Raise load until a target fails. Report sustainable concurrency and the first bottleneck.
 4. **Make the comparison repeatable.** Publish builds, machine specifications, maps, view and simulation distances, bot scripts, replica and match counts, and per-run measurements. Replay equivalent work on unmodified Pumpkin and a JVM baseline. Describe feature gaps. Price each at the smallest tested size that passes. Date the prices, list exclusions and show monthly cost and cost per connected player-hour as demand varies.
 
-Ten groups test the range of workloads. Separately, recompute the [35-process planning model](requirements/cloud.md#cl-051-planning-fixture) with three entry hosts. Its provisional resource budgets put the previous design at about **€2,605/month** and Atoll at **€1,120/month**. Keep these projections separate from measured usage, reserved capacity and the one-VPS result.
+The separate [planning example](requirements/cloud.md#cl-051-planning-fixture) uses the six fictional servers above. It shows when a smaller resource budget changes the monthly bill. It makes no prediction about how many people a machine can serve.
 
 ## Evidence
 
 - [`docs/ROADMAP.md`](ROADMAP.md) defines the demo (20), benchmarks (29–30, 50), sanction timing (82) and acceptance (93, 98–100).
 - [`docs/architecture/crate-map.md`](architecture/crate-map.md) defines the runtime boundaries, shared operations, Rust stack and default deployment. [`Pumpkin-MC/Pumpkin/assets/game_version.json`](../vendor/pumpkin/assets/game_version.json) records the pinned protocol, world and pack versions.
 - [`docs/requirements/README.md`](requirements/README.md) maps each step to its checks, including PL-001–008 for local operation, AI-009–015 for approvals and MD-011 for live bans.
-- [`docs/requirements/cloud.md`](requirements/cloud.md) CL-041 and CL-047–051 cover recovery, idle memory, cost and scale. The table above breaks out anonymized aggregates from the Atoll cloud study, sections 2.2–2.3. CL-051 also includes messaging and other services.
+- [`docs/requirements/cloud.md`](requirements/cloud.md) CL-041 and CL-047–051 cover recovery, idle memory, cost and scale.
 - [`docs/requirements/runtime.md`](requirements/runtime.md) RT-027 and RT-040–044 define reset and tick benchmarks. The VPS price ceiling, load mix and run protocol above are proposals for step 99.
