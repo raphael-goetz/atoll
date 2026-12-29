@@ -194,7 +194,9 @@ pub(super) const CSS: &str = r#"
   .prose ol>li { padding-left:36px }
   .prose ol>li>.terminal { margin-left:-36px }
   .site .prose .ui-pane-bar { flex-wrap:wrap; padding:8px 12px }
-  .site .prose [data-copy] { min-height:44px }
+  .site .prose [data-copy] { min-height:44px; margin-left:auto }
+  .prose [data-copy-status]:empty { display:none }
+  .prose [data-copy-status] { order:1; flex-basis:100%; margin-left:0 }
   .doc-search kbd { display:none }
   [data-found] { width:100% }
 }
