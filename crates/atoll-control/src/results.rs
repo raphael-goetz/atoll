@@ -470,6 +470,7 @@ impl Change for ReportResults {
                 (self.network_id, instance, generation, record.match_id),
                 self.node_id,
                 &record,
+                now,
             )?;
             if !pinned(store, pin, &record)? {
                 return Err(invalid(
