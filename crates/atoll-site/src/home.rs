@@ -40,7 +40,7 @@ pub(crate) fn home(publish: Option<&Publish>, single: bool) -> Element {
         a { class: "ui-skip", href: "#main", "Skip to content" }
         {header(repo)}
         main { id: "main", tabindex: "-1", class: "voyage",
-            {title(publish)}
+            {title(publish, single)}
             {raise()}
             {controls::arena()}
             {controls::workshop()}
@@ -81,7 +81,7 @@ fn header(repo: &str) -> Element {
     }
 }
 
-fn title(publish: Option<&Publish>) -> Element {
+fn title(publish: Option<&Publish>, single: bool) -> Element {
     let invite = publish.and_then(|config| config.join.as_ref());
     rsx! {
         section { class: "opening", id: "title", aria_labelledby: "title-heading",
@@ -103,21 +103,60 @@ fn title(publish: Option<&Publish>) -> Element {
                     }
                 }
             }
-            {stage()}
+            {stage(single)}
         }
     }
 }
 
-fn stage() -> Element {
+/// HTML picks the first matching crop. Match both the renderer's pixel
+/// scale and the height breakpoints in the opening, largest first.
+fn panorama() -> Element {
+    let heights = [
+        (1020, 190),
+        (900, 160),
+        (850, 150),
+        (780, 140),
+        (710, 120),
+        (0, 100),
+    ];
+    let widths = [
+        (2240, 854),
+        (1680, 640),
+        (1360, 480),
+        (1152, 427),
+        (769, 342),
+    ];
+    rsx! {
+        source { "media": "(min-width:3200px)", "srcset": "voyage/title-960x143.png" }
+        source { "media": "(min-width:2561px)", "srcset": "voyage/title-640x143.png" }
+        for (min_w, w) in widths {
+            for (min_h, h) in heights {
+                source { "media": "(min-width:{min_w}px) and (min-height:{min_h}px)", "srcset": "voyage/title-{w}x{h}.png" }
+            }
+        }
+        source { "media": "(min-width:580px) and (min-height:960px)", "srcset": "voyage/title-384x240.png" }
+        source { "media": "(min-width:580px)", "srcset": "voyage/title-384x150.png" }
+        source { "media": "(min-width:358px) and (min-height:800px)", "srcset": "voyage/title-195x180.png" }
+        source { "media": "(min-width:358px)", "srcset": "voyage/title-195x150.png" }
+        source { "media": "(max-width:357px)", "srcset": "voyage/title-160x150.png" }
+    }
+}
+
+fn stage(single: bool) -> Element {
     rsx! {
         div { class: "stage", "data-stage-group": "", "data-now": "title",
             div { class: "view hero", "data-view": "title", "data-stage": "", "data-side": "middle", "data-at": "play",
-                    for (name, _, _, _) in STAGE {
-                        img { class: "still", "data-picture": name, src: "voyage/{name}-hero.png",
-                            width: "400", height: "190", alt: "", aria_hidden: "true",
-                            loading: if name == "title" { "eager" } else { "lazy" },
-                        }
+                picture {
+                    if !single { {panorama()} }
+                    img { class: "still", "data-picture": "title", src: "voyage/title-hero.png",
+                        width: "400", height: "190", alt: "", aria_hidden: "true", loading: "eager",
                     }
+                }
+                for (name, _, _, _) in STAGE.into_iter().skip(1) {
+                    img { class: "still", "data-picture": name, src: "voyage/{name}-hero.png",
+                        width: "400", height: "190", alt: "", aria_hidden: "true", loading: "lazy",
+                    }
+                }
             }
             div { class: "playback",
                 button { class: "live pause ui-btn", "data-square": "true", "data-size": "lg", "data-variant": "secondary", "data-pause": "", aria_pressed: "false",
@@ -190,7 +229,6 @@ fn view(name: &str, shape: &str, progress: &str) -> Element {
             {match name {
                 "arena" => figure("runner-red"),
                 "workshop" => figure("painter"),
-                "tern" => figure("tern-perch"),
                 _ => rsx! {},
             }}
             div { class: "view {shape}", "data-view": name, "data-side": "middle", "data-at": progress,
@@ -215,6 +253,23 @@ fn figure(name: &str) -> Element {
     }
 }
 
+/// Both command examples use the same pane. Only the complete setup
+/// sequence offers Copy, with feedback next to the button that invoked it.
+fn terminal_header(copy: Option<&str>) -> Element {
+    rsx! {
+        div { class: "ui-pane-bar",
+            Icon { glyph: Glyph::Terminal, size: 20 }
+            span { "Terminal" }
+            if let Some(id) = copy {
+                span { "data-copy-status": "", role: "status", aria_atomic: "true" }
+                button { class: "tool ui-btn", "data-variant": "secondary", "data-copy": id, aria_describedby: id,
+                    Icon { glyph: Glyph::Copy, size: 20 } "Copy"
+                }
+            }
+        }
+    }
+}
+
 fn raise() -> Element {
     let services = [
         (
@@ -234,7 +289,7 @@ fn raise() -> Element {
                         lead: "The proxy, lobby and Studio start together. No Java, database or containers to set up on the server."
                     }
                     div { class: "ui-bento-card terminal",
-                        div { class: "bar", Icon { glyph: Glyph::Terminal, size: 20 } "Terminal" }
+                        {terminal_header(None)}
                         pre {
                             span { aria_hidden: "true", "$ " }
                             code { "./atoll up" }

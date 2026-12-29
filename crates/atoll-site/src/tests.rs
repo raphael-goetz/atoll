@@ -77,8 +77,18 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert!(home.contains("Preview. Not published."));
     assert!(home.contains(page::REPOSITORY) && home.contains("Get the code"));
     assert!(home.contains("href=\"#chart\"") && home.contains("Works today"));
-    assert_eq!(home.matches("<section").count(), 12);
-    assert_eq!(home.matches("<details").count(), 11);
+    assert_eq!(home.matches("<section").count(), 13);
+    assert_eq!(home.matches("<details").count(), 12);
+    assert!(home.contains("Coming next") && home.contains("Can I use Paper plugins?"));
+    for (number, title) in [
+        (8, "Ready-made downloads"),
+        (7, "The Nether and the End"),
+        (9, "Ban appeals on the web"),
+    ] {
+        let marker = format!("data-say=\"chart:look={number}\"");
+        let (_, button) = home.split_once(&marker).unwrap();
+        assert!(button.split_once("</button>").unwrap().0.contains(title));
+    }
     assert!(home.contains("Start another game") && home.contains("Stop Ring"));
     assert!(home.contains("Back up now") && home.contains("Backup complete."));
     assert!(home.contains(PUMPKIN) && home.contains("Nether") && home.contains("End"));
@@ -245,12 +255,12 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
             || [PUMPKIN, page::REPOSITORY].contains(&href))
     );
     assert_eq!(html.matches("data:image/svg+xml;base64,").count(), 1);
-    // Six choices, eight supporting scenes, six figures and the footer still.
+    // Six choices, eight supporting scenes, five figures and the footer still.
     assert_eq!(
         attributes(&html, "src=\"")
             .filter(|src| src.starts_with("data:image/png;base64,"))
             .count(),
-        6 + 8 + 6 + 1
+        6 + 8 + 5 + 1
     );
     assert_eq!(html.matches("data:image/webp;base64,").count(), 1);
     assert!(attributes(&html, "src=\"").all(|src| src.starts_with("data:image/")));
@@ -776,6 +786,66 @@ fn the_rendered_site_is_audited_before_it_can_be_installed() -> Result<()> {
         assert!(all.contains(problem), "{problem}: {all}");
     }
     Ok(())
+}
+
+#[test]
+fn sections_share_the_same_vertical_insets_on_every_screen() {
+    let screen = crate::style::CSS.split("@media print").next().unwrap();
+    let mut insets = Vec::new();
+    for rule in screen.split('}') {
+        let Some((selector, declarations)) = rule.rsplit_once('{') else {
+            continue;
+        };
+        let selector = selector.trim();
+        if declarations.contains("--section-space:") {
+            assert!(selector.ends_with(".site"), "{selector}");
+        }
+        let section = selector.ends_with(".ui-section")
+            || selector.ends_with(":is(.ui-section,.wrap)")
+            || [
+                "raise",
+                "arena",
+                "workshop",
+                "studio",
+                "map",
+                "tern",
+                "deep",
+                "chart",
+                "build",
+                "questions",
+            ]
+            .iter()
+            .any(|id| selector.ends_with(&format!("#{id}")));
+        if section {
+            insets.extend(
+                declarations
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|s| s.starts_with("padding")),
+            );
+        }
+    }
+    assert_eq!(insets, ["padding-block:var(--section-space)"]);
+}
+
+#[test]
+fn budget_counts_the_largest_crop_once_and_skips_lazy_alternatives() {
+    let html = br#"<picture><source srcset="a"><source srcset="b"><source srcset="c"><img src="d"></picture>
+        <picture><source srcset="e"><img src="f" loading="lazy"></picture><img src="g">"#;
+    let mut files = export::Files::from([("index.html".into(), html.to_vec())]);
+    for (name, bytes) in [
+        ("a", 9),
+        ("b", 18),
+        ("c", 2),
+        ("d", 3),
+        ("e", 27),
+        ("f", 4),
+        ("g", 5),
+    ] {
+        files.insert(name.into(), vec![0; bytes]);
+    }
+    assert_eq!(audit::weight(&files, false), html.len() + 18 + 5);
+    assert_eq!(audit::weight(&files, true), html.len() + 18 + 27 + 5);
 }
 
 #[test]

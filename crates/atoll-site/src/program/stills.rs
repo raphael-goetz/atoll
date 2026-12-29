@@ -13,11 +13,32 @@ use crate::export::Files;
 const LIMIT: usize = 60_000;
 const SIZES: [(&str, i32, i32); 3] = [("hero", 400, 190), ("half", 200, 150), ("small", 130, 110)];
 
+/// A responsive title starts at the same camera and instant as the live
+/// scene. Keep the existing calm artwork for the standalone illustrations.
+fn crops(name: &str) -> impl Iterator<Item = (String, i32, i32, bool)> {
+    let ordinary = SIZES.map(|(shape, w, h)| (shape.to_owned(), w, h, true));
+    let panorama = [342, 427, 480, 640, 854]
+        .into_iter()
+        .flat_map(|w| [100, 120, 140, 150, 160, 190].map(|h| (w, h)))
+        .chain([
+            (160, 150),
+            (195, 150),
+            (195, 180),
+            (384, 150),
+            (384, 240),
+            (640, 143),
+            (960, 143),
+        ])
+        .filter(move |_| name == "title")
+        .map(|(w, h)| (format!("{w}x{h}"), w, h, false));
+    ordinary.into_iter().chain(panorama)
+}
+
 pub(super) fn render() -> Result<Files> {
     let mut files = Files::new();
     let mut screen = Screen::new();
     for name in SCENES {
-        for (shape, w, h) in SIZES {
+        for (shape, w, h, calm) in crops(name) {
             let path = format!("voyage/{name}-{shape}.png");
             let side = Side::Middle;
             let mut scene = scene(name).context("unknown voyage scene")?;
@@ -25,7 +46,7 @@ pub(super) fn render() -> Result<Files> {
             let input = Input {
                 at: 0.5,
                 side,
-                calm: true,
+                calm,
                 ..Input::default()
             };
             scene.step(&input, &mut Out::default());
@@ -162,11 +183,11 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
-    fn every_framed_scene_decodes_as_a_small_indexed_image() -> Result<()> {
+    fn every_scene_and_panorama_decodes_as_a_small_indexed_image() -> Result<()> {
         let mut files = Files::new();
         super::super::add(&mut files)?;
         for name in SCENES {
-            for (shape, w, h) in SIZES {
+            for (shape, w, h, _) in crops(name) {
                 let png = &files[&format!("voyage/{name}-{shape}.png")];
                 assert!(png.len() < LIMIT);
                 let mut reader = png::Decoder::new(Cursor::new(png)).read_info()?;

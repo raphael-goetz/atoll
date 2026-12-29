@@ -159,16 +159,23 @@ pub(crate) fn weight(files: &Files, include_lazy: bool) -> usize {
     let mut alternate = None;
     for tag in tags(text(files, "index.html").unwrap_or_default()) {
         if tag.starts_with("source ") {
-            alternate = attr(tag, "srcset");
+            alternate = alternate
+                .into_iter()
+                .chain(attr(tag, "srcset"))
+                .max_by_key(|name| files.get(*name).map(Vec::len));
         }
-        if tag.starts_with("img ") && (include_lazy || attr(tag, "loading") != Some("lazy")) {
+        if tag.starts_with("img ") {
+            let candidate = alternate.take();
+            if !include_lazy && attr(tag, "loading") == Some("lazy") {
+                continue;
+            }
             let image = attr(tag, "src");
-            // A picture selects exactly one resource. Charge the larger of the
-            // two orientations, regardless of which one a visitor sees first.
+            // A picture selects one source. Budget its heaviest possible crop,
+            // including the fallback used by browsers without picture support.
             names.extend(
                 image
                     .into_iter()
-                    .chain(alternate.take())
+                    .chain(candidate)
                     .max_by_key(|name| files.get(*name).map(Vec::len)),
             );
         }
