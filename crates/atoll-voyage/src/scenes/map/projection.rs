@@ -26,8 +26,8 @@ pub(super) fn island(
     let demo = smooth(span(at, 0.54, 0.65)) * smooth(span(at, 0.86, 0.75));
     let slice = orbit.cut.map_or(demo * 0.72, |cut| cut as f32 / 100.);
     let cut = (40. - 32. * slice).round() as u8;
-    let build = super::course(at) / 40.;
-    let built = 40. * build;
+    let built = super::course(at);
+    let build = built / 40.;
     let tint = [BLUE_11, BLUE_16, SKY_4, SKY_6, SKY_9, SKY_10].map(|i| i | GLOW);
     let reveal = (l.colour < 1.).then_some(Reveal {
         origin: LANTERN,
@@ -44,16 +44,20 @@ pub(super) fn island(
         time: l.time,
     };
     let inspect = smooth(span(slice, 0.28, 0.72));
-    let room = (l.table - 7) as f32;
-    let scale = (room / 46.5 * (1. + 0.13 * inspect)).min((w - 6.) / 50.);
+    let room = (l.table - 7).max(1) as f32;
+    let scale = (room / 46.5 * (1. + 0.13 * inspect)).min((w - 6.) / 48.);
     let yaw = 0.47 + (build - 1.) * 0.57 + phase * TAU + orbit.angle;
-    let camera = Camera {
+    let mut camera = Camera {
         target: [24.5, lerp(18.5, 10., inspect), 24.5],
-        centre: [l.x as f32, 4. + room * 0.535 + wave(l.time, 4.6) * 1.25],
+        centre: [l.x as f32, 4. + room * 0.535],
         scale,
         yaw: (yaw * 128.).round() / 128.,
         pitch: 0.35 + inspect * 0.52,
-    };
+    }
+    .framed(model, cut, [4., 5., w - 4., l.table as f32 - 5.]);
+    // Float by whole pixels. A subpixel translation would resample
+    // every face on a stationary island while the visitor reads.
+    camera.centre[1] += (wave(l.time, 4.6) * 1.35).round();
     renderer.draw(f, model, camera, style);
     super::well::assemble(f, l, renderer, built);
     if built >= 33. && cut >= 33 {

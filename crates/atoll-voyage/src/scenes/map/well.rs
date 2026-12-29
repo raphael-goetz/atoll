@@ -27,12 +27,12 @@ const CUBE: [[Ink; 7]; 7] = {
 };
 
 pub(super) fn assemble(f: &mut Frame, l: &Layout, r: &Renderer, built: f32) {
-    if l.at >= 0.36 {
+    if built >= 40. {
         return;
     }
     // Pieces spiral inward along helical paths, coming to rest on
     // progressively smaller rings as the masonry reaches the lantern.
-    let progress = span(l.at, 0.07, 0.36);
+    let progress = built / 40.;
     let lift = smooth(span(l.at, 0., 0.11));
     let tower = smooth(span(built, 21., 29.));
     let t = l.time;
@@ -50,7 +50,7 @@ pub(super) fn assemble(f: &mut Frame, l: &Layout, r: &Renderer, built: f32) {
         let phase = smooth(age) * lift;
         let x = lerp(l.x as f32 + 11. * c, tx as f32, phase).round() as i32;
         let y = lerp(l.table as f32 - 2., ty as f32, phase).round() as i32;
-        if !(0.24..=0.86).contains(&age) || l.at > 0.35 || lift < 0.4 {
+        if !(0.24..=0.86).contains(&age) || l.at > 0.32 || lift < 0.4 {
             f.set(x, y, SKY_10 | GLOW);
         } else if i % 3 == 0 {
             for (j, row) in CUBE.iter().enumerate() {

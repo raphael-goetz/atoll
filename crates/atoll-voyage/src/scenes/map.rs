@@ -50,7 +50,7 @@ struct Layout {
 }
 
 fn course(at: f32) -> f32 {
-    40. * span(at, 0.07, 0.36)
+    40. * span(at, 0.07, 0.34)
 }
 
 impl Layout {
