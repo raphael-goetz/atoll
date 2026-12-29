@@ -31,7 +31,7 @@ pub enum Operation {
     },
     /// Remove the blocks and displays of the selection.
     Clear,
-    /// Clear the selection against the contents of its original copy.
+    /// Clear the original selection against its untransformed world copy.
     Cut(Arc<Clipboard>),
     /// Write a clipboard. The selection does not restrict it; use
     /// [`Mask::Inside`] for that.
@@ -162,7 +162,7 @@ impl Operation {
             }
             Self::Clear => Kind::Clear,
             Self::Cut(source) => {
-                if source.size().map(u64::from) != area.size() {
+                if source.copied_from() != Some(area) {
                     return Err(EditError::Clipboard);
                 }
                 Kind::Cut(source.clone())
@@ -263,11 +263,7 @@ impl Ready {
                 changes.displays = single.into_iter().map(DisplayChange::Removed).collect();
             }
             Kind::Cut(source) => {
-                for display in source.displays() {
-                    let mut old = display.clone();
-                    old.position = std::array::from_fn(|i| {
-                        display.position[i] + f64::from(self.area.min()[i])
-                    });
+                for old in source.originals() {
                     if old.stacked || !self.area.contains_point(old.position) {
                         return Err(EditError::Clipboard);
                     }

@@ -228,6 +228,26 @@ fn cut_leaves_later_contents_and_displays_alone() -> Result {
 }
 
 #[test]
+fn cut_compares_the_exact_display_position_in_the_original_selection() -> Result {
+    let mut grid = Grid::default();
+    // Relative to x = -1 this becomes 1.1, which cannot round-trip to 0.1.
+    let original = display(1, [0.1, 60.5, -0.75], 90.0);
+    grid.add(original.clone());
+    let cut = Operation::Cut(copied(&grid, [0; 3])?);
+    let other = scene_box().moved([1, 0, 0]).ok_or("invalid selection")?;
+    assert!(matches!(
+        prepare(&grid, &plan(other, cut.clone())),
+        Err(EditError::Clipboard)
+    ));
+    let edit = prepare(&grid, &plan(scene_box(), cut))?;
+    let [DisplayChange::Removed(removed)] = edit.changes().displays.as_slice() else {
+        return Err("expected one display removal".into());
+    };
+    assert!(same_display(&original, removed));
+    Ok(())
+}
+
+#[test]
 fn cut_and_paste_move_blocks_contents_and_displays() -> Result {
     let mut grid = scene();
     let clipboard = copied(&grid, [-1, 60, -2])?;
