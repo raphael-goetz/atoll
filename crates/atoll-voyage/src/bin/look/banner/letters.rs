@@ -1,29 +1,21 @@
-//! Each bit of a Tide glyph becomes one block of pale island limestone.
-use super::{BASE, PERIOD};
-use atoll_tide::{Font, Frame, Ink, ease::wave, ink::*};
+//! Each bit of a Tide glyph becomes one block of pale limestone.
+use super::PERIOD;
+use atoll_tide::{Font, Frame, GLOW, Ink, ease::wave, ink::*};
 use atoll_voyage::world::blocks;
 
-const TOP: i32 = BASE - 80;
-
-pub(super) struct Word {
-    word: Frame,
-    left: i32,
-    spacing: i32,
-    seat: Frame,
-}
+const TOP: i32 = 8;
+const HOOK: i32 = 99;
+pub(super) struct Word(Frame);
 
 impl Word {
-    pub(super) fn new(social: bool) -> Self {
-        let left = if social { 132 } else { 116 };
-        let spacing = if social { 1 } else { 2 };
-        // The compact card keeps one tile between letters. The wider banner
-        // opens that gap to two, including the space for the extrusion.
+    pub(super) fn new() -> Self {
+        let spacing = 2;
         let mut mask = Frame::new(31, 10);
         let mut pen = 0;
         for ch in ["A", "t", "o", "l", "l"] {
             pen += mask.text(Font::Big, pen, 0, ch, WHITE_1) + spacing;
         }
-        let mut word = Frame::new(260, 90);
+        let mut word = Frame::new(260, 96);
         // A stepped extrusion, one hard shadow down and to the right.
         // Work from the back so an inner corner never cuts its neighbour.
         for depth in (0..=6).rev() {
@@ -33,7 +25,7 @@ impl Word {
                         continue;
                     }
                     let px = x * 8 + 3 + depth;
-                    let py = y * 8 + 3 + depth * 2 / 3;
+                    let py = y * 8 + TOP + depth * 2 / 3;
                     if depth == 6 || depth == 0 {
                         word.rect(px - 1, py - 1, 10, 10, INDIGO_1);
                     }
@@ -84,63 +76,71 @@ impl Word {
                 } else {
                     limestone(&face, x, y, ink)
                 };
-                word.set(x + 3, y + 3, colour);
+                word.set(x + 3, y + TOP, colour);
             }
         }
-        Self {
-            word,
-            left,
-            spacing,
-            seat: Frame::new(40, 40),
-        }
+        word.line(HOOK, TOP + 40, HOOK, TOP + 46, VIOLET_6);
+        blocks::build(
+            &mut word,
+            &["n"],
+            HOOK - 4,
+            TOP + 54,
+            8,
+            &blocks::Look::default(),
+        );
+        Self(word)
     }
 
-    pub(super) fn draw(&mut self, f: &mut Frame, t: f32) {
-        let Self {
-            ref word,
-            left,
-            spacing,
-            ref mut seat,
-        } = *self;
-        for y in 0..83 {
-            for x in 0..word.w() {
-                let ink = word.get(x, y);
-                if ink != 0 {
-                    f.set(left + x - 3, TOP + y - 3, ink);
+    pub(super) fn draw(&self, t: f32, mut put: impl FnMut(usize, usize, [u8; 4])) {
+        let mut f = self.0.clone();
+        for (x, y) in [
+            (12, 8),
+            (31, 0),
+            (78, 8),
+            (136, 24),
+            (153, 24),
+            (197, 0),
+            (232, 0),
+        ] {
+            let gust = wave(t - x as f32 * 0.006, PERIOD / 2.);
+            let tip = (gust * 1.4).round() as i32;
+            f.rect(x, TOP + y - 2, 2, 2, LEAF_6);
+            f.rect(x + 2, TOP + y - 3, 2, 3, LEAF_7);
+            f.rect(x + 2 + tip, TOP + y - 5, 2, 2, LEAF_8);
+            f.rect(x + 5, TOP + y - 2, 1, 2, LEAF_4);
+        }
+        let flicker = wave(t, PERIOD / 7.) * 0.12 + wave(t, PERIOD / 13.) * 0.07;
+        let sweep = (t - 1.1) * 84. - 30.;
+        for y in 0..f.h() {
+            for x in 0..f.w() {
+                let ink = f.get(x, y);
+                if ink == 0 {
+                    continue;
                 }
+                let mut rgb = RGB[usize::from(ink & !GLOW)];
+                let distance = (x - HOOK).abs() + (y - TOP - 50).abs();
+                if distance < 24 {
+                    let power = ((24 - distance) as f32 * (0.8 + flicker) / 4.).round() as u8;
+                    rgb = mix(rgb, [255, 180, 56], power, 8);
+                }
+                let offset = (x as f32 + y as f32 * 0.4 - sweep).abs();
+                if offset < 22. && ink != INDIGO_1 {
+                    rgb = mix(rgb, [255, 255, 245], (4. - offset / 5.5).ceil() as u8, 14);
+                }
+                put(x as usize, y as usize, [rgb[0], rgb[1], rgb[2], 255]);
             }
         }
-        super::water::mirror(f, word, left - 3, BASE, t);
-        let green = blocks::Look::default();
-        let o = left + (11 + 2 * spacing) * 8;
-        let first_l = left + (17 + 3 * spacing) * 8;
-        blocks::build(f, &["*"], first_l + 3, TOP, 8, &green);
-        blocks::build(f, &["V"], first_l - 3, TOP + 9, 8, &green);
-        blocks::build(f, &["V"], o + 36, TOP + 33, 8, &green);
-        blocks::build(f, &["*"], o + 27, TOP + 24, 8, &green);
-        for (x, y) in [(left + 8, TOP + 8), (o + 12, TOP + 24), (first_l + 11, TOP)] {
-            f.rect(x, y - 2, 2, 2, LEAF_6);
-            f.rect(x + 2, y - 4, 2, 4, LEAF_7);
-            f.rect(x + 5, y - 2, 1, 2, LEAF_4);
-        }
-        let hook = left + (10 + spacing) * 8;
-        let swing = (wave(t, PERIOD / 3.) * 1.3).round() as i32;
-        let flame = hook + swing;
-        f.line(hook, TOP + 40, flame, TOP + 46, INDIGO_1);
-        blocks::build(f, &["n"], flame - 4, TOP + 54, 8, &blocks::Look::default());
-        f.lamp(
-            flame,
-            TOP + 50,
-            21,
-            (213. + wave(t, PERIOD / 9.) * 29.) as u8,
-        );
-        super::cast::angler(f, seat, t, left + (21 + 4 * spacing) * 8 - 1, TOP);
-        super::cast::tern(f, t, left + 24, TOP);
     }
 }
 
-// The west edge catches late sun. Shoreward blocks take on progressively
-// more blue from the water, with some neighbouring stones in the same band.
+fn mix(from: [u8; 3], to: [u8; 3], amount: u8, steps: u8) -> [u8; 3] {
+    std::array::from_fn(|i| {
+        ((u16::from(from[i]) * u16::from(steps - amount) + u16::from(to[i]) * u16::from(amount))
+            / u16::from(steps)) as u8
+    })
+}
+
+// Vary the seams in a row of stone. Lower courses pick up violet from the shadow.
 fn limestone(face: &Frame, x: i32, y: i32, ink: Ink) -> Ink {
     let variation = ((x / 8) * 17 + (y / 8) * 3) % 7;
     let height = y + if variation < 2 { 4 } else { 0 };
