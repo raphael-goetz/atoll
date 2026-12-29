@@ -4,7 +4,9 @@ use super::Layout;
 use atoll_tide::{Frame, GLOW, Rng, ease::wave, ink::*};
 
 pub(super) fn draw(f: &mut Frame, l: Layout, t: f32) {
-    let (w, h) = if l.wide {
+    let (w, h) = if l.wide && (l.grid.x < 112 || f.h() < 170) {
+        (64, 48)
+    } else if l.wide {
         (80, 64)
     } else if f.w() >= 180 {
         (48, 48)
@@ -12,14 +14,15 @@ pub(super) fn draw(f: &mut Frame, l: Layout, t: f32) {
         (32, 32)
     };
     let x = if l.wide {
-        f.w() / 16 * 16 - w - 16
+        let edge = (f.w() - 8) / 16 * 16;
+        (edge - w).max(l.grid.right() + 10)
     } else {
         f.w() - w - 3
     };
     let y = if l.stacked {
         l.grid.y - h - 10
     } else if l.wide {
-        l.feet + 1 - 16 * 9
+        l.feet + 1 - h - 80
     } else {
         l.feet + 1 - h - if l.head > 16 { 64 } else { 48 }
     };

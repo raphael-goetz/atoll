@@ -87,6 +87,7 @@ pub(super) struct Editor {
     pub idle: f32,
     history: VecDeque<Picture>,
     last: Option<Cell>,
+    pointer: Option<(i32, i32)>,
     saved: bool,
     drawing: bool,
 }
@@ -107,6 +108,7 @@ impl Editor {
             idle: 0.,
             history: VecDeque::with_capacity(HISTORY),
             last: None,
+            pointer: None,
             saved: false,
             drawing: false,
         };
@@ -154,6 +156,9 @@ impl Editor {
                 if next != Picture::EMPTY {
                     out.tell("held", "The customer holds your drawing");
                 }
+            }
+            if next == Picture::EMPTY {
+                out.tell("held", "The canvas is empty.");
             }
             self.selected = None;
             self.paper = next;
@@ -244,9 +249,15 @@ impl Editor {
 
     pub(super) fn step(&mut self, layout: Layout, input: &Input<'_>, out: &mut Out) {
         if !input.calm {
-            self.idle += input.dt;
+            if !self.demo {
+                self.idle += input.dt;
+            }
             self.colour_age = (self.colour_age + input.dt).min(1.);
         }
+        if input.pointer.is_some() && self.pointer != input.pointer {
+            self.keyboard = false;
+        }
+        self.pointer = input.pointer;
         for &(name, value) in input.said {
             self.control(name, value, out);
         }
@@ -271,6 +282,9 @@ impl Editor {
             if let Some(point) = cell {
                 self.mark(point, out);
             } else {
+                if let (Some(last), Some(pointer)) = (self.last, input.pointer) {
+                    self.mark(layout.stroke_exit(last, pointer), out);
+                }
                 // Leaving the sheet breaks continuity without splitting undo.
                 self.last = None;
             }

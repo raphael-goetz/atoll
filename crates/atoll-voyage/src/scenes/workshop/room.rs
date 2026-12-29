@@ -1,6 +1,6 @@
 //! A wall of violet brick behind the carpenter's oak fittings.
 
-use super::{Layout, Picture, window};
+use super::{Layout, window};
 use crate::world::blocks::{self, Look};
 use atoll_tide::{Frame, GLOW, Ink, Rng, ease::wave, ink::*};
 
@@ -29,7 +29,7 @@ static FINISH: [Ink; 256] = {
     swap
 };
 
-pub(super) fn draw(f: &mut Frame, l: Layout, t: f32, keepsake: &Picture) {
+pub(super) fn draw(f: &mut Frame, l: Layout, t: f32) {
     let look = Look {
         time: t,
         swap: Some(&FINISH),
@@ -88,18 +88,11 @@ pub(super) fn draw(f: &mut Frame, l: Layout, t: f32, keepsake: &Picture) {
         }
     }
     window::draw(f, l, t);
-    if *keepsake != Picture::EMPTY {
-        let (x, y) = if l.wide {
-            ((w / 16 - 2) * 16 - 5, ground - 33)
-        } else if l.stacked {
-            (w / 2, ground - 33)
-        } else {
-            (w - 15, ground - l.head * 2 - 5)
-        };
-        shelf(f, x, y, keepsake);
-    }
-    let lamp_x = if l.wide {
+    let large_lamp = l.wide && l.grid.x - l.frames.right() >= 48;
+    let lamp_x = if large_lamp {
         l.grid.x - 32
+    } else if l.wide {
+        (l.grid.x - 6 + l.frames.right()) / 2
     } else {
         (l.grid.x / 2).max(10)
     };
@@ -110,9 +103,9 @@ pub(super) fn draw(f: &mut Frame, l: Layout, t: f32, keepsake: &Picture) {
     } else {
         (l.frames.bottom() + 16).min(ground - 52)
     };
-    let drift = (wave(t, 4.7) * if l.wide { 4. } else { 1.5 }).round() as i32;
+    let drift = (wave(t, 4.7) * if large_lamp { 4. } else { 1.5 }).round() as i32;
     if lamp_y >= 14 {
-        lamp(f, lamp_x, lamp_y, drift, t, l.wide);
+        lamp(f, lamp_x, lamp_y, drift, t, large_lamp);
     }
     f.lamp(w / 2 + drift, ground, 96, 125);
     f.lamp(l.artist, ground - l.head, 2 * l.head, 148);
@@ -203,20 +196,6 @@ fn lamp(f: &mut Frame, x: i32, y: i32, sway: i32, t: f32, big: bool) {
                     ORANGE_2
                 },
             );
-        }
-    }
-}
-
-fn shelf(f: &mut Frame, cx: i32, y: i32, p: &Picture) {
-    f.rect(cx - 10, y - 2, 21, 3, RED_1);
-    f.rect(cx - 9, y - 3, 19, 2, GOLD_1);
-    let b = p.bounds();
-    for row in b.y..b.bottom() {
-        for col in b.x..b.right() {
-            let c = p.get(col, row);
-            if c != 0 {
-                f.set(cx + col - b.x - b.w / 2, y - 3 + row - b.bottom(), c | GLOW);
-            }
         }
     }
 }

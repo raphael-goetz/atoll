@@ -4,6 +4,7 @@
 mod cast;
 mod easel;
 mod editor;
+mod item;
 mod people;
 mod room;
 mod window;
@@ -72,9 +73,11 @@ impl Layout {
         };
         let cx = grid.x + grid.w / 2;
         let pitch = if wide {
-            (grid.w / 10).clamp(11, 15)
+            ((grid.w + 23) / 13).min(15)
         } else if stacked {
             ((w - 10) / 13).min(13)
+        } else if w < 180 {
+            ((grid.w + 6) / 13).max(4)
         } else {
             ((grid.w + 14) / 13).clamp(5, 10)
         };
@@ -108,7 +111,10 @@ impl Layout {
             (((grid.x - 3) / 2).max(8), w - 13)
         };
         let frames = if wide {
-            Rect::new(((grid.x - 64) / 2 - 36).max(5), (feet - 128).max(8), 72, 48)
+            // Leave a clear bay for the lantern between the rack and easel.
+            let slot = if grid.x < 112 { 20 } else { 24 };
+            let x = ((grid.x - 64 - slot * 3) / 2).max(4);
+            Rect::new(x, (feet - 128).max(18), slot * 3, slot * 2)
         } else {
             let slot = if w >= 180 && grid.y >= 25 { 20 } else { 18 };
             Rect::new(
@@ -154,6 +160,28 @@ impl Layout {
         }
         let size = self.grid.w / 16;
         Some(((x - self.grid.x) / size, (y - self.grid.y) / size))
+    }
+
+    // A fast drag can cross the edge between input samples. Cut the last
+    // segment at the first side it reaches, even on a diagonal.
+    fn stroke_exit(self, (x, y): Cell, pointer: (i32, i32)) -> Cell {
+        let size = (self.grid.w / 16) as f32;
+        let x = x as f32 + 0.5;
+        let y = y as f32 + 0.5;
+        let dx = (pointer.0 as f32 - self.grid.x as f32) / size - x;
+        let dy = (pointer.1 as f32 - self.grid.y as f32) / size - y;
+        let reach = |start: f32, delta: f32| {
+            if delta > 0. {
+                (16. - start) / delta
+            } else if delta < 0. {
+                -start / delta
+            } else {
+                1.
+            }
+        };
+        let t = reach(x, dx).min(reach(y, dy));
+        let end = |v: f32| v.clamp(0., 15.) as i32;
+        (end(x + dx * t), end(y + dy * t))
     }
 
     fn pot_hit(self, input: &Input<'_>) -> Option<usize> {
@@ -239,9 +267,11 @@ impl Scene for Workshop {
         let t = if input.calm { 0. } else { input.time };
         let pause = self.pause(input);
         let l = self.layout;
-        room::draw(frame, l, t, &self.keepsake);
+        room::draw(frame, l, t);
+        let age = if input.calm { 3. } else { self.arrival };
+        item::shelf(frame, l, &self.keepsake, age);
         easel::draw(frame, l, input, &self.edit);
-        cast::draw(frame, self, input, t, pause);
+        cast::draw(frame, self, age, t, pause);
     }
 
     fn mood(&self, _input: &Input<'_>) -> Mood {
