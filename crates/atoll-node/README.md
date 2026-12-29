@@ -170,6 +170,10 @@ replacing failed children.
   closing the registration listener. Further reports and commands use that
   connection. No credential appears in arguments, environment or files.
   See [the runtime protocol](src/runtime.rs).
+- The monitor offers saved console commands in order. If it cannot read
+  a command, later ones wait until the read succeeds or the file expires.
+  Commands expire 60 seconds after acceptance. A full queue or a failed
+  write can still prevent delivery.
 - Readiness requires authenticated registration, matching capabilities,
   release and limits, at least two completed ticks and a successful TCP
   probe of the assigned Java endpoint. Logs have no effect on readiness.
