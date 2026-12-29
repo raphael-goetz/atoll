@@ -18,6 +18,7 @@ pub(super) struct Cue {
     length: u32,
     level: f32,
     pub(super) pan: f32,
+    pub(super) distant: bool,
 }
 
 impl Cue {
@@ -31,10 +32,23 @@ impl Cue {
     }
 
     pub(super) fn just_started(&self, sound: Sound) -> bool {
-        self.kind == sound && self.age < super::RATE / 40
+        !self.distant && self.kind == sound && self.age < super::RATE / 40
     }
 
-    pub(super) fn new(kind: Sound, mut seed: u32, level: f32, pan: f32, bar: usize) -> Self {
+    pub(super) fn action(kind: Sound, seed: u32, pan: f32, bar: usize) -> Self {
+        let level = match kind {
+            Cheer => 0.055,
+            Lamp => 0.092,
+            _ => 0.075,
+        };
+        Self::new(kind, seed, level, pan, bar, false)
+    }
+
+    pub(super) fn distant(kind: Sound, seed: u32, level: f32, pan: f32) -> Self {
+        Self::new(kind, seed, level, pan, 0, true)
+    }
+
+    fn new(kind: Sound, mut seed: u32, level: f32, pan: f32, bar: usize, distant: bool) -> Self {
         let inversion = seed as usize % 4;
         let pitched =
             |scale: f32| score::ornament(bar, inversion).map(|key| frequency(key) * scale / HZ);
@@ -72,6 +86,7 @@ impl Cue {
             length: (seconds * HZ * (1.0 + 0.042 * noise(&mut seed))) as u32,
             level,
             pan,
+            distant,
         }
     }
 

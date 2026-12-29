@@ -3,13 +3,13 @@
 use super::synth::sine;
 
 #[derive(Default)]
-struct Channel {
+pub(super) struct Channel {
     low: f32,
     dc: f32,
 }
 
 impl Channel {
-    fn output(&mut self, input: f32, submerged: f32) -> f32 {
+    pub(super) fn output(&mut self, input: f32, submerged: f32) -> f32 {
         // Closing the filter before the limiter also darkens the room tail.
         self.low += (0.61 - 0.544 * submerged) * (input - self.low);
         let sample = self.low - self.dc;
@@ -72,7 +72,13 @@ impl Space {
         }
     }
 
-    pub(super) fn process(&mut self, [l, r]: [f32; 2], time: f32, deep: f32) -> [f32; 2] {
+    pub(super) fn process(
+        &mut self,
+        [l, r]: [f32; 2],
+        dry: [f32; 2],
+        time: f32,
+        deep: f32,
+    ) -> [f32; 2] {
         let mono = (l + r) * 0.5;
         let left = self.chorus.tap(731.0 + 92.0 * sine(0.27 * time));
         let right = self.chorus.tap(971.0 + 111.0 * sine(0.31 * time + 0.25));
@@ -84,8 +90,10 @@ impl Space {
         self.room[2].put(left + 0.36 * (a + b - c - d));
         self.room[3].put(right + 0.36 * (a - b - c + d));
         [
-            self.left.output(l + left * 0.21 + (a - c) * 0.14, deep),
-            self.right.output(r + right * 0.21 + (b + d) * 0.14, deep),
+            self.left
+                .output(l + left * 0.21 + (a - c) * 0.14 + dry[0], deep),
+            self.right
+                .output(r + right * 0.21 + (b + d) * 0.14 + dry[1], deep),
         ]
     }
 }

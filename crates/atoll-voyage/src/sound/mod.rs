@@ -149,20 +149,15 @@ impl Player {
         }
         // A strike just before a change will ring mostly over the new chord.
         let bar = ((self.frame + RATE / 5) % TOTAL / BAR) as usize;
-        self.cues.push(Cue::new(sound, self.seed, 0.075, pan, bar));
+        self.cues.push(Cue::action(sound, self.seed, pan, bar));
     }
 
     fn distant(&mut self, sound: Sound, level: f32, pan: f32) {
         if level > 0.0 && self.cues.len() < 8 {
             // Wildlife belongs to the score. A click mustn't alter the next
             // call, or the sound still ringing at the splice of a preview.
-            self.cues.push(Cue::new(
-                sound,
-                19_341 + self.frame,
-                level,
-                pan,
-                (self.frame / BAR) as usize,
-            ));
+            self.cues
+                .push(Cue::distant(sound, 19_341 + self.frame, level, pan));
         }
     }
 
@@ -215,19 +210,31 @@ impl Player {
         let mut stereo = self
             .shore
             .sample(time, [mix[10], mix[11], mix[12], mix[13], mix[14]]);
-        let mut add = |value: f32, pan: f32| {
-            stereo[0] += value * (1.0 - pan * 0.64);
-            stereo[1] += value * (1.0 + pan * 0.64);
+        let add = |out: &mut [f32; 2], value: f32, pan: f32| {
+            out[0] += value * (1.0 - pan * 0.64);
+            out[1] += value * (1.0 + pan * 0.64);
         };
         self.voices.retain_mut(|voice| {
-            add(voice.sample() * mix[channel(voice.part)], voice.pan);
+            add(
+                &mut stereo,
+                voice.sample() * mix[channel(voice.part)],
+                voice.pan,
+            );
             !voice.done()
         });
+        // Only the scenery should echo. A rapid line of painted pixels
+        // mustn't leave a trail in the delay network.
+        let mut actions = [0.0; 2];
         self.cues.retain_mut(|cue| {
-            add(cue.sample(), cue.pan);
+            let out = if cue.distant {
+                &mut stereo
+            } else {
+                &mut actions
+            };
+            add(out, cue.sample(), cue.pan);
             !cue.done()
         });
-        let value = self.space.process(stereo, time, mix[14]);
+        let value = self.space.process(stereo, actions, time, mix[14]);
         self.faders.advance();
         // Keep all ringing notes and delays alive. Hold one sample at the
         // downbeat so a finite capture also joins at exactly equal values.

@@ -34,7 +34,10 @@ fn no_sustained_minor_seconds_even_when_layers_overlap() {
 fn silence_stays_silent_and_master_has_headroom() {
     let mut space = Space::new();
     for frame in 0..RATE {
-        assert_eq!(space.process([0.0; 2], frame as f32 / HZ, 0.0), [0.0; 2]);
+        assert_eq!(
+            space.process([0.0; 2], [0.0; 2], frame as f32 / HZ, 0.0),
+            [0.0; 2]
+        );
     }
     for i in -10_000..=10_000 {
         assert!(space::limit(i as f32 / 100.0).abs() <= 0.9);
@@ -103,7 +106,7 @@ fn every_cue_has_short_distinct_variants_and_soft_edges() {
     for kind in wav::CUES {
         let mut last = Vec::new();
         for seed in 971_331..971_335 {
-            let mut cue = Cue::new(kind, seed, 0.075, 0.0, 0);
+            let mut cue = Cue::action(kind, seed, 0.0, 0);
             let audio: Vec<_> = (0..cue.length()).map(|_| cue.sample()).collect();
             assert!(cue.done());
             assert!(audio.len() < RATE as usize * 4 / 5, "{kind:?}");
@@ -163,6 +166,30 @@ fn interactive_notes_follow_the_bar_across_all_inversions() {
                         "bar {bar}: {key} against {line}"
                     );
                 }
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn action_sounds_leave_no_echo_after_eight_tenths() {
+    let mut music = Player::new("title");
+    let mut busy = Player::new("title");
+    for group in wav::CUES.chunks(8) {
+        for &kind in group {
+            busy.play(kind);
+        }
+        assert_eq!(busy.cues.len(), group.len());
+        for _ in 0..RATE * 4 / 5 {
+            music.sample();
+            let stereo = busy.sample();
+            assert!(stereo.iter().all(|v| v.abs() <= 0.9));
+        }
+        assert!(busy.cues.is_empty());
+        for _ in 0..512 {
+            for (a, b) in music.sample().into_iter().zip(busy.sample()) {
+                assert!((a - b).abs() < 0.000_01);
             }
         }
     }
