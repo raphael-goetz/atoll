@@ -92,6 +92,16 @@ pub(super) struct Voice {
     filter: f32,
 }
 
+// Twelve equal-tempered notes at MIDI octave -1. Scaling by powers of
+// two is exact and avoids shipping an exponential function in the synth.
+fn frequency(pitch: u8) -> f32 {
+    const OCTAVE: [f32; 12] = [
+        8.175_799, 8.661_957, 9.177_024, 9.722_719, 10.300_861, 10.913_383, 11.562_326, 12.249_857,
+        12.978_272, 13.75, 14.567_618, 15.433_853,
+    ];
+    OCTAVE[usize::from(pitch % 12)] * (1_u32 << (pitch / 12)) as f32
+}
+
 impl Voice {
     pub(super) fn new(part: Part, pitch: u8, ticks: u8, weight: f32, pan: f32) -> Self {
         use Part::*;
@@ -111,7 +121,7 @@ impl Voice {
             Rim => (0.097, 0.0015, 0.05, 24.0),
             Brush => (0.05, 0.006, 0.05, 21.0),
         };
-        let hz = 440.0 * ((f32::from(pitch) - 69.0) / 12.0).exp2();
+        let loss = decay / HZ;
         Self {
             part,
             pan,
@@ -120,10 +130,12 @@ impl Voice {
             attack: (attack * HZ).recip(),
             release: (release * HZ).recip(),
             amplitude: weight * level,
-            decay: (-decay / HZ).exp(),
+            // exp(-loss) through second order. Even the rim loses less
+            // than 0.00055 per sample, so the omitted terms are below 3e-11.
+            decay: 1.0 - loss * (1.0 - 0.5 * loss),
             phase: 0.0,
             second: 0.0,
-            delta: hz / HZ,
+            delta: frequency(pitch) / HZ,
             seed: 793_481 + u32::from(pitch) * 7231 + u32::from(ticks),
             filter: 0.0,
         }
@@ -202,5 +214,29 @@ impl Voice {
         self.age += 1;
         self.amplitude *= self.decay;
         value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pitch_table_and_band_limited_edges() {
+        for key in 36..=96 {
+            let ideal = 440.0 * ((f32::from(key) - 69.0) / 12.0).exp2();
+            assert!((frequency(key) / ideal - 1.0).abs() < 0.000_001);
+        }
+        let d = 1.0 / 128.0;
+        for width in [0.32, 0.43, 0.49] {
+            let mut dc = 0.0;
+            for step in 0..128 {
+                dc += pulse(step as f32 * d, d, width);
+            }
+            assert!(dc.abs() < 0.000_1);
+            assert!((pulse(width, d, width) - (1.0 - 2.0 * width)).abs() < 0.000_01);
+        }
+        assert!(triangle(0.5, d) < 1.0);
+        assert_eq!(triangle(0.0, d), -triangle(0.5, d));
     }
 }
