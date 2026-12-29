@@ -263,7 +263,7 @@ impl Renderer {
         // Moon over the viewer's left shoulder. Its angle slides continuously
         // around the tower instead of flipping brightness at cardinal views.
         let planes = [
-            Plane::new(&self.projection, TOP, 3.8),
+            Plane::new(&self.projection, TOP, 4.),
             Plane::new(
                 &self.projection,
                 if s >= 0. { 1 } else { 2 },
@@ -295,7 +295,7 @@ impl Renderer {
                     if fraction <= order(p, surface.size()) {
                         let face = Face {
                             cell: p.map(|a| a as u8),
-                            block: surface.get(p),
+                            block: style.section.unwrap_or_else(|| surface.get(p)),
                             light: 0.,
                             ao: [0; 4],
                         };
@@ -398,7 +398,10 @@ impl Renderer {
                     let top = a + u * (b - a);
                     let bottom = c + u * (d - c);
                     let shade = light - (top + v * (bottom - top));
-                    let level = (shade + f32::from(bayer(x, y)) * (1. / 16.)) as usize;
+                    // Reserve the ordered pattern for transitions between
+                    // shades. Large lit faces should read as solid clusters.
+                    let threshold = (f32::from(bayer(x, y)) - 7.5) * 0.024;
+                    let level = (shade + 0.5 + threshold) as usize;
                     row[i] = ramp[level.min(5)];
                 }
                 u += plane.du[0];
