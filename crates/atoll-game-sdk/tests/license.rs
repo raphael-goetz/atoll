@@ -28,15 +28,59 @@ const PERMISSIVE: [&str; 10] = [
     "Zlib",
 ];
 
-/// Whether an SPDX expression can be satisfied with permissive licenses only:
-/// an `OR` needs one permissive side, an `AND` needs all.
+type Tokens<'a> = std::iter::Peekable<std::str::SplitWhitespace<'a>>;
+
+/// Parse SPDX choices with WITH binding tighter than AND, then OR. Consume
+/// both operands even when the first one decides the result, so malformed
+/// alternatives and unmatched parentheses cannot silently pass.
 fn permissive(expression: &str) -> bool {
-    let normalized = expression.replace('/', " OR ").replace(['(', ')'], " ");
-    normalized.split(" OR ").any(|alternative| {
-        alternative
-            .split(" AND ")
-            .map(|term| term.split_whitespace().collect::<Vec<_>>().join(" "))
-            .all(|term| PERMISSIVE.contains(&term.as_str()))
+    let normalized = expression
+        .replace('/', " OR ") // Cargo's legacy alternative separator
+        .replace('(', " ( ")
+        .replace(')', " ) ");
+    let mut tokens = normalized.split_whitespace().peekable();
+    choice(&mut tokens, 0) == Some(true) && tokens.next().is_none()
+}
+
+fn choice(tokens: &mut Tokens<'_>, depth: u8) -> Option<bool> {
+    let mut allowed = conjunction(tokens, depth)?;
+    while tokens.next_if_eq(&"OR").is_some() {
+        allowed |= conjunction(tokens, depth)?;
+    }
+    Some(allowed)
+}
+
+fn conjunction(tokens: &mut Tokens<'_>, depth: u8) -> Option<bool> {
+    let mut allowed = term(tokens, depth)?;
+    while tokens.next_if_eq(&"AND").is_some() {
+        allowed &= term(tokens, depth)?;
+    }
+    Some(allowed)
+}
+
+fn term(tokens: &mut Tokens<'_>, depth: u8) -> Option<bool> {
+    if tokens.next_if_eq(&"(").is_some() {
+        if depth >= 64 {
+            return None;
+        }
+        let allowed = choice(tokens, depth + 1)?;
+        tokens.next_if_eq(&")")?;
+        return Some(allowed);
+    }
+    let license = identifier(tokens)?;
+    if tokens.next_if_eq(&"WITH").is_some() {
+        let exception = identifier(tokens)?;
+        return Some(PERMISSIVE.contains(&format!("{license} WITH {exception}").as_str()));
+    }
+    Some(PERMISSIVE.contains(&license))
+}
+
+fn identifier<'a>(tokens: &mut Tokens<'a>) -> Option<&'a str> {
+    tokens.next().filter(|id| {
+        !matches!(*id, "WITH" | "AND" | "OR")
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-+:".contains(&c))
     })
 }
 
@@ -47,10 +91,33 @@ fn the_expression_check_rejects_copyleft() {
         "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
     ));
     assert!(permissive("(MIT OR Apache-2.0) AND Unicode-3.0"));
+    assert!(permissive("MIT/Apache-2.0"));
+    assert!(permissive("MIT OR GPL-3.0-only AND LGPL-2.1-only"));
+    assert!(permissive("(GPL-3.0-only OR MIT) AND (ISC OR Zlib)"));
+    assert!(!permissive("(MIT OR Apache-2.0) AND GPL-3.0-only"));
+    assert!(!permissive("MIT AND (GPL-3.0-only OR AGPL-3.0-only)"));
+    assert!(!permissive("Apache-2.0 WITH unknown-exception"));
     assert!(permissive("GPL-3.0-only OR MIT"));
     assert!(!permissive("GPL-3.0-only"));
     assert!(!permissive("MIT AND LGPL-2.1-or-later"));
     assert!(!permissive("AGPL-3.0-only"));
+}
+
+#[test]
+fn malformed_expressions_do_not_gain_a_permissive_option() {
+    for expression in [
+        "",
+        "MIT OR",
+        "MIT OR ()",
+        "MIT AND",
+        "MIT Apache-2.0",
+        "MIT)",
+        "(MIT",
+        "MIT OR AND",
+        "MIT WITH",
+    ] {
+        assert!(!permissive(expression), "{expression}");
+    }
 }
 
 #[test]
