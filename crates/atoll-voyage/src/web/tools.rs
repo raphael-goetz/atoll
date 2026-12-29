@@ -1,5 +1,7 @@
 //! Native page controls that also work when motion is disabled.
 
+mod sections;
+
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{Document, Element, Event, HtmlInputElement, Window};
 
@@ -132,6 +134,7 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
         })
     })?;
     stage_keys(doc, &root)?;
+    sections::install(window, &root)?;
     root.set_attribute("data-tools", "on")
 }
 
@@ -156,33 +159,56 @@ fn stage_keys(doc: &Document, root: &Element) -> Result<()> {
             {
                 return;
             }
-            let Ok(n @ 1..=6) = key.key().parse::<u32>() else {
+            let Some(target) = key.target().and_then(|v| v.dyn_into::<Element>().ok()) else {
                 return;
             };
-            if let Some(target) = key.target().and_then(|v| v.dyn_into::<Element>().ok())
-                && target
-                    .closest("input,textarea,select,[contenteditable],[data-paint]")
-                    .ok()
-                    .flatten()
-                    .is_some()
-            {
-                return;
-            }
-            let rect = stage.get_bounding_client_rect();
-            let visible = rect.bottom().min(f64::from(root.client_height())) - rect.top().max(0.);
-            if rect.height() <= 0. || visible < rect.height() / 3. {
-                return;
-            }
-            let items = if root.has_attribute("data-world") {
+            let items = if root.has_attribute("data-world") && buttons.length() != 0 {
                 &buttons
             } else {
                 &radios
             };
+            let count = items.length();
+            let focus = (0..count).find(|&n| {
+                items
+                    .item(n)
+                    .is_some_and(|item| item.contains(Some(&target)))
+            });
+            let index = match (key.key().as_str(), focus) {
+                ("ArrowLeft" | "ArrowUp", Some(i)) => (i + count - 1) % count,
+                ("ArrowRight" | "ArrowDown", Some(i)) => (i + 1) % count,
+                ("Home", Some(_)) => 0,
+                ("End", Some(_)) => count - 1,
+                (digit, _) => {
+                    let Ok(n @ 1..=6) = digit.parse::<u32>() else {
+                        return;
+                    };
+                    if focus.is_none() {
+                        if target
+                            .closest("input,textarea,select,[contenteditable],[data-paint]")
+                            .ok()
+                            .flatten()
+                            .is_some()
+                        {
+                            return;
+                        }
+                        let rect = stage.get_bounding_client_rect();
+                        let visible =
+                            rect.bottom().min(f64::from(root.client_height())) - rect.top().max(0.);
+                        if rect.height() <= 0. || visible < rect.height() / 3. {
+                            return;
+                        }
+                    }
+                    n - 1
+                }
+            };
             if let Some(item) = items
-                .item(n - 1)
+                .item(index)
                 .and_then(|node| node.dyn_into::<web_sys::HtmlElement>().ok())
             {
                 key.prevent_default();
+                if focus.is_some() {
+                    let _ = item.focus();
+                }
                 item.click();
             }
         });
