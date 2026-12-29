@@ -64,8 +64,10 @@ or that has another type. Correct the settings.
      `"unbound": true` and no `network_id`.
 - Before you give a secret to a server, update the server program that its
   settings name. An older one can refuse to start.
-- Keep the file `secrets.key` with your backup. Without it, nobody can read the
-  secrets.
+- Atoll encrypts `secrets.key` inside the backup along with your game secrets.
+  Never leave a loose copy beside the backup. Keep the separate
+  [recovery key](backups.md) off the host and away from the backup disk.
+  You need it to restore the network.
 
 <a id="players-link-discord-again"></a>
 ### If players linked Discord accounts
