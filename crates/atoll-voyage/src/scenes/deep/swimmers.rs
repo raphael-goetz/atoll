@@ -1,7 +1,11 @@
 //! Swimmers drawn back to front, from three-pixel silhouettes to twelve-pixel divers.
 
 use super::{School, View, light::Pulse, school::Swimmer};
-use atoll_tide::{Frame, GLOW, Ink, ink::*};
+use atoll_tide::{
+    Frame, GLOW, Ink,
+    ease::{smooth, span},
+    ink::*,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Colours {
@@ -137,6 +141,11 @@ fn diver(frame: &mut Frame, s: &Swimmer, i: usize, view: &View, flash: bool) {
     }
 }
 
+// Stagger the highlights so they do not march in sync across the zeros.
+fn sweep(view: &View, i: usize) -> f32 {
+    (view.t * 0.22 + view.at * 0.95 - i as f32 / 57.0).rem_euclid(1.0)
+}
+
 // Little wakes catch light between neighbours in the same lane. They
 // break naturally when a hand separates the swimmers.
 fn wakes(frame: &mut Frame, view: &View, school: &School) {
@@ -182,7 +191,7 @@ fn wakes(frame: &mut Frame, view: &View, school: &School) {
             }
             let (x, y) = a.pixel();
             let (xx, yy) = b.pixel();
-            let ripple = (view.t * 0.26 - i as f32 / 66.0).rem_euclid(1.0);
+            let ripple = sweep(view, i);
             let ink = if ripple < 0.064 { SKY_8 } else { BLUE_17 };
             frame.line(x, y, xx, yy, ink);
         }
@@ -191,13 +200,19 @@ fn wakes(frame: &mut Frame, view: &View, school: &School) {
 
 pub(super) fn draw(frame: &mut Frame, view: &View, school: &School, pulse: &Pulse) {
     wakes(frame, view, school);
+    // Pause the ambient glints while the tap wave is travelling.
+    let focus = smooth(span(view.at, 0.34, 0.49))
+        * smooth(span(view.at, 0.54, 0.505))
+        * smooth(span(pulse.age, 1.08, 1.2));
     for layer in 0..4 {
         for (i, s) in school.swimmers.iter().enumerate() {
             if ((s.depth * 4.0) as usize).min(3) != layer {
                 continue;
             }
             let brightness = pulse.intensity(i);
-            let glint = (view.t * 0.26 - i as f32 / 66.0).rem_euclid(1.0) < 0.035;
+            let ripple = sweep(view, i);
+            let sheen = focus * (1.0 - ((ripple - 0.055) / 0.055).abs()).max(0.0);
+            let glint = ripple < 0.035 || sheen > 0.35;
             let flash = brightness > 0.1;
             let (x, y) = s.p.pixel();
             if s.depth > 0.42 {
@@ -205,10 +220,19 @@ pub(super) fn draw(frame: &mut Frame, view: &View, school: &School, pulse: &Puls
                     x,
                     y,
                     if glint { 9 } else { 6 },
-                    if glint { 105 } else { 28 },
+                    if glint {
+                        105 + (sheen * 90.0) as u8
+                    } else {
+                        28
+                    },
                 );
             }
             diver(frame, s, i, view, flash || glint);
+            if sheen > 0.51 && i.is_multiple_of(5) {
+                let top = y - view.block / 4;
+                frame.rect(x - 1, top, 3, 1, SKY_10 | GLOW);
+                frame.rect(x, top - 1, 1, 3, WHITE_3 | GLOW);
+            }
             if flash {
                 frame.lamp(x, y, 10, (144.0 * brightness) as u8);
                 frame.set(x, y - 2, WHITE_3 | GLOW);
