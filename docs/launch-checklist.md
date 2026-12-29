@@ -50,6 +50,9 @@ has a separate checklist below.
 
 ## Before publishing binaries
 
+- [ ] Resolve every open rights review in the [inventory](../packaging/assets.toml).
+  Run `cargo xtask dist --release` from the exact clean public revision.
+  Never publish a personal `cargo xtask dist` archive or an image made from it.
 - [ ] Pin the Minecraft version metadata and the expected server archive
   size and digest in the [Pumpkin build](../vendor/pumpkin/crates/pumpkin-data/build.rs).
   Check them before extraction. Verify cached files against the pin before

@@ -155,14 +155,21 @@ can count shared pages twice.
 
 ## Build a release archive
 
-From the repository root, run
+For [your own installation](../guide/installation.md#build-an-archive-from-source),
+`cargo xtask dist` accepts local changes and lists open reviews. It builds
+only the platform archive and its checksum. Keep it private, as it includes
+Minecraft data outside Atoll's license. `SOURCE.md` records local changes.
+Use `cargo xtask dist --dry-run` to check the inputs without building archives.
+
+For publication, run this from the repository root.
 
 ```sh
-cargo xtask dist
+cargo xtask dist --release
 ```
 
-Build releases only from the reviewed public revision. The task requires a
-clean Git checkout, checks it again after building and archives the recorded
+Build releases only from the reviewed public revision. Open rights reviews
+block publication. The task requires a clean Git checkout, checks it again
+after building and archives the recorded
 commit. For an extracted source archive, use the
 [binary build instructions](../guide/installation.md#build-the-programs-from-a-source-archive-without-git).
 The task builds Studio and the game templates, then the release binaries for the host with
@@ -172,7 +179,7 @@ the revision and commit date compiled in, and writes to `target/dist`:
 - `atoll-<version>-source.tar.gz`, the committed tree as corresponding
   source, and its `.sha256` file.
 
-Before building, `dist` checks the committed source tree against
+Before building, `dist --release` checks the committed source tree against
 [the asset inventory](../../packaging/assets.toml). To run just that check,
 use `cargo xtask source-inventory`. It reads both files and rules from
 `HEAD`, ignoring local edits. Supply a full commit ID after the command to
@@ -225,7 +232,7 @@ before publishing.
 
 - [Release](../../.github/workflows/release.yml) creates a draft only for a
   version tag such as `v0.1.0`. It checks that the tag matches the
-  workspace version, runs `cargo xtask dist` natively on Linux x86_64 and
+  workspace version, runs `cargo xtask dist --release` natively on Linux x86_64 and
   aarch64 (Ubuntu 22.04, glibc 2.35 at most) and macOS aarch64 and x86_64,
   verifies each archive and attaches the archives, the source archive and
   `SHA256SUMS` to a draft release. Planning needs no token permissions.
