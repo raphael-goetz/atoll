@@ -819,6 +819,8 @@ async fn a_question_on_the_way_says_that_its_yes_opens_the_version() {
         let input = json!({"draft_id":draft,"candidate":sent["candidate"]});
         change(owner, "kraken.release.publish", input).await;
     };
+    // A game brings only the types it needs itself.
+    change(owner, "kraken.schema.install_builtins", json!({})).await;
     let create = json!({"environment":"dev","name":"Greeting"});
     let draft = change(owner, "kraken.draft.create", create.clone()).await["draft_id"].clone();
     let greeting = change(

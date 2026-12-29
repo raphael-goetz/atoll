@@ -432,9 +432,7 @@ impl Mutation for Launch {
                 "Release {release} is still on trial in Kraken. If Kraken withdraws it, players cannot enter from the lobby. The room address still reaches servers running that release."
             ));
         }
-        if (!game.items.is_empty() || !game.resources.is_empty())
-            && deploy::verified_pack(ctx, tx, &game, release)?.is_none()
-        {
+        if game.packed && deploy::verified_pack(ctx, tx, &game, release)?.is_none() {
             warnings.push(
                 "Publish the Java pack of this release for the game's artwork and sounds.".into(),
             );

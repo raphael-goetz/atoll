@@ -494,6 +494,8 @@ fn collect_from(
 pub(super) struct Definition {
     /// Optional resources of the game, including those brought by a template.
     pub(super) resources: BTreeMap<ContentId, BlobId>,
+    /// Whether a Java pack carries anything for this game. A text needs none.
+    pub(super) packed: bool,
     /// Required released stacks, pinned to the item revisions tested with this build.
     pub(super) items: BTreeMap<ContentId, BlobId>,
     pub(super) trial_items: Option<TrialItems>,
@@ -676,6 +678,11 @@ fn derive(
             .iter()
             .filter_map(|edge| rows.get(&edge.id).map(|row| (edge.id, row.digest)))
             .collect(),
+        packed: !items.is_empty()
+            || game
+                .dependencies
+                .iter()
+                .any(|edge| edge.kind != GameResource::Message),
         items,
         dynamic_light,
         digest: hash(&candidate)?,
