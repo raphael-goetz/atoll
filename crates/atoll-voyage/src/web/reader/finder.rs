@@ -334,7 +334,8 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
             if event == "click" {
                 search.input.focus()?;
             }
-            if search.dismissed.get() {
+            let failed = matches!(*search.load.borrow(), Load::Failed);
+            if super::navigation::activate_search(search.dismissed.get(), event, failed) {
                 search.dismissed.set(false);
                 if matches!(*search.load.borrow(), Load::Idle | Load::Failed) {
                     search.load.replace(Load::Loading);
