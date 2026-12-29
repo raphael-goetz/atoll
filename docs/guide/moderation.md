@@ -9,10 +9,10 @@ Ask the owner to [give you access](#who-can-moderate) if needed.
 ## Before you invite players
 
 **New networks have no chat filter rules.** A player's Microsoft account
-filter setting changes nothing in Atoll. The proxy delivers unsigned chat,
-so Minecraft's report screen has no signed messages to attach. Tell players
-to use `/report <player> <reason>` and agree who will check
-[Players, Inbox](#answer-a-report).
+filter setting has no effect in Atoll. Minecraft's report screen has no
+signed messages to attach because Atoll sends unsigned chat. Tell players
+to use `/report <player> <reason>`. Agree who will [check reports](#answer-a-report)
+under **Players** → **Inbox**.
 
 Ask a member of the team to [set up a chat filter](#set-up-a-chat-filter)
 if you want Atoll to hide certain messages.
@@ -32,8 +32,7 @@ conversations](support.md) but cannot answer them. For that, they also need the
 role **Support**.
 
 <a id="your-role-is-for-one-network"></a>
-If Studio asks you for a network, you need [another
-address](invite-helpers.md#your-role-is-for-one-network).
+If Studio asks you for a network, use the [full invitation address](invite-helpers.md#your-role-is-for-one-network).
 
 ## Warn, mute, kick or ban
 
@@ -49,8 +48,9 @@ address](invite-helpers.md#your-role-is-for-one-network).
 Each decision belongs to a report, so others can see why it was made. If there
 is none, Studio writes one with the same reason and closes it.
 
-A mute closes every chat: public, global, party, clan and team chat, private
-messages and the chats you made yourself. `/support` and `/appeal` stay open.
+A mute stops public, global, party, clan and team chat. It also stops private
+messages and messages in channels you created. Players can still use
+`/support` and `/appeal`.
 
 The length counts from the moment you confirm. A kick follows the player if they
 change servers once before that. It is refused if they have left.
@@ -58,18 +58,21 @@ change servers once before that. It is refused if they have left.
 A muted player reads why, where and for how long when the mute starts, and again
 each time they try to write.
 
-A punishment belongs to the person, not to the name. If somebody else takes a
-Minecraft name that a player gave up, lists in the game show the earlier player
-with "(former name)".
+A ban or mute stays with the account when the player changes their name.
+If another player takes the old name, lists in the game mark the earlier
+player with “(former name)”.
 
 ## Lift a ban or a mute
 
-1. Open **Players**. If somebody is banned or muted, a line above the list says
-   so. Choose it. You can also open the player: the line under the name says the
-   same.
+1. Open **Players** and choose the player. Active bans and mutes
+   also appear above the player list.
 2. Choose **Unban** or **Unmute**.
-3. **Now** ends it at once. Choose a later time to make it shorter instead.
-4. The reason is filled in, and only the team sees it. Confirm.
+3. Check **Why (only the team sees it)**. Replace the suggested reason
+   with your own.
+4. If **When** appears, keep **Now** to end it immediately or pick an
+   earlier end time to shorten it.
+5. Check the effect and confirm with **Unban**, **Unmute** or the
+   button showing the new time.
 
 Ask a different moderator to reverse a decision you made. An **Owner**
 can reverse their own decision while no appeal is waiting. The history
@@ -83,24 +86,28 @@ reporter. A report can arrive without messages.
 
 1. Open **Players** → **Inbox**.
 2. Choose the report and check its evidence.
-3. Choose **Kick, mute or ban** to act, or **Close report** to finish
-   without a punishment.
-4. When closing, check **Why (only the team sees it)**. Replace the
-   suggested reason if needed.
+3. To act on the report, choose **Kick, mute or ban** and follow
+   [the steps above](#warn-mute-kick-or-ban). To finish without a
+   punishment, choose **Close report**.
+4. When closing, check **Why (only the team sees it)**. Replace
+   “Nothing wrong” if another reason fits better.
 5. Confirm with **Close report**.
 
 **It worked if the closed report appears under Done.**
 
-Answering a report assigns it to you. If the player was punished but the
-report is still open, **Close report** offers that decision. In a team, **More
-actions**, then **I’ll take it** shows the others that you work on a report.
-**Mine** shows the reports that you took, **Done** the closed ones.
+Answering assigns the report to you. If it's still open after you acted,
+**Close report** offers the decision you made. To claim it in advance
+when working with others, choose **More actions** → **I’ll take it**.
+Find your reports under **Mine**.
 
 ## Read the chat
 
-Open **Players**, then **Chat**. New messages appear at once. **Pause** stops
-the page while you read. To see one channel or one player, open **More
-filters**, fill it in and choose **Apply filters**.
+1. Open **Players** → **Chat**.
+2. Open **More filters**.
+3. Enter a **Public channel** or select a **Player**.
+4. Choose **Apply filters**.
+5. Choose **Pause** to read without new messages moving the page.
+6. Choose **Resume** to see new messages again.
 
 ## Decide an appeal
 
