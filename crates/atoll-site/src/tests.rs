@@ -405,16 +405,18 @@ fn repository_customizes_both_buttons_footer_and_build_command_independently_of_
             let actions = hero.split_once("class=\"actions\"").unwrap().1;
             assert_eq!(actions.matches("data-variant=\"game\"").count(), 1);
             assert_eq!(actions.contains("Join the test"), has_invitation);
-            assert!(actions.contains("Look around") && actions.contains("Get the code"));
+            assert!(actions.contains("Look around") && actions.contains("Build Atoll"));
+            assert!(actions.contains("href=\"#build\"") && actions.contains("href=\"#chart\""));
+            assert_eq!(hero.matches(">Get the code<").count(), 1);
             let address = if has_repository {
                 "https://source.isles.test/code"
             } else {
                 page::REPOSITORY
             };
-            assert_eq!(home.matches(&format!("href=\"{address}\"")).count(), 5);
-            assert!(actions.contains(address));
+            assert_eq!(home.matches(&format!("href=\"{address}\"")).count(), 3);
+            assert!(!actions.contains(address));
             assert!(home.contains("git clone") && home.contains("cargo xtask dist"));
-            assert_eq!(home.matches(address).count(), 6);
+            assert_eq!(home.matches(address).count(), 4);
             assert!(home.contains("build from source"));
             let press = page::render(Page::Press, Some(&config), None)?;
             assert!(press.contains("Build it from source"));
