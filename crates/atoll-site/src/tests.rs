@@ -122,7 +122,18 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     }
     assert_eq!(home.matches("aria-live=\"polite\"").count(), 2);
     assert_eq!(home.matches("data-copy=\"").count(), 1);
-    assert_eq!(home.matches("data-step=\"").count(), 6);
+    assert!(!css.contains(".ui-number:not(:hover"));
+    assert!(!css.contains(".ui-number > .ui-btn{ display:none"));
+    for field in ["target", "rounds", "runs"] {
+        let binding = format!("id=\"{field}\" data-say=\"arena:{field}\"");
+        assert!(home.contains(&binding), "{binding}");
+        assert_eq!(
+            home.matches(&format!("aria-controls=\"{field}\"")).count(),
+            2
+        );
+    }
+    assert!(home.contains("id=\"cut\" data-say=\"map:cut\""));
+    assert!(home.contains("id=\"player-search\" data-search"));
     assert!(home.contains("data-bot-status") && home.contains("data-copy-status"));
     assert_eq!(home.matches("name=\"colour\"").count(), 13);
     assert_eq!(home.matches("type=\"radio\"").count(), 19);
@@ -475,7 +486,9 @@ fn repository_customizes_both_buttons_footer_and_build_command_independently_of_
                 home.contains("git clone") && home.contains("cargo run --locked -p atoll -- up")
             );
             assert_eq!(home.matches(address).count(), 4);
-            assert!(home.contains("Build and start Atoll") && home.contains("Ready-made downloads"));
+            assert!(
+                home.contains("Build and start Atoll") && home.contains("Ready-made downloads")
+            );
             let press = page::render(Page::Press, Some(&config), None)?;
             assert!(press.contains("Build it from source"));
         }

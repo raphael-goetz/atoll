@@ -42,10 +42,10 @@ pub(crate) fn home(publish: Option<&Publish>, single: bool) -> Element {
         main { id: "main", tabindex: "-1", class: "voyage",
             {title(publish, single)}
             {raise()}
-            {controls::arena()}
+            controls::Arena {}
             {controls::workshop()}
             studio::StudioTour { single }
-            {controls::map()}
+            controls::Map {}
             {studio::conversation()}
             {landing::measurements(single)}
             {landing::chart()}

@@ -1,11 +1,14 @@
 //! Native controls send small, typed values to the three playable scenes.
 
-use atoll_ui::{Glyph, Icon, Section, SectionHeader, TagTone};
+use atoll_ui::{
+    ControlSize, Glyph, Icon, NumberField, Section, SectionHeader, Slider, SliderValue, TagTone,
+};
 use dioxus::prelude::*;
 
 use super::{items::item, view};
 
-pub(super) fn arena() -> Element {
+#[component]
+pub(super) fn Arena() -> Element {
     let rules = [
         ("Points to win", "target", 100, 3),
         ("Best of", "rounds", 9, 3),
@@ -37,13 +40,9 @@ pub(super) fn arena() -> Element {
                         }
                         for (title, field, max, initial) in rules {
                             div { class: "rule {field}",
-                                label { r#for: field, "{title}" }
-                                div { class: "stepper",
-                                    button { class: "ui-btn", "data-variant": "secondary", "data-step": "-1", aria_label: "Decrease {title}", "−" }
-                                    input { id: field, r#type: "number", min: "1", max: "{max}", step: "1",
-                                        value: "{initial}", "data-say": "arena:{field}",
-                                    }
-                                    button { class: "ui-btn", "data-variant": "secondary", "data-step": "1", aria_label: "Increase {title}", "+" }
+                                NumberField {
+                                    id: field, label: title, value: "{initial}", min: 1, max,
+                                    size: ControlSize::Large, on_edit: |_| {},
                                 }
                             }
                         }
@@ -137,7 +136,8 @@ pub(super) fn workshop() -> Element {
     }
 }
 
-pub(super) fn map() -> Element {
+#[component]
+pub(super) fn Map() -> Element {
     rsx! {
         Section { id: "map", reveal: false,
             div { class: "pair flip",
@@ -149,8 +149,9 @@ pub(super) fn map() -> Element {
                     button { class: "ui-btn", "data-variant": "secondary", "data-say": "map:turn=-15", aria_label: "Turn left",
                         Icon { glyph: Glyph::ArrowLeft, size: 20 }
                     }
-                    label { "Look inside"
-                        input { r#type: "range", min: "0", max: "100", value: "0", "data-say": "map:cut" }
+                    Slider {
+                        id: "cut", label: "Look inside", value: SliderValue::Single(0),
+                        size: ControlSize::Large, on_change: |_| {},
                     }
                     button { class: "ui-btn", "data-variant": "secondary", "data-say": "map:turn=15", aria_label: "Turn right",
                         Icon { glyph: Glyph::ArrowRight, size: 20 }
