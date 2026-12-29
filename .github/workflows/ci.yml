@@ -60,8 +60,11 @@ jobs:
               # in xtask/src/packaging.rs fails when one of them is built.
               - 'crates/**'
               - '!crates/atoll-mapview/**'
+              - '!crates/atoll-site/**'
               - '!crates/atoll-studio/**'
+              - '!crates/atoll-tide/**'
               - '!crates/atoll-ui/**'
+              - '!crates/atoll-voyage/**'
               - 'vendor/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -118,7 +121,7 @@ jobs:
         run: >-
           cargo build --locked --target wasm32-unknown-unknown
           -p atoll-types -p atoll-client -p atoll-content -p atoll-model
-          -p atoll-mapview -p atoll-ui -p atoll-studio
+          -p atoll-mapview -p atoll-ui -p atoll-studio -p atoll-tide -p atoll-voyage
       - name: Guest SDK
         run: cargo check --locked --target wasm32-wasip2 -p atoll-game-sdk
       - name: Rustdoc
