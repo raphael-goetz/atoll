@@ -6,9 +6,9 @@ impl Actor<'_> {
     pub(super) fn guard(&mut self, tap: bool) {
         let n = cycle(self.t, 6., 36);
         let y = if tap {
-            -7
+            -10
         } else {
-            [0, 0, -1, -2, -3, -3, -2, -1][n / 5]
+            [-3, -3, -4, -5, -6, -6, -5, -4][n / 5]
         };
         let sway = (wave(self.t, 3.8) * 2.).round() as i32;
         let hand = (23 + sway, y);
@@ -31,7 +31,19 @@ impl Actor<'_> {
         if !salute {
             self.arm(-1, (-14, 12));
         }
+        if self.look.is_none() && (22..=29).contains(&n) {
+            self.look = Some((15, 18));
+        }
         self.face(tap);
+        // Keep a warm rim in the unlit, transparent poster as well.
+        self.rect(15, -13, 1, 11, WOOD_5);
+        self.rect(10, -2, 6, 2, WOOD_4);
+        self.rect(12, -5, 3, 1, WOOD_4);
+        if !tap {
+            self.rect(0, -4, 8, 2, WOOD_1);
+            self.rect(1, -4, 6, 1, WHITE_2);
+            self.rect(7, -5, 2, 1, WOOD_1);
+        }
         self.cube(-18, -35, 35, 12, cloth);
         self.cube(-20, -31, 39, 7, cloth);
         self.rect(-18, -26, 36, 3, GOLD_1);
@@ -42,6 +54,8 @@ impl Actor<'_> {
         self.rect(2, -30, 3, 3, SKY_9);
         self.rect(3, -30, 1, 1, WHITE_2);
         self.rect(-16, -32, 7, 1, BLUE_17);
+        self.rect(16, -26, 2, 3, GOLD_3);
+        self.rect(12, -22, 9, 1, ORANGE_3);
         self.rect(-6, -18, 6, 1, WOOD_3);
         if salute {
             self.arm(-1, (-21, -17));
@@ -74,6 +88,21 @@ impl Actor<'_> {
         self.cube(u - 10, y + 6, 21, 4, gold);
         self.cube(u - 10, y + 21, 21, 4, gold);
         self.rect(u - 7, y + 24, 15, 2, RED_1);
+        // Blue steel ribs set the brass caps apart from the flame.
+        for a in [-8, 7] {
+            self.rect(u + a, y + 9, 2, 13, INDIGO_1);
+            self.rect(u + a + 1, y + 10, 1, 11, WOOD_3);
+        }
+        self.rect(u - 8, y + 7, 17, 2, WOOD_1);
+        self.rect(u - 4, y + 4, 9, 3, WOOD_2);
+        self.rect(u - 3, y + 4, 6, 1, GOLD_2);
+        self.rect(u - 4, y + 7, 8, 1, ORANGE_3);
+        self.rect(u - 9, y + 22, 19, 2, WOOD_1);
+        self.rect(u - 4, y + 22, 9, 1, ORANGE_3);
+        self.rect(u - 8, y + 24, 16, 1, GOLD_1);
+        self.rect(u - 4, y + 26, 8, 1, ORANGE_2);
+        self.rect(u - 4, y + 12, 2, 5, GOLD_3 | GLOW);
+        self.rect(u - 2, y + 11 - flicker, 2, 4, WHITE_2 | GLOW);
         self.frame.lamp(
             self.screen_x(u),
             self.y + y + 15,
