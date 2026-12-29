@@ -67,7 +67,7 @@ impl Island {
     pub(super) fn top(self) -> i32 {
         let p = self.phase;
         let height = self.art.h() - self.cliff();
-        let lift = smooth(span(p, 0.42, 0.75)) + 0.05 * smooth(span(p, 0.64, 0.75))
+        let lift = smooth(span(p, 0.54, 0.76)) + 0.05 * smooth(span(p, 0.64, 0.75))
             - 0.05 * smooth(span(p, 0.75, 0.88));
         self.grass() - (lift * height as f32).round() as i32
     }

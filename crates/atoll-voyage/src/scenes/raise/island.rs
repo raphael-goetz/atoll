@@ -138,10 +138,14 @@ fn lamps(f: &mut Frame, island: Island, t: f32) {
 
 pub(super) fn reflection(f: &mut Frame, island: Island, cut: i32, t: f32) {
     let y = island.water;
-    let length = cut - y;
+    let length = if island.root.is_none() {
+        (cut - y) * 2 / 3
+    } else {
+        cut - y
+    };
     let width = island.width();
     if island.light() > 0. {
-        let size = ((width as f32 * 0.075) * island.light()).round() as i32;
+        let size = ((width as f32 * 0.068) * island.light()).round() as i32;
         let center = match island.place {
             Gate => {
                 sea::shine(f, island.point(43, 0).0, y, size, length, SKY_9, t);

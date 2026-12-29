@@ -172,9 +172,19 @@ fn backdrop(f: &mut Frame, view: &Layout, at: f32, t: f32) {
     let light = 1. - smooth(span(at, 0., 0.24));
     if light > 0. {
         let x = w * 79 / 100;
-        f.lamp(x, y, 88, (170. * light) as u8);
+        f.lamp(x, y, 98, (225. * light) as u8);
         let r = if view.tall { 9 } else { 13 };
         let top = y + ((1. - light) * (r + 1) as f32) as i32;
+        // The last peach light picks out horizontal slivers of sea mist.
+        for (height, half, ink) in [(19, 62, INDIGO_14), (12, 47, VIOLET_15), (7, 37, PINK_8)] {
+            let extent = (half as f32 * light) as i32;
+            let row = top - height;
+            if row < y {
+                let offset = (wave(t + height as f32, 18.) * 4.) as i32;
+                f.rect(x - extent + offset, row, extent * 2, 1, ink);
+                f.rect(x - extent / 2 + offset, row - 1, extent * 2 / 3, 1, ink);
+            }
+        }
         f.disc(x, top, r, WOOD_5 | GLOW);
         f.disc(x, top, r - 2, WOOD_8 | GLOW);
         f.rect(x - r - 4, top - 4, r + 5, 1, PINK_8);
@@ -193,16 +203,16 @@ fn network(f: &mut Frame, layout: &Layout, at: f32, t: f32, water: &Sea) {
         }
         let from = layout.islands[a];
         let to = layout.islands[b];
-        let (x0, x1) = (from.x - from.width() / 5, to.x + to.width() / 5);
+        let (x0, x1) = (from.x - from.width() / 7, to.x + to.width() / 7);
         let distance = (x0 - x1).max(1);
-        let y0 = from.water - from.cliff() / 3;
-        let y1 = to.water - to.cliff() / 3;
+        let y0 = from.water - 5;
+        let y1 = to.water - 5;
         let pulse = (t * 0.6 - i as f32 * 0.33).rem_euclid(1.);
         let mut prev = (x0, y0);
         for d in 0..=(progress * distance as f32).round() as i32 {
             let p = d as f32 / distance as f32;
             let x = x0 - d;
-            let y = y0 + ((y1 - y0) as f32 * p + 33. * p * (1. - p)).round() as i32;
+            let y = y0 + ((y1 - y0) as f32 * p + 26. * p * (1. - p)).round() as i32;
             let hot = (p - pulse).abs() < 0.08 || (progress < 1. && p > progress - 0.08);
             f.line(prev.0, prev.1 + 1, x, y + 1, BLUE_18);
             f.line(
@@ -216,6 +226,12 @@ fn network(f: &mut Frame, layout: &Layout, at: f32, t: f32, water: &Sea) {
                 f.lamp(x, y, 6, 70);
             }
             prev = (x, y);
+        }
+        for (x, y) in [(x0, y0), prev] {
+            f.disc(x, y, 2, BLUE_18);
+            f.disc(x, y, 1, SKY_9 | GLOW);
+            f.set(x, y, WHITE_3 | GLOW);
+            f.lamp(x, y, 9, 180);
         }
     }
     for (i, island) in layout.islands.iter().take(3).enumerate() {
