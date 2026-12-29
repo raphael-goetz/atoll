@@ -56,6 +56,10 @@ when you save it. The default `play-hill.localhost` is for local play.
 
 ## Set the room size and countdown
 
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
+`cargo run --locked -p atoll -- up`. Keep any options that follow.
+
 [Sign in at the terminal](terminal.md#sign-in-and-run-an-operation). Replace
 `<id>` with the network ID from `atoll ops call network.list`.
 

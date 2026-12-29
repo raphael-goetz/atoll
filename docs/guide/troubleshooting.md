@@ -17,6 +17,10 @@ Keep detailed logs private. Add `--json` if a program reads the output.
 
 ## Startup and ports
 
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
+`cargo run --locked -p atoll -- up`. Keep any options that follow.
+
 | Message or symptom | Cause | Fix |
 |---|---|---|
 | `Cannot bind Studio and API. Check --listen-api` | Another program uses port 8080. | Start with `--listen-api 127.0.0.1:8090` or another free loopback port. |

@@ -46,7 +46,12 @@ Already have an archive? [Start from that file](#start-from-an-archive) instead.
    [server data](../../crates/atoll-server/README.md#build-inputs-and-offline-test).
 
 Leave the window open and [join your lobby](#stand-in-your-own-lobby).
-Next time, run only the last line from the same folder.
+Next time, run only the last line. This build doesn't install an `atoll`
+command. Studio and the guide use that short name.
+
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
+`cargo run --locked -p atoll -- up`. Keep any options that follow.
 
 ## Start from an archive
 

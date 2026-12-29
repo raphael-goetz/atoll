@@ -34,6 +34,10 @@ room, see
 
 ## Restart all of Atoll
 
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
+`cargo run --locked -p atoll -- up`. Keep any options that follow.
+
 This disconnects everybody, because the part that holds the connections of the
 players restarts too. Do it when nobody plays.
 
