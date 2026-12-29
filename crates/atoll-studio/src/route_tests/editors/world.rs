@@ -1,0 +1,114 @@
+//! Make, save, reopen through the host and publish the authored definition.
+
+use super::*;
+
+async fn file(desk: &Desk, path: &str, kind: &str, bytes: Vec<u8>) -> Value {
+    let size = bytes.len() as u64;
+    let source = Source::Bytes(Rc::new(bytes));
+    let upload = send(
+        &desk.staff,
+        "asset",
+        crate::library::file_name(path),
+        size,
+        &source,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let result = change(
+        &desk.staff,
+        "asset.register",
+        json!({"upload":upload["upload"],"path":path,"used_as":kind}),
+    )
+    .await;
+    json!({"path":path,"hash":result["hash"]})
+}
+
+async fn begin(dom: &mut VirtualDom, kind: &str, name: &str) {
+    settle(dom, "the library", |html| html.contains("kr-new")).await;
+    interact(dom, "kr-new", None);
+    interact(dom, &format!("kr-kind-{kind}"), None);
+    interact(dom, "kr-new-name", Some(name));
+}
+
+async fn choose_file(dom: &mut VirtualDom, field: &str, path: &str) {
+    let button = format!("id=\"{field}\"");
+    settle(dom, "the files", |html| {
+        html.split('<')
+            .any(|tag| tag.contains(&button) && !tag.contains("aria-busy"))
+    })
+    .await;
+    interact(dom, field, None);
+    let id = format!("{field}-option-{path}");
+    settle(dom, "the chosen file in the list", |html| {
+        html.contains(&id)
+    })
+    .await;
+    interact(dom, &id, None);
+}
+
+async fn first_save(dom: &mut VirtualDom, history: &Rc<dyn History>, name: &str) -> String {
+    interact(dom, "kr-start", None);
+    let html = saved(dom, "the first save without repairs", |html| {
+        history.current_route().contains("draft=") && html.contains(name)
+    })
+    .await;
+    assert!(
+        !html.contains("ui-field-error") && !html.contains("Still missing"),
+        "{name}"
+    );
+    html
+}
+
+#[tokio::test]
+async fn a_mob_from_a_project_attacks_and_drops_an_item_in_one_draft() {
+    let desk = desk().await;
+    let path = "demo:models/firefly.bbmodel";
+    let project = file(
+        &desk,
+        path,
+        "blockbench",
+        crate::content::sample::project().unwrap(),
+    )
+    .await;
+    let (mut dom, history) = desk.mount(&desk.library());
+    begin(&mut dom, "mob", "Firefly").await;
+    choose_file(&mut dom, "kr-need-0-file", path).await;
+    first_save(&mut dom, &history, "Firefly").await;
+    let html = settle(&mut dom, "the bound model and its target", |html| {
+        html.contains("Pink: 1 hitbox")
+    })
+    .await;
+    assert!(html.contains("hearts") && html.contains("Behaviour") && !html.contains("Max health"));
+    interact(&mut dom, &at("/stats/max_health"), Some("6.5"));
+    interact(&mut dom, &at("/stats/attack_damage"), Some("1.5"));
+    select(&mut dom, &at("/goals/0/kind"), "melee");
+    select(&mut dom, &at("/animations/idle"), "nod");
+    interact(&mut dom, &format!("{}-add", at("/spawn_rules")), None);
+    interact(&mut dom, &format!("{}-add", at("/drops")), None);
+    let drop = at("/drops/0/item");
+    interact(&mut dom, &drop, None);
+    interact(&mut dom, &format!("{drop}-new"), None);
+    interact(&mut dom, &format!("{drop}-new-name"), Some("Spark"));
+    interact(&mut dom, &format!("{drop}-make"), None);
+    interact(&mut dom, &at("/drops/0/chance"), Some("25"));
+    saved(&mut dom, "the mob, model and drop", |html| {
+        html.contains("Publish 3 changes")
+    })
+    .await;
+    std::mem::drop(dom);
+    let rig = desk.made("atoll.rig").await;
+    assert_eq!(rig["payload"]["model"], project);
+    let item = desk.made("atoll.item").await;
+    let value = &desk.made("atoll.mob").await["payload"];
+    assert_eq!(value["model"], rig["id"]);
+    assert_eq!(value["stats"]["max_health"].as_f64(), Some(13.));
+    assert_eq!(value["stats"]["attack_damage"].as_f64(), Some(3.));
+    assert_eq!(value["goals"][0]["kind"], "melee");
+    assert_eq!(value["animations"]["idle"], "nod");
+    assert_eq!(value["spawn_rules"][0]["biome"], "minecraft:plains");
+    assert_eq!(value["drops"][0]["item"], item["id"]);
+    assert_eq!(value["drops"][0]["chance"], 0.25);
+    desk.publish().await;
+    desk.server.abort();
+}

@@ -6,7 +6,9 @@
 
 pub(super) mod hologram;
 mod item;
+mod mob;
 pub(super) mod npc;
+mod world;
 
 use atoll_content::rich_text::Template;
 use dioxus::prelude::*;
@@ -47,7 +49,7 @@ pub(super) struct Kind {
     pub technical: &'static [&'static str],
 }
 
-pub(super) const KINDS: &[Kind] = &[item::KIND, npc::KIND, hologram::KIND];
+pub(super) const KINDS: &[Kind] = &[item::KIND, npc::KIND, hologram::KIND, mob::KIND];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
 #[cfg(test)]
@@ -60,7 +62,6 @@ const WAITING: &[&str] = &[
     "atoll.block",
     "atoll.furniture",
     "atoll.rig",
-    "atoll.mob",
     "atoll.sound",
     "atoll.sound_emitter",
     "atoll.scene",
@@ -98,7 +99,13 @@ pub(super) fn fitting(def: &Definition) -> Option<&'static Kind> {
 /// The start from a name, if this version of the type has all its fields.
 pub(in crate::kraken) fn start_for(schema: &Value, name: &str) -> Option<Value> {
     let known = &schema["json_schema"]["properties"];
-    start(schema["id"].as_str()?, name).filter(|payload| {
+    let family = schema["id"].as_str()?;
+    // The New dialog supplies the required choices after this step.
+    let seed = match family {
+        "atoll.mob" => Some(mob::start()),
+        _ => start(family, name),
+    };
+    seed.filter(|payload| {
         payload
             .as_object()
             .is_some_and(|fields| fields.keys().all(|name| known.get(name).is_some()))

@@ -118,6 +118,9 @@ pub(crate) fn errors(schema: &str, payload: &Value) -> BTreeMap<String, String> 
         "atoll.block" => serde_json::from_value::<Block>(payload.clone())
             .map(|d| keep(d.analyze().1))
             .unwrap_or_default(),
+        "atoll.mob" => serde_json::from_value::<atoll_content::Mob>(payload.clone())
+            .map(|d| keep(d.analyze().1))
+            .unwrap_or_default(),
         FURNITURE => serde_json::from_value::<Furniture>(payload["shape"].clone())
             .map(|d| {
                 keep(d.analyze().1)
