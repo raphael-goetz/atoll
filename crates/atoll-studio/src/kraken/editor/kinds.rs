@@ -10,6 +10,7 @@ mod item;
 mod kit;
 pub(in crate::kraken) mod menu;
 pub(super) mod npc;
+mod reward;
 mod stack;
 
 use atoll_content::rich_text::Template;
@@ -51,13 +52,18 @@ pub(super) struct Kind {
     pub technical: &'static [&'static str],
 }
 
-pub(super) const KINDS: &[Kind] = &[item::KIND, npc::KIND, hologram::KIND, menu::KIND, kit::KIND];
+pub(super) const KINDS: &[Kind] = &[
+    item::KIND,
+    npc::KIND,
+    hologram::KIND,
+    menu::KIND,
+    kit::KIND,
+    reward::KIND,
+];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
 #[cfg(test)]
 const WAITING: &[&str] = &[
-    // The grids.
-    "atoll.reward",
     // The world.
     "atoll.block",
     "atoll.furniture",
@@ -234,6 +240,7 @@ pub(in crate::kraken) fn start(schema: &str, name: &str) -> Option<Value> {
             "id":fresh_id("kitentry"),"slot":0,
             "item":settle::new_entry("atoll.item",name),"quantity":1,"places":null
         }]}),
+        "atoll.reward" => json!({"grants":[reward::coins()]}),
         "atoll.npc" => json!({
             "locales":locales,"name":words,"skin":null,"slim":false,"follow_viewer":true,
             "view_range":48,"placements":[],"hidden":false,"on_click":null,

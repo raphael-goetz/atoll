@@ -283,3 +283,57 @@ async fn the_right_hat_and_shield_can_be_equipped_in_a_saved_kit() {
     desk.publish().await;
     desk.server.abort();
 }
+
+#[tokio::test]
+async fn a_reward_keeps_the_order_and_values_of_all_four_choices_without_promising_delivery() {
+    let desk = desk().await;
+    let (mut dom, history) = desk.mount(&desk.library());
+    let html = create(&mut dom, &history, "reward", "Weekend cup").await;
+    assert_control_references(&html);
+    assert!(html.contains("Atoll does not give out rewards yet."));
+    assert!(!html.contains("game:coins") && !html.contains("Grants"));
+    interact(&mut dom, &at("/grants/0/currency"), Some("Tokens"));
+    interact(&mut dom, &at("/grants/0/amount"), Some("50"));
+    interact(&mut dom, "kr-add-permission", None);
+    interact(&mut dom, &at("/grants/1/permission"), Some("Podium"));
+    select(
+        &mut dom,
+        &format!("{}-kind", at("/grants/1/duration_seconds")),
+        "2",
+    );
+    interact(&mut dom, "kr-add-cosmetic", None);
+    interact(&mut dom, &at("/grants/2/cosmetic"), Some("Gold trail"));
+    interact(&mut dom, "kr-add-item", None);
+    interact(&mut dom, "kr-reward-item-new", None);
+    interact(&mut dom, "kr-reward-item-new-name", Some("Medal"));
+    interact(&mut dom, "kr-reward-item-make", None);
+    saved(&mut dom, "a new item in the reward draft", |html| {
+        html.contains("Publish 2 changes") && html.contains("Up to 64 in one stack.")
+    })
+    .await;
+    select(&mut dom, &at("/grants/3/quantity"), "2");
+    interact(&mut dom, &format!("{}-up-3", at("/grants")), None);
+    let html = saved(&mut dom, "the award before the trail", |html| {
+        html.contains(&at("/grants/2/quantity"))
+            && html.contains("Medal × 2")
+            && html.contains("tokens × 50")
+            && html.contains("podium · 7 days")
+            && html.contains("gold trail")
+    })
+    .await;
+    assert_control_references(&html);
+    let medal = desk.made("atoll.item").await;
+    let reward = desk.made("atoll.reward").await;
+    assert_eq!(
+        reward["payload"]["grants"],
+        json!([
+            {"kind":"currency","currency":"game:tokens","amount":50},
+            {"kind":"permission","permission":"player:podium","duration_seconds":604800},
+            {"kind":"item","item":medal["id"],"quantity":2,"places":null},
+            {"kind":"cosmetic","cosmetic":"game:gold_trail"}
+        ])
+    );
+    drop(dom);
+    desk.publish().await;
+    desk.server.abort();
+}
