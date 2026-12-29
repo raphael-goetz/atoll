@@ -84,6 +84,18 @@ fn phrase(bar: usize) -> &'static Bar {
     &line[bar % 8]
 }
 
+// Two measures of 3/4 in the time of one common-time bar. Keep the notes
+// of the air in order, but give the bellows time to breathe on beat three.
+fn waltz(notes: usize) -> &'static [(u8, u8)] {
+    match notes {
+        1 => &[(0, 35)],
+        2 => &[(0, 18), (24, 16)],
+        3 => &[(0, 15), (16, 7), (24, 18)],
+        4 => &[(0, 14), (16, 7), (24, 11), (36, 8)],
+        _ => &[(0, 11), (12, 4), (16, 7), (24, 14), (40, 7)],
+    }
+}
+
 // 48 ticks per bar allows both sixteenths and two bars of waltz time.
 // The visitor can move either way at any moment. Every player follows
 // this same clock even while their part is out of the mix.
@@ -95,7 +107,12 @@ pub(super) fn play(bar: usize, tick: u8, mut note: impl FnMut(Part, u8, u8, f32,
         for (pitch, pan) in [(low, -0.5), (middle, 0.3), (high, 0.55)] {
             note(Pad, pitch, 52, swell, pan);
         }
-        note(Pad, root + 12, 51, 0.92, -0.15);
+        // Avoid doubling a sustained unison, especially in the inversions.
+        if [low, middle, high].contains(&(root + 12)) {
+            note(Pad, root, 51, 0.72, -0.15);
+        } else {
+            note(Pad, root + 12, 51, 0.92, -0.15);
+        }
         note(Bass, root, if home { 39 } else { 24 }, 1.0, 0.0);
         if bar.is_multiple_of(4) {
             note(Whale, root + 12, 92, 1.0, -0.4);
@@ -136,9 +153,11 @@ pub(super) fn play(bar: usize, tick: u8, mut note: impl FnMut(Part, u8, u8, f32,
                 -0.12,
             );
         }
-        // Place the air on a lilting eighth-note grid above the oom-pah.
-        if tick == start / 2 * 6 {
-            note(Reed, pitch - 12, length * 3, 0.86, 0.24);
+    }
+    for (&(_, pitch, _), &(start, length)) in air.iter().zip(waltz(air.len())) {
+        if tick == start {
+            let weight = if tick.is_multiple_of(24) { 0.93 } else { 0.72 };
+            note(Reed, pitch, length, weight, 0.24);
         }
     }
     match tick {
@@ -152,7 +171,8 @@ pub(super) fn play(bar: usize, tick: u8, mut note: impl FnMut(Part, u8, u8, f32,
     match tick {
         0 | 27 => note(Kick, D2, 6, if tick == 0 { 1.0 } else { 0.7 }, 0.0),
         12 | 36 if !home => note(Rim, D4, 4, 0.8, -0.25),
-        6 | 18 | 30 | 42 if !home => note(Brush, D4, 3, 0.76, 0.48),
+        6 | 30 if !home => note(Brush, D4, 3, 0.69, 0.48),
+        18 | 42 if !home => note(Brush, D4, 3, 0.45, 0.33),
         _ => {}
     }
 }

@@ -101,11 +101,11 @@ impl Voice {
             Strings => (0.094, 0.004, 0.11, 3.2),
             Bass => (0.085, 0.025, 0.19, 0.85),
             Glass => (0.063, 0.016, 0.29, 1.65),
-            Pipe => (0.069, 0.013, 0.049, 0.85),
+            Pipe => (0.061, 0.013, 0.049, 0.85),
             BoxBell => (0.078, 0.003, 0.14, 3.55),
             Flute => (0.076, 0.06, 0.087, 0.28),
             Whale => (0.092, 0.97, 1.4, 0.08),
-            Reed => (0.057, 0.04, 0.066, 0.55),
+            Reed => (0.061, 0.04, 0.066, 0.55),
             Waltz => (0.085, 0.02, 0.074, 1.6),
             Kick => (0.14, 0.003, 0.07, 15.0),
             Rim => (0.097, 0.0015, 0.05, 24.0),
@@ -172,16 +172,19 @@ impl Voice {
                 sine(p + modulation * index * (1.0 - smooth(t * 1.75)))
                     + 0.16 * modulation * (1.0 - smooth(t * 1.5))
             }
-            Pipe => 0.74 * triangle(p, d) + 0.24 * pulse(p, d, 0.32),
+            // Align the triangle's crest with the high part of the pulse.
+            Pipe => 0.74 * triangle((p + 0.25).fract(), d) + 0.24 * pulse(p, d, 0.32),
             Flute => {
                 self.filter += 0.21 * (noise(&mut self.seed) - self.filter);
                 0.84 * sine(p) + 0.12 * sine(2.0 * p) + 0.043 * self.filter
             }
             Whale => sine(p + 0.052 * sine(2.0 * p)),
             Reed => {
-                0.49 * pulse(p, d, 0.43)
-                    + 0.34 * pulse(step(&mut self.second, d * 1.005), d, 0.49)
-                    + 0.17 * sine(p * 2.0)
+                let reeds = 0.46 * pulse(p, d, 0.43)
+                    + 0.31 * pulse(step(&mut self.second, d * 1.005), d, 0.49)
+                    + 0.23 * sine(p);
+                self.filter += 0.29 * (reeds - self.filter);
+                self.filter
             }
             Waltz => 0.78 * triangle(p, d) + 0.18 * pulse(p, d, 0.42),
             Kick => sine(p),
