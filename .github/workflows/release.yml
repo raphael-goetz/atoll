@@ -231,6 +231,7 @@ jobs:
             test "$(docker image inspect -f '{{.Config.User}}' "atoll-$role:dry-run")" = 65532:65532
           done
           ATOLL_ARCHIVE="$ARCHIVE" docker compose -f packaging/container/compose.yaml config -q
+          ATOLL_ARCHIVE="$ARCHIVE" docker compose -f packaging/container/compose.yaml -f packaging/container/friends.yaml config -q
           ATOLL_ARCHIVE="$ARCHIVE" docker compose -f packaging/container/compose.yaml --profile split config -q
           docker image ls 'atoll-*'
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
