@@ -23,9 +23,20 @@ pub struct Ctx {
 
 impl Ctx {
     pub(crate) fn new(info: MatchInfo) -> Self {
+        // Atoll's WASI wall clock starts at the epoch, 50 ms per match tick.
+        // On reload the first round can start before the next tick callback.
+        #[cfg(target_os = "wasi")]
+        let tick = {
+            let elapsed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            u64::try_from(elapsed.as_millis() / 50).unwrap_or(u64::MAX)
+        };
+        #[cfg(not(target_os = "wasi"))]
+        let tick = 0;
         Self {
             info,
-            tick: 0,
+            tick,
             round: 0,
             roster: BTreeMap::new(),
             #[cfg(not(target_arch = "wasm32"))]

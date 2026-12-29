@@ -29,8 +29,9 @@ use crate::{
 /// Distinct statistics one match may track, over all players.
 const MAX_STATS: usize = 4096;
 
-/// Length of one match tick on the guest's clocks.
-const TICK: Duration = Duration::from_millis(50);
+/// The SDK reads this clock when a replacement guest starts.
+const TICKS_PER_SECOND: u64 = 20;
+const TICK: Duration = Duration::from_millis(1000 / TICKS_PER_SECOND);
 
 /// Guest clocks that only advance with match ticks, so runs are repeatable.
 #[derive(Clone)]
@@ -42,7 +43,8 @@ impl HostWallClock for MatchClock {
     }
 
     fn now(&self) -> Duration {
-        TICK.saturating_mul(u32::try_from(self.0.load(Ordering::Relaxed)).unwrap_or(u32::MAX))
+        let ticks = self.0.load(Ordering::Relaxed);
+        Duration::from_secs(ticks / TICKS_PER_SECOND) + TICK * (ticks % TICKS_PER_SECOND) as u32
     }
 }
 
@@ -770,6 +772,16 @@ mod tests {
         fn expose(&self, name: &str) -> Option<&str> {
             (name == "signing").then_some("synthetic")
         }
+    }
+
+    #[test]
+    fn wall_clock_advances_past_the_u32_tick_boundary() {
+        let ticks = 1_u64 << 32;
+        let clock = MatchClock(Arc::new(AtomicU64::new(ticks)));
+        assert_eq!(
+            HostWallClock::now(&clock),
+            Duration::from_millis(ticks * 50)
+        );
     }
 
     #[test]

@@ -413,6 +413,32 @@ fn parkour(runs: &str) -> Result<GameHost> {
     Ok(host)
 }
 
+#[test]
+fn restarted_parkour_gets_its_full_time_limit() -> Result {
+    let host = parkour("1")?;
+    let mut game = host.create_match(1, 1, "parkour")?;
+    game.player_joined(Uuid::from_u128(1), "P1");
+    assert!(game.start_round());
+    for _ in 0..5 {
+        game.tick();
+    }
+    let next = game
+        .build()
+        .manifest()
+        .clone()
+        .with_setting("time_limit", "3");
+    let guests = testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?;
+    host.stage_reload(next, &fs::read(guests.parkour)?)?
+        .activate(Some(&mut game))?;
+    assert_eq!(game.round(), 2);
+    for active in [true, true, false] {
+        game.tick();
+        assert_eq!(game.round_active(), active);
+    }
+    assert_eq!(game.status(), &MatchStatus::Running);
+    Ok(())
+}
+
 const START: [f64; 3] = [0.5, 150.0, 0.5];
 const COURSE: [f64; 3] = [5.0, 150.0, 0.5];
 const FINISH: [f64; 3] = [10.0, 150.0, 0.5];
