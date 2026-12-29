@@ -39,12 +39,30 @@ pub(super) const KIND: Kind = Kind {
     technical: &[],
 };
 
+/// Keep the decoded channel in the browser. A long recording can take
+/// hundreds of megabytes if copied wholesale into the editor.
 #[cfg(any(test, target_arch = "wasm32"))]
-fn peaks(samples: &[f32]) -> Vec<f32> {
-    samples
-        .chunks(samples.len().div_ceil(96).max(1))
-        .map(|part| part.iter().map(|n| n.abs()).fold(0., f32::max).min(1.))
-        .collect()
+fn peaks<E>(
+    length: u32,
+    mut read: impl FnMut(u32, &mut [f32]) -> Result<(), E>,
+) -> Result<Vec<f32>, E> {
+    let width = length.div_ceil(96);
+    let mut samples = vec![0.; width.min(16_384) as usize];
+    let mut bars = Vec::with_capacity(96);
+    let mut start = 0;
+    while start < length {
+        let end = start.saturating_add(width).min(length);
+        let mut peak = 0_f32;
+        while start < end {
+            let count = samples.len().min((end - start) as usize);
+            let part = &mut samples[..count];
+            read(start, part)?;
+            peak = part.iter().map(|n| n.abs()).fold(peak, f32::max);
+            start += count as u32;
+        }
+        bars.push(peak.min(1.));
+    }
+    Ok(bars)
 }
 
 #[component]
@@ -173,13 +191,39 @@ fn Sound(page: Page) -> Element {
 
 #[cfg(test)]
 mod tests {
+    fn waveform(samples: &[f32]) -> Vec<f32> {
+        super::peaks(samples.len() as u32, |start, part| {
+            let start = start as usize;
+            part.copy_from_slice(&samples[start..start + part.len()]);
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+    }
+
     #[test]
     fn waveform_keeps_peaks_on_either_side_of_silence() {
-        assert_eq!(super::peaks(&[-0.75, 0., 0.5]), [0.75, 0., 0.5]);
+        assert_eq!(waveform(&[-0.75, 0., 0.5]), [0.75, 0., 0.5]);
         let mut samples = vec![0.; 192];
         samples[191] = -1.;
-        let bars = super::peaks(&samples);
+        let bars = waveform(&samples);
         assert_eq!(bars.len(), 96);
         assert_eq!(bars[95], 1.);
+    }
+
+    #[test]
+    fn a_long_recording_keeps_peaks_across_reads_and_in_the_partial_tail() {
+        let length = 96 * 20_000 - 1;
+        let bars = super::peaks(length, |start, part| {
+            assert!(part.len() <= 16_384);
+            part.fill(0.);
+            if start == 0 || start + part.len() as u32 == length {
+                part[0] = -0.5;
+            }
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(bars[0], 0.5);
+        assert!(bars[1..95].iter().all(|bar| *bar == 0.));
+        assert_eq!(bars[95], 0.5);
     }
 }

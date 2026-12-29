@@ -19,7 +19,9 @@ async fn decode(bytes: Vec<u8>) -> Result<(AudioBuffer, Vec<f32>), JsValue> {
     let audio: AudioBuffer = JsFuture::from(context.decode_audio_data(&data.buffer())?)
         .await?
         .dyn_into()?;
-    let bars = super::peaks(&audio.get_channel_data(0)?);
+    let bars = super::peaks(audio.length(), |start, samples| {
+        audio.copy_from_channel_with_start_in_channel(samples, 0, start)
+    })?;
     Ok((audio, bars))
 }
 
