@@ -223,7 +223,9 @@ fn Asked(
                     format!("{name} (new)"),
                 ));
             }
-            let first = if new {
+            let first = if new && schema == "atoll.furniture" {
+                "Make the item for it".to_owned()
+            } else if new {
                 format!("A new {} with this name", kind_name(family))
             } else {
                 format!(

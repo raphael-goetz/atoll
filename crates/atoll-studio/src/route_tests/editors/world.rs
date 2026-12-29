@@ -239,3 +239,49 @@ async fn a_sound_in_the_lobby_repeats_at_a_point_in_the_overworld() {
     desk.publish().await;
     desk.server.abort();
 }
+
+#[tokio::test]
+async fn a_chair_gets_its_own_item_a_seat_and_a_build_permission() {
+    let desk = desk().await;
+    let path = "demo:models/chair.bbmodel";
+    let project = file(
+        &desk,
+        path,
+        "blockbench",
+        crate::content::sample::project().unwrap(),
+    )
+    .await;
+    let (mut dom, history) = desk.mount(&desk.library());
+    begin(&mut dom, "furniture", "Chair").await;
+    choose_file(&mut dom, "kr-need-1", path).await;
+    let html = first_save(&mut dom, &history, "Chair").await;
+    assert!(html.contains("Seats and boxes") && html.contains("How it turns"));
+    assert!(!html.contains(&format!("{}-remove-0", at("/shape/interaction_boxes"))));
+    select(&mut dom, &at("/shape/rotation"), "sixteen_way");
+    interact(&mut dom, &format!("{}-add", at("/shape/seats")), None);
+    interact(&mut dom, &at("/shape/seats/0/position/1"), Some("0.75"));
+    interact(
+        &mut dom,
+        &format!("{}-add", at("/shape/collision_boxes")),
+        None,
+    );
+    interact(&mut dom, &at("/shape/collision_boxes/0/max/1"), Some("0.5"));
+    interact(&mut dom, &at("/permission"), Some("shop:place.chair"));
+    saved(&mut dom, "the chair and item", |html| {
+        html.contains("Seat 1") && html.contains("Publish 2 changes")
+    })
+    .await;
+    drop(dom);
+    let item = desk.made("atoll.item").await;
+    let value = &desk.made("atoll.furniture").await["payload"];
+    assert_eq!(value["item"], item["id"]);
+    assert_eq!(value["permission"], "shop:place.chair");
+    let shape = &value["shape"];
+    assert_eq!(shape["model"], project);
+    assert_eq!(shape["rotation"], "sixteen_way");
+    assert_eq!(shape["seats"][0]["position"], json!([0, 0.75, 0]));
+    assert_eq!(shape["interaction_boxes"][0]["max"][1], 1);
+    assert_eq!(shape["collision_boxes"][0]["max"][1], 0.5);
+    desk.publish().await;
+    desk.server.abort();
+}
