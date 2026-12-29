@@ -9,19 +9,16 @@ use web_sys::{Document, Element, Event, HtmlInputElement, Window};
 pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
     let root = doc.document_element().ok_or("root")?;
     copies(window, doc, &root, false)?;
-    each(&root, "button[data-step], .ui-number > button", |button| {
+    each(&root, ".ui-number > button", |button| {
         let Some(parent) = button.parent_element() else {
             return Ok(());
         };
         let first = parent.query_selector(":scope > button")?;
-        let delta = button
-            .get_attribute("data-step")
-            .and_then(|s| s.parse::<i32>().ok())
-            .unwrap_or(if first.as_ref() == Some(&button) {
-                -1
-            } else {
-                1
-            });
+        let delta = if first.as_ref() == Some(&button) {
+            -1
+        } else {
+            1
+        };
         let Some(input) = parent.query_selector("input[type=number]")? else {
             return Ok(());
         };

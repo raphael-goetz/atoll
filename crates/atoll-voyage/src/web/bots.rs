@@ -108,7 +108,7 @@ impl Field {
         }
         let active = input.default_value().parse().map_err(|_| "rule value")?;
         let mut steps = Vec::new();
-        if let Some(parent) = input.closest(".ui-number, .stepper")? {
+        if let Some(parent) = input.closest(".ui-number")? {
             each(&parent, ":scope > button", |button| {
                 steps.push((steps.is_empty(), button));
                 Ok(())
