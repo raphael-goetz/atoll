@@ -50,6 +50,11 @@ and restarting. The default example stores runtime state under `data/`.
 | `proxy.secret_file`, `server.forwarding.secret_file` | Same single-line UTF-8 key, 32–4096 bytes excluding a final line ending. |
 | `server.forwarding.trusted_proxies` | Nonempty list of trusted TCP source addresses or the fixed IPv4 loopback alias `localhost`. All other peers are dropped before handshake. |
 
+The proxy waits for a local command handler for up to three seconds or a
+quarter of `proxy.login_timeout_ms`, whichever is shorter. A timeout keeps
+the command local. Work already started can finish later, so check the
+result before trying again.
+
 Each `[[backends]]` entry sets `replica`, a positive `generation`, `endpoint`,
 `ready`, `capacity` and `connections`. A static ready entry is an operator's
 assertion that registration, reachability and engine readiness are satisfied.
@@ -579,8 +584,11 @@ another backend's validator or acknowledge messages on a crashed connection.
 The proxy never re-signs messages or replays old messages or receipt offsets
 into the new validator. With listener dispatch enabled, it sends each
 acknowledgement offset to the old backend and strips command signatures.
-Chat and signed commands in flight at cutover receive a retry notice.
-Without listener dispatch, allowed signed commands pass through unchanged.
+During cutover the proxy can still forward allowed messages to the old
+backend. Without listener dispatch, allowed signed commands pass through
+unchanged. If a message cannot be forwarded, the proxy queues a notice
+for the player. Only the latest notice survives the switch. A failed
+write leaves delivery uncertain, so check before sending again.
 
 Transport loss, interrupted configuration, the vanilla shutdown, full or
 timeout translations and Pumpkin's exact shutdown text `Server stopped`
