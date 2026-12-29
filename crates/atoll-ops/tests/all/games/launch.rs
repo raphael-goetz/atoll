@@ -762,10 +762,11 @@ async fn a_new_version_opens_for_people_in_line_and_leaves_their_room_alone() {
     assert_eq!(next["release_id"], second["release_id"]);
     assert_eq!(f.queue().await, queue);
 
-    // Another number of places is another room, so nobody may be in line.
+    // Another number of places is another room, so nobody may be in line. A
+    // version may only add places: fewer would need another kind of entry.
     f.change(
         "game.scaffold",
-        capture(json!({"numbers":{"target":5},"teams":{"red":3,"blue":3}})),
+        capture(json!({"numbers":{"target":5},"teams":{"red":5,"blue":5}})),
     )
     .await;
     f.test("hill").await;
