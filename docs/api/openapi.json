@@ -92696,7 +92696,7 @@
                 "type": "integer"
               },
               "revision": {
-                "description": "Increases when the state or the owner changes. Supply it with a change.",
+                "description": "Increases on each message, reply, state change or reassignment. Supply it with a change.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -93100,7 +93100,7 @@
                 "type": "integer"
               },
               "revision": {
-                "description": "Increases when the state or the owner changes. Supply it with a change.",
+                "description": "Increases on each message, reply, state change or reassignment. Supply it with a change.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
