@@ -351,6 +351,28 @@ fn keys(node: &Yaml) -> BTreeSet<String> {
 }
 
 #[test]
+fn split_settings_stay_outside_the_build_context_and_read_only() -> Result<()> {
+    let compose = yaml("packaging/container/compose.yaml")?;
+    for role in ["node", "proxy"] {
+        let mount = &compose["services"][role]["volumes"][1];
+        assert_eq!(mount["type"].as_str(), Some("bind"));
+        assert_eq!(
+            mount["source"].as_str(),
+            Some(format!("/etc/atoll/container/{role}.toml").as_str())
+        );
+        assert_eq!(mount["read_only"].as_bool(), Some(true));
+        assert_eq!(mount["bind"]["create_host_path"].as_bool(), Some(false));
+    }
+    for (secret, file) in [("tls-cert", "fullchain.pem"), ("tls-key", "privkey.pem")] {
+        assert_eq!(
+            compose["secrets"][secret]["file"].as_str(),
+            Some(format!("/etc/atoll/container/tls/{file}").as_str())
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn compose_example_is_hardened() -> Result<()> {
     let compose = yaml("packaging/container/compose.yaml")?;
     let services = &compose["services"];
