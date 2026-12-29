@@ -1,8 +1,8 @@
 use crate::{Frame, Ink, bayer};
 
 use super::{
-    Block, Model, Style,
-    mesh::{AXES, Face, NORMAL, TOP, adjacent, order},
+    Block, Model, Style, Texture,
+    mesh::{AXES, Face, NORMAL, TOP, adjacent, lift},
 };
 
 /// Orthographic camera. All angles are radians.
@@ -115,6 +115,7 @@ struct Plane {
     dv: [f32; 2],
     dz: [f32; 2],
     corners: [usize; 4],
+    area: f32,
     sun: f32,
 }
 
@@ -166,6 +167,7 @@ impl Plane {
             dv,
             dz,
             corners,
+            area: -det,
             sun,
         })
     }
@@ -183,6 +185,29 @@ impl Plane {
             self.right.x + (y - self.right.y) * l
         };
         [left, right]
+    }
+
+    fn texel(&self, texture: &Texture, u: f32, v: f32) -> u8 {
+        // Undo the edge sorting used by the span walker. This restores
+        // the block's original coordinates through every quadrant.
+        let origin = self.corners[0];
+        let (s, t) = if self.corners[1] ^ origin == 1 {
+            (u, v)
+        } else {
+            (v, u)
+        };
+        let s = if origin & 1 == 0 { s } else { 1. - s };
+        let t = if (origin & 2 == 0) == (self.dir == TOP) {
+            t
+        } else {
+            1. - t
+        };
+        let tile = if self.dir == TOP {
+            &texture.top
+        } else {
+            &texture.side
+        };
+        tile[((t * 8.) as usize).min(7)][((s * 8.) as usize).min(7)]
     }
 }
 
@@ -292,11 +317,14 @@ impl Renderer {
             if plane.dir == TOP && complete > 0 {
                 for &[x, z] in &model.layers[complete - 1].caps {
                     let p = [i32::from(x), complete as i32 - 1, i32::from(z)];
-                    if fraction <= order(p, surface.size()) {
+                    if fraction == 0.
+                        || lift(adjacent(p, TOP), surface.size(), fraction) != Some(0.)
+                    {
                         let face = Face {
                             cell: p.map(|a| a as u8),
                             block: style.section.unwrap_or_else(|| surface.get(p)),
                             light: 0.,
+                            lift: 0.,
                             ao: [0; 4],
                         };
                         self.paint(frame, plane, &face, style);
@@ -311,13 +339,16 @@ impl Renderer {
                         let cell = [x, complete as u8, z];
                         let p = cell.map(i32::from);
                         let block = surface.get(p);
-                        if block == Block::AIR || order(p, surface.size()) >= fraction {
+                        if block == Block::AIR {
                             continue;
                         }
+                        let Some(rise) = lift(p, surface.size(), fraction) else {
+                            continue;
+                        };
                         let q = adjacent(p, plane.dir);
                         if plane.dir == TOP
                             || surface.get(q) == Block::AIR
-                            || order(q, surface.size()) >= fraction
+                            || lift(q, surface.size(), fraction) != Some(rise)
                         {
                             self.paint(
                                 frame,
@@ -326,6 +357,7 @@ impl Renderer {
                                     cell,
                                     block,
                                     light: 0.,
+                                    lift: rise,
                                     ao: [0; 4],
                                 },
                                 style,
@@ -339,7 +371,11 @@ impl Renderer {
 
     fn paint(&mut self, frame: &mut Frame, plane: &Plane, face: &Face, style: Style) {
         let cell = face.cell.map(f32::from);
-        let p = self.projection.project(cell).offset(plane.start, 1.);
+        let p = self
+            .projection
+            .project(cell)
+            .offset(plane.start, 1.)
+            .offset(self.projection.steps[1], face.lift);
         // Sample pixel centres on half-open spans. Neighbours meet without
         // outlines or cracks, even when a side is thinner than a pixel.
         let y0 = ((p.y - 0.5).ceil() as i32).max(0);
@@ -352,12 +388,14 @@ impl Renderer {
         }
 
         let mut ramp = face.block.ramp;
+        let mut texture = face.block.texture.filter(|_| plane.area >= 5.5);
         let mut light = plane.sun + face.light;
         if let Some(reveal) = style.reveal {
             let [x, y, z] = std::array::from_fn(|i| cell[i] + 0.5 - reveal.origin[i]);
             let distance = x * x + y * y + z * z;
             if reveal.radius < 0. || distance > reveal.radius * reveal.radius {
                 ramp = reveal.tint;
+                texture = None;
                 if face.block.ramp[3] & crate::GLOW != 0 || cell[1] + 1. >= style.built {
                     light = 5.;
                 } else if reveal.radius > 0. && distance < (reveal.radius + 1.5).powi(2) {
@@ -401,12 +439,25 @@ impl Renderer {
                     z[i] = depth;
                     let top = a + u * (b - a);
                     let bottom = c + u * (d - c);
-                    let shade = light - (top + v * (bottom - top));
+                    let mut shade = light - (top + v * (bottom - top));
+                    let mut inks = &ramp;
+                    if let Some(texture) = texture {
+                        let mark = plane.texel(texture, u, v);
+                        if matches!(mark, b'x' | b'X' | b'o' | b'O') {
+                            inks = &texture.accent;
+                        }
+                        shade += match mark {
+                            b'+' | b'X' => 1.,
+                            b'-' | b'o' => -1.,
+                            b'=' | b'O' => -2.,
+                            _ => 0.,
+                        };
+                    }
                     // Reserve the ordered pattern for transitions between
                     // shades. Large lit faces should read as solid clusters.
                     let threshold = (f32::from(bayer(x, y)) - 7.5) * 0.024;
                     let level = (shade + 0.5 + threshold) as usize;
-                    row[i] = ramp[level.min(5)];
+                    row[i] = inks[level.min(5)];
                 }
                 u += plane.du[0];
                 v += plane.dv[0];

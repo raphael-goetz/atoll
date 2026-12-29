@@ -32,6 +32,7 @@ pub(super) struct Face {
     pub cell: [u8; 3],
     pub block: Block,
     pub light: f32,
+    pub lift: f32,
     pub ao: [u8; 4],
 }
 
@@ -46,11 +47,23 @@ pub(super) fn adjacent(p: Cell, dir: usize) -> Cell {
 
 // A ripple with a little stagger builds the nearest blocks in a layer
 // together. Use the same threshold for the sides and the caps underneath.
-pub(super) fn order([x, _, z]: Cell, size: [u8; 3]) -> f32 {
+pub(super) fn order([x, y, z]: Cell, size: [u8; 3]) -> f32 {
     let x_distance = (2 * x + 1 - i32::from(size[0])).abs();
     let z_distance = (2 * z + 1 - i32::from(size[2])).abs();
-    let salt = (x * 37 + z * 101 + x * z * 7) & 15;
-    (x_distance + z_distance + salt) as f32 / (f32::from(size[0]) + f32::from(size[2]) + 15.)
+    let salt = (x * 37 + z * 101 + x * z * 7 + y * 13) & 31;
+    0.56 * (x_distance + z_distance) as f32 / (f32::from(size[0]) + f32::from(size[2]))
+        + salt as f32 * 0.007
+}
+
+/// Arrival is staggered, but the last block always lands before the
+/// next course begins. The cut cap underneath remains until contact.
+pub(super) fn lift(p: Cell, size: [u8; 3], progress: f32) -> Option<f32> {
+    let age = progress - order(p, size);
+    if age < 0. {
+        return None;
+    }
+    let t = (age / 0.22).min(1.);
+    Some(4. * (1. - t * t))
 }
 
 impl Grid {
@@ -162,6 +175,7 @@ impl Grid {
             cell: p.map(|a| a as u8),
             block,
             light,
+            lift: 0.,
             ao,
         }
     }
