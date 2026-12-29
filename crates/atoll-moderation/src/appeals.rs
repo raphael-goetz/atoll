@@ -440,9 +440,9 @@ pub fn standing(
                 kind: sanction.original.kind.clone(),
                 starts_at: sanction.original.starts_at,
                 expires_at: terms.as_ref().and_then(|t| t.expires_at),
-                active: terms
-                    .as_ref()
-                    .is_some_and(|t| t.expires_at.is_none_or(|end| end > now)),
+                active: terms.as_ref().is_some_and(|t| {
+                    t.starts_at <= now && t.expires_at.is_none_or(|end| end > now)
+                }),
                 explanation: sanction.original.explanation.clone(),
                 appealable: refusal(&sanction, &appeals, now).is_none(),
                 appeals: appeals.iter().map(PlayerAppeal::from).collect(),

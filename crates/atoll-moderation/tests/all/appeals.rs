@@ -66,6 +66,16 @@ impl Net {
     }
 
     fn sanction(&self, subject: PlayerRef, kind: SanctionKind, case_id: CaseId) -> SanctionId {
+        self.scheduled(subject, kind, case_id, self.now)
+    }
+
+    fn scheduled(
+        &self,
+        subject: PlayerRef,
+        kind: SanctionKind,
+        case_id: CaseId,
+        start: Timestamp,
+    ) -> SanctionId {
         let issue = Issue {
             subject,
             expected_revision: self.revision(subject),
@@ -75,7 +85,7 @@ impl Net {
             kind,
             scope: SanctionScope::Network,
             explanation: Explanation::plain("Restricted"),
-            starts_at: self.now,
+            starts_at: start,
             expires_at: Some(after(self.now, 30 * 24 * 3600)),
         };
         let confirmation = Confirmation {
@@ -342,6 +352,21 @@ fn insights_count_a_new_appeal_after_retention_deleted_the_original_case() {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn standing_respects_the_start_boundary() {
+    let net = Net::new();
+    let p = PlayerRef::generate();
+    let start = after(net.now, 60);
+    net.scheduled(p, SanctionKind::Ban, CaseId::generate(), start);
+    let active = |at| {
+        net.store
+            .read(|tx| Ok(appeals::standing(tx, net.network, p, at)?[0].active))
+            .unwrap()
+    };
+    assert!(!active(net.now));
+    assert!(active(start));
 }
 
 #[test]
