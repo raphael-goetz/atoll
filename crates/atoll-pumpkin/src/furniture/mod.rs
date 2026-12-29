@@ -361,9 +361,14 @@ impl Held<'_> {
     }
 
     /// Refuse every later change. The final save must have the last word.
-    pub(crate) fn close(mut self) -> Result<(), EngineError> {
+    pub(crate) fn close(mut self, terrain_saved: bool) -> Result<(), EngineError> {
         *self.changes = true;
-        self.save()
+        if terrain_saved {
+            self.save()
+        } else {
+            // A restart may still need to clear barriers from older terrain.
+            self.runtime.persist()
+        }
     }
 }
 

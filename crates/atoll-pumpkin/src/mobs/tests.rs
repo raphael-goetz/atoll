@@ -564,6 +564,24 @@ async fn a_world_keeps_a_limited_number_of_mobs_without_a_kind() -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_furniture_save_still_closes_and_saves_mobs() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = start(dir.path(), Distro::Build).await?;
+    engine.install_furniture(Default::default(), Arc::new(|_| {}))?;
+    let mobs = install(&engine, vec![kind(1, json!({}))])?;
+    let mob = mobs.spawn(id(1), [0., 80., 0.], 0.)?;
+    let path = engine
+        .mob_file(&engine.server.worlds.load()[0])?
+        .ok_or("no mob file")?;
+    std::fs::create_dir(path.with_file_name("atoll-furniture.json"))?;
+    assert!(matches!(engine.shutdown().await, Err(EngineError::Io(_))));
+    assert!(!path.with_file_name(".atoll").join("CURRENT").try_exists()?);
+    assert!(mobs.list().is_empty());
+    assert_eq!(store::load(&path)?[0].id, mob.0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn clearing_takes_saved_mobs_of_missing_kinds_too() -> Result {
     let dir = tempfile::tempdir()?;
     let engine = start(dir.path(), Distro::Build).await?;
