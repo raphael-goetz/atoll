@@ -164,6 +164,37 @@ fn cut_and_construction_reveal_the_same_lower_floor() {
 }
 
 #[test]
+fn blocks_in_flight_keep_their_shaded_sides() {
+    let mut grid = Grid::new([1, 8, 1]);
+    grid.set([0, 0, 0], Block::solid([10; 6]));
+    let mut frame = Frame::new(64, 64);
+    let camera = Camera {
+        target: [0.5, 3.8, 0.5],
+        scale: 20.,
+        yaw: 0.55,
+        ..CAMERA
+    };
+    let style = Style {
+        built: 0.1,
+        reveal: Some(crate::voxel::Reveal {
+            origin: [0.; 3],
+            radius: -1.,
+            tint: [1, 2, 3, 4, 5, 6],
+        }),
+        ..Style::default()
+    };
+    Renderer::default().draw(&mut frame, &grid.bake(), camera, style);
+    let mut shades = [false; 256];
+    for y in 0..frame.h() {
+        for &ink in frame.row(y).iter() {
+            shades[usize::from(ink)] = true;
+        }
+    }
+    assert!(shades[3] && shades[5] && shades[6]);
+    assert!(!shades[10]);
+}
+
+#[test]
 fn a_single_pixel_float_does_not_change_the_shading() {
     let mut grid = Grid::new([2, 2, 2]);
     let stone = Block::solid([1, 2, 3, 4, 5, 6]);

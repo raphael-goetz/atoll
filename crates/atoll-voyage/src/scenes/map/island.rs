@@ -256,6 +256,12 @@ fn gardens(g: &mut Grid) {
             }
         }
         fill(g, [x, 14, z], [1, rise + 1, 1], TIMBER);
+        if blossom {
+            let petals = Block::solid([PINK_3, PINK_7, RED_9, RED_10, PINK_11, WHITE_1]);
+            for [dx, dy, dz] in [[-2, 0, 1], [1, 1, 2], [-1, -1, 2], [2, 0, -1], [1, 2, 1]] {
+                g.set([x + dx, 14 + rise + dy, z + dz], petals);
+            }
+        }
     }
     for (x, z) in POSTS {
         fill(g, [x, 14, z], [1, 3, 1], TIMBER);

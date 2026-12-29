@@ -223,11 +223,6 @@ impl Renderer {
         let fraction = layers.fract();
         let surface = &model.grid;
         for plane in planes.iter().flatten() {
-            for layer in &model.layers[..complete] {
-                for face in &layer.faces[plane.dir] {
-                    self.paint(frame, plane, face, style);
-                }
-            }
             if plane.dir == TOP && complete > 0 {
                 for &[x, z] in &model.layers[complete - 1].caps {
                     let p = [i32::from(x), complete as i32 - 1, i32::from(z)];
@@ -252,9 +247,13 @@ impl Renderer {
             }
             // Only an unfinished layer can expose sides buried in the baked mesh.
             if fraction > 0. {
-                let [w, _, d] = surface.size();
-                for z in 0..d {
-                    for x in 0..w {
+                for &[first, end, z, anchor] in &model.layers[complete].rows {
+                    if f32::from(anchor) > style.built {
+                        // Hanging elements grow from their anchor during
+                        // the colour reveal, never as loose falling blocks.
+                        continue;
+                    }
+                    for x in first..end {
                         let cell = [x, complete as u8, z];
                         let p = cell.map(i32::from);
                         let block = surface.get(p);
@@ -265,8 +264,10 @@ impl Renderer {
                             continue;
                         };
                         let q = adjacent(p, plane.dir);
+                        let neighbour = surface.get(q);
                         if plane.dir == TOP
-                            || surface.get(q) == Block::AIR
+                            || neighbour == Block::AIR
+                            || neighbour.anchor > block.anchor
                             || lift(q, surface.size(), fraction) != Some(rise)
                         {
                             self.paint(
@@ -283,6 +284,13 @@ impl Renderer {
                             );
                         }
                     }
+                }
+            }
+            // Top courses and cut caps hide much of the lower masonry.
+            // Visit them first so covered spans skip the shading work.
+            for layer in model.layers[..complete].iter().rev() {
+                for face in &layer.faces[plane.dir] {
+                    self.paint(frame, plane, face, style);
                 }
             }
         }
@@ -323,7 +331,11 @@ impl Renderer {
                 }
                 ramp = reveal.tint;
                 texture = None;
-                if face.block.ramp[3] & crate::GLOW != 0 || cell[1] + 1. >= style.built {
+                if face.lift > 0. {
+                    // Incoming blocks keep three distinct faces. The flash
+                    // across the whole course happens only on contact.
+                    light = plane.sun + 1.15;
+                } else if face.block.ramp[3] & crate::GLOW != 0 || cell[1] + 1. >= style.built {
                     light = 5.;
                 } else if reveal.radius > 0. && distance < (reveal.radius + 1.5).powi(2) {
                     light += 2.5;
