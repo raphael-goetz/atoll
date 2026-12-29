@@ -184,6 +184,17 @@ impl MapStore {
     /// trusted upload handler sees a filesystem path. The operation takes this
     /// opaque handle and consumes it atomically with the new catalog entry.
     pub fn stage_upload(&self, scope: &str, prepared: &Prepared) -> Result<UploadId> {
+        self.stage_upload_with(scope, prepared, |_, _| Ok(()))
+    }
+
+    /// Record the caller's expiry in the same transaction as the pin and
+    /// verification batches. A registration failure rolls back all three.
+    pub fn stage_upload_with(
+        &self,
+        scope: &str,
+        prepared: &Prepared,
+        register: impl FnOnce(&mut WriteTx, UploadId) -> atoll_store::Result<()>,
+    ) -> Result<UploadId> {
         let id = UploadId::generate();
         let objects = self.upload_objects(prepared.id())?;
         // A job can checkpoint at each integer percentage below 100. Keep
@@ -205,7 +216,7 @@ impl MapStore {
                 .unwrap_or_default();
             uploads.insert(id, prepared.id());
             tx.put(UPLOADS, scope, &uploads, None)?;
-            Ok(())
+            register(tx, id)
         })?;
         Ok(id)
     }
@@ -741,6 +752,29 @@ mod tests {
     use super::*;
     use atoll_store::Store;
     use std::time::Duration;
+
+    #[test]
+    fn failed_expiry_registration_rolls_back_the_world_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let maps = MapStore::new(store.clone());
+        let staged = maps.stage_new(Generator::Void).unwrap();
+        let mut attempted = None;
+        let result = maps.stage_upload_with("a", &staged, |tx, id| {
+            attempted = Some(id);
+            assert!(tx.get(CHECKS, &id)?.is_some());
+            Err(WorldError::Conflict.into())
+        });
+        assert!(matches!(result, Err(WorldError::Conflict)));
+        let id = attempted.unwrap();
+        store
+            .read(|tx| {
+                assert!(tx.get(UPLOADS, "a")?.is_none());
+                assert!(tx.get(CHECKS, &id)?.is_none());
+                Ok(())
+            })
+            .unwrap();
+    }
 
     #[test]
     fn legacy_uploads_require_restaging_before_admission() {

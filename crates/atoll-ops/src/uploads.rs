@@ -481,16 +481,19 @@ impl Uploads {
                 }
                 Ok(())
             })?;
-            for (id, _) in &worlds {
-                tx.delete(STAGED, id, None)?;
-            }
             Ok((expired.len(), (live, worlds)))
         })?;
         let (live, worlds) = live;
-        // An imported world was consumed already; only stale pins remain.
+        // Keep the expiry until release succeeds. A prior import or a crash
+        // after release can leave an expiry whose pin is already gone.
         let maps = MapStore::new(store.clone());
         for (id, scope) in worlds {
-            let _ = maps.discard_upload(&scope, id);
+            match maps.discard_upload(&scope, id) {
+                Ok(()) | Err(WorldError::NotFound) => {
+                    store.write(|tx| tx.delete(STAGED, &id, None))?;
+                }
+                Err(_) => tracing::warn!("Staged world cleanup will retry on the next sweep"),
+            }
         }
         // Even a stream that finished since the snapshot invalidates its
         // roots. Keep admission closed while collecting from a valid snapshot.
@@ -847,7 +850,6 @@ fn stage_world(
             path: skipped.path.clone(),
         })
         .collect();
-    let id = maps.stage_upload(scope, &prepared)?;
     let expires = Timestamp::now()
         .checked_add(STAGED_TTL)
         .ok_or_else(unavailable)?;
@@ -855,14 +857,10 @@ fn stage_world(
         scope: scope.to_owned(),
         expires,
     };
-    if let Err(error) = store.write(|tx| {
+    let id = maps.stage_upload_with(scope, &prepared, |tx, id| {
         tx.put(STAGED, &id, &staged, Some(0))?;
         Ok(())
-    }) {
-        // Never leave a world pinned without its expiry.
-        let _ = maps.discard_upload(scope, id);
-        return Err(error.into());
-    }
+    })?;
     Ok((id, findings))
 }
 
