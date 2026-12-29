@@ -81,7 +81,7 @@ impl Poster {
             return Err("expected the 279x12 Jersey 10 slogan".into());
         }
         let left = (width - mask.width * 4) / 2;
-        let top = if banner { 322 } else { height / 2 + 178 };
+        let top = if banner { 324 } else { height / 2 + 178 };
         for (i, pixel) in mask.pixels.iter().enumerate() {
             if pixel[0] == 0 {
                 let (x, y) = (i % mask.width, i / mask.width);
@@ -103,7 +103,7 @@ impl Poster {
             pixels: self.ground.pixels.clone(),
         };
         let (scale, top) = if (image.width, image.height) == BANNER {
-            (3, 10)
+            (3, 16)
         } else {
             (4, image.height / 2 - 246)
         };

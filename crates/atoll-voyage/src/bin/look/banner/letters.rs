@@ -4,7 +4,7 @@ use atoll_tide::{Font, Frame, GLOW, Ink, ease::wave, ink::*};
 use atoll_voyage::world::blocks;
 
 const TOP: i32 = 8;
-const HOOK: i32 = 99;
+const HOOK: i32 = 102;
 pub(super) struct Word(Frame);
 
 impl Word {
@@ -79,58 +79,95 @@ impl Word {
                 word.set(x + 3, y + TOP, colour);
             }
         }
-        word.line(HOOK, TOP + 40, HOOK, TOP + 46, VIOLET_6);
-        blocks::build(
-            &mut word,
-            &["n"],
-            HOOK - 4,
-            TOP + 54,
-            8,
-            &blocks::Look::default(),
-        );
+        lantern(&mut word);
         Self(word)
     }
 
     pub(super) fn draw(&self, t: f32, mut put: impl FnMut(usize, usize, [u8; 4])) {
         let mut f = self.0.clone();
-        for (x, y) in [
-            (12, 8),
-            (31, 0),
-            (78, 8),
-            (136, 24),
-            (153, 24),
-            (197, 0),
-            (232, 0),
-        ] {
-            let gust = wave(t - x as f32 * 0.006, PERIOD / 2.);
-            let tip = (gust * 1.4).round() as i32;
-            f.rect(x, TOP + y - 2, 2, 2, LEAF_6);
-            f.rect(x + 2, TOP + y - 3, 2, 3, LEAF_7);
-            f.rect(x + 2 + tip, TOP + y - 5, 2, 2, LEAF_8);
-            f.rect(x + 5, TOP + y - 2, 1, 2, LEAF_4);
-        }
-        let flicker = wave(t, PERIOD / 7.) * 0.12 + wave(t, PERIOD / 13.) * 0.07;
-        let sweep = (t - 1.1) * 84. - 30.;
+        breeze(&mut f, t);
+        let flame = 0.6 * wave(t, PERIOD / 5.) + 0.4 * wave(t + 0.12, PERIOD / 11.);
+        // At either end of the loop the highlight is well clear of the type.
+        let sweep = (t - 1.) * 82. - 32.;
         for y in 0..f.h() {
             for x in 0..f.w() {
                 let ink = f.get(x, y);
                 if ink == 0 {
                     continue;
                 }
-                let mut rgb = RGB[usize::from(ink & !GLOW)];
-                let distance = (x - HOOK).abs() + (y - TOP - 50).abs();
-                if distance < 24 {
-                    let power = ((24 - distance) as f32 * (0.8 + flicker) / 4.).round() as u8;
-                    rgb = mix(rgb, [255, 180, 56], power, 8);
-                }
-                let offset = (x as f32 + y as f32 * 0.4 - sweep).abs();
-                if offset < 22. && ink != INDIGO_1 {
-                    rgb = mix(rgb, [255, 255, 245], (4. - offset / 5.5).ceil() as u8, 14);
-                }
-                put(x as usize, y as usize, [rgb[0], rgb[1], rgb[2], 255]);
+                let [r, g, b] = lit(ink, x, y, flame, sweep);
+                put(x as usize, y as usize, [r, g, b, 255]);
             }
         }
     }
+}
+
+// Root each clump in the top row of a grass block. Wind arrives at the A
+// first. Only the tips travel the full two pixels.
+fn breeze(f: &mut Frame, t: f32) {
+    for (x, y, h) in [
+        (14, 8, 3),
+        (29, 0, 5),
+        (79, 8, 4),
+        (133, 24, 4),
+        (154, 24, 3),
+        (193, 0, 5),
+        (235, 0, 3),
+    ] {
+        let gust = wave(t - x as f32 * 0.009, PERIOD / 2.);
+        let bend = (gust * 1.65).round() as i32;
+        let y = TOP + y;
+        f.line(x - 2, y - 1, x - 3 + bend / 2, y - 3, LEAF_4);
+        f.set(x - 3 + bend / 2, y - 3, LEAF_7);
+        f.rect(x, y - 2, 2, 2, LEAF_6);
+        f.line(x, y - 2, x + bend, y - h, LEAF_7);
+        f.line(x + 1, y - 2, x + 1 + bend, y - h, LEAF_7);
+        f.set(x + bend, y - h, LEAF_8);
+        f.line(x + 3, y - 1, x + 4 + bend / 2, y - 3, LEAF_4);
+        f.set(x + 4 + bend / 2, y - 3, LEAF_7);
+    }
+}
+
+fn lantern(f: &mut Frame) {
+    let x = HOOK;
+    let y = TOP + 52;
+    // A brass hook, copper cap, then the glass behind the sill.
+    f.rect(x - 1, y - 9, 2, 5, WOOD_2);
+    f.rect(x, y - 9, 1, 3, WOOD_5);
+    f.rect(x - 2, y - 5, 5, 2, ORANGE_1);
+    f.rect(x - 4, y - 3, 9, 8, RED_1);
+    f.rect(x - 3, y - 4, 7, 1, WOOD_5);
+    f.rect(x - 4, y - 3, 9, 1, ORANGE_1);
+    f.rect(x - 3, y - 2, 7, 6, ORANGE_3 | GLOW);
+    f.rect(x - 2, y - 2, 5, 5, GOLD_2 | GLOW);
+    f.rect(x - 1, y - 1, 3, 4, WHITE_2 | GLOW);
+    f.rect(x - 3, y + 4, 7, 1, ORANGE_1);
+    f.rect(x - 2, y + 5, 5, 1, RED_1);
+}
+
+fn lit(ink: Ink, x: i32, y: i32, flame: f32, sweep: f32) -> [u8; 3] {
+    let rgb = RGB[usize::from(ink & !GLOW)];
+    if ink & GLOW != 0 {
+        return mix(rgb, [255, 149, 36], ((1. - flame) * 2.).round() as u8, 12);
+    }
+    let dx = x - HOOK;
+    let dy = y - TOP - 52;
+    let radius = dx * dx + dy * dy;
+    // Only the masonry catches the warm light. Keep the fixture in silhouette.
+    if radius < 440 && (dx < -4 || !(-9..=5).contains(&dy)) {
+        let light = ((440 - radius) as f32 * (1. + 0.21 * flame) / 100.).round() as u8;
+        return mix(rgb, [255, 174, 66], light, 9);
+    }
+    let offset = (x as f32 + y as f32 * 0.4 - sweep).abs();
+    if offset < 24. && ink != INDIGO_1 {
+        let depth = match ink {
+            INDIGO_3 | INDIGO_7 | VIOLET_3 | VIOLET_8 => 26,
+            LEAF_4 | LEAF_6 | LEAF_7 | LEAF_8 | WOOD_2 | WOOD_3 => 22,
+            _ => 12,
+        };
+        return mix(rgb, [255, 255, 249], (4. - offset / 6.).ceil() as u8, depth);
+    }
+    rgb
 }
 
 fn mix(from: [u8; 3], to: [u8; 3], amount: u8, steps: u8) -> [u8; 3] {
@@ -142,7 +179,13 @@ fn mix(from: [u8; 3], to: [u8; 3], amount: u8, steps: u8) -> [u8; 3] {
 
 // Vary the seams in a row of stone. Lower courses pick up violet from the shadow.
 fn limestone(face: &Frame, x: i32, y: i32, ink: Ink) -> Ink {
-    let variation = ((x / 8) * 17 + (y / 8) * 3) % 7;
+    let col = x / 8;
+    let row = y / 8;
+    let variation = (col * 5 + row * 3 + col * row) % 11;
+    let fleck = matches!(
+        (col, row),
+        (4, 2) | (1, 5) | (4, 8) | (9, 6) | (15, 4) | (18, 9) | (24, 7) | (29, 3) | (28, 8)
+    );
     let height = y + if variation < 2 { 4 } else { 0 };
     if face.get(x - 1, y) == 0 {
         return if height < 54 { GOLD_3 } else { WHITE_1 };
@@ -163,7 +206,7 @@ fn limestone(face: &Frame, x: i32, y: i32, ink: Ink) -> Ink {
     ramp[match ink {
         INDIGO_2 => 0,
         VIOLET_2 => 1,
-        VIOLET_6 if variation == 0 || x % 8 == 7 || y % 8 == 7 => 2,
+        VIOLET_6 if fleck || x % 8 == 7 || y % 8 == 7 => 2,
         VIOLET_17 => 4,
         _ => 3,
     }]
