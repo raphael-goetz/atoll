@@ -85,6 +85,11 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert!(home.find("id=\"docs\"") < home.find("id=\"questions\""));
     assert_eq!(home.matches("<details").count(), 12);
     assert!(home.contains("Coming next") && home.contains("Can I use Paper plugins?"));
+    let (_, chart) = home.split_once("Works today").unwrap();
+    let (today, later) = chart.split_once("Coming next").unwrap();
+    assert!(today.contains("Ban appeals on the web"));
+    assert!(!later.contains("Ban appeals on the web"));
+    assert!(path.join("docs/ban-appeals.html").is_file());
     for (number, title) in [
         (4, "Manage it in Studio"),
         (5, "Make a game without code"),
