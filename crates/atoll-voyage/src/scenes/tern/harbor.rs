@@ -2,9 +2,12 @@
 use std::f32::consts::TAU;
 
 use super::{View, actor::IGNITION, mix, ramp};
-use crate::world::{blocks, fx, sea, sky};
+use crate::{
+    art::tern as art,
+    world::{blocks, fx, sea, sky},
+};
 use atoll_tide::{
-    Frame, GLOW, Rect, Rng,
+    Frame, GLOW, How, Rect, Rng,
     ease::{span, wave},
     ink::*,
 };
@@ -48,7 +51,7 @@ impl Ring {
         } else {
             mix(w * 20 / 100, w * 37 / 100, pan)
         };
-        let ry = mix((h / 9).max(14), h * 19 / 100, pan);
+        let ry = mix((h / 9).max(14), h * 21 / 100, pan);
         let x = mix(
             if small {
                 (w / 5).max(23) - rx
@@ -84,14 +87,14 @@ impl Ring {
         self.node(1)
     }
     fn node(&self, i: usize) -> (i32, i32) {
-        let (u, v) = if self.small {
+        let (u, v): (i32, i32) = if self.small {
             [(0, -8), (8, 0), (0, 8), (-8, 0)][i % 4]
         } else {
-            [(0, -8), (7, -5), (7, 5), (0, 8), (-7, 5), (-7, -5)][i % 6]
+            [(0, -8), (7, -7), (6, 7), (0, 8), (-6, 7), (-7, -7)][i % 6]
         };
         (
-            self.x + 4 * (u * self.rx / 32),
-            self.y + 4 * (v * self.ry / 32),
+            self.x + self.size * ((u * self.rx + u.signum() * 4 * self.size) / (8 * self.size)),
+            self.y + self.size * ((v * self.ry + v.signum() * 4 * self.size) / (8 * self.size)),
         )
     }
     fn trace(&self, i: usize) -> [(i32, i32); 4] {
@@ -143,11 +146,7 @@ fn island(f: &mut Frame, v: &View, water: &sea::Sea, i: usize) {
         4 => COTTAGE,
         _ => PIER,
     };
-    let cell = if i == 3 && !r.small && r.size == 8 && f.h() < 210 {
-        4
-    } else {
-        r.size
-    };
+    let cell = r.size;
     let width = rows.iter().map(|row| row.len()).max().unwrap_or_default() as i32 * cell;
     let left = x - (width / (cell * 2)) * cell;
     if left + width <= 0 || left >= f.w() {
@@ -176,7 +175,15 @@ fn island(f: &mut Frame, v: &View, water: &sea::Sea, i: usize) {
         } else {
             x + cell / 2
         };
-        sea::shine(f, light, y, cell / 2, height * 3 / 4, color, v.time);
+        sea::shine(
+            f,
+            light,
+            y,
+            (cell / 2 - 1).max(1),
+            height / 2,
+            color,
+            v.time,
+        );
     }
 }
 fn lanes(f: &mut Frame, v: &View) {
@@ -248,9 +255,19 @@ fn rescue(f: &mut Frame, v: &View) {
     let (x, y) = r.node(if r.small { 1 } else { 2 });
     let phase = (v.time / 13.7).fract();
     let cross = ramp(phase, 0.14, 0.59) - ramp(phase, 0.78, 1.);
-    let dest = (x - if r.small { 18 } else { 31 }, y + 2);
-    let bx = mix(r.x - r.rx / 3, dest.0, cross);
-    let by = mix(r.y - 4, dest.1, cross) - mix(0, 8, (cross * std::f32::consts::PI).sin());
+    let dest = (x - if r.small { 17 } else { 4 * r.size + 4 }, y + 3);
+    // Keep the boat outside the fort, then turn into the waiting quay.
+    let bx = mix(
+        r.x - r.rx + if r.small { 22 } else { 6 * r.size },
+        dest.0,
+        span(cross, 0., 0.81),
+    );
+    let lane = if r.small {
+        r.y - 4
+    } else {
+        (r.node(3).1 - 7 * r.size - 4).min(r.y - 4)
+    };
+    let by = mix(lane, dest.1, span(cross, 0.81, 1.));
     let signal_y = y - if r.small { 27 } else { 6 * r.size + 7 };
     if phase < 0.58 && wave(v.time, 0.82) > -0.2 {
         f.rect(x - 3, signal_y - 3, 7, 7, RED_7 | GLOW);
@@ -268,15 +285,38 @@ fn rescue(f: &mut Frame, v: &View) {
         f.lamp(x, top, 11, 145);
     }
     let by = by + wave(v.time, 1.9).round() as i32;
-    f.line(bx - 8, by + 1, bx + 5, by + 1, SKY_8);
-    f.rect(bx - 6, by - 2, 13, 2, WOOD_2);
-    f.rect(bx - 4, by, 9, 1, INDIGO_1);
-    f.rect(bx + 2, by - 10, 1, 8, WOOD_1);
-    f.rect(bx + 1, by - 9, 3, 4, ORANGE_3);
-    f.rect(bx + 2, by - 8, 1, 2, WHITE_2 | GLOW);
-    f.rect(bx - 4, by - 5, 3, 3, BLUE_12);
-    f.rect(bx - 4, by - 7, 3, 2, WOOD_6);
-    f.rect(bx - 4, by - 8, 4, 1, RED_5);
-    f.lamp(bx + 2, by - 7, 17, 190);
-    sea::shine(f, bx + 2, by + 2, 2, 19, GOLD_2, v.time);
+    let back = phase > 0.8;
+    let (launch, lantern_x, lantern_y) = if r.size == 8 {
+        (&art::LAUNCH, 8, 12)
+    } else {
+        (&art::LAUNCH_SMALL, 5, 8)
+    };
+    let dir = if back { -1 } else { 1 };
+    let stern = bx - dir * launch.w() / 2;
+    if (0.01..0.98).contains(&cross) {
+        for j in 0..4 {
+            let shift = (v.time * 12. + j as f32 * 4.).rem_euclid(16.) as i32;
+            let xx = stern - dir * shift;
+            f.rect(
+                xx,
+                by + 1 + j % 3,
+                4 - shift / 5,
+                1,
+                if shift < 5 { SKY_10 } else { BLUE_17 },
+            );
+        }
+    }
+    let lamp = bx + dir * lantern_x;
+    f.rect(bx - launch.w() / 2, by + 1, launch.w(), 1, SKY_8);
+    sea::shine(f, lamp, by + 2, 1, (r.ry / 3).clamp(5, 15), GOLD_2, v.time);
+    f.draw_with(
+        launch,
+        bx,
+        by,
+        &How {
+            flip: back,
+            ..How::default()
+        },
+    );
+    f.lamp(lamp, by - lantern_y, 15, 215);
 }
