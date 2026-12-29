@@ -10,7 +10,7 @@ use crate::folk;
 use crate::{Out, SCENES, Side};
 use std::cell::Ref;
 use wasm_bindgen::JsCast;
-use web_sys::{HtmlCanvasElement, HtmlElement, HtmlImageElement, Window};
+use web_sys::{HtmlCanvasElement, HtmlElement, Window};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Subject {
@@ -136,6 +136,10 @@ impl View {
         }))
     }
 
+    fn closing(&self) -> bool {
+        self.subject.name() == "dawn" && self.progress == Progress::Scroll
+    }
+
     pub(super) fn visible(&self) -> bool {
         self.ratio >= 1.0 / 3.0
     }
@@ -185,13 +189,17 @@ impl View {
             if w <= 0. || h <= 0. {
                 return Ok(false);
             }
-            let next = Grid::fit(
-                w,
-                h,
-                tick.window.device_pixel_ratio(),
-                tick.phone,
-                self.subject.size(),
-            );
+            let next = if self.stage || self.closing() {
+                Grid::panorama(w, h, tick.phone)
+            } else {
+                Grid::fit(
+                    w,
+                    h,
+                    tick.window.device_pixel_ratio(),
+                    tick.phone,
+                    self.subject.size(),
+                )
+            };
             if self.grid != next {
                 let style = self.canvas.style();
                 for (name, value) in [
@@ -207,30 +215,25 @@ impl View {
             self.resize = false;
         }
         if self.artist.is_none() {
-            let still: Option<HtmlImageElement> = if self.stage {
-                let name = self.subject.name();
-                self.element
-                    .query_selector(&format!(
-                        "img[data-picture={name}], img.still:not([data-picture]), .still img"
-                    ))?
-                    .and_then(|el| el.dyn_into().ok())
-            } else {
-                None
-            };
-            // The wave begins with the decoded still the visitor actually
-            // sees. A failed image (complete but empty) can still go live.
-            if still.as_ref().is_some_and(|img| !img.complete()) && !tick.paused {
-                return Ok(false);
-            }
-            self.artist = Some(Artist::new(self.canvas.clone(), still));
+            self.artist = Some(Artist::new(self.canvas.clone()));
         }
         if self.progress == Progress::Scroll {
             let rect = self.element.get_bounding_client_rect();
-            self.at = self
-                .progress
-                .at(self.time, rect.top(), rect.height(), tick.height);
+            self.at = if self.closing() {
+                super::scroll::greeting(self.at, rect.top(), rect.height(), tick.height, tick.dt)
+            } else {
+                self.progress
+                    .at(self.time, rect.top(), rect.height(), tick.height)
+            };
         } else {
-            self.at = self.progress.at(self.time, 0., 0., tick.height);
+            // The first browser pose and the exported panorama share the
+            // middle camera, before any cursor drift or scrolling begins.
+            let phase = if self.stage && self.subject.name() == "title" {
+                7.
+            } else {
+                0.
+            };
+            self.at = self.progress.at(self.time + phase, 0., 0., tick.height);
         }
         let artist = self.artist.as_ref().ok_or("artist")?;
         artist.draw(self, tick)?;
@@ -262,6 +265,7 @@ impl View {
 }
 
 pub(super) struct Tick<'a> {
+    pub now: f64,
     pub dt: f32,
     pub paused: bool,
     pub phone: bool,

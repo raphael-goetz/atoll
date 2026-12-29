@@ -8,6 +8,12 @@ pub(super) const BLOCKS: usize = 4;
 pub(super) const OPEN: usize = 8;
 type Pixel = [u8; 4];
 
+/// Show the first turned blocks immediately, then finish within 380 ms,
+/// even on a display that skipped frames during the change.
+pub(super) fn progress(elapsed_ms: f64) -> f32 {
+    (0.18 + elapsed_ms.max(0.) as f32 * (0.82 / 380.)).min(1.)
+}
+
 #[inline]
 fn colour(ink: Ink) -> Pixel {
     let [r, g, b] = RGB[usize::from(ink)];
@@ -37,7 +43,7 @@ pub(super) fn join(dest: &mut [u8], other: &[u8], width: i32, kind: usize, progr
     // the Bayer pattern on the real pixel grid to avoid a striped fringe.
     let unit = if w < 280 || h < 134 { 2 } else { 1 };
     let scale = unit as f32;
-    let mut surface = [0; 640];
+    let mut surface = [0; 1280];
     let mut slope = [0; 460];
     let (wf, hf) = (w as f32 * scale, h as f32 * scale);
     // The lens starts in the round window, then tracks towards the model.
@@ -342,13 +348,17 @@ fn tiles(pixels: &mut [Pixel], next: &[Pixel], w: usize, h: usize, t: f32) {
     // corners, using one small scratch tile to avoid overwriting the source.
     const MAX: usize = 24;
     let tile = (w / 17).clamp(10, MAX);
+    // Normalise to the last tile origin so both edges start turning on
+    // the first frame, including a partial tile on a narrow phone.
+    let last_x = ((w - 1) / tile * tile).max(1) as f32;
+    let last_y = ((h - 1) / tile * tile).max(1) as f32;
     let mut source = [[0; 4]; MAX * MAX];
     for y in (0..h).step_by(tile) {
         for x in (0..w).step_by(tile) {
             let (n, m) = (tile.min(w - x), tile.min(h - y));
-            let delay = x as f32 / w as f32 * 0.44
-                + y as f32 / h as f32 * 0.35
-                + (((x / tile) * 31 + y / tile * 17) % 9) as f32 * 0.007;
+            let delay = x as f32 / last_x * 0.46
+                + y as f32 / last_y * 0.36
+                + (((x / tile) * 31 + y / tile * 17) % 9) as f32 * 0.005;
             let p = ((t * 1.16 - delay) / 0.30).clamp(0.0, 1.0);
             if p <= 0.0 {
                 continue;
@@ -436,6 +446,21 @@ fn spray(pixels: &mut [Pixel], w: usize, h: usize, line: &[i32], kind: usize, t:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn both_directions_show_the_target_on_the_first_frame() {
+        for (w, h) in [(160, 150), (427, 140), (480, 190), (854, 190), (960, 143)] {
+            let from = [15, 20, 25, 255].repeat(w * h);
+            let to = [70, 80, 90, 255].repeat(w * h);
+            let mut forward = from.clone();
+            join(&mut forward, &to, w as i32, BLOCKS, progress(0.));
+            assert!(forward.chunks_exact(4).any(|p| p == &to[..4]));
+            let mut back = to.clone();
+            join(&mut back, &from, w as i32, BLOCKS, 1. - progress(0.));
+            assert!(back.chunks_exact(4).any(|p| p == &to[..4]));
+        }
+        assert_eq!(progress(381.), 1.);
+    }
+
     #[test]
     fn all_seams_reverse_and_land_on_the_exact_source_images() {
         for (w, h) in [
