@@ -340,6 +340,9 @@ impl Player {
     }
 
     fn say(&mut self, scene: usize, key: &str, value: i32) {
+        if SCENES[scene] == "arena" {
+            self.controls.rule_change(scene, key, value);
+        }
         for view in &mut self.views {
             if view.subject == Subject::Scene(scene) && view.commands.len() < 128 {
                 view.commands.push((key.to_owned(), value));

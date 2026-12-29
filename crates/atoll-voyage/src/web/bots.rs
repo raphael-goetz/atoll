@@ -125,6 +125,10 @@ impl Field {
         })
     }
 
+    pub(super) fn caption(&self, key: &str) -> Option<String> {
+        (self.key == key).then(|| super::rule::caption(key, self.active))
+    }
+
     fn read(&mut self, commit: bool) -> Result<Option<i32>> {
         use super::rule::{Edit, edit};
         let number = self.input.value_as_number();
