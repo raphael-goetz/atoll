@@ -6,6 +6,7 @@ pub(crate) type Point = (i32, i32);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Layout {
+    Closing,
     Panorama,
     Phone,
     Ring,
@@ -53,7 +54,9 @@ impl View {
             span(t, 0.0, 3.5)
         };
         let title_band = !dawn && input.side == Side::Middle && (130..=190).contains(&h);
-        let layout = if title_band && w >= 380 {
+        let layout = if dawn && input.side == Side::Middle && w >= 480 && (128..=136).contains(&h) {
+            Layout::Closing
+        } else if title_band && w >= 380 {
             Layout::Panorama
         } else if title_band && (160..=230).contains(&w) && h >= 138 {
             Layout::Phone
@@ -79,6 +82,26 @@ impl View {
         } else {
             (drift.0 + pan, drift.1 * 2 / 3)
         };
+        if layout == Layout::Closing {
+            // Reserve both the centre third and the fixed-width text on
+            // narrow windows. The two headlands bracket the open channel.
+            let margin = w / 2 - (w / 6).max(100);
+            let island = (w / 5).min(margin - 68);
+            return Self {
+                w,
+                h,
+                t,
+                dawn,
+                layout,
+                open,
+                horizon: h * 44 / 100 + dy / 4,
+                sun: (w / 16).min(island - 54) + dx / 6,
+                gate: (island + dx / 2, h - 54 + dy / 2),
+                yard: (w - island + dx / 2, h - 50 + dy / 2),
+                castle: (w - 50, h / 2),
+                drift: (dx, dy),
+            };
+        }
         if matches!(layout, Layout::Panorama | Layout::Phone) {
             let phone = layout == Layout::Phone;
             // Keep the brass finial and hoist below the page's upper fade
@@ -180,6 +203,9 @@ impl View {
     pub(crate) fn wide(&self) -> bool {
         matches!(self.layout, Layout::Ring | Layout::Panorama)
     }
+    pub(crate) fn closing(&self) -> bool {
+        self.layout == Layout::Closing
+    }
     pub(super) fn panorama(&self) -> bool {
         self.layout == Layout::Panorama
     }
@@ -187,7 +213,7 @@ impl View {
         self.layout == Layout::Phone
     }
     pub(super) fn low_roof(&self) -> bool {
-        (self.panorama() || self.phone()) && self.h < 170
+        self.closing() || ((self.panorama() || self.phone()) && self.h < 170)
     }
     pub(super) fn mast_height(&self) -> i32 {
         if self.panorama() { mast(self.h) } else { 64 }
@@ -199,7 +225,7 @@ impl View {
         self.layout == Layout::Channel
     }
     pub(super) fn arena(&self) -> bool {
-        !self.channel() && self.w >= 176
+        !self.closing() && !self.channel() && self.w >= 176
     }
 
     pub(super) fn block(&self) -> i32 {

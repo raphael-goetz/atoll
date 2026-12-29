@@ -173,7 +173,7 @@ impl Scene for Harbour {
                 jump(f, point, input.time - start);
             }
             let cycle = (v.t + 2.6).rem_euclid(14.7);
-            let splash = if v.panorama() || v.phone() {
+            let splash = if v.panorama() || v.phone() || v.closing() {
                 (v.w / 8, v.h * 81 / 100)
             } else {
                 (v.w * 4 / 10, v.h * 85 / 100)

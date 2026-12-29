@@ -41,6 +41,13 @@ pub(super) fn distance(f: &mut Frame, v: &View) {
     while x < v.w {
         let y = v.horizon + if i % 2 == 0 { 3 } else { 7 };
         let rows = if i % 2 == 0 { INLET } else { SPIT };
+        let next = x + if i % 2 == 0 { 88 } else { 100 };
+        let quiet = (v.w / 6).max(100) + 4;
+        if v.closing() && x < v.w / 2 + quiet && x + 84 > v.w / 2 - quiet {
+            x = next;
+            i += 1;
+            continue;
+        }
         for (j, row) in rows.iter().rev().enumerate() {
             for (k, c) in row.bytes().enumerate() {
                 let tone = match c {
@@ -55,7 +62,7 @@ pub(super) fn distance(f: &mut Frame, v: &View) {
             }
         }
         f.rect(x - 4, y, rows[3].len() as i32 * 4 + 8, 1, PINK_11);
-        x += if i % 2 == 0 { 88 } else { 100 };
+        x = next;
         i += 1;
     }
     for i in 0..(v.w / 28) {
@@ -65,7 +72,10 @@ pub(super) fn distance(f: &mut Frame, v: &View) {
     }
     // Fly the pair above the lobby so their tails never merge with the
     // parkour steps, the orchard or the two flags on the keep.
-    if v.wide() {
+    if v.closing() {
+        kite(f, v.t, v.gate.0 + 8, 15, false);
+        kite(f, v.t + 0.4, v.gate.0 + 31, 24, true);
+    } else if v.wide() {
         let x = v.w * 29 / 100;
         let y = v.horizon / 4;
         kite(f, v.t, x, y, false);
@@ -110,6 +120,7 @@ pub(super) fn fleet(f: &mut Frame, v: &View, near: bool) {
     // Leave open water around the foreground group. The little sails pass
     // under the bridge rail in depth, the larger ones on the seaward side.
     let boats: &[(i32, i32, u32)] = match (v.wide(), v.small(), near) {
+        (_, _, true) if v.closing() => &[(7, 85, 2), (92, 89, 3)],
         (true, _, true) => &[(8, 84, 2), (74, 73, 1), (92, 83, 3)],
         (true, _, false) if v.h >= 220 => &[(42, 57, 1), (56, 55, 0)],
         (_, _, true) if v.channel() => &[(12, 78, 2), (88, 77, 1)],
@@ -170,7 +181,10 @@ fn dinghy(f: &mut Frame, x: i32, y: i32, kind: u32, big: bool) {
 }
 
 pub(super) fn foreground(f: &mut Frame, v: &View, at: f32) {
-    let (x, y) = friends::draw(f, v.t, at, v.drift.0, v.drift.1);
+    let (x, y) = friends::draw(f, v.t, at, v.drift.0, v.drift.1, v.closing());
+    if v.closing() {
+        return skim(f, v, at, x, y);
+    }
     let approach = smooth(span(at, 0.44, 0.64));
     let bird = if v.wide() {
         folk::tern
@@ -210,5 +224,21 @@ pub(super) fn foreground(f: &mut Frame, v: &View, at: f32) {
         bird(f, Bird::Land, span(at, 0.64, 0.69) * 0.49, x, y, true);
     } else {
         bird(f, Bird::Think, v.t, x, y, true);
+    }
+}
+
+// Skim along the water below the closing words, settle next to the last
+// traveller and fold the wings just as the friends begin to wave.
+fn skim(f: &mut Frame, v: &View, at: f32, x: i32, y: i32) {
+    if at < 0.51 {
+        let p = smooth(span(at, 0.28, 0.51));
+        let u = mix(v.yard.0 - 74, x, p);
+        let lift = (wave(v.t, 3.8) * 2.).round() as i32;
+        let height = mix(17 + lift, 8, smooth(span(p, 0.68, 1.)));
+        folk::tern_small(f, Bird::Flap, v.t, u, y - height, true);
+    } else if at < 0.56 {
+        folk::tern_small(f, Bird::Land, span(at, 0.51, 0.56) * 0.49, x, y, true);
+    } else {
+        folk::tern_small(f, Bird::Think, v.t, x, y, true);
     }
 }

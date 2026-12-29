@@ -10,6 +10,13 @@ fn both_shores_cover_every_viewport_and_calm_freezes_the_camera() {
             (130, 110),
             (200, 150),
             (400, 190),
+            (195, 150),
+            (480, 130),
+            (480, 150),
+            (480, 190),
+            (640, 190),
+            (853, 190),
+            (853, 130),
             (170, 230),
             (195, 422),
             (480, 270),
@@ -153,6 +160,33 @@ fn the_skyline_and_skiff_clear_the_page_overlays() {
                         assert!(x - 37 > w / 2 + 60);
                         assert!((y + 2) * 100 < h * 86);
                     }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_closing_words_have_open_water_above_the_friends() {
+    for w in [480, 640, 853] {
+        let mut f = Frame::new(w, 130);
+        let half = (w / 6).max(100);
+        for at in [0., 0.4, 0.5, 0.53, 0.56, 1.] {
+            let input = Input {
+                side: Side::Middle,
+                at,
+                time: 4.,
+                ..Input::default()
+            };
+            for drift in [(-6, -6), (6, 6)] {
+                let v = View::from_input(w, 130, &input, true, drift);
+                assert!(v.closing() && !v.arena());
+                assert!(v.gate.0 + 56 < w / 2 - half);
+                assert!(v.yard.0 - 60 > w / 2 + half);
+                f.clear(0);
+                dawn::foreground(&mut f, &v, at);
+                for y in 35..95 {
+                    assert!((w / 2 - 100..w / 2 + 100).all(|x| f.get(x, y) == 0));
                 }
             }
         }
