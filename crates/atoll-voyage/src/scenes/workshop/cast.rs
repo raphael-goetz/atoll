@@ -45,10 +45,16 @@ pub(super) fn draw(f: &mut Frame, scene: &Workshop, age: f32, t: f32, pause: f32
     } else {
         0.
     };
-    let (hx, hy) = visitor.arm(f, (lift * 8.).max(hat * 10.) as i32);
-    if active {
+    if active && item::in_hand(age) {
+        let windup = arc(pause, 2.45, 2.91);
+        let swing = arc(pause, 2.8, 3.46);
+        let reach = (swing * 5. - windup * 3.).round() as i32;
+        let height = (lift * 8.).max(hat * 10.).max(windup * 8. + swing * 3.);
+        let (hx, hy) = visitor.arm(f, height as i32, reach);
         let clearance = if l.wide { 1. } else { 6. };
         item::held(f, scene, (hx, hy - (clearance * hat) as i32), age, t, pause);
+    } else {
+        visitor.arm_down(f, stride);
     }
     if delighted {
         let y = visitor.feet - l.head * 7 / 4 - 8 - ((pause - 0.65) * 10.) as i32;
@@ -91,7 +97,7 @@ fn artist(f: &mut Frame, scene: &Workshop, t: f32, pause: f32) {
     } else {
         wave(t, 3.7) * 0.45
     };
-    let (hx, hy) = painter.arm(f, 3 + (dab * 3.) as i32);
+    let (hx, hy) = painter.arm(f, 3 + (dab * 3.) as i32, 0);
     let n = if l.wide { 2 } else { 1 };
     let px = hx + n;
     let py = hy - 6 * n;
