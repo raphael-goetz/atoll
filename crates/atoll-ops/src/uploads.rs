@@ -29,6 +29,8 @@ use crate::{
 };
 
 pub mod privacy;
+#[cfg(test)]
+mod tests;
 
 atoll_types::define_id!(FileUploadId, "fup");
 
@@ -226,6 +228,7 @@ struct Tracker {
     active: HashMap<String, usize>,
     reserved: HashMap<(String, UploadKind), u64>,
     streams: usize,
+    generation: u64,
 }
 
 /// Shared upload policy and in-flight accounting. Install one per host with
@@ -403,6 +406,7 @@ impl Uploads {
         }
         *count += 1;
         tracker.streams += 1;
+        tracker.generation = tracker.generation.wrapping_add(1);
         Ok(Slot {
             uploads: self.clone(),
             session: session.to_owned(),
@@ -441,8 +445,9 @@ impl Uploads {
         Ok(grant)
     }
 
-    fn streams(&self) -> usize {
-        self.0.tracker.lock().map_or(1, |t| t.streams)
+    fn idle_generation(&self) -> Option<u64> {
+        let tracker = self.0.tracker.lock().ok()?;
+        (tracker.streams == 0).then_some(tracker.generation)
     }
 
     /// Remove expired uploads and collect upload bytes nothing pins. Skips
@@ -453,6 +458,7 @@ impl Uploads {
 
     fn sweep_inner(&self, store: &Store, background: bool) -> Result<usize, ApiError> {
         let now = Timestamp::now();
+        let idle = self.idle_generation();
         let (removed, live) = store.write(|tx| {
             let mut expired = Vec::new();
             let mut live = HashSet::new();
@@ -486,7 +492,12 @@ impl Uploads {
         for (id, scope) in worlds {
             let _ = maps.discard_upload(&scope, id);
         }
-        if self.streams() == 0 {
+        // Even a stream that finished since the snapshot invalidates its
+        // roots. Keep admission closed while collecting from a valid snapshot.
+        if let Some(start) = idle
+            && let Ok(tracker) = self.0.tracker.lock()
+            && tracker.generation == start
+        {
             let collected = store
                 .blobs()
                 .uploads()
@@ -1221,11 +1232,15 @@ fn incomplete(row: &Pending) -> ApiError {
 
 /// Concatenated bytes staged in prepare, and for a world its staged map upload.
 type StagedMap = Option<(UploadId, Vec<Finding>)>;
-struct Joined(Result<(BlobId, u64, StagedMap), ApiError>);
+struct Joined {
+    result: Result<(BlobId, u64, StagedMap), ApiError>,
+    _slot: Option<Slot>,
+}
 
 impl Mutation for Finish {
     fn prepare(&self, ctx: &Context, input: &HandleInput) -> Result<Context, ApiError> {
         let store = store(ctx)?;
+        let mut slot = None;
         let joined = (|| {
             let row = store
                 .read(|tx| Ok(record(tx, &ctx.principal, input.upload)?))?
@@ -1236,6 +1251,7 @@ impl Mutation for Finish {
             if row.received != row.declared {
                 return Err(incomplete(&row));
             }
+            slot = Some(Uploads::from_context(ctx).enter(&row.session)?);
             let blobs = upload_blobs(&store)?;
             let mut files = Vec::with_capacity(row.parts.len());
             for part in &row.parts {
@@ -1257,7 +1273,10 @@ impl Mutation for Finish {
             };
             Ok((blob, row.received, map))
         })();
-        Ok(ctx.clone().with_service(Joined(joined)))
+        Ok(ctx.clone().with_service(Joined {
+            result: joined,
+            _slot: slot,
+        }))
     }
 
     fn preview(
@@ -1290,7 +1309,7 @@ impl Mutation for Finish {
         input: HandleInput,
         tx: &mut WriteTx,
     ) -> Result<UploadReceipt, ApiError> {
-        let (blob, size, map) = ctx.service::<Joined>()?.0.clone()?;
+        let (blob, size, map) = ctx.service::<Joined>()?.result.clone()?;
         let row = record(tx, &ctx.principal, input.upload)?;
         let mut pending = row.value;
         pending.parts.clear();
