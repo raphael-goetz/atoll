@@ -51,7 +51,7 @@ pub(crate) const CSS: &str = r#"
 
 /* Keep navigation centred independently of button width. */
 .brand { display:flex; gap:8px; align-items:center; width:fit-content; color:var(--text) }
-.topbar { position:sticky; top:0; z-index:10; background:var(--canvas); container-type:scroll-state }
+.topbar { position:sticky; top:0; z-index:10; background:var(--canvas); container-type:inline-size; container-type:inline-size scroll-state }
 @container scroll-state(stuck:top) {
   .topbar .wide::after { content:""; position:absolute; inset:auto 0 0; border-bottom:1px solid var(--border) }
 }
@@ -60,6 +60,12 @@ pub(crate) const CSS: &str = r#"
 .topbar .links { display:flex; gap:28px }
 .topbar .links a { font:600 .875rem/1.4 var(--font-body); color:var(--muted); min-height:44px; text-decoration:none }
 .topbar .links a:is(:hover,:focus-visible,[aria-current]) { color:var(--text) }
+
+@container (width < 21em) {
+  .site .topbar .wide { grid-template-columns:auto minmax(0,1fr) }
+  .site .topbar .links { display:none }
+  .topbar .ui-btn { max-width:100%; line-height:1 }
+}
 
 /* Both the poster and renderer occupy the same reserved box. */
 .site :is(.view,.figure) { display:block; overflow:hidden; position:relative; isolation:isolate }
