@@ -1,9 +1,10 @@
 //! Recompose the sample at card sizes using native tiles at each distance.
 
-use atoll_tide::{Font, Frame, GLOW, bayer, ink::*};
+use super::Light;
+use atoll_tide::{Font, Frame, GLOW, ink::*};
 use atoll_voyage::world::blocks::{self, Look};
 
-pub(super) fn draw(f: &mut Frame, look: &Look) {
+pub(super) fn draw(f: &mut Frame, look: &Look, light: &Light) {
     let top = catalogue(f, look);
     let height = f.h() - top;
     let size = match (f.w() / 24).min(height / 10) {
@@ -15,20 +16,26 @@ pub(super) fn draw(f: &mut Frame, look: &Look) {
     let ground = f.h() - size * 2;
     let horizon = ground - size * 2;
     let sun = x + size * 14;
-    sunset(f, top, horizon, sun, size);
+    sky(f, top, horizon, sun, size, light);
     let far = ["   r    ", "  rwr R ", "  wuw b ", "gggogggg", " mscsm  "];
     if size >= 8 {
         for u in [x - 8, x + 13 * size, x + 20 * size] {
             blocks::build(f, &far, u, horizon + 4, 4, look);
         }
     }
-    f.rect(0, horizon, f.w(), f.h() - horizon, INDIGO_8);
+    f.rect(0, horizon, f.w(), f.h() - horizon, light.water[0]);
     for v in horizon..f.h() {
         let offset = ((v as f32 * 1.72 + look.time * 3.).sin() * 4.) as i32;
         let width = (v - horizon) * size / (f.h() - horizon).max(1) + size / 2;
-        let ink = [PINK_6, RED_8, GOLD_2, VIOLET_14][v.rem_euclid(4) as usize];
+        let ink = light.reflection[v.rem_euclid(4) as usize];
         f.rect(sun + offset - width / 2, v, width, 1, ink);
-        f.rect((v * 23).rem_euclid(f.w().max(1)), v, size, 1, INDIGO_12);
+        f.rect(
+            (v * 23).rem_euclid(f.w().max(1)),
+            v,
+            size,
+            1,
+            light.water[2],
+        );
     }
     let land = [
         "ggggggggggggggggg      ggggggggggggg",
@@ -73,10 +80,8 @@ pub(super) fn draw(f: &mut Frame, look: &Look) {
     blocks::cast_with(f, &hooks, left, bottom, size, look);
 }
 
-fn sunset(f: &mut Frame, top: i32, horizon: i32, sun: i32, size: i32) {
-    let colours = [
-        INDIGO_4, INDIGO_6, INDIGO_8, VIOLET_5, VIOLET_7, PINK_4, PINK_6, PINK_7, RED_8, WOOD_5,
-    ];
+fn sky(f: &mut Frame, top: i32, horizon: i32, sun: i32, size: i32, light: &Light) {
+    let colours = light.sky;
     let height = (horizon - top).max(1);
     for (i, &ink) in colours.iter().enumerate() {
         let y = top + i as i32 * height / 10;
@@ -89,33 +94,7 @@ fn sunset(f: &mut Frame, top: i32, horizon: i32, sun: i32, size: i32) {
     }
     let radius = (height / 7).max(size / 2).min(size * 2);
     let cy = top + height / 2;
-    for (r, seen, c) in [
-        (radius * 2, 4, RED_8),
-        (radius * 3 / 2, 9, WOOD_8),
-        (radius + 2, 13, GOLD_3),
-    ] {
-        for dy in -r..r {
-            for dx in -r..r {
-                if bayer(dx, dy) < seen {
-                    f.set(sun + dx, cy + dy, c);
-                }
-            }
-        }
-    }
-    f.rect(
-        sun - radius,
-        cy - radius,
-        radius * 2,
-        radius * 2,
-        GOLD_3 | GLOW,
-    );
-    f.rect(
-        sun - radius,
-        cy - radius,
-        radius * 2,
-        radius * 2 - 2,
-        WHITE_2 | GLOW,
-    );
+    light.sun_or_moon(f, top, sun, cy, radius);
     for (x, level, width, storeys) in [(-1, 4, 7, 3), (4, 7, 6, 2), (17, 6, 8, 2), (19, 2, 7, 3)] {
         let left = sun + (x - 14) * size;
         let baseline = top + height * level / 9;
@@ -123,8 +102,8 @@ fn sunset(f: &mut Frame, top: i32, horizon: i32, sun: i32, size: i32) {
             let x = left + tier * size;
             let y = baseline - tier * size / 2;
             let w = (width - 2 * tier) * size;
-            f.rect(x, y, w, size / 2, if tier == 0 { PINK_7 } else { PINK_8 });
-            f.rect(x, y, w, 1, PINK_11);
+            f.rect(x, y, w, size / 2, light.cloud[usize::from(tier != 0)]);
+            f.rect(x, y, w, 1, light.cloud[2]);
         }
     }
 }
@@ -147,7 +126,7 @@ fn catalogue(f: &mut Frame, look: &Look) -> i32 {
             f.rect(x - 1, v - 1, size + 1, size + 1, INDIGO_2);
             blocks::build(f, &[name], x, v + size, size, look);
             if size == 16 {
-                f.text(Font::Small, x + 6, v + 17, name, WHITE_1);
+                f.text(Font::Small, x + 6, v + 17, name, WHITE_1 | GLOW);
             }
         }
         y += (blocks::CODES.len() as i32 + cols - 1) / cols * advance + 2;
