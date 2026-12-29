@@ -41,13 +41,13 @@ fn evening(prefix: &str, single: Option<&str>) -> Element {
         (
             "make-a-game",
             "Make a game",
-            "Build a round of Parkour.",
+            "Pick a template and play.",
             TagTone::Red,
         ),
         (
             "friends",
             "Let friends in",
-            "Join the same server.",
+            "Share your server address.",
             TagTone::Amber,
         ),
         (
@@ -137,7 +137,7 @@ pub(super) fn start(parts: &[Part<'_>], repo: &str) -> Element {
                 }
             }
             section { class: "dev-links",
-                h2 { "For developers" }
+                h2 { {home::sign("map")} "For developers" }
                 for (label, file) in developer {
                     a { href: "{repo}/blob/main/{file}", "{label}" Icon { glyph: Glyph::ArrowRight } }
                 }
