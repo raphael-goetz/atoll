@@ -1,6 +1,7 @@
 //! Choosing one's own password: once after signing in with a password that
 //! somebody else made, and later from the account menu. Both passwords live
-//! in `Zeroizing` values of the open form and go with it.
+//! in `Zeroizing` values of the open form and go with it. The answer replaces
+//! this browser's session, so whoever copied the old one is out.
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, Plan};
 use atoll_ui::{
@@ -14,6 +15,20 @@ use crate::{Palette, auth};
 
 const CHANGE: &str = "account.password.change";
 const SHORTEST: usize = 12;
+
+/// Set while the host has not answered a change of the password. Without the
+/// answer this browser keeps a session that may be over.
+#[derive(Clone, Copy)]
+pub(super) struct Unanswered(pub Signal<bool>);
+
+impl Unanswered {
+    /// Why somebody whose session is over has to sign in, if it is this.
+    pub(super) fn notice(mut self) -> Option<String> {
+        self.0.replace(false).then(|| {
+            "Your password has probably changed. Sign in with the new one. If that doesn’t work, use the old one.".into()
+        })
+    }
+}
 
 /// Serialized straight into the request. Never keep it as a JSON value, which
 /// could not be wiped.
@@ -58,7 +73,7 @@ fn refusal(error: &ApiError) -> String {
 }
 
 /// Keep the plan while its outcome is open: applying the same plan again
-/// returns the first receipt instead of finding the old password wrong.
+/// finds out whether it was carried out.
 async fn send(
     client: &Client,
     old: &str,
@@ -105,6 +120,7 @@ fn Form(
     on_expired: EventHandler<()>,
     handle: Option<String>,
 ) -> Element {
+    let Unanswered(mut unanswered) = use_context();
     let mut ask = use_signal(|| typed.is_empty());
     let mut old = use_signal(|| typed);
     let mut new = use_signal(|| Zeroizing::new(String::new()));
@@ -123,12 +139,16 @@ fn Form(
         }
         problem.set(None);
         busy.set(true);
+        unanswered.set(true);
         spawn(async move {
             let client = client.peek().clone();
             let (current, next) = (old.peek().clone(), new.peek().clone());
             let result = send(&client, &current, &next, kept).await;
             busy.set(false);
             let was_unsure = unsure.replace(false);
+            // A refused session leaves it open whether the first try arrived.
+            let refused = matches!(&result, Err(e) if e.code == ErrorCode::Unauthorized);
+            unanswered.set(kept.peek().is_some() || was_unsure && refused);
             match result {
                 Ok(()) => on_done.call(()),
                 Err(error) if error.code == ErrorCode::Unauthorized => on_expired.call(()),

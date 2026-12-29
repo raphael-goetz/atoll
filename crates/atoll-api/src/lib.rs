@@ -19,7 +19,7 @@ use std::{sync::Arc, time::Duration};
 use atoll_auth::Authenticator;
 use atoll_ops::{
     Call, Context, Mode, PrincipalKind, Registry, Risk,
-    auth::{Contract, Login, Logout},
+    auth::{ChangePassword, Contract, Login, Logout},
 };
 use atoll_store::Store;
 use atoll_types::{
@@ -486,7 +486,8 @@ async fn invoke(
             ""
         };
         let attributes = format!("Path=/v1; HttpOnly; SameSite=Strict{secure}");
-        if name == Login::NAME {
+        // Both answer with the secret of the caller's session.
+        if [Login::NAME, ChangePassword::NAME].contains(&name) {
             let token = output
                 .as_object_mut()
                 .and_then(|o| o.remove("token"))

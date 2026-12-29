@@ -1230,9 +1230,47 @@
         "type": "object"
       },
       "account.password.change.Output": {
-        "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-        "title": "AccountId",
-        "type": "string"
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "TokenId": {
+            "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "Credential returned exactly once.",
+        "properties": {
+          "account_id": {
+            "$ref": "#/components/schemas/account.password.change.Output/$defs/AccountId",
+            "description": "Staff subject."
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/account.password.change.Output/$defs/Timestamp",
+            "description": "Current lifetime boundary."
+          },
+          "id": {
+            "$ref": "#/components/schemas/account.password.change.Output/$defs/TokenId",
+            "description": "Non-secret reference for auditing and revocation."
+          },
+          "token": {
+            "description": "Returned once to non-browser callers without an Origin header.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "expires_at"
+        ],
+        "title": "Issued",
+        "type": "object"
       },
       "account.password.reset.Input": {
         "$defs": {
@@ -99023,7 +99061,7 @@
     },
     "/v1/operations/account.password.change": {
       "post": {
-        "description": "Change your own password and end your other sessions",
+        "description": "Change your own password, end your other sessions and give this one a new secret",
         "operationId": "account.password.change",
         "parameters": [
           {
@@ -99128,6 +99166,12 @@
             },
             "description": "Success",
             "headers": {
+              "Set-Cookie": {
+                "description": "Successful browser apply sets or expires the HttpOnly staff session cookie.",
+                "schema": {
+                  "type": "string"
+                }
+              },
               "x-trace-id": {
                 "$ref": "#/components/headers/TraceId"
               }
@@ -99146,7 +99190,7 @@
             "session": []
           }
         ],
-        "summary": "Change your own password and end your other sessions",
+        "summary": "Change your own password, end your other sessions and give this one a new secret",
         "x-capability": "auth.password",
         "x-idempotent": false,
         "x-risk": "write",

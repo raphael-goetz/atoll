@@ -872,19 +872,40 @@ async fn a_temporary_password_reaches_only_the_choice_of_another_one() {
         assert_eq!(error.message, "Choose your own password first", "{url}");
     }
 
-    let helper = Client::new(&host.url).unwrap().cookie(&session);
+    let copied = Client::new(&host.url).unwrap().cookie(&session);
     let own = OperationId::generate().to_string();
     let input = json!({"current_password":first, "new_password":own});
     let name = "account.password.change";
-    let plan = helper.plan(name, &input).await.unwrap();
-    helper
-        .clone()
-        .confirm(&plan.digest)
-        .apply::<Value>(name, &input, plan.plan_id, None)
+    let plan = copied.plan(name, &input).await.unwrap();
+    let changed = host
+        .http
+        .post(format!("{}/v1/operations/{name}", host.url))
+        .header("cookie", &cookie)
+        .header("origin", &host.url)
+        .header("x-atoll-csrf", &proof)
+        .header("x-atoll-confirm-plan", &plan.digest)
+        .json(&json!({"mode":"apply", "input":input, "plan_id":plan.plan_id}))
+        .send()
         .await
         .unwrap();
-    let catalog = get("/v1/operations").await.unwrap();
-    assert!(!catalog.headers().contains_key("x-atoll-choose-password"));
+    assert_eq!(changed.status(), StatusCode::OK);
+    let renewed = changed.headers()["set-cookie"].to_str().unwrap().to_owned();
+    assert!(renewed.contains("HttpOnly") && renewed.contains("SameSite=Strict"));
+    let renewed = renewed.split(';').next().unwrap();
+    let changed = changed.json::<Value>().await.unwrap();
+    assert_eq!(changed["output"]["account_id"], account);
+    assert!(changed["output"].get("token").is_none());
+    // Whoever copied the cookie before the change is out.
+    let refused = get("/v1/operations").await.unwrap();
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    let error = copied.discover_page(None).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unauthorized);
+
+    let helper = Client::new(&host.url)
+        .unwrap()
+        .cookie(renewed.strip_prefix("atoll_session=").unwrap());
+    let own = helper.discover_session().await.unwrap();
+    assert!(!own.choose_password);
     let mut stream = helper.events(Increment::NAME, 0).await.unwrap();
     increment(&host.owner).await;
     timeout(WAIT, stream.recv()).await.unwrap().unwrap();

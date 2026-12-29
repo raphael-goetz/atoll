@@ -3772,7 +3772,8 @@ async fn accept_invitation(ready: &Ready, handle: &str, secret: &str) -> Result<
         json!({"current_password": first, "new_password": secret}),
     )
     .await?;
-    Ok(client.with_scope(Scope::Network(ready.network_id)))
+    // The session has a new secret now, which only a browser keeps by itself.
+    staff_login(ready, handle, secret).await
 }
 
 async fn refused(client: &Client, name: &str, input: Value, code: ErrorCode, needle: &str) {

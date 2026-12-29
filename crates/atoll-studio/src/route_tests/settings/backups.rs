@@ -3,6 +3,7 @@
 use super::*;
 use crate::integrations::settings::{about::key::tests::ALIVE, private::fixture};
 use atoll_store::backup::{RecoveryKey, Repository};
+use axum::http::HeaderValue;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// What the host does with the next call of one operation.
@@ -17,13 +18,18 @@ pub(super) enum Fault {
     Stale,
 }
 
-/// Every request that reached the host, and faults for chosen applies.
+/// Every request that reached the host, and faults for chosen applies. Keeps
+/// cookies like a browser: a new one replaces the one of its request.
 #[derive(Clone, Default)]
 pub(super) struct Wire {
     seen: Arc<Mutex<Vec<u8>>>,
     addresses: Arc<Mutex<String>>,
     faults: Arc<Mutex<Vec<(&'static str, Fault)>>>,
+    cookies: Arc<Mutex<Cookies>>,
 }
+
+/// The cookie of a client and the one that replaced it.
+type Cookies = Vec<(HeaderValue, Option<HeaderValue>)>;
 
 impl Wire {
     pub(super) fn contains(&self, text: &str) -> bool {
@@ -44,9 +50,32 @@ impl Wire {
         request: axum::extract::Request,
         next: axum::middleware::Next,
     ) -> axum::response::Response {
-        use axum::{body, http::StatusCode, response::IntoResponse};
-        let (parts, content) = request.into_parts();
+        use axum::{
+            body,
+            http::{StatusCode, header},
+            response::IntoResponse,
+        };
+        let (mut parts, content) = request.into_parts();
         let content = body::to_bytes(content, 1 << 20).await.unwrap();
+        let first = parts.headers.get(header::COOKIE).cloned();
+        if let Some(first) = &first {
+            let cookies = self.cookies.lock().unwrap();
+            match cookies.iter().rev().find(|(sent, _)| sent == first) {
+                Some((_, Some(latest))) => {
+                    parts.headers.insert(header::COOKIE, latest.clone());
+                }
+                Some((_, None)) => {
+                    parts.headers.remove(header::COOKIE);
+                }
+                None => {}
+            }
+            // A browser names its page with a sign-in as well.
+            let page = format!("http://{}", parts.headers[header::HOST].to_str().unwrap());
+            if parts.method == axum::http::Method::POST {
+                let page = HeaderValue::from_str(&page).unwrap();
+                parts.headers.entry(header::ORIGIN).or_insert(page);
+            }
+        }
         {
             let mut seen = self.seen.lock().unwrap();
             seen.extend_from_slice(parts.uri.to_string().as_bytes());
@@ -84,6 +113,12 @@ impl Wire {
             .await;
         if fault == Some(Fault::LoseAnswer) {
             return StatusCode::BAD_GATEWAY.into_response();
+        }
+        if let (Some(first), Some(cookie)) = (first, answer.headers().get(header::SET_COOKIE)) {
+            let cookie = cookie.to_str().unwrap().split(';').next().unwrap();
+            // Signing out leaves an empty one, which a browser forgets.
+            let latest = (!cookie.ends_with('=')).then(|| HeaderValue::from_str(cookie).unwrap());
+            self.cookies.lock().unwrap().push((first, latest));
         }
         answer
     }

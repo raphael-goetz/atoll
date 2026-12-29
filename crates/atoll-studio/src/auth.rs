@@ -107,6 +107,7 @@ pub(super) fn Gate(
     let mut choose = use_signal(|| false);
     // What was typed at sign-in a moment ago, so that nobody types it twice.
     let mut typed = use_signal(|| Zeroizing::new(String::new()));
+    let unanswered = use_context_provider(|| passwords::Unanswered(Signal::new(false)));
     let mut restore = use_future(move || async move {
         let mut delay = 1_000;
         loop {
@@ -120,10 +121,14 @@ pub(super) fn Gate(
                     }
                     choose.set(session.choose_password);
                     catalog.set(session.operations);
+                    notice.set(None);
                     access.set(ReadState::Ready(()));
                 }
                 Err(error) if error.code == ErrorCode::Unauthorized => {
                     account.set(SignedIn::default());
+                    if let Some(text) = unanswered.notice() {
+                        notice.set(Some(text));
+                    }
                     access.set(ReadState::Empty);
                 }
                 Err(error) if error.code == ErrorCode::RateLimited => {
@@ -192,16 +197,18 @@ pub(super) fn Gate(
                     typed.set(Zeroizing::new(String::new()));
                     account.set(SignedIn::default());
                     catalog.write().clear();
-                    notice.set(None);
+                    notice.set(unanswered.notice());
                     access.set(ReadState::Empty);
                 } }
         },
         ReadState::Ready(()) | ReadState::Stale { .. } => rsx! {
             Workspace { client, installation, network, catalog, on_expired: move |_| {
-                account.set(SignedIn::default());
                 catalog.write().clear();
                 notice.set(Some("Your session has ended. Sign in to continue.".into()));
-                access.set(ReadState::Empty);
+                // Look once more before asking for a sign-in: a request that was
+                // under way while the password changed used the session before it.
+                access.set(ReadState::Loading);
+                restore.restart();
             } }
         },
     }
@@ -276,7 +283,7 @@ fn SignIn(
                 header { class: "ui-row",
                     StudioBrand {} Palette {}
                 }
-                form { class: "ui-card", method: "post", aria_labelledby: "sign-in", onsubmit: submit,
+                form { id: "sign-in-form", class: "ui-card", method: "post", aria_labelledby: "sign-in", onsubmit: submit,
                     div { class: "ui-row", Tag { label: "Staff access", tone: TagTone::Blue } }
                     h1 { id: "sign-in", "Sign in" }
                     if let Some(message) = notice {

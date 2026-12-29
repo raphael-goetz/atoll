@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use atoll_ops::{
     Context, Preview, PrincipalKind,
-    auth::{Change, ChangePassword, EnableAccount, ResetPassword},
+    auth::{Change, ChangePassword, EnableAccount, Issued, ResetPassword},
 };
 use atoll_store::{
     ReadTransaction, Record, Reversibility, Storage, StoreMigration, WriteTransaction, WriteTx,
@@ -139,8 +139,9 @@ fn local_account(tx: &impl ReadTransaction, handle: &str) -> Result<Record<Accou
 }
 
 /// The outcome of checking the old password. A wrong one is only refused
-/// inside the commit, after the receipt lookup: when an answer got lost, the
-/// same request arrives again, and by then the old password is wrong.
+/// inside the commit, after the session was checked: when an answer got lost,
+/// the same request arrives again. By then the old password is wrong, but the
+/// person has to learn that their session has a new secret.
 struct Checked {
     revision: Option<u64>,
     hash: String,
@@ -201,7 +202,7 @@ impl Change<ChangePassword> for Service {
         ctx: &Context,
         _: ChangePassword,
         tx: &mut WriteTx,
-    ) -> Result<AccountId, ApiError> {
+    ) -> Result<Issued, ApiError> {
         let id = own_session(ctx)?;
         let session = credentials::live_session(tx, &ctx.principal, id)?;
         let checked = ctx.service::<Checked>()?;
@@ -217,11 +218,13 @@ impl Change<ChangePassword> for Service {
         let row = account(tx, id)?;
         store(tx, row, &checked.hash, None)?;
         credentials::end_sessions(tx, |owner, other| owner == id && other != session)?;
-        Ok(id)
+        // Somebody may have a copy of this session, which is a good reason to
+        // change the password.
+        credentials::renew_session(tx, session)
     }
 
-    fn target(output: &AccountId) -> String {
-        output.to_string()
+    fn target(output: &Issued) -> String {
+        output.account_id.to_string()
     }
 }
 

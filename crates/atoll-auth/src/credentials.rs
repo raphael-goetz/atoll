@@ -1013,6 +1013,14 @@ pub(super) fn end_tokens(tx: &mut WriteTx, issuer: AccountId) -> Result<(), ApiE
     end(tx, |c| c.delegation.is_some() && c.issuer == issuer)
 }
 
+/// Give a session a new secret. A copy of the old one no longer signs anybody
+/// in, and connections that were opened with it end.
+pub(super) fn renew_session(tx: &mut WriteTx, id: TokenId) -> Result<Issued, ApiError> {
+    let mut row = tx.get(CREDENTIALS, &id)?.ok_or_else(denied)?;
+    remove_lookups(tx, |other| *other == id)?;
+    row.value.issue(tx, row.version)
+}
+
 /// The names of this account's tokens that still work, oldest first.
 pub(super) fn active_tokens(
     tx: &impl ReadTransaction,

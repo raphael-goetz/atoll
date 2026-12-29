@@ -181,7 +181,9 @@ A session that began with a password somebody else made reaches only
 `auth.logout`. Everything else answers 403 with `Choose your own password
 first`. Discovery with `X-Atoll-Include-Handle` then also returns the header
 `X-Atoll-Choose-Password: 1`. The same session has all of its rights as soon
-as the change is applied.
+as the change is applied. Every `account.password.change` gives the session a
+new secret, in the cookie of the answer. The command line does not keep it, so
+run `atoll auth login` again.
 
 For cookie-authenticated POSTs, send the configured Origin and the `csrf`
 value from `GET /v1/session/csrf` in `X-Atoll-CSRF`. This proof changes with

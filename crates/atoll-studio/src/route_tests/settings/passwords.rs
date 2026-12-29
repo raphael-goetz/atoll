@@ -5,11 +5,15 @@ use super::*;
 
 /// Send the open password form the way Enter does.
 fn submit(dom: &mut VirtualDom) {
+    submit_form(dom, "password-form");
+}
+
+fn submit_form(dom: &mut VirtualDom, id: &str) {
     use dioxus_html::{
         PlatformEventData, SerializedFormData, SerializedHtmlEventConverter, set_event_converter,
     };
     set_event_converter(Box::new(SerializedHtmlEventConverter));
-    let form = control(dom, dom.base_scope().root_node(), "password-form").expect("a form");
+    let form = control(dom, dom.base_scope().root_node(), id).expect("a form");
     let data = PlatformEventData::new(Box::new(SerializedFormData::new(String::new(), vec![])));
     dom.runtime().handle_event(
         "submit",
@@ -62,13 +66,6 @@ async fn an_invited_person_chooses_a_password_before_anything_else_opens() {
     submit(&mut dom);
     assert!(dioxus::ssr::render(&dom).contains("is the same as the old one"));
     interact(&mut dom, "password-new", Some(&own));
-    // The answer gets lost after the host carried the change out.
-    wire.fail_next("account.password.change", Fault::LoseAnswer);
-    submit(&mut dom);
-    settle(&mut dom, "the open outcome", |html| {
-        html.contains("your password may have changed already")
-    })
-    .await;
     submit(&mut dom);
     settle(&mut dom, "the page from the address", |html| {
         html.contains("studio-account-trigger") && html.contains("harbor")
@@ -83,6 +80,42 @@ async fn an_invited_person_chooses_a_password_before_anything_else_opens() {
 }
 
 #[tokio::test]
+async fn after_a_lost_answer_the_new_password_opens_the_page_again() {
+    let (_tmp, store, owner, server, base, wire, network) = team().await;
+    let (lena, first) = invited(&owner, &store, &base, "lena").await;
+    let mut dom = mount(&lena, &format!("/groups?network={network}"));
+    settle(&mut dom, "the choice", |html| {
+        html.contains("Choose your own password")
+    })
+    .await;
+    let own = secret();
+    interact(&mut dom, "password-old", Some(&first));
+    interact(&mut dom, "password-new", Some(&own));
+    // The host carries the change out, and this browser never learns that its
+    // session has a new secret.
+    wire.fail_next("account.password.change", Fault::LoseAnswer);
+    submit(&mut dom);
+    settle(&mut dom, "the open outcome", |html| {
+        html.contains("your password may have changed already")
+    })
+    .await;
+    submit(&mut dom);
+    let html = settle(&mut dom, "the sign-in", |html| {
+        html.contains("id=\"handle\"")
+    })
+    .await;
+    assert!(html.contains("Your password has probably changed. Sign in with the new one."));
+    interact(&mut dom, "handle", Some("lena"));
+    interact(&mut dom, "password", Some(&own));
+    submit_form(&mut dom, "sign-in-form");
+    settle(&mut dom, "the page from the address", |html| {
+        html.contains("studio-account-trigger") && html.contains("harbor")
+    })
+    .await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn the_account_menu_changes_the_password_and_keeps_this_session() {
     let (_tmp, store, owner, server, base, _, network) = team().await;
     let first = {
@@ -92,7 +125,9 @@ async fn the_account_menu_changes_the_password_and_keeps_this_session() {
             .unwrap();
         password
     };
-    let here = session(&store, &base, "lena", &first);
+    let auth = Authenticator::new(store.clone());
+    let cookie = auth.login("lena", &first, "fixture").unwrap().token;
+    let here = Client::new(&base).unwrap().cookie(&cookie);
     let elsewhere = session(&store, &base, "lena", &first);
     let mut dom = mount(&here, &format!("/groups?network={network}"));
     settle(&mut dom, "the account menu", |html| {
@@ -122,8 +157,13 @@ async fn the_account_menu_changes_the_password_and_keeps_this_session() {
         html.contains("Your password has changed.") && !html.contains("password-old")
     })
     .await;
+    // The page stays, although everything that it had open ended.
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("studio-account-trigger") && html.contains("harbor"));
     assert!(here.discover_session().await.is_ok());
     assert!(elsewhere.discover_session().await.is_err());
+    let copy = auth.authenticate(&cookie, atoll_ops::PrincipalKind::Staff, None);
+    assert!(copy.is_err(), "a copied cookie is over");
     session(&store, &base, "lena", &own);
     server.abort();
 }

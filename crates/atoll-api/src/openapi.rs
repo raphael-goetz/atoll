@@ -2,7 +2,7 @@
 
 use atoll_ops::{
     Descriptor,
-    auth::{Contract, Login, Logout},
+    auth::{ChangePassword, Contract, Login, Logout},
 };
 use atoll_types::{
     ApiError, CallRequest, CallResponse, CsrfToken, EventAck, EventFrame, EventSubscription,
@@ -368,7 +368,8 @@ fn operation_access(op: &Descriptor) -> (Value, Vec<Value>) {
 }
 
 fn operation(schemas: &mut Value, op: &Descriptor) -> Value {
-    let login = op.name == Login::NAME;
+    // A changed password gives the session a new secret, like a login.
+    let login = [Login::NAME, ChangePassword::NAME].contains(&op.name);
     let (security, parameters) = operation_access(op);
     let mut input = op.input_schema.clone();
     if crate::pages::domain_page(op) {
@@ -379,7 +380,7 @@ fn operation(schemas: &mut Value, op: &Descriptor) -> Value {
     let input = component(schemas, &format!("{}.Input", op.name), input);
     let mut result = op.output_schema.clone();
     if login && let Some(fields) = result["required"].as_array_mut() {
-        // Browser login sets an HttpOnly cookie and omits the session secret.
+        // A browser gets an HttpOnly cookie and never sees the session secret.
         fields.retain(|field| field != "token");
         result["properties"]["token"]["description"] =
             json!("Returned once to non-browser callers without an Origin header.");

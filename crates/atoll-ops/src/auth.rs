@@ -343,12 +343,13 @@ contract!(
 );
 contract!(
     ChangePassword,
-    AccountId,
+    Issued,
     "account.password.change",
     "auth.password",
     Write,
-    "Change your own password and end your other sessions",
+    "Change your own password, end your other sessions and give this one a new secret",
     SENSITIVE,
+    ONE_TIME,
     PRIVATE_EVENTS,
     CONFIRM
 );

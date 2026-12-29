@@ -387,11 +387,13 @@ pub(super) fn Watch(
     use_future(move || {
         let operation = operation.clone();
         async move {
+            let mut asked_again = false;
             loop {
                 wait_until_visible().await;
                 let after = live.peek().positions.get(&operation).copied().unwrap_or(0);
                 let error = match client().events(&operation, after).await {
                     Ok(mut stream) => {
+                        asked_again = false;
                         live.write().failed.remove(&operation);
                         live.write().open.insert(operation.clone());
                         loop {
@@ -415,6 +417,17 @@ pub(super) fn Watch(
                     }
                     Err(error) => error,
                 };
+                // A new password gives this browser another session, and what
+                // was opened with the first one ends. Only a second refusal
+                // means that the person is signed out.
+                if error.code == ErrorCode::Unauthorized
+                    && !std::mem::replace(&mut asked_again, true)
+                {
+                    // The new session may still be on its way to this browser.
+                    #[cfg(target_arch = "wasm32")]
+                    wait(1_000).await;
+                    continue;
+                }
                 live.write()
                     .disconnected(&operation, error.code == ErrorCode::Forbidden);
                 match error.code {

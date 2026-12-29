@@ -47,6 +47,16 @@ fn context(f: &Fixture, session: &Issued) -> Result<Context, ApiError> {
     ))
 }
 
+/// The session after its own password change.
+fn renewed(f: &Fixture, changed: &Value) -> Context {
+    let token = changed["token"].as_str().unwrap();
+    f.auth.context(
+        f.auth
+            .authenticate(token, PrincipalKind::Staff, None)
+            .unwrap(),
+    )
+}
+
 fn code<T>(result: Result<T, ApiError>) -> ErrorCode {
     result.err().expect("the call must be refused").code
 }
@@ -128,11 +138,15 @@ async fn an_invitation_opens_one_page_until_its_owner_chooses_a_password() {
     assert!(f.auth.must_choose_password(&ctx.principal));
 
     let changed = f.change(&ctx, name, choose(&first, &own)).await.unwrap();
-    assert_eq!(changed, json!(id));
-    assert!(listed(&f, id).await.password_expires_at.is_none());
-    // This session goes on, now with its rights. The other one is over.
-    let ctx = context(&f, &session).unwrap();
+    assert_eq!(changed["account_id"], json!(id));
+    let chosen = listed(&f, id).await;
+    assert!(chosen.password_expires_at.is_none() && chosen.password_made_by.is_none());
+    // This session goes on with its rights and a new secret. The other one is
+    // over, and so is every copy of the old secret.
+    assert_eq!(changed["id"], json!(session.id));
+    let ctx = renewed(&f, &changed);
     assert!(!f.auth.must_choose_password(&ctx.principal));
+    assert_eq!(code(context(&f, &session)), ErrorCode::Unauthorized);
     f.registry
         .dispatch(&ctx, "account.list", Call::default())
         .await
@@ -374,7 +388,7 @@ async fn of_two_new_passwords_at_once_only_the_first_counts() {
 }
 
 #[tokio::test]
-async fn a_repeated_change_after_a_lost_answer_succeeds_and_guessing_is_limited() {
+async fn a_change_replaces_the_session_and_guessing_the_old_password_is_limited() {
     let f = Fixture::new();
     let (_, password) = f.account("helper").await;
     let ctx = staff(&f.auth, "helper", &password, None);
@@ -385,8 +399,11 @@ async fn a_repeated_change_after_a_lost_answer_succeeds_and_guessing_is_limited(
     let approved = ctx.fresh().with_approval(&plan, &ctx.principal);
     let call = apply_call(&plan, input);
     let first = f.registry.dispatch(&approved, name, call.clone()).await;
+    let ctx = renewed(&f, &first.unwrap());
+    // After a lost answer the same request arrives again, with a session that
+    // is over. The person signs in with the new password.
     let again = f.registry.dispatch(&approved, name, call).await;
-    assert_eq!(first.unwrap(), again.unwrap());
+    assert_eq!(code(again), ErrorCode::Unauthorized);
 
     // Wrong tries use up the rest. The quota refills while a slow machine
     // derives keys, so count no exact number.
