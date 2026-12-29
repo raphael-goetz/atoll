@@ -30,7 +30,7 @@ const BINARIES: [(&str, &[&str]); 2] = [
 
 /// Archive members copied verbatim from the repository.
 const COPIED: [(&str, &str, bool); 9] = [
-    ("COPYING", "vendor/pumpkin/LICENSE", false),
+    ("COPYING", "LICENSE", false),
     ("README.md", "packaging/archive-readme.md", false),
     ("PATCHES.md", "vendor/PATCHES.md", false),
     (
@@ -203,8 +203,7 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
         "COPYING must hold the GPL-3.0 text"
     );
 
-    let provisional = provisional(&version);
-    let dependencies = licenses(root, &target, &inventory, provisional, &mut files)?;
+    let dependencies = licenses(root, &target, &inventory, &mut files)?;
     let lockfile = fs::read(root.join("Cargo.lock"))?;
     let sources = SourceDoc {
         version: &version,
@@ -213,7 +212,6 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
         rustc: &rustc,
         command: &command,
         lockfile: &hex(&Sha256::digest(&lockfile)),
-        provisional,
     };
     files.add("SOURCE.md", sources.render().into_bytes(), false)?;
     inventory.admit(
@@ -285,7 +283,7 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
         "embedded": {"studio": studio_assets, "games": games, "notices": notices},
         "inventory": inventory.assets(),
         "dependencies": dependencies,
-        "licensing": if provisional { "provisional" } else { "final" },
+        "licensing": "final",
     });
     files.add(
         "manifest.json",
@@ -331,19 +329,6 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
     println!("Built {}", source_archive.display());
     Ok(())
 }
-
-/// Until the owner confirms the license set in roadmap step 100, every
-/// pre-release (major version 0 or a `-` suffix) marks its license texts as
-/// provisional.
-fn provisional(version: &str) -> bool {
-    version.starts_with("0.") || version.contains('-')
-}
-
-/// Shown in `SOURCE.md` and `licenses/README.md` of provisional archives.
-const PROVISIONAL: &str = "**Provisional licensing.** This is a pre-release. The license \
-    texts and notices here apply to this build. The final license set is confirmed by the \
-    owner in roadmap step 100 (`docs/adr/0012-licensing.md` in the source archive) and may \
-    differ for later releases.";
 
 fn workspace_version(root: &Path) -> Result<String> {
     let manifest: toml::Table = fs::read_to_string(root.join("Cargo.toml"))?.parse()?;
@@ -584,7 +569,6 @@ fn licenses(
     root: &Path,
     target: &str,
     inventory: &Inventory,
-    provisional: bool,
     files: &mut Files,
 ) -> Result<Vec<Value>> {
     let mut used: BTreeMap<(String, String), BTreeSet<&str>> = BTreeMap::new();
@@ -663,15 +647,11 @@ fn licenses(
     }
 
     let mut index = String::from(
-        "# Third-party licenses\n\n\
+        "# Crate licenses and notices\n\n\
          Every crate compiled into the binaries, from the resolved dependency tree. \
          Paths are relative to this directory. `COPYING` is the GPL-3.0 text at the \
          archive root. Notices for embedded data and fonts are under `notices/`.\n\n",
     );
-    if provisional {
-        index.push_str(PROVISIONAL);
-        index.push_str("\n\n");
-    }
     index.push_str("| Crate | Version | License | Texts | Used by |\n|---|---|---|---|---|\n");
     let mut dependencies = Vec::new();
     let mut uncovered = Vec::new();
@@ -858,7 +838,6 @@ struct SourceDoc<'a> {
     rustc: &'a str,
     command: &'a str,
     lockfile: &'a str,
-    provisional: bool,
 }
 
 impl SourceDoc<'_> {
@@ -868,16 +847,12 @@ impl SourceDoc<'_> {
         } else {
             "clean checkout"
         };
-        let licensing = if self.provisional {
-            format!("{PROVISIONAL}\n\n")
-        } else {
-            String::new()
-        };
         format!(
             "# Corresponding source\n\n\
              The binaries in this archive are licensed under GPL-3.0-only. `COPYING` holds \
-             the license text. Third-party licenses are listed in `licenses/README.md`.\n\n\
-             {licensing}\
+             the license text. The source libraries `atoll-types`, `atoll-client` and \
+             `atoll-game-sdk` are available under MIT OR Apache-2.0. See `licenses/README.md` \
+             for the dependency licenses and third-party notices.\n\n\
              | Field | Value |\n|---|---|\n\
              | Version | {version} |\n\
              | Target | {target} |\n\
@@ -889,9 +864,14 @@ impl SourceDoc<'_> {
              ## Rebuild\n\n\
              1. Extract the source archive or check out the revision above.\n\
              2. Install Rust with rustup. `rust-toolchain.toml` selects the toolchain.\n\
-             3. Run `cargo xtask dist` from the repository root. It builds the Studio bundle, \
-             then runs `{command}` with `ATOLL_BUILD_REVISION` and `ATOLL_BUILD_DATE` set to \
-             the revision and commit date above.\n\n\
+             3. Build the binaries from the source root on the target platform.\n\n\
+             ```sh\n\
+             cargo xtask studio\n\
+             cargo xtask games\n\
+             ATOLL_BUILD_REVISION={revision} ATOLL_BUILD_DATE={date} {command}\n\
+             ```\n\n\
+             To recreate the archives too, run `cargo xtask dist` in a clean Git checkout \
+             of the same revision. It uses Git to package the source.\n\n\
              `Cargo.lock` pins every dependency. `manifest.json` lists each crate with its \
              version, registry checksum and license. `cargo vendor` fetches their sources. \
              Pumpkin's build reads the vanilla server data for the pinned Minecraft release. \
@@ -934,30 +914,58 @@ mod tests {
     }
 
     #[test]
-    fn pre_releases_mark_their_licensing_as_provisional() {
-        assert!(provisional("0.0.0"));
-        assert!(provisional("1.0.0-rc.1"));
-        assert!(!provisional("1.0.0"));
+    fn pre_release_source_doc_names_the_licenses_and_rebuilds_without_git() {
         let source = Source {
             revision: "0".repeat(40),
             dirty: false,
             date: "2026-01-01".to_owned(),
             timestamp: 0,
         };
-        let doc = |provisional| SourceDoc {
+        let doc = SourceDoc {
             version: "0.0.0",
             target: "x86_64-unknown-linux-gnu",
             source: &source,
             rustc: "rustc",
             command: "cargo build",
             lockfile: "00",
-            provisional,
-        };
-        let marked = doc(true).render();
-        assert!(marked.contains("**Provisional licensing.**"));
-        assert!(marked.contains("step 100"));
-        assert!(marked.contains("\n| Field | Value |"));
-        assert!(!doc(false).render().contains("Provisional"));
+        }
+        .render();
+        assert!(doc.contains("GPL-3.0-only"));
+        assert!(doc.contains("MIT OR Apache-2.0"));
+        assert!(doc.contains("cargo xtask studio\ncargo xtask games\nATOLL_BUILD_REVISION="));
+        assert!(doc.contains("ATOLL_BUILD_DATE=2026-01-01 cargo build"));
+        assert!(!doc.to_lowercase().contains("provisional"));
+    }
+
+    #[test]
+    fn license_bundle_includes_both_choices_for_each_public_library() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        assert_eq!(
+            fs::read(root.join("LICENSE"))?,
+            fs::read(root.join("vendor/pumpkin/LICENSE"))?
+        );
+        let mit = fs::read(root.join("packaging/licenses/MIT.txt"))?;
+        let apache = fs::read(root.join("packaging/licenses/Apache-2.0.txt"))?;
+        for name in ["atoll-types", "atoll-client", "atoll-game-sdk"] {
+            let directory = root.join("crates").join(name);
+            let manifest: toml::Table =
+                fs::read_to_string(directory.join("Cargo.toml"))?.parse()?;
+            let package = Package {
+                directory,
+                license: manifest["package"]["license"].as_str().map(str::to_owned),
+                license_file: None,
+                source: None,
+            };
+            assert_eq!(
+                package.license.as_deref(),
+                Some("MIT OR Apache-2.0"),
+                "{name}"
+            );
+            let texts: BTreeMap<_, _> = shipped_licenses(&package)?.into_iter().collect();
+            assert_eq!(texts["LICENSE-APACHE"], apache, "{name}");
+            assert!(texts["LICENSE-MIT"].ends_with(&mit), "{name}");
+        }
+        Ok(())
     }
 
     #[test]

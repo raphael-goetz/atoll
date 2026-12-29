@@ -17,7 +17,7 @@ The [architecture overview](../architecture/overview.md) shows how the decisions
 | [0009](0009-game-authoring.md) | Rust games as per-match WebAssembly components | Accepted |
 | [0010](0010-proxy-and-admission.md) | Rust proxy and authoritative seat reservations | Accepted |
 | [0011](0011-ai-clients.md) | MCP agents, optional Studio assistant and human authorization | Accepted |
-| [0012](0012-licensing.md) | Licensing for the platform and public libraries | Proposed (owner confirmation pending) |
+| [0012](0012-licensing.md) | Licensing for the platform and public libraries | Accepted |
 | [0013](0013-security-and-privacy.md) | Capabilities, audit, privacy and stored secrets | Accepted |
 | [0014](0014-observability.md) | Built-in tracing and metrics | Accepted |
 

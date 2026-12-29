@@ -35,13 +35,13 @@ jobs:
       fast: ${{ steps.paths.outputs.fast }}
       engine: ${{ steps.paths.outputs.engine }}
     steps:
-      # The PR merge commit and its base fit in two levels. A multi-commit
-      # push may also need to fetch the previous tip of the private branch.
+      # The PR merge commit and its base fit in two levels. Further fetches
+      # for a multi-commit push can read the public repository anonymously.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
           sparse-checkout: .github
-          persist-credentials: ${{ github.event_name == 'push' }}
+          persist-credentials: false
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: paths
         with:

@@ -1,15 +1,33 @@
 # Try Atoll on your computer
 
-At the end, you stand in your own lobby. Then your friends are in, your first
-game is open and your backup runs. You need
+Start a lobby on your computer, join it and open a game for friends. You need
+Linux or macOS and Minecraft Java Edition 26.4.1 with your own account.
+Atoll is pre-alpha. Use a fresh world and check the
+[known issues](../STATUS.md#known-issues-and-follow-ups).
 
-- a computer with macOS or Linux,
-- Minecraft Java Edition 26.4.1 with your own account,
-- the Atoll archive for your computer and its `.sha256` file. There is no
-  release to download yet, so [build
-  them](installation.md#build-an-archive-from-source).
+## Start from source
 
-## Stand in your own lobby
+There is no binary release to download yet. Install Git and
+[Rust with rustup](https://rustup.rs/). In a terminal, run
+
+```sh
+git clone https://github.com/raphael-goetz/atoll
+cd atoll
+cargo xtask studio
+cargo xtask games
+cargo run --locked -p atoll -- up
+```
+
+The first build downloads tools, dependencies and
+[server data](../../crates/atoll-server/README.md#build-inputs-and-offline-test).
+Leave the terminal open and [choose your password](#stand-in-your-own-lobby).
+On later starts, run the last command in the same folder.
+
+## Start from an archive
+
+If you [built an archive](installation.md#build-an-archive-from-source)
+instead, use the archive for your platform and its `.sha256` file.
+The example below is for Linux on a 64-bit Intel or AMD processor.
 
 1. Open a terminal in the folder with the two files. Check the archive, and go
    on only if the answer ends with `OK`. Use the name of your archive.
@@ -33,7 +51,10 @@ game is open and your backup runs. You need
    ```
 
    If macOS refuses to open it, see [Troubleshooting](troubleshooting.md).
-4. Choose a password for Studio, with at least 12 characters, and type it twice.
+
+## Stand in your own lobby
+
+1. Choose a password for Studio, with at least 12 characters, and type it twice.
    You do not see it while you type. After a few seconds you read:
 
    ```text
@@ -46,7 +67,7 @@ game is open and your backup runs. You need
    ```
 
    Keep this window open. Atoll runs in it.
-5. In Minecraft, choose **Multiplayer**, then **Direct Connection**, and enter
+2. In Minecraft, choose **Multiplayer**, then **Direct Connection**, and enter
    `127.0.0.1:25565`.
 
 **It worked if you stand on a stone platform in an empty world.** This is your
@@ -62,7 +83,13 @@ Now open `http://127.0.0.1:8080/` in your browser and sign in as `owner`.
    everyone with the address can. [Who can join](who-can-join.md) shows how to
    let in only people you invite.
 2. Go to the terminal and press Ctrl-C. Wait until Atoll has ended.
-3. Start it again, now open to other computers.
+3. Start it again, now open to other computers. From source, run
+
+   ```sh
+   cargo run --locked -p atoll -- up --friends
+   ```
+
+   From an archive, run
 
    ```sh
    ./atoll up --friends

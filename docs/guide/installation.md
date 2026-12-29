@@ -1,8 +1,10 @@
 # Install Atoll on a server
 
-At the end, Atoll runs as a service on your Linux server. It starts with the
-machine, and players can join from the internet. You need a Linux server with
-systemd, a way to become `root` on it, and about ten minutes.
+These steps install Atoll as a service that starts with your Linux server.
+You need systemd and permission to become `root`. Atoll is pre-alpha and
+there is no binary release yet. [Build an archive](#build-an-archive-from-source)
+first. Read the [known issues](../STATUS.md#known-issues-and-follow-ups)
+before opening the game to the internet.
 
 To try Atoll on your own computer first, follow the
 [Quickstart](quickstart.md). To run it with Docker, follow
@@ -26,9 +28,8 @@ more than that.
 
 ## Verify a download
 
-1. Download the archive for your platform and the file with the same name and
-   the ending `.sha256`. There is no release to download yet:
-   [build an archive](#build-an-archive-from-source) first.
+1. In a terminal, go to the folder containing the archive for your platform
+   and its `.sha256` file. Use your archive's name in the commands below.
 2. Check the archive. Continue only if the answer is `OK`.
 
    ```sh
@@ -48,16 +49,19 @@ shows the version.
 
 ## Build an archive from source
 
-Skip this part if you have a download. With the source code and Rust on your
-computer, run this in the folder of the source code:
+Install Git and [Rust with rustup](https://rustup.rs/). If you already have
+a clean Git checkout, run just the last command from its root.
 
 ```sh
+git clone https://github.com/raphael-goetz/atoll
+cd atoll
 cargo xtask dist
 ```
 
 The archive and its `.sha256` file are then in `target/dist`. The archive runs
 on the same kind of computer as the one that built it. For a Linux server, build
-on Linux. Developers find the details in [Build a release
+on Linux. Copy the archive and checksum to the server and
+[verify them](#verify-a-download). Developers find the details in [Build a release
 archive](../development/ci.md#build-a-release-archive).
 
 ## Install as a systemd service
@@ -68,7 +72,7 @@ archive](../development/ci.md#build-a-release-archive).
    ```sh
    install -m 0755 atoll atoll-proxy /usr/local/bin/
    install -d -m 0755 /usr/local/share/doc/atoll
-   cp -R README.md COPYING SOURCE.md manifest.json licenses /usr/local/share/doc/atoll/
+   cp -R README.md COPYING SOURCE.md PATCHES.md manifest.json licenses /usr/local/share/doc/atoll/
    ```
 
 3. Create the system account `atoll` and its folder.
@@ -232,6 +236,5 @@ cannot see those.
 
 ## More than one machine
 
-The archive also has services that run the parts of Atoll on different
-machines. [Service units](../architecture/service-units.md) describes them. It
-also says what each service may do and which addresses Atoll contacts.
+Use one machine for now. The archive includes [separate services](../architecture/service-units.md),
+but a node on another machine [cannot start game servers yet](../STATUS.md#not-usable-yet-on-a-real-installation).
