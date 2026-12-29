@@ -397,6 +397,7 @@ fn page(
         // Rows are in the order of the list, so stop behind the page.
         tx.visit_group_from(RECENT, &network, after.as_ref(), |slot, row| {
             if Some(&slot) == after.as_ref() || !row.value.retained(cutoff) {
+                open.check()?;
                 return Ok(ControlFlow::Continue(()));
             }
             Ok(take(slot, row.value.player)?)
