@@ -130,9 +130,12 @@ async fn visit_page(
         ..CallRequest::default()
     };
     crate::live::wait_until_visible().await;
-    let response = client
-        .invoke::<Page<KnownPlayer>>("player.list", &request)
-        .await?;
+    let response = crate::live::reads::patient(async || {
+        client
+            .invoke::<Page<KnownPlayer>>("player.list", &request)
+            .await
+    })
+    .await?;
     if response.next_cursor.is_some() && response.next_cursor == request.cursor {
         return Err(ApiError::new(
             ErrorCode::Conflict,

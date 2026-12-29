@@ -86,7 +86,9 @@ pub(crate) async fn listing(
     if let Ok(server) = server.parse::<InstanceId>() {
         input["server"] = json!(server);
     }
-    Ok(client.read::<Listing>(DIRECTORY, &input).await?.output)
+    let answer =
+        crate::live::reads::patient(async || client.read::<Listing>(DIRECTORY, &input).await);
+    Ok(answer.await?.output)
 }
 
 #[component]

@@ -275,6 +275,7 @@ async fn a_busy_host_leaves_no_hole_in_a_panel() {
     let reads = [
         "account.list",
         "moderation.case.list",
+        "player.directory",
         "player.list",
         "player.resolve",
         "player.sessions",
