@@ -251,3 +251,47 @@ fn retargeting_during_a_build_preserves_positions_and_lands_on_the_grid() {
         assert_eq!(t.width, 16.);
     }
 }
+
+#[test]
+fn the_hill_scores_at_half_second_intervals_and_a_flag_is_ceremonial() {
+    let mut m = Match::new(Game::Capture, 3, 73);
+    for b in &mut m.bots {
+        b.pause = 90;
+    }
+    m.bots[0].flag = true;
+    m.step();
+    assert_eq!(m.cheer.map(|c| c.kind), Some(Prize::Flag));
+    assert_eq!(m.score, [0, 0]);
+    m.bots[7].x = 0.;
+    m.step();
+    assert_eq!(m.score, [0, 1]);
+    for _ in 0..29 {
+        m.step();
+    }
+    assert_eq!(m.score, [0, 1]);
+    m.step();
+    assert_eq!(m.score, [0, 2]);
+}
+
+#[test]
+fn the_ring_removes_two_tiles_and_their_support_in_one_tick() {
+    let mut scene = Arena {
+        play: Match::new(Game::Ring, 3, 73),
+        ..Arena::default()
+    };
+    for b in &mut scene.play.bots {
+        b.pause = 300;
+    }
+    for _ in 0..155 {
+        scene.play.step();
+    }
+    let count = |scene: &Arena| scene.tiles().into_iter().filter(|t| t.width > 0.).count();
+    let before = count(&scene);
+    assert_eq!(scene.play.bots[0].motion, Motion::Ground);
+    scene.play.step();
+    assert_eq!(scene.play.retreat_age, 0);
+    assert_eq!(before - count(&scene), 2);
+    assert_eq!(scene.play.bots[0].motion, Motion::Air);
+    assert_eq!(scene.play.bots[4].motion, Motion::Air);
+    assert_eq!(scene.play.bots[1].motion, Motion::Ground);
+}
