@@ -52,7 +52,13 @@ fn stylesheet(root: &Path, files: &mut Files, issues: &mut Vec<String>) -> Resul
                 }
             }
             css.push_str("@font-face {");
-            css.push_str(face);
+            // The headline is preloaded. Keep it hidden through the short
+            // initial exchange instead of painting a wider system face.
+            if url == page::HEADLINE_FONT {
+                css.push_str(&face.replace("font-display: swap", "font-display: block"));
+            } else {
+                css.push_str(face);
+            }
             css.push('}');
         }
         css.push_str(rest);

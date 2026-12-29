@@ -8,7 +8,11 @@ pub(crate) const CSS: &str = r#"
 @media (width >= 1024px) { .site { --section-space:104px } }
 .site :is(.ui-section,.wrap) { padding-block:var(--section-space) }
 .site .ui-section-content { gap:56px }
-.site :is(section,#load,#questions,#main,#status) { scroll-margin-block-start:72px }
+.site :where(section,#load,#main,#status) { scroll-margin-block-start:var(--layout-bar) }
+.site .voyage>.ui-section { scroll-margin-block-start:calc(var(--layout-bar) + 32px - var(--section-space)) }
+@media (prefers-reduced-motion:no-preference) {
+  html:has(a:focus) { scroll-behavior:smooth }
+}
 .site .ui-skip:focus { position:fixed; z-index:12; left:12px; top:12px; padding:12px; background:var(--canvas) }
 .site :where(h1,h2,h3,.ui-footer-heading,.ui-stats-band dd) { font:400 3.125rem/1 var(--font-display); color:var(--text); text-wrap:balance }
 .site h1 { font-size:5rem; line-height:.9 }
@@ -19,9 +23,16 @@ pub(crate) const CSS: &str = r#"
 .site :where(.ui-section-lead,.ui-section-copy,.voyage p,.comparison figcaption) {
   font:400 1.0625rem/1.647 var(--font-body); max-inline-size:46ch; color:var(--muted); text-wrap:pretty
 }
+.site .ui-section-lead,.site .farewell p { font-weight:500 }
 .site .voyage .note { font-size:.875rem; line-height:1.45 }
 .site .note a,.site .thanks a { display:inline; color:inherit }
 .site .ui-btn { white-space:normal }
+.site .ui-game-face { text-shadow:none }
+.site input { caret-color:var(--text) }
+.site .farewell .ui-btn { min-height:48px; padding-inline:24px }
+.site :is(.topbar a,.ui-item-slot,summary,.legend button) { transition:color var(--motion-base),border-color var(--motion-base),background-color var(--motion-base) }
+.site :is(#questions,.paintbox) summary:is(:hover,:focus-visible) { color:var(--text); background:var(--raised) }
+.site :is(#questions,.paintbox) summary:active,.belt .ui-item-slot:active { background:var(--action-pressed); color:var(--on-action) }
 .site .ui-btn-text>span { white-space:normal; overflow:visible }
 .site summary { list-style:none; cursor:pointer }
 .site summary::-webkit-details-marker { display:none }
@@ -72,7 +83,7 @@ pub(crate) const CSS: &str = r#"
 .site .welcome .note { max-inline-size:none }
 .intro .promise { display:block }
 .welcome { display:grid; justify-items:center; gap:16px; margin-top:16px }
-.site .welcome p:first-child { font:var(--type-lead); max-width:46ch; text-wrap:balance }
+.site .welcome p:first-child { font:var(--type-lead); font-weight:500; max-width:46ch; text-wrap:balance }
 .welcome .actions,.tools,.choices,.publish,.rule,.score { display:flex; flex-wrap:wrap; align-items:center; gap:12px }
 .welcome .actions { justify-content:center; gap:16px }
 .welcome .ui-btn { min-width:152px; min-height:52px }
@@ -208,16 +219,25 @@ pub(crate) const CSS: &str = r#"
 .desk .ui-section-copy:empty { display:none }
 .desk .ui-bento-content>div { display:flex; flex:1; flex-direction:column; gap:12px; width:100% }
 .desk .entry { display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:40px; border-bottom:1px solid var(--border) }
+.desk .servers>.entry { flex:1 }
 .desk .entry>span:last-child { margin-left:auto; color:var(--muted) }
 .servers .entry strong { width:28% }
 .desk .ui-status-pill { display:flex; gap:4px; align-items:center }
 .desk .ui-avatar { display:grid; place-items:center; width:28px; height:28px; background:var(--raised) }
 .search .ui-field { width:100% }
 .search label { position:absolute; clip-path:inset(50%); width:1px; height:1px }
-[data-search-status] { min-height:20px }
+.players .entry { min-height:44px }
+[data-search-status] { min-height:28px; align-items:center }
 .desk blockquote { border-left:1px solid var(--edge); padding-left:16px; margin:0 }
-.desk details { margin-top:auto; padding-top:12px }
-.desk details p,.chat details p { margin-top:12px }
+.desk details { margin-top:auto; display:flex; flex-direction:column-reverse; align-items:start; gap:12px }
+.desk summary { min-height:44px }
+.desk .servers { min-height:252px }
+.desk .servers details { align-items:stretch }
+.desk .servers summary { align-self:start }
+.desk :is(.help,.report)>p,.desk blockquote,.desk details p,.desk .backups>p { min-height:56px }
+.desk :is(.help,.report):has([open]) blockquote,.desk .backups:has([open])>p { display:none }
+.desk .backups .ui-field-inline { min-height:56px }
+.chat details p { margin-top:12px }
 .desk .ui-field-inline { display:flex; align-items:center; gap:12px }
 .desk .ui-field-inline label { cursor:pointer; display:flex; align-items:center; min-height:44px; font:var(--type-body) }
 .backups:has(:checked) .stopped,.backups:not(:has(:checked)) .scheduled { display:none }
@@ -248,7 +268,8 @@ pub(crate) const CSS: &str = r#"
 .legend button { align-items:center; white-space:normal; overflow-wrap:anywhere; text-align:left }
 .legend button:is(:hover,:focus-visible) { text-decoration:underline; color:var(--text) }
 .legend li { padding-block:4px }
-.legend .later li { padding-block:12px }
+.legend .later li+li { margin-top:16px }
+.site #chart .note { margin-bottom:-36px }
 .legend .view { height:100%; aspect-ratio:13/11; width:100% }
 
 /* Build instructions and closing band */
@@ -263,13 +284,13 @@ pub(crate) const CSS: &str = r#"
 #questions details p { margin-bottom:20px }
 .site .thanks { margin-top:16px }
 .site #dawn { min-height:390px; padding:80px 24px }
-#dawn .scene { position:absolute; inset:0 0 0 -16%; z-index:-1; filter:brightness(.38) }
-#dawn .scene::after { content:""; position:absolute; inset:0; background:radial-gradient(ellipse at 57% 50%,var(--scrim),transparent 64%) }
+#dawn .scene { position:absolute; inset:0; z-index:-1; filter:brightness(.38) }
+#dawn .scene::after { content:""; position:absolute; inset:0; background:radial-gradient(ellipse at center,var(--scrim),transparent 64%) }
 #dawn .hero { border:0; height:100%; width:100%; aspect-ratio:auto }
 .farewell { display:grid; justify-items:center; text-align:center; gap:20px }
 .site .farewell p { color:var(--text); text-wrap:balance }
 .shore { position:relative; overflow:hidden; isolation:isolate; background:var(--canvas) }
-.site .ui-footer { background:none; padding-block:80px 48px }
+.site .ui-footer { font-size:1rem; line-height:1.5; background:none; padding-block:80px 48px }
 .site .sea-still { position:absolute; inset:auto 0 0; object-fit:cover; object-position:bottom; height:240%; z-index:-1; image-rendering:pixelated;
   filter:brightness(.15); mask-image:linear-gradient(transparent 86%,var(--canvas)) }
 .legal-links { display:grid }
@@ -346,6 +367,7 @@ pub(crate) const CSS: &str = r#"
   .site h1 { font-size:2.5rem }
   .welcome .ui-btn,.welcome .ui-game-face { --control-padding:8px; min-height:44px }
   .welcome .explore { padding-inline:4px; gap:4px }
+  .site .choices { gap:8px }
 }
 @media print {
   .site,.site * { background:Canvas!important; color:CanvasText!important }
