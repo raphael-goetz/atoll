@@ -72,9 +72,11 @@ impl Layout {
         };
         let cx = grid.x + grid.w / 2;
         let pitch = if wide {
-            (grid.w / 10).clamp(11, 15)
+            ((grid.w + 23) / 13).min(15)
         } else if stacked {
             ((w - 10) / 13).min(13)
+        } else if w < 180 {
+            ((grid.w + 6) / 13).max(4)
         } else {
             ((grid.w + 14) / 13).clamp(5, 10)
         };
@@ -108,7 +110,10 @@ impl Layout {
             (((grid.x - 3) / 2).max(8), w - 13)
         };
         let frames = if wide {
-            Rect::new(((grid.x - 64) / 2 - 36).max(5), (feet - 128).max(8), 72, 48)
+            // Leave a clear bay for the lantern between the rack and easel.
+            let slot = if grid.x < 112 { 20 } else { 24 };
+            let x = ((grid.x - 64 - slot * 3) / 2).max(4);
+            Rect::new(x, (feet - 128).max(18), slot * 3, slot * 2)
         } else {
             let slot = if w >= 180 && grid.y >= 25 { 20 } else { 18 };
             Rect::new(

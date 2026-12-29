@@ -98,8 +98,11 @@ pub(super) fn draw(f: &mut Frame, l: Layout, t: f32, keepsake: &Picture) {
         };
         shelf(f, x, y, keepsake);
     }
-    let lamp_x = if l.wide {
+    let large_lamp = l.wide && l.grid.x - l.frames.right() >= 48;
+    let lamp_x = if large_lamp {
         l.grid.x - 32
+    } else if l.wide {
+        (l.grid.x - 6 + l.frames.right()) / 2
     } else {
         (l.grid.x / 2).max(10)
     };
@@ -110,9 +113,9 @@ pub(super) fn draw(f: &mut Frame, l: Layout, t: f32, keepsake: &Picture) {
     } else {
         (l.frames.bottom() + 16).min(ground - 52)
     };
-    let drift = (wave(t, 4.7) * if l.wide { 4. } else { 1.5 }).round() as i32;
+    let drift = (wave(t, 4.7) * if large_lamp { 4. } else { 1.5 }).round() as i32;
     if lamp_y >= 14 {
-        lamp(f, lamp_x, lamp_y, drift, t, l.wide);
+        lamp(f, lamp_x, lamp_y, drift, t, large_lamp);
     }
     f.lamp(w / 2 + drift, ground, 96, 125);
     f.lamp(l.artist, ground - l.head, 2 * l.head, 148);

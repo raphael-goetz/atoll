@@ -223,7 +223,8 @@ fn seedling(f: &mut Frame, l: Layout, p: &Picture, t: f32, pause: f32) {
     let x = if l.stacked {
         f.w() / 2
     } else {
-        l.customer - l.head - if l.wide { 14 } else { 7 }
+        let near_hand = l.customer - l.head - if l.wide { 14 } else { 7 };
+        near_hand.max(l.pots.right() + 3 + n / 2)
     } + (sniff * 3. + hop * 2.) as i32;
     let y = l.feet - (hop * n as f32 * 0.48 + sniff * 2.) as i32;
     let a = x - n / 2;
