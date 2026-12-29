@@ -369,8 +369,9 @@ queues an engine effect:
 
 - `kits.equip` replaces a player's loadout (`GameMatch::loadout`) and queues
   `Effect::Equip`, which the arena driver applies with
-  `TickContext::equip_in_match`: the player's inventory is cleared, the kit
-  stacks are set (slots 0 to 35 main, 36 to 39 armor, 40 offhand) and the
+  `TickContext::equip_in_match`. It clears the inventory, the cursor and the
+  personal crafting grid. Items stored in external containers stay there.
+  The kit stacks are set (slots 0 to 35 main, 36 to 39 armor, 40 offhand) and the
   inventory is sent to the client. Slots are distinct, with namespaced item
   IDs and stacks of 1 to 99. A player's loadout is released when they leave
   or the match ends.
