@@ -285,3 +285,39 @@ async fn a_chair_gets_its_own_item_a_seat_and_a_build_permission() {
     desk.publish().await;
     desk.server.abort();
 }
+
+#[tokio::test]
+async fn a_model_can_replace_one_embedded_picture_and_keep_its_clips() {
+    let desk = desk().await;
+    let path = "demo:models/lantern.bbmodel";
+    let project = file(
+        &desk,
+        path,
+        "blockbench",
+        crate::content::sample::project().unwrap(),
+    )
+    .await;
+    let pic = "demo:textures/glass.png";
+    let texture = file(&desk, pic, "texture", skin()).await;
+    let (mut dom, history) = desk.mount(&desk.library());
+    begin(&mut dom, "rig", "Lantern").await;
+    choose_file(&mut dom, "kr-need-0", path).await;
+    first_save(&mut dom, &history, "Lantern").await;
+    let html = settle(&mut dom, "the model timeline", |html| {
+        html.contains("ce-clip") && html.contains("Picture for")
+    })
+    .await;
+    assert!(html.contains("Open model editor") && html.contains("spin"));
+    select(&mut dom, "ce-clip", "nod");
+    choose_file(&mut dom, &at("/textures/0"), pic).await;
+    saved(&mut dom, "the project with a new picture", |html| {
+        html.contains("Use the project’s picture") && html.contains("ce-clip")
+    })
+    .await;
+    drop(dom);
+    let value = &desk.made("atoll.rig").await["payload"];
+    assert_eq!(value["model"], project);
+    assert_eq!(value["textures"], json!({"0":texture}));
+    desk.publish().await;
+    desk.server.abort();
+}

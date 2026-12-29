@@ -11,6 +11,7 @@ pub(super) mod hologram;
 mod item;
 mod mob;
 pub(super) mod npc;
+mod rig;
 mod sound;
 mod world;
 
@@ -62,6 +63,7 @@ pub(super) const KINDS: &[Kind] = &[
     sound::KIND,
     emitter::KIND,
     furniture::KIND,
+    rig::KIND,
 ];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
@@ -72,7 +74,6 @@ const WAITING: &[&str] = &[
     "atoll.kit",
     "atoll.reward",
     // The world.
-    "atoll.rig",
     "atoll.scene",
     // The screen.
     "atoll.sidebar",
@@ -116,6 +117,7 @@ pub(in crate::kraken) fn start_for(schema: &Value, name: &str) -> Option<Value> 
         "atoll.sound" => Some(json!({"variants":[]})),
         "atoll.sound_emitter" => Some(emitter::start()),
         "atoll.furniture" => Some(furniture::start()),
+        "atoll.rig" => Some(json!({"model":null,"textures":{}})),
         _ => start(family, name),
     };
     seed.filter(|payload| {
