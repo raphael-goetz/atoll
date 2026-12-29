@@ -76,18 +76,26 @@ approved = true
 [[notice]]
 id = "pumpkin-game-data"
 source = "vendor/pumpkin/assets/NOTICE.md"
-provenance = "Pumpkin's generated game data, derived from Minecraft releases and compiled into the binaries"
-license = "Mojang Studios terms as described in the notice; not GPL"
-redistribution = "For compatibility under the terms cited in Pumpkin's notice. Keep that notice with the distribution."
-approved = true
+provenance = "As published by Pumpkin-MC/Pumpkin at d93303e89fb90750181d11867d7492383399a1c2. Includes converted Minecraft structures, Java and Bedrock English text, generated game tables and conventional tags."
+license = "Minecraft material belongs to Mojang Studios / Microsoft Corporation, outside the GPL grant. Source and terms of individual conventional tags unresolved."
+redistribution = "As published by upstream. Rights review open for source and binaries."
+approved = false
+
+[[notice]]
+id = "bedrock-data"
+source = "vendor/pumpkin/assets/bedrock/README.md"
+provenance = "Bedrock Dedicated Server data and conversions via CloudburstMC/Data (26.70 dump) and altayofficial/BedrockData. See pumpkin-game-data for file revisions and modifications."
+license = "Apache-2.0 at the cited Cloudburst revision and CC0-1.0 at the cited BedrockData revision, subject to third-party rights"
+redistribution = "As published by upstream. Rights review open for game data and unpinned inputs."
+approved = false
 
 [[notice]]
 id = "geyser-mappings"
 source = "vendor/pumpkin/assets/bedrock/LICENSE-GEYSER"
-provenance = "Bedrock mappings from GeyserMC in Pumpkin's assets"
-license = "MIT"
-redistribution = "MIT attribution"
-approved = true
+provenance = "GeyserMC/mappings block, biome and item mappings, Geyser player geometry and skin opacity masks in Pumpkin"
+license = "MIT for GeyserMC contributions only"
+redistribution = "Keep the MIT notice. Rights review open for underlying game data and unpinned inputs."
+approved = false
 
 [[notice]]
 id = "studio-font-licenses"

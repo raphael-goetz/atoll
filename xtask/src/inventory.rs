@@ -130,13 +130,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_repository_inventory_admits_the_release_layout() -> Result<()> {
+    fn open_game_data_review_blocks_distribution() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let inventory = Inventory::load(&root)?;
+        let error = Inventory::load(&root).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("notice pumpkin-game-data is not approved"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_repository_inventory_covers_the_layout_and_lists_open_reviews() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        // Inspect coverage independently while the release loader refuses these notices.
+        let inventory: Inventory = toml::from_str(include_str!("../../packaging/assets.toml"))?;
+        let open: std::collections::BTreeSet<_> = inventory
+            .notice
+            .iter()
+            .filter(|notice| !notice.approved)
+            .map(|notice| notice.id.as_str())
+            .collect();
+        assert_eq!(
+            open,
+            ["pumpkin-game-data", "bedrock-data", "geyser-mappings"].into()
+        );
         let files = [
             "atoll",
             "atoll-proxy",
             "COPYING",
+            "PATCHES.md",
             "systemd/atoll.service",
             "licenses/crates/serde-1.0.0/LICENSE-MIT",
         ];
