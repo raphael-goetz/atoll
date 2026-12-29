@@ -162,21 +162,6 @@ fn stage(single: bool) -> Element {
                     }
                 }
             }
-            div { class: "playback",
-                button { class: "live pause ui-btn", "data-square": "true", "data-size": "lg", "data-variant": "secondary", "data-pause": "", aria_pressed: "false",
-                    aria_label: "Pause animation", title: "Pause animation",
-                    span { class: "mute", Icon { glyph: Glyph::Pause, size: 20 } }
-                    span { class: "waves", Icon { glyph: Glyph::Play, size: 20 } }
-                }
-                button { class: "live sound ui-btn", "data-square": "true", "data-size": "lg", "data-variant": "secondary", "data-sound": "", aria_pressed: "false",
-                    aria_label: "Sound", title: "Sound",
-                    svg { view_box: "0 0 16 16", width: "24", height: "24", fill: "currentColor", "aria-hidden": "true",
-                        path { d: "M1 6h3V5h1V4h1V3h2v10H6v-1H5v-1H4v-1H1z" }
-                        path { class: "mute", d: "M10 6h1v1h1v1h1V7h1V6h1v2h-1v1h1v2h-1v-1h-1V9h-1v1h-1v1h-1V9h1V8h-1z" }
-                        path { class: "waves", d: "M10 5h1v1h1v4h-1v1h-1V9h1V7h-1zM12 3h1v1h1v1h1v6h-1v1h-1v1h-1v-2h1v-1h1V6h-1V5h-1z" }
-                    }
-                }
-            }
             div { class: "selector",
                 div { class: "belt", role: "group", aria_label: "Explore Atoll",
                     for (i, (name, label, _, _)) in STAGE.into_iter().enumerate() {
@@ -201,6 +186,21 @@ fn stage(single: bool) -> Element {
                                 span { class: "static", "{still}" }
                                 Icon { glyph: Glyph::ArrowDown, size: 16 }
                             }
+                        }
+                    }
+                }
+                div { class: "playback",
+                    button { class: "live pause ui-btn", "data-square": "true", "data-size": "lg", "data-variant": "secondary", "data-pause": "", aria_pressed: "false",
+                        aria_label: "Pause animation", title: "Pause animation",
+                        span { class: "mute", Icon { glyph: Glyph::Pause, size: 20 } }
+                        span { class: "waves", Icon { glyph: Glyph::Play, size: 20 } }
+                    }
+                    button { class: "live sound ui-btn", "data-square": "true", "data-size": "lg", "data-variant": "secondary", "data-sound": "", aria_pressed: "false",
+                        aria_label: "Sound", title: "Sound",
+                        svg { view_box: "0 0 16 16", width: "24", height: "24", fill: "currentColor", "aria-hidden": "true",
+                            path { d: "M1 6h3V5h1V4h1V3h2v10H6v-1H5v-1H4v-1H1z" }
+                            path { class: "mute", d: "M10 6h1v1h1v1h1V7h1V6h1v2h-1v1h1v2h-1v-1h-1V9h-1v1h-1v1h-1V9h1V8h-1z" }
+                            path { class: "waves", d: "M10 5h1v1h1v4h-1v1h-1V9h1V7h-1zM12 3h1v1h1v1h1v6h-1v1h-1v1h-1v-2h1v-1h1V6h-1V5h-1z" }
                         }
                     }
                 }

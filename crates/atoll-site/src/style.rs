@@ -100,10 +100,17 @@ pub(crate) const CSS: &str = r#"
 .site .welcome .ui-game-frame { --game-depth:4px; min-height:56px }
 .stage { position:relative; flex:1 0 240px; margin-top:-44px }
 .site .stage .hero { position:absolute; inset:auto 0 0; height:min(100%,var(--sky,570px)); mask-image:linear-gradient(transparent 6%,var(--canvas) 18% 84%,transparent) }
-.playback { position:absolute; z-index:1; bottom:60px; right:max(24px,50% - 560px); display:flex; gap:8px }
+.playback { grid-area:2/3; justify-self:end; display:flex; gap:8px }
+.site .playback .ui-btn { min-width:44px; min-height:44px }
+.selector :is(.playback button,.captions a):focus-visible { outline:2px solid var(--focus); outline-offset:3px }
 .site [aria-pressed=false] .waves,.site [aria-pressed=true] .mute { display:none }
-.selector { position:absolute; inset:auto 0 0; display:grid; justify-items:center; text-align:center; gap:4px }
-.site .belt { display:flex; background:var(--scrim); padding:4px; width:min(368px,100% - 16px) }
+.selector {
+  position:absolute; inset:auto 0 6px; width:min(1120px,100% - 48px); margin:auto;
+  display:grid; grid-template-columns:minmax(112px,1fr) auto minmax(112px,1fr);
+  place-items:center; text-align:center; row-gap:8px
+}
+.site .belt { grid-column:1/-1; display:flex; background:var(--scrim); padding:4px; width:min(368px,100%) }
+.captions { grid-area:2/2; min-width:0 }
 .belt .ui-item-slot { --slot-size:60px; flex:1; aspect-ratio:1; height:auto; background:var(--scrim); border-color:var(--edge) }
 .belt :is(input,button) { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; pointer-events:auto }
 .site .item { pointer-events:none; width:32px; height:32px; position:relative }
@@ -370,7 +377,11 @@ pub(crate) const CSS: &str = r#"
   .site .ui-bento-card[data-wide] { grid-column:1 }
 }
 @media (width < 40rem) {
-  .playback { bottom:160px }
+  .selector { width:calc(100% - 16px); grid-template-columns:52px minmax(0,1fr) 52px }
+  .playback { display:contents }
+  .pause { grid-area:2/1; justify-self:start }
+  .sound { grid-area:2/3; justify-self:end }
+  .site .captions a { padding-inline:4px; justify-content:center }
 }
 @media (height < 760px) and (width <= 48rem) {
   .intro { padding-top:8px }
