@@ -37,12 +37,6 @@ pub(super) fn render() -> Result<Files> {
                 indexed(w as u32, h as u32, &rgba).with_context(|| format!("rendering {path}"))?;
             files.insert(path, bytes);
         }
-        for (suffix, shape) in [("wide", "hero"), ("tall", "half")] {
-            files.insert(
-                format!("voyage/{name}-{suffix}.png"),
-                files[&format!("voyage/{name}-{shape}.png")].clone(),
-            );
-        }
     }
     for &name in folk::FIGURES {
         let path = format!("voyage/figures/{name}.png");

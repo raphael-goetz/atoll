@@ -263,6 +263,7 @@ impl Renderer {
         }
         let subject = job.subject.ok_or("subject")?;
         let name = subject.name();
+        let pointer = job.pointer.point.map(|(x, y)| job.grid.point(x, y));
         if let Subject::Scene(index) = subject {
             self.switch(index, job)?;
             let live = self.live.as_mut().ok_or("scene")?;
@@ -278,7 +279,7 @@ impl Renderer {
                 side: job.side,
                 calm: false,
                 said: &said,
-                pointer: job.pointer.point,
+                pointer,
                 down: job.pointer.down,
                 tap: job.pointer.tap,
             };
@@ -303,7 +304,7 @@ impl Renderer {
             };
             let frame = &mut self.surface.frame;
             frame.clear(0);
-            folk::figure(frame, name, job.time, job.pointer.point, self.react > 0.0);
+            folk::figure(frame, name, job.time, pointer, self.react > 0.0);
             self.figure_screen.get_or_insert_with(Screen::new).show(
                 frame,
                 &Mood::PLAIN,

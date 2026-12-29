@@ -21,7 +21,14 @@ impl Grid {
     ) -> Self {
         let px = (width * ratio).round().max(1.0);
         let py = (height * ratio).round().max(1.0);
-        let zoom = (ratio * if phone { 2.0 } else { 3.0 })
+        // The small ledges can use one-pixel figures even on a wide page.
+        // Match their actual CSS box so a narrow perch never clips the cast.
+        let preferred = match figure {
+            Some((w, h)) => (px / f64::from(w)).min(py / f64::from(h)),
+            None if phone => ratio * 2.0,
+            None => ratio * 3.0,
+        };
+        let zoom = preferred
             .round()
             .max((px / 640.0).ceil())
             .max((py / 460.0).ceil())
@@ -185,6 +192,8 @@ mod tests {
         assert_eq!((g.w, g.h, g.scale), (400, 190, 3.0));
         let g = Grid::fit(220., 168., 2., true, Some((110, 84)));
         assert_eq!((g.w, g.h, g.scale), (110, 84, 2.0));
+        let perch = Grid::fit(96., 64., 2., true, Some((96, 64)));
+        assert_eq!((perch.scale, perch.left, perch.top), (1., 0., 0.));
     }
 
     #[test]

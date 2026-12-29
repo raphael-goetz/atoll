@@ -10,7 +10,7 @@ use crate::folk;
 use crate::{Out, SCENES, Side};
 use std::cell::Ref;
 use wasm_bindgen::JsCast;
-use web_sys::{HtmlCanvasElement, HtmlElement, Window};
+use web_sys::{HtmlCanvasElement, HtmlElement, HtmlImageElement, Window};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Subject {
@@ -35,7 +35,7 @@ impl Subject {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Pointer {
-    pub point: Option<(i32, i32)>,
+    pub point: Option<(f64, f64)>,
     pub down: bool,
     pub tap: bool,
 }
@@ -162,14 +162,15 @@ impl View {
 
     pub(super) fn draw(&mut self, tick: &Tick<'_>) -> Result<bool> {
         if self.resize {
-            let w = self.element.client_width();
-            let h = self.element.client_height();
-            if w <= 0 || h <= 0 {
+            let rect = self.element.get_bounding_client_rect();
+            let w = rect.width() - 2. * f64::from(self.element.client_left());
+            let h = rect.height() - 2. * f64::from(self.element.client_top());
+            if w <= 0. || h <= 0. {
                 return Ok(false);
             }
             let next = Grid::fit(
-                f64::from(w),
-                f64::from(h),
+                w,
+                h,
                 tick.window.device_pixel_ratio(),
                 tick.phone,
                 self.subject.size(),
@@ -189,13 +190,21 @@ impl View {
             self.resize = false;
         }
         if self.artist.is_none() {
-            let still = if self.stage {
+            let still: Option<HtmlImageElement> = if self.stage {
+                let name = self.subject.name();
                 self.element
-                    .query_selector("img.still, .still img")?
+                    .query_selector(&format!(
+                        "img[data-picture={name}], img.still:not([data-picture]), .still img"
+                    ))?
                     .and_then(|el| el.dyn_into().ok())
             } else {
                 None
             };
+            // The wave begins with the decoded still the visitor actually
+            // sees. A failed image (complete but empty) can still go live.
+            if still.as_ref().is_some_and(|img| !img.complete()) && !tick.paused {
+                return Ok(false);
+            }
             self.artist = Some(Artist::new(self.canvas.clone(), still));
         }
         if self.progress == Progress::Scroll {
