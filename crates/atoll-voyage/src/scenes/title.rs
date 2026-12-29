@@ -144,6 +144,7 @@ impl Scene for Harbour {
             v.h - v.horizon,
             lagoon::Light::Sun,
         );
+        lagoon::glitter(f, &v);
         if v.dawn {
             dawn::distance(f, &v);
             dawn::fleet(f, &v, false);
@@ -152,10 +153,12 @@ impl Scene for Harbour {
         }
         ring::far(f, &v);
         landmarks::arena(f, &v);
-        let answer = if input.calm {
-            0.0
+        let answer = if input.calm || self.reply <= 0. {
+            0.
         } else {
-            wave(self.reply, 0.61).max(0.0)
+            // Two short answers. The first is visible on the tap itself.
+            let elapsed = 1.23 - self.reply;
+            wave(elapsed + 0.1525, 0.61).max(0.) * span(self.reply, 0.05, 0.38)
         };
         landmarks::lighthouse(f, &v, answer);
         landmarks::workshop(f, &v);
@@ -175,7 +178,7 @@ impl Scene for Harbour {
             let (bx, by) = v.boat();
             boat::draw(f, v.t, bx, by);
             tern(f, &v, input.calm);
-            if !input.calm {
+            if !input.calm && input.side != Side::Middle {
                 surf::draw(f, &v, water);
             }
         }
@@ -231,16 +234,21 @@ fn jump(f: &mut Frame, (x, y): Point, t: f32) {
         return;
     }
     fx::ring(f, x, y, 23, t * 0.76, SKY_10);
+    let direction = if x + 30 >= f.w() { -1 } else { 1 };
     if t < 0.82 {
         let u = t / 0.82;
         let h = (u * (1. - u) * 63.) as i32;
-        f.draw(
+        f.draw_with(
             folk::ANIMAL_FISH.at((4.0 * u) as usize),
-            x + (u * 23.) as i32,
+            x + direction * (u * 23.) as i32,
             y - h,
+            &How {
+                flip: direction < 0,
+                ..How::default()
+            },
         );
     } else {
-        fx::ring(f, x + 23, y, 16, (t - 0.82) * 1.3, SKY_10);
+        fx::ring(f, x + direction * 23, y, 16, (t - 0.82) * 1.3, SKY_10);
     }
 }
 

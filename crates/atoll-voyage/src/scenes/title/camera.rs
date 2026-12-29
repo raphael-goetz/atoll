@@ -27,7 +27,7 @@ pub(crate) fn mix(a: i32, b: i32, p: f32) -> i32 {
 impl View {
     pub(super) fn from_input(w: i32, h: i32, input: &Input, dawn: bool, drift: Point) -> Self {
         let t = if input.calm { 0.0 } else { input.time };
-        let open = if input.calm || dawn || input.side == Side::Middle {
+        let open = if input.calm || dawn {
             1.0
         } else {
             span(t, 0.0, 3.5)
@@ -44,7 +44,12 @@ impl View {
         } else {
             (drift.0 + pan, drift.1 * 2 / 3)
         };
-        let rise = mix(-h / 6, 0, smooth(span(open, 0.04, 0.53)));
+        // Cards start above water, with the lamp sweep and ignition intact.
+        let rise = if input.side == Side::Middle {
+            0
+        } else {
+            mix(-h / 6, 0, smooth(span(open, 0.04, 0.53)))
+        };
         let horizon = h * (if dawn { 41 } else { 49 }) / 100 + rise + dy / 4;
         let sun = w * (if wide { 8 } else { 11 }) / 100 + dx / 6;
         let deck = match (dawn, wide) {

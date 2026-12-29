@@ -151,8 +151,8 @@ pub(super) fn lighthouse(f: &mut Frame, v: &View, answer: f32) {
     let (x, y) = v.gate;
     let s = v.block();
     let bottom = y + 2 * s;
-    let lamp = span(v.open, 0.29, 0.36);
-    let energy = span(v.open, 0.40, 0.68);
+    let lamp = span(v.open, 0.18, 0.32).max(answer);
+    let energy = 0.48 + 0.52 * span(v.open, 0.30, 0.58);
     let (lx, ly) = v.beacon();
     let angle = v.t * 0.54;
     let turn = angle.cos();
@@ -283,6 +283,7 @@ fn lantern(f: &mut Frame, v: &View, lamp: f32, turn: f32, peak: f32) {
     if lamp > 0.0 {
         let glint = x + (turn * s as f32).round() as i32;
         f.rect(left + 1, y - s / 2 + 1, s * 3 - 2, s - 2, GOLD_2 | GLOW);
+        f.rect(left + 1, y + s / 2 - 2, s * 3 - 2, 1, ORANGE_3 | GLOW);
         f.rect(glint - s / 4, y - s / 2, s / 2, s, WHITE_2 | GLOW);
         f.lamp(
             glint,
