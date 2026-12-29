@@ -515,9 +515,9 @@ async fn item_edits_save_by_themselves_and_a_restore_keeps_both_published_versio
         &mut dom,
         "a warning before reopening a concurrent review",
         |html| {
-            html.contains("Review started while you were editing")
+            html.contains("Somebody asked for a review while you were editing.")
                 && html.contains("Day compass")
-                && html.contains("Saving reopens this review")
+                && html.contains("Saving opens this review again.")
         },
     )
     .await;
@@ -532,7 +532,7 @@ async fn item_edits_save_by_themselves_and_a_restore_keeps_both_published_versio
         |html| {
             html.contains("Day compass")
                 && html.contains("Saved")
-                && !html.contains("Saving reopens")
+                && !html.contains("Saving opens this review again.")
         },
     )
     .await;

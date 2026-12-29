@@ -141,7 +141,7 @@ async fn the_machine_has_one_page_and_two_ways_to_it() {
             "ui-commands-option-how-full",
             "Do, See how full the machine is",
         ),
-        // The only machine gives the page its name, and the old name finds it.
+        // The only machine gives its place the name, and the old name finds it.
         (
             "machines",
             "ui-commands-option-page-machines",
@@ -155,8 +155,11 @@ async fn the_machine_has_one_page_and_two_ways_to_it() {
         })
         .await;
         interact(&mut dom, option, None);
-        settle(&mut dom, "the page of the machine", |html| {
-            html.contains(">local</h1>")
+        settle(&mut dom, "the machine beside its servers", |html| {
+            html.contains(">Servers</h1>")
+                && html.contains("ui-side-panel")
+                && html.contains(">local</h2>")
+                && html.contains("Atoll may use")
         })
         .await;
         assert!(history.current_route().starts_with("/machines?"));

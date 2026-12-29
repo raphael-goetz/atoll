@@ -79,7 +79,7 @@ async fn the_rules_in_content_open_the_rules_of_the_game() {
     assert!(dioxus::ssr::render(&library).contains("Open in the general editor"));
     interact(&mut library, &format!("{menu}-menu-item-0"), None);
     reach(&mut library, "the general editor", |html| {
-        !html.contains("kr-find") && html.contains("Technical details")
+        !html.contains("kr-find") && html.contains("kr-entry-form")
     })
     .await;
 }
