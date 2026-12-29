@@ -26,6 +26,9 @@ has a separate checklist below.
   [data notices](../vendor/pumpkin/assets/NOTICE.md), fonts, art, fixtures and
   screenshots. Check redistribution rights and remove private material,
   credentials, player data and local build output.
+- [ ] Run [the source inventory check](development/ci.md#build-a-release-archive)
+  with `cargo xtask source-inventory` on the final commit before publication.
+  Review the actual content and rights of changed assets before updating pins.
 - [ ] Publish only the reviewed snapshot as a single initial commit on
   `main` at [the public repository](https://github.com/raphael-goetz/atoll).
   Check the author metadata, branch and tag list, issue tracker and visible
@@ -61,7 +64,9 @@ has a separate checklist below.
   `Cargo.toml`. Run the [release workflow](development/ci.md#release-and-docs-workflows)
   in dry-run mode for all four targets first.
 - [ ] Check the [inventory](../packaging/assets.toml), licenses, notices,
-  checksums, systemd units and container smoke tests. Rebuild from the
+  checksums, systemd units and container smoke tests. Check `licenses/README.md`
+  and `manifest.json` for Studio's `wgpu` and all four game components' use
+  of `wit-bindgen`. Rebuild the binaries without Git from the
   matching source archive using `SOURCE.md`. Test installation, an upgrade
   and recovery from backup on clean hosts.
 - [ ] Inspect the draft and publish the source, platform archives and

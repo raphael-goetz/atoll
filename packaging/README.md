@@ -7,7 +7,7 @@ explains how operators use each piece.
 
 | Path | Contents | Checked by |
 |---|---|---|
-| [assets.toml](assets.toml) | Provenance, license and approval of every archive member and embedded asset. Unlisted or unapproved material blocks `cargo xtask dist`. | `cargo test -p xtask` (inventory tests) and every `cargo xtask dist` run |
+| [assets.toml](assets.toml) | Source, game component, Studio and archive rules. Changed object IDs and unlisted or unapproved files block packaging. | [`cargo xtask source-inventory`](../docs/development/ci.md#build-a-release-archive) for the committed source, `cargo test -p xtask` and every `cargo xtask dist` run |
 | [archive-readme.md](archive-readme.md) | The `README.md` at the root of each archive. | Archive member list |
 | [systemd/](systemd/) | Hardened units for the all-in-one host and the control, node and proxy roles, the `atoll` system account and environment templates. | Packaging tests: unit sections, hardening keys and commands that match the CLI |
 | [container/](container/) | One Dockerfile per role, built from a release archive, and a compose example. | Packaging tests: Dockerfile instructions, non-root users and exec-form entry points, compose structure |

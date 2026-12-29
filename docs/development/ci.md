@@ -172,12 +172,23 @@ the revision and commit date compiled in, and writes to `target/dist`:
 - `atoll-<version>-source.tar.gz`, the committed tree as corresponding
   source, and its `.sha256` file.
 
-Before archiving, it runs each staged binary with `--version` and checks
-every member against [the asset inventory](../../packaging/assets.toml).
-Unlisted or unapproved material stops the build. The license bundle comes
-from `cargo tree` for each binary, with the license and notice files each
-crate ships. Crates without a license file get the canonical text for their
-declared license. `--target TRIPLE` cross-builds without the smoke test.
+Before building, `dist` checks the committed source tree against
+[the asset inventory](../../packaging/assets.toml). To run just that check,
+use `cargo xtask source-inventory`. It reads both files and rules from
+`HEAD`, ignoring local edits. Supply a full commit ID after the command to
+review that revision instead. Each file needs an approved rule. For pinned
+data, pictures, fonts, recordings and examples, the Git object ID must match
+too. Review any change and its redistribution terms before recording the new
+ID from `git ls-tree HEAD -- <path>`. A directory ID covers all its contents.
+
+The Studio bundle, game components and final archive members have separate
+rules. Before archiving, the task runs each staged binary with `--version`.
+The license bundle merges `cargo tree` for both native binaries, Studio on
+`wasm32-unknown-unknown` and the SDK examples on `wasm32-wasip2`. The examples
+share a dependency list that includes development dependencies. The license
+index and `manifest.json` name the consumers of each crate. Missing license
+texts block packaging unless a canonical text is available.
+`--target TRIPLE` cross-builds without the smoke test.
 `--out DIR` changes the output directory.
 
 The Linux archives are built on Ubuntu 22.04. `--max-glibc 2.35` fails the
