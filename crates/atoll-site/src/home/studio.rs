@@ -131,7 +131,7 @@ fn support() -> Element {
     }
 }
 
-pub(super) fn conversation() -> Element {
+pub(super) fn conversation(single: bool) -> Element {
     rsx! {
         Section { id: "tern", reveal: false,
             div { class: "pair",
@@ -150,7 +150,12 @@ pub(super) fn conversation() -> Element {
                     }
                 }
                 p { class: "note",
-                    "This is an example. Tern is off by default and needs your own AI provider. It can’t approve changes or ban players. We’ve only tested it with prepared answers."
+                    "This is an example. Tern is off by default and needs your own AI provider. It can’t approve changes or ban players. We’ve only tested it with prepared answers. "
+                    if single {
+                        "You can connect your own AI tools through MCP."
+                    } else {
+                        a { href: "docs/tern.html#use-your-own-ai-client", "Connect your own AI tools through MCP" }
+                    }
                 }
                 }
                 {view("tern", "half", "0.5")}

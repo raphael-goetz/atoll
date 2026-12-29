@@ -6,8 +6,8 @@ mod landing;
 mod studio;
 
 use atoll_ui::{
-    Button, ButtonVariant, ControlSize, Feature, FeatureGrid, Glyph, Icon, Section, SectionHeader,
-    TagTone,
+    Button, ButtonVariant, ControlSize, Feature, FeatureGrid, Glyph, Icon, Reveal, Section,
+    SectionHeader, TagTone,
 };
 use dioxus::prelude::*;
 
@@ -46,7 +46,7 @@ pub(crate) fn home(publish: Option<&Publish>, single: bool) -> Element {
             {controls::workshop()}
             studio::StudioTour { single }
             controls::Map {}
-            {studio::conversation()}
+            {studio::conversation(single)}
             {landing::measurements(single)}
             {landing::chart()}
             {landing::dawn(repo, single)}
@@ -181,14 +181,14 @@ fn stage(single: bool) -> Element {
                 div { class: "belt", role: "group", aria_label: "Explore Atoll",
                     for (i, (name, label, _, _)) in STAGE.into_iter().enumerate() {
                         div { class: "ui-item-slot",
-                            button { class: "live", "data-show": name, aria_label: label, aria_describedby: "caption-{name}",
+                            button { class: "live", "data-show": name, title: "{label} ({i + 1})",
+                                aria_label: label, aria_describedby: "caption-{name}",
                                 aria_pressed: "{i == 0}", "aria-keyshortcuts": "{i + 1}",
                             }
-                            input { class: "static", r#type: "radio", name: "picture", value: name,
+                            input { class: "static", r#type: "radio", name: "picture", value: name, title: label,
                                 aria_label: label, aria_describedby: "caption-{name}", checked: i == 0,
                             }
                             {items::item(name)}
-                            span { class: "tip", aria_hidden: "true", "{i + 1} · {label}" }
                         }
                     }
                 }
@@ -294,10 +294,12 @@ fn raise() -> Element {
                     }
                     div { class: "ui-bento-card terminal",
                         {terminal_header(None)}
-                        pre {
-                            span { aria_hidden: "true", "$ " }
-                            code { "./atoll up" }
-                            samp { "\n\n{READY}" }
+                        Reveal {
+                            pre {
+                                span { aria_hidden: "true", "$ " }
+                                code { "./atoll up" }
+                                samp { "\n\n{READY}" }
+                            }
                         }
                     }
                 }

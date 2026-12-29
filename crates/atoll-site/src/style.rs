@@ -51,7 +51,7 @@ pub(crate) const CSS: &str = r#"
 
 /* Keep navigation centred independently of button width. */
 .brand { display:flex; gap:8px; align-items:center; width:fit-content; color:var(--text) }
-.topbar { position:sticky; top:0; z-index:10; background:var(--canvas); container-type:scroll-state }
+.topbar { position:sticky; top:0; z-index:10; background:var(--canvas); container-type:inline-size; container-type:inline-size scroll-state }
 @container scroll-state(stuck:top) {
   .topbar .wide::after { content:""; position:absolute; inset:auto 0 0; border-bottom:1px solid var(--border) }
 }
@@ -60,6 +60,15 @@ pub(crate) const CSS: &str = r#"
 .topbar .links { display:flex; gap:28px }
 .topbar .links a { font:600 .875rem/1.4 var(--font-body); color:var(--muted); min-height:44px; text-decoration:none }
 .topbar .links a:is(:hover,:focus-visible,[aria-current]) { color:var(--text) }
+
+@container (width < 36em) {
+  .topbar .links a:not(:last-child) { display:none }
+}
+@container (width < 21em) {
+  .site .topbar .wide { grid-template-columns:auto minmax(0,1fr) }
+  .site .topbar .links { display:none }
+  .topbar .ui-btn { max-width:100%; line-height:1 }
+}
 
 /* Both the poster and renderer occupy the same reserved box. */
 .site :is(.view,.figure) { display:block; overflow:hidden; position:relative; isolation:isolate }
@@ -103,7 +112,6 @@ pub(crate) const CSS: &str = r#"
   z-index:1; outline:4px solid var(--text); outline-offset:-2px; background:var(--raised)
 }
 .belt .ui-item-slot:focus-within { outline:2px solid var(--focus)!important; outline-offset:4px!important; z-index:2 }
-.tip { display:none }
 .captions strong { position:absolute; inset:auto 0 calc(100% + 8px); font:400 1.875rem/1 var(--font-display); color:var(--text); text-shadow:3px 3px var(--canvas) }
 .site .captions a { display:flex; gap:8px; align-items:center; min-height:44px; padding:0 12px; background:var(--scrim); color:var(--text); font-size:.875rem; text-decoration:none }
 .captions a:hover { text-decoration:underline }
@@ -158,6 +166,11 @@ pub(crate) const CSS: &str = r#"
 .terminal code { display:inline-block; max-width:100% }
 .terminal [data-copy-status] { margin-left:auto; font-size:.875rem }
 .terminal samp { color:var(--muted) }
+@media screen and (prefers-reduced-motion:no-preference) {
+  .terminal [data-reveal=enter] code { animation:type-command .5s steps(10) }
+  .terminal [data-reveal=enter] samp { opacity:0 }
+  @keyframes type-command { from { clip-path:inset(0 100% 0 0) } to { clip-path:inset(0) } }
+}
 .site .choices { flex-wrap:wrap; align-items:stretch }
 .template { flex:1 1 4.5rem; position:relative; isolation:isolate; display:grid; justify-items:center; gap:8px;
   padding:12px 4px; font:400 1rem/1.25 var(--font-pixel); text-transform:uppercase }
@@ -350,6 +363,9 @@ pub(crate) const CSS: &str = r#"
   .pair>.scene,.pair>.easel { order:-1 }
   .site .legend .scene,.site #chart .live { display:none }
   .site #chart .static { display:inline }
+}
+/* Text zoom can leave a wide viewport with space for only one window. */
+@container ui-section (width <= 48em) {
   .site .ui-bento-grid { grid-template-columns:minmax(0,1fr) }
   .site .ui-bento-card[data-wide] { grid-column:1 }
 }

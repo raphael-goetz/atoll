@@ -81,6 +81,7 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert!(home.contains("href=\"#chart\"") && home.contains("Works today"));
     assert_eq!(home.matches("<section").count(), 14);
     assert!(home.contains("href=\"docs/index.html\"") && home.contains("Your first evening"));
+    assert!(home.contains("href=\"docs/tern.html#use-your-own-ai-client\""));
     assert!(home.find("id=\"docs\"") < home.find("id=\"questions\""));
     assert_eq!(home.matches("<details").count(), 12);
     assert!(home.contains("Coming next") && home.contains("Can I use Paper plugins?"));
@@ -271,6 +272,7 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
             page::REPOSITORY
         )));
     }
+    assert!(html.contains("through MCP"));
     assert!(!html.contains("href=\"docs/"));
     assert!(html.contains(&format!(
         "With {FEWER_BOTS} bots, Atoll used {FEWER_ATOLL_MS} ms"
@@ -820,6 +822,7 @@ fn the_rendered_site_is_audited_before_it_can_be_installed() -> Result<()> {
 #[test]
 fn sections_share_the_same_vertical_insets_on_every_screen() {
     let screen = crate::style::CSS.split("@media print").next().unwrap();
+    let screen = format!("{screen}\n{}", crate::docs::EVENING_CSS);
     let mut insets = Vec::new();
     for rule in screen.split('}') {
         let Some((selector, declarations)) = rule.rsplit_once('{') else {
@@ -841,6 +844,7 @@ fn sections_share_the_same_vertical_insets_on_every_screen() {
                 "deep",
                 "chart",
                 "build",
+                "docs",
                 "questions",
             ]
             .iter()
