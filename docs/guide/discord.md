@@ -47,12 +47,13 @@ Studio private. The example uses Caddy on the same Linux machine as Atoll.
 5. Open `https://atoll.example.com/` in a browser. It must show an error 404 and
    not Studio.
 
-<a id="limit-requests"></a>
-Also limit this path to about 300 requests a minute for each address, if your
-web server can. Without that, one stranger can block linking for everybody, but
-nothing else. Caddy needs an extra module for it, nginx has it built in as
-`limit_req`. [The
-endpoint](../architecture/moderation-integrations.md#the-endpoint) says why.
+### Limit requests
+
+Atoll sees the web server's address for every request. That means one
+person can use up the shared allowance and stop other players linking
+accounts. Set a limit for each client address on this path at the web
+server. Keep it below [Atoll's shared limit](../architecture/moderation-integrations.md#the-endpoint)
+of 600 requests a minute. For example, try 300 per minute per address.
 
 ### 1. Create the application
 
