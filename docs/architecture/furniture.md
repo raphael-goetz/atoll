@@ -19,7 +19,9 @@ cells and what is in progress. The records of a world are in
 `atoll-furniture.json` in the world's folder, so checkpoints and backups
 include them. A file that cannot be read stops the server before it takes
 players, and the error names the file and what is wrong in it. It is never
-replaced with an empty one.
+replaced with an empty one. If two pieces still claim the same solid cell
+after recovery, startup stops and the file stays unchanged. Resolve the
+overlap before restarting.
 
 The display, the clickable boxes and the barriers in the solid cells are made
 from the records. While a piece stands, nothing else can write into its
