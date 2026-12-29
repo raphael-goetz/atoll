@@ -1,45 +1,37 @@
 //! Water and light are periodic in the exported loop.
-use super::{PERIOD, WIDTH};
+use super::{HORIZON, PERIOD, WIDTH};
 use atoll_tide::{Frame, GLOW, Rng, bayer, ease::wave, ink::*};
 use atoll_voyage::{
     folk,
     world::{blocks, sea, sky},
 };
 
-pub(super) fn ocean(f: &mut Frame, t: f32, inset: i32) {
+pub(super) fn ocean(f: &mut Frame, plate: &Frame, t: f32, inset: i32) {
     let phase = wave(t, PERIOD);
-    let mut water = Frame::new(WIDTH, f.h());
-    sea::Sea::default().draw(&mut water, 87, sky::DUSK, 3. + phase);
-    for y in 87..f.h() {
+    sea::Sea::default().draw(f, HORIZON, sky::DUSK, 3. + phase);
+    for y in 0..119 {
         for x in 0..WIDTH {
-            if f.get(x, y) == 0 {
-                f.set(x, y, water.get(x, y));
+            let ink = plate.get(x, y);
+            if ink != 0 {
+                f.set(x, y, ink);
+                f.light(x, y, plate.light_at(x, y));
             }
         }
     }
-    for (x, r, c) in [
-        (43 + inset, 5, GOLD_2),
-        (87 + inset, 6, SKY_9),
-        (227, 12, GOLD_3),
-        (413 - inset, 4, GOLD_2),
-        (445 - inset, 4, GOLD_2),
+    for (x, y, r, c) in [
+        (43 + inset, 115, 5, GOLD_2),
+        (87 + inset, 115, 6, SKY_9),
+        (227, HORIZON, 12, GOLD_3),
+        (413 - inset, 119, 4, GOLD_2),
+        (445 - inset, 119, 4, GOLD_2),
     ] {
-        sea::shine(
-            f,
-            x,
-            if x == 227 {
-                87
-            } else if x < 150 {
-                115
-            } else {
-                119
-            },
-            r,
-            71,
-            c,
-            phase,
-        );
+        sea::shine(f, x, y, r, 71, c, phase);
     }
+    bridges(f, t, inset);
+    glitter(f, t);
+}
+
+fn bridges(f: &mut Frame, t: f32, inset: i32) {
     let look = blocks::Look::default();
     for (x, y, n) in [(0, 126, 4), (12, 134, 3), (20, 142, 5)] {
         for i in 0..n {
@@ -62,6 +54,9 @@ pub(super) fn ocean(f: &mut Frame, t: f32, inset: i32) {
     for (x, y) in [(167, 101), (261, 99), (311, 101)] {
         blocks::build(f, &[" LL ", "gggg", " mm "], x, y, 4, &look);
     }
+}
+
+fn glitter(f: &mut Frame, t: f32) {
     for i in 0..18 {
         let p = (t * 2. / PERIOD + i as f32 * 0.39).fract();
         if p > 0.26 {

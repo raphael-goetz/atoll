@@ -1,6 +1,19 @@
 //! Native editions of the harbour. The two headlands come from the title
 //! scene. The foreground is an island chain set in Tide type.
+//!
+//! Export a still with `look banner --out banner.png`. For the two link cards
+//! use `look social` with `--size 1280x640` and `--size 1200x630`.
+//! The loop has 64 exposures. Quantise the sheet once so the palette stays
+//! stable, then retain only changed pixels in subsequent frames.
+//! ```text
+//! look banner --film 64 --every 0.1 --cols 8 --raw --out frames.png
+//! magick frames.png -strip +dither -colors 240 -crop 480x200 +repage \
+//!   -set delay 10 -loop 0 -layers OptimizeTransparency -set dispose None \
+//!   -scale 200% banner.gif
+//! ```
 
+#[cfg(test)]
+mod assets;
 mod letters;
 mod water;
 
@@ -47,7 +60,7 @@ pub(crate) fn preview(args: &[String]) -> Result<()> {
         } else {
             opts.time + opts.every * i as f32
         };
-        let mut picture = poster.paint(t, social);
+        let mut picture = poster.paint(t);
         if social {
             picture = card(&picture, size);
         } else if opts.film == 1 && !opts.raw {
@@ -81,6 +94,10 @@ fn enlarge(image: &Image, (width, height): (usize, usize), scale: usize) -> Imag
 
 struct Poster {
     plate: Frame,
+    frame: Frame,
+    lettering: letters::Word,
+    inset: i32,
+    social: bool,
     mood: Mood,
     screen: Screen,
 }
@@ -91,7 +108,7 @@ impl Poster {
         // A wide camera pushes the shores to either side. Take the exposure
         // between the outbound and returning passes of the title bird.
         let mut harbour = title::new();
-        let mut wide = Frame::new(680, 172);
+        let mut wide = Frame::new(680, 184);
         harbour.resize(wide.w(), wide.h(), Side::Middle);
         let input = Input {
             time: 9.,
@@ -111,7 +128,7 @@ impl Poster {
         plate.rect(211, 60, 34, 1, WOOD_8);
         // Keep only the two shore silhouettes. The crane, citadel and skiff
         // are behind the type in this view and would fill its counters.
-        let mut take = |left, right, top, bottom, dx| {
+        let mut take = |left, right, top, bottom, dx, dy| {
             for y in top..bottom {
                 for x in left..right {
                     let ink = wide.get(x + 100, y);
@@ -132,16 +149,16 @@ impl Poster {
                     {
                         continue;
                     }
-                    plate.set(x + dx, y, ink);
-                    plate.light(x + dx, y, wide.light_at(x + 100, y));
+                    plate.set(x + dx, y + dy, ink);
+                    plate.light(x + dx, y + dy, wide.light_at(x + 100, y));
                 }
             }
         };
-        take(22, 64, 28, 83, inset);
-        take(71, 103, 67, 83, inset);
-        take(7, 111, 83, 115, inset);
-        take(418, 477, 29, 103, -13 - inset);
-        take(413, 476, 103, 119, -13 - inset);
+        take(22, 64, 21, 83, inset, 0);
+        take(71, 103, 67, 83, inset, 0);
+        take(7, 119, 83, 115, inset, 0);
+        take(418, 477, 24, 97, -13 - inset, 6);
+        take(413, 476, 97, 113, -13 - inset, 6);
         let look = blocks::Look::default();
         for (x, y) in [
             (inset, 115),
@@ -153,27 +170,32 @@ impl Poster {
         }
         Self {
             plate,
+            frame: Frame::new(WIDTH, 214),
+            lettering: letters::Word::new(social),
+            inset,
+            social,
             mood: harbour.mood(&input),
             screen: Screen::new(),
         }
     }
 
-    fn paint(&mut self, time: f32, social: bool) -> Image {
+    fn paint(&mut self, time: f32) -> Image {
         let t = (time.rem_euclid(PERIOD) + 0.7).rem_euclid(PERIOD);
-        let mut f = self.plate.clone();
-        let inset = if social { 26 } else { 0 };
-        water::ocean(&mut f, t, inset);
-        water::lighthouse(&mut f, t, inset);
-        letters::draw(&mut f, t, social);
-        water::boat(&mut f, t, inset);
-        let height = if social { 214 } else { HEIGHT as usize };
+        let f = &mut self.frame;
+        let inset = self.inset;
+        f.clear(0);
+        water::ocean(f, &self.plate, t, inset);
+        water::lighthouse(f, t, inset);
+        self.lettering.draw(f, t);
+        water::boat(f, t, inset);
+        let height = if self.social { 214 } else { HEIGHT as usize };
         let mut image = Image {
             width: WIDTH as usize,
             height,
             pixels: vec![[0; 4]; WIDTH as usize * height],
         };
         self.screen
-            .show(&f, &self.mood, image.pixels.as_flattened_mut());
+            .show(f, &self.mood, image.pixels.as_flattened_mut());
         image
     }
 }
@@ -206,17 +228,17 @@ mod tests {
     #[test]
     fn loop_repeats_and_the_first_frame_is_opaque() {
         let mut poster = Poster::new(false);
-        let still = poster.paint(0., false);
+        let still = poster.paint(0.);
         assert!(still.pixels.iter().all(|c| c[3] == 255));
         assert_eq!((still.width, still.height), (480, 200));
-        assert!(still.pixels == poster.paint(PERIOD, false).pixels);
-        assert!(still.pixels != poster.paint(PERIOD / 2., false).pixels);
+        assert!(still.pixels == poster.paint(PERIOD).pixels);
+        assert!(still.pixels != poster.paint(PERIOD / 2.).pixels);
     }
 
     #[test]
     fn full_caption_fits_both_versions_with_space_to_spare() {
         let mut poster = Poster::new(true);
-        let image = poster.paint(0., true);
+        let image = poster.paint(0.);
         for size in [(1280, 640), (1200, 630)] {
             let frame = card(&image, size);
             assert_eq!((frame.width, frame.height), size);
