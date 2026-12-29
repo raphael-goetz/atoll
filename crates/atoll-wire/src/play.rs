@@ -374,7 +374,7 @@ pub fn decode_play(mut input: &[u8]) -> Result<PlayPacket, WireError> {
             let _overlay = input.get_bool().map_err(WireError::codec)?;
             PlayPacket::SystemMessage(text)
         }
-        id::COMMANDS => PlayPacket::Commands(input.to_vec()),
+        id::COMMANDS => return Ok(PlayPacket::Commands(input.to_vec())),
         id::COMMAND_SUGGESTIONS => {
             for _ in ["request", "start", "length"] {
                 read_varint(&mut input)?;
@@ -503,6 +503,18 @@ mod tests {
 
     use super::*;
     use crate::encode;
+
+    /// Nothing here reads the tree, so nothing may count its bytes as left over.
+    #[test]
+    fn a_command_tree_arrives_whole() -> Result<(), WireError> {
+        use pumpkin_protocol::java::client::play::CCommands;
+        let frame = encode(&CCommands::new(Vec::new().into(), VarInt(0)))?;
+        let mut body = &frame[..];
+        assert_eq!(read_varint(&mut body)?, id::COMMANDS);
+        assert!(!body.is_empty());
+        assert_eq!(decode_play(&frame)?, PlayPacket::Commands(body.to_vec()));
+        Ok(())
+    }
 
     #[test]
     fn a_display_can_change_just_its_item_context() -> Result<(), WireError> {
