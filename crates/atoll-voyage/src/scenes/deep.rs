@@ -2,6 +2,7 @@
 
 mod course;
 mod light;
+mod machines;
 mod reef;
 mod school;
 mod swimmers;
@@ -9,7 +10,7 @@ mod swimmers;
 use crate::{Input, Out, Scene, Side, Sound};
 use atoll_tide::{
     Frame, Mood,
-    ease::{lerp, smooth, span},
+    ease::{smooth, span},
 };
 use light::Pulse;
 use school::{Point, School};
@@ -42,7 +43,7 @@ struct Progress {
 impl Progress {
     fn advance(&mut self, input: &Input<'_>) {
         let at = input.at;
-        if input.calm || !(0.18..0.86).contains(&at) {
+        if input.calm || at < 0.18 {
             self.remaining = 0.0;
         } else if self.shown.is_some_and(|last| last < 0.18) || (self.shown.is_none() && at <= 0.50)
         {
@@ -52,6 +53,11 @@ impl Progress {
         }
         let visible = if self.remaining > 0.0 {
             at.min(0.50)
+        } else if let Some(last) = self.shown.filter(|_| !input.calm && input.dt > 0.0) {
+            // Let the school swim out of a held pose. A jump straight to
+            // the new scroll position would skip both the 1 and the split.
+            let rate = if last < 0.70 { 0.32 } else { 1.2 };
+            at.min(last.max(0.50) + rate * input.dt)
         } else {
             at
         };
@@ -93,7 +99,7 @@ impl Scene for Deep {
     fn draw(&self, frame: &mut Frame, input: &Input<'_>) {
         let view = self.progress.view(self.size, input);
         reef::background(frame, &view);
-        reef::machines(frame, &view, self.pulse.age);
+        machines::draw(frame, &view, self.pulse.age);
         light::connect(frame, &view, &self.school, &self.pulse);
         swimmers::draw(frame, &view, &self.school, &self.pulse);
     }
@@ -143,9 +149,15 @@ impl View {
         let sh = (bottom - top).max(38.0);
         let sw = (w * if width >= 300 { 0.83 } else { 0.9 }).min(sh * 3.0);
         let center = Point::new(cx, (top + bottom) * 0.5 - compare * b * 0.37);
-        let half_gap = (w * 0.22 / b).round() * b;
+        let half_gap = (w * 0.215 / b).floor().max(2.0) * b;
         let pearl = Point::new(cx - compare * half_gap, bed);
-        let furnace = Point::new(lerp(w + 2.0 * b, cx + half_gap + b * 0.5, compare), bed);
+        // Both are fixed on the sand grid. As the view shifts right the
+        // furnace lifts clear of the sand behind its first bubbles.
+        let rise = smooth(span(compare, 0.35, 0.95));
+        let furnace = Point::new(
+            pearl.x + 2.0 * half_gap + b * 0.5,
+            bed + (1.0 - rise) * b * 2.0,
+        );
         Self {
             w,
             h,
@@ -180,13 +192,52 @@ mod tests {
             progress.advance(&input);
             assert_eq!(progress.shown, Some(0.5));
         }
-        for _ in 0..3 {
+        let mut saw_one = false;
+        for _ in 0..18 {
             progress.advance(&input);
+            saw_one |= progress.shown.is_some_and(|at| (0.56..0.61).contains(&at));
         }
+        assert!(saw_one);
         assert_eq!(progress.shown, Some(input.at));
         let mut seek = Progress::default();
         seek.advance(&input);
         assert_eq!(seek.shown, Some(input.at));
+    }
+
+    #[test]
+    fn jumping_over_the_entire_scene_still_reveals_both_numbers() {
+        let mut progress = Progress::default();
+        let mut school = School::default();
+        let mut input = Input {
+            dt: 1.0 / 60.0,
+            ..Input::default()
+        };
+        progress.advance(&input);
+        input.at = 1.0;
+        let mut held = 0;
+        let mut gathered = false;
+        for _ in 0..90 {
+            input.time += input.dt;
+            progress.advance(&input);
+            let view = progress.view((400, 190), &input);
+            school.step(&view, &input);
+            let mut left = view.w;
+            let mut right = 0.0_f32;
+            for swimmer in &school.swimmers {
+                left = left.min(swimmer.p.x);
+                right = right.max(swimmer.p.x);
+            }
+            if view.at == 0.5 {
+                held += 1;
+                assert!(right - left > 290.0);
+            }
+            if (0.59..0.61).contains(&view.at) && right - left < 120.0 {
+                gathered = true;
+            }
+        }
+        assert!(held >= 28);
+        assert!(gathered);
+        assert_eq!(progress.shown, Some(1.0));
     }
 
     #[test]

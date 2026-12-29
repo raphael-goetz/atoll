@@ -25,7 +25,7 @@ pub fn new() -> Box<dyn Scene> {
 }
 
 const BUILD: u16 = 99;
-const UPDATE: u16 = 102;
+const UPDATE: u16 = 150;
 
 struct Change {
     stones: [Tile; TILES],
@@ -217,6 +217,14 @@ impl Arena {
             return;
         }
         self.play.step();
+        if self.play.retreat_age == 0 {
+            out.sound(Sound::Block);
+        }
+        if let Some(p) = self.play.plank
+            && p.age == 0
+        {
+            out.sound(if p.broken { Sound::Pop } else { Sound::Block });
+        }
         self.sea.step(DT);
         if let Some(cheer) = &self.play.cheer
             && cheer.age == 0
@@ -238,19 +246,7 @@ impl Arena {
         {
             out.sound(Sound::Splash);
         }
-        let target = match self.play.game {
-            Game::Capture => self.play.bots.iter().find(|b| b.flag).map_or(0., |b| b.x),
-            Game::Ring => 0.,
-            Game::Parkour if self.play.stop > 0 => 126.,
-            Game::Parkour => self
-                .play
-                .bots
-                .iter()
-                .filter(|b| b.runs < self.play.rule && b.live())
-                .map(|b| b.x)
-                .reduce(f32::max)
-                .unwrap_or(0.),
-        };
+        let target = self.play.focus(self.follow);
         self.follow += ((target - self.follow) * 0.045).clamp(-1.3, 1.3);
     }
 

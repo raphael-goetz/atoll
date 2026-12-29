@@ -30,12 +30,12 @@ impl Lantern {
         }
     }
 
-    fn opening(&self, x: i32, y: i32) -> i32 {
+    fn opening(&self, x: i32, y: i32, radius: i32) -> i32 {
         self.trail.iter().fold(-100, |best, &((px, py), strength)| {
             if strength == 0.0 {
                 return best;
             }
-            best.max((39.0 * strength) as i32 - (x - px).abs().max((y - py).abs()))
+            best.max((radius as f32 * strength) as i32 - (x - px).abs().max((y - py).abs()))
         })
     }
 }
@@ -51,11 +51,13 @@ fn tint(c: Ink, day: f32) -> Ink {
 }
 
 const PLANS: [&Sprite; 3] = [&SEALED, &COFFEE, &BRIDGE];
+const ETCHINGS: [&Sprite; 3] = [&GATE_PLAN, &MILL_PLAN, &BRIDGE_PLAN];
 
 pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, focus: &[f32; 9]) {
     let a = map.area;
     let size = if map.small { 4 } else { 6 };
-    let retreat = (smooth(span(at, 0.68, 0.96)) * a.w as f32 * 0.04) as i32;
+    let dawn = smooth(span(at, 0.39, 0.8));
+    let retreat = (dawn * a.w as f32 * 0.025) as i32;
     let left = a.x + map.offset.0 + a.w * 4 / 5 + retreat;
     let dyes: [Ink; 256] = std::array::from_fn(|i| tint(i as Ink, at));
     let sites = [6, 7, 8].map(|i| map.island(i));
@@ -63,6 +65,10 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
     let far = focus[6..].iter().copied().fold(0.0_f32, f32::max);
     let margin = (smooth(far) * 50.0) as i32;
     let selected = focus[6..].iter().position(|&n| n == far && far > 0.0);
+    // Three complete little drawings fit in the unrolled strip on the small
+    // cards. The larger plans are reserved for a deliberate list selection.
+    let miniature = map.small && selected.is_none();
+    let beam = if miniature { 23 } else { 42 };
     for y in (0..f.h()).step_by(size as usize) {
         let v = (y - map.area.y - map.offset.1 / 4 + 29 + (wave(t, 12.7) * 5.0) as i32)
             .rem_euclid(MIST.h() * 2);
@@ -71,24 +77,40 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
         let first = src.iter().position(|&c| c != 0).unwrap_or(src.len()) as i32;
         let drift = (wave(t + y as f32 * 0.09, 9.0) * 3.0) as i32;
         let start = left - margin + (first - 30) * a.w / 470 + drift;
-        let start = start.div_euclid(size) * size;
-        f.rect(start - 3, y, 3, size, BLUE_5);
         let i = selected.unwrap_or_else(|| {
             sites
                 .iter()
                 .position(|&(_, sy)| y < sy + a.h / 6)
                 .unwrap_or(2)
         });
-        let (cx, cy) = sites[i];
-        let sprite = PLANS[i];
+        let (mut cx, cy) = sites[i];
+        let sprite = if miniature { ETCHINGS[i] } else { PLANS[i] };
+        let reach = if pointer && selected.is_none() {
+            lamp.opening(cx, y, beam).max(0)
+        } else {
+            0
+        };
+        if selected.is_none() {
+            cx = cx.min(a.right() - sprite.w() / 2 - 2);
+        }
+        let start = (start - reach / 2).div_euclid(size) * size;
+        f.rect(start - 3, y, 3, size, BLUE_5);
         let radius = (smooth(focus[i + 6]) * 49.0) as i32;
         for x in (start.max(0)..f.w()).step_by(size as usize) {
             let u = (first + x - start).clamp(0, MIST.w() - 1);
             let ink = dyes[src[u as usize] as usize];
-            let paper = if ink == 0 { VIOLET_17 } else { ink };
+            // The first sun catches the raised western lip of each bank.
+            let rim = ((dawn * 3.5) as i32 - (x - start) / size).max(0);
+            let paper = match rim {
+                3.. => WOOD_8,
+                2 => PINK_11,
+                1 => PINK_10,
+                _ if ink == 0 => VIOLET_17,
+                _ => ink,
+            };
             let grain = ((x / size * 61 + y / size * 31).rem_euclid(13) - 6) / 2;
             let cast = if pointer {
-                lamp.opening(x + size / 2, y + size / 2)
+                lamp.opening(x + size / 2, y + size / 2, beam)
             } else {
                 -100
             };
@@ -96,13 +118,18 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
             let light = cast.max(if radius > 0 { radius - d } else { -100 }) + grain;
             if light >= 0 {
                 let blue = match light {
-                    0..=3 => VIOLET_14,
-                    4..=8 => INDIGO_11,
-                    9..=14 => INDIGO_7,
-                    _ => INDIGO_3,
+                    0..=2 => VIOLET_14,
+                    3..=6 => INDIGO_11,
+                    7..=10 => INDIGO_7,
+                    _ => INDIGO_2,
                 };
                 f.rect(x, y, size, size, blue);
-                f.rect(x, y, size, 1, if light > 10 { INDIGO_5 } else { VIOLET_17 });
+                // Only the intersections of the drafting grid shine through
+                // the exposed paper. Long rules obscure the thin ink lines.
+                if light > 11 && x % (size * 3) == 0 && y % (size * 3) == 0 {
+                    f.rect(x - 1, y, 3, 1, INDIGO_11);
+                    f.rect(x, y - 1, 1, 3, INDIGO_11);
+                }
                 for j in 0..size {
                     for k in 0..size {
                         let c =
@@ -124,7 +151,7 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
                     y,
                     size,
                     size,
-                    if light >= -5 { WOOD_8 | GLOW } else { paper },
+                    if light >= -3 { WOOD_8 | GLOW } else { paper },
                 );
                 if grain > 0 || light >= -5 {
                     f.rect(x, y + size - 1, size, 1, shadow);
@@ -142,7 +169,7 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
             if glow > 0.5 {
                 f.draw(&LANTERN, cx + 36, ly + 5);
             }
-        } else if far == 0.0 && lamp.opening(cx, cy) < -12 {
+        } else if far == 0.0 && lamp.opening(cx, cy, beam) < -10 {
             mark(f, cx, cy, i);
         }
     }
@@ -153,22 +180,28 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
 }
 
 fn mark(f: &mut Frame, x: i32, y: i32, i: usize) {
-    // Miniature drafting marks on the unopened paper.
+    // Two impressions of a woodcut stamp. The displaced light edge keeps
+    // the silhouettes legible on both sunlit and shaded patches of paper.
     let rows = match i {
         0 => [
-            "  ###  ", " #   # ", "#######", "## # ##", "## # ##", "#######",
+            "  ####  ", " ##  ## ", " ##  ## ", "########", "###  ###", "###  ###", "########",
+            " ###### ",
         ],
         1 => [
-            "    ## ", " ###   ", "#   #  ", " ###   ", "# # #  ", "#####  ",
+            "      ##", "   #####", "   #    ", "####### ", " #####  ", "####### ", "##   ## ",
+            "####### ",
         ],
         _ => [
-            " #     ", " ##    ", " # #   ", "###### ", " #  #  ", " #     ",
+            " #      ", " ###    ", " #  #   ", " #   ###", " #   #  ", "####### ", " #   #  ",
+            " #      ",
         ],
     };
-    for (j, line) in rows.iter().enumerate() {
-        for (k, c) in line.bytes().enumerate() {
-            if c == b'#' {
-                f.rect(x - 7 + k as i32 * 2, y - 6 + j as i32 * 2, 2, 2, INDIGO_11);
+    for (dy, ink) in [(1, VIOLET_19), (0, INDIGO_7)] {
+        for (j, line) in rows.iter().enumerate() {
+            for (k, c) in line.bytes().enumerate() {
+                if c == b'#' {
+                    f.rect(x - 8 + k as i32 * 2, y - 8 + j as i32 * 2 + dy, 2, 2, ink);
+                }
             }
         }
     }

@@ -60,7 +60,7 @@ fn diver(frame: &mut Frame, s: &Swimmer, i: usize, view: &View, flash: bool) {
         ..=4 => {
             block(-1, kick.min(0), 1, 1, trim);
             block(0, -1, 2, 1, if s.depth < 0.24 { VIOLET_17 } else { hair });
-            block(0, 0, 2, 1, skin);
+            block(0, 0, 2, 1, if s.depth < 0.22 { VIOLET_19 } else { skin });
             if size == 4 {
                 block(-2, 0, 1, 1, suit);
             }
@@ -127,6 +127,26 @@ fn diver(frame: &mut Frame, s: &Swimmer, i: usize, view: &View, flash: bool) {
 // break naturally when a hand separates the swimmers.
 fn wakes(frame: &mut Frame, view: &View, school: &School) {
     if !(0.14..0.54).contains(&view.at) {
+        // The soft tails follow the actual turn, even when a pointer
+        // nudges the school away from its course.
+        for (i, s) in school.swimmers.iter().enumerate() {
+            let speed = s.velocity.length();
+            if speed < 5.0 || s.depth < 0.18 {
+                continue;
+            }
+            let span = (speed * 0.17).min(0.026 * view.size.x);
+            let behind = s.velocity * (span / speed);
+            let (x, y) = s.p.pixel();
+            let (xx, yy) = (s.p - behind).pixel();
+            let ink = if s.depth < 0.54 {
+                BLUE_14
+            } else if i.is_multiple_of(5) {
+                SKY_5
+            } else {
+                BLUE_17
+            };
+            frame.line(x, y, xx, yy, ink);
+        }
         return;
     }
     let reach = (view.size.x * 0.047).clamp(5.0, 18.0);

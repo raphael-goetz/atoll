@@ -22,6 +22,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const HELP: &str =
     "look SCENE | all | blocks  [--at 0,0.5,1] [--size 480x270,195x422] [--out FILE.png]
+  --size hero,half,small    Page frames at 400x190, 200x150 and 130x110
   --time 3 --film 12 --every 0.12   Start at 3s, then sample 12 frames 0.12s apart
   --side left|right|top|bottom|middle  --words   Outline the space for the heading
   --say game=1,rule=2  --pointer x,y  --tap x,y  --calm   Set scene inputs

@@ -18,6 +18,7 @@ look arena --film 12 --every 0.12 --say game=1,rule=2 --out match.png
 look workshop --tap 200,150 --pointer 210,155 --time 0.5 --out item.png
 look all --calm --words --out stills.png
 look blocks --time 1.4 --out village.png
+look title --size hero,half,small --calm --out frames.png
 ```
 
 Each size and scroll position starts afresh. Events and taps arrive once
@@ -26,6 +27,9 @@ second. The preview prints average and slowest step, draw and display
 times, along with raw and packed art sizes. Use `--side` to choose the
 text area, `--grey` to judge contrast and `--raw` for pixels without
 labels or enlargement.
+
+The page's three framed sizes use a centred composition. `hero` is 400×190,
+`half` is 200×150 and `small` is 130×110. Use `--side` to override the layout.
 
 Use the [tile key](art/blocks/README.md) to build a village from a text map.
 

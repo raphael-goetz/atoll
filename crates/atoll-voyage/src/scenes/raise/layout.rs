@@ -17,6 +17,7 @@ use Place::*;
 /// The far shore must be drawn first, independently of the order of arrival.
 pub(super) const BACK_TO_FRONT: [usize; 5] = [3, 4, 2, 1, 0];
 const ORDER: [Place; 5] = [Gate, Lighthouse, Arena, Store, Workshop];
+pub(super) const IGNITION: f32 = 0.81;
 
 // At the midpoint the gate is open, the lighthouse rock is shedding water
 // and the arena is pushing up a swell. The two far builds overlap at the end.
@@ -34,7 +35,7 @@ pub(super) fn stage(at: f32, index: usize) -> f32 {
 }
 
 pub(super) fn risen(at: f32) -> usize {
-    (0..5).take_while(|&i| stage(at, i) >= 0.81).count()
+    (0..5).take_while(|&i| stage(at, i) >= IGNITION).count()
 }
 
 #[derive(Clone, Copy)]
@@ -74,8 +75,12 @@ impl Island {
         self.grass() - self.plan.roof.len() as i32 * self.size
     }
 
+    pub(super) fn lit(self) -> bool {
+        self.phase >= IGNITION
+    }
+
     pub(super) fn light(self) -> f32 {
-        smooth(span(self.phase, 0.79, 0.87))
+        smooth(span(self.phase, IGNITION, 0.87))
     }
 }
 
@@ -104,12 +109,19 @@ impl Layout {
         let x2 = margin * size + plans[2].columns() * size / 2;
         let x0 = (cols - margin) * size - plans[0].columns() * size / 2;
         let x1 = ((x2 + x0) - (plans[0].columns() - plans[2].columns()) * size / 2) / 2;
-        let xs = [x0, x1, x2, (x1 + x2) / 2, (x1 + x0) / 2];
+        // Centre distant roofs in the gaps between the cliffs. Their centres
+        // are asymmetric because the gate occupies a wider plot than the tower.
+        let gap = |left: i32, a: usize, right: i32, b: usize| {
+            (left + plans[a].columns() * size / 2 + right - plans[b].columns() * size / 2) / 2
+        };
+        let xs = [x0, x1, x2, gap(x2, 2, x1, 1), gap(x1, 1, x0, 0)];
         let water = (h * 65 / 100 + size / 2) / size * size;
         let cut = water + ((h * 8 / 100 + 2) / 4 * 4).max(8);
         let tilt = smooth(span(at, 0.38, 0.51));
-        let horizon = (h as f32 * (0.565 - tilt * 0.14)).round() as i32;
-        let far_y = (h * 46 / 100 + 2) / 4 * 4;
+        let compact = cols <= 25;
+        let depth = if compact { 0.225 } else { 0.14 };
+        let horizon = (h as f32 * (0.565 - tilt * depth)).round() as i32;
+        let far_y = (h * if compact { 37 } else { 46 } / 100 + 2) / 4 * 4;
         let ys = [water, water, water, far_y, far_y + 4];
         Self {
             horizon,

@@ -80,6 +80,52 @@ fn water(frame: &mut Frame, v: &View) {
     }
 }
 
+// The last step of the shelf is seen through several metres of water.
+// Keep its contrast low so even a three-pixel swimmer reads in front.
+fn shelf(frame: &mut Frame, v: &View) {
+    static HAZE: [Ink; 256] = {
+        let mut table = [BLUE_9; 256];
+        table[0] = 0;
+        table[VIOLET_6 as usize] = BLUE_12;
+        table[VIOLET_11 as usize] = INDIGO_12;
+        table[VIOLET_14 as usize] = BLUE_13;
+        table[INDIGO_3 as usize] = BLUE_7;
+        table[SKY_5 as usize] = BLUE_13;
+        table[PINK_7 as usize] = BLUE_13;
+        table
+    };
+    let (_, y) = v.pearl.pixel();
+    let b = if v.w >= 300.0 { 8 } else { 4 };
+    let pan = ((v.center.x - v.pearl.x) * 0.18).round() as i32;
+    let look = Look {
+        swap: Some(&HAZE),
+        ..Look::default()
+    };
+    let lip = (frame.w() / 4).min(b * 9);
+    blocks::build(
+        frame,
+        &["   K", "ss ss  a", "scssssscs   ss", "sssssssssssssscsc"],
+        lip - b * 6 - pan,
+        y,
+        b,
+        &look,
+    );
+    blocks::build(
+        frame,
+        &[
+            "             K",
+            "           sss",
+            "         Kssssss",
+            "      acssssssss",
+            "ss  ssssssssssss",
+        ],
+        frame.w() - lip - b * 10 - pan,
+        y,
+        b,
+        &look,
+    );
+}
+
 fn sand(frame: &mut Frame, v: &View) {
     let b = v.block;
     let (cx, y) = v.pearl.pixel();
@@ -166,30 +212,14 @@ fn corners(frame: &mut Frame, v: &View) {
     }
 }
 
-fn bubble(frame: &mut Frame, x: i32, y: i32, r: i32, warm: bool) {
-    let (dark, rim, glint) = if warm {
-        (PINK_5, RED_8, WOOD_8)
-    } else {
-        (BLUE_15, SKY_8, SKY_10)
-    };
-    if r == 0 {
-        frame.set(x, y, glint);
-        return;
-    }
-    frame.rect(x - r, y - r, 2 * r + 1, 1, rim);
-    frame.rect(x - r, y - r, 1, 2 * r, rim);
-    frame.rect(x - r, y + r, 2 * r + 1, 1, dark);
-    frame.rect(x + r, y - r, 1, 2 * r, dark);
-    frame.rect(x - r, y - r, r, 1, glint | GLOW);
-}
-
 fn fish(frame: &mut Frame, v: &View) {
     let bed = v.pearl.y as i32;
     let b = v.block;
     for i in 0..3 {
-        let phase = v.t + i as f32 * 0.44;
+        let phase = v.t + i as f32 * 0.21;
         let swim = wave(phase, 9.3);
-        let x = b + ((swim + 1.0) * b as f32 * 1.5) as i32 + i * 7;
+        let offset = [9, -4, 17][i as usize];
+        let x = b + ((swim + 1.0) * b as f32 * 1.5) as i32 + offset;
         let y = bed - b - i * 6 + (wave(phase, 2.7) * 2.0) as i32;
         let dir = if wave(phase + 2.325, 9.3) > 0.0 {
             1
@@ -198,7 +228,10 @@ fn fish(frame: &mut Frame, v: &View) {
         };
         frame.rect(x - 3, y - 2, 6, 4, ORANGE_3);
         frame.rect(x - 3, y - 2, 6, 2, GOLD_2);
-        frame.rect(x - 4 * dir - 1, y - 2, 2, 4, GOLD_1);
+        let kick = i32::from(wave(phase, 0.44) > 0.0);
+        frame.rect(x - 4 * dir - 1, y - 2 + kick, 2, 4 - kick, GOLD_1);
+        frame.rect(x - dir, y - 2, 1, 3, GOLD_3);
+        frame.rect(x - 2, y + 1, 5, 1, ORANGE_2);
         frame.set(x + dir, y - 1, INDIGO_1);
     }
 }
@@ -215,65 +248,11 @@ fn turtle(frame: &mut Frame, v: &View) {
 
 pub(super) fn background(frame: &mut Frame, v: &View) {
     water(frame, v);
+    shelf(frame, v);
     sand(frame, v);
     if v.w >= 280.0 {
         fish(frame, v);
     }
     turtle(frame, v);
     corners(frame, v);
-}
-
-fn exhaust(frame: &mut Frame, v: &View, warm: bool) {
-    // The effort comparison is 5:12, with 100 swimmers on either side.
-    // Keep bubble sizes, lifetimes and lamp falloff identical.
-    let b = v.block;
-    let (x, y) = if warm { v.furnace } else { v.pearl }.pixel();
-    let (sprite, height, count, strength) = if warm {
-        (
-            if b == 16 { &FURNACE } else { &FURNACE_SMALL },
-            2 * b,
-            12,
-            192.0,
-        )
-    } else {
-        (if b == 16 { &PEARL } else { &PEARL_SMALL }, b, 5, 80.0)
-    };
-    frame.rect(x - sprite.w() / 2, y, sprite.w() + 2, 2, PINK_9);
-    frame.draw(sprite, x, y - 1);
-    let glow = 0.92 + 0.08 * wave(v.t, 2.3);
-    frame.lamp(x, y - height / 2, b + 6, (strength * glow) as u8);
-    let mut rng = Rng::new(49);
-    for i in 0..count {
-        let age = (v.t * 0.36 + i as f32 / count as f32).fract();
-        let phase = v.t + rng.unit() * 10.0;
-        let vent = if warm {
-            if i % 2 == 0 { -b / 2 } else { b / 2 }
-        } else {
-            0
-        };
-        let u = x + vent + rng.range(-3, 4) + (wave(phase, 2.9) * age * 5.0) as i32;
-        let r = if age > 0.87 {
-            0
-        } else {
-            rng.range(0, b / 8 + 1)
-        };
-        bubble(
-            frame,
-            u,
-            y - height - (age * b as f32 * 2.1) as i32,
-            r,
-            warm,
-        );
-    }
-}
-
-pub(super) fn machines(frame: &mut Frame, v: &View, pulse: f32) {
-    if v.compare > 0.0 {
-        exhaust(frame, v, true);
-    }
-    exhaust(frame, v, false);
-    let (x, y) = v.pearl.pixel();
-    if pulse < 0.7 {
-        frame.lamp(x, y - v.block, 32, (245.0 * (1.0 - pulse / 0.7)) as u8);
-    }
 }

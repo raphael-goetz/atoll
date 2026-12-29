@@ -90,3 +90,40 @@ pub(super) fn mirror(f: &mut Frame, v: &View, (x, y): Point, width: i32, depth: 
         }
     }
 }
+
+// Little flat facets pass through the reflected sun. Stagger the peaks so a
+// change of camera never triggers a simultaneous flash across the water.
+pub(super) fn glitter(f: &mut Frame, v: &View) {
+    let n = if v.small {
+        7
+    } else if v.wide {
+        18
+    } else {
+        11
+    };
+    let band = (v.h - v.horizon).max(1);
+    let half = if v.small {
+        7
+    } else if v.wide {
+        22
+    } else {
+        13
+    };
+    let mut random = Rng::new(749);
+    for i in 0..n {
+        let age = (v.t * 0.45 + random.unit()).fract();
+        let phase = v.t + 2.7 * i as f32;
+        let y = random.range(0, band);
+        let x = v.sun + y / 10 + random.range(-half, half) + (wave(phase, 3.8) * 4.) as i32;
+        let y = v.horizon + y + (age * 3.).round() as i32;
+        let strength = wave(age, 2.).powi(5);
+        let width = (strength * (3. + random.unit() * 4.)).round() as i32;
+        if width > 0 {
+            f.rect(x - width, y, 2 * width, 1, GOLD_3 | GLOW);
+            if strength > 0.86 {
+                f.rect(x, y - 1, 1, 3, WHITE_2 | GLOW);
+                f.rect(x - 1, y, 3, 1, WHITE_2 | GLOW);
+            }
+        }
+    }
+}

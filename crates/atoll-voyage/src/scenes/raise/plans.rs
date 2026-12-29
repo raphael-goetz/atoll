@@ -20,13 +20,14 @@ pub(super) const LARGE: [Plan; 5] = [
     // The arch is a clear cyan rectangle even when the lamp is dark.
     Plan {
         roof: &[
-            "        LLLL ",
-            "      LLLMLLL",
-            "      MLLLLLL",
-            "lllqqqq rrll ",
-            "l nqPPqrrrrr ",
-            "l  qPPqlEpol ",
-            "l *qPPqlDppp*",
+            "        LLL  ",
+            "       LMLLL ",
+            "      LLLLLLL",
+            "         lLL ",
+            "lllqqqq rrrl ",
+            "l nqPPqrrrrrl",
+            "l  qPPqlEpoll",
+            "l *qPPqlDpppl",
         ],
         cliff: &[
             "ggggggggggggg",
@@ -53,9 +54,9 @@ pub(super) const LARGE: [Plan; 5] = [
             "  _____  ",
             "   wow   ",
             "   uuu   ",
-            "   www  L",
-            "  wwEwwLl",
-            " *uwDwufl",
+            "   www   ",
+            "  wwEww L",
+            " *uwDwuLf",
         ],
         cliff: &["ggggggggg", "mdsdsddmV", "sbbscbss ", " csbcbs  "],
         root: &[
@@ -114,12 +115,12 @@ pub(super) const SMALL: [Plan; 5] = [
         root: &[" cbx ", "  x  ", "  s  "],
     },
     Plan {
-        roof: &[" u ", "GoG", "___", "uwu", "wDw"],
+        roof: &[" u ", "GoG", "___", " w ", "uDu"],
         cliff: &["ggg", "cbs"],
         root: &["vsb", " x ", " c "],
     },
     Plan {
-        roof: &["lR  ", "b  b", "boob", "bDDb"],
+        roof: &["lR  ", "b  b", "bobb", "bDtb"],
         cliff: &["gggg", "Vvbs"],
         root: &[" cx ", " b  "],
     },
@@ -129,7 +130,7 @@ pub(super) const SMALL: [Plan; 5] = [
         root: &[" sx "],
     },
     Plan {
-        roof: &["  b ", " rr ", "rrrr", "lopl", "BDEl"],
+        roof: &["  b ", " rr ", "rrrr", "lopl", "BDkl"],
         cliff: &["gggg", "msb "],
         root: &[" cx "],
     },
@@ -163,13 +164,13 @@ const WORKSHOP: Plan = Plan {
 };
 
 const STORE_SMALL: Plan = Plan {
-    roof: &["    r  ", "ll rrr ", "lnrrrrr", "l lopol", "lClpDpB"],
-    cliff: &["ggggggg", "Vdmcsb ", "  cbs  "],
-    root: &["  xsv  ", "   b   "],
+    roof: &["   r ", "llrrr", "lnlol", "lClDB"],
+    cliff: &["ggggg", "Vdmsb", " cbs "],
+    root: &[" xsv ", "  b  "],
 };
 
 const WORKSHOP_SMALL: Plan = Plan {
-    roof: &["    b  ", "  rrb  ", " rrrrr ", " lpopl ", "BlkDplt"],
-    cliff: &["ggggggg", " cmdsvV", "  vbc  "],
-    root: &["  bxc  ", "   c   "],
+    roof: &["   b ", " rrb ", "rrrrr", "lpopl", "lkDpl"],
+    cliff: &["ggggg", "mdsvV", " vbc "],
+    root: &[" bxc ", "  c  "],
 };

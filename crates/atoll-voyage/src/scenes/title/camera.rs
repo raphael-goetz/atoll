@@ -27,7 +27,7 @@ pub(crate) fn mix(a: i32, b: i32, p: f32) -> i32 {
 impl View {
     pub(super) fn from_input(w: i32, h: i32, input: &Input, dawn: bool, drift: Point) -> Self {
         let t = if input.calm { 0.0 } else { input.time };
-        let open = if input.calm || dawn || input.side == Side::Middle {
+        let open = if input.calm || dawn {
             1.0
         } else {
             span(t, 0.0, 3.5)
@@ -44,10 +44,22 @@ impl View {
         } else {
             (drift.0 + pan, drift.1 * 2 / 3)
         };
-        let rise = mix(-h / 6, 0, smooth(span(open, 0.04, 0.53)));
-        let horizon = h * (if dawn { 43 } else { 51 }) / 100 + rise + dy / 4;
+        // Cards start above water, with the lamp sweep and ignition intact.
+        let rise = if input.side == Side::Middle {
+            0
+        } else {
+            mix(-h / 6, 0, smooth(span(open, 0.04, 0.53)))
+        };
+        let horizon = h * (if dawn { 41 } else { 49 }) / 100 + rise + dy / 4;
         let sun = w * (if wide { 8 } else { 11 }) / 100 + dx / 6;
-        let deck = h * (if dawn { 52 } else { 58 }) / 100 + rise;
+        let deck = match (dawn, wide) {
+            (true, true) => 48,
+            (true, false) => 52,
+            (false, true) => 54,
+            (false, false) => 58,
+        } * h
+            / 100
+            + rise;
         let gx = if wide {
             w * 24 / 100
         } else if small {
@@ -55,13 +67,13 @@ impl View {
         } else {
             (w * 36 / 100).max(70)
         };
-        let gy = if small { deck } else { deck.max(75 + rise) };
+        let gy = if small { deck } else { deck.max(81 + rise) };
         let gate = (gx + dx / 2, gy + dy / 2);
         let castle = (
             w * if wide { 49 } else { 79 } / 100 + dx / 6,
-            horizon + h / 32 + dy / 6,
+            (horizon + if wide { h / 32 } else { -2 } + dy / 6).max(40),
         );
-        let yard = (w * 76 / 100 + dx / 2, gy + 4);
+        let yard = (w * 76 / 100 + dx / 2, gy + if dawn { 4 } else { -2 });
         Self {
             w,
             h,
@@ -96,7 +108,7 @@ impl View {
     }
 
     pub(super) fn boat(&self) -> Point {
-        let x = self.w * if self.wide { 61 } else { 73 } / 100;
+        let x = self.w * if self.wide { 66 } else { 73 } / 100;
         (
             (x + self.drift.0).min(self.w - if self.small { 23 } else { 36 }),
             self.h - (self.h / 13).max(7) + self.drift.1,

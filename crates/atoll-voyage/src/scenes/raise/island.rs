@@ -1,14 +1,39 @@
 //! The stone rises in one piece. The little buildings assemble row by row.
 
-use super::layout::{Island, Place::*};
+use super::{
+    layout::{IGNITION, Island},
+    light,
+};
 use crate::world::{
     blocks::{self, Look},
-    fx, sea,
+    fx,
 };
 use atoll_tide::{
     Frame, GLOW, How, Ink, Rect,
     ease::{smooth, span, wave},
     ink::*,
+};
+
+// Violet haze lifts the shadows on the far shore. Small amber windows stay
+// readable without competing with the working light in the foreground.
+const HAZE: [Ink; 256] = {
+    let mut swap = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        let c = i as Ink & !GLOW;
+        swap[i] = match c {
+            WOOD_1 | RED_1 | PINK_1 | VIOLET_1 => INDIGO_5,
+            WOOD_2 => VIOLET_6,
+            RED_2 => PINK_3,
+            RED_3 => PINK_5,
+            RED_4 => RED_6,
+            LEAF_6..=LEAF_8 => LEAF_5,
+            GOLD_2 | WHITE_2 | WHITE_3 => WOOD_8 | GLOW,
+            _ => i as Ink,
+        };
+        i += 1;
+    }
+    swap
 };
 
 pub(super) fn paint(f: &mut Frame, island: Island, t: f32) {
@@ -18,6 +43,7 @@ pub(super) fn paint(f: &mut Frame, island: Island, t: f32) {
     }
     let left = island.left();
     let size = island.size;
+    let swap = island.far().then_some(&HAZE);
     let clip = Rect::new(left, grass, island.width(), island.water - grass);
     // Crop only the submerged part of the lowest row during the lift.
     for (row, line) in island.plan.cliff.iter().enumerate() {
@@ -31,6 +57,7 @@ pub(super) fn paint(f: &mut Frame, island: Island, t: f32) {
                     bottom - 1,
                     &How {
                         clip: Some(clip),
+                        swap,
                         ..How::default()
                     },
                 );
@@ -47,14 +74,15 @@ pub(super) fn paint(f: &mut Frame, island: Island, t: f32) {
         .flat_map(|r| r.bytes())
         .filter(|&b| b != b' ')
         .count();
-    let progress = count as f32 * smooth(span(island.phase, 0.60, 0.81));
+    let progress = count as f32 * smooth(span(island.phase, 0.60, IGNITION));
     let shown = progress as usize;
     let look = Look {
         time: t,
         shown,
-        lit: island.phase >= 0.81,
-        ..Look::default()
+        lit: island.lit(),
+        swap,
     };
+    light::local(f, island, t);
     blocks::build(f, roof, left, grass, size, &look);
     blocks::cast_with(f, roof, left, grass, size, &look);
     if progress.fract() > 0. {
@@ -77,73 +105,6 @@ pub(super) fn paint(f: &mut Frame, island: Island, t: f32) {
             }
         }
     }
-    if look.lit {
-        let (x, y) = light_source(island);
-        let pulse = 0.91 + 0.08 * wave(t + island.x as f32, 2.7);
-        let intensity = (island.light() * pulse * 255.) as u8;
-        if island.place == Lighthouse {
-            let angle = wave(t + 0.6, 9.5) * 0.15;
-            f.beam(x, y, angle, 0.09, size * 15, intensity / 2);
-            f.beam(
-                x,
-                y,
-                std::f32::consts::PI + angle,
-                0.08,
-                size * 13,
-                intensity / 3,
-            );
-        }
-        f.lamp(x, y, size * 3, intensity);
-    }
-}
-
-fn light_source(island: Island) -> (i32, i32) {
-    let s = island.size;
-    let lamp = match island.place {
-        Gate => b'n',
-        Lighthouse | Store | Workshop => b'o',
-        Arena => b't',
-    };
-    for (row, line) in island.plan.roof.iter().enumerate() {
-        if let Some(col) = line.bytes().position(|c| c == lamp) {
-            return (
-                island.left() + col as i32 * s + s / 2,
-                island.top() + row as i32 * s + s / 2,
-            );
-        }
-    }
-    (island.x, island.grass() - s)
-}
-
-pub(super) fn reflection(f: &mut Frame, island: Island, cut: i32, t: f32) {
-    let y = island.water;
-    let length = if island.far() {
-        (cut - y) * 2 / 3
-    } else {
-        cut - y
-    };
-    let size = ((island.size as f32 * 0.78) * island.light()).round() as i32;
-    if size == 0 {
-        return;
-    }
-    if island.place == Gate {
-        let col = island
-            .plan
-            .roof
-            .iter()
-            .find_map(|r| r.find('P'))
-            .unwrap_or(1) as i32;
-        sea::shine(
-            f,
-            island.left() + col * island.size + size,
-            y,
-            size,
-            length,
-            SKY_9,
-            t,
-        );
-    }
-    sea::shine(f, light_source(island).0, y, size, length, GOLD_2, t);
 }
 
 // Underwater stone keeps its tile pattern, but loses the sunlit peach edges.
@@ -173,7 +134,7 @@ pub(super) fn root(f: &mut Frame, island: Island, cut: i32, t: f32) {
     let s = island.size;
     let w = island.width();
     let h = island.plan.root.len() as i32 * s;
-    let rows = (smooth(span(p, 0., 0.19)) * island.plan.root.len() as f32).ceil() as usize;
+    let rows = (smooth(span(p, 0.01, 0.18)) * island.plan.root.len() as f32).round() as usize;
     let shape = &island.plan.root[..rows];
     let look = Look {
         time: t,
@@ -183,12 +144,17 @@ pub(super) fn root(f: &mut Frame, island: Island, cut: i32, t: f32) {
     let bottom = cut + rows as i32 * s;
     blocks::build(f, shape, island.left(), bottom, s, &look);
     blocks::cast_with(f, shape, island.left(), bottom, s, &look);
-    let pulse = (t * 0.44 + island.x as f32 * 0.08).fract();
+    let pulse = (t * 0.32 + island.x as f32 * 0.08).fract();
+    let mut last = None;
     for (row, line) in shape.iter().enumerate() {
         if let Some(col) = line.find('x') {
             let x = island.left() + col as i32 * s + s / 2;
             let y = cut + row as i32 * s + s / 2;
             let power = (1. - (pulse - (bottom - y) as f32 / h as f32).abs() * 3.).max(0.);
+            if let Some((u, v)) = last {
+                vein(f, (u, v), (x, y), power);
+            }
+            last = Some((x, y));
             f.lamp(x, y, s * 2, (power * 210.) as u8);
         }
     }
@@ -209,4 +175,22 @@ pub(super) fn root(f: &mut Frame, island: Island, cut: i32, t: f32) {
             fx::bubble(f, xx, yy + 3, radius, SKY_9);
         }
     }
+}
+
+// The ore follows the seams between stepped blocks. A pulse climbs the
+// joint, leaving a dim blue line visible in the shadow of each crystal.
+fn vein(f: &mut Frame, (ax, ay): (i32, i32), (bx, by): (i32, i32), power: f32) {
+    let seam = (ay + by) / 2;
+    let color = match (power * 4.) as i32 {
+        0 => SKY_6,
+        1 => SKY_9,
+        2 => TEAL_3 | GLOW,
+        _ => SKY_10 | GLOW,
+    };
+    f.line(ax + 1, ay + 1, ax + 1, seam, BLUE_18);
+    f.line(ax, seam + 1, bx, seam + 1, BLUE_18);
+    f.line(bx + 1, seam + 1, bx + 1, by - 1, BLUE_18);
+    f.line(ax, ay + 1, ax, seam, color);
+    f.line(ax, seam, bx, seam, color);
+    f.line(bx, seam, bx, by - 1, color);
 }
