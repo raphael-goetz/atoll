@@ -482,11 +482,35 @@ fn a_repeated_key_writes_nothing() {
 }
 
 #[test]
+fn a_reply_does_not_acknowledge_an_unseen_followup() {
+    let net = Net::new();
+    let owner = staff();
+    let first = net.send(key(), "Help", 0).unwrap();
+    let id = first.ticket;
+    net.step(id, owner, Step::Claim, 1).unwrap();
+    net.store
+        .write(|tx| Ok(support::fetched(tx, net.network, id, first.seq)?))
+        .unwrap();
+    let followup = net.send(key(), "More", 4).unwrap();
+    net.reply(id, owner, key(), "Answer", 5).unwrap();
+    let thread = net.thread(id);
+    assert_eq!(thread.messages[0].delivery, Delivery::Delivered);
+    assert_eq!(thread.messages[1].delivery, Delivery::Queued);
+    net.store
+        .write(|tx| Ok(support::fetched(tx, net.network, id, followup.seq)?))
+        .unwrap();
+    assert_eq!(net.thread(id).messages[1].delivery, Delivery::Delivered);
+}
+
+#[test]
 fn delivery_survives_a_restart_on_either_side_of_the_acknowledgement() {
     let mut net = Net::new();
     let owner = staff();
     let id = net.send(key(), "Help", 0).unwrap().ticket;
     net.step(id, owner, Step::Claim, 1).unwrap();
+    net.store
+        .write(|tx| Ok(support::fetched(tx, net.network, id, 1)?))
+        .unwrap();
     for (seconds, body) in [(2, "one"), (3, "two")] {
         net.reply(id, owner, key(), body, seconds).unwrap();
     }
@@ -528,7 +552,6 @@ fn delivery_survives_a_restart_on_either_side_of_the_acknowledgement() {
     assert_eq!(net.bodies(id), ["Help", "one", "two"]);
     let states = |net: &Net| net.thread(id).messages.into_iter().map(|m| m.delivery);
     use Delivery::{Delivered, Queued, Read};
-    // A reply implies that staff fetched the question.
     assert!(states(&net).eq([Delivered, Delivered, Delivered]));
     net.send(key(), "Thanks", 10).unwrap();
     assert!(states(&net).eq([Delivered, Read, Read, Queued]));
