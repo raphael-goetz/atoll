@@ -3,6 +3,7 @@
 
 mod island;
 mod layout;
+mod light;
 mod plans;
 mod water;
 
@@ -76,6 +77,7 @@ impl Scene for Raise {
         let t = if input.calm { 2.8 } else { input.time };
         let view = Layout::new(frame.w(), frame.h(), at);
         backdrop(frame, &view, at, t);
+        light::beacon(frame, view.islands[1], t);
         self.sea.band(frame, view.horizon, view.cut, sky::BLUE, t);
         if at < 0.39 {
             let r = (frame.w() / 22).clamp(6, 16) as f32;
@@ -105,7 +107,7 @@ impl Scene for Raise {
                 item.water - item.top(),
             );
             self.sea.reflect(frame, area, sky::BLUE, t);
-            island::reflection(frame, item, view.cut, t);
+            light::reflection(frame, item, view.cut, t);
             water::surface(frame, item, view.cut, t);
         }
         if !input.calm {

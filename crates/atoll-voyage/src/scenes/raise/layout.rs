@@ -17,6 +17,7 @@ use Place::*;
 /// The far shore must be drawn first, independently of the order of arrival.
 pub(super) const BACK_TO_FRONT: [usize; 5] = [3, 4, 2, 1, 0];
 const ORDER: [Place; 5] = [Gate, Lighthouse, Arena, Store, Workshop];
+pub(super) const IGNITION: f32 = 0.81;
 
 // At the midpoint the gate is open, the lighthouse rock is shedding water
 // and the arena is pushing up a swell. The two far builds overlap at the end.
@@ -34,7 +35,7 @@ pub(super) fn stage(at: f32, index: usize) -> f32 {
 }
 
 pub(super) fn risen(at: f32) -> usize {
-    (0..5).take_while(|&i| stage(at, i) >= 0.81).count()
+    (0..5).take_while(|&i| stage(at, i) >= IGNITION).count()
 }
 
 #[derive(Clone, Copy)]
@@ -74,8 +75,12 @@ impl Island {
         self.grass() - self.plan.roof.len() as i32 * self.size
     }
 
+    pub(super) fn lit(self) -> bool {
+        self.phase >= IGNITION
+    }
+
     pub(super) fn light(self) -> f32 {
-        smooth(span(self.phase, 0.79, 0.87))
+        smooth(span(self.phase, IGNITION, 0.87))
     }
 }
 
