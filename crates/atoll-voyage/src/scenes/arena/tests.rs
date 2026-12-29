@@ -90,10 +90,19 @@ fn rules_are_bounded_and_remembered_per_game() {
 
 #[test]
 fn supports_every_layout_and_motion_preference() {
-    for (w, h) in [(170, 230), (195, 422), (480, 270), (640, 460)] {
+    for (w, h) in [
+        (110, 80),
+        (130, 110),
+        (200, 150),
+        (400, 190),
+        (170, 230),
+        (195, 422),
+        (480, 270),
+        (640, 460),
+    ] {
         let mut frame = Frame::new(w, h);
         let mut scene = new();
-        for side in [Side::Left, Side::Top] {
+        for side in [Side::Left, Side::Top, Side::Middle] {
             scene.resize(w, h, side);
             for game in 0..3 {
                 for calm in [false, true] {
@@ -113,5 +122,34 @@ fn supports_every_layout_and_motion_preference() {
                 }
             }
         }
+    }
+}
+#[test]
+fn update_rehearses_the_rules_without_advancing_the_visible_match() {
+    for (game, limit) in [(0, 100), (1, 9), (2, 10)] {
+        let mut scene = Arena::default();
+        let mut out = Out::default();
+        scene.controls(
+            &Input {
+                said: &[("game", game), ("rule", limit), ("update", 1)],
+                ..Input::default()
+            },
+            &mut out,
+        );
+        let before = scene.play.bots;
+        for _ in 0..500 {
+            scene.practice(&mut out, false);
+            if scene.trial.is_none() {
+                break;
+            }
+        }
+        let checks: Vec<_> = out
+            .messages
+            .iter()
+            .filter(|(k, _)| *k == "checks")
+            .map(|(_, s)| s.as_str())
+            .collect();
+        assert_eq!(checks, ["1", "2", "3"]);
+        assert_eq!(scene.play.bots, before);
     }
 }

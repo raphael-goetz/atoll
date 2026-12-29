@@ -67,10 +67,6 @@ fn draw_bot(f: &mut Frame, v: &View, arena: &Arena, id: usize, bot: Bot) {
         }
         14 + (ticks as usize / 5) % 2
     } else if m.won(id) && bot.motion == Motion::Ground {
-        if finished {
-            x = v.x(126.);
-            y = v.y(60.) - 1;
-        }
         y -= (ease::wave(time, 0.52).abs() * 10.) as i32;
         11
     } else if bot.bump > 15 {

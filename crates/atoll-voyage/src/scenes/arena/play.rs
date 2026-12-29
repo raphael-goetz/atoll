@@ -64,14 +64,14 @@ impl Match {
     /// Start mid-raid so the poster and the first moving frame tell the same story.
     pub(super) fn opening() -> Self {
         let mut play = Self::new(Game::Capture, 3, 73);
-        for (id, x) in [-51., -88., -119., -30., -8., 82., 118., 37.]
+        for (id, x) in [-43., -86., -114., -25., -4., 82., 114., 33.]
             .into_iter()
             .enumerate()
         {
             let b = &mut play.bots[id];
             b.x = x;
             if id % 4 == 1 {
-                b.y = 36.0;
+                b.y = 32.0;
             }
             if id == 4 {
                 b.flag = true;
@@ -120,6 +120,10 @@ impl Match {
         self.winner = winner;
         self.stop = CELEBRATE;
         if let Some(id) = winner {
+            if self.game == Game::Parkour {
+                self.bots[id].x = 126.;
+                self.bots[id].y = COURSE[COURSE.len() - 1].height;
+            }
             self.award(id, Prize::Round);
         }
     }
@@ -143,7 +147,7 @@ impl Match {
         if self.game == Game::Ring {
             // Compress a round into a few seconds. The lit boundary retreats
             // as a visual clock, taking the outer blocks out of play.
-            self.radius = (EDGE - self.tick.saturating_sub(90) as f32 * 0.235).max(5.0);
+            self.radius = (EDGE - (self.tick.saturating_sub(90) / 66) as f32 * 16.).max(16.0);
         }
 
         let before = self.bots;

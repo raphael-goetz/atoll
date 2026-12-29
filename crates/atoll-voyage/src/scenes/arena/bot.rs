@@ -67,14 +67,19 @@ impl Bot {
     }
 
     pub(super) fn queue(&mut self, id: usize) {
-        self.x = -110.0 - (id % 4) as f32 * 10.0;
-        self.y = 0.0;
+        let place = id % 4 * 2 + team(id);
+        self.x = -102.0 - (place % 4) as f32 * 12.0;
+        self.y = if self.runs == 0 && place >= 4 {
+            32.
+        } else {
+            0.
+        };
         self.vx = 0.0;
         self.vy = 0.0;
         self.face = 1.0;
         self.pause = if self.runs == 0 {
             // Alternate teams in the starting chute.
-            (id % 4 * 2 + team(id)) as u16 * 23
+            place as u16 * 23
         } else {
             22
         };
@@ -125,8 +130,8 @@ impl Bot {
         let along = self.face * self.x;
         if high && ((-126.0..-105.0).contains(&along) || (33.0..48.0).contains(&along)) {
             self.jump(self.face * 67.0, 202.0);
-        } else if (-92.0..=-84.0).contains(&along) || (52.0..=60.0).contains(&along) {
-            self.jump(self.face * self.speed.max(67.0), 142.0);
+        } else if (-88.0..=-80.0).contains(&along) || (40.0..=48.0).contains(&along) {
+            self.jump(self.face * self.speed.max(71.0), 150.0);
         }
     }
 
@@ -160,6 +165,11 @@ impl Bot {
         self.squash = self.squash.saturating_sub(1);
         self.bump = self.bump.saturating_sub(1);
         self.wet = self.wet.saturating_sub(1);
+        // The back row waits on a temporary wooden starting gate. Each
+        // section opens just in time for its runner to drop to the grass.
+        if game == Game::Parkour && self.pause > 23 && self.y == 32. && self.started.is_none() {
+            return;
+        }
         match self.motion {
             Motion::Out => return,
             Motion::Wet(ticks) => {

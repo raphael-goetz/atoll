@@ -6,6 +6,7 @@ mod play;
 mod players;
 mod signage;
 mod stage;
+mod stones;
 mod view;
 
 #[cfg(test)]
@@ -30,11 +31,15 @@ struct Change {
     stones: [Tile; TILES],
     feet: [(f32, f32); PLAYERS],
     age: u16,
+    duration: u16,
+    start_pan: f32,
+    end_pan: f32,
 }
 
 struct Arena {
     sea: crate::world::sea::Sea,
     play: Match,
+    trial: Option<Trial>,
     rules: [i32; 3],
     change: Option<Change>,
     update: u16,
@@ -47,6 +52,7 @@ impl Default for Arena {
     fn default() -> Self {
         Self {
             play: Match::opening(),
+            trial: None,
             sea: crate::world::sea::Sea::default(),
             rules: [3, 3, 2],
             change: None,
@@ -61,6 +67,7 @@ impl Default for Arena {
 impl Arena {
     fn controls(&mut self, input: &Input<'_>, out: &mut Out) {
         let mut game = self.play.game;
+        let mut start = false;
         for &(name, value) in input.said {
             let rule = match name {
                 "game" => {
@@ -70,7 +77,8 @@ impl Arena {
                     continue;
                 }
                 "update" => {
-                    self.update = UPDATE;
+                    start = true;
+                    self.update = if input.calm { UPDATE / 2 } else { UPDATE };
                     if !input.calm {
                         out.sound(Sound::Chime);
                     }
@@ -85,12 +93,34 @@ impl Arena {
             self.rules[rule as usize] = value.clamp(1, rule.limit());
         }
         let rule = self.rules[game as usize];
-        if game != self.play.game {
+        let switched = game != self.play.game;
+        if start {
+            self.trial = Some(Trial::start(game, rule));
+            if !input.calm {
+                out.tell("checks", "1");
+            }
+        } else if switched || rule != self.play.rule {
+            self.trial = None;
+            self.update = 0;
+            out.tell("checks", "0");
+        }
+        if switched || rule != self.play.rule {
             self.change = Some(Change {
                 stones: self.tiles(),
                 feet: std::array::from_fn(|id| self.feet(id)),
                 age: 0,
+                duration: if switched { BUILD } else { 42 },
+                start_pan: self.follow,
+                end_pan: if !switched {
+                    self.follow
+                } else if game == Game::Parkour {
+                    -110.
+                } else {
+                    0.
+                },
             });
+        }
+        if switched {
             self.play = Match::new(game, rule, 73);
             if !input.calm {
                 out.sound(Sound::Whoosh);
@@ -110,23 +140,39 @@ impl Arena {
                 still
             };
             self.play.change_rule(rule);
+            self.follow = 0.;
         }
     }
 
     fn tiles(&self) -> [Tile; TILES] {
         let mut tiles = self.play.game.tiles();
+        if self.play.game == Game::Ring {
+            for tile in &mut tiles {
+                if tile.x.abs() > self.play.radius {
+                    tile.x = tile.x.signum() * (self.play.radius - 8.);
+                    tile.width = 0.;
+                }
+            }
+        }
         if let Some(change) = &self.change {
+            let elapsed = f32::from(change.age) * f32::from(BUILD) / f32::from(change.duration);
             for (i, tile) in tiles.iter_mut().enumerate() {
                 let from = change.stones[i];
-                let delay = (i as f32 - 12.5).abs() * 2.5;
-                let t = ease::span(f32::from(change.age) - delay, 0., 55.);
+                let delay = (i as f32 - 8.5).abs() * 3.6;
+                let t = ease::span(elapsed - delay, 0., 55.);
                 let u = ease::smooth(t);
                 let lift = 4.0 * t * (1. - t);
-                tile.x = ease::lerp(from.x, tile.x, u);
-                tile.height = ease::lerp(from.height, tile.height, u) + (26. + delay * 0.65) * lift;
-                tile.width = ease::lerp(from.width, tile.width, u) * (1. - 0.84 * lift * lift);
+                tile.x = ease::lerp(from.x, tile.x, u) + tile.x * 0.08 * lift;
+                let flight = if change.duration == BUILD {
+                    26. + delay * 0.65
+                } else {
+                    12.
+                };
+                tile.height = ease::lerp(from.height, tile.height, u) + flight * lift;
+                tile.width = ease::lerp(from.width, tile.width, u);
+                tile.turn = ease::lerp(from.turn, 1., u);
                 if t < 0.5 {
-                    tile.turf = from.turf;
+                    tile.face = from.face;
                 }
             }
         }
@@ -139,20 +185,29 @@ impl Arena {
             return (b.x, b.y);
         };
         let (x, y) = change.feet[id];
-        let t = ease::span(f32::from(change.age) - id as f32, 0., 90.);
+        let elapsed = f32::from(change.age) * f32::from(BUILD) / f32::from(change.duration);
+        let t = ease::span(elapsed - id as f32, 0., 90.);
         let u = ease::smooth(t);
-        let lift = (48. + (id % 4) as f32 * 8.) * (4. * t * (1. - t));
+        let height = if change.duration == BUILD {
+            35. + (id % 4) as f32 * 6.
+        } else {
+            17.
+        };
+        let lift = height * (4. * t * (1. - t));
         (ease::lerp(x, b.x, u), ease::lerp(y, b.y, u) + lift)
     }
 
     fn advance(&mut self, out: &mut Out) {
+        self.practice(out, false);
         self.update = self.update.saturating_sub(1);
         if let Some(change) = &mut self.change {
             change.age += 1;
-            if change.age == 64 {
+            let t = f32::from(change.age) / f32::from(change.duration);
+            self.follow = ease::lerp(change.start_pan, change.end_pan, ease::smooth(t));
+            if change.age == change.duration * 2 / 3 {
                 out.sound(Sound::Block);
             }
-            if change.age >= BUILD {
+            if change.age >= change.duration {
                 self.change = None;
                 for b in &mut self.play.bots {
                     b.squash = 5;
@@ -186,6 +241,7 @@ impl Arena {
         let target = match self.play.game {
             Game::Capture => self.play.bots.iter().find(|b| b.flag).map_or(0., |b| b.x),
             Game::Ring => 0.,
+            Game::Parkour if self.play.stop > 0 => 126.,
             Game::Parkour => self
                 .play
                 .bots
@@ -219,6 +275,56 @@ impl Arena {
         out.tell("score", score);
         out.tell("state", state);
     }
+
+    fn practice(&mut self, out: &mut Out, calm: bool) {
+        if let Some(trial) = &mut self.trial
+            && trial.advance(out, calm)
+        {
+            self.trial = None;
+        }
+    }
+}
+
+/// Rehearse a full round with the selected rules offstage. The rehearsal
+/// never changes the seed, speed or result of the match in the picture.
+struct Trial {
+    game: Match,
+    age: u16,
+    reported: bool,
+}
+
+impl Trial {
+    fn start(game: Game, rule: i32) -> Self {
+        Self {
+            game: Match::new(game, rule, 73),
+            age: 0,
+            reported: false,
+        }
+    }
+
+    fn advance(&mut self, out: &mut Out, calm: bool) -> bool {
+        self.age += 1;
+        // Spread the extra simulation over the time the update banner opens.
+        // Every template has a timeout of at most ten simulated minutes.
+        for _ in 0..if calm { 36_000 } else { 96 } {
+            if self.game.stop > 0 {
+                break;
+            }
+            self.game.step();
+        }
+        if self.game.stop == 0 {
+            return false;
+        }
+        if calm || (self.reported && self.age >= 90) {
+            out.tell("checks", "3");
+            return true;
+        }
+        if self.age >= 39 && !self.reported {
+            out.tell("checks", "2");
+            self.reported = true;
+        }
+        false
+    }
 }
 
 impl Scene for Arena {
@@ -227,7 +333,9 @@ impl Scene for Arena {
     fn step(&mut self, input: &Input<'_>, out: &mut Out) {
         self.controls(input, out);
         let dt = input.dt.clamp(0.0, 0.05);
-        if !input.calm {
+        if input.calm {
+            self.practice(out, true);
+        } else {
             self.elapsed += dt;
             while self.elapsed + f32::EPSILON >= DT {
                 self.elapsed = (self.elapsed - DT).max(0.0);
