@@ -24,6 +24,26 @@ fn same(a: &Value, b: f64) -> bool {
     a.as_f64().is_some_and(|a| (a - b).abs() < 1e-6)
 }
 
+/// Keep incomplete input in the document. In particular, never silently
+/// round an off-grid time to the next tick.
+fn stored(typed: String, scale: f64, whole: bool) -> Value {
+    if scale == 1. {
+        return typed
+            .parse::<serde_json::Number>()
+            .map_or(Value::String(typed), Value::Number);
+    }
+    if let Ok(value) = typed.parse::<f64>() {
+        let value = value * scale;
+        if value.is_finite() && !whole {
+            return json!(value);
+        }
+        if (value - value.round()).abs() < 1e-7 && value.abs() <= f64::from(u32::MAX) {
+            return json!(value.round() as i64);
+        }
+    }
+    Value::String(typed)
+}
+
 /// `path` leads to a number, or to nothing while `usual` holds.
 #[component]
 pub(in crate::kraken::editor) fn Amount(
@@ -37,15 +57,25 @@ pub(in crate::kraken::editor) fn Amount(
     #[props(default)]
     steps: Vec<Step>,
     #[props(default = true)] whole: bool,
+    /// Stored units per displayed unit, e.g. two hit points per heart.
+    #[props(default = 1.)]
+    scale: f64,
     hint: Option<String>,
 ) -> Element {
     let mut body = form.body;
     let mut own = use_signal(|| false);
-    let stored = at(&form, &path);
-    let value = if stored.is_null() {
+    let raw = at(&form, &path);
+    let value = if raw.is_null() {
         usual.map_or(Value::Null, |usual| number(usual, whole))
     } else {
-        stored
+        raw
+    };
+    let shown = match value.as_f64() {
+        Some(n) if scale != 1. => (n / scale).to_string(),
+        _ if value.is_null() => String::new(),
+        _ => value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned),
     };
     let step = steps.iter().position(|(_, step)| same(&value, *step));
     let other = steps.is_empty() || own() || step.is_none();
@@ -70,9 +100,9 @@ pub(in crate::kraken::editor) fn Amount(
             }
             if other {
                 TextField { id, label:if steps.is_empty() { label } else { format!("{label}: own number") }, unit, hint, error,
-                    kind:TextKind::Number, value:value.as_str().map_or_else(||if value.is_null() { String::new() } else { value.to_string() },str::to_owned),
+                    kind:TextKind::Number, value:shown,
                     on_edit:move |typed:String| {
-                        let value = typed.parse::<serde_json::Number>().map_or(Value::String(typed),Value::Number);
+                        let value = stored(typed,scale,whole);
                         body.write().set(&path,value);
                     } }
             }
@@ -100,6 +130,15 @@ pub(in crate::kraken::editor) fn YesNo(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_units_preserve_half_hearts_percentages_and_single_ticks() {
+        assert_eq!(stored("2.5".into(), 2., false), json!(5.0));
+        assert_eq!(stored("25".into(), 0.01, false), json!(0.25));
+        assert_eq!(stored("0.05".into(), 20., true), json!(1));
+        assert_eq!(stored("0.051".into(), 20., true), json!("0.051"));
+        assert_eq!(stored("".into(), 2., false), json!(""));
+    }
 
     #[test]
     fn a_number_keeps_the_form_its_field_has() {
