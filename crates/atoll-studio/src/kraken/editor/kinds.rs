@@ -9,6 +9,7 @@ pub(super) mod hologram;
 mod item;
 mod mob;
 pub(super) mod npc;
+mod sound;
 mod world;
 
 use atoll_content::rich_text::Template;
@@ -56,6 +57,7 @@ pub(super) const KINDS: &[Kind] = &[
     hologram::KIND,
     mob::KIND,
     block::KIND,
+    sound::KIND,
 ];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
@@ -68,7 +70,6 @@ const WAITING: &[&str] = &[
     // The world.
     "atoll.furniture",
     "atoll.rig",
-    "atoll.sound",
     "atoll.sound_emitter",
     "atoll.scene",
     // The screen.
@@ -110,6 +111,7 @@ pub(in crate::kraken) fn start_for(schema: &Value, name: &str) -> Option<Value> 
     let seed = match family {
         "atoll.mob" => Some(mob::start()),
         "atoll.block" => Some(block::start(name)),
+        "atoll.sound" => Some(json!({"variants":[]})),
         _ => start(family, name),
     };
     seed.filter(|payload| {

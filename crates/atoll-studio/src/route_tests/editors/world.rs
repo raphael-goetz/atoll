@@ -157,3 +157,39 @@ async fn a_picture_becomes_a_lit_block_that_drops_its_placing_item() {
     desk.publish().await;
     desk.server.abort();
 }
+
+const OGG: &[u8] = include_bytes!("../../../../atoll-pack/tests/fixtures/short.ogg");
+
+#[tokio::test]
+async fn a_sound_keeps_the_recording_and_the_mix_that_was_previewed() {
+    let desk = desk().await;
+    let path = "demo:sounds/bell.ogg";
+    let audio = file(&desk, path, "sound", OGG.to_vec()).await;
+    let (mut dom, history) = desk.mount(&desk.library());
+    begin(&mut dom, "sound", "Chime").await;
+    choose_file(&mut dom, "kr-need-0", path).await;
+    let html = first_save(&mut dom, &history, "Chime").await;
+    assert!(html.contains("Play recording") && html.contains("Heard up to"));
+    interact(&mut dom, &at("/variants/0/volume"), Some("50"));
+    interact(&mut dom, &at("/variants/0/pitch"), Some("125"));
+    interact(
+        &mut dom,
+        &at("/variants/0/source/attenuation_distance"),
+        Some("24"),
+    );
+    interact(&mut dom, &at("/subtitle"), Some("demo.bell"));
+    saved(&mut dom, "the custom mix", |html| {
+        html.contains("demo.bell")
+    })
+    .await;
+    drop(dom);
+    let sound = &desk.made("atoll.sound").await["payload"];
+    assert_eq!(sound["subtitle"], "demo.bell");
+    let variant = &sound["variants"][0];
+    assert_eq!(variant["source"]["asset"], audio);
+    assert_eq!(variant["volume"], 0.5);
+    assert_eq!(variant["pitch"], 1.25);
+    assert_eq!(variant["source"]["attenuation_distance"], 24);
+    desk.publish().await;
+    desk.server.abort();
+}
