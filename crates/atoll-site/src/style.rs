@@ -128,7 +128,7 @@ pub(crate) const CSS: &str = r#"
 .slot:is(:hover,:focus-within) .tip { display:block }
 .site .captions { padding:8px 20px 12px; width:320px; align-content:center }
 .site .captions p { font-size:.9375rem; line-height:1.4 }
-.site .captions a { display:inline-flex; align-items:center; gap:8px; min-height:24px }
+.site .captions a { display:inline-flex; align-items:center; gap:8px; min-height:44px; margin-bottom:-4px }
 .captions strong { display:block; font:400 1.875rem/.95 var(--font-display); color:var(--foam); margin-bottom:0 }
 [data-picture]:not(:first-child),[data-caption]:not(:first-child) { display:none }
 @supports selector(:has(input:checked)) {
@@ -171,6 +171,7 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
 .game input::-webkit-inner-spin-button { appearance:none }
 .site .publish { justify-content:space-between; align-items:center; gap:16px; flex-wrap:wrap }
 .site [data-bot-status] { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+.game b { font:400 1.5rem/1 var(--font-display) }
 .publish ul { margin:0; padding:0; color:var(--muted) }
 .publish li { display:flex; align-items:center; gap:8px; font-size:.875rem; line-height:1.75 }
 .publish svg { border:2px solid var(--border); color:transparent }
@@ -218,7 +219,7 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
 .site .paintbox summary { justify-content:center; min-height:44px }
 .site .map-tools { align-items:center; justify-content:center; gap:16px }
 .map-tools label { display:grid; flex:1; text-align:center; gap:4px; font-weight:600 }
-.map-tools input { width:100%; margin:0; cursor:pointer; appearance:none; background:var(--black); border:2px solid var(--border); padding-inline:4px; min-height:40px }
+.map-tools input { width:100%; margin:0; cursor:pointer; appearance:none; background:var(--black); border:2px solid var(--border); padding-inline:4px; min-height:44px }
 .map-tools input::-webkit-slider-thumb { appearance:none; width:28px; height:28px; border:2px solid var(--foam); background:var(--sun); box-shadow:inset -4px -4px #B9774F }
 .map-tools input::-moz-range-thumb { width:24px; height:24px; border:2px solid var(--foam); border-radius:0; background:var(--sun); box-shadow:inset -4px -4px #B9774F }
 
@@ -245,7 +246,7 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
 .desk blockquote { border-left:4px solid var(--border); padding:8px 12px; margin:12px 0; background:var(--black) }
 .site .desk .key { font-size:1.5rem; min-height:44px }
 .desk details p,.desk .backups p { margin-top:16px }
-.switch { display:flex; gap:12px; align-items:center; padding-top:12px; cursor:pointer }
+.switch { display:flex; min-height:44px; gap:12px; align-items:center; padding-top:12px; cursor:pointer }
 .site .switch input { appearance:none; width:52px; min-width:52px; min-height:28px; height:28px; margin:0; padding:4px; border:0; cursor:pointer; background:var(--black) }
 .switch input::before { content:""; display:block; width:20px; height:20px; background:var(--foam); box-shadow:inset -4px -4px var(--border) }
 .site .switch input:checked { background:var(--sun) }
@@ -414,7 +415,8 @@ html { container:page / inline-size }
   .site .topbar .ui-game-frame { font-size:1.5rem; padding:4px 12px; min-block-size:44px }
   .site .opening { padding-top:16px }
   .site .intro { text-align:left; justify-items:start; gap:16px; margin-bottom:20px }
-  .site .intro h1 { font-size:clamp(3rem,13.2vw,4.5rem); line-height:.86 }
+  .site .intro h1 { font-size:clamp(2rem,10vw,4.5rem); line-height:.96 }
+  .site .intro .promise { font-size:clamp(2.875rem,14vw,4.75rem); line-height:.92 }
   .site .welcome { justify-items:start }
   .site .actions :is(.key,.ui-game-frame) { font-size:1.5rem; min-block-size:44px }
   .site .actions { justify-content:flex-start; gap:8px }
@@ -443,6 +445,7 @@ html { container:page / inline-size }
   .site .workbench .stack { display:contents }
   .workbench .easel { grid-row:4 }
   .site .score { justify-content:space-between }
+  .site .score b { flex-basis:100% }
   .site .map-tools .key { width:44px; padding:4px }
   .site .band { padding-block:32px }
   .site .chat { margin-top:0 }
@@ -478,7 +481,7 @@ html { container:page / inline-size }
 }
 @container page (width < 20rem) {
   .site .topbar { position:relative }
-  .site .opening .intro h1,.site .voyage h2 { font-size:2rem }
+  .site .opening .intro h1,.site .opening .intro .promise,.site .voyage h2 { font-size:2rem }
   .site .desk .entry { display:flex; flex-wrap:wrap }
   .site .desk .entry>span:last-child { margin-left:0 }
   .site .services,.site .stats { grid-template-columns:minmax(0,1fr) }
