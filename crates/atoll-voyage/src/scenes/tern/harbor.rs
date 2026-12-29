@@ -35,24 +35,55 @@ impl Ring {
         let ry = mix(ry, if tall { h * 14 / 100 } else { h * 18 / 100 }, pan);
         Self {
             x,
-            y: y - mix(0, h + ry, dive),
+            // Tip the horizon up first. Even the far leg stays on the sea.
+            y: y - mix(0, h + ry, dive * dive),
             rx: rx + mix(0, w / 3, dive),
-            ry: ry + mix(0, h / 5, dive),
+            ry: ry + mix(0, h / 5, dive * dive),
             small,
         }
     }
-    fn point(&self, turn: f32) -> (i32, i32) {
-        let a = turn * TAU;
+    fn node(&self, i: usize) -> (i32, i32) {
+        let (u, v) = if self.small {
+            [(0, -8), (-7, -4), (-7, 4), (0, 8), (7, 4), (7, -4)][i % 6]
+        } else {
+            [
+                (0, -8),
+                (5, -6),
+                (8, 0),
+                (5, 6),
+                (0, 8),
+                (-5, 6),
+                (-8, 0),
+                (-5, -6),
+            ][i % 8]
+        };
         (
-            self.x + mix(0, if self.small { -self.rx } else { self.rx }, a.sin()),
-            self.y - mix(0, self.ry, a.cos()),
+            self.x + 4 * (u * self.rx / 32),
+            self.y + 4 * (v * self.ry / 32),
         )
+    }
+
+    // Both the boats and the light chase the same right-angled traces.
+    fn trace(&self, i: usize) -> [(i32, i32); 4] {
+        let (x, y) = self.node(i);
+        let (xx, yy) = self.node(i + 1);
+        let mx = x + 4 * ((xx - x) / 8);
+        let my = y + 4 * ((yy - y) / 8);
+        if !self.small && matches!(i, 1 | 5) {
+            [(x, y), (xx, y), (xx, my), (xx, yy)]
+        } else if !self.small && matches!(i, 2 | 6) {
+            [(x, y), (x, my), (x, yy), (xx, yy)]
+        } else if (xx - x).abs() >= (yy - y).abs() {
+            [(x, y), (mx, y), (mx, yy), (xx, yy)]
+        } else {
+            [(x, y), (x, my), (xx, my), (xx, yy)]
+        }
     }
     fn count(&self) -> usize {
         if self.small { 6 } else { 8 }
     }
     pub(super) fn target(&self) -> (i32, i32) {
-        self.point(1. / self.count() as f32)
+        self.node(1)
     }
     fn island(&self, i: usize) -> &'static Sprite {
         if self.small {
@@ -106,7 +137,9 @@ pub(super) fn draw(f: &mut Frame, v: &View, water: &sea::Sea) {
             let y = y.rem_euclid(f.h().max(1));
             let w = rng.range(3, 24);
             let c = if rng.unit() < 0.1 { SKY_4 } else { BLUE_10 };
-            f.rect(x, y, w, 1, c);
+            if y >= v.horizon {
+                f.rect(x, y, w, 1, c);
+            }
         }
     }
     water.rings(f);
@@ -114,43 +147,50 @@ pub(super) fn draw(f: &mut Frame, v: &View, water: &sea::Sea) {
 
 fn lanes(f: &mut Frame, v: &View) {
     let r = v.ring;
-    let n = r.count() as f32;
     let join = ramp(v.story, IGNITION, IGNITION + 0.014);
-    let mut last = r.point(0.);
-    for i in 1..=240 {
-        let turn = i as f32 / 240.;
-        let (x, y) = r.point(turn);
-        let connected = (turn * n - 1.).abs() > 0.68 * (1. - join) || join >= 1.;
-        let base = if connected { BLUE_13 } else { BLUE_7 };
-        f.line(last.0, last.1 + 1, x, y + 1, base);
-        if connected {
-            let c = if wave(v.time - turn * 17., 3.8) > 0.8 {
-                SKY_9
-            } else {
-                SKY_8
-            };
-            f.line(last.0, last.1, x, y, c | GLOW);
+    for i in 0..r.count() {
+        let [a, b, c, d] = r.trace(i);
+        let length = (d.0 - a.0).abs() + (d.1 - a.1).abs();
+        let mut walked = 0;
+        let traffic = (v.time * 0.23 + i as f32 * 0.38).rem_euclid(1.7);
+        for ((x, y), (xx, yy)) in [(a, b), (b, c), (c, d)] {
+            let dx = (xx - x).signum();
+            let dy = (yy - y).signum();
+            let len = (xx - x).abs() + (yy - y).abs();
+            for step in 0..len {
+                let px = x + step * dx;
+                let py = y + step * dy;
+                let t = walked as f32 / length as f32;
+                let connected = match i {
+                    0 => 1. - t <= join,
+                    1 => t < join,
+                    _ => true,
+                };
+                if py >= v.horizon && connected {
+                    let pulse = (walked as f32 - v.time * 15.).rem_euclid(38.);
+                    let ink = if pulse < 7. { SKY_9 } else { SKY_8 };
+                    f.set(px + dy.abs(), py + dx.abs(), BLUE_13);
+                    f.set(px, py, ink | GLOW);
+                    if step == 0 {
+                        f.rect(px - 1, py - 1, 3, 3, BLUE_18);
+                        f.set(px, py, SKY_10 | GLOW);
+                    }
+                    if walked == mix(0, length, traffic) && (0.12..0.88).contains(&traffic) {
+                        f.rect(px - 3, py - 2, 7, 2, TEAL_3 | GLOW);
+                        f.rect(px - 1, py - 4, 3, 3, WHITE_3 | GLOW);
+                        f.lamp(px, py, 10, 165);
+                        sea::shine(f, px, py + 1, 1, 8, SKY_9, v.time);
+                    }
+                }
+                walked += 1;
+            }
         }
-        last = (x, y);
-    }
-    for i in 0..5 {
-        let turn = (v.time / (25. + i as f32 * 2.7) + i as f32 * 0.23).fract();
-        if (turn * n - 1.).abs() < 0.8 && join < 1. {
-            continue;
-        }
-        let (x, y) = r.point(turn);
-        let (sx, sy) = r.point(turn - 0.017);
-        f.line(sx, sy, x, y, TEAL_3 | GLOW);
-        f.rect(x - 2, y - 1, 5, 1, SKY_10 | GLOW);
-        f.rect(x - 1, y - 2, 2, 2, WHITE_3 | GLOW);
-        f.lamp(x, y, 10, 165);
-        sea::shine(f, x, y + 1, 1, 8, SKY_9, v.time);
     }
 }
 
 fn island(f: &mut Frame, v: &View, water: &sea::Sea, i: usize) {
     let r = v.ring;
-    let (x, y) = r.point(i as f32 / r.count() as f32);
+    let (x, y) = r.node(i);
     let sprite = r.island(i);
     let w = sprite.w();
     let h = sprite.h();
@@ -212,7 +252,7 @@ fn ignite(f: &mut Frame, v: &View) {
 
 fn rescue(f: &mut Frame, v: &View) {
     let r = v.ring;
-    let (x, y) = r.point(0.5 + if r.small { 1. } else { -1. } / r.count() as f32);
+    let (x, y) = r.node(if r.small { 4 } else { 3 });
     let phase = (v.time / 13.7).fract();
     let cross = ramp(phase, 0.14, 0.59) - ramp(phase, 0.78, 1.);
     let dest = (x - if r.small { 14 } else { 22 }, y + 2);
@@ -220,7 +260,7 @@ fn rescue(f: &mut Frame, v: &View) {
     let by = mix(r.y - 4, dest.1, cross) - mix(0, 8, (cross * std::f32::consts::PI).sin());
     let signal_y = y - if r.small { 21 } else { 34 };
     if phase < 0.58 && wave(v.time, 0.82) > -0.2 {
-        f.disc(x, signal_y, 3, RED_7 | GLOW);
+        f.rect(x - 3, signal_y - 3, 7, 7, RED_7 | GLOW);
         f.rect(x, signal_y - 2, 1, 3, WHITE_2);
         f.set(x, signal_y + 2, WHITE_2);
         f.lamp(x, signal_y, 13, 170);
