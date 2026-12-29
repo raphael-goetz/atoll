@@ -1,30 +1,96 @@
 //! The friends on the bluff. Each strip shares its first eleven poses, from
 //! watching the harbour through the turn to a wave with smiling eyes.
 
-use crate::art::dawn::{
-    FRIENDS_BLUE, FRIENDS_CAPE, FRIENDS_LILAC, FRIENDS_MEADOW, FRIENDS_RED, FRIENDS_SATCHEL,
-};
-use atoll_tide::{Frame, Strip, ease::wave};
+use crate::{art::dawn::*, world::blocks};
+use atoll_tide::{Frame, Strip, ease::wave, ink::*};
 
-// Horizontal registration with the painted shadows, and order of noticing the visitor.
-const FRIENDS: [(&Strip, i32, f32); 5] = [
-    (&FRIENDS_CAPE, -51, 0.881),
-    (&FRIENDS_SATCHEL, -26, 0.850),
-    (&FRIENDS_RED, 2, 0.800),
-    (&FRIENDS_BLUE, 27, 0.828),
-    (&FRIENDS_LILAC, 52, 0.867),
+// Native pixel sizes keep the single-pixel features sharp in the smaller frames.
+const LARGE: [&Strip; 5] = [
+    &CUBE_CAPE_20,
+    &CUBE_SATCHEL_20,
+    &CUBE_RED_20,
+    &CUBE_BLUE_20,
+    &CUBE_LILAC_20,
 ];
+const MEDIUM: [&Strip; 5] = [
+    &CUBE_CAPE_16,
+    &CUBE_SATCHEL_16,
+    &CUBE_RED_16,
+    &CUBE_BLUE_16,
+    &CUBE_LILAC_16,
+];
+const SMALL: [&Strip; 5] = [
+    &CUBE_CAPE_12,
+    &CUBE_SATCHEL_12,
+    &CUBE_RED_12,
+    &CUBE_BLUE_12,
+    &CUBE_LILAC_12,
+];
+
+// The red scarf notices the visitor first. The others follow, left and right.
+const TURN: [f32; 5] = [0.595, 0.575, 0.535, 0.555, 0.585];
 
 /// Return the patch of grass where the tern can settle.
 pub(super) fn draw(f: &mut Frame, t: f32, at: f32, dx: i32, dy: i32) -> (i32, i32) {
-    let cx = f.w() / 2 - (f.w() / 40).min(12) + dx;
-    let ground = f.h() - 17 + dy;
-    // The asymmetric slope has extra paint below the frame for parallax.
-    f.draw(&FRIENDS_MEADOW, cx + 20, ground + 24);
-    for (i, (strip, x, turn)) in FRIENDS.into_iter().enumerate() {
-        f.draw(strip.at(pose(i, t, at - turn)), cx + x, ground);
+    let (strips, stride, depth, perch) = if f.w() >= 248 && f.h() >= 150 {
+        (LARGE, 28, 13, 86)
+    } else if f.w() >= 168 && f.h() >= 122 {
+        (MEDIUM, 22, 10, 70)
+    } else {
+        (SMALL, 16, 8, 50)
+    };
+    let cx = f.w() / 2 - (stride / 2).min(10) + dx.clamp(-depth / 3, depth / 3);
+    let ground = f.h() - depth + dy.clamp(-3, 3);
+    meadow(f, t, cx, ground, stride);
+    for (i, strip) in strips.into_iter().enumerate() {
+        let x = cx + (i as i32 - 2) * stride;
+        // First light comes from low on the left. The shadows break in steps
+        // at the fringe of the turf and stop before the exposed earth.
+        let half = stride / 4;
+        f.rect(x - half + 4, ground + 2, 2 * half + 5, 2, LEAF_2);
+        f.rect(x - half, ground, 2 * half + 4, 2, LEAF_1);
+        f.draw(strip.at(pose(i, t, at - TURN[i])), x, ground - 1);
     }
-    ((cx + 78).min(f.w() - 10), ground - 1)
+    (cx + perch, ground)
+}
+
+fn meadow(f: &mut Frame, t: f32, cx: i32, ground: i32, stride: i32) {
+    let (rows, left): (&[&str], _) = match stride {
+        28 => (
+            &[
+                "   *               *",
+                "  gg *            gg",
+                " ggddgggggggggggggddg",
+                " dddddddddddddddddddd",
+            ],
+            cx - 160,
+        ),
+        22 => (
+            &[" *          *", " gggggggggggg", " dddddddddddd"],
+            cx - 112,
+        ),
+        _ => (&["*       *", "ggggggggg", "ddddddddd"], cx - 64),
+    };
+    blocks::build(f, rows, left, ground + 32, 16, &blocks::Look::default());
+    // The buds sit below the hands, even during the turn.
+    for i in [-2, -1, 0, 1] {
+        let x = cx + i * stride + stride / 2;
+        let bend = wave(t + i as f32 * 0.34, 2.4).round() as i32;
+        f.rect(x - 2, ground - 2, 4, 2, LEAF_3);
+        f.rect(x, ground - 4, 1, 3, LEAF_6);
+        f.rect(x - 3 + bend, ground - 3, 2, 1, LEAF_7);
+        f.set(x + bend, ground - 5, LEAF_7);
+        if i == -2 || i == 1 {
+            f.rect(
+                x - 1 + bend,
+                ground - 6,
+                3,
+                2,
+                if i < 0 { RED_8 } else { GOLD_2 },
+            );
+            f.set(x - 1 + bend, ground - 6, WHITE_2);
+        }
+    }
 }
 
 fn pose(i: usize, t: f32, turn: f32) -> usize {
@@ -72,14 +138,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_friend_has_every_pose_and_waves_at_the_end() {
-        for (i, (strip, _, turn)) in FRIENDS.into_iter().enumerate() {
-            for tick in 0..500 {
-                let t = tick as f32 / 30.0;
-                assert!(watching(i, t) < strip.len());
-                let greeting = pose(i, t, 1.0 - turn);
-                assert!((6..=10).contains(&greeting));
-                assert!(greeting < strip.len());
+    fn all_sizes_watch_at_halfway_and_wave_by_seven_tenths() {
+        for strips in [SMALL, MEDIUM, LARGE] {
+            for (i, strip) in strips.into_iter().enumerate() {
+                for tick in 0..500 {
+                    let t = tick as f32 / 30.0;
+                    let back = pose(i, t, 0.5 - TURN[i]);
+                    assert_eq!(back, watching(i, t));
+                    assert!(back < strip.len());
+                    let greeting = pose(i, t, 0.7 - TURN[i]);
+                    assert!((6..=10).contains(&greeting));
+                    assert!(greeting < strip.len());
+                }
             }
         }
     }
