@@ -305,6 +305,13 @@ pub(crate) fn withdrawal(desired: &Desired, a: &Assignment) -> Result<Option<u64
 }
 
 impl Rollout {
+    fn switch_expired(&self, now: Timestamp) -> bool {
+        let limit = u64::from(self.settings.limits.max_startup_seconds);
+        self.switching_since
+            .and_then(|start| now.duration_since(start))
+            .is_some_and(|elapsed| elapsed.as_secs() >= limit)
+    }
+
     fn target(&self) -> u64 {
         if self.status == RolloutStatus::RollingBack {
             self.from
@@ -418,6 +425,9 @@ pub(super) fn observe(
         return roll_back(tx, s, id, GateFailure::Reload, Some(lifetime), now).map(Some);
     }
     if current && revision == Some(target) && report.reload_failure.is_none() && confirmed {
+        if !rollback && rollout.switch_expired(now) {
+            return roll_back(tx, s, id, GateFailure::Startup, Some(lifetime), now).map(Some);
+        }
         rollout.slots[index].state = SlotState::Done;
         s.dirty = true;
     }
@@ -512,12 +522,7 @@ pub(super) fn advance(
         // Rollbacks started before restore deadlines were recorded.
         rollout.switching_since = Some(env.now);
     }
-    let budget =
-        std::time::Duration::from_secs(u64::from(rollout.settings.limits.max_startup_seconds));
-    let expired = rollout
-        .switching_since
-        .and_then(|start| env.now.duration_since(start))
-        .is_some_and(|elapsed| elapsed >= budget);
+    let expired = rollout.switch_expired(env.now);
     let mut waiting = false;
     let mut withdrawn = Vec::new();
     for slot in &mut rollout.slots {
