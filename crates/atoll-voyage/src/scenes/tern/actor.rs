@@ -286,7 +286,8 @@ fn flight(f: &mut Frame, v: &View) {
         let y = mix(wave_y, end.1, u * u) - mix(0, 45, (PI * u).sin());
         if t >= 0.105 {
             let i = (span(t, 0.105, 0.31) * 10.) as usize;
-            f.draw(art::DIVE.at(i.min(9)), x, y + 32);
+            f.draw(art::DIVE.at(i.min(9)), x + 2, y + 9);
+            f.lamp(x, y, 15, 113);
             return;
         }
         (x, y, if t < 0.057 { &art::FLY } else { &art::NEAR }, false)
@@ -300,8 +301,15 @@ fn flight(f: &mut Frame, v: &View) {
         )
     } else {
         let u = span(t, 0.7, 1.);
-        let x = mix(end.0, px + 17, ramp(u, 0., 0.9));
-        let y = mix(end.1, high, ramp(u, 0., 0.85));
+        let x = mix(end.0, px + 23, ramp(u, 0., 0.82)) - mix(0, 6, ramp(u, 0.82, 1.));
+        let y = mix(end.1, high, ramp(u, 0., 0.77));
+        if (0.54..0.94).contains(&u) {
+            let bank = span(u, 0.54, 0.94);
+            let frame = art::BANK.at((bank * 5.) as usize);
+            f.draw(frame, x, y + 19 - mix(0, 3, (bank * PI).sin()));
+            f.lamp(x, y, 37, 106);
+            return;
+        }
         let tiers = [
             &art::FAR,
             &art::DISTANT,
@@ -311,9 +319,15 @@ fn flight(f: &mut Frame, v: &View) {
             &art::NEAR,
             &art::FLY,
         ];
-        (x, y, tiers[(u * 6.99) as usize], u < 0.74)
+        (x, y, tiers[(u * 8.).min(6.) as usize], u < 0.54)
     };
-    let sprite = s.looped(v.time + 2.7 * t, 18.);
+    let sprite = if t < 0.057 {
+        s.at(mix(0, 4, t / 0.057) as usize)
+    } else if t > 0.98 {
+        s.at(1)
+    } else {
+        s.looped(v.time + 2.7 * t, 18.)
+    };
     let dx = mix(0, sprite.w(), 0.08);
     f.draw_with(
         sprite,
