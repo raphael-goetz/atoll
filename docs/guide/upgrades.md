@@ -20,7 +20,9 @@ recovery key and a new archive for your platform. Everyone disconnects.
 4. Under **Settings** → **This installation**, choose **Back up now**.
 5. Choose **Request backup**. Wait until **Last backup** shows the new time.
 6. Stop Atoll with Ctrl-C and wait for it to exit. With systemd, run
-   `sudo systemctl stop atoll.service`.
+   `sudo systemctl stop atoll.service`. If a server fails or needs a forced
+   stop during shutdown, `atoll up` exits with an error. Check the instance
+   history and the last world save before continuing.
 7. Copy the whole backup folder, including its deletion list, to a safe
    place while Atoll is stopped.
 8. [Verify the copy](restore.md#check-the-backup) with the recovery key
