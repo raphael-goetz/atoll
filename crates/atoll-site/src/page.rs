@@ -11,7 +11,8 @@ use crate::{
 };
 
 pub(crate) const REPOSITORY: &str = "https://github.com/raphael-goetz/atoll";
-pub(crate) const INTRO: &str = "Atoll is a free server platform. One program runs your proxy, lobby, games and Studio, the web app that ties them together.";
+pub(crate) const INTRO: &str =
+    "Atoll is one free program for your proxy, lobby, games and the web app that runs them all.";
 
 pub(crate) fn repository(publish: Option<&Publish>) -> &str {
     publish
@@ -147,7 +148,7 @@ pub(crate) fn render(
             rsx! {
                 a { class: "ui-skip", href: "#main", "Skip to content" }
                 header { class: "mast",
-                    img { src: "{prefix}voyage/{scene}-wide.png", alt: "", aria_hidden: "true" }
+                    img { src: "{prefix}voyage/{scene}-hero.png", alt: "", aria_hidden: "true" }
                     div { class: "wide",
                         Brand { home: "{prefix}index.html" }
                         a { class: "key", href: "{prefix}index.html", Icon { glyph: Glyph::ArrowLeft } "Back to Atoll" }
@@ -294,15 +295,16 @@ pub(crate) fn Headline() -> Element {
     }
 }
 
-/// Render the scene lengths and the measured bars into the external stylesheet.
+/// Render the scene selectors and the measured bars into the external stylesheet.
 /// No inline styles are needed, even for an installation below a project path.
 pub(crate) fn positions() -> String {
     let mut css = String::new();
-    for (name, _, _, screens) in home::STOPS {
+    for (name, _, _) in home::STAGE {
+        // Radios swap pictures in calm mode and in the standalone handout.
         css.push_str(&format!(
-            "#{name} {{--screens:{screens};--take:--{name};view-timeline-name:--{name}}}\n\
-             .gauge a[href='#{name}'] {{ --stop:--{name} }}\n\
-             [data-now={name}] .gauge a[href='#{name}'] {{ --lit:var(--sun) }}\n"
+            ".stage:has(input[value={name}]:checked) [data-picture={name}],\n\
+             html:not([data-world=on]) .stage:has(input[value={name}]:checked) [data-caption={name}],\n\
+             [data-world=on] [data-now={name}] [data-caption={name}] {{display:block}}\n"
         ));
     }
     for (name, value) in [("atoll", ATOLL_MS), ("paper", PAPER_MS)] {

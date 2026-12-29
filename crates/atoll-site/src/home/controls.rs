@@ -1,8 +1,9 @@
 //! Native controls send small, typed values to the three playable scenes.
-//! Until the first frame there is no promise of an action we cannot deliver.
 
 use atoll_ui::{Glyph, Icon};
 use dioxus::prelude::*;
+
+use super::{figure, items::item, view};
 
 pub(super) fn arena() -> Element {
     let rules = [
@@ -10,33 +11,63 @@ pub(super) fn arena() -> Element {
         ("Best of", "rounds", 9, 3),
         ("Runs per player", "runs", 10, 2),
     ];
+    let templates = [
+        ("Capture", "arena"),
+        ("Ring", "ring"),
+        ("Parkour", "parkour"),
+    ];
     rsx! {
-        div { class: "words overhead",
-            h2 { id: "arena-heading",
-                span { "Make a game" } " " span { "without writing code" }
+        section { id: "arena", class: "wide stop",
+            div { class: "banner",
+                {figure("runner-red")}
+                h2 { "Make a game " span { "without writing code" } }
+                {figure("runner-blue")}
             }
-            p { class: "ribbon",
-                "Pick a template and set the rules. Bots test each update before players get it."
-            }
-            div { class: "live panel game",
-                div { class: "choices", role: "group", aria_label: "Game", "data-one": "",
-                    for (n, name) in ["Capture", "Ring", "Parkour"].into_iter().enumerate() {
-                        button { class: "key", "data-say": "arena:game={n}", aria_pressed: "{n == 0}", "{name}" }
-                    }
-                }
-                for (title, field, max, initial) in rules {
-                    label { class: "rule {field}", "{title}"
-                        input {
-                            r#type: "number", min: "1", max: "{max}", step: "1",
-                            value: "{initial}", "data-say": "arena:{field}",
+            div { class: "pair",
+                div { class: "stack",
+                    p { "Pick a template and set the rules. Bots test each update before players get it." }
+                    div { class: "game stack panel",
+                        div { class: "choices", role: "group", aria_label: "Game", "data-one": "",
+                            for (n, (name, picture)) in templates.into_iter().enumerate() {
+                                div { class: "template",
+                                    button { class: "live key", "data-say": "arena:game={n}",
+                                        aria_pressed: "{n == 0}", aria_label: name,
+                                    }
+                                    {item(picture)}
+                                    span { "{name}" }
+                                }
+                            }
                         }
+                        for (title, field, max, initial) in rules {
+                            div { class: "rule {field}",
+                                label { r#for: field, "{title}" }
+                                div { class: "stepper",
+                                    button { class: "key", "data-step": "-1", aria_label: "Decrease {title}", "−" }
+                                    input { id: field, r#type: "number", min: "1", max: "{max}", step: "1",
+                                        value: "{initial}", "data-say": "arena:{field}",
+                                    }
+                                    button { class: "key", "data-step": "1", aria_label: "Increase {title}", "+" }
+                                }
+                            }
+                        }
+                        div { class: "live publish",
+                            button { class: "key action", "data-say": "arena:update=1", "Update for players" }
+                            ul { "data-tell-class": "arena:checks", aria_label: "Bot test",
+                                for step in ["Bots joined", "Round played", "Ready for players"] {
+                                    li { Icon { glyph: Glyph::Check } "{step}" }
+                                }
+                            }
+                        }
+                        p { class: "static note", "In Capture, two teams race to hold a hill. In Ring, push the other team out. In Parkour, the fastest run wins." }
                     }
                 }
-                button { class: "key action", "data-say": "arena:update=1", "Update for players" }
-                div { class: "score",
-                    strong { "data-tell": "arena:score", aria_live: "polite", aria_atomic: "true", "Red 0 · Blue 0" }
-                    span { "data-tell": "arena:state" }
-                    span { "This match runs in your browser." }
+                div { class: "stack",
+                    {view("arena", "half", "0.5")}
+                    div { class: "live score",
+                        strong { "data-tell": "arena:score", aria_live: "polite", aria_atomic: "true", "Red 0 · Blue 0" }
+                        span { "data-tell": "arena:state" }
+                        span { "This match runs in your browser." }
+                    }
                 }
             }
         }
@@ -61,41 +92,43 @@ const COLOURS: [&str; 13] = [
 
 pub(super) fn workshop() -> Element {
     rsx! {
-        div { class: "words overhead",
-            h2 { id: "workshop-heading",
-                span { "Make things" } " " span { "players have never seen" }
-            }
-            p { class: "ribbon",
-                "Upload your picture in Studio. Atoll builds a resource pack players can accept when they join. No mod needed."
-            }
-            div { class: "live panel paintbox",
-                p { "Try it. Paint an item." }
-                div { class: "swatches", role: "group", aria_label: "Paint colour", "data-one": "",
-                    for (n, name) in COLOURS.into_iter().enumerate() {
-                        button {
-                            title: name, aria_label: name, "data-say": "workshop:colour={n}",
-                            aria_pressed: "{n == 0}",
-                            if n == 12 { "Erase" } else { span { aria_hidden: "true" } }
+        section { class: "wide stop", id: "workshop",
+            div { class: "workbench pair",
+                div { class: "easel",
+                    {view("workshop", "half", "0.5")}
+                    p { class: "live held", "data-tell": "workshop:held", aria_live: "polite", aria_atomic: "true" }
+                }
+                div { class: "stack",
+                    h2 { "Make things players have never seen" }
+                    p { "Upload your picture in Studio. Atoll builds a resource pack players can accept when they join. No mod needed." }
+                    ol { class: "steps",
+                        for step in ["Draw", "Pack", "Players accept"] { li { "{step}" } }
+                    }
+                    div { class: "live panel paintbox",
+                        div { class: "swatches", role: "group", aria_label: "Paint colour", "data-one": "",
+                            for (n, name) in COLOURS.into_iter().enumerate() {
+                                button { title: name, aria_label: name, "data-say": "workshop:colour={n}",
+                                    aria_pressed: "{n == 0}",
+                                    if n == 12 { "Erase" } else { span { aria_hidden: "true" } }
+                                }
+                            }
+                        }
+                        div { class: "tools",
+                            button { class: "key", "data-say": "workshop:undo=1", "Undo" }
+                            button { class: "key", "data-say": "workshop:mirror", aria_pressed: "false", "Mirror" }
+                            button { class: "key", "data-say": "workshop:clear=1", "Clear" }
+                        }
+                        details {
+                            summary { "Choose an item" Icon { glyph: Glyph::ChevronDown } }
+                            div { class: "tools", role: "group", aria_label: "Starting picture", "data-one": "",
+                                for (n, name) in ["Sword", "Lantern", "Fish", "Cake", "Crystal", "Wizard’s hat"].into_iter().enumerate() {
+                                    button { class: "key", "data-say": "workshop:item={n}", aria_pressed: "{n == 0}", "{name}" }
+                                }
+                            }
                         }
                     }
                 }
-                div { class: "tools",
-                    button { class: "key", "data-say": "workshop:undo=1", "Undo" }
-                    button { class: "key", "data-say": "workshop:mirror", aria_pressed: "false", "Mirror" }
-                    button { class: "key", "data-say": "workshop:clear=1", "Clear" }
-                }
-                details {
-                    summary { "Choose an item" Icon { glyph: Glyph::ChevronDown } }
-                    div { class: "tools", role: "group", aria_label: "Starting picture", "data-one": "",
-                        for (n, name) in ["Sword", "Lantern", "Fish", "Cake", "Crystal", "Wizard’s hat"].into_iter().enumerate() {
-                            button { class: "key", "data-say": "workshop:item={n}", aria_pressed: "{n == 0}", "{name}" }
-                        }
-                    }
-                }
-                p { class: "held", "data-tell": "workshop:held", aria_live: "polite", aria_atomic: "true" }
-            }
-            button {
-                "data-paint": "", aria_label: "Paint on the grid. Move with the arrow keys and press Space to paint.",
+                {figure("painter")}
             }
         }
     }
@@ -103,20 +136,24 @@ pub(super) fn workshop() -> Element {
 
 pub(super) fn map() -> Element {
     rsx! {
-        div { class: "words overhead",
-            h2 { id: "map-heading", span { "See every map" } " " span { "in your browser" } }
-            p { class: "ribbon", "Fly over a saved world or lift the roof to look inside." }
-            div { class: "live panel map-tools",
-                button { class: "key", "data-say": "map:turn=-15", aria_label: "Turn left",
-                    Icon { glyph: Glyph::ArrowLeft, size: 20 }
+        section { class: "wide pair stop", id: "map",
+            div { class: "stack",
+                h2 { "See every map " span { "in your browser" } }
+                p { "Fly over a saved world, turn it around or lift the roof to look inside." }
+                div { class: "live panel map-tools",
+                    button { class: "key", "data-say": "map:turn=-15", aria_label: "Turn left",
+                        Icon { glyph: Glyph::ArrowLeft, size: 20 }
+                    }
+                    label { "Look inside"
+                        input { r#type: "range", min: "0", max: "100", value: "0", "data-say": "map:cut" }
+                    }
+                    button { class: "key", "data-say": "map:turn=15", aria_label: "Turn right",
+                        Icon { glyph: Glyph::ArrowRight, size: 20 }
+                    }
                 }
-                label { "Look inside"
-                    input { r#type: "range", min: "0", max: "100", value: "0", "data-say": "map:cut" }
-                }
-                button { class: "key", "data-say": "map:turn=15", aria_label: "Turn right",
-                    Icon { glyph: Glyph::ArrowRight, size: 20 }
-                }
+                p { class: "live note", "Drag the island to turn it." }
             }
+            {view("map", "half", "0.5")}
         }
     }
 }

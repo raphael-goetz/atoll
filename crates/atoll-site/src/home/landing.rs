@@ -3,32 +3,24 @@
 use atoll_ui::{Glyph, Icon};
 use dioxus::prelude::*;
 
-use super::{CodeLink, PUMPKIN};
+use super::{CodeLink, PUMPKIN, figure, view};
 use crate::facts::*;
 
 pub(super) fn measurements(single: bool) -> Element {
     let memory = memory_gib();
     rsx! {
-        div { class: "passage load", id: "load",
-            div { class: "words port",
-                h2 { id: "deep-heading",
-                    span { class: "count", "{PLAYERS} bots" } " " span { "on one computer" }
-                }
-                div { class: "panel depth",
-                    dl {
-                        div { dt { "CPU threads" } dd { "{CPU_THREADS}" } }
-                        div { dt { "GiB of memory" } dd { "{memory}" } }
-                    }
-                    p {
-                        "One desktop computer ran a lobby, {ARENAS} and a survival server for {LOAD_TIME}."
-                    }
-                }
+        section { id: "deep", class: "wide stop stack",
+            h2 { id: "load", "{PLAYERS} bots " span { "on one computer" } }
+            p { "One desktop computer ran a lobby, {ARENAS} and a survival server for {LOAD_TIME}." }
+            dl { class: "stats",
+                div { class: "panel", dt { "Bots" } dd { "{PLAYERS}" } }
+                div { class: "panel", dt { "CPU threads" } dd { "{CPU_THREADS}" } }
+                div { class: "panel", dt { "GiB of memory" } dd { "{memory}" } }
             }
-        }
-        div { class: "passage comparison",
-            div { class: "words port",
-                h3 { span { "The same {COMPARISON_BOTS} bots," } " " span { "two networks" } }
-                figure { class: "panel depth",
+            div { class: "pair",
+                {view("deep", "half", "scroll")}
+                figure { class: "comparison stack",
+                    h3 { "The same {COMPARISON_BOTS} bots, two networks" }
                     figcaption { "CPU time per bot per second, including the proxy. Less is better." }
                     dl {
                         for (name, time, series) in [("Atoll", ATOLL_MS, "atoll"), ("Paper with Velocity", PAPER_MS, "paper")] {
@@ -53,23 +45,12 @@ pub(super) fn measurements(single: bool) -> Element {
 
 pub(super) fn chart() -> Element {
     rsx! {
-        div { class: "words port",
-            h2 { id: "chart-heading", span { "Where it stands" } }
-            div { class: "panel legend", id: "status",
-                p { "Atoll is in pre-alpha. No community has run it yet." }
-                div { class: "keys", role: "radiogroup", aria_label: "Show on the chart",
-                    label {
-                        input { r#type: "radio", name: "key", value: "today", checked: true }
-                        "Works today"
-                    }
-                    label {
-                        input { r#type: "radio", name: "key", value: "later" }
-                        "Not yet"
-                    }
-                }
-                div { class: "today",
+        section { class: "wide stop stack", id: "chart",
+            h2 { "Where it stands" }
+            p { "Atoll is in pre-alpha. No community has run it yet. Host on Linux or macOS and join with Java Edition {JAVA} only." }
+            div { class: "legend", id: "status",
+                div { class: "today panel",
                     h3 { "Works today" }
-                    p { "Host on Linux or macOS. Join with Java Edition {JAVA} only." }
                     ul {
                         {entry(1, "Meet in the lobby")}
                         {entry(2, "Play as a party")}
@@ -79,7 +60,7 @@ pub(super) fn chart() -> Element {
                         {entry(6, "Review reports")}
                     }
                 }
-                div { class: "later",
+                div { class: "later panel",
                     h3 { "Not yet" }
                     ul {
                         {entry(7, "Travel to the Nether or the End")}
@@ -87,8 +68,9 @@ pub(super) fn chart() -> Element {
                         {entry(9, "Run a proven community network")}
                         li { "Appeal a ban" }
                     }
-                    p { "There’s no ready download yet. For now, build from source." }
+                    p { class: "note", "There’s no ready download yet. For now, build from source." }
                 }
+                {view("chart", "small", "0.5")}
             }
         }
     }
@@ -108,36 +90,72 @@ pub(super) fn dawn(repo: &str) -> Element {
     // argument and an explicit destination keep the commands independent of
     // both the project name and the user's shell expansions.
     let quoted = repo.replace('\'', "'\\''");
+    let build = format!("git clone '{quoted}' atoll\ncd atoll\ncargo xtask dist");
     rsx! {
-        div { class: "words overhead",
-            h2 { id: "dawn-heading", span { "It’s yours" } }
-            p { class: "ribbon",
-                "Atoll is free software under the GPL. Run it, change it, share it. There’s no paid version."
-            }
-            div { class: "actions",
-                CodeLink { repo: repo.to_string() }
-                a { class: "key", href: "#build", "Build it" Icon { glyph: Glyph::ArrowDown, size: 20 } }
-            }
-        }
-        div { class: "ashore",
-            div { class: "wrap",
-                div { id: "build",
-                    h3 { "Build and start Atoll" }
+        section { class: "wide stop", id: "build",
+            div { class: "ground",
+                {terrain()}
+                {figure("chest")}
+                div { class: "stack",
+                    h2 { "Build and start Atoll" }
                     p { "With Git and Rust on Linux or macOS, build an archive for your computer." }
-                    pre { code { "git clone '{quoted}' atoll\ncd atoll\ncargo xtask dist" } }
+                    {command("fetch-source", &build)}
                     p {
                         "Check the archive in " code { "target/dist" } " against its "
                         code { ".sha256" } " file. Unpack it and run this in the new folder."
                     }
-                    pre { code { "./atoll up" } }
+                    {command("start-atoll", "./atoll up")}
                     p { "Choose your Studio password, then join " code { "127.0.0.1:25565" } " in Java Edition {JAVA}." }
                 }
-                {questions()}
-                p { class: "thanks",
-                    "Atoll builds on " a { href: PUMPKIN, "Pumpkin" }
-                    ", a Minecraft server written in Rust. Thank you to everyone who makes it."
+            }
+            {questions()}
+            p { class: "thanks",
+                "Atoll builds on " a { href: PUMPKIN, "Pumpkin" }
+                ", a Minecraft server written in Rust. Thank you to everyone who makes it."
+            }
+        }
+        section { class: "wide stop stack", id: "dawn",
+            div { class: "farewell",
+                h2 { "It’s yours" }
+                p { "Atoll is free software under the GPL. Run it, change it, share it. There’s no paid version." }
+                CodeLink { repo: repo.to_owned() }
+            }
+            {view("dawn", "hero", "play")}
+            {figure("cat")}
+        }
+    }
+}
+
+fn command(id: &str, text: &str) -> Element {
+    rsx! {
+        div { class: "command",
+            pre { code { id, "{text}" } }
+            button { class: "tool key", "data-copy": id, aria_describedby: id,
+                Icon { glyph: Glyph::Copy, size: 20 } span { "data-copy-label": "", "Copy" }
+            }
+        }
+    }
+}
+
+/// A repeating soil tile, with a separate strip of turf along the top edge.
+fn terrain() -> Element {
+    rsx! {
+        svg { class: "terrain", width: "100%", height: "100%", "aria-hidden": "true", "shape-rendering": "crispEdges",
+            defs {
+                pattern { id: "soil", width: "64", height: "64", "patternUnits": "userSpaceOnUse",
+                    rect { width: "64", height: "64", fill: "#8A5138" }
+                    path { fill: "#5C3326", d: "M0 56h56V0h8v64H0zM4 20h8v4h8v8H4zM32 8h12v8H32zM32 36h16v8H36v4h-4zM8 44h8v8H8z" }
+                    path { fill: "#B9774F", d: "M0 0h48v4H4v12H0zM20 8h8v8h-8zM36 24h12v8h-8v-4h-4zM8 36h16v4H8zM24 48h4v4h-4z" }
+                }
+                pattern { id: "turf", width: "64", height: "48", "patternUnits": "userSpaceOnUse",
+                    path { fill: "#296134", d: "M0 0h64v32H52v12H40V28H20v8H8v-8H0z" }
+                    path { fill: "#5D9C33", d: "M0 0h60v24H48v12h-4V20H16v8h-4v-8H0z" }
+                    path { fill: "#ADCE24", d: "M0 0h64v8H44v4H28v8h-4V8H8v4H0zM52 12h4v8h-4z" }
+                    path { fill: "#FAD65C", d: "M0 0h28v4H0zM40 0h16v4H40z" }
                 }
             }
+            rect { width: "100%", height: "100%", fill: "url(#soil)" }
+            rect { width: "100%", height: "48", fill: "url(#turf)" }
         }
     }
 }
