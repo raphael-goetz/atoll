@@ -102,7 +102,7 @@ async fn register_publish_promote_and_evolve_a_custom_schema_from_studio() {
     open(
         &base,
         &new_entry.route(Some(n), "dev").to_string(),
-        &["New Game quest", "Title", "Entry key"],
+        &["New Game quest", "Title", "Technical details"],
     )
     .await;
     let draft = change(

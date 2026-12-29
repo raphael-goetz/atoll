@@ -122,7 +122,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     open(
         &base,
         &route(entry(String::new(), String::new()), "dev"),
-        &["New text", "Entry key", "Entry fields"],
+        &["New text", "Technical details", "Entry fields"],
     )
     .await;
 

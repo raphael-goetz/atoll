@@ -46,14 +46,14 @@ async fn content_editors_and_the_model_workbench_render_for_staff() {
     open(
         &base,
         &route(entry("atoll.item")),
-        &["3D preview", "ce-tools-trigger", "Entry key"],
+        &["3D preview", "ce-tools-trigger", "Technical details"],
     )
     .await;
     open(&base, &route(entry("atoll.block")), &["3D preview"]).await;
     open(
         &base,
         &route(entry("atoll.furniture")),
-        &["3D preview", "Preview model", "Entry key"],
+        &["3D preview", "Preview model", "Technical details"],
     )
     .await;
     server.abort();
