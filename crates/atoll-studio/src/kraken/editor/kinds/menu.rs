@@ -292,9 +292,9 @@ fn Menu(page: Page) -> Element {
             }
             MoreOptions { form:form.clone(),paths:vec![background.clone(),"/locales".into()],
                 if total>0 { Background { key:"{p}",form:form.clone(),path:background } }
-                if total>1 {
+                if total>1 && writable {
                     Group { title:"Page order",
-                        Rows {form:form.clone(),path:"/pages",names,row,least:1}
+                        Rows {form:form.clone(),path:"/pages",names,row,least:1,selected:which}
                     }
                 }
                 Languages { form:form.clone() }

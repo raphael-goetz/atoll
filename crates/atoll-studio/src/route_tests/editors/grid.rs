@@ -74,6 +74,14 @@ async fn chest_edits_keep_the_item_and_action_in_a_single_draft() {
         1
     );
     assert_eq!(menu["payload"]["pages"][1]["title"]["packaged"], "Extras");
+    interact(&mut dom, &format!("{}-up-1", at("/pages")), None);
+    saved(&mut dom, "the current tab in its new position", |html| {
+        html.contains(&at("/pages/0/title"))
+    })
+    .await;
+    let menu = desk.made("atoll.menu").await;
+    assert_eq!(menu["payload"]["pages"][0]["title"]["packaged"], "Extras");
+    assert_eq!(menu["payload"]["pages"][1]["slots"][0], expected);
     drop(dom);
     desk.publish().await;
     desk.server.abort();
