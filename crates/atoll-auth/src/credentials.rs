@@ -1376,6 +1376,38 @@ mod tests {
             .unwrap();
     }
 
+    /// The host writes a use after the request was let in. A new password can
+    /// come in between.
+    #[test]
+    fn a_late_use_brings_no_session_back_that_a_new_password_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let auth = Authenticator::new(store.clone());
+        let password = || OperationId::generate().to_string();
+        let first = password();
+        auth.bootstrap("owner", "Owner", &first).unwrap();
+        let login = auth.login("owner", &first, "fixture").unwrap();
+        let session = || auth.snapshot(&login.token, PrincipalKind::Staff, None, false);
+        let principal = session().unwrap();
+        let ended = store
+            .write(|tx| {
+                let mut row = tx.get(CREDENTIALS, &login.id)?.unwrap().value;
+                row.touch(Timestamp::now().checked_sub(USE_NOTED).unwrap())?;
+                tx.put(CREDENTIALS, &login.id, &row, None)
+            })
+            .and_then(|_| {
+                auth.reset_password("owner", &password()).unwrap();
+                store.read(|tx| tx.get(CREDENTIALS, &login.id))
+            })
+            .unwrap()
+            .unwrap();
+        assert!(ended.value.revoked_at.is_some());
+        auth.note_use(&principal).unwrap();
+        let row = store.read(|tx| tx.get(CREDENTIALS, &login.id)).unwrap();
+        assert_eq!(row.unwrap().version, ended.version);
+        assert_eq!(session().err().unwrap().code, ErrorCode::Unauthorized);
+    }
+
     #[test]
     fn idle_deadline_slides_only_for_sessions_and_never_past_the_absolute_limit() {
         let start = Timestamp::now();
