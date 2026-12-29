@@ -65,6 +65,15 @@ all languages. The game must supply the same names and kinds of values.
 changes in this environment. Game rules and maintenance can refer to a text.
 Scene captions are written in the scene itself.
 
+### Player lists
+
+Choose **Player list** under **More kinds**. Choose the top line, the names
+or the bottom line in the picture. Changing the name format changes every
+name. Under **Who comes first**, add the rank names your game uses and
+move them into order. Unlisted ranks come last. The picture uses example
+players with the ranks `member`, `guest` and `staff`. Try your own rank
+and name under **Language preview**, **Example values**.
+
 ## Define an own type
 
 1. Open **More actions**, **Own types**, then **New type**. Enter an ID such as
