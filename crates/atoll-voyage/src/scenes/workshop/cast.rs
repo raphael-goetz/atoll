@@ -1,7 +1,7 @@
 //! The actors share the same ground line. Only the visitor's paper is
 //! projected, in whole quarter turns with a one-pixel enamel edge.
 
-use super::{Layout, Picture, Workshop, item, people::Person};
+use super::{Layout, Picture, Workshop, item, people::Person, room};
 use atoll_tide::{
     Frame, GLOW,
     ease::{smooth, span, wave},
@@ -24,6 +24,8 @@ pub(super) fn draw(f: &mut Frame, scene: &Workshop, age: f32, t: f32, pause: f32
     };
     let cheer = if active { arc(pause, 0.71, 1.14) } else { 0. };
     let dy = (cheer * l.head as f32 / 6.).round() as i32 + stride.abs() / 2;
+    room::shadow(f, l.artist, l.feet, l.head);
+    room::shadow(f, x, l.feet, l.head);
     shadow(f, l.artist, l.feet, l.head);
     shadow(f, x, l.feet, l.head);
     artist(f, scene, t, pause);
