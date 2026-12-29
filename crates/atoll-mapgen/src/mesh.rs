@@ -507,7 +507,9 @@ impl Builder {
             let index = (origin[2] as usize).min(31) * 32 + (origin[0] as usize).min(31);
             let sample = &mut self.product.columns[index];
             let height = origin[1] + top(quad);
-            if sample.flags & wire::OCCUPIED == 0 || height > sample.height {
+            if quad.texture.average[3] != 0
+                && (sample.flags & wire::OCCUPIED == 0 || height > sample.height)
+            {
                 sample.rgba = [0; 4];
                 composite(sample, height, quad, "", 0xf0);
             }

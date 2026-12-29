@@ -560,15 +560,6 @@ impl MapStore {
                     });
                     continue;
                 }
-                if length == 0
-                    && intake == region::Intake::Writable
-                    && self.had_chunks(parent, path)?
-                {
-                    return Err(invalid(
-                        path,
-                        "the region file is empty, but the last revision has chunks there",
-                    ));
-                }
                 let contents = index.read(
                     root,
                     path,
@@ -589,6 +580,16 @@ impl MapStore {
                     return Err(invalid(path, "mixed native and Anvil region"));
                 }
                 if intake == region::Intake::Writable && index.slots.is_empty() {
+                    // A header alone cannot replace saved terrain. Entities
+                    // and points of interest can legitimately all disappear.
+                    if (length == 0 || index.kind == ChunkKind::Terrain)
+                        && self.had_chunks(parent, path)?
+                    {
+                        return Err(invalid(
+                            path,
+                            "the region file is empty, but the last revision has chunks there",
+                        ));
+                    }
                     continue;
                 }
                 regions.insert(name.clone(), self.put(&index)?);

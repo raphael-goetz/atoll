@@ -228,7 +228,10 @@ changed checkpoints under their new digests and switches the current pointer.
 The same step cleans the copy an upgrade keeps in `rollout-checkpoint`,
 because a rollback would otherwise bring the player back.
 `rollout-checkpoint.json` maps the digest recorded by the rollout to the
-cleaned save, so `group.rollout.rollback` still works. A copy that no longer
+cleaned save, so `group.rollout.rollback` still works. If the copy matches
+its digest but cleanup cannot publish its replacement, the original stays
+and erasure remains pending. Repair an unreadable rename record before
+retrying. A copy that no longer
 matches its digest cannot be restored. Erasure deletes it, and a rollback of
 that upgrade stops with `world_checkpoint_invalid`. Exports read only the
 live world.

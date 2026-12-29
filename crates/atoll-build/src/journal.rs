@@ -318,7 +318,29 @@ impl Journal {
         }
     }
 
-    /// Enter a closed edit into the history and raise the revision. If that
+    fn skipped_blob(&self, skipped: &[Conflict]) -> Result<Option<BlobId>> {
+        if skipped.is_empty() {
+            return Ok(None);
+        }
+        let bytes = serde_json::to_vec(skipped).map_err(io::Error::from)?;
+        Ok(Some(self.store.blobs().put(&bytes)?))
+    }
+
+    /// Keep exclusions on the running row before closing the folder. If
+    /// the process stops after close, settle can still finish the same edit.
+    pub(crate) fn record_skipped(&self, entry: &Entry, skipped: &[Conflict]) -> Result<()> {
+        if let Some(blob) = self.skipped_blob(skipped)? {
+            self.store.write(|tx| {
+                edits::update(tx, &self.branch, entry.number, |row| {
+                    row.skipped = Some(blob)
+                })
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Enter a closed edit into the history and raise the revision. An empty
+    /// list keeps any exclusions already recorded on the running row. If that
     /// fails with [`Error::Unrecorded`], the revision rises all the same:
     /// plans from before the edit are stale.
     pub fn commit(&self, entry: &Entry, skipped: &[Conflict]) -> Result<Revision> {
@@ -329,12 +351,7 @@ impl Journal {
     }
 
     fn enter(&self, entry: &Entry, skipped: &[Conflict]) -> Result<Revision> {
-        let skipped = if skipped.is_empty() {
-            None
-        } else {
-            let bytes = serde_json::to_vec(skipped).map_err(io::Error::from)?;
-            Some(self.store.blobs().put(&bytes)?)
-        };
+        let skipped = self.skipped_blob(skipped)?;
         let counter = self.store.write(|tx| {
             let counter = edits::commit(tx, &self.branch, self.head, entry.number, skipped)?;
             edits::prune(tx, &self.branch, self.history)?;
@@ -515,7 +532,8 @@ impl Journal {
             .iter()
             .map(|blob| Ok(Batch::decode(&blobs.get(*blob)?)?))
             .collect::<Result<Vec<_>>>()?;
-        let skipped = match row.skipped {
+        let pending = row.switched.and_then(|last| last.pending_skipped);
+        let skipped = match pending.or(row.skipped) {
             None => Vec::new(),
             Some(blob) => serde_json::from_slice(&blobs.get(blob)?).map_err(|_| Error::Recovery)?,
         };

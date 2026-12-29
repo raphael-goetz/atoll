@@ -103,6 +103,9 @@ pub struct EditSwitch {
     pub generation: u64,
     /// State of the edit when that world was opened.
     pub before: EditState,
+    /// Cumulative exclusions in this writer's world, until it is published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_skipped: Option<BlobId>,
 }
 
 /// How much history to keep.
@@ -207,6 +210,8 @@ pub fn commit(
     skipped: Option<BlobId>,
 ) -> Result<u64> {
     if let Some(row) = get(tx, branch, number)? {
+        // A closed edit may have recorded its exclusions before a restart.
+        let skipped = skipped.or(row.skipped);
         let (of, state) = match row.kind {
             EditKind::Edit => (number, EditState::Done),
             EditKind::Undo(of) => (of, EditState::Undone),
@@ -228,7 +233,11 @@ pub fn commit(
                     row.switched = Some(EditSwitch {
                         generation,
                         before: row.state,
+                        pending_skipped: None,
                     });
+                }
+                if let Some(last) = &mut row.switched {
+                    last.pending_skipped = skipped.or(last.pending_skipped);
                 }
                 row.state = state;
             })?;
@@ -264,11 +273,13 @@ pub fn current(mut row: EditRow, live: Option<u64>) -> Option<EditRow> {
     if !row.published && Some(row.generation) != live {
         return None;
     }
-    if let Some(last) = row.switched
-        && Some(last.generation) != live
-    {
-        row.state = last.before;
-        row.switched = None;
+    if let Some(last) = row.switched {
+        if Some(last.generation) == live {
+            row.skipped = last.pending_skipped.or(row.skipped);
+        } else {
+            row.state = last.before;
+            row.switched = None;
+        }
     }
     finished(&row).then_some(row)
 }
@@ -320,8 +331,8 @@ pub fn publish(tx: &mut impl WriteTransaction, branch: &EditBranch, generation: 
         if made || switched {
             update(tx, branch, number, |row| {
                 row.published |= made;
-                if switched {
-                    row.switched = None;
+                if switched && let Some(last) = row.switched.take() {
+                    row.skipped = last.pending_skipped.or(row.skipped);
                 }
             })?;
         }
@@ -365,6 +376,7 @@ pub fn roots(tx: &impl ReadTransaction, live: &mut HashSet<BlobId>) -> Result<()
     tx.visit(EDITS, |_: Key, row| {
         live.extend(row.value.batches);
         live.extend(row.value.skipped);
+        live.extend(row.value.switched.and_then(|last| last.pending_skipped));
         Ok(())
     })
 }
@@ -491,6 +503,50 @@ mod tests {
         assert!(!store.write(|tx| update(tx, &main, first, |_| ()))?);
         assert_eq!(store.write(|tx| commit(tx, &main, b, first, None))?, 2);
         assert!(numbers(&store, &main)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn skipped_positions_follow_the_world_that_was_published() -> TestResult {
+        let legacy: EditSwitch = serde_json::from_value(json!({
+            "generation": 1, "before": "done"
+        }))?;
+        assert_eq!(legacy.pending_skipped, None);
+
+        let data = tempfile::tempdir()?;
+        let store = Store::open(data.path())?;
+        let main = branch("main");
+        let head = BlobId::digest(b"head");
+        let saved = BlobId::digest(b"saved");
+        let pending = BlobId::digest(b"pending");
+        let number = store.write(|tx| {
+            let number = start(tx, &main, head, &row("one", 9, 1))?;
+            commit(tx, &main, head, number, Some(saved))?;
+            publish(tx, &main, 1)?;
+            let mut undo = row("one", 8, 1);
+            undo.generation = 2;
+            undo.kind = EditKind::Undo(number);
+            let inverse = start(tx, &main, head, &undo)?;
+            commit(tx, &main, head, inverse, Some(pending))?;
+            Ok(number)
+        })?;
+        let mut live = HashSet::new();
+        store.read(|tx| roots(tx, &mut live))?;
+        assert!(live.contains(&saved) && live.contains(&pending));
+        let read = || store.read(|tx| get(tx, &main, number));
+        assert_eq!(
+            current(read()?.unwrap(), Some(2)).unwrap().skipped,
+            Some(pending)
+        );
+        assert_eq!(
+            current(read()?.unwrap(), None).unwrap().skipped,
+            Some(saved)
+        );
+        store.write(|tx| drop_lost(tx, &main, 3))?;
+        let recovered = read()?.unwrap();
+        assert_eq!(recovered.state, EditState::Done);
+        assert_eq!(recovered.skipped, Some(saved));
+        assert!(recovered.switched.is_none());
         Ok(())
     }
 

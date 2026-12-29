@@ -445,6 +445,31 @@ fn mentions(dir: &Path, text: &str) -> Result<bool> {
 }
 
 #[test]
+fn failed_cleanup_preserves_a_verified_rollback_copy_for_retry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let instance = dir.path();
+    let saves = instance.join(KEPT);
+    let copy = saves.join("new");
+    fs::create_dir_all(&copy)?;
+    furniture_file(&copy)?;
+    let id = tree::saved_digest(&copy)?;
+    let saved = saves.join(format!("7-{id}"));
+    fs::rename(copy, &saved)?;
+
+    let index = instance.join("rollout-checkpoint.json");
+    fs::write(&index, [])?;
+    let who = selector();
+    assert!(erase_only(instance, &[who]).is_err());
+    assert_eq!(tree::saved_digest(&saved)?, id);
+    fs::remove_file(index)?;
+    assert!(erase_only(instance, &[who])?);
+    let cleaned = cleaned_digest(instance, id.parse().unwrap())?.unwrap();
+    assert!(!saved.exists());
+    assert!(!mentions(&saves.join(format!("7-{cleaned}")), ONE)?);
+    Ok(())
+}
+
+#[test]
 fn the_copy_kept_by_an_upgrade_is_cleaned_and_found_under_its_old_digest() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let instance = temp.path();
@@ -494,6 +519,10 @@ fn the_copy_kept_by_an_upgrade_is_cleaned_and_found_under_its_old_digest() -> Re
         second.parse().unwrap(),
         BlobId::digest(b"planned"),
     )?;
+    // A different checkpoint is cleaned before we retry the retained copy.
+    // The rollout must still be able to follow its first name to the second.
+    kept::rename(instance, BlobId::digest(b"other"), BlobId::digest(b"new"))?;
+    assert_eq!(digest(&first)?.as_ref(), Some(&second));
     fs::create_dir(saves.join(".tmpAbc345"))?;
     assert!(clean(instance, &[other], now)?);
     assert!(!mentions(instance, TWO)?);
