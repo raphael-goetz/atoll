@@ -188,6 +188,10 @@ fn use_templates() -> Resource<Result<Vec<Template>, ApiError>> {
     })
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) struct TestClock(pub Signal<u64>);
+
 fn use_refresh() -> Signal<u64> {
     let mut refresh = use_signal(|| 0_u64);
     use_future(move || async move {
@@ -196,6 +200,10 @@ fn use_refresh() -> Signal<u64> {
             refresh += 1;
         }
     });
+    #[cfg(test)]
+    if let Some(clock) = try_consume_context::<TestClock>() {
+        return clock.0;
+    }
     refresh
 }
 

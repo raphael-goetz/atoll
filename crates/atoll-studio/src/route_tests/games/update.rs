@@ -1107,6 +1107,36 @@ async fn the_rules_hold_the_players_needed_and_the_wait() {
 }
 
 #[tokio::test]
+async fn a_refresh_cannot_turn_the_old_name_into_a_new_rename() {
+    fn app() -> Element {
+        let mut tick = use_signal(|| 0u64);
+        use_context_provider(|| crate::games::TestClock(tick));
+        rsx! { button { id:"tick", onclick:move |_| tick += 1 } App {} }
+    }
+    let stage = Stage::open().await;
+    let path = Route::game_tab(stage.network, KEY, "overview").to_string();
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
+    let mut dom = VirtualDom::new(app)
+        .with_root_context(history)
+        .with_root_context(stage.session.clone());
+    dom.rebuild_in_place();
+    reach(&mut dom, "the game", |html| ready(html, "game-more-trigger")).await;
+    choose(&mut dom, "Rename");
+    let mut newer = rules(2);
+    newer["name"] = json!("Cloud Steps");
+    change(&stage.owner, "game.scaffold", newer).await;
+    interact(&mut dom, "tick", None);
+    let html = reach(&mut dom, "the new name", |html| {
+        html.contains(">Cloud Steps</h1>")
+    })
+    .await;
+    assert!(html.contains("This game changed"));
+    assert!(tag(&html, "game-rename-save").unwrap().contains("disabled"));
+    interact(&mut dom, "game-name", Some("Third name"));
+    assert!(!ready(&dioxus::ssr::render(&dom), "game-rename-save"));
+}
+
+#[tokio::test]
 async fn a_new_name_needs_no_visit_to_the_rules() {
     let stage = Stage::open().await;
     let mut dom = stage.page(&stage.session, "overview");
