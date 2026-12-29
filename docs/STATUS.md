@@ -1,9 +1,22 @@
 # Project status
 
-_Last updated 29 December 2026. Historical test results describe the builds available on the dates shown._
+_Last updated 30 December 2026. Historical test results describe the builds available on the dates shown._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
+
+## Landed on 30 December
+
+- **Reviewed once more before publication**, area by area. About 150 mistakes were repaired, most with a test
+  of their own. An independent second look at the repairs found eight new mistakes, which were repaired too.
+  Not every file was read, and the review of storage and backups ended early.
+- **What people would have noticed**. A finished round of Capture keeps its result when the scorer leaves.
+  Undo and redo leave alone what somebody else built in between. A damaged region file no longer replaces
+  saved terrain. One failed command no longer ends the supervision of a whole node. An appeal cannot get
+  stuck between two decisions. Studio asks before unsaved work is lost, also when signing out.
+- **What stays open** is written down where the feature is explained, for example for
+  [support messages](architecture/support.md), [matches](architecture/game-host.md) and
+  [appeals](architecture/appeals.md).
 
 ## Landed on 29 December
 
