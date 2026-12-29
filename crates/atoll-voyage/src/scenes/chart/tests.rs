@@ -1,4 +1,3 @@
-
 use super::*;
 
 #[test]
@@ -176,4 +175,31 @@ fn lantern_exposes_ink_then_the_bank_closes() {
     scene.draw(&mut frame, &idle);
     assert!(inks(&mut frame) == blank);
     assert_eq!(frame.light_at(p.0, p.1), 0);
+}
+
+#[test]
+fn changing_course_mid_glide_does_not_jump_or_replay_a_cue() {
+    let mut scene = new();
+    scene.resize(200, 150, Side::Middle);
+    let mut out = Out::new();
+    let mut frame = Frame::new(200, 150);
+    let mut input = Input {
+        side: Side::Middle,
+        at: 0.5,
+        dt: 0.05,
+        time: 4.0,
+        said: &[("look", 3)],
+        ..Input::default()
+    };
+    for _ in 0..5 {
+        scene.step(&input, &mut out);
+    }
+    scene.draw(&mut frame, &input);
+    let before = inks(&mut frame);
+    input.dt = 0.0;
+    input.said = &[("look", 0), ("look", 9)];
+    scene.step(&input, &mut out);
+    scene.draw(&mut frame, &input);
+    assert!(inks(&mut frame) == before);
+    assert_eq!(out.sounds, [Sound::Lamp, Sound::Wind]);
 }
