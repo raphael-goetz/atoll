@@ -32,6 +32,11 @@ An address starting with `http://127.0.0.1` points to the computer where
 the browser runs. For a remote server, arrange [a tunnel to Studio](installation.md#open-studio)
 before sending the invitation. Opening the game to friends does not open Studio.
 
+Closing the game ports leaves tunnels and web servers connected to Studio.
+Before a restore, close those routes and stop programs that use tokens.
+Wait for the owner to [check restored access](restore.md#after-the-restore)
+before reconnecting. Old passwords and withdrawn tokens can work again.
+
 ### Your role is for one network
 
 Use the full address in your invitation. It includes a part like

@@ -3,9 +3,9 @@
 You'll check a backup, restore it into a new folder and sign in before
 players return. The original data stays separate.
 
-**You need** the complete backup folder, its recovery key and a compatible
-version of Atoll that can replay later deletions. Use the same version
-or a newer compatible one. The commands call the key `atoll-recovery.key`.
+**You need** an **Owner** sign-in, the complete backup folder, its recovery
+key and a version of Atoll that can replay later deletions. Use the same
+version or a newer compatible one. The examples call the key `atoll-recovery.key`.
 If it's in a password manager, save its one line in a private file.
 
 If Studio is available, **Settings** → **This installation** → **Kept backups**
@@ -14,11 +14,19 @@ systemd server, first complete [installation steps 1 to 5](installation.md#insta
 
 ## Before you start
 
-1. Keep players out until you've checked the result. Close public access to
-   the game and resource pack ports, including any custom ports.
-2. Stop Atoll. Press Ctrl-C and wait for it to exit, or run
+A restore signs everyone out, but old passwords and tokens you withdrew
+or replaced after the backup can work again.
+
+1. Close outside access to the game and resource pack ports, including
+   any custom ports.
+2. Block all outside access to Studio and the API. Close tunnels and stop
+   any web server that forwards requests to them. Disconnect remote nodes
+   that use this API.
+3. Stop every program and pause every scheduled task that uses an Atoll
+   token, even on this computer.
+4. Stop Atoll. Press Ctrl-C and wait for it to exit, or run
    `sudo systemctl stop atoll.service`.
-3. Copy the entire backup folder to a safe place, including the latest
+5. Copy the entire backup folder to a safe place, including the latest
    `erasures.json`. This file records which player data must stay deleted.
 
 > **Careful.** An old copy can pass its checks even if it lacks recent
@@ -109,25 +117,41 @@ The service account `atoll` must be able to read the key and own the result.
 
 ## After the restore
 
-1. Sign in to Studio. Everybody was signed out, and the passwords are those of
-   the backup. If somebody else may know an old password, [choose a new
-   one](invite-helpers.md#change-your-own-password) first, and disable again the
-   sign-ins that you disabled after the backup.
-2. Open **Servers**. The lobby starts
-   first, then the other servers that ran at the time of the backup.
-3. Join and look at your worlds.
-4. Look at the access tokens of your programs. A token that you withdrew or
-   replaced after the backup is valid in its old form again.
-   [Replace it](../architecture/backups.md#credentials-after-a-restore).
-5. Check the restore report's `erasures_staged` against your records. Atoll
-   applies these deletions before sign-in. Account for any later decisions
-   missing from an offline copy before allowing access.
-6. If you keep data of a player longer than usual for a reason, check that
-   [within 24 hours](../architecture/backups.md#backups-after-a-restore).
-7. **Backups are paused.** Open **Settings**, **This installation** and choose
-   **Reconnect backups**. Choose a new, empty folder.
-8. Check **Last backup** for the new destination.
-9. Restore player access only after checking worlds, credentials and deletions.
+Keep outside access closed while you check the restored network.
+
+1. Sign in as an **Owner** on the computer running Atoll. Use the password
+   from the backup. Open Studio at the local address Atoll printed, or
+   [sign in at the terminal](terminal.md#sign-in-and-run-an-operation)
+   on that computer.
+2. If anyone else might know an old password, [change your own](invite-helpers.md#change-your-own-password)
+   or [give the affected helper a new one](invite-helpers.md#give-somebody-a-new-password).
+3. In **Settings** → **Team**, [disable sign-ins again](invite-helpers.md#when-somebody-leaves)
+   for anyone who lost access after the backup. Check their roles too.
+4. Have each remaining token issuer check their own list locally under
+   **Settings** → **Team** → **Tokens for programs**. Under **Manage token**,
+   choose **Revoke token** for access that should have ended. For a token
+   replaced since the backup, choose **Replace token** and update the
+   program with the new value. Keep it stopped for now.
+5. Compare `erasures_staged` in the restore report with your records of
+   player deletions. Atoll applies the recorded deletions before sign-in.
+   If your copy missed any, [complete those requests](privacy-requests.md#erase-a-players-data)
+   before reopening access.
+6. Review [records kept for a reason](../architecture/backups.md#backups-after-a-restore)
+   within 24 hours of the first start.
+7. Reopen Studio for your team. Reconnect only the programs, schedules
+   and nodes you checked. [A remote node](../architecture/backups.md#servers-after-a-restore)
+   may refuse an older copy of the network.
+8. Open **Servers**. The lobby starts first. Check the other servers and
+   visit your saved worlds while the game ports are still closed to others.
+9. **Backups are paused.** In **Settings** → **This installation**, choose
+   **Reconnect backups** and use a new, empty folder. Check **Last backup**
+   for a new copy.
+10. Reopen the game and resource pack ports for players.
+
+For a terminal review, use `account.list` to inspect sign-ins and roles,
+`account.password.change` for your password, `account.password.reset` for
+helpers and `account.disable` to remove access. Each token issuer can
+[list, revoke and replace their tokens](../architecture/backups.md#credentials-after-a-restore).
 
 **It worked if the lobby and your saved worlds open, old access is removed
 and backups are running again.**
