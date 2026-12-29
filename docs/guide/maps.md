@@ -67,17 +67,17 @@ terrain (sections of the world), choose **Make a picture**.
 From source, run commands in the `atoll` folder. Replace the first `atoll`
 with `cargo run --locked -p atoll --`.
 
-Replace `your-sign-in-name`. Without `--handle` you sign in as `owner`. Replace
-`net_...` with the ID from `atoll ops call network.list`. If that is refused,
-ask the owner for the ID.
+1. Replace `your-sign-in-name` and run `atoll auth login --handle your-sign-in-name`.
+   Without `--handle`, you sign in as `owner`.
+2. Run `atoll ops call network.list`. Copy the network ID for `net_...`
+   below. If you cannot list networks, ask the owner for the ID.
+3. Use your own ZIP path and map name in this example.
 
-```sh
-atoll auth login --handle your-sign-in-name
-atoll ops import-world harbor.zip --name Harbor --scope '{"network":"net_..."}'
-```
-
+   ```sh
+   atoll ops import-world harbor.zip --name Harbor --scope '{"network":"net_..."}'
+   ```
 
 ## Next
 
 - [Build in the game](building.md) opens the map in Minecraft.
-- [Make a game](make-a-game.md) puts your map to use.
+- [Use build commands](build-commands.md) shows how to copy part of the world.
