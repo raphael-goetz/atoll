@@ -30,7 +30,7 @@ and an unknown one. None of the player views include staff IDs or notes.
 | --- | --- |
 | Pending appeals per sanction | One |
 | Public code | One filing on a previously unappealed ban, plus one explicit invitation |
-| Game and linked sessions | Three (`MAX_APPEALS`), at least fourteen days after a decision (`COOLDOWN`) |
+| Game and linked sessions | Three (`MAX_APPEALS`), at least fourteen days after a decision (`COOLDOWN`). Once filed by code, any follow-up must use the code. |
 | Statement | 1,000 characters with a code, 1,024 in game or linked |
 | Response | 1,024 plain-text characters |
 | Lifted sanction | Not appealable |
@@ -162,7 +162,10 @@ Code material is never exported. The public form does not log the code,
 address or text. Successful filings use the anonymous audit label
 `ban-code` and a hashed appeal reference. Expiring a decided appeal also
 removes its reply and invitation. The remaining counter cannot grant
-another filing. See `a_sweep_does_not_grant_another_filing_and_erasure_revokes_the_code`.
+another filing, even through a linked session. See
+`a_sweep_does_not_grant_another_filing_and_erasure_revokes_the_code` and
+the [privacy callback test](../../crates/atoll-auth/src/privacy/sanctions.rs)
+`a_held_ban_neither_exports_nor_preserves_a_players_erased_code`.
 
 Linked filing receipts keep only the appeal ID. A retry reads the player's own
 pending appeal again. Once decided, the result is available through
