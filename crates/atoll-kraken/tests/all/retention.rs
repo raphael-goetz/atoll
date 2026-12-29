@@ -172,6 +172,35 @@ async fn collection_protects_active_and_retired_ids_and_skips_holes_in_both_hist
 }
 
 #[test]
+fn collection_keeps_the_review_diff_until_a_rebased_draft_is_resubmitted() -> TestResult {
+    use atoll_kraken::operations::{DraftDiff, Query};
+
+    let dir = tempfile::tempdir()?;
+    let (store, _, cms, card) = fixture(&dir)?;
+    let other = cms.create("hub:other".parse()?, "card", 1, json!("other"))?;
+    let draft = cms.create_draft("dev", "Review", AccountId::generate())?;
+    let draft = cms.save_draft(draft.id, 0, &[DraftEdit::Pin(other.reference())])?;
+    let parent = publish(&store, &cms, &card, b"old")?;
+    let submit = || cms.submit_with(draft.id, draft.edit_version, |_| Ok(BuildOutput::default()));
+    assert_eq!(submit()?.manifest.parent, Some(parent.release));
+    let query: DraftDiff = serde_json::from_value(json!({"draft_id": draft.id}))?;
+    let diff = || store.read(|tx| Ok(json!(query.query(tx, &cms, None)?.items)));
+    let reviewed = diff()?;
+    assert_eq!(reviewed[0]["id"], json!(other.id));
+
+    let next = cms.update(card.id, 1, 1, json!("next"))?;
+    publish(&store, &cms, &next, b"new")?;
+    let plan = cms.plan_retention(&policy())?;
+    cms.apply_retention(&policy(), plan.digest)?;
+    assert_eq!(diff()?, reviewed);
+    assert!(cms.retained_blobs()?.contains(&parent.artifacts["pack"]));
+
+    submit()?;
+    assert_eq!(cms.plan_retention(&policy())?.releases, [parent.release]);
+    Ok(())
+}
+
+#[test]
 fn a_racing_draft_invalidates_collection_and_protects_its_pins_and_build() -> TestResult {
     let dir = tempfile::tempdir()?;
     let (store, _, cms, card) = fixture(&dir)?;

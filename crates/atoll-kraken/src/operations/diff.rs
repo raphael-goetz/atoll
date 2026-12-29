@@ -134,6 +134,8 @@ pub struct DiffReport {
 type Entries = BTreeMap<ContentId, RevisionMetadata>;
 
 struct Snapshot {
+    /// Destination baseline, even when the entries come from a transfer.
+    base: Option<ReleaseId>,
     entries: Entries,
     build: Option<BuildOutput>,
     /// See [ReleaseManifest::bound].
@@ -143,6 +145,7 @@ struct Snapshot {
 impl From<ReleaseManifest> for Snapshot {
     fn from(m: ReleaseManifest) -> Self {
         Self {
+            base: m.parent,
             entries: m.content,
             build: Some(BuildOutput {
                 artifacts: m.artifacts,
@@ -168,11 +171,17 @@ fn draft_snapshot(tx: &impl ReadTransaction, n: NetworkId, item: &Draft) -> Resu
         return Ok(publish::candidate(tx, n, digest)?.manifest.into());
     }
     match item.kind {
-        ReleaseKind::Promotion(id) => return Ok(release::release(tx, n, id)?.into()),
+        ReleaseKind::Promotion(id) => {
+            return Ok(Snapshot {
+                base: item.base,
+                ..Snapshot::from(release::release(tx, n, id)?)
+            });
+        }
         ReleaseKind::Rollback(_) => {
             let restored = crate::restore::snapshot(tx, n, item)?;
             let undecided = restored.mix.is_some_and(|mix| mix.files);
             let mut snapshot = Snapshot::from(restored.manifest);
+            snapshot.base = item.base;
             if undecided {
                 snapshot.build = None;
             }
@@ -201,6 +210,7 @@ fn draft_snapshot(tx: &impl ReadTransaction, n: NetworkId, item: &Draft) -> Resu
         }
     }
     Ok(Snapshot {
+        base: item.base,
         entries,
         build: None,
         bound: false,
@@ -243,11 +253,11 @@ impl<S: Storage> Kraken<S> {
     ) -> Result<PackSnapshot> {
         let n = self.network;
         let mut restores = None;
-        let (snapshot, base, edit_version, digest) = match source {
+        let (snapshot, edit_version, digest) = match source {
             DiffTarget::Release(id) => {
                 let release = release::release(tx, n, id)?;
-                let (parent, digest) = (release.parent, release.digest);
-                (Snapshot::from(release), parent, None, Some(digest))
+                let digest = release.digest;
+                (Snapshot::from(release), None, Some(digest))
             }
             DiffTarget::Draft(id) => {
                 let item = draft::draft(tx, n, id)?;
@@ -255,9 +265,10 @@ impl<S: Storage> Kraken<S> {
                 if let (ReleaseKind::Rollback(source), None) = (item.kind, &snapshot.build) {
                     restores = Some(release::release(tx, n, source)?.artifacts);
                 }
-                (snapshot, item.base, Some(item.edit_version), None)
+                (snapshot, Some(item.edit_version), None)
             }
         };
+        let base = snapshot.base;
         let frozen = snapshot.build.is_some();
         let artifacts = match snapshot.build {
             Some(build) => build.artifacts,

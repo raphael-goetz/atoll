@@ -468,6 +468,28 @@ fn a_hitbox_follows_exactly_one_known_bone() {
 }
 
 #[test]
+fn draft_drop_counts_allow_large_stacks_until_items_are_known() {
+    let mut set = release();
+    let Definition::Mob(mob) = &mut set.entries[4].definition else {
+        unreachable!()
+    };
+    mob.drops[0].max = 64 * 99 + 1;
+    assert!(mob.analyze().1.iter().any(|d| d.path == "/drops"));
+    mob.drops[0].max = 64 * 99;
+    assert!(mob.analyze().1.is_empty());
+    assert_diagnostic(
+        &set,
+        DiagnosticCode::InvalidRange,
+        "/entries/4/definition/data/drops",
+    );
+    let Definition::Item(item) = &mut set.entries[0].definition else {
+        unreachable!()
+    };
+    item.components.max_stack_size = Some(99);
+    assert!(set.validate().is_empty());
+}
+
+#[test]
 fn a_mob_has_limits_and_each_names_its_field() {
     let mob = "/entries/4/definition/data";
     let with = |field: &str, value: Value| -> ContentSet {

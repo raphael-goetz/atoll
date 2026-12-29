@@ -630,8 +630,10 @@ async fn an_expired_guard_still_protects_its_own_candidate() -> TestResult {
 async fn an_expired_guard_follows_its_draft_past_other_releases() -> TestResult {
     let bench = Bench::new()?;
     let mut controller = Controller::new();
-    let friday = bench.guard("friday", None)?;
+    // Delivery two days from now still allows only one day to publish.
+    let friday = bench.guard("friday", Some(hours(48)))?;
     let other = submit(&bench.cms, bench.actor, "other")?;
+    assert!(bench.pass_at(&mut controller, 0, hours(23))?.is_empty());
     assert_eq!(
         bench.pass_at(&mut controller, 0, hours(25))?[0].reason,
         SettleReason::NotPublished

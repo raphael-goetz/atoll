@@ -244,7 +244,8 @@ fn drafts_pin_saved_edits_then_switch_to_the_frozen_build_and_reject_stale_curso
 #[test]
 fn editable_drafts_keep_their_own_base_and_report_added_and_removed_ids() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let cms = Kraken::new(Store::open(dir.path())?, NetworkId::generate());
+    let store = Store::open(dir.path())?;
+    let cms = Kraken::new(store.clone(), NetworkId::generate());
     let author = AccountId::generate();
     cms.register_schema(Schema::new(
         "card",
@@ -267,7 +268,7 @@ fn editable_drafts_keep_their_own_base_and_report_added_and_removed_ids() -> Tes
     let base = cms.publish(edit.id, candidate.digest, author)?;
 
     let draft = cms.create_draft("dev", "Replace", author)?;
-    cms.save_draft(
+    let saved = cms.save_draft(
         draft.id,
         0,
         &[DraftEdit::Remove(old.id), DraftEdit::Pin(new.reference())],
@@ -294,7 +295,13 @@ fn editable_drafts_keep_their_own_base_and_report_added_and_removed_ids() -> Tes
     let other = cms.create_draft("dev", "Independent", author)?;
     let edit = cms.save_draft(other.id, 0, &[DraftEdit::Pin(updated.reference())])?;
     let candidate = cms.submit_draft(edit.id, edit.edit_version)?;
-    cms.publish(edit.id, candidate.digest, author)?;
+    let head = cms.publish(edit.id, candidate.digest, author)?;
     assert_eq!(cms.semantic_diff(&query)?, before);
+    let pack_base = || store.read(|tx| Ok(cms.pack_snapshot(tx, query.to)?.base));
+    assert_eq!(pack_base()?, Some(base.release));
+    let frozen = cms.submit_draft(saved.id, saved.edit_version)?;
+    assert_eq!(pack_base()?, Some(head.release));
+    cms.publish(saved.id, frozen.digest, author)?;
+    assert_eq!(pack_base()?, Some(head.release));
     Ok(())
 }
