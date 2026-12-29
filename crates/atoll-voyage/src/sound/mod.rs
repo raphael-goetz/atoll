@@ -51,7 +51,7 @@ fn channel(part: Part) -> usize {
         Pipe => 4,
         BoxBell => 5,
         Flute => 6,
-        Whale => 7,
+        Whale | WhaleReply => 7,
         Reed | Waltz => 8,
         Kick | Rim | Brush => 9,
     }
@@ -170,7 +170,11 @@ impl Player {
         }
         score::play(bar, tick, |part, pitch, length, weight, pan| {
             let i = channel(part);
-            if self.faders.current[i] > 0.0 || MIX[self.faders.scene][i] > 0.0 {
+            // Let the last call trail off when surfacing instead of
+            // starting another long slide under the first waltz measure.
+            if MIX[self.faders.scene][i] > 0.0
+                || (self.faders.current[i] > 0.0 && !matches!(part, Part::Whale | Part::WhaleReply))
+            {
                 self.voices
                     .push(Voice::new(part, pitch, length, weight, pan));
             }

@@ -11,7 +11,7 @@ struct Channel {
 impl Channel {
     fn output(&mut self, input: f32, submerged: f32) -> f32 {
         // Closing the filter before the limiter also darkens the room tail.
-        self.low += (0.61 - 0.565 * submerged) * (input - self.low);
+        self.low += (0.61 - 0.544 * submerged) * (input - self.low);
         let sample = self.low - self.dc;
         self.dc += sample * 0.0026;
         limit(sample)

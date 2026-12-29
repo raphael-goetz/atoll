@@ -104,8 +104,16 @@ pub(super) fn play(bar: usize, tick: u8, mut note: impl FnMut(Part, u8, u8, f32,
     let home = bar % 8 == 7;
     let swell = if home { 0.85 } else { 1.0 };
     if tick == 0 {
+        // Tie shared upper voices across each pair of bars. On a common
+        // tone the strings change underneath one continuous pad oscillator.
+        let first = bar.is_multiple_of(2);
+        let neighbour = phrase(if first { bar + 1 } else { bar - 1 });
         for (pitch, pan) in [(low, -0.5), (middle, 0.3), (high, 0.55)] {
-            note(Pad, pitch, 52, swell, pan);
+            if !neighbour.0[1..].contains(&pitch) {
+                note(Pad, pitch, 52, swell, pan);
+            } else if first {
+                note(Pad, pitch, 100, swell, pan);
+            }
         }
         // Avoid doubling a sustained unison, especially in the inversions.
         if [low, middle, high].contains(&(root + 12)) {
@@ -114,8 +122,10 @@ pub(super) fn play(bar: usize, tick: u8, mut note: impl FnMut(Part, u8, u8, f32,
             note(Pad, root + 12, 51, 0.92, -0.15);
         }
         note(Bass, root, if home { 39 } else { 24 }, 1.0, 0.0);
-        if bar.is_multiple_of(4) {
-            note(Whale, root + 12, 92, 1.0, -0.4);
+        match bar % 4 {
+            0 => note(Whale, root + 12, 92, 1.0, -0.4),
+            2 => note(WhaleReply, root + 24, 76, 0.57, 0.48),
+            _ => {}
         }
     }
     if tick == 30 && !home {

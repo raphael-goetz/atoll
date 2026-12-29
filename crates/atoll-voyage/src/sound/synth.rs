@@ -12,6 +12,7 @@ pub(super) enum Part {
     BoxBell,
     Flute,
     Whale,
+    WhaleReply,
     Reed,
     Waltz,
     Kick,
@@ -114,7 +115,7 @@ impl Voice {
             Pipe => (0.061, 0.013, 0.049, 0.85),
             BoxBell => (0.078, 0.003, 0.14, 3.55),
             Flute => (0.076, 0.06, 0.087, 0.28),
-            Whale => (0.092, 0.97, 1.4, 0.08),
+            Whale | WhaleReply => (0.092, 0.97, 1.4, 0.08),
             Reed => (0.061, 0.04, 0.066, 0.55),
             Waltz => (0.085, 0.02, 0.074, 1.6),
             Kick => (0.14, 0.003, 0.07, 15.0),
@@ -156,9 +157,14 @@ impl Voice {
                 d *= 1.0 + 0.0035 * sine(t * 5.2) * smooth(t * 3.0)
                     - 0.012 * (1.0 - smooth(t * 17.0))
             }
-            Whale => {
-                d *= 0.75 + 0.26 * smooth(t * 0.6) - 0.15 * smooth((t - 2.3) * 0.55)
-                    + 0.007 * sine(t * 2.3)
+            Whale | WhaleReply => {
+                // A low call across the hull, then a smaller, falling answer.
+                let glide = if self.part == Whale {
+                    0.75 + 0.26 * smooth(t * 0.6) - 0.15 * smooth((t - 2.3) * 0.55)
+                } else {
+                    1.03 - 0.28 * smooth(t * 0.38) + 0.09 * smooth((t - 2.7) * 0.85)
+                };
+                d *= glide + 0.007 * sine(t * 2.3);
             }
             Kick => d *= 0.82 + 1.45 * (1.0 - smooth(t * 15.0)),
             _ => {}
@@ -190,7 +196,7 @@ impl Voice {
                 self.filter += 0.21 * (noise(&mut self.seed) - self.filter);
                 0.84 * sine(p) + 0.12 * sine(2.0 * p) + 0.043 * self.filter
             }
-            Whale => sine(p + 0.052 * sine(2.0 * p)),
+            Whale | WhaleReply => sine(p + 0.052 * sine(2.0 * p)) + 0.14 * sine(2.0 * p),
             Reed => {
                 let reeds = 0.46 * pulse(p, d, 0.43)
                     + 0.31 * pulse(step(&mut self.second, d * 1.005), d, 0.49)

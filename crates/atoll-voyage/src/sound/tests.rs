@@ -11,7 +11,10 @@ fn no_sustained_minor_seconds_even_when_layers_overlap() {
         let tick = (now % 48) as u8;
         held.retain(|&(_, _, end)| end > now);
         score::play(bar, tick, |part, pitch, length, _, _| {
-            if matches!(part, Part::Kick | Part::Rim | Part::Brush | Part::Whale) {
+            if matches!(
+                part,
+                Part::Kick | Part::Rim | Part::Brush | Part::Whale | Part::WhaleReply
+            ) {
                 return;
             }
             let end = now + usize::from(length);
