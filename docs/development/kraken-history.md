@@ -79,6 +79,10 @@ identity and its reserved key tombstoned.
 
 The corresponding Rust calls are `Kraken::rollback` and
 `Kraken::restore_entries`, followed by submission, review and publication.
+Submit a full `Kraken::rollback` or `Kraken::promote` draft before using
+`draft.diff`, `draft.entry` or `draft.preview`. Before submission the diff
+can be empty and a lookup can show an authored entry outside the transfer.
+The management operations submit these drafts when they create them.
 
 ## Gate a candidate
 
