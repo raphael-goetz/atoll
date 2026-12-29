@@ -433,6 +433,24 @@ enum LobbyStartup {
     Requested,
 }
 
+async fn lobby_plan(
+    registry: &Registry,
+    seed: &Seed,
+) -> Result<atoll_control::Reconciliation, ApiError> {
+    #[derive(serde::Deserialize)]
+    struct Projection {
+        plan: atoll_control::Reconciliation,
+    }
+    let view: Projection = seed::read(
+        registry,
+        &seed.context,
+        "group.scaling.plan",
+        json!({"network_id": seed.network_id, "group_id": seed.group_id}),
+    )
+    .await?;
+    Ok(view.plan)
+}
+
 /// Request the lobby once the local inventory is current. The controller
 /// can start a large group in stages, even when a full reconcile cannot.
 async fn reconcile_startup(
@@ -446,17 +464,7 @@ async fn reconcile_startup(
         // Only a prior failure needs the explicit startup retry. Automatic
         // scaling quarantines it. Wait for a feasible reconcile without
         // writing a succession of plans while the host is full.
-        #[derive(serde::Deserialize)]
-        struct Projection {
-            plan: atoll_control::Reconciliation,
-        }
-        let Projection { plan } = seed::read(
-            registry,
-            &seed.context,
-            "group.scaling.plan",
-            target.clone(),
-        )
-        .await?;
+        let plan = lobby_plan(registry, seed).await?;
         if plan.after.replicas < plan.target {
             return Ok(previous);
         }
@@ -642,7 +650,7 @@ async fn supervise(
                     lobby = LobbyStartup::Requested;
                 }
             }
-            if ready || seed.desired == 0 {
+            if ready || lobby_plan(registry, seed).await?.target == 0 {
                 status.announce()?;
                 announced = true;
             } else if list.iter().any(|i| {
