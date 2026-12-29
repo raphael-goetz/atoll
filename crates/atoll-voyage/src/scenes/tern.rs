@@ -6,7 +6,7 @@ mod lantern;
 use crate::{Input, Out, Scene, Side, Sound, world::sea::Sea};
 use atoll_tide::{
     Frame, Mood,
-    ease::{lerp, smooth, span},
+    ease::{lerp, smooth, span, wave},
 };
 
 const APPROVAL_SECONDS: f32 = 4.7;
@@ -40,6 +40,10 @@ struct View {
 }
 
 impl View {
+    fn beam_strength(&self) -> f32 {
+        (1. - self.pan) * (0.72 + 0.28 * wave(self.time - 0.7, 12.7))
+    }
+
     fn return_offset(&self) -> i32 {
         (self.width - self.home - 66).clamp(0, 17)
     }
@@ -77,7 +81,7 @@ impl Gallery {
 
     fn view(&self, input: &Input<'_>, w: i32, h: i32) -> View {
         let at = if input.calm { 0. } else { input.at };
-        let time = if input.calm { 0. } else { input.time };
+        let time = if input.calm { 4. } else { input.time };
         let story = self.story(input);
         // Move the foreground rail out of the way while the bird circles.
         // On wide cards the other settlements are already in view.

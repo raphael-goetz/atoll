@@ -92,7 +92,7 @@ fn beam(f: &mut Frame, v: &View) {
     let lens = Lens::new(v);
     let (lx, ly) = lens.center();
     let turn = wave(v.time + 2.45, 12.7) * 0.21 - 0.075;
-    let flash = (1. - v.pan) * (0.72 + 0.28 * wave(v.time - 0.7, 12.7));
+    let flash = v.beam_strength();
     let air = [
         INDIGO_4, INDIGO_6, INDIGO_8, VIOLET_4, PINK_3, PINK_5, RED_6, WOOD_5, ORANGE_3, GOLD_2,
         GOLD_3,
