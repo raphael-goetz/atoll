@@ -299,9 +299,10 @@ async fn add(
         .filter_map(|row| row["version"].as_u64())
         .max()
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "This type is not installed."))?;
+    // A placing item can have exactly the name of its furniture. The item
+    // is saved first, so reserve the parent key before trying any suffix.
     let base = super::entry_key(name);
-    let mut key = base.clone();
-    for number in 2..32 {
+    for key in child_keys(&base, &record.key) {
         let result = cms
             .write(
                 "draft.add",
@@ -316,10 +317,7 @@ async fn add(
             }
             Err(error)
                 if error.code == ErrorCode::Conflict
-                    && error.message.to_lowercase().contains("key") =>
-            {
-                key = format!("{base}_{number}");
-            }
+                    && error.message.to_lowercase().contains("key") => {}
             Err(error) => return Err(error),
         }
     }
@@ -329,9 +327,26 @@ async fn add(
     ))
 }
 
+fn child_keys<'a>(base: &'a str, parent: &'a str) -> impl Iterator<Item = String> + 'a {
+    std::iter::once(base.to_owned())
+        .chain((2..32).map(move |number| format!("{base}_{number}")))
+        .filter(move |key| key != parent)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_placing_item_leaves_the_name_of_its_piece_free() {
+        let keys = |parent| {
+            child_keys("studio:chair", parent)
+                .take(2)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys("studio:chair"), ["studio:chair_2", "studio:chair_3"]);
+        assert_eq!(keys("studio:chair_2"), ["studio:chair", "studio:chair_3"]);
+    }
 
     #[test]
     fn a_wish_becomes_the_real_thing_everywhere_and_nothing_else_changes() {
