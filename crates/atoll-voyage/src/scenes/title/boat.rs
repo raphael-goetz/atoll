@@ -1,7 +1,6 @@
 //! A little red skiff. The anchor is the centre of its waterline.
 use crate::{
-    art::dawn::{CUBE_BLUE_16, CUBE_RED_16},
-    folk::{Act, Person, person_small},
+    art::dawn::{CUBE_BLUE_12, CUBE_BLUE_16, CUBE_RED_12, CUBE_RED_16},
     world::blocks::{self, Look},
 };
 use atoll_tide::{Frame, GLOW, How, Ink, ease::wave, ink::*};
@@ -43,7 +42,7 @@ pub(super) fn draw(f: &mut Frame, t: f32, x: i32, y: i32) {
     let bow = x - half;
     let stern = x + half - s;
     wake(f, t, bow, stern, y, s);
-    sail(f, t, x + s, deck, s, roll);
+    sail(f, t, x + 8, deck, s, if small { roll / 2 } else { roll });
     crew(f, t, x, deck, s, roll / 2);
     for (row, bottom, swap) in [(rows[1], y, &SHADED), (rows[0], y - s, &SUNLIT)] {
         let look = Look {
@@ -99,58 +98,67 @@ fn crew(f: &mut Frame, t: f32, x: i32, deck: i32, s: i32, lean: i32) {
         .max((beat - 9.3).min(10.6 - beat))
         * 10.0)
         .clamp(0.0, 3.0) as usize;
-    if s == 4 {
-        let arm = if reach >= 2 {
-            Act::PointBack
-        } else {
-            Act::StandBack
-        };
-        let turn = if glance >= 2 {
-            Act::Look
-        } else {
-            Act::StandBack
-        };
-        person_small(f, &Person::nth(1), turn, t, x - 1, deck, true);
-        person_small(f, &Person::nth(0), arm, t, x - 9, deck - lean, true);
-        if arm == Act::PointBack {
-            f.rect(x - 14, deck - 5 - lean, 3, 1, RED_7);
-            f.rect(x - 16, deck - 6 - lean, 2, 1, GOLD_3);
-        }
-        return;
-    }
-
-    // Share the two close-up portraits with the reunion on the bluff.
-    let red = x - 17 + lean;
+    // The pair is closer than the islanders. Their profiles are the same
+    // drawings we see again on the bluff as they turn to wave.
+    let (red, blue, red_x, blue_x) = if s == 4 {
+        (&CUBE_RED_12, &CUBE_BLUE_12, x - 10 + lean, x + 3 + lean)
+    } else {
+        (&CUBE_RED_16, &CUBE_BLUE_16, x - 17 + lean, x + lean)
+    };
     let feet = deck + 1 - lean;
     let breath = usize::from(wave(t, 3.1) > 0.5);
     f.draw_with(
-        CUBE_BLUE_16.at(glance.max(breath)),
-        x + lean,
+        blue.at(glance.max(breath)),
+        blue_x,
         deck + 1,
         &How {
             flip: true,
             ..How::default()
         },
     );
-    let pose = if reach > 0 {
-        2
-    } else {
-        usize::from(wave(t, 2.7) > 0.4)
+    let pose = match reach {
+        4 => 3,
+        0 => usize::from(wave(t, 2.7) > 0.4),
+        _ => 2,
     };
-    f.draw(CUBE_RED_16.at(pose), red, feet);
+    f.draw(red.at(pose), red_x, feet);
+    // The pair blink in turn while studying the island in profile.
+    let step = s / 4;
+    let eye = 7 + 3 * step;
+    if glance == 3 && (4.72..4.85).contains(&beat) {
+        let u = blue_x - 1 - 2 * step;
+        f.rect(u, deck + 1 - eye, 2 * step, step, WOOD_5);
+        f.rect(u, deck + step - eye, 2 * step, 1, ORANGE_1);
+    }
+    if pose == 3 && (6.1..6.23).contains(&beat) {
+        let u = red_x - 2 - 2 * step;
+        f.rect(u, feet - eye, 2 * step, step, WOOD_3);
+        f.rect(u, feet + step - 1 - eye, 2 * step, 1, MAGENTA_1);
+    }
     if reach == 0 {
         return;
     }
     // A foreshortened sleeve opens in four square steps, clear of the bow.
-    let cuff = red - 5 - 2 * reach;
-    let hand = feet - 3 - 2 * reach;
-    f.rect(red - 6, feet - 6, 5, 5, RED_2);
-    f.rect(cuff, hand, 4, 4, RED_3);
-    f.rect(cuff, hand, 4, 2, RED_7);
-    f.rect(cuff + 3, hand + 2, reach + 1, reach, RED_4);
-    f.rect(cuff + 3, hand + 2, reach + 1, 1, RED_8);
-    f.rect(cuff - 3, hand - 1, 3, 3, WOOD_5);
-    f.rect(cuff - 5, hand - 1, 5, 1, GOLD_3);
+    let cuff = red_x - 5 - step * reach;
+    let hand = feet - 4 - step * reach;
+    f.rect(
+        red_x - 4 - step,
+        feet - 2 - 2 * step,
+        3 + step,
+        2 + 2 * step,
+        RED_2,
+    );
+    f.rect(cuff, hand, 2 + step, 2 + step, RED_3);
+    f.rect(cuff, hand, 2 + step, 2, RED_7);
+    f.rect(cuff + 1 + step, hand + 2, reach + 1, reach, RED_4);
+    f.rect(cuff + 1 + step, hand + 2, reach + 1, 1, RED_8);
+    if reach >= 3 && s == 8 {
+        f.rect(red_x - 8, feet - 8, 4, 5, RED_4);
+        f.rect(red_x - 8, feet - 8, 4, 1, RED_8);
+        f.rect(red_x - 6, feet - 6, 3, 2, RED_7);
+    }
+    f.rect(cuff - 1 - step, hand - 1, 1 + step, 1 + step, WOOD_5);
+    f.rect(cuff - 3 - step, hand - 1, 3 + step, 1, GOLD_3);
 }
 
 fn sail(f: &mut Frame, t: f32, mast: i32, deck: i32, s: i32, roll: i32) {
