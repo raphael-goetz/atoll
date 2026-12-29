@@ -4,8 +4,10 @@
 //!
 //! See `docs/development/content-editors.md` for what a new editor has to do.
 
+mod grid;
 pub(super) mod hologram;
 mod item;
+mod menu;
 pub(super) mod npc;
 
 use atoll_content::rich_text::Template;
@@ -47,13 +49,12 @@ pub(super) struct Kind {
     pub technical: &'static [&'static str],
 }
 
-pub(super) const KINDS: &[Kind] = &[item::KIND, npc::KIND, hologram::KIND];
+pub(super) const KINDS: &[Kind] = &[item::KIND, npc::KIND, hologram::KIND, menu::KIND];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
 #[cfg(test)]
 const WAITING: &[&str] = &[
     // The grids.
-    "atoll.menu",
     "atoll.kit",
     "atoll.reward",
     // The world.

@@ -25,6 +25,27 @@ pub(in crate::kraken) struct Start {
 }
 
 impl Start {
+    /// Only a new figure gets a click assigned here. Opening an existing
+    /// figure must never replace a conversation or an action.
+    pub(in crate::kraken) async fn opener(
+        cms: Cms,
+        schema: String,
+        name: String,
+        menu: String,
+    ) -> Option<Self> {
+        let data = Catalog::load(cms, false).await.ok()?;
+        let version = *data.versions.get(&schema)?.last()?;
+        Some(Self {
+            schema,
+            version,
+            key: new_key(&name, &data),
+            name,
+            original: None,
+            file: None,
+            needs: vec![("/on_click", json!({"kind":"open_menu","menu":menu}))],
+        })
+    }
+
     pub(in crate::kraken) fn fill(self, seed: Value, schema: &Value) -> (String, Value) {
         let copying = self.original.is_some();
         let seed = kinds::start_for(schema, &self.name).unwrap_or(seed);

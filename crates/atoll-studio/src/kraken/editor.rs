@@ -207,6 +207,10 @@ async fn load(
     if !history {
         let id = schema["id"].as_str().unwrap_or_default();
         families.extend(references::families(id).into_iter().map(str::to_owned));
+        if id == "atoll.menu" {
+            // These links point back to the menu. The figure owns the action.
+            families.extend(["atoll.npc".to_owned(), "atoll.hologram".to_owned()]);
+        }
     }
     let families = families.into_iter().collect::<Vec<_>>();
     let found = futures_util::future::try_join_all(
