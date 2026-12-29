@@ -83,7 +83,9 @@ fn lantern(f: &mut Frame, t: f32, reach: i32, tap: bool) {
 
 fn chest(f: &mut Frame, t: f32, reach: i32, tap: bool) {
     // The front lip shortens as the back of the lid swings into view.
-    let distance = (t + 5.0).rem_euclid(10.0) - 5.0;
+    // Leave the latch shut on the poster. The first unprompted
+    // opening peaks seven seconds in, then repeats every ten seconds.
+    let distance = (t + 8.0).rem_euclid(10.0) - 5.0;
     let step = if tap {
         3
     } else {
@@ -214,11 +216,13 @@ mod tests {
     fn chest_lights_on_tap_and_once_each_ten_seconds() {
         let mut frame = Frame::new(80, 76);
         for (t, tap, open) in [
-            (0., false, true),
+            (0., false, false),
             (5., false, false),
             (5., true, true),
             (5.6, false, false),
-            (10., false, true),
+            (7., false, true),
+            (10., false, false),
+            (17., false, true),
         ] {
             frame.clear(0);
             card(&mut frame, "chest", t, None, tap);
