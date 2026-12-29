@@ -412,7 +412,11 @@ fn inspect(
 ) {
     let root = &def.schema["json_schema"];
     let (schema, branches) = resolve(root, node, value);
-    if branches.is_some() && tag(schema) != value["kind"].as_str() {
+    // What a click does, for example, may stay empty.
+    let nothing = |one: &Value| one["type"] == "null";
+    let choices = node["anyOf"].as_array();
+    let empty = value.is_null() && choices.is_some_and(|all| all.iter().any(nothing));
+    if !empty && branches.is_some() && tag(schema) != value["kind"].as_str() {
         errors.insert(child(path, "kind"), "Choose one from the list.".into());
     }
     let error = match value {
