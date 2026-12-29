@@ -214,14 +214,22 @@ fn resolve<'a>(
                     .find(|branch| tag(branch) == value["kind"].as_str())
                     .unwrap_or(first);
             } else {
-                // A text span uses oneOf to require either text or a translation.
-                // The shared color and style properties live on the object itself.
-                if schema["properties"]["text"].is_object()
-                    && schema["properties"]["translate"].is_object()
-                {
+                // A text span and a HUD use alternatives to require at least
+                // one field. Their editable fields live on the object itself.
+                if schema["properties"].is_object() {
                     break;
                 }
-                schema = first;
+                // A HUD number can also name a value supplied by the game.
+                // Check an existing scalar against its own branch.
+                schema = choices
+                    .iter()
+                    .find(|branch| match branch["type"].as_str() {
+                        Some("string") => value.is_string(),
+                        Some("integer" | "number") => value.is_number(),
+                        Some("boolean") => value.is_boolean(),
+                        _ => false,
+                    })
+                    .unwrap_or(first);
             }
         } else {
             break;
@@ -1591,6 +1599,28 @@ pub(super) fn Node(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_hud_with_a_named_number_keeps_the_whole_form_and_checks_the_right_branch() {
+        let schema = atoll_kraken::builtin::BindingCatalog::default()
+            .schemas()
+            .into_iter()
+            .find(|s| s.id == "atoll.hud")
+            .unwrap()
+            .json_schema;
+        let def = Definition {
+            schema: json!({"json_schema":schema}),
+            ..Definition::default()
+        };
+        let mut payload =
+            json!({"width":182, "elements":[{"parts":[{"kind":"number","value":"coins"}]}]});
+        let root = &def.schema["json_schema"];
+        assert_eq!(resolve(root, root, &payload).0, root);
+        assert!(validate(&def, &payload).is_empty());
+        payload["width"] = json!(0);
+        assert!(validate(&def, &payload).contains_key("/width"));
+    }
 
     #[test]
     fn empty_additions_wait_while_other_edits_save_and_undo() {
