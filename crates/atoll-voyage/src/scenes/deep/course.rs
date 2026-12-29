@@ -254,24 +254,35 @@ pub(super) fn goal(view: &View, i: usize) -> Target {
     let gather = smooth(span(at - stagger - 0.01 * pen, 0.505, 0.546));
     let release = smooth(span(at - stagger - 0.011 * (1.0 - pen), 0.61, 0.649));
     let jitter = Point::new((phase + t * 1.7).cos(), (phase * 1.3 + t * 2.0).sin());
-    let mut aim = if release >= 1.0 {
-        spiral(view, SPIRAL[i])
-    } else {
-        let shape = Target {
-            p: hundreds(view, i),
-            depth: 0.72 + 0.15 * (phase * 1.31).sin(),
-        };
-        let one = Target {
-            p: single(view, STEM[i]),
-            depth: 0.53 + 0.18 * (phase * 1.31).sin(),
-        };
-        let mut digits = shape.mix(one, gather);
-        let turn = gather * (1.0 - gather);
-        digits.p.x += view.size.x * 0.35 * turn * (TAU * pen).sin();
-        digits.p.y -= view.size.y * 0.39 * turn * (TAU * pen).cos();
+    // Only the transition itself needs two paths. In particular a still
+    // number doesn't need either of the two splines for the currents.
+    let number = || Target {
+        p: hundreds(view, i),
+        depth: 0.72 + 0.15 * (phase * 1.31).sin(),
+    };
+    let stem = || Target {
+        p: single(view, STEM[i]),
+        depth: 0.53 + 0.18 * (phase * 1.31).sin(),
+    };
+    let mut aim = if write <= 0.0 {
         current(view, i)
-            .mix(digits, write)
-            .mix(spiral(view, SPIRAL[i]), release)
+    } else if write < 1.0 {
+        current(view, i).mix(number(), write)
+    } else if gather <= 0.0 {
+        number()
+    } else if gather < 1.0 {
+        let mut digits = number().mix(stem(), gather);
+        let turn = gather * (1.0 - gather);
+        let (sin, cos) = (TAU * pen).sin_cos();
+        digits.p.x += view.size.x * 0.35 * turn * sin;
+        digits.p.y -= view.size.y * 0.39 * turn * cos;
+        digits
+    } else if release <= 0.0 {
+        stem()
+    } else if release < 1.0 {
+        stem().mix(spiral(view, SPIRAL[i]), release)
+    } else {
+        spiral(view, SPIRAL[i])
     };
     aim.p = aim.p
         + jitter * (0.85 + 2.0 * (1.0 - write + release)) * (view.size.x / 230.0).clamp(0.45, 1.0);
