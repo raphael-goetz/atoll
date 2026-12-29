@@ -1,6 +1,8 @@
 # Packaging
 
-Release packaging for Atoll. `cargo xtask dist` builds the release binaries
+**Archive builds are blocked** pending the [game data review](../docs/launch-checklist.md#before-publishing-binaries).
+
+Once the inventory is approved, `cargo xtask dist` builds the release binaries
 for the host and writes the archive, its checksum, the license bundle and the
 manifest to `target/dist`. The [installation guide](../docs/guide/installation.md)
 explains how operators use each piece.

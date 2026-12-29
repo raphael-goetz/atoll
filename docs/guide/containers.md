@@ -1,9 +1,10 @@
 # Run Atoll in containers
 
-At the end, Atoll runs in a container on your Linux server and players can
-join. You need Docker with Compose, a Linux release archive with its `.sha256`
-file, and the source code of Atoll. There are no finished images to download
-yet, so you build one.
+The container examples require Docker with Compose on Linux, Atoll's source
+and a release archive with its `.sha256` file. **Archive builds are blocked**
+pending the [game data review](../launch-checklist.md#before-publishing-binaries).
+Use the [source quickstart](quickstart.md) for now. The steps below apply once
+archives are available.
 
 ## Start the network
 

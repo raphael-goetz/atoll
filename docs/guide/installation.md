@@ -2,8 +2,7 @@
 
 These steps install Atoll as a service that starts with your Linux server.
 You need systemd and permission to become `root`. Atoll is pre-alpha and
-there is no binary release yet. [Build an archive](#build-an-archive-from-source)
-first. Read the [known issues](../STATUS.md#known-issues-and-follow-ups)
+[archive builds](#build-an-archive-from-source) are blocked pending a rights review. Read the [known issues](../STATUS.md#known-issues-and-follow-ups)
 before opening the game to the internet.
 
 To try Atoll on your own computer first, follow the
@@ -48,6 +47,10 @@ more than that.
 shows the version.
 
 ## Build an archive from source
+
+**Archive builds are blocked** until the [game data review](../launch-checklist.md#before-publishing-binaries)
+is complete. To run locally now, use the [source quickstart](quickstart.md).
+The following steps apply once packaging is available.
 
 Install Git and [Rust with rustup](https://rustup.rs/). If you already have
 a clean Git checkout, run just the last command from its root.

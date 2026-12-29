@@ -1,8 +1,7 @@
 # Public launch checklist
 
-The owner approved publishing the pre-alpha source and accepted
-[ADR-0012](adr/0012-licensing.md) on 29 December 2026. A binary release
-has a separate checklist below.
+The [licensing decision](adr/0012-licensing.md) covers Atoll's own work.
+Review the pre-alpha source and any later binary release separately.
 
 ## In the source tree
 
@@ -46,6 +45,15 @@ has a separate checklist below.
   and [modeled costs](architecture/costs.md) distinct from community use.
 
 ## Before publishing binaries
+
+**Packaging is blocked.** `cargo xtask dist` refuses to make archives while
+the [inventory](../packaging/assets.toml) lists unapproved game data.
+
+- [ ] Resolve the [rights review](../vendor/pumpkin/assets/NOTICE.md) for
+  converted Minecraft structures, language files, generated tables, conventional
+  tags and Bedrock data. Record permission and attribution for each source or
+  exclude it. Update the inventory and the tests for the open reviews together.
+  Verify that unapproved inputs still stop packaging.
 
 - [ ] Review [known issues](STATUS.md#known-issues-and-follow-ups), including
   the outstanding [AI-044 release checks](requirements/ai.md#providers-cost-and-evaluation).

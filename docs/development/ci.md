@@ -155,6 +155,10 @@ can count shared pages twice.
 
 ## Build a release archive
 
+**Currently blocked.** The [game data review](../launch-checklist.md#before-publishing-binaries)
+is open. The inventory check stops `cargo xtask dist` before it builds Studio or
+writes any archives. The procedure below applies after approval.
+
 From the repository root, run
 
 ```sh
