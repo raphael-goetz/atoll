@@ -504,11 +504,29 @@ fn a_repeated_key_writes_nothing() {
 }
 
 #[test]
+fn replying_does_not_acknowledge_a_racing_question() {
+    let net = Net::new();
+    let owner = staff();
+    let id = net.send(key(), "Question", 0).unwrap().ticket;
+    net.step(id, owner, Step::Claim, 1).unwrap();
+    net.store
+        .write(|tx| Ok(support::fetched(tx, net.network, id, 1)?))
+        .unwrap();
+    net.send(key(), "Update", 3).unwrap();
+    net.reply(id, owner, key(), "Answer", 4).unwrap();
+    assert_eq!(net.thread(id).messages[1].delivery, Delivery::Queued);
+    assert_eq!(net.ticket(id).staff_delivered, 1);
+}
+
+#[test]
 fn delivery_survives_a_restart_on_either_side_of_the_acknowledgement() {
     let mut net = Net::new();
     let owner = staff();
     let id = net.send(key(), "Help", 0).unwrap().ticket;
     net.step(id, owner, Step::Claim, 1).unwrap();
+    net.store
+        .write(|tx| Ok(support::fetched(tx, net.network, id, 1)?))
+        .unwrap();
     for (seconds, body) in [(2, "one"), (3, "two")] {
         net.reply(id, owner, key(), body, seconds).unwrap();
     }
@@ -550,7 +568,7 @@ fn delivery_survives_a_restart_on_either_side_of_the_acknowledgement() {
     assert_eq!(net.bodies(id), ["Help", "one", "two"]);
     let states = |net: &Net| net.thread(id).messages.into_iter().map(|m| m.delivery);
     use Delivery::{Delivered, Queued, Read};
-    // A reply implies that staff fetched the question.
+    // Staff fetched the original question before answering.
     assert!(states(&net).eq([Delivered, Delivered, Delivered]));
     net.send(key(), "Thanks", 10).unwrap();
     assert!(states(&net).eq([Delivered, Read, Read, Queued]));

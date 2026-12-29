@@ -1136,8 +1136,6 @@ pub fn reply(
     ticket.waiting_since = None;
     ticket.first_reply_at = ticket.first_reply_at.or(Some(now));
     ticket.unanswered = 0;
-    // Someone who answers has fetched the question.
-    ticket.staff_delivered = ticket.last;
     let message = Message {
         at: now,
         from: Author::Staff(account),
