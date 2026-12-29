@@ -14,7 +14,6 @@ use atoll_tide::{Frame, How, Ink, Sprite, ink::*};
 
 use costume::Extra;
 pub use costume::Person;
-use motion::Limb;
 
 /// A looping action. Pass a fixed time for a still.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -258,13 +257,26 @@ mod tests {
     #[test]
     fn grounded_poses_do_not_sink_below_the_floor() {
         let mut f = Frame::new(96, 64);
-        for draw in [person, person_small, person_big] {
+        for (size, draw) in [person, person_small, person_big].into_iter().enumerate() {
             for n in 0..12 {
-                for act in [Act::Stand, Act::SitBack, Act::Sleep, Act::Land] {
+                for act in [
+                    Act::Stand,
+                    Act::Sit,
+                    Act::SitBack,
+                    Act::SitWaveBack,
+                    Act::Sleep,
+                    Act::Land,
+                ] {
                     f.clear(0);
                     draw(&mut f, &Person::nth(n), act, 0., 48, 56, false);
-                    assert!(f.row(55).iter().any(|&v| v != 0), "{act:?}, {n}");
-                    assert!(f.row(56).iter().all(|&v| v == 0), "{act:?}, {n}");
+                    assert!(
+                        f.row(55).iter().any(|&v| v != 0),
+                        "scale {size}, {act:?}, {n}"
+                    );
+                    assert!(
+                        (56..64).all(|y| f.row(y).iter().all(|&v| v == 0)),
+                        "scale {size}, {act:?}, {n}"
+                    );
                 }
             }
         }
