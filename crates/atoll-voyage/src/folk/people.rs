@@ -14,7 +14,6 @@ use atoll_tide::{Frame, How, Ink, Sprite, ink::*};
 
 use costume::Extra;
 pub use costume::Person;
-use motion::Limb;
 
 /// A looping action. Pass a fixed time for a still.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
