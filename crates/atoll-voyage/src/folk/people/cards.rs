@@ -157,6 +157,19 @@ impl Actor<'_> {
         self.rect(x - 4, y + 2, 10, 1, STONE_2);
     }
 
+    // A leather sole and a little reflected light keep the boots legible
+    // against the dark section backgrounds, even at their native scale.
+    fn edge_boot(&mut self, side: i32, (x, y): Point) {
+        self.boot_to(side, (x, y));
+        if side > 0 {
+            self.line((8, 12), (x + 3, y - 2), self.who.pants[2]);
+        }
+        self.rect(x - 4, y - 2, 2, 4, WOOD_2);
+        self.rect(x - 4, y + 2, 10, 1, WOOD_2);
+        self.rect(x + 2, y, 4, 1, WOOD_5);
+        self.rect(x - 3, y - 2, 3, 1, WOOD_4);
+    }
+
     fn spark(&mut self, x: i32, y: i32, c: Ink) {
         self.rect(x - 2, y, 5, 1, c | GLOW);
         self.rect(x, y - 2, 1, 5, c | GLOW);

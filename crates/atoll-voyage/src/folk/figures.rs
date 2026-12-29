@@ -109,4 +109,41 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn section_figures_keep_their_silhouettes_and_ledge() {
+        for name in [
+            "runner-red",
+            "painter",
+            "helper",
+            "tern-perch",
+            "chest",
+            "cat",
+        ] {
+            let (w, h) = figure_size(name).unwrap();
+            let mut f = Frame::new(w, h);
+            for tap in [false, true] {
+                for tick in 0..192 {
+                    let time = tick as f32 / 12.;
+                    let look = [None, Some((0, h)), Some((w, 0))][tick % 3];
+                    figure(&mut f, name, time, look, tap);
+                    let top = f.row(0).iter().any(|&v| v != 0);
+                    let side = (0..h).any(|y| f.get(0, y) != 0 || f.get(w - 1, y) != 0);
+                    assert!(
+                        !top && !side,
+                        "{name} at {time}, tapped {tap}: top {top}, side {side}"
+                    );
+                    if name == "runner-red" && tap {
+                        // Both feet leave the ground in the flight phase.
+                        continue;
+                    }
+                    let row = if name == "cat" { 39 } else { h - 1 };
+                    assert!(
+                        f.row(row).iter().any(|&v| v != 0),
+                        "{name} at {time}, tapped {tap}"
+                    );
+                }
+            }
+        }
+    }
 }

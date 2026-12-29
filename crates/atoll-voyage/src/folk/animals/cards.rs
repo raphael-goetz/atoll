@@ -45,7 +45,8 @@ pub(super) fn tabby(frame: &mut Frame, time: f32, look: Option<(i32, i32)>, tap:
     frame.rect(46, 28, 7, 5, ink::SKY_8);
     // The chin rises a beat after the shoulders.
     let y = if tap {
-        0
+        // Leave one clear row above the two startled, upright ears.
+        1
     } else {
         2 - tick(time - 0.18, 1., 2) as i32
     };
@@ -74,9 +75,9 @@ pub(super) fn tabby(frame: &mut Frame, time: f32, look: Option<(i32, i32)>, tap:
     frame.rect(bell, 33, 3, 2, ink::GOLD_3);
     frame.rect(bell + 3, 36, 1, 3, ink::ORANGE_1);
     if tap {
-        frame.rect(69, 31, 5, 3, ink::RED_3);
-        frame.rect(70, 31, 3, 3, ink::PINK_7);
-        frame.rect(70, 33, 3, 1, ink::PINK_10);
+        frame.rect(69, y + 31, 5, 3, ink::RED_3);
+        frame.rect(70, y + 31, 3, 3, ink::PINK_7);
+        frame.rect(70, y + 33, 3, 1, ink::PINK_10);
         let v = [5, 4, 3, 2, 2, 3, 4, 5][tick(time, 9., 8)];
         let pink = ink::PINK_7 | GLOW;
         frame.rect(28, v, 4, 2, pink);
