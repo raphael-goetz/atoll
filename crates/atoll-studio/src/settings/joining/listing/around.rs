@@ -121,10 +121,25 @@ impl Server {
     }
 }
 
-/// A group with a map of the library is replaced for each release. `None` if
-/// this account may not read the maps. The catalog lists the operation for
-/// everybody who reads the network, and only the call tells.
-async fn has_map(
+/// Whether servers with a map of the library start anew for a release. A lobby
+/// goes on in play with the map release that its template names. With a channel
+/// a new server may get another one than those that run, and `None` says that
+/// this page can't tell.
+fn restarts_for_map(kind: Option<&str>, template: &Value) -> Option<bool> {
+    if kind != Some("lobby") {
+        return Some(true);
+    }
+    template["sources"]
+        .as_array()?
+        .iter()
+        .all(|source| source["selector"]["release"].is_string())
+        .then_some(false)
+}
+
+/// Whether a map keeps these servers from taking a release in play. `None`
+/// also if this account may not read the maps. The catalog lists the operation
+/// for everybody who reads the network, and only the call tells.
+async fn starts_anew(
     client: &Client,
     network: NetworkId,
     group: &Group,
@@ -137,7 +152,7 @@ async fn has_map(
         "network_id":network,"template_id":group.template_id,"revision":group.revision
     });
     match read::<Value>(client, MAPS, &input).await {
-        Ok(_) => Ok(Some(true)),
+        Ok(template) => Ok(restarts_for_map(group.kind.as_deref(), &template)),
         Err(error) if error.code == ErrorCode::NotFound => Ok(Some(false)),
         Err(error) if error.code == ErrorCode::Forbidden => Ok(None),
         Err(error) => Err(error),
@@ -268,12 +283,12 @@ pub(super) async fn load(
             .release
             .as_deref()
             .is_some_and(|release| running.all(|server| server.updates_live(release)));
-        let map = if live {
-            has_map(client, network, group, &can).await?
+        let anew = if live {
+            starts_anew(client, network, group, &can).await?
         } else {
             Some(true)
         };
-        match map {
+        match anew {
             Some(true) => around.restarts.push(name),
             Some(false) => {}
             None => around.unknown = true,
@@ -316,5 +331,26 @@ impl Around {
             );
         }
         lines
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// See "Which changes are live" in docs/architecture/content-delivery.md.
+    #[test]
+    fn only_a_lobby_goes_on_with_the_map_that_its_template_names() {
+        let source = |selector: Value| json!({"map":"map_1","selector":selector});
+        let fixed = json!({"sources":[source(json!({"release":"mrl_1"}))]});
+        let channel = json!({"sources":[
+            source(json!({"release":"mrl_1"})), source(json!({"channel":"live"}))
+        ]});
+        assert_eq!(restarts_for_map(Some("lobby"), &fixed), Some(false));
+        assert_eq!(restarts_for_map(Some("lobby"), &channel), None);
+        assert_eq!(restarts_for_map(Some("lobby"), &json!({})), None);
+        for kind in [Some("dev"), Some("build"), None] {
+            assert_eq!(restarts_for_map(kind, &fixed), Some(true), "{kind:?}");
+        }
     }
 }
