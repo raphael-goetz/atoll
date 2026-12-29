@@ -206,6 +206,53 @@ async fn the_account_menu_changes_the_password_and_keeps_this_session() {
 }
 
 #[tokio::test]
+async fn home_stays_connected_after_an_own_password_change() {
+    let (_tmp, store, owner, server, base, _, network) = team().await;
+    // Without the right to read the history, Home lists what its stream brings.
+    let keeper = json!({"name":"keeper","capabilities":["network.read","network.write"]});
+    change(&owner, "role.create", keeper).await;
+    member(&owner, &store, &base, network, "keeper").await;
+    let first = secret();
+    let auth = Authenticator::new(store.clone());
+    auth.reset_password("keeper", &first).unwrap();
+    let keeper = session(&store, &base, "keeper", &first);
+    let groups = json!({"network_id":network});
+    let groups = crate::control::list::<Value>(&owner, "group.list", groups).await;
+    let template = groups.unwrap()[0]["template_id"].clone();
+    let add = async |name: &str| {
+        let input = json!({
+            "network_id":network,"name":name,"environment":"preview","kind":"lobby",
+            "template_id":template,"revision":1,"policy":{"fixed":{"replicas":0}}
+        });
+        let owner = owner.clone().with_scope(Scope::Network(network));
+        change(&owner, "group.create", input).await;
+    };
+    let lines = |html: &str| html.matches("Someone added a server").count();
+    let mut dom = mount(&keeper, &format!("/overview?network={network}"));
+    add("before").await;
+    settle(&mut dom, "a change before", |html| lines(html) == 1).await;
+    interact(&mut dom, "studio-account-trigger", None);
+    interact(&mut dom, "studio-change-password", None);
+    interact(&mut dom, "password-old", Some(&first));
+    interact(&mut dom, "password-new", Some(&secret()));
+    submit(&mut dom);
+    // The host ends what was opened with the session before.
+    let connected = |html: &str| assert!(!html.contains("No connection"), "{html}");
+    settle(&mut dom, "the confirmation", |html| {
+        connected(html);
+        html.contains("Your password has changed.")
+    })
+    .await;
+    add("after").await;
+    settle(&mut dom, "a change after", |html| {
+        connected(html);
+        lines(html) == 2
+    })
+    .await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn a_new_password_is_made_reviewed_and_handed_over() {
     let (_tmp, store, owner, server, base, wire, network) = team().await;
     let (lena, first) = invited(&owner, &store, &base, "lena").await;
