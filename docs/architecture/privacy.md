@@ -152,6 +152,15 @@ the final acknowledgement. The job result,
 structured reason, exception records and backup-expiry schedule commit
 with the deletion. A failed commit leaves the previous state intact.
 
+Erasing a staff account removes its ID from temporary passwords it issued.
+Those passwords keep their deadlines. The same erasure clears the staff
+member's attribution on moderation annotations and reviews, even when a
+restored copy predates their player profile.
+
+An upgrade does not repeat completed erasures. Earlier versions could leave
+an issuer ID until the password changed, or staff attribution after a restore
+until the annotation expired.
+
 ### Erasures across a restore
 
 The [backup repository](../../crates/atoll-store/src/backup/erasures.rs)
