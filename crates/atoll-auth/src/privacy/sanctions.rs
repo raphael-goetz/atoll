@@ -1,5 +1,9 @@
 //! Map moderation's decision lifecycle to the installation's review queue.
+//! The sanction owns both ban-code indexes. Never export the nonce or hash.
+//! Erasure revokes the code even if the sanction must stay in force. Sweep
+//! unused and used codes after expiry or the one-day read-only lift receipt.
 
+use atoll_moderation::appeals::web;
 use atoll_moderation::privacy::{self as owner, Key, Protection};
 use atoll_ops::privacy::Grounds;
 use atoll_types::ApiError;
@@ -118,11 +122,15 @@ pub(super) fn source() -> Source {
             Ok(())
         },
         preview: |tx, limits| {
-            owner::preview(tx, limits.now, limits.cutoff(limits.policy.audit)?, |key| {
-                protection(limits, key)
-            })
+            let codes = web::preview(tx, limits.now)?;
+            let sanctions =
+                owner::preview(tx, limits.now, limits.cutoff(limits.policy.audit)?, |key| {
+                    protection(limits, key)
+                })?;
+            Ok(codes + sanctions)
         },
         retain: |tx, limits| {
+            let codes = web::retain(tx, limits.now)?;
             let removed =
                 owner::retain(tx, limits.now, limits.cutoff(limits.policy.audit)?, |key| {
                     protection(limits, key)
@@ -131,7 +139,7 @@ pub(super) fn source() -> Source {
                 limits.complete(tx, NAME, key)?;
                 limits.complete(tx, NAME, &enforcement(*key))?;
             }
-            Ok(removed.len())
+            Ok(codes + removed.len())
         },
     }
 }
