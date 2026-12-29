@@ -2,6 +2,7 @@
 //! but built from the ground up. All coordinates refer to whole canvas pixels.
 
 mod effects;
+mod portal;
 pub use effects::{break_block, place, shadow};
 
 use crate::art::blocks::{CLOSE, FAR, MIDDLE};
@@ -169,10 +170,6 @@ fn visit(rows: &[&str], x: i32, y: i32, size: i32, shown: usize, mut paint: impl
             break;
         }
         let top = y.saturating_sub((row as i32 + 1).saturating_mul(size));
-        // A lantern above the crop can still cast light into the picture.
-        if top <= -3 * size {
-            break;
-        }
         let cells = prefix(line.as_bytes(), left);
         let above = rows
             .len()
@@ -224,15 +221,18 @@ pub fn build(frame: &mut Frame, rows: &[&str], x: i32, y: i32, size: i32, look: 
     };
     visit(rows, x, y, size, look.shown, |mut cell| {
         let Cell { x, y, col, row, .. } = cell;
-        if x <= -size || x >= frame.w() || y <= -size || y >= frame.h() {
-            return;
+        if x > -size && x < frame.w() && y > -size && y < frame.h() {
+            if cell.code == b'g' && solid(cell.above) {
+                cell.code = b'd';
+            }
+            let sprite = tiles.at(picture(cell.code, col, row, look));
+            frame.draw_with(sprite, x + size / 2, y + size - 1, &how);
+            edges(frame, cell, size, look);
         }
-        if cell.code == b'g' && solid(cell.above) {
-            cell.code = b'd';
+        // The corner identifying a portal can lie outside the visible crop.
+        if cell.code == b'P' {
+            portal::current(frame, rows, cell, size, look);
         }
-        let sprite = tiles.at(picture(cell.code, col, row, look));
-        frame.draw_with(sprite, x + size / 2, y + size - 1, &how);
-        edges(frame, cell, size, look);
     });
 }
 
@@ -338,3 +338,6 @@ pub fn cast_with(frame: &mut Frame, rows: &[&str], x: i32, y: i32, size: i32, lo
         );
     });
 }
+
+#[cfg(test)]
+mod tests;
