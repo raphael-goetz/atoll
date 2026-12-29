@@ -24,7 +24,7 @@ pub(super) struct View {
 impl View {
     pub(super) fn new(w: i32, h: i32, input: &Input<'_>, game: Game, follow: f32) -> Self {
         let travel = (200 - w / 2).clamp(0, 125) as f32;
-        let pan = follow.clamp(-travel, travel).round() as i32;
+        let pan = (follow.abs() - 5.).max(0.).min(travel).round() as i32 * follow.signum() as i32;
         let mut floor = (h * 63 / 100).max(54);
         if game == Game::Parkour {
             // Track the leading runner up the stairway in shallow frames.
@@ -60,16 +60,18 @@ impl Arena {
         let v = View::new(f.w(), f.h(), input, self.play.game, self.follow);
         self.sky(f, &v);
         grounds::stage(f, &v, self);
-        signage::score(f, &v, self);
         players::draw(f, &v, self);
+        signage::score(f, &v, self);
     }
 
     fn sky(&self, f: &mut Frame, v: &View) {
         f.clear(BLUE_3);
         sky::gradient(f, v.water, sky::NIGHT);
         sky::stars(f, v.water, sky::NIGHT, v.clock);
-        let moon_x = if f.w() < 220 {
-            f.w() - 19
+        let moon_x = if f.w() < 264 && self.play.game == Game::Parkour {
+            f.w() / 5
+        } else if f.w() < 264 {
+            f.w() - (f.w() / 7).max(17)
         } else {
             f.w() * 7 / 10
         } - v.pan / 24;
@@ -86,6 +88,13 @@ impl Arena {
             let x = center + i * stride + drift;
             let size = usize::from(large && i != 0 && i != 1);
             sky::cloud(f, x, bank + 1, size, sky::NIGHT, i % 2 == 0);
+        }
+        let line = v.floor + 7;
+        f.rect(0, line, f.w(), v.water - line, INDIGO_12);
+        for y in line - 3..line + 2 {
+            for x in ((y & 1)..f.w()).step_by(2) {
+                f.set(x, y, if y < line { INDIGO_12 } else { INDIGO_9 });
+            }
         }
         headlands(f, v);
         self.sea.draw(f, v.water, sky::NIGHT, v.clock);

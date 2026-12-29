@@ -17,7 +17,8 @@ pub(super) fn score(f: &mut Frame, v: &View, arena: &Arena) {
     let m = &arena.play;
     let x = v.mid;
     let large = f.w() >= 264 && f.h() >= 145;
-    let bottom = m.game == Game::Parkour && !large;
+    let bottom = (m.game == Game::Parkour && !large)
+        || (m.game == Game::Capture && (100..134).contains(&f.h()));
     let top = if bottom {
         f.h() - 21
     } else if large {
@@ -30,12 +31,28 @@ pub(super) fn score(f: &mut Frame, v: &View, arena: &Arena) {
     } else {
         teams(f, x, top, large, m);
     }
-    let y = if bottom { top - 15 } else { top + 18 };
+    let y = if bottom && m.game == Game::Capture {
+        5
+    } else if bottom {
+        top - 15
+    } else {
+        top + 18
+    };
     if arena.update > 0 {
         let t = f32::from(UPDATE - arena.update);
         let width =
             (ease::out_back(t / 18.) * ease::smooth(f32::from(arena.update) / 16.) * 28.) as i32;
-        scroll(f, x, y, width, "Updated");
+        scroll(
+            f,
+            x,
+            y,
+            width,
+            if arena.trial.is_some() {
+                "Updating"
+            } else {
+                "Updated"
+            },
+        );
     } else if m.stop > 0 && m.game != Game::Parkour {
         let text = match m.winner.map(team) {
             Some(0) => "Red wins",
@@ -91,6 +108,11 @@ fn teams(f: &mut Frame, x: i32, y: i32, large: bool, m: &Match) {
             }
         }
         if flap <= 2 {
+            if large {
+                // Preserve both block edges but keep the mortar from
+                // showing through the open counter of a score digit.
+                f.rect(left + 3, top + 2, width - 6, h - 5, colors[2]);
+            }
             let font = if large { Font::Big } else { Font::Small };
             digits(f, cx, y + (15 - font.height()) / 2, m.score[side], font);
         }
@@ -123,7 +145,7 @@ fn plate(f: &mut Frame, left: i32, y: i32, w: i32) {
 fn race(f: &mut Frame, x: i32, y: i32, large: bool, m: &Match) {
     let half = if large { 56 } else { 40 };
     plate(f, x - half, y, 32);
-    digits(f, x - half + 7, y + 5, m.rule, Font::Small);
+    digits(f, x - half + 6, y + 5, m.rule, Font::Small);
     letter(
         f,
         x - half + 20,
