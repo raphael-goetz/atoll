@@ -231,8 +231,13 @@ pub(in crate::kraken::editor) fn fresh(document: &Value, words: &str) -> Value {
     json!({"translations":translations,"packaged":words})
 }
 
+// A HUD text can have just a default, with no translations map yet.
+fn localized(value: &Value) -> bool {
+    value["translations"].is_object() || (value["kind"] == "text" && value["packaged"].is_string())
+}
+
 fn each_text(value: &Value, visit: &mut dyn FnMut(&Value)) {
-    if value["translations"].is_object() {
+    if localized(value) {
         visit(value);
     } else if let Some(fields) = value.as_object() {
         fields.values().for_each(|field| each_text(field, visit));
@@ -242,7 +247,7 @@ fn each_text(value: &Value, visit: &mut dyn FnMut(&Value)) {
 }
 
 fn change_texts(value: &mut Value, change: &dyn Fn(&mut Value)) {
-    if value["translations"].is_object() {
+    if localized(value) {
         change(value);
     } else if let Some(fields) = value.as_object_mut() {
         fields
@@ -448,7 +453,9 @@ pub(in crate::kraken::editor) fn TextBox(
     // Somebody wrote two different texts. Show both and merge nothing.
     let apart = !code.is_empty()
         && packaged != words
-        && (document["locales"]["network_default"] == code.as_str() || !many);
+        && (document["locales"]["network_default"] == code.as_str()
+            || !many
+            || !document["locales"].is_object());
     let id = form.id(&path);
     let mut active = use_signal(|| false);
     let mut other = use_signal(|| None::<String>);
@@ -623,14 +630,16 @@ pub(in crate::kraken::editor) fn Languages(form: Form) -> Element {
                                     on_press:{ let code=code.clone(); move |_| remove_language(&mut body.write(),&code) } }
                             }
                         }
-                        if !required.contains(code) {
+                        if document["locales"].is_object() && !required.contains(code) {
                             // An entry from elsewhere can allow gaps. Keep that visible.
                             p { class:"ui-field-help", "Texts can be missing in {language_name(code)}." }
                         }
                     }
-                    Select { id:form.id("/locales/network_default"), label:"Players with another language read", value:first.clone(),
-                        options:codes.iter().map(|code|Choice::new(code,language_name(code))).collect::<Vec<_>>(),
-                        on_select:move |code:String| body.write().set("/locales/network_default",Value::String(code)) }
+                    if document["locales"].is_object() {
+                        Select { id:form.id("/locales/network_default"), label:"Players with another language read", value:first.clone(),
+                            options:codes.iter().map(|code|Choice::new(code,language_name(code))).collect::<Vec<_>>(),
+                            on_select:move |code:String| body.write().set("/locales/network_default",Value::String(code)) }
+                    }
                     for (from,to) in &links {
                         div { class:"ui-row ce-between", key:"{from}",
                             span { "{language_name(from)} reads {language_name(to.as_str().unwrap_or_default())}" }
@@ -668,6 +677,26 @@ mod tests {
         json!({"locales":{"network_default":"en","required":["en"]},
             "name":{"translations":{"en":"Guide"},"packaged":"Guide"},
             "lines":[{"translations":{"en":"Hi"},"packaged":"Hello"}]})
+    }
+
+    #[test]
+    fn translating_a_hud_does_not_add_a_network_language_policy() {
+        let hud = json!({"elements":[{"parts":[{"kind":"text","packaged":"Start"}]}]});
+        let mut body = Body::new(hud.clone());
+        add_language(&mut body, "en");
+        add_language(&mut body, "de");
+        say(&mut body, "/elements/0/parts/0", "de", "Los");
+        assert_eq!(
+            body.payload["elements"][0]["parts"][0],
+            json!({
+                "kind":"text","packaged":"Start","translations":{"en":"Start","de":"Los"}
+            })
+        );
+        assert!(body.payload.get("locales").is_none());
+        body.step(false);
+        body.step(false);
+        body.step(false);
+        assert_eq!(body.payload, hud);
     }
 
     #[test]
