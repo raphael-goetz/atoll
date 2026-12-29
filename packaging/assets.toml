@@ -193,6 +193,7 @@ patterns = [
     "design/banner.md", "design/tokens.json", "design/tokens.css", "design/specimen.html", "docs/api/openapi.json",
     "docs/architecture/benchmarks/*.jsonl", "docs/architecture/benchmarks/*.json",
     "crates/atoll-ui/tests/snapshots/*.html", "crates/atoll-content/tests/schemas.json",
+    "crates/atoll-voyage/tests/reader/index.html", "crates/atoll-voyage/tests/reader/search.json",
     "crates/atoll-import/tests/fixtures/versions.json", "crates/atoll-pack/tests/fixtures/compiler.json",
 ]
 provenance = "Atoll platform, build configuration, documentation, tests, generated schemas and design tokens"
