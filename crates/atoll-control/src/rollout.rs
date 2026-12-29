@@ -1477,6 +1477,15 @@ impl BeginRollout {
             rollout.status = RolloutStatus::Completed;
             group_mut(&mut s, self.group_id)?.revision = self.revision;
             queues = arena::activate(&mut s, &env, self.group_id, &mut effects)?;
+            effects.impact.recovery.push(format!(
+                "Plan group.rollout.begin to return to revision {}",
+                group.revision
+            ));
+        } else {
+            effects
+                .impact
+                .recovery
+                .push("Plan group.rollout.rollback to return to the previous revision".into());
         }
         let mut unfollowed = None;
         let output = {
@@ -1516,9 +1525,6 @@ impl BeginRollout {
         {
             impact.warnings.push("Starting this rollout ends the previous checkpoint rollback, even if this rollout fails".into());
         }
-        impact
-            .recovery
-            .push("Plan group.rollout.rollback to return to the previous revision".into());
         let mut prepared = s.prepare_group(output, impact);
         prepared.queues = queues;
         Ok(prepared)

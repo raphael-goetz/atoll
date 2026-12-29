@@ -229,6 +229,34 @@ async fn minimum_local_budget_keeps_two_games_running_through_a_lobby_release() 
 }
 
 #[tokio::test]
+async fn a_sleeping_group_can_follow_its_recovery_advice() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 0).await;
+    let op = host.operator();
+    let to = publish(&host, &f.template, b"revision2").await;
+    let input = begin(&f.group, 1, to, settings(1, 1));
+    let plan = op.plan(BEGIN, &input).await;
+    assert!(
+        plan.impact
+            .recovery
+            .iter()
+            .any(|hint| hint.contains(BEGIN) && hint.contains("revision 1"))
+    );
+    assert!(
+        !plan
+            .impact
+            .recovery
+            .iter()
+            .any(|hint| hint.contains(ROLLBACK))
+    );
+    let updated = op.apply(BEGIN, input, &plan).await.unwrap();
+    assert_eq!(updated["rollout"]["status"], "completed");
+    op.plan(BEGIN, &begin(&f.group, to, 1, settings(1, 1)))
+        .await;
+}
+
+#[tokio::test]
 async fn three_lobbies_upgrade_canary_first_without_losing_ready_capacity() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
