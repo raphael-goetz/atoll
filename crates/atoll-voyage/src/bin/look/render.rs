@@ -141,7 +141,9 @@ pub(crate) fn preview(args: &[String]) -> Result<()> {
     sheet.save(&options, false)
 }
 fn side_for(name: &str, w: i32, h: i32) -> Side {
-    if h > w || matches!(name, "arena" | "workshop" | "map" | "dawn") {
+    if name == "blocks" || super::args::FRAMES.iter().any(|&(_, size)| size == (w, h)) {
+        Side::Middle
+    } else if h > w || matches!(name, "arena" | "workshop" | "map" | "dawn") {
         Side::Top
     } else {
         Side::Left
