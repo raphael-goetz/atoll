@@ -288,6 +288,26 @@ fn a_pasted_scene_turns_and_mirrors_with_its_contents() -> Result {
 }
 
 #[test]
+fn a_display_on_a_block_face_stays_in_the_paste_mask() -> Result {
+    let mut source = Grid::default();
+    source.add(display(1, [-1.0, 60.0, -2.0], 0.0));
+    let clip = copied(&source, [-1, 60, -2])?;
+    for by in Transform::all() {
+        for dest in [[64, 60, 64], [-64, 60, -64]] {
+            let mut out = Grid::default();
+            let mut edit = plan(scene_box(), paste(&clip, dest, by));
+            let block = Selection::new(dest, dest);
+            edit.mask = Mask::Inside(block);
+            run(&mut out, &edit)?;
+            let displays = out.all_displays();
+            assert_eq!(displays.len(), 1, "{by:?} at {dest:?}");
+            assert!(block.contains_point(displays[0].position));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn transforms_form_a_group_and_keep_points_in_their_blocks() -> Result {
     let pos = [2, 5, -7];
     let point = [2.25, 5.5, -6.125];
