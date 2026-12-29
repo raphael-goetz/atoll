@@ -1,7 +1,7 @@
 //! Moving details all use the same depth buffer as the masonry. The
 //! inhabitants are visible through doors, under eaves and through cuts.
 
-use super::island::PORTAL;
+use super::island::{PORTAL, POSTS};
 use atoll_tide::{
     Frame, GLOW,
     ease::wave,
@@ -28,7 +28,41 @@ pub(super) fn animate(f: &mut Frame, r: &mut Renderer, style: Style, scale: f32)
     if style.cut >= 14 && lit([26.5, 1., 47.]) {
         foam(f, r, time);
     }
+    if style.cut >= 18 {
+        lamps(f, r, style, scale);
+    }
     people(f, r, style, scale);
+}
+
+// Test the exposed glass in front of each lamp so an intervening roof
+// also masks its glow. The radius follows the lens on the smallest cards.
+fn lamps(f: &mut Frame, r: &Renderer, style: Style, scale: f32) {
+    let posts = POSTS.map(|(x, z)| [x as f32 + 0.5, 17.5, z as f32 + 0.5]);
+    let windows = [
+        [16.5, 18.5, 40.5],
+        [35.5, 16., 37.5],
+        [14.5, 16., 24.5],
+        [34.5, 16., 20.5],
+        [17.5, 28., 15.5],
+    ];
+    for [x, y, z] in posts.into_iter().chain(windows) {
+        if y >= f32::from(style.cut) || style.reveal.is_some_and(|wave| !wave.contains([x, y, z])) {
+            continue;
+        }
+        if [
+            [x + 0.8, y, z],
+            [x - 0.8, y, z],
+            [x, y, z + 0.8],
+            [x, y, z - 0.8],
+        ]
+        .into_iter()
+        .any(|point| r.visible(point))
+        {
+            let [u, v] = r.project([x, y, z]);
+            let glow = (165. + 24. * wave(style.time + x, 3.4)) as u8;
+            f.lamp(u, v, (scale * 2.8) as i32, glow);
+        }
+    }
 }
 
 fn gate(f: &mut Frame, r: &mut Renderer, time: f32) {

@@ -14,6 +14,16 @@ use atoll_tide::{
 
 pub(super) const LANTERN: [f32; 3] = [17.5, 33.5, 13.5];
 pub(super) const PORTAL: [f32; 3] = [30.5, 18.5, 11.5];
+pub(super) const POSTS: [(i32, i32); 8] = [
+    (12, 29),
+    (21, 31),
+    (30, 28),
+    (32, 14),
+    (26, 19),
+    (36, 27),
+    (30, 37),
+    (18, 21),
+];
 
 const AIR: Block = Block::AIR;
 const ROCK: Block = Block::solid([BLUE_1, INDIGO_1, INDIGO_5, INDIGO_7, VIOLET_8, VIOLET_14])
@@ -44,7 +54,7 @@ const FIR: Block =
 const LEAVES: Block =
     Block::solid([SKY_1, STONE_3, LEAF_1, LEAF_3, LEAF_4, LEAF_7]).painted(&tiles::LEAVES);
 const BLOSSOM: Block =
-    Block::solid([PINK_1, PINK_3, PINK_5, RED_8, RED_9, PINK_11]).painted(&tiles::LEAVES);
+    Block::solid([PINK_1, PINK_3, RED_6, RED_8, RED_10, PINK_11]).painted(&tiles::LEAVES);
 const WATER: Block = Block::water([BLUE_10, BLUE_14, SKY_4, SKY_6, SKY_9, SKY_10]);
 const FIRE: Block = Block::solid([
     ORANGE_2 | GLOW,
@@ -247,16 +257,7 @@ fn gardens(g: &mut Grid) {
         }
         fill(g, [x, 14, z], [1, rise + 1, 1], TIMBER);
     }
-    for (x, z) in [
-        (12, 29),
-        (21, 31),
-        (30, 28),
-        (32, 14),
-        (26, 19),
-        (36, 27),
-        (30, 37),
-        (18, 21),
-    ] {
+    for (x, z) in POSTS {
         fill(g, [x, 14, z], [1, 3, 1], TIMBER);
         g.set([x, 17, z], WINDOW);
         g.set([x, 18, z], BRASS);
