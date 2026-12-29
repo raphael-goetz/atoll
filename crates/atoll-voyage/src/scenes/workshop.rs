@@ -4,70 +4,152 @@
 mod cast;
 mod easel;
 mod editor;
+mod people;
 mod room;
 mod window;
 
 use crate::{Input, Out, Scene, Side, Sound, art::workshop as art};
-use atoll_tide::{Frame, Mood, Rect, ease};
+use atoll_tide::{Frame, Mood, Rect};
 
 use editor::{Cell, Editor, Picture};
 
 /// Touch and keyboard focus area for the page, in canvas coordinates.
 pub fn grid(w: i32, h: i32) -> Rect {
-    let stacked = w < 290 || h > w;
-    let cell = if stacked {
-        ((w - 28) / 16).min((h * 57 / 100 - 88) / 16).clamp(8, 11)
+    let tall = h > w + 35;
+    let wide = w >= 300 && h >= 154 && !tall;
+    let (space_x, space_y) = if tall {
+        (w - 24, h - 95)
+    } else if wide {
+        (w - 177, h - 49)
+    } else if w >= 180 {
+        (w - 100, h - 52)
     } else {
-        ((h * 57 / 100 - 36) / 16).min((w - 178) / 16).clamp(6, 12)
+        (w - 64, h - 32)
     };
+    let cell = (space_x.min(space_y) / 16).clamp(3, 12);
     let side = cell * 16;
-    let y = if stacked {
-        (h / 4).min(h - side - 78)
+    let x = if tall || wide {
+        (w - side) / 2
     } else {
-        (h * 54 / 100 - side / 2 - 13).max(h / 4)
+        (w - side) / 2 - 9
     };
-    Rect::new((w - side) / 2, y.max(7), side, side)
+    let y = if wide {
+        (h - side - 24) / 2
+    } else if tall {
+        (h - side - 40) / 2
+    } else {
+        ((h - side) / 2 + 1).max(19)
+    };
+    Rect::new(x, y, side, side)
 }
 
 #[derive(Clone, Copy)]
 struct Layout {
     grid: Rect,
     stacked: bool,
-    small: bool,
+    wide: bool,
     feet: i32,
     artist: i32,
     customer: i32,
+    head: i32,
     pots: Rect,
+    frames: Rect,
 }
 
 impl Layout {
     fn new(w: i32, h: i32) -> Self {
         let grid = grid(w, h);
-        let stacked = w < 290 || h > w;
-        let small = w < 395 || h < 240;
-        let pitch = ((grid.w + 36) / 13).clamp(10, (w / 13).clamp(10, 15));
-        let pots = Rect::new((w - pitch * 13) / 2, grid.bottom() + 6, pitch * 13, 16);
-        let (artist, customer, feet) = if stacked {
-            (w / 2 - 50, w / 2 + 54, (pots.bottom() + 68).min(h - 4))
+        let stacked = h > w + 35;
+        let wide = w >= 300 && h >= 154 && !stacked;
+        let head = if wide {
+            32
+        } else if stacked {
+            24
+        } else if w >= 180 {
+            22
         } else {
-            let artist = grid.x - if small { 25 } else { 37 };
-            let customer = (grid.right() + if small { 51 } else { 67 }).min(w - 26);
-            (artist, customer, (pots.bottom() + 12).min(h - 6))
+            14
+        };
+        let cx = grid.x + grid.w / 2;
+        let pitch = if wide {
+            (grid.w / 10).clamp(11, 15)
+        } else if stacked {
+            ((w - 10) / 13).min(13)
+        } else {
+            ((grid.w + 14) / 13).clamp(5, 10)
+        };
+        let margin = if wide || stacked {
+            7
+        } else if w >= 180 {
+            5
+        } else {
+            3
+        };
+        let pots = Rect::new(
+            cx - pitch * 13 / 2,
+            grid.bottom() + margin,
+            pitch * 13,
+            pitch,
+        );
+        let feet = if stacked {
+            (pots.bottom() + 64).min(h - 6)
+        } else if wide {
+            h - 16
+        } else {
+            (h - 9).max(pots.bottom() + 1).min(h - 3)
+        };
+        let (artist, customer) = if stacked {
+            (w / 2 - 47, w / 2 + 49)
+        } else if wide {
+            ((grid.x - 37).max(21), (grid.right() + 71).min(w - 26))
+        } else if w >= 180 {
+            ((grid.x / 2).max(13), (grid.right() + 40).min(w - 17))
+        } else {
+            (((grid.x - 3) / 2).max(8), w - 13)
+        };
+        let frames = if wide {
+            Rect::new(((grid.x - 64) / 2 - 36).max(5), (feet - 128).max(8), 72, 48)
+        } else {
+            let slot = if w >= 180 && grid.y >= 25 { 20 } else { 18 };
+            Rect::new(
+                (w - slot * 6) / 2,
+                (grid.y - slot - margin - 1).max(0),
+                slot * 6,
+                slot,
+            )
         };
         Self {
             grid,
             stacked,
-            small,
+            wide,
             feet,
             artist,
             customer,
+            head,
             pots,
+            frames,
         }
+    }
+
+    fn item_slot(self, index: i32) -> Rect {
+        let columns = if self.wide { 3 } else { 6 };
+        let pitch = self.frames.w / columns;
+        Rect::new(
+            self.frames.x + (index % columns) * pitch,
+            self.frames.y + (index / columns) * pitch,
+            pitch,
+            pitch,
+        )
+    }
+
+    fn item_hit(self, input: &Input<'_>) -> Option<i32> {
+        let (x, y) = input.pointer?;
+        (0..6).find(|&index| self.item_slot(index).contains(x, y))
     }
 
     fn point(self, input: &Input<'_>) -> Option<Cell> {
         let (x, y) = input.pointer?;
-        if !inside(input) || !self.grid.contains(x, y) {
+        if !self.grid.contains(x, y) {
             return None;
         }
         let size = self.grid.w / 16;
@@ -76,13 +158,8 @@ impl Layout {
 
     fn pot_hit(self, input: &Input<'_>) -> Option<usize> {
         let (x, y) = input.pointer?;
-        (inside(input) && self.pots.contains(x, y))
-            .then(|| ((x - self.pots.x) / (self.pots.w / 13)) as usize)
+        (self.pots.contains(x, y)).then(|| ((x - self.pots.x) / (self.pots.w / 13)) as usize)
     }
-}
-
-fn inside(input: &Input<'_>) -> bool {
-    input.calm || (0.12..=0.88).contains(&input.at)
 }
 
 /// Create a fresh painting session.
@@ -117,7 +194,7 @@ impl Workshop {
         if input.calm {
             4.
         } else if self.edit.demo {
-            (input.time.rem_euclid(16.) - 4.).max(0.)
+            (input.time.rem_euclid(16.) - 3.1).max(0.)
         } else {
             self.edit.idle
         }
@@ -162,21 +239,9 @@ impl Scene for Workshop {
         let t = if input.calm { 0. } else { input.time };
         let pause = self.pause(input);
         let l = self.layout;
-        let distance = if inside(input) {
-            0.
-        } else {
-            1. - ease::smooth(input.at.min(1. - input.at) / 0.12)
-        };
-        if distance < 1. {
-            room::draw(frame, l, t, &self.keepsake, distance);
-            easel::draw(frame, l, input, &self.edit);
-            cast::draw(frame, self, input, t, pause);
-        } else {
-            frame.clear(atoll_tide::ink::BLUE_1);
-        }
-        if distance > 0. {
-            window::through(frame, l, t, distance);
-        }
+        room::draw(frame, l, t, &self.keepsake);
+        easel::draw(frame, l, input, &self.edit);
+        cast::draw(frame, self, input, t, pause);
     }
 
     fn mood(&self, _input: &Input<'_>) -> Mood {

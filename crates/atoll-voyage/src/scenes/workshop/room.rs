@@ -1,324 +1,200 @@
-//! Mortised beams, a moving pool of lamplight and the treasures on display.
+//! A wall of violet brick behind the carpenter's oak fittings.
 
-use super::{Layout, Picture, art, window};
-use atoll_tide::{Frame, GLOW, Rng, bayer, ease::wave, ink::*};
+use super::{Layout, Picture, window};
+use crate::world::blocks::{self, Look};
+use atoll_tide::{Frame, GLOW, Ink, Rng, ease::wave, ink::*};
 
-pub(super) fn draw(f: &mut Frame, l: Layout, t: f32, keepsake: &Picture, distance: f32) {
-    let cx = f.w() / 2;
-    let base = l.feet - 11;
-    let y = if l.stacked {
+const BRICK: &str = "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv";
+const PLANK: &str = "pppppppppppppppppppppppppppppppppppppppp";
+const SHELVES: &[&str] = &[
+    "MLLL  ", "V__l_ ", "V   l ", "    l ", "    l ", "_____ ", "k  kl ", "l___l ", "lCkBl ",
+];
+const BENCH: &[&str] = &["   *", "  kB", "____", "l  l"];
+
+static FINISH: [Ink; 256] = {
+    let mut swap = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        swap[i] = i as u8;
+        i += 1;
+    }
+    swap[VIOLET_5 as usize] = INDIGO_1;
+    swap[VIOLET_9 as usize] = VIOLET_1;
+    swap[VIOLET_15 as usize] = INDIGO_3;
+    swap[VIOLET_19 as usize] = VIOLET_2;
+    swap[WOOD_1 as usize] = PINK_1;
+    swap[WOOD_2 as usize] = RED_1;
+    swap[WOOD_3 as usize] = RED_2;
+    swap[WOOD_5 as usize] = ORANGE_2;
+    swap
+};
+
+pub(super) fn draw(f: &mut Frame, l: Layout, t: f32, keepsake: &Picture) {
+    let look = Look {
+        time: t,
+        swap: Some(&FINISH),
+        ..Look::default()
+    };
+    let w = f.w();
+    let ground = l.feet + 1;
+    f.clear(INDIGO_1);
+    let columns = ((w + 15) / 16).min(BRICK.len() as i32) as usize;
+    let wall = [&BRICK[..columns]; 29];
+    blocks::build(f, &wall, 0, ground, 16, &look);
+    let beam = ground.rem_euclid(16);
+    blocks::build(f, &[&PLANK[..columns]], 0, beam + 16, 16, &look);
+    f.rect(0, beam + 16, w, 2, VIOLET_1);
+    let upright = ["l"; 29];
+    for x in [0, (columns as i32 - 1) * 16] {
+        blocks::build(f, &upright, x, ground, 16, &look);
+    }
+    for y in (ground..f.h()).step_by(16) {
+        blocks::build(f, &[&PLANK[..columns]], 0, y + 16, 16, &look);
+    }
+    f.rect(0, ground, w, 1, ORANGE_3);
+    if l.wide {
+        let start = (l.frames.x / 16) * 16;
+        blocks::build(f, SHELVES, start, ground, 16, &look);
+        blocks::build(f, &["MMLL", "V  V", "V   "], start, beam + 48, 16, &look);
+        blocks::build(f, BENCH, (w / 16 - 4) * 16, ground, 16, &look);
+        dragon(f, start + 31, ground - 32, t);
+        sparkle(f, start + 24, ground - 10, t);
+        sparkle(f, start + 52, ground - 14, t + 2.);
+        f.lamp(start + 42, ground - 65, 85, 91);
+    } else if !l.stacked {
+        let base = if w >= 180 { ground - 48 } else { ground - 32 };
+        blocks::build(f, &["ML", "V "], 0, beam + 32, 16, &look);
+        if w >= 180 {
+            blocks::build(f, &[" k", "B_"], 0, base, 16, &look);
+        }
+    }
+    window::draw(f, l, t);
+    if *keepsake != Picture::EMPTY {
+        let (x, y) = if l.wide {
+            ((w / 16 - 2) * 16 - 5, ground - 33)
+        } else if l.stacked {
+            (w / 2, ground - 33)
+        } else {
+            (w - 15, ground - l.head * 2 - 5)
+        };
+        shelf(f, x, y, keepsake);
+    }
+    let lamp_x = if l.wide {
+        l.grid.x - 32
+    } else {
+        (l.grid.x / 2).max(10)
+    };
+    let lamp_y = if l.wide {
+        beam + 39
+    } else if l.stacked {
         l.grid.y - 37
     } else {
-        l.grid.y - 46
+        (l.frames.bottom() + 16).min(ground - 52)
     };
-    let post = l.grid.x - 56;
-    let lamp_x = if l.stacked { 21 } else { l.grid.x - 34 };
-    let sway = (wave(t, 4.7) * 6.).round() as i32;
-    wall(f, y, base, post);
-    let lamp_y = l.grid.y - 11;
-    spill(f, lamp_x + sway, lamp_y - 10, sway, base);
-    floor(f, l, base, cx, sway);
-    if !l.small && !l.stacked {
-        tools(f, l.grid.right() + 9, l.grid.y + 1);
+    let drift = (wave(t, 4.7) * if l.wide { 4. } else { 1.5 }).round() as i32;
+    if lamp_y >= 14 {
+        lamp(f, lamp_x, lamp_y, drift, t, l.wide);
     }
-    let cabinet = if l.stacked {
-        l.grid.x - 42
-    } else {
-        (post - 62).max(0)
-    };
-    f.draw(&art::CABINET, cabinet, base + 2);
-    spark(f, cabinet + 32, base - 109, t + 2., 7.1);
-    spark(f, cabinet - 14, base - 79, t, 4.7);
-    spark(f, cabinet - 17, base - 46, t + 0.9, 8.1);
-    if distance == 0. {
-        window::draw(f, l, t);
-    }
-    let table = if l.stacked { f.w() + 34 } else { f.w() - 57 };
-    f.draw(&art::BENCH, table, base + 3);
-    if !l.stacked {
-        dragon(f, table - 15, base - 29, t);
-        if keepsake != &Picture::EMPTY {
-            display(f, table + 8, base - 29, keepsake);
-        }
-    } else if keepsake != &Picture::EMPTY {
-        display(f, cx - 14, l.pots.bottom() + 23, keepsake);
-    }
-    lamp(f, lamp_x, lamp_y, sway, t);
-    f.lamp(cx + sway, base + 10, 116, 179);
-    f.lamp(l.customer, l.feet - 38, 58, 143);
-    f.lamp(l.artist, l.feet - 40, 56, 120);
-    f.lamp(cabinet + 10, base - 92, 99, 99);
-    f.lamp(table - 10, base - 42, 55, 109);
+    f.lamp(w / 2 + drift, ground, 96, 125);
+    f.lamp(l.artist, ground - l.head, 2 * l.head, 148);
+    f.lamp(l.customer, ground - l.head, 2 * l.head, 155);
 }
 
-// Warm the plaster in distinct ink bands. The cast light below also
-// reaches the furniture and follows the swing of the lantern.
-fn spill(f: &mut Frame, x: i32, y: i32, sway: i32, base: i32) {
-    let w = f.w();
-    for j in (y - 7).max(0)..base {
-        let depth = j - y;
-        let half = 12 + depth * 2 / 3;
-        let center = x + sway * depth / 50;
-        let row = f.row(j);
-        for i in (center - half).max(0)..=(center + half).min(w - 1) {
-            let edge = (i - center).abs() * 32 / half;
-            let light = 112 - depth / 2 - edge * 2 + i32::from(bayer(i, j)) / 2;
-            let pixel = &mut row[i as usize];
-            *pixel = match (*pixel, light) {
-                (INDIGO_1, 84..) => RED_2,
-                (INDIGO_1, 65..) => PINK_3,
-                (INDIGO_1, 50..) => PINK_2,
-                (INDIGO_1, 32..) => VIOLET_2,
-                (VIOLET_3, 43..) => MAGENTA_2,
-                (RED_1, 42..) => RED_2,
-                (RED_2, 50..) => RED_3,
-                _ => *pixel,
-            };
-        }
-    }
-}
-
-fn wall(f: &mut Frame, y: i32, base: i32, post: i32) {
-    let w = f.w();
-    f.clear(INDIGO_1);
-    let mut rng = Rng::new(1);
-    for j in (y + 5..base).step_by(17) {
-        for i in 0..w / 34 {
-            if rng.range(0, 5) == 0 {
-                let x = i * 34 + rng.range(0, 15);
-                let width = rng.range(14, 32);
-                f.rect(x, j, width, 15, VIOLET_2);
-                f.rect(x + 1, j + 1, width - 1, 13, VIOLET_3);
-            }
-        }
-    }
-    for (x, dir) in [(post, 1), (w - post, -1), (7, 1), (w - 7, -1)] {
-        for off in -6..=6 {
-            f.line(
-                x,
-                y + 47 + off,
-                x + dir * 45,
-                y + off + 2,
-                if off > 3 {
-                    PINK_1
-                } else if off == 3 {
-                    RED_3
-                } else {
-                    RED_1
-                },
-            );
-        }
-        f.rect(x - 7, 0, 15, base, PINK_1);
-        f.rect(x - 5, 0, 10, base, RED_1);
-        f.rect(x + dir * 4, y, 2, base - y, RED_2);
-        f.rect(x - 8, y + 42, 17, 5, PINK_1);
-        f.rect(x - 7, y + 42, 15, 2, RED_3);
-    }
-    // A shadowed crossbeam leaves a quiet field behind the heading.
-    f.rect(0, y - 13, w, 20, VIOLET_1);
-    f.rect(0, y - 13, w, 14, PINK_1);
-    f.rect(0, y - 12, w, 2, PINK_2);
-    f.rect(0, y - 2, w, 2, RED_1);
-    for _ in 0..w / 9 {
-        let x = rng.range(0, w);
-        let shade = if x < post || x > w - post {
-            RED_2
-        } else {
-            RED_1
-        };
-        f.rect(x, rng.range(y - 10, y - 2), rng.range(4, 27), 1, shade);
-    }
-    f.rect(0, base - 10, w, 10, VIOLET_1);
-    f.rect(0, base - 10, w, 1, VIOLET_4);
-    f.rect(0, base - 2, w, 1, PINK_2);
-}
-
-fn floor(f: &mut Frame, l: Layout, base: i32, cx: i32, sway: i32) {
-    let mut rng = Rng::new(88);
-    let w = f.w();
-    let mut y = base;
-    let mut gap = 6;
-    while y < f.h() {
-        for j in y..y + gap {
-            let width = 43;
-            let col = if j == y {
-                0
-            } else if j == y + 1 {
-                2
-            } else {
-                1
-            };
-            let row = f.row(j);
-            for (i, pixel) in row.iter_mut().enumerate() {
-                let offset = i as i32 - cx;
-                let proj = offset * 100 / (100 + j - base);
-                let board = (proj + width / 2).div_euclid(width);
-                let edge = (proj + width / 2).rem_euclid(width) == 0;
-                let dist = (offset - sway).abs() / 2
-                    + (y - base - 12).abs() * 2
-                    + board.rem_euclid(3) * 10;
-                let ramp = match dist {
-                    0..50 => [RED_2, ORANGE_3, GOLD_2],
-                    50..90 => [RED_2, ORANGE_2, ORANGE_3],
-                    90..126 => [PINK_1, RED_3, RED_6],
-                    126..168 => [PINK_1, PINK_3, RED_3],
-                    _ => [VIOLET_1, PINK_2, PINK_3],
-                };
-                let caster = offset * 100 / (100 + j - l.feet);
-                let shadow = j > l.feet
-                    && ((caster + cx - l.artist).abs() < 15
-                        || (caster + cx - l.customer).abs() < 14
-                        || !l.stacked && (caster.abs() - l.grid.w / 3 - 7).abs() < 7);
-                *pixel = if shadow {
-                    if j == y { VIOLET_1 } else { VIOLET_2 }
-                } else {
-                    ramp[if edge { 0 } else { col }]
-                };
-            }
-        }
-        for _ in 0..w / 13 {
-            let x = rng.range(0, w);
-            let line = rng.range(y + 2, y + gap);
-            let c = f.get(x, y + 1);
-            if c != 0 {
-                f.rect(x, line, rng.range(2, 13), 1, c);
-            }
-        }
-        y += gap;
-        gap += 3;
-    }
-}
-
-fn display(f: &mut Frame, cx: i32, y: i32, p: &Picture) {
-    f.rect(cx - 10, y - 2, 21, 3, RED_1);
-    f.rect(cx - 9, y - 3, 19, 2, GOLD_1);
-    let bounds = p.bounds();
-    for row in bounds.y..bounds.bottom() {
-        for col in bounds.x..bounds.right() {
-            let c = p.get(col, row);
-            if c != 0 {
-                f.set(
-                    cx + col - bounds.x - bounds.w / 2,
-                    y - 3 + row - bounds.bottom(),
-                    c | GLOW,
-                );
-            }
-        }
-    }
-}
-
-fn lamp(f: &mut Frame, x: i32, y: i32, sway: i32, t: f32) {
+fn lamp(f: &mut Frame, x: i32, y: i32, sway: i32, t: f32, big: bool) {
     let tx = x + sway;
-    let w = f.w();
-    let heat = [
-        GOLD_2, GOLD_1, ORANGE_3, ORANGE_2, RED_4, RED_3, RED_2, PINK_2,
-    ];
-    for j in (y - 44).max(0)..(y + 24).min(f.h()) {
-        let row = f.row(j);
-        for i in (tx - 35).max(0)..(tx + 36).min(w) {
-            let radius = ((i - tx).pow(2) + (j - y + 10).pow(2)) as f32;
-            let band = (radius.sqrt() + f32::from(bayer(i, j)) * 0.13) as usize / 4;
-            if let Some(&c) = heat.get(band) {
-                let pixel = &mut row[i as usize];
-                if band < 6 || matches!(*pixel, INDIGO_1 | VIOLET_1 | PINK_1 | RED_1 | VIOLET_2) {
-                    *pixel = c;
-                }
-            }
-        }
+    let r = if big { 9 } else { 6 };
+    for j in (0..y - r).step_by(4) {
+        let k = x + sway * j / (y - r);
+        f.rect(k - 1, j, 3, 5, PINK_1);
+        f.rect(k - 1, j, 2, 2, ORANGE_1);
+        f.set(k - 1, j, ORANGE_3);
     }
-    for dx in [-1, 0, 1] {
-        f.line(
-            x + dx,
-            -1,
-            tx + dx,
-            y - 27,
-            if dx == 0 { ORANGE_2 } else { RED_1 },
-        );
+    for (n, c) in [(r + 6, PINK_2), (r + 3, RED_3), (r + 1, ORANGE_2)] {
+        f.rect(tx - n, y - n, 2 * n, 2 * n, c);
     }
-    for j in (0..y - 28).step_by(6) {
-        let u = x + sway * j / (y - 27).max(1);
-        f.rect(u - 2, j, 5, 4, RED_1);
-        f.rect(u - 1, j + 1, 3, 2, PINK_1);
-        f.rect(u - 2, j, 4, 1, ORANGE_2);
-        f.set(u - 2, j + 1, ORANGE_3);
+    f.rect(tx - r, y - r, 2 * r, 2 * r, PINK_1);
+    f.rect(tx - r + 2, y - r + 2, 2 * r - 4, 2 * r - 4, ORANGE_3);
+    f.rect(tx - r + 3, y - r + 3, 2 * r - 6, 2 * r - 6, GOLD_2 | GLOW);
+    f.rect(tx - r / 2, y - r / 2, r, r, WHITE_2 | GLOW);
+    for j in [y - r, y + r - 2] {
+        f.rect(tx - r - 1, j, 2 * r + 2, 3, RED_1);
+        f.rect(tx - r, j, 2 * r, 1, ORANGE_2);
+        f.rect(tx - r + 2, j, 3, 1, GOLD_2);
     }
-    f.draw(&art::LAMP, tx, y);
-    f.lamp(tx, y - 8, 74, (235. + wave(t, 1.8) * 16.) as u8);
-    f.beam(tx, y - 10, 1.57 - sway as f32 * 0.024, 0.61, 94, 132);
-    let mut rng = Rng::new(271);
-    for _ in 0..36 {
-        let period = rng.range(4, 10) as f32;
-        let phase = rng.unit() + t / period;
-        let dx = rng.range(-51, 61) + (wave(phase, 1.) * 7.) as i32;
-        let dy = (phase.fract() * 116.) as i32 - 17;
-        if dx.abs() + dy.abs() / 3 < 58 && !(-13..12).contains(&dx) {
+    f.rect(tx - 3, y - r - 3, 6, 3, RED_2);
+    f.rect(tx - 2, y - r - 3, 3, 1, ORANGE_3);
+    f.lamp(tx, y, r * 8, (231. + wave(t, 1.9) * 15.) as u8);
+    f.beam(tx, y, 1.57 - sway as f32 * 0.03, 0.44, 99, 124);
+    let mut rng = Rng::new(77);
+    for _ in 0..15 {
+        let phase = rng.unit() + t / rng.range(4, 9) as f32;
+        let dx = rng.range(-2 * r, 2 * r) + (wave(phase, 1.) * 4.) as i32;
+        let dy = (phase.fract() * 63.) as i32;
+        if dy > r + 6 {
             f.set(
                 tx + dx,
                 y + dy,
-                if wave(phase, 0.7) > 0.4 {
-                    GOLD_3 | GLOW
+                if wave(phase, 0.75) > 0.4 {
+                    GOLD_2 | GLOW
                 } else {
-                    GOLD_1
+                    ORANGE_2
                 },
             );
+        }
+    }
+}
+
+fn shelf(f: &mut Frame, cx: i32, y: i32, p: &Picture) {
+    f.rect(cx - 10, y - 2, 21, 3, RED_1);
+    f.rect(cx - 9, y - 3, 19, 2, GOLD_1);
+    let b = p.bounds();
+    for row in b.y..b.bottom() {
+        for col in b.x..b.right() {
+            let c = p.get(col, row);
+            if c != 0 {
+                f.set(cx + col - b.x - b.w / 2, y - 3 + row - b.bottom(), c | GLOW);
+            }
         }
     }
 }
 
 fn dragon(f: &mut Frame, x: i32, y: i32, t: f32) {
-    f.draw(&art::DRAGON, x, y);
     let phase = t.rem_euclid(13.7);
-    let open = (wave(phase - 8., 3.).max(0.) * 4.) as i32;
-    if (8.0..9.5).contains(&phase) && open > 0 {
-        f.rect(x + 8, y - 18, 2, 2, ORANGE_3);
-        f.rect(x + 8, y - 17, 3, 1, RED_1);
-        f.rect(x + 7, y - 14, 7, open, PINK_1);
-        f.rect(x + 8, y - 15 + open, 5, 1, RED_8);
-        f.rect(x + 7, y - 14 + open, 7, 1, ORANGE_3);
-        f.rect(x + 7, y - 13 + open, 6, 1, ORANGE_1);
-        f.set(x + 12, y - 14, GOLD_3);
+    let gap = if (8.0..9.5).contains(&phase) {
+        (wave(phase - 8., 3.).max(0.) * 4.) as i32
+    } else {
+        0
+    };
+    for (dx, dy, w, h, c) in [
+        (-11, -8, 17, 8, RED_1),
+        (-10, -8, 14, 6, ORANGE_2),
+        (-13, -12, 9, 7, ORANGE_1),
+        (-13, -12, 8, 2, GOLD_1),
+        (-4, -10, 8, 5, ORANGE_3),
+        (1, -14, 5, 12, ORANGE_2),
+        (0, -17 - gap, 13, 7, ORANGE_1),
+        (0, -17 - gap, 12, 6, ORANGE_3),
+        (2, -20 - gap, 2, 4, GOLD_2),
+        (5, -20 - gap, 2, 4, GOLD_1),
+        (7, -15 - gap, 2, 2, BLUE_1),
+        (11, -14 - gap, 1, 1, RED_2),
+        (5, -10 - gap, 7, gap, PINK_1),
+        (5, -10, 7, 2, ORANGE_3),
+        (-9, -2, 5, 2, ORANGE_3),
+        (2, -2, 5, 2, ORANGE_3),
+    ] {
+        f.rect(x + dx, y + dy, w, h, c);
+    }
+    if gap > 1 {
+        f.rect(x + 7, y - 15 - gap, 2, 1, ORANGE_3);
+        f.rect(x + 7, y - 11, 4, 1, RED_8);
     }
 }
 
-fn spark(f: &mut Frame, x: i32, y: i32, t: f32, period: f32) {
-    let r = (wave(t, period) * 15. - 12.).round() as i32;
+fn sparkle(f: &mut Frame, x: i32, y: i32, t: f32) {
+    let r = (wave(t, 5.1) * 12. - 10.).round() as i32;
     if r > 0 {
         f.line(x - r, y, x + r, y, GOLD_3 | GLOW);
         f.line(x, y - r, x, y + r, WHITE_2 | GLOW);
-    }
-}
-
-// Brass square, two chisels and a little mallet hung on their pegs.
-fn tools(f: &mut Frame, x: i32, y: i32) {
-    f.rect(x, y + 1, 44, 8, PINK_1);
-    f.rect(x, y, 44, 6, RED_2);
-    f.rect(x + 1, y, 42, 1, ORANGE_2);
-    for dx in [5, 14, 24, 36] {
-        f.rect(x + dx - 2, y + 2, 5, 4, RED_1);
-        f.rect(x + dx - 1, y + 1, 3, 3, ORANGE_3);
-        f.set(x + dx - 1, y + 1, GOLD_2);
-    }
-    for (dx, len) in [(5, 12), (14, 17)] {
-        let u = x + dx;
-        f.rect(u - 1, y + 5, 4, len + 10, VIOLET_1);
-        f.rect(u - 2, y + 4, 4, len, ORANGE_1);
-        f.rect(u - 1, y + 4, 1, len - 2, ORANGE_2);
-        f.rect(u - 2, y + len + 2, 4, 2, GOLD_1);
-        f.rect(u - 1, y + len + 4, 3, 9, VIOLET_16);
-        f.rect(u - 1, y + len + 4, 1, 8, VIOLET_19);
-        f.rect(u - 1, y + len + 11, 3, 1, WHITE_1);
-    }
-    f.rect(x + 23, y + 5, 4, 25, ORANGE_1);
-    f.rect(x + 24, y + 5, 1, 24, ORANGE_2);
-    f.rect(x + 19, y + 8, 13, 7, VIOLET_1);
-    f.rect(x + 18, y + 7, 13, 6, VIOLET_6);
-    f.rect(x + 19, y + 7, 11, 1, MAGENTA_5);
-    f.rect(x + 18, y + 8, 3, 5, VIOLET_16);
-    for off in 0..3 {
-        let c = [ORANGE_1, ORANGE_2, GOLD_2][off as usize];
-        let u = x + 34 + off;
-        f.line(u, y - 3 + off, u, y + 14 - off, c);
-        f.line(u, y + 14 - off, x + 50 - off, y + 14 - off, c);
-        f.line(u, y - 3 + off, x + 50 - off, y + 14 - off, c);
     }
 }

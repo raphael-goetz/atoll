@@ -76,6 +76,9 @@ impl Picture {
 pub(super) struct Editor {
     pub paper: Picture,
     pub colour: usize,
+    pub previous_colour: usize,
+    pub colour_age: f32,
+    pub selected: Option<i32>,
     pub mirror: bool,
     pub cursor: Cell,
     pub keyboard: bool,
@@ -93,6 +96,9 @@ impl Editor {
         let mut editor = Self {
             paper: Picture::EMPTY,
             colour: 0,
+            previous_colour: 0,
+            colour_age: 1.,
+            selected: Some(0),
             mirror: false,
             cursor: (7, 7),
             keyboard: false,
@@ -149,6 +155,7 @@ impl Editor {
                     out.tell("held", "The customer holds your drawing");
                 }
             }
+            self.selected = None;
             self.paper = next;
         }
         self.last = Some(cell);
@@ -163,20 +170,27 @@ impl Editor {
         }
         self.end_stroke();
         match (name, value) {
-            ("colour", 0..=12) => self.colour = value as usize,
+            ("colour", 0..=12) => {
+                self.previous_colour = self.colour;
+                self.colour = value as usize;
+                self.colour_age = 0.;
+            }
             ("mirror", 0..=1) => self.mirror = value == 1,
             ("item", 0..=5) => {
                 self.replace(Picture::item(value as usize), out);
+                self.selected = Some(value);
                 out.tell("item", CHOICES[value as usize]);
                 out.sound(Sound::Chime);
             }
             ("clear", _) => {
+                self.selected = None;
                 self.replace(Picture::EMPTY, out);
                 out.tell("held", "The canvas is empty.");
             }
             ("undo", _) => {
                 if let Some(previous) = self.history.pop_back() {
                     self.paper = previous;
+                    self.selected = None;
                     self.idle = 0.;
                     out.tell(
                         "held",
@@ -207,7 +221,7 @@ impl Editor {
 
     fn demonstrate(&mut self, t: f32) {
         let sword = Picture::item(0);
-        let mut dots = (t * 8.) as usize;
+        let mut dots = (t * 10.) as usize;
         self.paper = Picture::EMPTY;
         self.tip = None;
         for y in (0..16).rev() {
@@ -216,7 +230,7 @@ impl Editor {
                 if ink == 0 {
                     continue;
                 }
-                if y < 6 {
+                if y < 6 && x > 5 {
                     if dots == 0 {
                         self.tip = Some((x, y));
                         return;
@@ -231,6 +245,7 @@ impl Editor {
     pub(super) fn step(&mut self, layout: Layout, input: &Input<'_>, out: &mut Out) {
         if !input.calm {
             self.idle += input.dt;
+            self.colour_age = (self.colour_age + input.dt).min(1.);
         }
         for &(name, value) in input.said {
             self.control(name, value, out);
@@ -243,6 +258,9 @@ impl Editor {
                 self.control("colour", pot as i32, out);
                 out.tell("colour", pot.to_string());
                 out.sound(Sound::Click);
+            } else if let Some(item) = layout.item_hit(input) {
+                self.control("item", item, out);
+                out.tell("preset", item.to_string());
             } else if cell.is_some() {
                 self.drawing = true;
                 self.demo = false;

@@ -15,9 +15,13 @@ fn step(scene: &mut Workshop, said: &[(&str, i32)]) -> Out {
 }
 
 #[test]
-fn phone_and_desktop_layouts_work_at_both_ends_of_the_window_move() {
+fn framed_layouts_keep_the_whole_drawing_visible() {
     let mut scene = Workshop::new();
     for (w, h) in [
+        (110, 80),
+        (130, 110),
+        (200, 150),
+        (400, 190),
         (170, 230),
         (195, 422),
         (480, 270),
@@ -26,14 +30,17 @@ fn phone_and_desktop_layouts_work_at_both_ends_of_the_window_move() {
         (320, 422),
         (640, 230),
     ] {
-        scene.resize(w, h, Side::Top);
+        scene.resize(w, h, Side::Middle);
         let mut frame = Frame::new(w, h);
         let grid = grid(w, h);
-        assert!(grid.w >= if w < 290 { 128 } else { 96 });
+        assert!(grid.w >= 48);
+        assert!(scene.layout.pots.bottom() <= h);
+        assert!(scene.layout.pots.x >= 0);
+        assert!(scene.layout.pots.right() <= w);
         assert!(grid.x >= 0 && grid.right() <= w && grid.y >= 0 && grid.bottom() < h);
         assert_eq!(grid.w % 16, 0);
         let mut out = Out::default();
-        for at in [0., 0.07, 0.5, 0.94, 1.] {
+        for at in [0., 0.3, 0.5, 0.7, 1.] {
             for calm in [false, true] {
                 let input = Input {
                     at,

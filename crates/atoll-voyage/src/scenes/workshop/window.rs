@@ -1,99 +1,105 @@
-//! A stone oculus. The far view continues past the sill as the camera travels.
+//! The lighthouse seen through a square, recessed window.
 
-use super::{Layout, art};
-use atoll_tide::{Frame, GLOW, bayer, ease::wave, ink::*};
-
-fn position(f: &Frame, l: Layout) -> (i32, i32, i32) {
-    if l.stacked {
-        (f.w() - 21, l.grid.y - 29, 34)
-    } else {
-        let r = ((f.w() - l.grid.right() - 24) / 3).clamp(28, 45);
-        (
-            (f.w() - r - 13).min(l.customer + 46),
-            (l.feet - 132).max(r + 18),
-            r,
-        )
-    }
-}
+use super::Layout;
+use atoll_tide::{Frame, GLOW, Rng, ease::wave, ink::*};
 
 pub(super) fn draw(f: &mut Frame, l: Layout, t: f32) {
-    let (x, y, r) = position(f, l);
-    port(f, x, y, r, t, 0.);
-}
-
-pub(super) fn through(f: &mut Frame, l: Layout, t: f32, travel: f32) {
-    let (x, y, r) = position(f, l);
-    let approach = travel * (1.7 - 0.7 * travel);
-    let x = x + ((f.w() / 2 - x) as f32 * approach) as i32;
-    let y = y + ((f.h() / 2 - y) as f32 * approach) as i32;
-    let max = (f.w() as f32).hypot(f.h() as f32) / 2. + 2.;
-    port(f, x, y, r + ((max - r as f32) * travel) as i32, t, travel);
-}
-
-fn port(f: &mut Frame, cx: i32, cy: i32, r: i32, t: f32, travel: f32) {
-    let rim = 10 + (travel * 24.) as i32;
-    let outer = r + rim;
-    f.disc(cx + 1, cy + 3, outer + 2, VIOLET_1);
-    f.disc(cx, cy, outer + 1, PINK_1);
-    f.disc(cx, cy, outer, VIOLET_6);
-    f.disc(cx - 1, cy - 1, outer - 1, VIOLET_4);
-    f.disc(cx - 2, cy - 2, outer - 3, MAGENTA_3);
-    f.disc(cx, cy, r + 3, VIOLET_6);
-    f.disc(cx, cy, r + 2, GOLD_2);
-    f.disc(cx, cy, r + 1, PINK_1);
-    for i in 0..18 {
-        let theta = (i as f32 + 0.5) * std::f32::consts::TAU / 18.;
-        let (s, c) = theta.sin_cos();
-        let point = |n: i32| {
-            (
-                cx + (n as f32 * c).round() as i32,
-                cy + (n as f32 * s).round() as i32,
-            )
-        };
-        let (a, b) = point(r + 2);
-        let (x, y) = point(outer);
-        f.line(a + 1, b, x + 1, y, VIOLET_11);
-        f.line(a, b, x, y, VIOLET_1);
+    let (w, h) = if l.wide {
+        (80, 64)
+    } else if f.w() >= 180 {
+        (48, 48)
+    } else {
+        (32, 32)
+    };
+    let x = if l.wide {
+        f.w() / 16 * 16 - w - 16
+    } else {
+        f.w() - w - 3
+    };
+    let y = if l.stacked {
+        l.grid.y - h - 10
+    } else if l.wide {
+        l.feet + 1 - 16 * 9
+    } else {
+        l.feet + 1 - h - if l.head > 16 { 64 } else { 48 }
+    };
+    if y < 0 {
+        return;
     }
-    let narrow = art::VIEW.pixels();
-    let wide = art::CROSSING.pixels();
-    let blend = (travel * 145.).min(16.) as u8;
-    let sweep = wave(t + 1., 7.6);
-    let beam = (sweep.abs() * r as f32 * 1.6) as i32;
-    let shift = (11. * (1. - travel)) as i32;
-    let bx = cx - shift;
-    let by = cy - 6;
-    let w = f.w();
-    for y in (cy - r).max(0)..=(cy + r).min(f.h() - 1) {
-        let v = y - cy;
-        let half = ((r * r - v * v) as f32).sqrt() as i32;
-        let water = wave(t + v as f32 * 0.39, 3.8) * 2.5;
-        let mut sy = v + 102;
-        if sy > 191 {
-            sy = 191 - (sy - 192).rem_euclid(49);
+    f.rect(x - 3, y - 3, w + 6, h + 7, VIOLET_1);
+    f.rect(x - 2, y - 2, w + 4, h + 4, RED_2);
+    f.rect(x - 1, y - 1, w + 2, h + 2, ORANGE_2);
+    f.rect(x, y, w, h, BLUE_2);
+    let horizon = y + h * 3 / 4;
+    for (dy, ink) in [
+        (h / 3, INDIGO_4),
+        (h / 2, INDIGO_8),
+        (h * 5 / 8, VIOLET_9),
+        (h * 11 / 16, VIOLET_15),
+    ] {
+        f.rect(x, y + dy, w, h - dy, ink | GLOW);
+    }
+    let moon = x + 3 * w / 4;
+    let r = (h / 12).max(2);
+    for (d, c) in [(r + 4, INDIGO_5), (r + 2, INDIGO_12), (r, GOLD_3)] {
+        f.rect(moon - d, y + h / 5 - d, 2 * d, 2 * d, c | GLOW);
+    }
+    f.rect(x, y + h / 3, w / 4, 4, VIOLET_13 | GLOW);
+    f.rect(x + w / 8, y + h / 3 - 3, w / 5, 3, VIOLET_13 | GLOW);
+    f.rect(x + w / 2, y + h / 2 - 2, w / 2, 4, VIOLET_13 | GLOW);
+    f.rect(x + 3 * w / 4, y + h / 2 - 5, w / 4, 3, VIOLET_16 | GLOW);
+    for i in [3, 11, 17, 28, 37, 42] {
+        if i < w / 2 {
+            f.set(x + i, y + 2 + i * 11 % (h / 4), WHITE_2 | GLOW);
         }
-        let offset = 242 - bx + if sy >= 139 { water as i32 } else { 0 };
-        let base = sy.max(0) * 480;
-        let row = f.row(y);
-        for x in (cx - half).max(0)..=(cx + half).min(w - 1) {
-            let u = x - cx;
-            let mut ink = if u.abs() < 46 && v.abs() < 46 && bayer(x, y) >= blend {
-                let col = 48 + u + if v > 20 { water as i32 } else { 0 };
-                narrow[((48 + v) * 96 + col) as usize]
+    }
+    f.rect(x, horizon, w, y + h - horizon, BLUE_6 | GLOW);
+    let mut rng = Rng::new(72);
+    for j in horizon..y + h {
+        let u = moon + (wave(t + j as f32 * 0.42, 3.8) * 2.) as i32;
+        let half = rng.range(1, r + 2);
+        f.rect(
+            u - half,
+            j,
+            2 * half,
+            1,
+            if j % 3 == 0 {
+                PINK_7 | GLOW
             } else {
-                let sx = (offset + x).abs();
-                wide[(base + sx.min(959 - sx)) as usize]
-            };
-            let dx = if sweep > 0. { x - bx } else { bx - x };
-            if dx > 3
-                && dx < beam
-                && (y - by + dx / 14).abs() <= 1 + dx / 8
-                && bayer(x, y) < (12 - 11 * dx / beam) as u8
-            {
-                ink = if dx < 13 { GOLD_3 } else { VIOLET_19 };
-            }
-            row[x as usize] = ink | GLOW;
-        }
+                GOLD_2 | GLOW
+            },
+        );
+        let i = rng.range(x, x + w / 2);
+        f.rect(i, j, rng.range(2, 7), 1, BLUE_17 | GLOW);
     }
-    f.lamp(bx, by, 14, 195);
+    let bx = x + w / 3;
+    let by = horizon - h / 3;
+    let width = (h / 10).max(3);
+    f.rect(bx - width * 2, horizon - 4, width * 4, 4, INDIGO_1);
+    f.rect(bx - width, horizon - 6, width * 2, 3, LEAF_4);
+    f.rect(bx - width / 2, by, width, horizon - by - 4, WHITE_1 | GLOW);
+    f.rect(bx - width / 2, by + width, width, width / 2, RED_7 | GLOW);
+    f.rect(bx - width / 2 - 1, by - 3, width + 2, 4, BLUE_1);
+    f.rect(bx - width / 2, by - 2, width, 3, GOLD_2 | GLOW);
+    f.rect(bx - width / 2 - 1, by - 5, width + 2, 2, BLUE_12 | GLOW);
+    let sweep = wave(t + 0.9, 7.6);
+    let length = if sweep > 0. { x + w - bx } else { bx - x };
+    for d in width / 2..(sweep.abs() * length as f32) as i32 {
+        let dx = if sweep > 0. { d } else { -d };
+        f.rect(
+            bx + dx,
+            by - 1 - d / 7,
+            1,
+            2 + d / 7,
+            if d < 13 {
+                GOLD_3 | GLOW
+            } else {
+                VIOLET_18 | GLOW
+            },
+        );
+    }
+    f.lamp(bx, by, 14, 170);
+    f.rect(x - 4, y + h + 1, w + 8, 4, RED_1);
+    f.rect(x - 4, y + h + 1, w + 8, 1, ORANGE_3);
+    f.rect(x - 4, y + h + 2, w + 8, 1, RED_4);
 }
