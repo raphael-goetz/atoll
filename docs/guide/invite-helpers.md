@@ -39,12 +39,10 @@ before reconnecting. Old passwords and withdrawn tokens can work again.
 
 ### Your role is for one network
 
-Use the full address in your invitation. It includes a part like
-`/overview?network=…` for a role limited to one network. Bookmark it.
-
-If Studio asks you to **Choose a network**, ask whoever invited you for
-the address from **Home** with that network selected. Keep the network
-part of the address even if you connect through a tunnel.
+Sign in at the Studio address. If you have access to one network, Studio
+opens it. If you have several, choose a name in the header. Bookmark the
+address to open that network again. If a network is missing, ask whoever
+invited you to check your role under **Team**.
 
 ## What each role may do
 

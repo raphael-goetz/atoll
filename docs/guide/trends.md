@@ -4,8 +4,8 @@ You'll find your network's busiest hours and see how long players wait
 for help. Use those figures to plan when to have staff online.
 
 **You need** **Support**, **Moderator**, **Auditor**, **Administrator**
-or **Owner** access to the network. If Studio asks you to choose a
-network, use the [address from your invitation](invite-helpers.md#your-role-is-for-one-network).
+or **Owner** access to the network. If you have access to several networks,
+choose one in the header.
 
 ## Find your busiest hours
 

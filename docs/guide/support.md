@@ -14,7 +14,7 @@ Ask an **Owner** to give your helper the **Support** role.
   Find **Support** under **More roles**.
 - If they already have a sign-in, [add the role](invite-helpers.md#change-what-somebody-may-do).
 
-If Studio asks for a network, use the [full invitation address](invite-helpers.md#your-role-is-for-one-network).
+If you help on several networks, choose one in the header.
 
 | Role | Can do |
 | --- | --- |

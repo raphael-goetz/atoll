@@ -186,9 +186,19 @@ as the change is applied. Every `account.password.change` gives the session a
 new secret, in the cookie of the answer. The command line does not keep it, so
 run `atoll auth login` again.
 
-The same discovery tells somebody whose role is for single networks which ones
-the session may read: `X-Atoll-Networks` holds their IDs, separated by commas.
-Studio opens the only one by itself and offers several by name.
+Call `network.directory` with `{}` to get only the IDs and names of networks
+you may read. Studio opens a single network and offers several by name.
+Without a scope, a staff session sees the networks covered by its roles.
+An API token needs `network.read` and is limited to the networks its issuer can
+still read within the token's scope. For this read alone, a token with no
+scope in the request uses its stored scope. An explicit scope still applies.
+The host derives `network.discover` from that read access. It cannot be
+delegated separately. No access means a refusal, even if the request names
+a network that does not exist.
+
+The older `X-Atoll-Networks` header still lists IDs from a staff session's
+individual network roles when the client asks for its handle. To read budgets
+with `network.list`, select one of your networks or use a role for all networks.
 
 For cookie-authenticated POSTs, send the configured Origin and the `csrf`
 value from `GET /v1/session/csrf` in `X-Atoll-CSRF`. This proof changes with

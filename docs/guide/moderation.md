@@ -32,7 +32,7 @@ conversations](support.md) but cannot answer them. For that, they also need the
 role **Support**.
 
 <a id="your-role-is-for-one-network"></a>
-If Studio asks you for a network, use the [full invitation address](invite-helpers.md#your-role-is-for-one-network).
+If you moderate several networks, choose one in the header.
 
 ## Warn, mute, kick or ban
 
@@ -163,7 +163,7 @@ From source, run commands in the `atoll` folder. Replace the first `atoll`
 with `cargo run --locked -p atoll --`.
 
 1. As **Owner**, **Administrator** or **Developer**, [sign in at the terminal](terminal.md#sign-in-and-run-an-operation).
-2. Run `atoll ops call network.list` or ask the owner for the network ID.
+2. Run `atoll ops call network.directory` and copy the network ID.
 3. Replace `<id>` with that ID and read the current rules. Look for
    `revision` at the top level of the reply.
 
