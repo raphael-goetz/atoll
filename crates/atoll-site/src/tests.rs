@@ -779,6 +779,26 @@ fn the_rendered_site_is_audited_before_it_can_be_installed() -> Result<()> {
 }
 
 #[test]
+fn budget_counts_the_largest_crop_once_and_skips_lazy_alternatives() {
+    let html = br#"<picture><source srcset="a"><source srcset="b"><source srcset="c"><img src="d"></picture>
+        <picture><source srcset="e"><img src="f" loading="lazy"></picture><img src="g">"#;
+    let mut files = export::Files::from([("index.html".into(), html.to_vec())]);
+    for (name, bytes) in [
+        ("a", 9),
+        ("b", 18),
+        ("c", 2),
+        ("d", 3),
+        ("e", 27),
+        ("f", 4),
+        ("g", 5),
+    ] {
+        files.insert(name.into(), vec![0; bytes]);
+    }
+    assert_eq!(audit::weight(&files, false), html.len() + 18 + 5);
+    assert_eq!(audit::weight(&files, true), html.len() + 18 + 27 + 5);
+}
+
+#[test]
 fn first_view_cost_comes_from_the_files_the_page_requests() -> Result<()> {
     let tmp = tempdir()?;
     let config = configure(tmp.path(), COMPLETE)?;
