@@ -6,11 +6,26 @@ Players click floating text in your lobby, then choose a game from a chest.
 [game open to players](open-a-game.md). Work in the same content
 environment as the lobby.
 
-## Set it up
+## Start with the open games
+
+With at least two games open to players in the lobby's environment, open
+**Content** → **New** → **Menu**. Name the menu, choose **Your open games**
+and choose **Create menu**. If Menu is missing, install the built-in types
+under **Content** → **More actions** → **Own types** first.
+
+Studio adds a button for each open game and an item called **Game compass**
+that opens the menu. Check the names and pictures, then
+[publish the changes together](publish-content.md#publish-it).
+[Give the compass to a player](publish-content.md#hand-it-to-a-player)
+or [add floating text in the lobby](#put-it-into-the-lobby).
+The list is a starting point. Add or remove buttons when your games change.
+
+## Choose the buttons yourself
 
 1. Open **Content**. If offered, choose **Install built-in types**.
 2. Choose **New** → **Menu** and name it, for example `Games`.
-3. Under **First item in it**, choose an icon or let Studio make an item
+3. If you see **Start with**, choose **Empty**. Under **First item in it**,
+   choose an icon or let Studio make an item
    with the same name. Choose **Create menu**.
 4. Choose the item in the middle of the chest. In **Text**, enter the
    game's name. Hover over the item or focus it to check the label.

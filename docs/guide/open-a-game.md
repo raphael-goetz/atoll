@@ -46,7 +46,7 @@ opened it, without formatting codes and cut after 32 characters. The plan of
 the game again.
 
 The result includes a **group ID** and a waiting room address. In the
-[menu editor](menu-actions.md#set-it-up), choose the game by name.
+[menu editor](menu-actions.md#choose-the-buttons-yourself), choose the game by name.
 Players can click in the lobby, wait, play and click again after the round.
 For a direct connection, point a host at the proxy and set that host in
 `queue.settings.set`. Read the existing policy with `queue.settings.get`
