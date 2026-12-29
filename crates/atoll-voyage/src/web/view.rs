@@ -39,6 +39,7 @@ pub(super) struct Pointer {
     pub down: bool,
     pub tap: bool,
     pub release: Option<(i32, i32)>,
+    pub orbit: Option<(i32, i32)>,
     pub clear_after_tap: bool,
 }
 

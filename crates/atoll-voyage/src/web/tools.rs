@@ -117,10 +117,13 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
             rows.push((row.dyn_into()?, name));
             Ok(())
         })?;
+        let status = root.query_selector("[data-search-status]")?;
         listen(&el, "input", move || {
             let query = input.value().trim().to_lowercase();
+            let mut found = 0;
             for (row, name) in &rows {
                 let visible = name.contains(&query);
+                found += usize::from(visible);
                 row.set_hidden(!visible);
                 // The row is a flex container, which otherwise overrides
                 // the default display:none from the hidden attribute.
@@ -130,12 +133,64 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
                     row.style().set_property("display", "none")?;
                 }
             }
+            if let Some(status) = &status {
+                let message = match found {
+                    0 => "No matching players.".to_owned(),
+                    1 => "1 player found.".to_owned(),
+                    n => format!("{n} players found."),
+                };
+                status.set_text_content(Some(&message));
+            }
             Ok(())
         })
     })?;
+    demos(doc, &root)?;
     stage_keys(doc, &root)?;
     sections::install(window, &root)?;
     root.set_attribute("data-tools", "on")
+}
+
+/// Details keep their native no-script behaviour. A single persistent
+/// status announces the visible outcome, including when a result closes.
+fn demos(doc: &Document, root: &Element) -> Result<()> {
+    if root.query_selector("details[data-demo]")?.is_none() {
+        return Ok(());
+    }
+    let status = doc.create_element("span")?;
+    status.set_class_name("ui-sr-only");
+    status.set_attribute("role", "status")?;
+    status.set_attribute("aria-atomic", "true")?;
+    doc.body().ok_or("body")?.append_child(&status)?;
+    each(root, "details[data-demo]", |details| {
+        let result = details
+            .query_selector(":scope > p")?
+            .and_then(|p| p.text_content());
+        let ring = details.query_selector(":scope > .entry")?.is_some();
+        let status = status.clone();
+        let control = details.clone();
+        listen(&details, "toggle", move || {
+            let message = match (control.has_attribute("open"), ring) {
+                (true, true) => "Ring is online.",
+                (false, true) => "Ring stopped.",
+                (true, false) => result.as_deref().unwrap_or("Done."),
+                (false, false) => "Example reset.",
+            };
+            status.set_text_content(Some(message));
+            Ok(())
+        })
+    })?;
+    if let Some(field) = doc.get_element_by_id("daily") {
+        let input: HtmlInputElement = field.clone().dyn_into()?;
+        listen(&field, "change", move || {
+            status.set_text_content(Some(if input.checked() {
+                "Next backup tomorrow."
+            } else {
+                "Schedule paused."
+            }));
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 /// Use the actual inventory controls so the same six shortcuts work before

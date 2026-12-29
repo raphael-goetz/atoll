@@ -27,6 +27,7 @@ pub(super) struct Controls {
     swatches: Vec<(String, i32, Element)>,
     buttons: Vec<(usize, Element)>,
     radios: Vec<(usize, HtmlInputElement)>,
+    map_status: Option<Element>,
     previous_item: Option<(i32, String)>,
     undo: bool,
     hover: i32,
@@ -200,6 +201,7 @@ pub(super) fn install(host: &Rc<Host>) -> Result<()> {
             Ok(())
         })?;
     }
+    host.player.borrow_mut().controls.map_status = root.query_selector("[data-map-status]")?;
     host.player.borrow_mut().controls.trial = super::bots::Trial::install(&root)?;
     each(&root, "[data-say]", |el| say(host, el))?;
     each(&root, "[data-sound],[data-pause]", |el| {
@@ -269,6 +271,14 @@ fn say(host: &Rc<Host>, el: Element) -> Result<()> {
             })?;
         }
     }
+    if SCENES[i] == "map" && key == "cut" {
+        host.listen(&el, "change", |p, _| {
+            if let Some(status) = &p.controls.map_status {
+                status.remove_attribute("aria-busy")?;
+            }
+            Ok(())
+        })?;
+    }
     let button = el.clone();
     let event = if el.is_instance_of::<HtmlInputElement>() {
         "input"
@@ -296,6 +306,27 @@ fn say(host: &Rc<Host>, el: Element) -> Result<()> {
         }
         if SCENES[i] == "workshop" && matches!(key.as_str(), "undo" | "item" | "clear" | "paint") {
             p.controls.undo = key == "undo";
+        }
+        if SCENES[i] == "map"
+            && let Some(status) = &p.controls.map_status
+        {
+            let message = match key.as_str() {
+                "cut" => {
+                    // Show each step while dragging, announce the final slice once.
+                    status.set_attribute("aria-busy", "true")?;
+                    if value == 0 {
+                        "Whole island visible.".to_owned()
+                    } else {
+                        format!("Cutaway at {value}%.")
+                    }
+                }
+                "turn" => {
+                    let direction = if value < 0 { "left" } else { "right" };
+                    format!("Turned {}° {direction}.", value.unsigned_abs())
+                }
+                _ => String::new(),
+            };
+            status.set_text_content(Some(&message));
         }
         p.say(i, &key, value);
         Ok(())
@@ -447,6 +478,15 @@ fn pointer(host: &Rc<Host>, element: &HtmlElement, index: usize) -> Result<()> {
                     return Ok(());
                 }
                 "pointerup" => {
+                    if let Some((x, y)) = v.pointer.orbit.take() {
+                        let dx = e.client_x().abs_diff(x);
+                        if dx >= (3. * v.grid.scale) as u32
+                            && dx > e.client_y().abs_diff(y)
+                            && let Some(status) = &p.controls.map_status
+                        {
+                            status.set_text_content(Some("Island turned."));
+                        }
+                    }
                     if let Some((x, y)) = v.pointer.release.take() {
                         v.pointer.tap = e.client_x().abs_diff(x).max(e.client_y().abs_diff(y)) <= 8;
                     }
@@ -482,6 +522,9 @@ fn pointer(host: &Rc<Host>, element: &HtmlElement, index: usize) -> Result<()> {
                     .and_then(|el| el.dyn_into::<Element>().ok())
                     .is_some_and(|el| el.has_attribute("data-paint"));
                 let defer = e.pointer_type() == "touch" && !on_grid && v.subject.name() != "map";
+                if !v.stage && v.subject.name() == "map" {
+                    v.pointer.orbit = Some((e.client_x(), e.client_y()));
+                }
                 v.pointer.down = !defer;
                 v.pointer.tap = !defer;
                 v.pointer.release = defer.then_some((e.client_x(), e.client_y()));
