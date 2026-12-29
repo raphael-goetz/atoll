@@ -351,13 +351,14 @@ fn Schedule(form: Form, path: String, label: String, now: Timestamp, flag: bool)
     let options = places(&body.read().payload);
     let destination = value["route"].as_str().unwrap_or_default().to_owned();
     let route = format!("{path}/route");
+    let has_problem = problem(&form, &path).is_some();
     let phase = if flag && value["rule"]["enabled"] == false {
         "Off".to_owned()
     } else {
         summary(&value, now)
     };
     rsx! {
-        details {class:"ui-disclosure",open:problem(&form,&path).is_some(),
+        details {class:"ui-disclosure",open:has_problem,
             summary {"{label} · {phase}"}
             div {class:"k-stack",
                 if flag {

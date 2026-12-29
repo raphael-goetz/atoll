@@ -106,7 +106,7 @@ fn When(form: Form, path: String, label: String) -> Element {
                         body.write().set(&path,time);
                     }}
             }
-            if let Some(error)=issue {span {id:"{id}-error",class:"ui-field-error","{error}"}}
+            if let Some(error)=&issue {span {id:"{id}-error",class:"ui-field-error","{error}"}}
         }
     }
 }
