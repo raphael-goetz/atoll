@@ -49,7 +49,7 @@ Here the runtime placeholder represents a staged BLAKE3 object address.
 {
   "runtime_digest": "<runtime digest>",
   "game": null,
-  "suite_version": "map-release-v1",
+  "suite_version": "map-release-v2",
   "seed": 0,
   "target": {
     "game_version": "26.4.1",
@@ -61,6 +61,15 @@ Here the runtime placeholder represents a staged BLAKE3 object address.
   "rules": { "required_purposes": ["spectator"] }
 }
 ```
+
+For new drafts and releases, update older profiles to `map-release-v2`
+with `map.release.configure`. This clears pending reports and approvals.
+Published v1 releases still use their stored profiles.
+
+The standard checks require 1 to 128 spawns in the overworld, including
+spectator positions. The block at each spawn's feet must be between
+Y −63 and 318 inclusive. Managed servers also enforce these limits when
+loading older releases.
 
 Required chunks are dimension, chunk X and chunk Z triples. The validator
 also checks the entire footprint of each spawn, including neighboring chunks.
