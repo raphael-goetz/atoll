@@ -34,6 +34,7 @@ struct Job {
     at: f32,
     paused: bool,
     cost: Option<f64>,
+    meter: Option<String>,
     pointer: Pointer,
     commands: Vec<(String, i32)>,
     out: Out,
@@ -70,6 +71,7 @@ impl Artist {
             job.paused = tick.paused || !view.visible();
             job.dt = if job.paused { 0.0 } else { tick.dt };
             job.cost = tick.debug.then_some(tick.cost);
+            job.meter = (tick.debug && view.stage).then(|| view.meter.label());
             job.pointer = view.pointer;
             job.commands.clone_from(&view.commands);
             job.out.clear();
@@ -255,8 +257,12 @@ impl Renderer {
             live.scene.draw(frame, &input);
             if let Some(ms) = job.cost {
                 let text = format!("{name} {:.2}  {ms:.1}MS", job.at);
-                frame.rect(2, h - 11, Font::Small.width(&text) + 6, 9, ink::STONE_1);
-                frame.text(Font::Small, 5, h - 9, &text, ink::WHITE_3);
+                let y = if job.meter.is_some() { h / 3 } else { h - 11 };
+                for (line, text) in std::iter::once(&text).chain(&job.meter).enumerate() {
+                    let top = y + line as i32 * 9;
+                    frame.rect(2, top, Font::Small.width(text) + 6, 9, ink::STONE_1);
+                    frame.text(Font::Small, 5, top + 2, text, ink::WHITE_3);
+                }
             }
             live.screen
                 .show(frame, &live.scene.mood(&input), &mut self.surface.pixels);

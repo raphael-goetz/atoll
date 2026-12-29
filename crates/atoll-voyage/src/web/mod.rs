@@ -4,7 +4,9 @@
 mod audio;
 mod bots;
 mod controls;
+mod meter;
 mod paint;
+mod preload;
 mod rule;
 mod scroll;
 mod view;
@@ -47,6 +49,7 @@ struct Host {
     callback: OnceCell<Function>,
     observers: OnceCell<(IntersectionObserver, ResizeObserver)>,
     pending: Cell<bool>,
+    preload: preload::Preload,
 }
 
 impl Host {
@@ -72,12 +75,14 @@ impl Host {
             callback: OnceCell::new(),
             observers: OnceCell::new(),
             pending: Cell::new(false),
+            preload: preload::Preload::default(),
         });
         let h = host.clone();
         let callback = Closure::<dyn FnMut(f64)>::new(move |now: f64| {
             h.pending.set(false);
             if !h.doc.hidden() && h.player.borrow_mut().frame(&h, now) {
                 h.wake();
+                h.idle();
             }
         });
         host.callback
@@ -231,9 +236,10 @@ impl Player {
                     // screen apart. An explicit edit gets one silent step,
                     // never a running match below the fold.
                     let edit = !v.stage
-                        && v.subject.name() == "arena"
                         && (!v.commands.is_empty()
-                            || self.controls.trial.pending() && (self.paused || !v.visible()));
+                            || v.subject.name() == "arena"
+                                && self.controls.trial.pending()
+                                && (self.paused || !v.visible()));
                     let ratio = scroll::participation(v.ratio, self.paused, v.needs_frame(), edit)?;
                     Some((i, ratio, v.priority()))
                 }),
@@ -292,6 +298,9 @@ impl Player {
                     );
                     continue;
                 }
+            }
+            if self.controls.debug && v.stage && !self.paused {
+                v.meter.presented(host.clock.now(), v.subject.name());
             }
             if !self.world
                 && let Some(root) = host.doc.document_element()
