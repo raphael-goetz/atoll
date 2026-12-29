@@ -124,6 +124,12 @@ assigned character codes. The pack compiler assigns characters to new
 names when it builds the pack. It keeps old reservations and measures
 picture width from the PNG. The old width hint remains in technical details.
 
+### Game rules
+
+Open a game’s rules in **Games** to change and try them. A link from its
+content entry checks that the game is still available. If only the content
+remains, turn on **Show technical details** to inspect the full entry.
+
 ## Define an own type
 
 1. Open **More actions**, **Own types**, then **New type**. Enter an ID such as
