@@ -24,10 +24,12 @@ pub(super) fn tabby(frame: &mut Frame, time: f32, look: Option<(i32, i32)>, tap:
     let curious = look.is_some_and(|(x, y)| (-8..104).contains(&x) && (-12..60).contains(&y));
     let inhale = tick(time, 1., 2);
     let tail = [0, 0, 1, 2, 3, 4, 5, 5, 4, 3, 2, 1][tick(time, if tap { 13. } else { 6. }, 12)];
+    let left = look.is_some_and(|(x, _)| x < 70);
+    let nearest = if left { 60 } else { 75 };
     let ears = if tap {
         3
     } else if curious {
-        2
+        if left { 1 } else { 2 }
     } else {
         match tick(time, 10., 53) {
             12 | 14 => 1,
@@ -41,11 +43,17 @@ pub(super) fn tabby(frame: &mut Frame, time: f32, look: Option<(i32, i32)>, tap:
     place(frame, &ANIMAL_PAW, 43, 35);
     frame.rect(45, 28, 8, 8, ink::SKY_5);
     frame.rect(46, 28, 7, 5, ink::SKY_8);
-    let y = if tap { 0 } else { 2 };
+    // The chin rises a beat after the shoulders.
+    let y = if tap {
+        0
+    } else {
+        2 - tick(time - 0.18, 1., 2) as i32
+    };
     place(frame, ANIMAL_TABBY.at(ears), 46, y);
     let (dx, dy) = gaze(look, 70, 24);
+    let peek = curious && tick(time, 10., 32) != 31;
     for x in [60, 75] {
-        if tap || (curious && x == 75 && tick(time, 10., 32) != 31) {
+        if tap || (peek && x == nearest) {
             frame.rect(x, y + 20, 7, 6, ink::WHITE_2);
             let u = x + 1 + dx.signum();
             let v = y + 20 + dy;
@@ -59,12 +67,16 @@ pub(super) fn tabby(frame: &mut Frame, time: f32, look: Option<(i32, i32)>, tap:
             frame.rect(x + 5, y + 22, 2, 1, ink::RED_1);
         }
     }
-    let bell = 48 + i32::from(tap && tail > 2);
-    frame.rect(bell, 35, 5, 6, ink::WOOD_2);
-    frame.rect(bell, 35, 5, 4, ink::GOLD_2);
-    frame.rect(bell, 36, 2, 2, ink::GOLD_3);
-    frame.rect(bell + 2, 38, 1, 2, ink::ORANGE_1);
+    let bell = 46 + i32::from(tap && tail > 2);
+    frame.rect(bell, 33, 7, 7, ink::WOOD_2);
+    frame.rect(bell, 33, 7, 5, ink::GOLD_1);
+    frame.rect(bell, 33, 6, 4, ink::GOLD_2);
+    frame.rect(bell, 33, 3, 2, ink::GOLD_3);
+    frame.rect(bell + 3, 36, 1, 3, ink::ORANGE_1);
     if tap {
+        frame.rect(69, 31, 5, 3, ink::RED_3);
+        frame.rect(70, 31, 3, 3, ink::PINK_7);
+        frame.rect(70, 33, 3, 1, ink::PINK_10);
         let v = [5, 4, 3, 2, 2, 3, 4, 5][tick(time, 9., 8)];
         let pink = ink::PINK_7 | GLOW;
         frame.rect(28, v, 4, 2, pink);
@@ -139,5 +151,36 @@ pub(super) fn sprig(frame: &mut Frame, time: f32, look: Option<(i32, i32)>, tap:
             frame.rect(x, u - r, 2, r * 2 + 2, ink::GOLD_2 | GLOW);
             frame.rect(x, u, 2, 2, ink::WHITE_2 | GLOW);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tabby_peeks_with_the_nearer_eye_and_wakes_on_tap() {
+        let eyes = |look, tap| {
+            let mut frame = Frame::new(96, 64);
+            tabby(&mut frame, 0., look, tap);
+            [60, 75].map(|x| (18..29).any(|y| (x..x + 7).any(|u| frame.get(u, y) == ink::BLUE_1)))
+        };
+        assert_eq!(eyes(None, false), [false, false]);
+        assert_eq!(eyes(Some((0, 40)), false), [true, false]);
+        assert_eq!(eyes(Some((90, 15)), false), [false, true]);
+        assert_eq!(eyes(Some((i32::MIN, i32::MAX)), false), [false, false]);
+        assert_eq!(eyes(None, true), [true, true]);
+    }
+
+    #[test]
+    fn sprig_leaves_the_edge_then_lands_on_it() {
+        let grounded = |time| {
+            let mut frame = Frame::new(72, 80);
+            sprig(&mut frame, time, None, false);
+            frame.row(79).iter().any(|&pixel| pixel != 0)
+        };
+        assert!(grounded(0.));
+        assert!(!grounded(0.4));
+        assert!(grounded(0.8));
     }
 }

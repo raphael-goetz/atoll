@@ -19,11 +19,23 @@ impl Actor<'_> {
         let x = p.shoulder.0 * 2;
         let y = -18 + (p.shoulder.1 + 9) * 2;
         let back = self.act.back();
+        let striding = matches!(self.act, Act::Run | Act::Walk);
         let moving = matches!(self.act, Act::Run | Act::Jump | Act::Fall);
-        let far = joint(p.arms[0].1);
-        let near = joint(p.arms[1].1);
-        for (i, Limb(_, foot)) in p.legs.into_iter().enumerate() {
-            let from = (if i == 0 { 4 } else { -4 }, y + 10);
+        let far = joint(p.arms[0]);
+        let near = joint(p.arms[1]);
+        for (i, foot) in p.legs.into_iter().enumerate() {
+            // The six-pixel thigh extends two rows below its axis when
+            // seated. Keep the whole block above the supporting surface.
+            let from = (
+                if striding {
+                    0
+                } else if i == 0 {
+                    4
+                } else {
+                    -4
+                },
+                (y + 10).min(-3),
+            );
             let mut heel = joint(foot);
             if !moving && self.act != Act::Walk {
                 heel.0 = from.0;
@@ -40,15 +52,15 @@ impl Actor<'_> {
         }
         if moving || w.extra == Extra::Cape {
             let lift = 2 * p.drag;
-            self.rect(x - 13, y, 12, 4, c[1]);
-            self.rect(x - 22, y + lift, 12, 4, c[2]);
-            self.rect(x - 22, y + lift, 12, 1, c[3]);
+            self.rect(x - 13, y - 2, 12, 4, c[1]);
+            self.rect(x - 22, y - 2 + lift, 12, 4, c[2]);
+            self.rect(x - 22, y - 2 + lift, 12, 1, c[3]);
             if w.extra == Extra::Cape {
                 self.rect(x - 19, y + 3, 18, 4, c[1]);
                 self.rect(x - 16, y + 7, 15, 3, c[0]);
             }
         }
-        self.sleeve((x + 10, y + 2), far, false);
+        self.sleeve((if striding { x + 3 } else { x + 10 }, y + 2), far, false);
         self.rect(x - 8, y, 16, 10, c[2]);
         self.rect(x - 8, y, 4, 10, c[1]);
         self.rect(x - 8, y, 16, 2, c[3]);
@@ -64,7 +76,7 @@ impl Actor<'_> {
             self.rect(x - 11, y + 6, 8, 3, WOOD_3);
             self.rect(x - 8, y + 8, 2, 2, GOLD_2);
         }
-        self.sleeve((x - 10, y + 2), near, true);
+        self.sleeve((if striding { x - 5 } else { x - 10 }, y + 2), near, true);
         if back && w.extra == Extra::Cape {
             self.rect(x - 10, y, 15, 7, c[1]);
             self.rect(x - 10, y, 15, 3, c[2]);
@@ -111,20 +123,30 @@ impl Actor<'_> {
                     self.rect(a, b + 2, 5, 1, INDIGO_2);
                 } else {
                     self.rect(a, b, 5, 4, WHITE_2);
-                    self.rect(a + 1 + dx, b + dy.max(0), 3, 3, iris);
-                    self.rect(a + 2 + dx, b + dy.max(0), 2, 2, STONE_2);
-                    self.dot(a + 1 + dx, b, WHITE_3);
+                    self.rect(a + 1 + dx, b + i32::from(dy >= 0), 3, 3, iris);
+                    self.rect(a + 2 + dx, b + i32::from(dy >= 0), 2, 2, STONE_2);
+                    self.dot(a + 1 + dx, b + i32::from(dy >= 0), WHITE_3);
                 }
             }
             let lip = if bearded { WOOD_6 } else { RED_3 };
-            if self.act == Act::Talk && matches!(cycle(self.t, 13., 8), 0 | 1 | 3 | 5 | 6) {
+            if self.act == Act::Cheer
+                || (self.act == Act::Talk && matches!(cycle(self.t, 13., 8), 0 | 1 | 3 | 5 | 6))
+            {
                 self.rect(x + 1, y - 4, 5, 3, MAGENTA_1);
                 self.rect(x + 2, y - 3, 3, 2, RED_8);
             } else {
                 self.rect(x + 1, y - 3, 5, 1, lip);
                 if matches!(
                     self.act,
-                    Act::Wave | Act::Cheer | Act::Paint | Act::Talk | Act::Stand
+                    Act::Wave
+                        | Act::Jump
+                        | Act::Walk
+                        | Act::Run
+                        | Act::Carry
+                        | Act::Paint
+                        | Act::Talk
+                        | Act::Stand
+                        | Act::Point
                 ) {
                     self.rect(x + 6, y - 4, 2, 1, lip);
                 }

@@ -71,21 +71,28 @@ impl Actor<'_> {
 
     fn flag(&mut self, (x, y): Point, tap: bool) {
         let f = cycle(self.t, 10., 6);
-        self.cube(x - 2, y - 46, 4, 55, [WOOD_1, WOOD_3, WOOD_5]);
-        self.cube(x - 3, y - 48, 6, 6, [ORANGE_2, GOLD_2, GOLD_3]);
-        for j in 0..4 {
-            let dy = [0, -2, -1, 1, 2, 1][(f + j) % 6];
+        // A little sky between the flag and the cap keeps the silhouette legible.
+        // On a leap the wrist slides up the pole.
+        let top = (y - 49).max(1 - self.y);
+        self.cube(x - 2, top + 2, 4, y + 9 - top, [WOOD_1, WOOD_3, WOOD_5]);
+        self.cube(x - 3, top, 6, 6, [ORANGE_2, GOLD_2, GOLD_3]);
+        for j in 0..5 {
+            let v = top + 6 + [0, -1, -1, 0, 1, 1][(f + j) % 6];
             let u = x - 2 - (j as i32 + 1) * 8;
-            self.rect(u, y - 40 + dy, 8, 14, RED_5);
-            self.rect(u, y - 40 + dy, 8, 2, RED_8);
-            self.rect(u, y - 28 + dy, 8, 2, RED_2);
+            self.rect(u, v, 8, 11, RED_5);
+            self.rect(u, v, 8, 2, RED_8);
+            self.rect(u, v + 9, 8, 2, RED_2);
             if j == 1 {
-                self.rect(u, y - 36 + dy, 7, 6, GOLD_3);
-                self.rect(u + 2, y - 34 + dy, 3, 2, RED_7);
+                self.rect(u, v + 2, 7, 6, GOLD_3);
+                self.rect(u + 2, v + 4, 3, 2, RED_5);
+            }
+            if j == 4 {
+                self.rect(u - 6, v, 6, 3, RED_7);
+                self.rect(u - 4, v + 7, 4, 4, RED_3);
             }
         }
         if tap {
-            self.spark(x + 7, y - 42, GOLD_2);
+            self.spark(x + 7, top + 7, GOLD_2);
         }
     }
 

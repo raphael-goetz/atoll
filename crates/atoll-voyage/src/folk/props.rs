@@ -52,7 +52,8 @@ fn lantern(f: &mut Frame, t: f32, reach: i32, tap: bool) {
     }
     f.draw(&art::PROP_LAMP, x, y);
     let heat = wave(t, 0.63) + wave(t, 0.37) * 0.5;
-    let flame = 7 + (heat * 1.5).round() as i32 + if tap { 3 } else { 0 };
+    let flame = 7 + (heat * 1.5).round() as i32 + if tap { 2 } else { 0 };
+    f.rect(x - 6, y - 13 - flame, 8, 3, WHITE_2 | GLOW);
     f.rect(x - 4, y - 16 - flame, 4, flame, WHITE_2 | GLOW);
     f.rect(
         x - 3 + heat.round() as i32,
@@ -62,12 +63,21 @@ fn lantern(f: &mut Frame, t: f32, reach: i32, tap: bool) {
         WHITE_2 | GLOW,
     );
     f.lamp(x - 2, y - 20, 26, (182.0 + heat * 27.0) as u8);
-    for i in 0..if tap { 10 } else { 3 } {
+    for i in 0..if tap { 7 } else { 3 } {
         let p = (t * 0.63 + i as f32 * 0.37).rem_euclid(1.0);
         let side = if i % 2 == 0 { 1 } else { -1 };
-        let sx = x + side * (19 + (wave(p, 0.9) * 3.0).round() as i32);
+        let sx = (x + side * (19 + (wave(p, 0.9) * 3.0).round() as i32)).clamp(3, 56);
         let sy = y - 14 - (p * 45.0) as i32;
         glint(f, sx, sy, if tap && i % 3 == 0 { 3 } else { 1 }, GOLD_2);
+    }
+    if tap {
+        let flutter = (wave(t, 0.82) * 19.0).round() as i32;
+        let rise = (wave(t, 0.41) * 7.0).round() as i32;
+        f.draw(
+            art::PROP_MOTH.looped(t, 24.0),
+            30 + flutter + reach,
+            24 + rise,
+        );
     }
 }
 
@@ -91,7 +101,7 @@ fn chest(f: &mut Frame, t: f32, reach: i32, tap: bool) {
     }
     f.lamp(35, 40, 25, 13 * lift as u8);
     glint(f, 31, 37, 3, SKY_10);
-    for i in 0..if tap { 16 } else { 7 } {
+    for i in 0..if tap { 11 } else { 7 } {
         let p = (t * 0.81 + i as f32 * 0.16).rem_euclid(1.0);
         let x = 40 + reach + (i * 13 % 47 - 23) * (22 + (p * 10.0) as i32) / 22;
         let y = 39 - (p * 37.0) as i32;
@@ -103,15 +113,22 @@ fn chest(f: &mut Frame, t: f32, reach: i32, tap: bool) {
             f.rect(x, y, size - 1, size - 1, GOLD_3 | GLOW);
         }
     }
+    if tap {
+        // The spinning prize matches the stone in the portal's lintel.
+        let y = 24 - (wave(t, 0.70) * 5.0).round() as i32;
+        f.draw(art::PROP_PRISM.looped(t, 9.0), 36 + reach, y);
+        glint(f, 44 + reach, y - 12, 2, SKY_10);
+    }
 }
 
 fn tree(f: &mut Frame, t: f32, reach: i32, tap: bool) {
     let shake = if tap {
         (wave(t, 0.21) * 2.0).round() as i32
     } else {
-        0
+        (wave(t, 4.7) * 0.7).round() as i32
     };
-    f.draw(&art::PROP_TREE, 48 + shake, 103);
+    f.draw(&art::PROP_TREE, 48, 103);
+    f.draw(&art::PROP_CROWN, 48 + shake, 65);
     let drop = if tap { t.rem_euclid(0.62) / 0.62 } else { 0.0 };
     let x = 59 + shake + (drop * 8.0) as i32;
     f.draw(&art::PROP_APPLE, x, 57 + (out_bounce(drop) * 30.0) as i32);
@@ -122,9 +139,14 @@ fn tree(f: &mut Frame, t: f32, reach: i32, tap: bool) {
         let x = start + (wind * 7.0) as i32 + reach;
         let y = 38 + (p * 61.0) as i32;
         let size = 2 + (wind.abs() * 3.0) as i32;
-        f.rect(x, y, size, 3, LEAF_3);
-        f.rect(x, y, size - 1, 2, LEAF_7);
-        f.rect(x + size - 1, y + 2, 2, 2, LEAF_1);
+        if i % 3 == 2 {
+            f.rect(x, y, size, 2, PINK_11);
+            f.rect(x + 1, y + 1, 2, 2, RED_8);
+        } else {
+            f.rect(x, y, size, 3, LEAF_3);
+            f.rect(x, y, size - 1, 2, LEAF_7);
+            f.rect(x + size - 1, y + 2, 2, 2, LEAF_1);
+        }
     }
 }
 
@@ -167,10 +189,53 @@ fn portal(f: &mut Frame, t: f32, reach: i32, tap: bool) {
         }
     }
     f.draw(&art::PROP_GATE, 48, 99);
+    if tap {
+        // Echo the violet charge on the stone reveals.
+        for x in [25, 69] {
+            for y in [24, 37, 56, 70] {
+                f.rect(x, y, 2, 9, VIOLET_19 | GLOW);
+                glint(f, x, y + phase % 9, 2, WHITE_1);
+            }
+        }
+    }
     for i in 0..6 {
-        let y = 80 - (phase * 2 + i * 17) % 60;
+        let y = 80 - (phase * 60 / 32 + i * 17) % 60;
         glint(f, 32 + i * 13 % 32, y, i % 3, SKY_10);
     }
     glint(f, 46, 12, 2 + i32::from(wave(t, 1.6) > 0.6), SKY_10);
     f.lamp(48 + reach, 51, 35, 140);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chest_lights_on_tap_and_once_each_ten_seconds() {
+        let mut frame = Frame::new(80, 76);
+        for (t, tap, open) in [
+            (0., false, true),
+            (5., false, false),
+            (5., true, true),
+            (5.6, false, false),
+            (10., false, true),
+        ] {
+            frame.clear(0);
+            card(&mut frame, "chest", t, None, tap);
+            assert_eq!(frame.light_at(35, 40) > 0, open);
+            assert_eq!(frame.get(36, 20) != 0, open);
+        }
+    }
+
+    #[test]
+    fn shaking_the_tree_leaves_its_grass_blocks_planted() {
+        let mut frame = Frame::new(96, 104);
+        for t in [0., 0.05, 0.15, 0.5] {
+            frame.clear(0);
+            card(&mut frame, "tree", t, None, true);
+            for x in 0..96 {
+                assert_eq!(frame.get(x, 103) != 0, (24..72).contains(&x));
+            }
+        }
+    }
 }
