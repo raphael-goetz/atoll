@@ -55,6 +55,10 @@ pub(super) fn copies(
         let Some(source) = doc.get_element_by_id(&id) else {
             return Ok(());
         };
+        // Never offer to copy a heading from a stale or malformed code card.
+        if code_card && source.tag_name() != "CODE" {
+            return Ok(());
+        }
         let parent = button.parent_element().ok_or("command")?;
         let status = if let Some(status) = parent.query_selector("[data-copy-status]")? {
             status

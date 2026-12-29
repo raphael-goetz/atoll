@@ -6,7 +6,7 @@ use super::{
     search::{Hit, Index, Query, Section},
 };
 use crate::page::{Result, listen};
-use js_sys::{Array, Reflect, futures::spawn_local};
+use js_sys::{Array, Promise, Reflect};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -16,12 +16,8 @@ use web_sys::{
     Document, Element, Event, HtmlElement, HtmlInputElement, KeyboardEvent, Response, Window,
 };
 
-async fn fetch(window: &Window, path: &str) -> Result<Index> {
-    let response: Response = window.fetch_with_str(path).await?.dyn_into()?;
-    if !response.ok() {
-        return Err("index unavailable".into());
-    }
-    let rows: Array = response.json()?.await?.dyn_into()?;
+fn index(data: JsValue) -> Result<Index> {
+    let rows: Array = data.dyn_into()?;
     let mut sections = Vec::new();
     for row in rows.iter() {
         let field = |key: &str| -> Result<String> {
@@ -52,50 +48,77 @@ struct Finder {
     list: HtmlElement,
     count: Element,
     load: RefCell<Load>,
+    // Only a completed list of real options owns a query. An error, help
+    // link or partially rendered list must never activate on Enter.
+    rendered: RefCell<Option<String>>,
     selected: Cell<Option<usize>>,
     dismissed: Cell<bool>,
 }
 
 impl Finder {
-    fn focus(self: &Rc<Self>, window: &Window) -> Result<()> {
-        self.dismissed.set(false);
-        if matches!(*self.load.borrow(), Load::Idle | Load::Failed) {
-            let path = self.input.get_attribute("data-index").ok_or("index")?;
-            self.load.replace(Load::Loading);
-            let (finder, window) = (self.clone(), window.clone());
-            spawn_local(async move {
-                let state = match fetch(&window, &path).await {
-                    Ok(index) => Load::Ready(index),
-                    Err(_) => Load::Failed,
-                };
-                finder.load.replace(state);
-                // The visitor may have already typed, pressed Escape, or left.
-                if !finder.dismissed.get() {
-                    let _ = finder.render();
-                }
-            });
+    // Both focus and click can start the same request. Retain the promise
+    // callbacks with those listeners so a later focus can retry a failure.
+    fn loader(self: &Rc<Self>, window: &Window) -> Result<impl Fn() + 'static> {
+        let path = self.input.get_attribute("data-index").ok_or("index")?;
+        let json = Closure::<dyn FnMut(JsValue) -> std::result::Result<Promise, JsError>>::new(
+            |value: JsValue| {
+                value
+                    .dyn_into::<Response>()
+                    .ok()
+                    .filter(Response::ok)
+                    .and_then(|response| response.json().ok())
+                    .ok_or_else(|| JsError::new("index unavailable"))
+            },
+        );
+        let ready = self.clone();
+        let success = Closure::<dyn FnMut(JsValue)>::new(move |data| {
+            ready.loaded(index(data).map_or(Load::Failed, Load::Ready));
+        });
+        let failed = self.clone();
+        let failure = Closure::<dyn FnMut(JsValue)>::new(move |_| failed.loaded(Load::Failed));
+        let window = window.clone();
+        Ok(move || {
+            let _ = window
+                .fetch_with_str(&path)
+                .then_map(&json)
+                .then2(&success, &failure);
+        })
+    }
+
+    fn loaded(&self, state: Load) {
+        self.load.replace(state);
+        // The visitor may have already typed, pressed Escape, or left.
+        if !self.dismissed.get() {
+            let _ = self.render();
         }
-        self.render()
     }
 
     fn visibility(&self, open: bool, message: &str) -> Result<()> {
+        let results = self.rendered.borrow().is_some();
         self.selected.set(None);
         self.input.remove_attribute("aria-activedescendant")?;
         self.input
-            .set_attribute("aria-expanded", if open { "true" } else { "false" })?;
+            .set_attribute("aria-expanded", if results { "true" } else { "false" })?;
+        self.list
+            .set_attribute("role", if results { "listbox" } else { "region" })?;
         self.list.set_hidden(!open);
-        self.count.set_text_content(Some(message));
+        if self.count.text_content().as_deref() != Some(message) {
+            self.count.set_text_content(Some(message));
+        }
         Ok(())
     }
 
     fn close(&self) -> Result<()> {
         self.dismissed.set(true);
+        self.rendered.take();
         self.visibility(false, "")
     }
 
     fn option(&self, url: &str) -> Result<Element> {
         let link = self.doc.create_element("a")?;
-        link.set_id(&format!("reader-hit-{}", self.list.child_element_count()));
+        // A heading or old bookmark cannot contain a colon. Never activate
+        // a chapter element that happens to be named like an option.
+        link.set_id(&format!("reader:hit:{}", self.list.child_element_count()));
         link.set_class_name("found");
         link.set_attribute("href", url)?;
         link.set_attribute("role", "option")?;
@@ -106,12 +129,18 @@ impl Finder {
     }
 
     fn help(&self, message: &str) -> Result<()> {
-        let link = self.option("troubleshooting.html")?;
-        link.set_text_content(Some(message));
-        let help = self.doc.create_element("span")?;
-        help.set_class_name("found-text");
+        // The persistent status announces the message once. Keep the
+        // visible copy and the ordinary Tab stop outside a listbox.
+        let note = self.doc.create_element("div")?;
+        note.set_class_name("found-text");
+        note.set_attribute("aria-hidden", "true")?;
+        note.set_text_content(Some(message));
+        self.list.append_child(&note)?;
+        let help = self.doc.create_element("a")?;
+        help.set_class_name("found");
+        help.set_attribute("href", "troubleshooting.html")?;
         help.set_text_content(Some("Troubleshooting"));
-        link.append_child(&help)?;
+        self.list.append_child(&help)?;
         self.visibility(true, message)
     }
 
@@ -159,18 +188,17 @@ impl Finder {
     }
 
     fn render(&self) -> Result<()> {
+        self.rendered.take();
         self.list.set_text_content(None);
-        let value = self.input.value();
-        let value = value.trim();
-        if value.is_empty() {
-            return self.visibility(false, "");
-        }
+        let input = self.input.value();
+        let value = input.trim();
         let load = self.load.borrow();
         let index = match &*load {
-            Load::Ready(index) => index,
             Load::Failed => {
                 return self.help("Search couldn’t load. Focus the field again to retry.");
             }
+            _ if value.is_empty() => return self.visibility(false, ""),
+            Load::Ready(index) => index,
             _ => return self.visibility(false, "Loading search…"),
         };
         let query = Query::new(value);
@@ -183,6 +211,7 @@ impl Finder {
         for hit in hits {
             self.result(hit, &query)?;
         }
+        self.rendered.replace(Some(input));
         self.list.set_scroll_top(0);
         let message = if count == 1 {
             "1 result".into()
@@ -193,14 +222,10 @@ impl Finder {
     }
 
     fn link(&self, n: usize) -> Option<Element> {
-        self.doc.get_element_by_id(&format!("reader-hit-{n}"))
+        self.doc.get_element_by_id(&format!("reader:hit:{n}"))
     }
 
     fn arrow(&self, down: bool) -> Result<()> {
-        if self.list.hidden() {
-            self.dismissed.set(false);
-            self.render()?;
-        }
         let count = self.list.child_element_count() as usize;
         let next = next_option(self.selected.get(), count, down);
         if let Some(old) = self.selected.replace(next).and_then(|n| self.link(n)) {
@@ -240,12 +265,19 @@ impl Finder {
             return Ok(());
         }
         match name.as_str() {
-            "ArrowDown" | "ArrowUp" if !self.input.value().trim().is_empty() => {
-                key.prevent_default();
-                self.arrow(name == "ArrowDown")
-            }
-            "Enter" if !self.list.hidden() => {
-                key.prevent_default();
+            "Enter" | "ArrowDown" | "ArrowUp" => {
+                let enter = name == "Enter";
+                if enter {
+                    // Also suppress implicit form submission on an empty list.
+                    key.prevent_default();
+                }
+                if self.rendered.borrow().as_ref() != Some(&self.input.value()) {
+                    return Ok(());
+                }
+                if !enter {
+                    key.prevent_default();
+                    return self.arrow(name == "ArrowDown");
+                }
                 if let Some(link) = self.link(self.selected.get().unwrap_or(0)) {
                     link.dyn_into::<HtmlElement>()?.click();
                 }
@@ -255,7 +287,7 @@ impl Finder {
                 key.prevent_default();
                 self.close()
             }
-            "Tab" => self.close(),
+            "Tab" if self.list.hidden() || self.rendered.borrow().is_some() => self.close(),
             _ => Ok(()),
         }
     }
@@ -270,9 +302,8 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
         .ok_or("results")?
         .dyn_into()?;
     if list.id().is_empty() {
-        list.set_id("reader-results");
+        list.set_id("reader:results");
     }
-    list.set_attribute("role", "listbox")?;
     list.set_attribute("aria-label", "Search results")?;
     input.set_attribute("role", "combobox")?;
     input.set_attribute("aria-controls", &list.id())?;
@@ -289,12 +320,14 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
         list: list.clone(),
         count,
         load: RefCell::new(Load::Idle),
+        rendered: RefCell::new(None),
         selected: Cell::new(None),
         dismissed: Cell::new(true),
     });
     finder.close()?;
+    let fetch = Rc::new(finder.loader(window)?);
     for event in ["focus", "click"] {
-        let (search, window) = (finder.clone(), window.clone());
+        let (search, fetch) = (finder.clone(), fetch.clone());
         listen(&input, event, move || {
             // Clicking a field that still has focus after Escape should
             // reopen its results. Some activations send only a click.
@@ -302,7 +335,12 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
                 search.input.focus()?;
             }
             if search.dismissed.get() {
-                search.focus(&window)?;
+                search.dismissed.set(false);
+                if matches!(*search.load.borrow(), Load::Idle | Load::Failed) {
+                    search.load.replace(Load::Loading);
+                    fetch();
+                }
+                search.render()?;
             }
             Ok(())
         })?;
