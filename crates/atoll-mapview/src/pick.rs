@@ -58,7 +58,8 @@ pub fn pick_complete<'a>(
                     let Some([distance, u, v]) = triangle(local, direction, a, b, c) else {
                         continue;
                     };
-                    if distance >= best {
+                    // A visible decoration can cover terrain at equal depth.
+                    if distance > best || (distance == best && face.placement == TERRAIN) {
                         continue;
                     }
                     let point = local + distance * direction;
@@ -288,6 +289,29 @@ mod tests {
         };
         assert!(pick_complete(ray, [&surface, &tile], None, [missing]).is_none());
         assert!(pick_complete(ray, [&tile], Some(20.), [missing]).is_some());
+    }
+
+    #[test]
+    fn a_flush_decoration_blocks_picks_only_on_visible_pixels() {
+        for (alpha, selectable) in [(127, true), (128, false)] {
+            let mut mat = floor(0.);
+            mat.placement = 0;
+            let tile = Tile::Detail(Detail {
+                grid: [-1, 0],
+                passes: [vec![floor(0.)], vec![mat], vec![]],
+                placements: vec!["mat".into()],
+                materials: vec![Material {
+                    id: String::new(),
+                    rect: [0, 0, 1, 1],
+                    vanilla_path: None,
+                    average: [255; 4],
+                }],
+                atlas: vec![255, 255, 255, alpha],
+                size: [1, 1],
+                ..Detail::default()
+            });
+            assert_eq!(pick(down(), [&tile], None).is_some(), selectable);
+        }
     }
 
     #[test]
