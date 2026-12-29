@@ -100,8 +100,8 @@ impl Inventory {
     }
 
     /// Check the exact tree passed to git archive. NUL-delimited records
-    /// preserve unusual paths. A tree ID binds every filename and blob under
-    /// it, so even replacing an existing picture requires explicit review.
+    /// preserve unusual paths. Check pinned files and trees before applying
+    /// patterns so a broader rule cannot admit a replacement for a pin.
     pub(crate) fn check_source(&self, listing: &str) -> Result<usize> {
         let mut objects = BTreeMap::new();
         let mut files = Vec::new();
@@ -272,6 +272,58 @@ mod tests {
         }
         for notice in &inventory.notice {
             assert!(root.join(&notice.source).exists(), "{}", notice.source);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn site_art_can_change_without_repinning_external_inputs() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let inventory = Inventory::load(&root)?;
+        let pins: std::collections::BTreeSet<_> = inventory
+            .assets()
+            .iter()
+            .filter(|asset| asset.scope == Scope::Source)
+            .flat_map(|asset| asset.objects.keys().map(String::as_str))
+            .collect();
+        let drawings = [
+            "crates/atoll-voyage/art/title/new.png",
+            "crates/atoll-site/pictures/preview.png",
+            "crates/atoll-site/pictures/icon.svg",
+            "crates/atoll-site/pictures/studio-map.webp",
+            "crates/atoll-tide/palette.txt",
+            "design/banner.gif",
+            "design/banner.png",
+            "design/banner-slogan.png",
+            "design/social.png",
+            "design/network.svg",
+        ];
+        for (path, rule) in inventory.admit(Scope::Source, drawings)? {
+            assert_eq!(rule.id, "public-illustrations", "{path}");
+        }
+        for path in drawings.into_iter().chain(["crates/atoll-site/src/art.rs"]) {
+            assert!(
+                !pins.iter().any(|pin| Path::new(path).starts_with(pin)),
+                "{path}"
+            );
+        }
+        for path in [
+            "design/fonts",
+            "vendor/pumpkin/assets",
+            "vendor/pumpkin/crates/pumpkin-data/src/generated",
+            "crates/atoll-content/data/ascii_columns.json",
+            "crates/atoll-content/data/unicode_columns.bin",
+            "crates/atoll-content/src/items/materials.json",
+        ] {
+            assert!(pins.contains(path), "{path}");
+        }
+        for path in [
+            "crates/atoll-voyage/art-old/sprite.png",
+            "crates/atoll-site/pictures-old/icon.svg",
+            "design/fonts/new.woff2",
+            "design/private.txt",
+        ] {
+            assert!(inventory.admit(Scope::Source, [path]).is_err(), "{path}");
         }
         Ok(())
     }

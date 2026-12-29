@@ -67,14 +67,14 @@ approved = true
 [[asset]]
 id = "public-illustrations"
 scope = "source"
-provenance = "Atoll site drawings, Studio screenshots and sharing card described in docs/development/site.md, and the repository illustration"
+patterns = [
+    "crates/atoll-voyage/art/**", "crates/atoll-site/pictures/**", "crates/atoll-tide/palette.txt",
+    "design/*.png", "design/*.gif", "design/*.svg",
+]
+provenance = "Voyage sprites and tiles described in crates/atoll-voyage/art/README.md, the Tide palette, Studio views and site icons in docs/development/site.md, the network illustration and the wordmark and sharing cards in design/banner.md"
 license = "GPL-3.0-only for Atoll work, separate font terms"
-redistribution = "Use public examples only, retain font licenses"
+redistribution = "Use original drawings and public examples only. Keep the font notices for the Jersey 10 slogan and Studio typefaces"
 approved = true
-[asset.objects]
-"crates/atoll-site/src/art.rs" = "61a72167ca4866d236829f8bfa5e824d3ff05470"
-"crates/atoll-site/pictures" = "a8be6214338e7d5763b83866a1850629cb5207d7"
-"design/network.svg" = "28c2c5fb84d82e097857763adbab1b27b3eff74c"
 
 [[asset]]
 id = "presentation"
@@ -152,7 +152,7 @@ patterns = [
     "packaging/container/compose.yaml", "packaging/container/friends.yaml", "packaging/systemd/*.service",
     "packaging/systemd/atoll.env", "packaging/systemd/control.env", "packaging/systemd/node.env",
     "packaging/systemd/atoll.sysusers", "packaging/licenses/Apache-2.0.txt", "packaging/licenses/MIT.txt",
-    "design/tokens.json", "design/tokens.css", "design/specimen.html", "docs/api/openapi.json",
+    "design/banner.md", "design/tokens.json", "design/tokens.css", "design/specimen.html", "docs/api/openapi.json",
     "docs/architecture/benchmarks/*.jsonl", "docs/architecture/benchmarks/*.json",
     "crates/atoll-ui/tests/snapshots/*.html", "crates/atoll-content/tests/schemas.json",
     "crates/atoll-import/tests/fixtures/versions.json", "crates/atoll-pack/tests/fixtures/compiler.json",
