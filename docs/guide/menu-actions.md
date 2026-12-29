@@ -42,6 +42,9 @@ and an arrow to move it, Delete to empty it and Escape to close the panel.
 Choose the chest title to edit the title and row count. Each page needs
 at least one item. **Add page** asks for its first item. **More options**
 holds page order, languages and a background picture from a font.
+The server puts page arrows in free cells in the last row. If needed,
+it adds a row, up to six rows in all. On a six-row page, leave one cell
+free in the last row for each neighbouring page.
 
 ### Put it into the lobby
 
@@ -67,7 +70,8 @@ lobby restart.
 takes you to its editor. Check what it already does before changing the
 click to **Open a menu** and choosing your menu.
 
-**Add item** lets players open the menu by using that item. Players need it
+**Add item** lets players open the menu by using that item. Use a different
+item for each menu. One item can only open one menu. Players need it
 in their inventory. The lobby doesn't hand it out. Try
 [Give it to me in the game](publish-content.md#hand-it-to-a-player) on the
 item's page. A new lobby starts with empty inventories.
