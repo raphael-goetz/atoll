@@ -424,6 +424,14 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
     }
     archives.push(archive);
     // Finish all archives and their checksums before publishing any file.
+    publish(&out, archives)
+}
+
+fn publish(out: &Path, archives: Vec<PathBuf>) -> Result<()> {
+    let owner = fs::File::open(out)?;
+    owner
+        .try_lock()
+        .context("Cannot lock the distribution directory for publication")?;
     for path in archives {
         let dest = out.join(path.file_name().context("missing archive name")?);
         fs::rename(&path, &dest)?;
@@ -1397,6 +1405,29 @@ mod tests {
             4
         );
         assert!(fonts.iter().all(|(path, _)| !path.ends_with(".woff2")));
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_publisher_cannot_replace_half_a_pair() -> Result<()> {
+        let out = tempfile::tempdir()?;
+        let stage = tempfile::tempdir_in(out.path())?;
+        let file = stage.path().join("build.tar.gz");
+        let dest = out.path().join("build.tar.gz");
+        fs::write(&file, b"new")?;
+        fs::write(file.with_added_extension("sha256"), b"new sum")?;
+        fs::write(&dest, b"old")?;
+        let sum = dest.with_added_extension("sha256");
+        fs::write(&sum, b"old sum")?;
+        let other = fs::File::open(out.path())?;
+        other.try_lock()?;
+        assert!(publish(out.path(), vec![file.clone()]).is_err());
+        assert_eq!(fs::read(&dest)?, b"old");
+        assert_eq!(fs::read(&sum)?, b"old sum");
+        drop(other);
+        publish(out.path(), vec![file])?;
+        assert_eq!(fs::read(dest)?, b"new");
+        assert_eq!(fs::read(sum)?, b"new sum");
         Ok(())
     }
 
