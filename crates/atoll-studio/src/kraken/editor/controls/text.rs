@@ -703,7 +703,10 @@ mod tests {
         doc["name"]["translations"]["de"] = json!("Gastgeber");
         let mut body = Body::new(doc);
         let code = selected_tab(&languages(&body.payload), "de").unwrap();
-        assert_eq!(tongue(&body.payload, &body.payload["lines"][0], &code), "en");
+        assert_eq!(
+            tongue(&body.payload, &body.payload["lines"][0], &code),
+            "en"
+        );
         say(&mut body, "/lines/0", &code, "Hallo");
         assert_eq!(
             body.payload["lines"][0],

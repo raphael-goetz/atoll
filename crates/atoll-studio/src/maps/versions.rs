@@ -97,7 +97,9 @@ fn Publication(selection: Selection, release: String, number: usize) -> Element 
                         && digest(&r.output.candidate.revision) =>
                 {
                     next.revision = r.output.candidate.revision;
-                    navigate.0.call(next.route(session.network, None).to_string());
+                    navigate
+                        .0
+                        .call(next.route(session.network, None).to_string());
                 }
                 Ok(_) => error.set("This version belongs to a different map.".into()),
                 Err(e) => error.set(failure(session, e)),

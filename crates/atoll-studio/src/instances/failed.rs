@@ -231,7 +231,10 @@ mod tests {
         impact.approvals.clear();
         impact.changes["actions"] = json!([]);
         assert!(!only_starts(&impact));
-        assert_eq!(refusal(&impact).as_deref(), Some("No copies need starting."));
+        assert_eq!(
+            refusal(&impact).as_deref(),
+            Some("No copies need starting.")
+        );
         impact.changes["actions"] = json!([{"action":"start"},{"action":"drain"}]);
         assert!(!only_starts(&impact));
         impact.changes["blocked"] = json!(["256 MiB of memory left"]);

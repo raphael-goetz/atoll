@@ -1120,7 +1120,10 @@ async fn a_refresh_cannot_turn_the_old_name_into_a_new_rename() {
         .with_root_context(history)
         .with_root_context(stage.session.clone());
     dom.rebuild_in_place();
-    reach(&mut dom, "the game", |html| ready(html, "game-more-trigger")).await;
+    reach(&mut dom, "the game", |html| {
+        ready(html, "game-more-trigger")
+    })
+    .await;
     choose(&mut dom, "Rename");
     let mut newer = rules(2);
     newer["name"] = json!("Cloud Steps");
@@ -1224,7 +1227,11 @@ async fn removing_a_refused_checkpoint_unblocks_the_remaining_edits() {
     let mut dom = stage.page(&stage.session, "rules");
     reach(&mut dom, "the rules", |html| ready(html, RUNS)).await;
     interact(&mut dom, RUNS, Some("3"));
-    interact(&mut dom, "game-values-markers-checkpoint_2-min-1", Some("0"));
+    interact(
+        &mut dom,
+        "game-values-markers-checkpoint_2-min-1",
+        Some("0"),
+    );
     interact(&mut dom, UPDATE, None);
     reach(&mut dom, "the refused checkpoint", |html| {
         html.contains("1 rule needs a look")
