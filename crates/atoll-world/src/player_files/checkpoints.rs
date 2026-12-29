@@ -104,7 +104,7 @@ pub(super) fn discover_kept(instance: &Path, who: Selector) -> Result<bool> {
     }
     match mentioned(&instance.join(KEPT), who) {
         // Nobody can tell whose records an unreadable copy contains.
-        // An erasure deletes it.
+        // Erasure checks its digest before deciding whether to delete it.
         Err(error) if unusable(&error) => Ok(true),
         found => found,
     }
@@ -172,20 +172,16 @@ pub(super) fn erase_kept(instance: &Path, who: Selector) -> Result<()> {
     readdress(&saves, |name| {
         let intact = tree::saved_digest(&saves.join(name))
             .map(|digest| digest_of(name).is_some_and(|id| id.to_string() == digest));
-        match intact.and_then(|intact| {
-            if intact {
-                clean(instance, &saves, name, who)
-            } else {
-                Err(damaged())
-            }
-        }) {
-            Err(error) if unusable(&error) => {
+        match intact {
+            // Failure to publish a replacement says nothing about the original.
+            Ok(true) => Ok(clean(instance, &saves, name, who)?.is_some()),
+            Err(error) if !unusable(&error) => Err(error),
+            Ok(false) | Err(_) => {
                 tracing::warn!(
                     "Deleted a damaged copy of a world from before an upgrade. That upgrade cannot be rolled back."
                 );
                 Ok(true)
             }
-            cleaned => Ok(cleaned?.is_some()),
         }
     })
 }
