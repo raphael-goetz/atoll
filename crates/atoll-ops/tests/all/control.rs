@@ -277,6 +277,7 @@ impl FakeNode {
             phase: RuntimePhase::Ready,
             capabilities: required.required_capabilities,
             release: required.release,
+            map: required.map,
             connection_limit: required.connection_limit,
             participant_limit: required.participant_limit,
             connections: Some(0),
