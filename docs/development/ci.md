@@ -181,7 +181,9 @@ declared license. `--target TRIPLE` cross-builds without the smoke test.
 The Linux archives are built on Ubuntu 22.04. `--max-glibc 2.35` fails the
 release when a binary needs a newer glibc, and `manifest.json` records the
 measured minimum. The macOS archives use the Rust toolchain's default minimum
-macOS version and are not notarized.
+macOS version and are not notarized. A matching checksum alone does not
+authenticate the publisher. Keep macOS protections enabled and build locally
+from trusted source if a download is blocked.
 
 A source build downloads crates. Unless `PUMPKIN_MINECRAFT_SERVER_JAR` points
 to a local copy, it also downloads the vanilla server data that Pumpkin's build

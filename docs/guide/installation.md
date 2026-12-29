@@ -19,14 +19,17 @@ To try Atoll on your own computer first, follow the
 | `aarch64-apple-darwin` | macOS on Apple silicon |
 | `x86_64-apple-darwin` | macOS on Intel |
 
-macOS may block the program the first time. See
-[Troubleshooting](troubleshooting.md).
+The macOS archives are not notarized. If macOS blocks a download, leave its
+protections on and [build from source you trust](quickstart.md#start-from-source).
 
 Linux needs glibc 2.35 or newer. `ldd --version` shows yours. Atoll plans with
 at least 3 processor cores and 2,816 MiB of memory, so take a server that has
 more than that.
 
 ## Verify a download
+
+A checksum from the same download can detect damage. It cannot tell you who
+published the archive. Check the source independently before running anything.
 
 1. In a terminal, go to the folder containing the archive for your platform
    and its `.sha256` file. Use your archive's name in the commands below.
