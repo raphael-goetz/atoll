@@ -148,6 +148,42 @@ async fn administer(
     Ok(())
 }
 
+#[test]
+fn renewal_previews_the_expiry_it_writes() -> atoll_store::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let now = Timestamp::now();
+    let day = |n| now.checked_add(retention::days(n)).unwrap();
+    store.write(|tx| {
+        let id = Retention::load(tx, now)?.protect(
+            tx,
+            "audit",
+            &1_u64,
+            Grounds::SecurityAudit,
+            day(1),
+            Some(day(2)),
+        )?;
+        let renew = Change::Renew {
+            id,
+            reason: Grounds::LegalObligation,
+            review_at: day(3),
+        };
+        let plan = retention::review(tx, &renew, now)?.impact.changes;
+        assert_eq!(plan["hold"]["reason"], "security_audit");
+        assert_eq!(plan["hold"]["review_at"], json!(day(1)));
+        assert_eq!(plan["hold"]["until"], json!(day(2)));
+        assert_eq!(plan["renewed_until"], json!(day(3)));
+        retention::change(tx, renew)?;
+        let release = Change::Release {
+            id,
+            expected_revision: 2,
+        };
+        let saved = retention::review(tx, &release, now)?.impact.changes;
+        assert_eq!(saved["hold"]["until"], plan["renewed_until"]);
+        Ok(())
+    })
+}
+
 #[tokio::test]
 async fn preview_clock_holds_review_and_atomic_enforcement() {
     let dir = tempfile::tempdir().unwrap();

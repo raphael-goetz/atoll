@@ -1449,7 +1449,11 @@ async fn installation_retention_reviews_changes_and_hold_dates_before_apply() {
     interact(&mut dom, &format!("retention-{id}-date"), Some(&next));
     interact(&mut dom, &format!("retention-{id}-renew"), None);
     settle(&mut dom, "the new grounds and date", |html| {
-        html.contains("Renew hold") && html.contains(&format!("{next}T00:00:00Z"))
+        html.contains("Renew hold")
+            && html.contains("Current grounds")
+            && html.contains("Expires after renewal")
+            && html.contains("When released")
+            && html.contains(&format!("{next}T00:00:00Z"))
     })
     .await;
     press(&mut dom, "Renew hold");
