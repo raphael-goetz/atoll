@@ -69,7 +69,13 @@ pub(super) fn night(f: &mut Frame, sea: &Sea, l: &Layout) {
     let moon_x = w - if l.compact { 12 } else { radius * 3 };
     sky::moon(f, moon_x, radius * 3, radius);
     if !l.compact {
-        let (bank, offset) = if l.wide && h >= 185 { (2, 88) } else { (1, 62) };
+        let (bank, offset) = if l.wide && h >= 185 {
+            (2, 88)
+        } else if l.wide {
+            (1, 34)
+        } else {
+            (0, 10)
+        };
         sky::cloud(
             f,
             w + offset + (wave(t, 23.) * 4.) as i32,
