@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 use crate::{Palette, auth};
 
 const CHANGE: &str = "account.password.change";
+const FORM: &str = "password-form";
 const SHORTEST: usize = 12;
 
 /// Set while the host has not answered a change of the password. Without the
@@ -108,14 +109,30 @@ async fn send(
     }
 }
 
+/// The button of the form. It names the form, so that it also works in the
+/// footer of a dialog. Enter presses it from any field.
+#[component]
+fn Save(
+    label: String,
+    variant: ButtonVariant,
+    busy: Signal<bool>,
+    unsure: Signal<bool>,
+) -> Element {
+    rsx! {
+        Button { id: "password-save", label: if unsure() { "Try again".to_owned() } else { label },
+            variant, submit: true, form: FORM, pending: busy().then(|| "Saving".to_owned()) }
+    }
+}
+
 #[component]
 fn Form(
     client: Signal<Client>,
     /// The old password when it was typed a moment ago. Otherwise empty.
     typed: Zeroizing<String>,
     old_label: String,
-    submit: String,
     mut busy: Signal<bool>,
+    /// With the outcome open, only the same request can settle it.
+    mut unsure: Signal<bool>,
     /// With what the person should know now, or an empty text.
     on_done: EventHandler<String>,
     on_expired: EventHandler<()>,
@@ -127,8 +144,6 @@ fn Form(
     let mut new = use_signal(|| Zeroizing::new(String::new()));
     let mut problem = use_signal(|| None::<String>);
     let mut kept = use_signal(|| None::<Plan>);
-    // With the outcome open, only the same request can settle it.
-    let mut unsure = use_signal(|| false);
     let save = move |event: FormEvent| {
         event.prevent_default();
         if *busy.peek() {
@@ -182,7 +197,7 @@ fn Form(
     };
     let locked = busy() || unsure();
     rsx! {
-        form { id: "password-form", class: "ui-stack", method: "post", onsubmit: save,
+        form { id: FORM, class: "ui-stack", method: "post", onsubmit: save,
             if ask() {
                 PasswordField { id: "password-old", label: old_label, required: true, autofocus: true,
                     autocomplete: "current-password", value: old.read().to_string(), disabled: locked,
@@ -192,9 +207,6 @@ fn Form(
                 autocomplete: "new-password", hint: "At least 12 characters.", value: new.read().to_string(), disabled: locked,
                 on_edit: move |v| { new.set(Zeroizing::new(v)); problem.set(None); } }
             if let Some(message) = problem() { p { role: "alert", "{message}" } }
-            Button { id: "password-save", label: if unsure() { "Try again".to_owned() } else { submit },
-                variant: ButtonVariant::Primary, submit: true,
-                pending: busy().then(|| "Saving".to_owned()), on_press: |_| {} }
             // A password manager needs the name to update the right entry. It
             // stands last, because a dialog focuses its first field.
             if let Some(handle) = handle {
@@ -215,6 +227,7 @@ pub(super) fn Choose(
     on_expired: EventHandler<()>,
 ) -> Element {
     let busy = use_signal(|| false);
+    let unsure = use_signal(|| false);
     let mut leaving = use_signal(WriteState::default);
     let done = move |_: String| {
         auth::tell_other_tabs();
@@ -245,8 +258,9 @@ pub(super) fn Choose(
                 section { class: "ui-card ui-stack", aria_labelledby: "choose-password",
                     h1 { id: "choose-password", "Choose your own password" }
                     p { "Somebody else made the password you signed in with. From now on, only you should know it." }
-                    Form { client, typed, handle, old_label: "Password you signed in with", submit: "Save and open Studio",
-                        busy, on_done: done, on_expired }
+                    Form { client, typed, handle, old_label: "Password you signed in with",
+                        busy, unsure, on_done: done, on_expired }
+                    Save { label: "Save and open Studio", variant: ButtonVariant::Primary, busy, unsure }
                     if let WriteState::Failed { message } = leaving() { p { role: "alert", "{message}" } }
                     Button { id: "choose-sign-out", label: "Sign out", variant: ButtonVariant::Quiet, disabled: busy(),
                         pending: matches!(leaving(), WriteState::Pending { .. }).then(|| "Signing out".to_owned()),
@@ -267,11 +281,13 @@ pub(super) fn ChangeOwn(
     on_expired: EventHandler<()>,
 ) -> Element {
     let busy = use_signal(|| false);
+    let unsure = use_signal(|| false);
     rsx! {
         Modal { id: "studio-password", title: "Change password", kind: ModalKind::Form, pending: busy(), on_dismiss: on_close,
+            actions: rsx! { Save { label: "Change password", variant: ButtonVariant::Game, busy, unsure } },
             p { "This signs you out everywhere else. You stay signed in here." }
-            Form { client, typed: Zeroizing::new(String::new()), handle, old_label: "Old password", submit: "Change password",
-                busy, on_done, on_expired }
+            Form { client, typed: Zeroizing::new(String::new()), handle, old_label: "Old password",
+                busy, unsure, on_done, on_expired }
         }
     }
 }

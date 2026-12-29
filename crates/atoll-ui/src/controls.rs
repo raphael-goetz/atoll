@@ -89,7 +89,8 @@ impl ButtonVariant {
 /// available. Modified clicks still follow the native link.
 /// Pass a verb such as “Saving” in `pending`, or use `loading` for dots alone.
 /// Both retain focus and block activation. For unavailable actions pass `disabled`
-/// and use `described_by` to point to a visible explanation.
+/// and use `described_by` to point to a visible explanation. A `submit` button
+/// outside of its form, such as in the footer of a dialog, names that form.
 #[component]
 pub fn Button(
     label: String,
@@ -99,6 +100,7 @@ pub fn Button(
     #[props(default)] disabled: bool,
     #[props(default)] icon_only: bool,
     #[props(default)] submit: bool,
+    form: Option<String>,
     #[props(default)] loading: bool,
     #[props(default)] full_width: bool,
     href: Option<String>,
@@ -222,6 +224,7 @@ pub fn Button(
             class,
             id,
             r#type: if submit && !busy { "submit" } else { "button" },
+            form,
             "data-size": size.token(),
             "data-variant": variant.token(),
             "data-square": square.then_some("true"),

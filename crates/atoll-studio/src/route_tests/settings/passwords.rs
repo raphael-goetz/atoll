@@ -179,6 +179,18 @@ async fn the_account_menu_changes_the_password_and_keeps_this_session() {
     interact(&mut dom, "studio-change-password", None);
     let html = settle(&mut dom, "the dialog", |html| html.contains("password-old")).await;
     assert!(html.contains("This signs you out everywhere else. You stay signed in here."));
+    // The blue button stands beside Cancel, and Enter in a field presses it.
+    let (body, footer) = html.rsplit_once("class=\"ui-panel-actions\"").unwrap();
+    let save = footer.split("<button").nth(2).unwrap();
+    assert!(footer.contains(">Cancel<") && !body.contains("password-save"));
+    for part in [
+        "id=\"password-save\"",
+        "data-variant=\"game\"",
+        "type=\"submit\"",
+        "form=\"password-form\"",
+    ] {
+        assert!(save.contains(part), "{part} is not in {save}");
+    }
 
     let own = secret();
     interact(&mut dom, "password-old", Some(&secret()));
