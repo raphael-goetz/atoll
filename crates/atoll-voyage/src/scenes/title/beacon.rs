@@ -39,6 +39,15 @@ static GLASS: LazyLock<[Ink; 256]> =
     LazyLock::new(|| ramp_swap(&[BLUE_11, BLUE_16, SKY_9], &[BLUE_14, SKY_6, TEAL_3]));
 
 const HEADLAND: &[&str] = &["gggggggggggggg", " mscbcmsbccsm "];
+const LOW_LIGHTHOUSE: &[&str] = &[
+    "    u",
+    "   uuu",
+    "  fGGGf",
+    "  uuuuu qqqq",
+    "   wow  qPPq",
+    "  uuEuu qPPq",
+    "L*wwDww qPPq*L",
+];
 const LIGHTHOUSE: &[&str] = &[
     "    u",
     "   uuu",
@@ -82,9 +91,14 @@ pub(super) fn draw(f: &mut Frame, v: &View, answer: f32) {
     };
     let left = x - 7 * s;
     blocks::build(f, HEADLAND, left, bottom, s, &look);
-    blocks::build(f, LIGHTHOUSE, left, y, s, &look);
+    let tower = if v.low_roof() {
+        LOW_LIGHTHOUSE
+    } else {
+        LIGHTHOUSE
+    };
+    blocks::build(f, tower, left, y, s, &look);
     facets(f, v);
-    blocks::cast_with(f, LIGHTHOUSE, left, y, s, &look);
+    blocks::cast_with(f, tower, left, y, s, &look);
     lantern(f, v, lamp, turn, flare.max(answer));
     let (gx, _) = v.portal();
     magic(f, v, energy);
@@ -136,8 +150,13 @@ fn shaft(f: &mut Frame, v: &View, reach: i32, turn: f32, tilt: f32) {
 fn facets(f: &mut Frame, v: &View) {
     let (x, y) = v.beacon();
     let s = v.block();
-    let top = v.gate.1 - 9 * s;
-    for (row, width) in [1, 3, 0, 5, 3, 3, 3, 5, 5].into_iter().enumerate() {
+    let widths: &[i32] = if v.low_roof() {
+        &[1, 3, 0, 5, 3, 5, 5]
+    } else {
+        &[1, 3, 0, 5, 3, 3, 3, 5, 5]
+    };
+    let top = v.gate.1 - widths.len() as i32 * s;
+    for (row, &width) in widths.iter().enumerate() {
         if width == 0 {
             continue;
         }

@@ -1,6 +1,7 @@
 //! A mason's crane at sunset, a pennant above the finished tower at sunrise.
 mod crane;
 
+use super::camera::View;
 use crate::world::blocks::{self, Look};
 use atoll_tide::{
     Frame, GLOW, Ink,
@@ -27,7 +28,9 @@ const TOWER: &[&str] = &[
 const S: i32 = 8;
 
 /// The centre of the lawn is (x,y). Leave two courses down to the sea.
-pub(crate) fn draw(f: &mut Frame, t: f32, x: i32, y: i32, dawn: bool, evening: f32) {
+pub(super) fn draw(f: &mut Frame, v: &View, evening: f32) {
+    let (x, y) = v.yard;
+    let (t, dawn) = (v.t, v.dawn);
     if x < -60 || x >= f.w() + 60 {
         return;
     }
@@ -36,7 +39,8 @@ pub(crate) fn draw(f: &mut Frame, t: f32, x: i32, y: i32, dawn: bool, evening: f
         ..Look::default()
     };
     blocks::build(f, SHORE, x - 60, y + 16, S, &look);
-    orchard(f, t, x + 4, y - 72, &look);
+    let crown = if v.low_roof() { 64 } else { 72 };
+    orchard(f, t, x + 4, y - crown, &look);
     blocks::build(
         f,
         COTTAGE,

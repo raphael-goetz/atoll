@@ -90,7 +90,7 @@ pub(super) fn workshop(f: &mut Frame, v: &View) {
     }
     let (x, y) = v.yard;
     let lights = span(v.open, 0.61, 0.93);
-    yard::draw(f, v.t, x, y, v.dawn, lights);
+    yard::draw(f, v, lights);
     lagoon::mirror(f, v, (x, y + 16), 114, 42);
     let offsets = if v.dawn {
         [-48, -32, -8, 48]

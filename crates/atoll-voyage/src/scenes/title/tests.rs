@@ -124,3 +124,36 @@ fn the_beacon_and_sea_answer_different_taps() {
     assert_eq!(scene.fish, Some(((220, 230), 4.0)));
     assert_eq!(out.sounds, [Sound::Lamp, Sound::Splash]);
 }
+
+#[test]
+fn the_skyline_and_skiff_clear_the_page_overlays() {
+    for w in [195, 390, 480, 640, 853] {
+        for h in 130..=190 {
+            if w == 195 && h != 150 {
+                continue;
+            }
+            for at in [0., 0.5, 1.] {
+                let input = Input {
+                    side: Side::Middle,
+                    at,
+                    ..Input::default()
+                };
+                for drift in [(-6, -6), (6, 6), (-6, 6), (6, -6)] {
+                    let v = View::from_input(w, h, &input, false, drift);
+                    let top = (h + 4) / 5;
+                    assert!(v.beacon().1 - 3 * v.block() > top);
+                    assert!(v.castle.1 - 36 >= top);
+                    let (x, y) = v.boat();
+                    if v.phone() {
+                        assert!(y + 1 < h - 36);
+                    } else {
+                        let tree = if v.low_roof() { 64 } else { 72 };
+                        assert!(v.yard.1 - tree.max(65) >= top);
+                        assert!(x - 37 > w / 2 + 60);
+                        assert!((y + 2) * 100 < h * 86);
+                    }
+                }
+            }
+        }
+    }
+}
