@@ -1,11 +1,7 @@
-//! Four native pixel sizes keep the foreground in front of two smaller islets.
+//! The same three foreground landmarks and two distant islets in every frame.
 
-use atoll_tide::{
-    Sprite,
-    ease::{smooth, span},
-};
-
-use crate::{Side, art::raise::*};
+use super::plans::{LARGE, MEDIUM, Plan, SMALL};
+use atoll_tide::ease::{smooth, span};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Place {
@@ -22,37 +18,47 @@ use Place::*;
 pub(super) const BACK_TO_FRONT: [usize; 5] = [3, 4, 2, 1, 0];
 const ORDER: [Place; 5] = [Gate, Lighthouse, Arena, Store, Workshop];
 
+// At the midpoint the gate is open, the lighthouse rock is shedding water
+// and the arena is pushing up a swell. The two far builds overlap at the end.
+const LIFTS: [(f32, f32); 5] = [
+    (0.12, 0.335),
+    (0.28, 0.65),
+    (0.445, 0.69),
+    (0.515, 0.745),
+    (0.59, 0.8),
+];
+
 pub(super) fn stage(at: f32, index: usize) -> f32 {
-    let start = 0.12 + index as f32 * 0.105;
-    span(at, start, start + 0.26)
+    let (a, b) = LIFTS[index];
+    span(at, a, b)
 }
 
 pub(super) fn risen(at: f32) -> usize {
-    (0..5).take_while(|&i| stage(at, i) >= 0.78).count()
+    (0..5).take_while(|&i| stage(at, i) >= 0.81).count()
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Island {
-    pub place: Place,
-    pub art: &'static Sprite,
-    pub root: Option<&'static Sprite>,
-    pub x: i32,
-    pub water: i32,
-    pub phase: f32,
+    pub(super) place: Place,
+    pub(super) plan: Plan,
+    pub(super) size: i32,
+    pub(super) x: i32,
+    pub(super) water: i32,
+    pub(super) phase: f32,
 }
 
 impl Island {
     pub(super) fn width(self) -> i32 {
-        self.art.w()
+        self.plan.columns() * self.size
     }
-
+    pub(super) fn left(self) -> i32 {
+        self.x - self.width() / 2
+    }
+    pub(super) fn far(self) -> bool {
+        matches!(self.place, Store | Workshop)
+    }
     pub(super) fn cliff(self) -> i32 {
-        let percent = match self.place {
-            Gate | Arena | Workshop => 41,
-            Lighthouse => 34,
-            Store => 47,
-        };
-        (self.art.h() * percent + 50) / 100
+        self.plan.cliff.len() as i32 * self.size
     }
 
     /// The rock hesitates under the surface, then heaves up, dips and settles.
@@ -65,115 +71,61 @@ impl Island {
     }
 
     pub(super) fn top(self) -> i32 {
-        let p = self.phase;
-        let height = self.art.h() - self.cliff();
-        let lift = smooth(span(p, 0.54, 0.76)) + 0.05 * smooth(span(p, 0.64, 0.75))
-            - 0.05 * smooth(span(p, 0.75, 0.88));
-        self.grass() - (lift * height as f32).round() as i32
-    }
-
-    /// Fractional position on the unscaled sprite, relative to its top left.
-    pub(super) fn point(self, u: i32, v: i32) -> (i32, i32) {
-        (
-            self.x + (u - 50) * self.width() / 100,
-            self.top() + v * self.art.h() / 100,
-        )
+        self.grass() - self.plan.roof.len() as i32 * self.size
     }
 
     pub(super) fn light(self) -> f32 {
-        smooth(span(self.phase, 0.73, 0.84))
+        smooth(span(self.phase, 0.79, 0.87))
     }
 }
 
 pub(super) struct Layout {
-    pub tall: bool,
-    pub horizon: i32,
-    pub cut: i32,
-    pub islands: [Island; 5],
+    pub(super) horizon: i32,
+    pub(super) cut: i32,
+    pub(super) islands: [Island; 5],
 }
 
 impl Layout {
-    pub(super) fn new(w: i32, h: i32, side: Side, at: f32) -> Self {
-        let tall = h > w || side == Side::Top || w < 290;
-        let (left, span) = if tall {
-            (0, w)
+    pub(super) fn new(w: i32, h: i32, at: f32) -> Self {
+        // With less than fourteen cells across, frame the whole group from
+        // farther away. No art is resampled between native tile sizes.
+        let size = if w < 120 || h < 104 { 4 } else { 8 };
+        let cols = w / size;
+        let rows = h / size;
+        let plans = if cols >= 40 && rows >= 23 {
+            LARGE
+        } else if cols >= 23 && rows >= 18 {
+            MEDIUM
         } else {
-            (w * 41 / 100, w - w * 41 / 100)
+            SMALL
         };
-        let tier = match (span, h) {
-            (330.., 310..) if !tall || h >= 500 => 0,
-            (250.., 240..) if !tall || h >= 445 => 1,
-            (184.., 230..) if !tall || h >= 335 => 2,
-            _ => 3,
-        };
-        let art = [
-            [
-                &GATE_GRAND,
-                &BEACON_GRAND,
-                &ARENA_GRAND,
-                &DEPOT_GRAND,
-                &MILL_GRAND,
-            ],
-            [
-                &GATE_WIDE,
-                &BEACON_WIDE,
-                &ARENA_WIDE,
-                &DEPOT_WIDE,
-                &MILL_WIDE,
-            ],
-            [
-                &GATE_COVE,
-                &BEACON_COVE,
-                &ARENA_COVE,
-                &DEPOT_COVE,
-                &MILL_COVE,
-            ],
-            [
-                &GATE_TINY,
-                &BEACON_TINY,
-                &ARENA_TINY,
-                &DEPOT_TINY,
-                &MILL_TINY,
-            ],
-        ][tier];
-        let roots = [
-            [&KEEL_GRAND, &REEF_GRAND, &SPUR_GRAND],
-            [&KEEL_WIDE, &REEF_WIDE, &SPUR_WIDE],
-            [&KEEL_COVE, &REEF_COVE, &SPUR_COVE],
-            [&KEEL_TINY, &REEF_TINY, &SPUR_TINY],
-        ][tier];
-        let cut = if tall { h * 80 / 100 } else { h * 69 / 100 };
-        // As the two outer islets surface the camera tips down a little.
-        // Keep the near waterline fixed, exposing more water on the far side.
-        let tilt = smooth(atoll_tide::ease::span(at, 0.34, 0.60));
-        let horizon = if tall {
-            (h as f32 * (0.685 - tilt * 0.075)).round() as i32
-        } else {
-            (h as f32 * (0.593 - tilt * 0.123)).round() as i32
-        };
-        let water = cut - if tall { h / 20 } else { h / 18 };
-        let x0 = left + span - art[0].w() / 2 - (span / 30).max(3);
-        let x2 = left + art[2].w() / 2 + span / 60;
-        let x1 = (x0 + x2) / 2 + (art[2].w() - art[0].w()) / 4;
-        let xs = [x0, x1, x2, (x1 + x2) / 2, (x1 + x0) / 2 - span / 48];
-        let ys = [
-            water,
-            water - h / 70,
-            water - h / 45,
-            horizon + h / 60,
-            horizon + h / 40,
-        ];
+        let margin =
+            ((cols - plans[..3].iter().map(|plan| plan.columns()).sum::<i32>()) / 6).max(1);
+        let x2 = margin * size + plans[2].columns() * size / 2;
+        let x0 = (cols - margin) * size - plans[0].columns() * size / 2;
+        let x1 = ((x2 + x0) - (plans[0].columns() - plans[2].columns()) * size / 2) / 2;
+        let xs = [x0, x1, x2, (x1 + x2) / 2, (x1 + x0) / 2];
+        let water = (h * 65 / 100 + size / 2) / size * size;
+        let cut = water + ((h * 8 / 100 + 2) / 4 * 4).max(8);
+        let tilt = smooth(span(at, 0.38, 0.51));
+        let horizon = (h as f32 * (0.565 - tilt * 0.14)).round() as i32;
+        let far_y = (h * 46 / 100 + 2) / 4 * 4;
+        let ys = [water, water, water, far_y, far_y + 4];
         Self {
-            tall,
             horizon,
             cut,
-            islands: std::array::from_fn(|i| Island {
-                place: ORDER[i],
-                art: art[i],
-                root: roots.get(i).copied(),
-                x: xs[i],
-                water: ys[i],
-                phase: stage(at, i),
+            islands: std::array::from_fn(|i| {
+                let size = if i < 3 { size } else { 4 };
+                let half = plans[i].columns() * size / 2;
+                let left = (xs[i] - half + size / 2) / size * size;
+                Island {
+                    place: ORDER[i],
+                    plan: plans[i],
+                    size,
+                    x: left + half,
+                    water: ys[i],
+                    phase: stage(at, i),
+                }
             }),
         }
     }
