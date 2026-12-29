@@ -8,7 +8,7 @@ Pumpkin declares `GPL-3.0-only` in [Pumpkin-MC/Pumpkin/Cargo.toml](../../vendor/
 
 ## Decision
 
-The owner accepted the split proposed on 2026-12-20 for roadmap step 100.
+The engine and platform use the same license. Standalone clients and games can use the three public libraries under either permissive license.
 These terms cover Atoll's own work. Third-party code and assets keep their own terms.
 
 | Scope | SPDX license |

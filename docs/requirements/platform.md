@@ -62,8 +62,8 @@ The acceptance thresholds and interaction patterns follow `docs/style-guide/READ
 
 ## Build, licensing and release evidence
 
-The owner accepted [ADR-0012](../adr/0012-licensing.md) on 29 December 2026.
-The [crate map](../architecture/crate-map.md) records the split. Review
+[ADR-0012](../adr/0012-licensing.md) explains the license split. The
+[crate map](../architecture/crate-map.md) lists the license of each crate. Review
 [Pumpkin's license](../../vendor/pumpkin/LICENSE), its
 [plugin API](../../vendor/pumpkin/crates/pumpkin-plugin-api/Cargo.toml)
 and [asset notices](../../vendor/pumpkin/assets/NOTICE.md) separately.
