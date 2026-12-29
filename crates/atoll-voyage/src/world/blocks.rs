@@ -338,3 +338,6 @@ pub fn cast_with(frame: &mut Frame, rows: &[&str], x: i32, y: i32, size: i32, lo
         );
     });
 }
+
+#[cfg(test)]
+mod tests;
