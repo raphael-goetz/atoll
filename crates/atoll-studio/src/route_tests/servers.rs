@@ -211,6 +211,15 @@ async fn add_servers_requires_three_distinct_confirmations_and_opens_the_created
     service.abort();
 }
 
+/// A machine applies its own plan. Only the session of a person may say that
+/// somebody looked at one.
+async fn tell(node: &Client, operation: &str, input: &Value) {
+    let plan = node.plan(operation, input).await.unwrap();
+    node.apply::<Value>(operation, input, plan.plan_id, None)
+        .await
+        .unwrap();
+}
+
 /// A lobby with a place on a machine, and the identity of that machine.
 struct Placed {
     network: NetworkId,
@@ -225,7 +234,7 @@ impl Placed {
         for (phase, reason) in steps {
             let input = json!({"network_id":self.network,"node_id":self.machine,"instance_id":self.copy["id"],
                 "generation":self.copy["generation"],"phase":phase,"reason":reason});
-            change(&self.node, "node.report", input).await;
+            tell(&self.node, "node.report", &input).await;
         }
     }
 
@@ -353,10 +362,7 @@ async fn ready_lobby(
         "available_memory_bytes":3_221_225_472_u64,"cpu_millis":100,"cached_digests":[],
         "instances":[instance]
     });
-    let plan = node.plan("node.heartbeat", &input).await.unwrap();
-    node.apply::<Value>("node.heartbeat", &input, plan.plan_id, None)
-        .await
-        .unwrap();
+    tell(&node, "node.heartbeat", &input).await;
     (network, machine)
 }
 
