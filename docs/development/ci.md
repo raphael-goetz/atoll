@@ -152,7 +152,9 @@ From the repository root, run
 cargo xtask dist
 ```
 
-It builds the Studio bundle, then the release binaries for the host with
+Use a clean Git checkout for distribution. The source archive contains
+`HEAD`, so local edits would be missing from the source delivered to users.
+The task builds Studio and the game templates, then the release binaries for the host with
 the revision and commit date compiled in, and writes to `target/dist`:
 
 - `atoll-<version>-<target>.tar.gz` and its `.sha256` file,
@@ -177,9 +179,13 @@ to a local copy, it also downloads the vanilla server data that Pumpkin's build
 reads. See the
 [server build inputs](../../crates/atoll-server/README.md#build-inputs-and-offline-test).
 
-The binaries are GPL-3.0-only because they link Pumpkin. `SOURCE.md` in each
-archive names the source revision and how to rebuild it. The
-[licensing decision](../adr/0012-licensing.md) records what is still open.
+The [licensing decision](../adr/0012-licensing.md) applies to every version,
+including pre-releases. The binaries are GPL-3.0-only. Each archive copies
+[LICENSE](../../LICENSE) to `COPYING`. The source for `atoll-types`,
+`atoll-client` and `atoll-game-sdk` includes both license choices, MIT and
+Apache-2.0. Follow `SOURCE.md` to rebuild from the matching source archive
+without Git. Review the separate notices for game data, fonts and dependencies
+before publishing.
 
 | Archive member | Purpose |
 |---|---|

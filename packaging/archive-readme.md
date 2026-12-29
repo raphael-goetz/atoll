@@ -21,7 +21,7 @@ version, target and source revision.
 ```
 
 The first start asks for a password for Studio. Open the printed Studio URL,
-sign in as `owner` and connect a Java client to `localhost:25565`. Press
+sign in as `owner` and connect Minecraft Java Edition 26.4.1 to `127.0.0.1:25565`. Press
 Ctrl-C to stop. Data lives in `~/.atoll/control`. Pass the same `--data-dir DIR`
 to every command to use another directory.
 
@@ -42,3 +42,16 @@ you enable a unit.
 
 The Atoll book (`cargo xtask docs` in the source tree) covers installation,
 the quickstart, upgrades, backups, troubleshooting and container images.
+
+## License
+
+The Atoll binaries are GPL-3.0-only. See `COPYING` for the full text and
+`SOURCE.md` for the matching source archive and rebuild instructions.
+In the source, `atoll-types`, `atoll-client` and `atoll-game-sdk` are available
+under MIT OR Apache-2.0, at your choice.
+
+The Pumpkin authors license their engine under GPL-3.0-only. See `PATCHES.md`
+for Atoll's changes and `licenses/README.md` for the dependencies and separate
+notices for game data and fonts.
+
+Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
