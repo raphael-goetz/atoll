@@ -1,10 +1,13 @@
 //! Staff account names require installation-wide access. Keep the network
 //! client for every moderation action, including assignment.
 use atoll_client::Client;
+use atoll_types::ApiError;
 use atoll_ui::{Choice, Select, TextField};
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
+
+const LIST: &str = "account.list";
 
 #[derive(Clone, PartialEq, Deserialize)]
 pub(crate) struct Account {
@@ -27,9 +30,7 @@ impl Account {
 /// How a sentence calls this account, if the caller may know it. The client
 /// must not be limited to a network.
 pub(crate) async fn called(client: &Client, id: &str) -> Option<String> {
-    let rows: Vec<Account> = crate::control::list(client, "account.list", json!({}))
-        .await
-        .ok()?;
+    let rows: Vec<Account> = crate::control::list(client, LIST, json!({})).await.ok()?;
     let account = rows.into_iter().find(|account| account.id == id)?;
     Some(if account.display_name.is_empty() {
         account.handle
@@ -87,15 +88,36 @@ pub(crate) fn use_accounts() -> Vec<Account> {
     list.read().clone().unwrap_or_default()
 }
 
+/// Whether this account may read who is on the team. The operations of a
+/// network never include it, so ask the installation. It lists its operations
+/// in name order: stop where this one would stand.
+pub(crate) async fn listed(client: &Client) -> Result<bool, ApiError> {
+    let mut cursor = None;
+    loop {
+        let page =
+            crate::live::reads::patient(async || client.discover_page(cursor.as_ref()).await)
+                .await?;
+        if page.items.iter().any(|op| op.name == LIST) {
+            return Ok(true);
+        }
+        if page.next_cursor.is_none()
+            || page.next_cursor == cursor
+            || page.items.iter().any(|op| op.name.as_str() > LIST)
+        {
+            return Ok(false);
+        }
+        cursor = page.next_cursor;
+    }
+}
+
 fn use_list() -> Resource<Vec<Account>> {
-    let allowed = crate::staff::use_allowed("account.list");
     let installation = use_hook(crate::origin_client);
     use_resource(move || {
         let installation = installation.clone();
         async move {
-            if allowed()
-                && let Some(client) = installation
-                && let Ok(rows) = crate::control::list(&client, "account.list", json!({})).await
+            if let Some(client) = installation
+                && listed(&client).await == Ok(true)
+                && let Ok(rows) = crate::control::list(&client, LIST, json!({})).await
             {
                 return rows;
             }

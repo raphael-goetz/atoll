@@ -8,7 +8,10 @@ use super::{
     transfer::{Manifest, Transfer},
     *,
 };
-use crate::kraken::api::{Evidence, evidence_key};
+use crate::{
+    kraken::api::{Evidence, evidence_key},
+    support::accounts,
+};
 use atoll_types::{CallRequest, Cursor, Page};
 
 #[derive(Default)]
@@ -51,27 +54,8 @@ pub(in crate::kraken) async fn staff_names(
             cms.session.expired.call(());
         }
     };
-    // Network discovery deliberately omits installation grants. The
-    // installation lists operations in name order, so stop at account.list.
-    let mut cursor = None;
-    loop {
-        let page = client
-            .discover_page(cursor.as_ref())
-            .await
-            .inspect_err(expired)?;
-        if page.items.iter().any(|op| op.name == "account.list") {
-            break;
-        }
-        if page.next_cursor.is_none()
-            || page.next_cursor == cursor
-            || page
-                .items
-                .iter()
-                .any(|op| op.name.as_str() > "account.list")
-        {
-            return Ok(names);
-        }
-        cursor = page.next_cursor;
+    if !accounts::listed(&client).await.inspect_err(expired)? {
+        return Ok(names);
     }
     let mut call = CallRequest::default();
     loop {
