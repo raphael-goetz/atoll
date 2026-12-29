@@ -285,7 +285,6 @@ pub(crate) const CSS: &str = r#"
 .legend button { align-items:center; white-space:normal; overflow-wrap:anywhere; text-align:left }
 .legend button:is(:hover,:focus-visible) { text-decoration:underline; color:var(--text) }
 .legend li { padding-block:4px }
-.legend .later li+li { margin-top:16px }
 .site #chart .note { margin-bottom:-36px }
 .legend .view { height:100%; aspect-ratio:13/11; width:100% }
 

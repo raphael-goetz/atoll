@@ -64,8 +64,8 @@ pub(super) fn chart() -> Element {
                         {entry(1, "Meet in the lobby")}
                         {entry(2, "Play as a party")}
                         {entry(3, "Make items")}
-                        {entry(4, "Run Studio")}
-                        {entry(5, "Build together")}
+                        {entry(4, "Manage it in Studio")}
+                        {entry(5, "Make a game without code")}
                         {entry(6, "Review reports")}
                     }
                 }

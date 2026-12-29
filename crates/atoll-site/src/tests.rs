@@ -86,6 +86,8 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert_eq!(home.matches("<details").count(), 12);
     assert!(home.contains("Coming next") && home.contains("Can I use Paper plugins?"));
     for (number, title) in [
+        (4, "Manage it in Studio"),
+        (5, "Make a game without code"),
         (8, "Ready-made downloads"),
         (7, "The Nether and the End"),
         (9, "Ban appeals on the web"),
