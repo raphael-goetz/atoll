@@ -1,22 +1,311 @@
-//! title owns this scene.
+//! The first and last views share their geography and differ in weather and life.
+mod boat;
+pub(super) mod camera;
+mod lagoon;
+mod landmarks;
+mod ring;
+mod sky;
+mod surf;
+mod yard;
 
-use crate::{Input, Out, Scene, Side};
-use atoll_tide::{Frame, Mood, ink::*};
+use super::dawn;
+use crate::{
+    Input, Out, Scene, Side, Sound,
+    art::folk,
+    folk::Bird,
+    world::{fx, sea::Sea},
+};
+use atoll_tide::{
+    Frame, How, Mood,
+    ease::{smooth, span, wave},
+    ink::*,
+};
+use camera::{Point, View, mix};
 
-/// Create a fresh scene.
+/// Sail towards the lights of the lobby.
 pub fn new() -> Box<dyn Scene> {
-    Box::new(Backdrop)
+    harbour(false)
 }
 
-struct Backdrop;
+pub(super) fn harbour(dawn: bool) -> Box<dyn Scene> {
+    Box::new(Harbour {
+        dawn,
+        ..Harbour::default()
+    })
+}
 
-impl Scene for Backdrop {
-    fn resize(&mut self, _w: i32, _h: i32, _side: Side) {}
-    fn step(&mut self, _input: &Input<'_>, _out: &mut Out) {}
-    fn draw(&self, frame: &mut Frame, _input: &Input<'_>) {
-        frame.gradient(&[INDIGO_6, VIOLET_7, PINK_7, RED_8, PINK_4, INDIGO_4]);
+#[derive(Default)]
+struct Harbour {
+    dawn: bool,
+    size: Point,
+    sea: Sea,
+    drift: (f32, f32),
+    fish: Option<(Point, f32)>,
+    reply: f32,
+}
+
+impl Harbour {
+    fn view(&self, input: &Input) -> View {
+        View::from_input(
+            self.size.0,
+            self.size.1,
+            input,
+            self.dawn,
+            (self.drift.0.round() as i32, self.drift.1.round() as i32),
+        )
     }
-    fn mood(&self, _input: &Input<'_>) -> Mood {
-        Mood::PLAIN
+}
+
+impl Scene for Harbour {
+    fn resize(&mut self, w: i32, h: i32, _side: Side) {
+        self.size = (w, h);
+        self.fish = None;
+        self.sea = Sea::default();
+    }
+
+    fn step(&mut self, input: &Input, out: &mut Out) {
+        if input.calm {
+            return;
+        }
+        let (w, h) = self.size;
+        let target =
+            |pos: i32, extent: i32| (6.0 - 12.0 * pos as f32 / extent.max(1) as f32).clamp(-6., 6.);
+        let (x, y) = input
+            .pointer
+            .map_or((0., 0.), |(x, y)| (target(x, w), target(y, h)));
+        self.drift.0 += (x - self.drift.0) * input.dt * 5.2;
+        self.drift.1 += (y - self.drift.1) * input.dt * 5.2;
+        self.reply = (self.reply - input.dt).max(0.0);
+        self.sea.step(input.dt);
+        if input.tap
+            && let Some((x, y)) = input.pointer
+        {
+            let v = self.view(input);
+            let (lx, ly) = v.beacon();
+            if (x - lx).abs() < 15 && y > ly - 18 && y < v.gate.1 {
+                self.reply = 1.23;
+                out.sound(Sound::Lamp);
+            } else if y >= v.horizon {
+                self.sea.touch(x, y, 1.);
+                self.fish = Some(((x, y), input.time));
+                out.sound(Sound::Splash);
+            }
+        }
+        if !self.dawn {
+            for (time, sound) in [
+                (0.23, Sound::Splash),
+                (1.2, Sound::Lamp),
+                (1.92, Sound::Chime),
+                (2.77, Sound::Bird),
+            ] {
+                if input.time >= time && input.time - input.dt < time {
+                    out.sound(sound);
+                }
+            }
+        }
+    }
+
+    fn draw(&self, f: &mut Frame, input: &Input) {
+        let v = self.view(input);
+        // The channel catches the sun, not the entire bright face of each cloud.
+        // Lay its facets on an empty surface, then add the narrow paths of light.
+        f.clear(0);
+        self.sea.draw(
+            f,
+            v.horizon,
+            if v.dawn {
+                crate::world::sky::DAWN
+            } else {
+                crate::world::sky::DUSK
+            },
+            v.t,
+        );
+        sky::draw(f, &v);
+        lagoon::shine(
+            f,
+            &v,
+            (v.sun, v.horizon),
+            if v.tall { 10 } else { 17 },
+            v.h - v.horizon,
+            lagoon::Light::Sun,
+        );
+        if v.dawn {
+            dawn::distance(f, &v);
+            dawn::fleet(f, &v, false);
+        } else if !input.calm {
+            whale(f, &v);
+        }
+        ring::far(f, &v);
+        landmarks::arena(f, &v);
+        let answer = if input.calm {
+            0.0
+        } else {
+            wave(self.reply, 0.61).max(0.0)
+        };
+        landmarks::lighthouse(f, &v, answer);
+        landmarks::workshop(f, &v);
+        ring::front(f, &v);
+        if !input.calm {
+            self.sea.rings(f);
+            if let Some((point, start)) = self.fish {
+                jump(f, point, input.time - start);
+            }
+            let cycle = (v.t + 2.6).rem_euclid(14.7);
+            jump(f, (v.w * 4 / 10, v.h * 85 / 100), cycle);
+        }
+        if v.dawn {
+            dawn::fleet(f, &v, true);
+            dawn::foreground(f, &v, if input.calm { 0.6 } else { input.at });
+        } else {
+            let (bx, by) = v.boat();
+            boat::draw(f, v.t, bx, by);
+            tern(f, &v, input.calm);
+            if !input.calm {
+                surf::draw(f, &v, input.at);
+            }
+        }
+    }
+
+    fn mood(&self, _input: &Input) -> Mood {
+        if self.dawn {
+            Mood {
+                shade: [1.0, 0.98, 1.0],
+                lamp: [1.22, 1.15, 1.07],
+                haze: [255., 187., 190.],
+                fog: 0.045,
+            }
+        } else {
+            Mood {
+                shade: [0.96, 0.91, 1.0],
+                lamp: [1.30, 1.20, 1.08],
+                ..Mood::PLAIN
+            }
+        }
+    }
+}
+
+fn tern(f: &mut Frame, v: &View, calm: bool) {
+    let flight = if calm {
+        3.8
+    } else {
+        (v.t - 1.6).rem_euclid(23.0)
+    };
+    let returning = flight > 10.0;
+    let p = if returning {
+        span(flight, 11.0, 22.0)
+    } else {
+        span(flight, 0.0, 8.5)
+    };
+    let x = mix(-25, v.w + 25, if returning { p } else { 1.0 - p });
+    let base = if v.tall {
+        v.horizon * 2 / 3
+    } else {
+        v.horizon * 3 / 8
+    };
+    let y = base + (wave(v.t, 5.9) * 8. + wave(v.t, 12.4) * 12.) as i32;
+    let act = if calm || v.t.rem_euclid(3.9) < 2.7 {
+        Bird::Glide
+    } else {
+        Bird::Flap
+    };
+    if returning {
+        crate::folk::tern_small(f, act, v.t, x, y, false);
+    } else {
+        crate::folk::tern(f, act, v.t, x, y, true);
+    }
+}
+
+fn jump(f: &mut Frame, (x, y): Point, t: f32) {
+    if !(0.0..1.55).contains(&t) {
+        return;
+    }
+    fx::ring(f, x, y, 23, t * 0.76, SKY_10);
+    if t < 0.82 {
+        let u = t / 0.82;
+        let h = (u * (1. - u) * 63.) as i32;
+        f.draw(
+            folk::ANIMAL_FISH.at((4.0 * u) as usize),
+            x + (u * 23.) as i32,
+            y - h,
+        );
+    } else {
+        fx::ring(f, x + 23, y, 16, (t - 0.82) * 1.3, SKY_10);
+    }
+}
+
+fn whale(f: &mut Frame, v: &View) {
+    let phase = v.t.rem_euclid(63.0);
+    if phase > 38. && phase < 45. {
+        let p = (phase - 38.) / 7.;
+        let x = v.w / 2 + mix(-34, 29, p);
+        let y = v.horizon + 31;
+        let depth = (smooth((p - 0.5).abs() * 2.) * 12.) as i32;
+        let how = How {
+            clip: Some(atoll_tide::Rect::new(x - 30, y - 19, 61, 19)),
+            ..How::default()
+        };
+        f.draw_with(folk::ANIMAL_WHALE.at(0), x, y + 8 + depth, &how);
+        fx::ring(f, x, y, 23, p, VIOLET_17);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atoll_tide::GLOW;
+
+    #[test]
+    fn both_shores_cover_every_viewport_and_calm_freezes_the_camera() {
+        for dawn in [false, true] {
+            let mut scene = harbour(dawn);
+            for (w, h) in [(170, 230), (195, 422), (480, 270), (640, 460)] {
+                let mut f = Frame::new(w, h);
+                let mut out = Out::new();
+                let side = if dawn || h > w { Side::Top } else { Side::Left };
+                scene.resize(w, h, side);
+                let mut still = None;
+                for calm in [false, true] {
+                    for at in [0., 0.5, 1.] {
+                        let input = Input {
+                            time: 4.7 + at * 7.0,
+                            dt: 0.03,
+                            at,
+                            calm,
+                            side,
+                            pointer: Some((w - 2, h - 5)),
+                            tap: true,
+                            ..Input::default()
+                        };
+                        f.clear(0);
+                        scene.step(&input, &mut out);
+                        scene.draw(&mut f, &input);
+                        assert!((0..h).all(|y| f.row(y).iter().all(|ink| ink & !GLOW != 0)));
+                        if calm {
+                            let pixels = (0..h).flat_map(|y| f.row(y).to_vec()).collect::<Vec<_>>();
+                            assert_eq!(still.get_or_insert_with(|| pixels.clone()), &pixels);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_beacon_and_sea_answer_different_taps() {
+        let mut scene = Harbour::default();
+        scene.resize(480, 270, Side::Left);
+        let mut input = Input {
+            time: 4.0,
+            tap: true,
+            ..Input::default()
+        };
+        let mut out = Out::new();
+        input.pointer = Some(scene.view(&input).beacon());
+        scene.step(&input, &mut out);
+        assert!(scene.reply > 0.0 && scene.fish.is_none());
+        input.pointer = Some((220, 230));
+        scene.step(&input, &mut out);
+        assert_eq!(scene.fish, Some(((220, 230), 4.0)));
+        assert_eq!(out.sounds, [Sound::Lamp, Sound::Splash]);
     }
 }

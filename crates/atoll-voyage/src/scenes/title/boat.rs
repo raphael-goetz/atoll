@@ -46,17 +46,11 @@ fn gestures(t: f32) -> (usize, usize) {
     } else {
         1 + ((beat - lift + 0.6) * 10.0) as usize
     };
-    let glance = if (3.65..5.9).contains(&beat) || (9.3..10.6).contains(&beat) {
-        let age = (beat - 3.65)
-            .min(5.9 - beat)
-            .max((beat - 9.3).min(10.6 - beat));
-        if (4.72..4.85).contains(&beat) {
-            4
-        } else {
-            ((age * 14.0) as usize).min(3)
-        }
+    let turn = |from: f32, to: f32| ((beat - from).min(to - beat) * 14.0).clamp(0.0, 3.0);
+    let glance = if (4.72..4.85).contains(&beat) {
+        4 // blink
     } else {
-        0
+        turn(3.65, 5.9).max(turn(9.3, 10.6)) as usize
     };
     (arm, glance)
 }
@@ -65,30 +59,40 @@ fn reflection(f: &mut Frame, hull: &Sprite, t: f32, x: i32, y: i32, lamp: i32) {
     // Fold the real planks at the waterline, with a different slip on each
     // ripple. Gaps open further from the boat, revealing the moving sea.
     for depth in 0..22 {
-        let swell = wave(t - depth as f32 * 0.19, 1.47);
-        let slip = ((1.5 + depth as f32 * 0.21) * swell).round() as i32;
+        let swell = wave(t - depth as f32 * 0.193, 1.47);
+        let shimmer = wave(t - depth as f32 * 0.39, 1.17);
+        let slip = ((1.4 + depth as f32 * 0.16) * swell + 2.0 * shimmer).round() as i32;
         let row = hull.h() - 3 - depth - slip / 2;
+        if depth > 7 && shimmer < -0.6 {
+            continue;
+        }
+        // Stagger the gaps so they don't line up as diagonal stripes.
+        let offset = depth * depth * 3 + slip;
         for col in 0..hull.w() {
-            if (col + 6 * depth + slip).rem_euclid(21) < depth - 3 {
+            if (col + offset).rem_euclid(27) < depth - 2 {
                 continue;
             }
             let ink = match hull.get(col, row) {
                 0 => continue,
                 GOLD_2 | ORANGE_3 => RED_8,
-                ORANGE_2 | RED_4 => RED_6,
+                ORANGE_2 | RED_4 if shimmer > 0.0 => RED_6,
+                ORANGE_2 | RED_4 => PINK_5,
                 RED_2 | ORANGE_1 => PINK_3,
                 RED_1 => VIOLET_2,
                 _ => INDIGO_1,
             };
             f.set(x - 36 + col + slip, y + depth, ink);
         }
-        if depth > 3 && swell > -0.75 {
-            let half = 3 + slip.abs();
-            let cx = lamp + slip;
+        if depth > 3 && shimmer > -0.8 {
+            let half = 4 + slip.abs();
+            let cx = lamp + slip / 2;
             f.rect(cx - half, y + depth, half * 2, 1, PINK_3);
-            if (7..17).contains(&depth) {
-                let glint = if swell > 0.2 { GOLD_2 | GLOW } else { ORANGE_2 };
+            if (7..18).contains(&depth) {
+                let glint = if swell > -0.35 { ORANGE_3 } else { ORANGE_2 };
                 f.rect(cx - 3, y + depth, 6, 1, glint);
+                if (9..14).contains(&depth) && shimmer > 0.0 {
+                    f.rect(cx - 2, y + depth, 4, 1, GOLD_2 | GLOW);
+                }
             }
         }
     }
@@ -98,26 +102,50 @@ fn wake(f: &mut Frame, t: f32, x: i32, y: i32) {
     // Two diverging ribbons, breaking into separate crests in the distance.
     for (offset, start, slope) in [(23, -6, 5), (21, -2, 3)] {
         for d in 0..26 {
-            let crest = wave(t - d as f32 * 0.17, 1.13);
+            let crest = wave(t - d as f32 * 0.17 + start as f32 * 0.052, 1.13);
+            let foam = wave(t - d as f32 * 0.47 + start as f32 * 0.11, 1.52);
             let u = x + offset + d * slope + (crest * 2.0) as i32;
             let v = y + start + d;
             let width = slope + 4 + (3.0 * crest) as i32;
             if d < 12 || crest > -0.5 {
-                f.rect(u, v, width, 2, VIOLET_8);
+                let shade = if d < 14 { VIOLET_8 } else { INDIGO_6 };
+                f.rect(u, v, width, 2, shade);
             }
-            if d < 5 || crest > -0.2 {
-                let foam = if d < 5 { VIOLET_19 } else { INDIGO_14 };
-                f.rect(u - 1, v, width, 1, foam);
+            if d < 5 || (d < 16 && crest > -0.2) || (d >= 16 && foam > 0.1) {
+                let light = match d {
+                    0..=4 => VIOLET_19,
+                    5..=13 => INDIGO_14,
+                    _ => VIOLET_8,
+                };
+                f.rect(u - 1, v, width, 1, light);
+            }
+            if d < 14 && foam > 0.45 {
+                f.rect(
+                    u - 6,
+                    v + 1,
+                    4,
+                    1,
+                    if d > 4 { VIOLET_17 } else { VIOLET_18 },
+                );
             }
         }
     }
     let spray = (2.6 * wave(t, 1.23)).round() as i32;
-    f.rect(x - 46 + spray, y - 6, 17, 2, VIOLET_17);
-    f.rect(x - 40, y - 7, 11, 2, VIOLET_19);
-    f.rect(x - 44, y - 5, 15, 2, PINK_10);
+    f.rect(x - 46 + spray, y - 6, 17, 1, VIOLET_17);
+    f.rect(x - 38, y - 7, 9, 2, VIOLET_19);
+    f.rect(x - 42, y - 5, 13, 1, VIOLET_18);
+    f.rect(x - 39 + spray, y - 4, 9, 1, VIOLET_17);
+    f.rect(x - 35, y - 6, 5, 1, WHITE_2);
+    if spray > 0 {
+        f.rect(x - 40, y - 8, 3, 1, VIOLET_19);
+        f.set(x - 37, y - 9 - spray, PINK_10);
+        f.rect(x - 43, y - 7 - spray, 2, 1, VIOLET_18);
+    }
     f.rect(x - 52 + spray, y - 4, 11, 1, VIOLET_18);
     f.rect(x - 58 + spray, y - 2, 7, 1, INDIGO_14);
-    f.rect(x - 37, y - 3, 10, 2, VIOLET_16);
-    f.rect(x - 30 + spray, y - 1, 16, 1, VIOLET_17);
-    f.rect(x - 23, y, 13, 1, VIOLET_16);
+    f.rect(x - 37, y - 3, 9, 1, VIOLET_16);
+    f.rect(x - 33 + spray, y - 1, 8, 1, VIOLET_17);
+    f.rect(x - 24, y, 13, 1, VIOLET_16);
+    f.rect(x - 6 + spray, y + 1, 9, 1, VIOLET_8);
+    f.rect(x + 7 + spray, y + 2, 5, 1, INDIGO_14);
 }
