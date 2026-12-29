@@ -53,9 +53,7 @@ shows the version.
 ## Build an archive from source
 
 Install Git and [Rust with rustup](https://rustup.rs/). If you already have
-a clean Git checkout, run just the last command from its root. To reproduce a
-specific release, first check out the exact revision in its `SOURCE.md`.
-`cargo xtask dist` refuses staged changes, local edits and untracked files.
+the source, run just the last command from its root. Local changes are fine.
 
 ```sh
 git clone https://github.com/raphael-goetz/atoll
@@ -63,7 +61,12 @@ cd atoll
 cargo xtask dist
 ```
 
-The archive and its `.sha256` file are then in `target/dist`. The archive runs
+**Use this archive only on your own machines.** It contains Minecraft data
+outside Atoll's license. The build names any open reviews. Keep your local
+changes if you need to rebuild. The archive's `SOURCE.md` records when the
+checkout had changes.
+
+The archive and its `.sha256` file are in `target/dist`. The archive runs
 on the same kind of computer as the one that built it. For a Linux server, build
 on Linux. Copy the archive and checksum to the server and
 [verify them](#verify-a-download). Developers find the details in [Build a release
@@ -83,8 +86,8 @@ cargo build --locked --release -p atoll -p atoll-proxy --features atoll/embed-st
 With the default Cargo settings, look in `target/release` for `atoll` and
 `atoll-proxy`. This builds the programs with unknown revision and date. To
 include the release metadata, use the build line from the binary archive's
-`SOURCE.md` for the last command. Creating distribution archives requires the
-matching clean Git checkout.
+`SOURCE.md` for the last command. To package a public release with
+`cargo xtask dist --release`, use the matching clean Git checkout.
 
 ## Install as a systemd service
 

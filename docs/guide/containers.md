@@ -1,7 +1,7 @@
 # Run Atoll in containers
 
 At the end, Atoll runs in a container on your Linux server and players can
-join. You need Docker with Compose, a Linux release archive with its `.sha256`
+join. You need Docker with Compose, a Linux archive with its `.sha256`
 file, and the source code of Atoll. There are no finished images to download
 yet, so you build one.
 
@@ -9,7 +9,9 @@ yet, so you build one.
 
 1. Put the archive and its `.sha256` file into the folder `target/dist` of the
    source code. `cargo xtask dist` on Linux
-   [puts them there](installation.md#build-an-archive-from-source).
+   [puts them there](installation.md#build-an-archive-from-source). It works
+   with local changes. Keep this archive and the images you build from it
+   on your own machines. They contain Minecraft data outside Atoll's license.
 2. Go into the folder with the example.
 
    ```sh

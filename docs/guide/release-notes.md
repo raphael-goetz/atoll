@@ -34,6 +34,13 @@ the update. See [Store versions](../architecture/store-versions.md).
   you tell players about `/support`. See [Answer players who need
   help](support.md).
 
+### If you build an archive
+
+`cargo xtask dist` builds an archive for your own machine, even with local
+changes. Keep it private. It contains Minecraft data outside Atoll's license.
+For publication, [use `cargo xtask dist --release`](../development/ci.md#build-a-release-archive).
+It requires a clean checkout and stops if any rights review is open.
+
 ### If players come from other computers
 
 Start Atoll with `--friends` in place of `--listen-public 0.0.0.0:25565`. It
