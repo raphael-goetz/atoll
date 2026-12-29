@@ -100,21 +100,10 @@ archive](../development/ci.md#build-a-release-archive).
    systemd-analyze verify /etc/systemd/system/atoll*.service
    ```
 
-6. Let players from other computers join. Open `/etc/atoll/atoll.env` in an
-   editor and change the last line to this:
-
-   ```ini
-   ATOLL_UP_ARGS=--friends
-   ```
-
-7. Open two ports in the firewall of the server and of your provider: TCP 25565
-   for the game and TCP 8081 for your resource packs. Nothing else answers on
-   them. Leave port 8080, the port of Studio, closed.
-
-   Packs can also come [from another
-   address](../architecture/pack-hosting.md#remote-clients). Then 8081 stays
-   closed.
-8. Create the owner account. The command asks twice for a password with at least
+6. Leave `ATOLL_UP_ARGS=` empty in `/etc/atoll/atoll.env` and keep the ports
+   closed in the firewall. Create the owner account on a fresh install.
+   To [restore a backup](restore.md), do that instead of creating an owner.
+   The command asks twice for a password with at least
    12 characters and does not show it.
 
    ```sh
@@ -125,24 +114,22 @@ archive](../development/ci.md#build-a-release-archive).
    account exists, and you can go on. If your server has no `sudo`, write
    `runuser -u atoll --` in place of `sudo -u atoll`.
 
-   If you have a backup, [restore it](restore.md) here and skip this
-   step.
-9. Start Atoll. It now also starts with the machine.
+7. Start Atoll on loopback. It now also starts with the machine.
 
    ```sh
    systemctl enable --now atoll.service
    ```
 
-10. Read what it reports. It is ready when you see `Atoll is ready`. Press
-    Ctrl-C to stop reading. Atoll keeps running.
+8. Wait for `Atoll is ready` and check that Minecraft shows `127.0.0.1:25565`
+   with the Java version. Press Ctrl-C to stop reading. Atoll keeps running.
 
-    ```sh
-    journalctl -u atoll.service -f
-    ```
+   ```sh
+   journalctl -u atoll.service -f
+   ```
 
-    If the message does not come within two minutes, press Ctrl-C and run
-    `systemctl status atoll.service`. Look the message up in
-    [Troubleshooting](troubleshooting.md#services).
+   If the message does not come within two minutes, press Ctrl-C and run
+   `systemctl status atoll.service`. Look the message up in
+   [Troubleshooting](troubleshooting.md#services).
 
 ## Open Studio
 
@@ -153,17 +140,38 @@ internet. Open a tunnel to it.
    `server.example.org`.
 
    ```sh
-   ssh -L 8080:127.0.0.1:8080 you@server.example.org
+   ssh -L 127.0.0.1:8080:127.0.0.1:8080 you@server.example.org
    ```
 
 2. Open `http://127.0.0.1:8080/` in your browser. Use exactly this address:
    with `localhost` or another port you cannot sign in. If port 8080 on your
    computer is taken, stop the Atoll that runs there first.
 3. Sign in as `owner`.
-4. Open **Settings**, **Joining** and decide [who can join](who-can-join.md).
-   Strangers find an open server within hours, and at first everyone can join.
-5. Connect Minecraft Java 26.4.1 to the address of your server. Other versions
-   cannot join.
+4. In **Settings**, **Joining**, save [who can join](who-can-join.md).
+   Everyone who is not banned can join by default. For a private game choose
+   **Only people I invite** and add your players.
+
+## Open the systemd service to players
+
+1. After saving the joining rules, replace the empty line starting with
+   `ATOLL_UP_ARGS=` in `/etc/atoll/atoll.env` on the server.
+
+   ```ini
+   ATOLL_UP_ARGS=--friends
+   ```
+
+2. Restart as root. Check the latest start for ports 25565 and 8081.
+
+   ```sh
+   systemctl restart atoll.service
+   journalctl -u atoll.service -f
+   ```
+
+3. Allow TCP 25565 for the game and TCP 8081 for resource packs in the
+   server and provider firewalls. Leave Studio's port 8080 closed.
+   If you [host packs elsewhere](../architecture/pack-hosting.md#remote-clients)
+   with `--pack-base-url`, only open 25565.
+4. Connect Minecraft Java 26.4.1 to the address of your server.
 
 Next, [set up backups](backups.md). If you forget the password, [choose a new
 one on the server](invite-helpers.md#i-forgot-my-password).

@@ -33,41 +33,47 @@ yet, so you build one.
    a password with at least 12 characters.
 
    ```sh
-   docker compose --env-file "$settings" run --build --rm -it atoll auth bootstrap --data-dir /var/lib/atoll/control
+   docker compose --env-file "$settings" run --build --rm atoll auth bootstrap --data-dir /var/lib/atoll/control
    ```
 
-5. In `compose.yaml`, add this line to the service `atoll`, below
-   `network_mode`. Without it, players on other computers get no resource packs.
-
-   ```yaml
-       command: ["up", "--data-dir", "/var/lib/atoll/control", "--friends"]
-   ```
-
-6. Start Atoll.
+5. Start Atoll on loopback. Keep the game and pack ports closed in the firewall.
+   If you used an earlier example, remove any `command` override for `atoll`.
 
    ```sh
-   docker compose --env-file "$settings" up --build -d
+   docker compose --env-file "$settings" up -d atoll
    ```
 
-7. Read what it reports. It is ready when you see `Atoll is ready`. Press Ctrl-C
+6. Read what it reports. It is ready when you see `Atoll is ready`. Press Ctrl-C
    to stop reading. Atoll keeps running.
 
    ```sh
    docker compose --env-file "$settings" logs -f atoll
    ```
 
-8. Open two ports in your firewall: TCP 25565 for the game and TCP 8081 for the
-   resource packs. Nothing else answers on them.
-9. [Open Studio](installation.md#open-studio) and decide [who can
-   join](who-can-join.md).
-10. Connect Minecraft to the address of the server.
+7. Check that Minecraft shows `127.0.0.1:25565` with the Java version.
+   [Open Studio](installation.md#open-studio) and save [who can join](who-can-join.md).
+   The default lets everyone in unless banned. For a private game choose
+   **Only people I invite** and add your players.
+8. When ready, restart with the extra file. It sets `--friends` for both
+   the game and the resource packs. Studio stays on loopback.
+
+   ```sh
+   docker compose --env-file "$settings" -f compose.yaml -f friends.yaml up -d atoll
+   ```
+
+9. Check the latest start in the logs for TCP ports 25565 and 8081. Now allow
+   those ports in the host and provider firewalls for your players. Leave
+   Studio's port 8080 closed. Connect Minecraft to the server address.
+
+Use the same two `-f` options for later `up` commands to keep remote play on.
+To close it, remove the firewall rules and repeat step 5 without the extra file.
 
 If you forget the password of the owner, choose a new one while Atoll is
 stopped:
 
 ```sh
 docker compose --env-file "$settings" stop atoll
-docker compose --env-file "$settings" run --rm -it atoll auth reset-password owner --data-dir /var/lib/atoll/control
+docker compose --env-file "$settings" run --rm atoll auth reset-password owner --data-dir /var/lib/atoll/control
 docker compose --env-file "$settings" up -d
 ```
 
@@ -130,13 +136,14 @@ user remapping.
 2. Create the owner account. This network has its own data.
 
    ```sh
-   docker compose --env-file "$settings" --profile split run --build --rm -it control auth bootstrap --data-dir /var/lib/atoll/control
+   docker compose --env-file "$settings" --profile split run --build --rm control auth bootstrap --data-dir /var/lib/atoll/control
    ```
 
 3. In a private editor, add `ATOLL_NODE_TOKEN` and `ATOLL_ENROLLMENT_TOKEN`
    to `"$settings"`, one `NAME=value` per line. Anyone with Docker access
    can read the node environment. Keep Compose configuration output private.
 4. Start the parts. The standalone proxy has its own settings and data.
+   Compose publishes it only on the host's loopback address.
 
    ```sh
    docker compose --env-file "$settings" --profile split up --build -d control node proxy
