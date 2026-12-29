@@ -1,7 +1,7 @@
 //! The SPDX subset used by the SDK check and the archive license collector.
 //! Parse both sides even when one decides the result, so invalid input fails.
 
-pub fn covered(expression: &str, mut has_text: impl FnMut(&str) -> bool) -> bool {
+pub(super) fn covered(expression: &str, mut has_text: impl FnMut(&str) -> bool) -> bool {
     let normalized = expression
         .replace('/', " OR ")
         .replace('(', " ( ")
