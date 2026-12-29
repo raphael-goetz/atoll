@@ -84,6 +84,8 @@ pub(super) struct Tile {
     pub height: f32,
     pub width: f32,
     pub turf: bool,
+    /// Half turns. Only the turning stones expose their side face.
+    pub turn: f32,
 }
 
 impl Game {
@@ -106,6 +108,7 @@ impl Game {
                     height: platform.height,
                     width,
                     turf: platform.height > 0.0 || self == Self::Parkour,
+                    turn: 0.0,
                 };
             }
             start += platform.stones;

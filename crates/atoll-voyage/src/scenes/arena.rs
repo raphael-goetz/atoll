@@ -6,6 +6,7 @@ mod play;
 mod players;
 mod signage;
 mod stage;
+mod stones;
 mod view;
 
 #[cfg(test)]
@@ -122,12 +123,23 @@ impl Arena {
                 let t = ease::span(f32::from(change.age) - delay, 0., 55.);
                 let u = ease::smooth(t);
                 let lift = 4.0 * t * (1. - t);
-                tile.x = ease::lerp(from.x, tile.x, u);
+                tile.x = ease::lerp(from.x, tile.x, u) + tile.x * 0.08 * lift;
                 tile.height = ease::lerp(from.height, tile.height, u) + (26. + delay * 0.65) * lift;
-                tile.width = ease::lerp(from.width, tile.width, u) * (1. - 0.84 * lift * lift);
+                tile.width = ease::lerp(from.width, tile.width, u);
+                tile.turn = ease::lerp(from.turn, 1., u);
                 if t < 0.5 {
                     tile.turf = from.turf;
                 }
+            }
+        } else if self.play.game == Game::Ring {
+            // Fold retired blocks behind their neighbours. A switch late in
+            // a round should start at the actual edges of the shrinking ring.
+            for tile in &mut tiles {
+                let half = tile.width * 0.5;
+                let left = (tile.x - half).clamp(-self.play.radius, self.play.radius);
+                let right = (tile.x + half).clamp(-self.play.radius, self.play.radius);
+                tile.x = (left + right) * 0.5;
+                tile.width = right - left;
             }
         }
         tiles

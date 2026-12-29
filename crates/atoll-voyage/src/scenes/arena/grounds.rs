@@ -4,7 +4,7 @@ use crate::art::arena::{ISLAND, STAND_BLUE, STAND_RED, TOWER};
 use atoll_tide::{Frame, GLOW, How, Ink, ease, ink::*};
 
 use super::{
-    Arena, UPDATE,
+    Arena,
     bot::team,
     stage::{EDGE, Game, HILL},
     view::View,
@@ -20,58 +20,7 @@ pub(super) fn stage(f: &mut Frame, v: &View, arena: &Arena) {
         stand(f, v, arena, side);
     }
     let m = &arena.play;
-    let wave = ease::span(f32::from(UPDATE - arena.update), 0., 60.) * 350. - 175.;
-    for (i, tile) in arena.tiles().into_iter().enumerate() {
-        let half = tile.width * 0.5;
-        let mut left = tile.x - half;
-        let mut right = tile.x + half;
-        if m.game == Game::Ring && arena.change.is_none() {
-            left = left.max(-m.radius);
-            right = right.min(m.radius);
-        }
-        let x = v.x(left);
-        let width = v.x(right) - x;
-        if width <= 0 {
-            continue;
-        }
-        let y = v.y(tile.height);
-        let shiny = arena.update > 0 && (wave - tile.x).abs() < 15.;
-        let mut top = if tile.turf { LEAF_8 } else { VIOLET_19 };
-        if shiny {
-            top = WHITE_2 | GLOW;
-        }
-        let face = if tile.turf {
-            LEAF_6
-        } else if i % 3 == 0 {
-            VIOLET_16
-        } else {
-            VIOLET_14
-        };
-        let depth = if tile.turf { 6 } else { 10 };
-        f.rect(x, y + 2, width, depth, INDIGO_1);
-        f.rect(x, y, width, depth, VIOLET_4);
-        f.rect(x + 1, y + 1, width - 1, depth - 2, face);
-        f.rect(
-            x + 1,
-            y + 1,
-            width - 2,
-            1,
-            if tile.turf { LEAF_7 } else { VIOLET_18 },
-        );
-        f.rect(x, y, width, 1, top);
-        f.rect(x + 1, y + 2, 1, 3, VIOLET_17);
-        if tile.turf {
-            f.rect(x + 2, y + 4, width - 3, 3, INDIGO_6);
-            f.rect(x + 3, y + 4, width - 4, 1, LEAF_3);
-            f.rect(x + 2, y + 3, 3, 2, LEAF_4);
-            f.rect(x + width / 2, y + 6, 3, 2, INDIGO_3);
-        } else {
-            f.rect(x + width - 3, y + 6, 2, 2, VIOLET_11);
-        }
-        if shiny {
-            f.lamp(x, y, 25, 245);
-        }
-    }
+    super::stones::draw(f, v, arena);
     if arena.change.is_some() {
         return;
     }
