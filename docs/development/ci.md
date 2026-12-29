@@ -184,7 +184,9 @@ Before building, `dist --release` checks the committed source tree against
 [the asset inventory](../../packaging/assets.toml). To run just that check,
 use `cargo xtask source-inventory`. It reads both files and rules from
 `HEAD`, ignoring local edits. Supply a full commit ID after the command to
-review that revision instead. Each file needs an approved rule.
+review that revision instead. Each file needs an approved rule. A successful
+check confirms file coverage and pins. It lists open rights reviews without
+failing the source check. Those reviews still block `dist --release`.
 
 The inventory matches [site artwork](site.md#for-developers), the Tide
 palette and the banner by path. Inspect changed pictures for third-party

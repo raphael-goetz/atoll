@@ -63,10 +63,8 @@ impl Inventory {
         toml::from_str(text).context("parsing packaging/assets.toml")
     }
 
-    /// Keep all notices in both packages. Only publication needs clearance.
-    pub(crate) fn distribution_warning(&self, release: bool) -> Result<Option<String>> {
-        let open = self
-            .notice
+    fn open_reviews(&self) -> String {
+        self.notice
             .iter()
             .filter(|notice| !notice.approved)
             .map(|notice| notice.id.as_str())
@@ -77,7 +75,22 @@ impl Inventory {
                     .map(|asset| asset.id.as_str()),
             )
             .collect::<Vec<_>>()
-            .join(", ");
+            .join(", ")
+    }
+
+    /// Matching a source snapshot says nothing about permission to share it.
+    pub(crate) fn source_warning(&self) -> Option<String> {
+        let open = self.open_reviews();
+        (!open.is_empty()).then(|| {
+            format!(
+                "The file check does not establish redistribution rights. Open reviews: {open}."
+            )
+        })
+    }
+
+    /// Keep all notices in both packages. Only publication needs clearance.
+    pub(crate) fn distribution_warning(&self, release: bool) -> Result<Option<String>> {
+        let open = self.open_reviews();
         if release {
             ensure!(
                 open.is_empty(),
@@ -212,6 +225,11 @@ mod tests {
     fn open_game_data_reviews_block_only_publication() -> Result<()> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let inventory = Inventory::load(&root)?;
+        let source = inventory
+            .source_warning()
+            .context("missing source warning")?;
+        assert_eq!(source.lines().count(), 1);
+        assert!(source.contains("redistribution rights"));
         let warning = inventory
             .distribution_warning(false)?
             .context("missing warning")?;
@@ -221,6 +239,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         for id in ["pumpkin-game-data", "bedrock-data", "geyser-mappings"] {
+            assert!(source.contains(id), "{source}");
             assert!(warning.contains(id), "{warning}");
             assert!(error.contains(id), "{error}");
         }
@@ -380,6 +399,7 @@ mod tests {
         }
         assert!(inventory.distribution_warning(true).is_err());
         let cleared = Inventory::parse(&unapproved_notice.replace("false", "true"))?;
+        assert!(cleared.source_warning().is_none());
         assert!(cleared.distribution_warning(true)?.is_none());
         assert!(cleared.distribution_warning(false)?.is_some());
         Ok(())
