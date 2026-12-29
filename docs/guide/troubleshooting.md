@@ -40,7 +40,8 @@ with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
 | `Choose your own password first` | You signed in with a password that somebody else made. | Open Studio, sign in and choose your own. Then run `atoll auth login` again. |
 | `You are not signed in to …` | No session is saved for this host, or it has ended. | Run `atoll auth login`. A session ends after 30 minutes without use or 12 hours in total. |
 | `Staff approval required` | The change needs a staff member to confirm its exact plan. | Follow the next step in the message. Staff can use `atoll ops call <operation> --review`; `atoll ops call plan.list` shows plans that wait for them. |
-| `atoll status` says `Atoll is not running in this data directory` | Atoll is stopped, uses another data directory, or replaced the status file during the check. | Retry with the same `--data-dir` as `atoll up`. |
+| `atoll status` says `Atoll is not running in this data directory` | Atoll is stopped or its live status file is unavailable in this folder. | Check that you used the same `--data-dir` as `atoll up`. |
+| `Local status changed repeatedly. Try again` | On Linux and macOS, Atoll replaced the status file during all three attempts to read it. | Run `atoll status` again. |
 | `Waiting for a game server from an earlier run to exit` | A game server from a crashed run still holds its world. | Follow the printed instructions to end that process. Atoll then continues on its own. |
 
 ## Joining and waiting

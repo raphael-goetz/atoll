@@ -68,7 +68,7 @@ For a problem limited to one world, see
 | You see | Do this |
 | --- | --- |
 | Atoll refuses to open the store | Check the version and the reported cause. Use a compatible release. |
-| The start stopped in the middle | Start the new version again. It continues where it stopped. |
+| The start stopped in the middle | Start the new version again. If you moved the Atoll executable during a bundled server launch, restarting that server can use one of its normal retries. |
 | A server does not start | Read the reason in Studio under **Servers**. The [release notes](release-notes.md) name the usual ones. |
 
 ## Backup and upgrade reference
