@@ -112,3 +112,48 @@ async fn a_mob_from_a_project_attacks_and_drops_an_item_in_one_draft() {
     desk.publish().await;
     desk.server.abort();
 }
+
+#[tokio::test]
+async fn a_picture_becomes_a_lit_block_that_drops_its_placing_item() {
+    let desk = desk().await;
+    let path = "demo:textures/block/mosaic.png";
+    let texture = file(&desk, path, "block_texture", skin()).await;
+    let (mut dom, history) = desk.mount(&desk.library());
+    begin(&mut dom, "block", "Mosaic").await;
+    choose_file(&mut dom, "kr-need-0", path).await;
+    settle(&mut dom, "the registered cube", |html| {
+        html.contains("mosaic.png") && !html.contains("Putting the picture")
+    })
+    .await;
+    let html = first_save(&mut dom, &history, "Mosaic").await;
+    assert!(html.contains("Breaks like") && html.contains("Itself"));
+    select(&mut dom, &format!("{}-kind", at("/hardness")), "1");
+    interact(&mut dom, &at("/light"), Some("14"));
+    select(&mut dom, &at("/collision"), "true");
+    saved(&mut dom, "a passable block and its placing item", |html| {
+        html.contains("Like a torch") && html.contains("Publish 2 changes")
+    })
+    .await;
+    drop(dom);
+    let piece = desk.made("atoll.block").await;
+    let item = desk.made("atoll.item").await;
+    assert_ne!(piece["key"], item["key"]);
+    let block = &piece["payload"];
+    assert_eq!(block["item"], item["id"]);
+    assert_eq!(block["drops"][0]["item"], item["id"]);
+    assert_eq!(block["hardness"], 0.5);
+    assert_eq!(block["light"], 14);
+    assert_eq!(block["carrier"], "tripwire");
+    assert_eq!(block["collision"], "none");
+    assert_eq!(block["textures"]["all"], texture);
+    let bytes = desk
+        .staff
+        .asset_bytes(block["model"]["hash"].as_str().unwrap())
+        .await
+        .unwrap();
+    let model: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(model["parent"], "minecraft:block/cube_all");
+    assert_eq!(model["textures"]["all"], "demo:block/mosaic");
+    desk.publish().await;
+    desk.server.abort();
+}

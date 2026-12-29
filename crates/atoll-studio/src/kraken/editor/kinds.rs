@@ -4,6 +4,7 @@
 //!
 //! See `docs/development/content-editors.md` for what a new editor has to do.
 
+pub(in crate::kraken) mod block;
 pub(super) mod hologram;
 mod item;
 mod mob;
@@ -49,7 +50,13 @@ pub(super) struct Kind {
     pub technical: &'static [&'static str],
 }
 
-pub(super) const KINDS: &[Kind] = &[item::KIND, npc::KIND, hologram::KIND, mob::KIND];
+pub(super) const KINDS: &[Kind] = &[
+    item::KIND,
+    npc::KIND,
+    hologram::KIND,
+    mob::KIND,
+    block::KIND,
+];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
 #[cfg(test)]
@@ -59,7 +66,6 @@ const WAITING: &[&str] = &[
     "atoll.kit",
     "atoll.reward",
     // The world.
-    "atoll.block",
     "atoll.furniture",
     "atoll.rig",
     "atoll.sound",
@@ -103,6 +109,7 @@ pub(in crate::kraken) fn start_for(schema: &Value, name: &str) -> Option<Value> 
     // The New dialog supplies the required choices after this step.
     let seed = match family {
         "atoll.mob" => Some(mob::start()),
+        "atoll.block" => Some(block::start(name)),
         _ => start(family, name),
     };
     seed.filter(|payload| {

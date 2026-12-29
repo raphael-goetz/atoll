@@ -190,10 +190,12 @@ fn Asked(
         answers.write().insert(index, value);
     };
     match need {
+        Need::File { .. } if schema == "atoll.block" => rsx! {
+            kinds::block::Appearance { id,value,error:missing,
+                on_select:move |file| { answers.write().insert(index,file); } }
+        },
         Need::File { path, label } => rsx! {
-            crate::library::AssetField { id, label, field:match schema.as_str() {
-                "atoll.rig"=>"/rig", "atoll.block"=>"/block_model", _=>path
-            }, value, inline_upload:true,
+            crate::library::AssetField { id, label, field:if schema=="atoll.rig" {"/rig"} else {path}, value, inline_upload:true,
                 error:(tried && !answers.read().contains_key(&index)).then(||"Choose a file.".to_owned()),
                 on_select:move |file| { answers.write().insert(index,file); } }
         },
@@ -305,7 +307,8 @@ fn prepare(
     }
     if let Some(file) = asset {
         match schema {
-            "atoll.rig" | "atoll.block" | "atoll.item" => payload["model"] = file.clone(),
+            "atoll.rig" | "atoll.item" => payload["model"] = file.clone(),
+            "atoll.block" => kinds::block::apply(&mut payload, file),
             "atoll.furniture" => payload["shape"]["model"] = file.clone(),
             "atoll.sound" => payload["variants"] = json!([{"source":{"kind":"file","asset":file}}]),
             "atoll.font" => {

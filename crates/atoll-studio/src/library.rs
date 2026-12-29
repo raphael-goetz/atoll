@@ -572,7 +572,7 @@ fn binding(asset: &Asset) -> Value {
 pub(crate) fn kinds_for(path: &str) -> (&'static [&'static str], &'static str, &'static str) {
     match path {
         "/rig" => return (&["blockbench"], ".bbmodel", "models"),
-        "/block_model" => return (&["model"], ".json", "models"),
+        "/block_model" => return (&["model", "texture"], ".json,.png", "models"),
         _ => {}
     }
     let last = path.rsplit('/').next().unwrap_or_default();
