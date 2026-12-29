@@ -1,3 +1,5 @@
+mod docs;
+
 use std::{
     fs,
     io::{Cursor, Read},
@@ -77,7 +79,9 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert!(home.contains("Preview. Not published."));
     assert!(home.contains(page::REPOSITORY) && home.contains("Get the code"));
     assert!(home.contains("href=\"#chart\"") && home.contains("Works today"));
-    assert_eq!(home.matches("<section").count(), 13);
+    assert_eq!(home.matches("<section").count(), 14);
+    assert!(home.contains("href=\"docs/index.html\"") && home.contains("Your first evening"));
+    assert!(home.find("id=\"docs\"") < home.find("id=\"questions\""));
     assert_eq!(home.matches("<details").count(), 12);
     assert!(home.contains("Coming next") && home.contains("Can I use Paper plugins?"));
     for (number, title) in [
@@ -246,12 +250,15 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
     assert!(!html.contains("rel=\"stylesheet\""));
     // The handout cannot link to the method, so it carries the main limits.
     assert!(html.contains("bots in flat worlds"));
+    assert!(html.contains(&format!("{}/blob/main/docs/SUMMARY.md", page::REPOSITORY)));
+    assert!(!html.contains("href=\"docs/"));
     assert!(html.contains(&format!(
         "With {FEWER_BOTS} bots, Atoll used {FEWER_ATOLL_MS} ms"
     )));
     assert!(
         attributes(&html, "href=\"").all(|href| href.starts_with('#')
             || href.starts_with("data:")
+            || href.starts_with(&format!("{}/blob/main/docs/", page::REPOSITORY))
             || [PUMPKIN, page::REPOSITORY].contains(&href))
     );
     assert_eq!(html.matches("data:image/svg+xml;base64,").count(), 1);

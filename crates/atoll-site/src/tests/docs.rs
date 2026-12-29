@@ -1,0 +1,167 @@
+use std::collections::BTreeSet;
+
+use super::*;
+
+fn chapters() -> Result<Vec<String>> {
+    let source = fs::read_to_string(root().join("docs/SUMMARY.md"))?;
+    Ok(source
+        .split_once("# Project")
+        .unwrap()
+        .0
+        .lines()
+        .filter_map(|line| {
+            let (_, path) = line.split_once("](guide/")?;
+            Some(format!("{}.html", path.strip_suffix(".md)")?))
+        })
+        .collect())
+}
+
+#[test]
+fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
+    let temp = tempdir()?;
+    let config = configure(temp.path(), COMPLETE)?;
+    let files = export::build(root(), Some(&config), Vec::new())?;
+    let read = |key: &str| std::str::from_utf8(&files[key]).unwrap();
+    let sitemap = read("sitemap.xml");
+    let headers = read("_headers");
+    let chapters = chapters()?;
+    let mut titles = BTreeSet::new();
+    let mut descriptions = BTreeSet::new();
+    let mut pages = BTreeSet::new();
+    let mut indexed = BTreeSet::new();
+    let css = read("docs/docs.css");
+    assert!(css.len() < 24_000);
+    assert!(!css.contains("@import") && !css.contains("url("));
+    for (name, bytes) in &files {
+        let Some(file) = name.strip_prefix("docs/").filter(|f| f.ends_with(".html")) else {
+            continue;
+        };
+        let html = std::str::from_utf8(bytes)?;
+        check_document(html);
+        assert!(bytes.len() < 60_000, "{file} is {} bytes", bytes.len());
+        let title = html
+            .split_once("<title>")
+            .unwrap()
+            .1
+            .split_once("</title>")
+            .unwrap()
+            .0;
+        assert!(title.starts_with("Atoll Docs · ") && titles.insert(title));
+        let description = attributes(html, "name=\"description\" content=\"")
+            .next()
+            .unwrap();
+        assert!(
+            !description.is_empty() && descriptions.insert(description),
+            "{name}"
+        );
+        let url = format!("{}/{}", config.address, name);
+        assert!(html.contains(&format!("rel=\"canonical\" href=\"{url}\"")));
+        assert!(html.contains(&format!("property=\"og:url\" content=\"{url}\"")));
+        assert!(sitemap.contains(&format!("<loc>{url}</loc>")));
+        assert!(headers.contains(&format!(
+            "\n/atoll/{name}\n  Cache-Control: public, max-age=300, no-transform"
+        )));
+        assert!(html.contains("href=\"../site.css\"") && html.contains("href=\"docs.css\""));
+        assert!(
+            html.contains("href=\"../privacy.html\"") && html.contains("href=\"../imprint.html\"")
+        );
+        assert!(
+            html.contains("href=\"../index.html#studio\"")
+                && html.contains("aria-current=\"true\">Docs")
+        );
+        assert!(html.contains("type=\"search\"") && html.contains("data-index=\"search.json\""));
+        assert!(attributes(html, "src=\"").all(|src| src.starts_with("../") && !src.contains(':')));
+        let mut ids = BTreeSet::new();
+        for id in attributes(html, " id=\"") {
+            assert!(ids.insert(id), "{file} has two {id} targets");
+        }
+        for id in attributes(html, "data-copy=\"") {
+            assert!(html.contains(&format!("<code id=\"{id}\">")));
+        }
+        if file == "index.html" {
+            for label in [
+                "Learn Atoll",
+                "Your first evening",
+                "For developers",
+                "Rust SDK",
+                "Management API",
+                "Contributing",
+            ] {
+                assert!(html.contains(label));
+            }
+            for chapter in &chapters {
+                assert!(html.contains(&format!("href=\"{chapter}\"")), "{chapter}");
+            }
+            continue;
+        }
+        pages.insert(file);
+        let nav = html
+            .split_once("class=\"chapters\"")
+            .unwrap()
+            .1
+            .split_once("</nav>")
+            .unwrap()
+            .0;
+        assert_eq!(nav.matches("aria-current=\"page\"").count(), 1);
+        assert!(nav.contains(&format!("href=\"{file}\" aria-current=\"page\"")));
+        assert_eq!(
+            attributes(nav, "href=\"").skip(1).collect::<Vec<_>>(),
+            chapters
+        );
+        let article = html
+            .split_once("<article")
+            .unwrap()
+            .1
+            .split_once("</article>")
+            .unwrap()
+            .0;
+        assert!(
+            !article.contains("```") && !article.contains("](") && !article.contains("**"),
+            "{file}"
+        );
+        assert!(html.contains("Improve this page") && html.contains("class=\"doc-pager\""));
+        assert!(html.contains(&format!(
+            "{}/blob/main/docs/guide/{}.md",
+            page::repository(Some(&config)),
+            file.trim_end_matches(".html")
+        )));
+    }
+    assert_eq!(pages.len(), chapters.len());
+    let index: Vec<serde_json::Value> = serde_json::from_slice(&files["docs/search.json"])?;
+    for item in &index {
+        for key in ["u", "t", "h", "g", "x"] {
+            assert!(item[key].is_string(), "{key}");
+        }
+        let url = item["u"].as_str().unwrap();
+        let (file, id) = url
+            .split_once('#')
+            .map_or((url, None), |(f, id)| (f, Some(id)));
+        assert!(pages.contains(file), "{url}");
+        if let Some(id) = id {
+            assert!(
+                read(&format!("docs/{file}")).contains(&format!(" id=\"{id}\"")),
+                "{url}"
+            );
+        } else {
+            assert!(indexed.insert(file));
+        }
+    }
+    assert_eq!(indexed, pages);
+    Ok(())
+}
+
+#[test]
+fn a_broken_guide_link_or_remote_picture_blocks_installation() -> Result<()> {
+    let mut files = export::build(root(), None, Vec::new())?;
+    let guide = files.get_mut("docs/restart.html").unwrap();
+    guide.extend_from_slice(br##"<a href="missing.html">Missing</a><a href="quickstart.html#absent">Absent</a><img src="https://media.test/image" alt="Off site">"##);
+    let mut issues = Vec::new();
+    audit::inspect(&files, None, &mut issues);
+    assert_eq!(issues.len(), 3, "{issues:?}");
+    assert!(
+        issues
+            .iter()
+            .all(|issue| issue.contains("docs/restart.html"))
+    );
+    Ok(())
+}

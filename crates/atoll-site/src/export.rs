@@ -15,7 +15,7 @@ use crate::{
     art::PICTURES,
     assets, audit,
     config::{self, Publish},
-    hosting, notices, numbers,
+    docs, hosting, notices, numbers,
     page::{self, Page},
     press, style,
 };
@@ -95,6 +95,7 @@ fn stylesheet(root: &Path, files: &mut Files, issues: &mut Vec<String>) -> Resul
         css.push_str(rules);
     }
     css.push_str(style::CSS);
+    css.push_str(docs::EVENING_CSS);
     css.push_str(&page::positions());
     css.push_str(press::CSS);
     css.push_str(numbers::CSS);
@@ -138,6 +139,9 @@ pub(crate) fn build(
             page.file().into(),
             page::render(page, config, None)?.into_bytes(),
         );
+    }
+    if let Err(error) = docs::add(root, config, &mut files) {
+        issues.push(format!("Could not render the docs. {error:#}"));
     }
     crate::program::add(&mut files)?;
     if let Some(config) = config {

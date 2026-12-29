@@ -38,7 +38,7 @@ pub(crate) fn home(publish: Option<&Publish>, single: bool) -> Element {
     let repo = repository(publish);
     rsx! {
         a { class: "ui-skip", href: "#main", "Skip to content" }
-        {header(repo)}
+        {header(repo, false, single)}
         main { id: "main", tabindex: "-1", class: "voyage",
             {title(publish, single)}
             {raise()}
@@ -49,32 +49,36 @@ pub(crate) fn home(publish: Option<&Publish>, single: bool) -> Element {
             {studio::conversation()}
             {landing::measurements(single)}
             {landing::chart()}
-            {landing::dawn(repo)}
+            {landing::dawn(repo, single)}
         }
     }
 }
 
-fn sections() -> Element {
+pub(crate) fn sign(name: &str) -> Element {
+    items::item(name)
+}
+
+pub(crate) fn header(repo: &str, docs: bool, single: bool) -> Element {
     let links = [
         ("arena", "Games"),
         ("studio", "Studio"),
         ("deep", "Numbers"),
         ("chart", "Status"),
-        ("build", "Guide"),
     ];
-    rsx! {
-        nav { class: "links", aria_label: "On this page",
-            for (id, name) in links { a { href: "#{id}", "{name}" } }
-        }
-    }
-}
-
-fn header(repo: &str) -> Element {
+    let front = if docs { "../index.html" } else { "" };
+    let docs_url = if docs {
+        "index.html".into()
+    } else {
+        crate::docs::overview(repo, single)
+    };
     rsx! {
         header { class: "topbar",
             div { class: "wide",
-                Brand { home: "#title" }
-                {sections()}
+                Brand { home: "{front}#title", guide: docs }
+                nav { class: "links", aria_label: "Site",
+                    for (id, name) in links { a { href: "{front}#{id}", "{name}" } }
+                    a { href: docs_url, aria_current: docs.then_some("true"), "Docs" }
+                }
                 CodeLink { repo: repo.to_owned(), small: true }
             }
         }

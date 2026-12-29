@@ -32,6 +32,13 @@ pub(crate) fn add(files: &mut Files, config: &Publish, pages: &[Page]) -> Result
             escape(&page.canonical(config))
         ));
     }
+    for file in files
+        .keys()
+        .filter(|name| name.starts_with("docs/") && name.ends_with(".html"))
+    {
+        let url = crate::page::canonical(file, config);
+        sitemap.push_str(&format!("  <url><loc>{}</loc></url>\n", escape(&url)));
+    }
     sitemap.push_str("</urlset>\n");
     files.insert("sitemap.xml".into(), sitemap.into_bytes());
     files.insert(
@@ -91,6 +98,7 @@ fn headers(files: &Files, root: &str) -> String {
     const PAGE: &str = "300, no-transform";
     // A changed module or binary always has a new URL.
     cache("", PAGE);
+    cache("docs/", PAGE);
     cache("fonts/*", "604800");
     for name in files.keys().filter(|name| !name.starts_with("fonts/")) {
         if let Some(slug) = name.strip_suffix(".html") {
