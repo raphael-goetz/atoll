@@ -81,9 +81,9 @@ id = "public-illustrations"
 scope = "source"
 patterns = [
     "crates/atoll-voyage/art/**", "crates/atoll-site/pictures/**", "crates/atoll-tide/palette.txt",
-    "design/*.png", "design/*.gif", "design/*.svg",
+    "design/*.png", "design/*.gif",
 ]
-provenance = "Voyage sprites and tiles described in crates/atoll-voyage/art/README.md, the Tide palette, Studio views and site icons in docs/development/site.md, the network illustration and the wordmark and sharing cards in design/banner.md"
+provenance = "Voyage sprites and tiles described in crates/atoll-voyage/art/README.md, the Tide palette, Studio views and site icons in docs/development/site.md, the wordmark and sharing cards in design/banner.md"
 license = "GPL-3.0-only for Atoll work, separate font terms"
 redistribution = "Use original drawings and public examples only. Keep the font notices for the Jersey 10 slogan and Studio typefaces"
 approved = true

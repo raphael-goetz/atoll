@@ -357,7 +357,7 @@ mod tests {
             .flat_map(|asset| asset.objects.keys().map(String::as_str))
             .collect();
         let drawings = [
-            "crates/atoll-voyage/art/title/new.png",
+            "crates/atoll-voyage/art/arena/new.png",
             "crates/atoll-site/pictures/preview.png",
             "crates/atoll-site/pictures/icon.svg",
             "crates/atoll-site/pictures/studio-map.webp",
@@ -366,7 +366,6 @@ mod tests {
             "design/banner.png",
             "design/banner-slogan.png",
             "design/social.png",
-            "design/network.svg",
         ];
         for (path, rule) in inventory.admit(Scope::Source, drawings)? {
             assert_eq!(rule.id, "public-illustrations", "{path}");
