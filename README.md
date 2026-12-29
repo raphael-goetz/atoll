@@ -9,7 +9,7 @@ then open it to friends without writing code.
   <picture><source media="(prefers-reduced-motion: reduce)" srcset="design/banner.png"><img src="design/banner.gif" width="1280" alt="Atoll. Make Minecraft networks affordable again."></picture>
 </p>
 
-**Pre-alpha · Java Edition 26.4.1 only.** No community has run on Atoll yet.
+**Pre-alpha · Java Edition 26.4.1 only.**
 The [load tests](docs/architecture/benchmarks.md#results) used bots on a
 desktop computer. Try a fresh world and keep backups of anything you care about.
 
