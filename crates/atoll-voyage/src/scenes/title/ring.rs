@@ -41,14 +41,19 @@ pub(super) fn far(f: &mut Frame, v: &View) {
     crossing(f, (cx, cy), (wx, wy), 4);
     // Detached moss steps climb towards the parkour course.
     let look = Look::default();
+    let limit = if v.panorama() {
+        v.boat().0 - 20
+    } else {
+        v.w - 4
+    };
     for i in 0..4 {
         let x = wx + 48 + i * 12;
         let y = wy - 24 - i * 12;
-        if x + 12 > v.w - 4 {
+        if x + 12 > limit || (v.panorama() && y - 12 < v.h / 5) {
             break;
         }
         blocks::build(f, &["ggg", " m "], x, y, 4, &look);
-        if x + 24 > v.w - 4 || i == 3 {
+        if x + 24 > limit || i == 3 {
             blocks::build(f, &["x"], x + 4, y - 8, 4, &look);
             f.lamp(x + 6, y - 10, 9, 147);
         }
@@ -109,12 +114,12 @@ fn walk(f: &mut Frame, v: &View, left: i32, right: i32, y: i32, index: u32) {
 
 // The keeper notices the red scarf pointing and answers across the water.
 // Keep a clear run between the two hanging lamps for the return walk.
-fn keeper(f: &mut Frame, v: &View, left: i32, y: i32) {
+fn keeper(f: &mut Frame, v: &View, start: i32, end: i32, y: i32) {
     let beat = v.t.rem_euclid(13.2);
     let going = beat < 3.6;
     let back = (6.1..9.7).contains(&beat);
     let p = span(beat, 0., 3.6) - span(beat, 6.1, 9.7);
-    let x = mix(left + 86, left + 127, p);
+    let x = mix(start, end, p);
     let act = if going || back {
         Act::Walk
     } else if beat < 6.1 {
@@ -152,6 +157,10 @@ pub(super) fn front(f: &mut Frame, v: &View) {
     let (gx, gy) = v.gate;
     let (wx, wy) = v.yard;
     let (dx, dy) = v.drift;
+    if v.panorama() {
+        landing(f, v);
+        return;
+    }
     if !v.wide() {
         if v.small() {
             return;
@@ -184,7 +193,7 @@ pub(super) fn front(f: &mut Frame, v: &View) {
     }
     light(f, v, left + 64, y, false);
     light(f, v, left + 136, y, true);
-    keeper(f, v, left, y);
+    keeper(f, v, left + 86, left + 127, y);
     if v.dawn {
         walk(f, v, left + 24, left + 39, y - 8, 3);
         walk(f, v, last.0 + 12, inlet.0 - 8, y - 8, 8);
@@ -192,5 +201,37 @@ pub(super) fn front(f: &mut Frame, v: &View) {
     if wx + 76 < v.w {
         crossing(f, (wx + 48, wy + 8), (wx + 72, wy + 16), 8);
         patch(f, v, (wx + 64, wy + 16), true);
+    }
+}
+
+// The two ends of the ring turn towards the viewer, leaving the central
+// channel open where the site floats its inventory over the water.
+fn landing(f: &mut Frame, v: &View) {
+    let (gx, gy) = v.gate;
+    let (wx, wy) = v.yard;
+    let end = (gx + 64).min(v.w / 2 - 78);
+    if v.h < 166 {
+        crossing(f, (gx + 40, gy), (gx + 72, gy), 8);
+        keeper(f, v, gx + 47, gx + 65, gy);
+        return;
+    }
+    let y = gy + 24 + v.drift.1 / 2;
+    let left = gx - 64;
+    let first = (gx - 48, y);
+    let last = (end, y);
+    crossing(f, (left, gy + 8), (gx - 32, gy + 8), 8);
+    crossing(f, (left, gy + 8), first, 8);
+    crossing(f, first, last, 8);
+    patch(f, v, first, false);
+    patch(f, v, last, true);
+    light(f, v, first.0 + 16, y, false);
+    keeper(f, v, first.0 + 40, end - 18, y);
+
+    let right = (v.w / 2 + 84).max(wx - 100);
+    if right + 56 < wx {
+        let last = (right, wy + 24);
+        crossing(f, last, (wx - 40, wy + 8), 8);
+        patch(f, v, last, false);
+        light(f, v, right + 16, wy + 16, true);
     }
 }
