@@ -5,6 +5,7 @@
 //! See `docs/development/content-editors.md` for what a new editor has to do.
 
 pub(super) mod hologram;
+mod hud;
 mod item;
 mod message;
 mod network;
@@ -60,6 +61,7 @@ pub(super) const KINDS: &[Kind] = &[
     message::KIND,
     players::KIND,
     network::KIND,
+    hud::KIND,
 ];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
@@ -78,7 +80,6 @@ const WAITING: &[&str] = &[
     "atoll.sound_emitter",
     "atoll.scene",
     // The screen.
-    "atoll.hud",
     "atoll.font",
     // Edited where they live, not here.
     "atoll.motd",
@@ -259,6 +260,12 @@ pub(in crate::kraken) fn start(schema: &str, name: &str) -> Option<Value> {
             "hidden":false,"follow_viewer":true,"on_click":null,"placements":[]
         }),
         "atoll.message" => json!({"locales":locales,"placeholders":{},"text":words}),
+        "atoll.hud" => {
+            let mut line = words;
+            line["kind"] = json!("text");
+            json!({"surface":"action_bar","width":182,"layers":[],
+                "elements":[{"anchor":"center","x":0,"parts":[line]}]})
+        }
         "atoll.tab_list" => json!({
             "locales":locales, "refresh_ticks":20, "header":words,
             "footer":text("Players online: <online:int>"),
@@ -434,6 +441,10 @@ mod tests {
                     "atoll.item" => {
                         let item: atoll_content::Item = serde_json::from_value(payload).unwrap();
                         assert!(item.analyze().1.is_empty());
+                    }
+                    "atoll.hud" => {
+                        let hud: atoll_content::Hud = serde_json::from_value(payload).unwrap();
+                        assert!(hud.analyze().1.is_empty());
                     }
                     "atoll.message" | "atoll.sidebar" | "atoll.tab_list" => {
                         BindingCatalog::default()

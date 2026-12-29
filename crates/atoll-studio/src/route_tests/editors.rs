@@ -6,6 +6,7 @@ use atoll_types::Scope;
 use super::{content::select, *};
 use crate::library::{Source, send};
 
+mod hud;
 mod message;
 mod network;
 mod players;
