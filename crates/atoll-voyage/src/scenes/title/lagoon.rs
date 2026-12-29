@@ -70,7 +70,7 @@ pub(super) fn mirror(f: &mut Frame, v: &View, (x, y): Point, width: i32, depth: 
         let phase = v.t + i as f32 * 0.21;
         let drift = (wave(phase, 2.3) * (1.0 + 4.0 * p)) as i32;
         let shift = drift + random.range(-2, 3);
-        let source = y - 1 - i * 2 / 3;
+        let source = y - 1 - i;
         let mut u = -width / 2;
         while u < width / 2 {
             let run = random.range(2, 9);
@@ -79,6 +79,27 @@ pub(super) fn mirror(f: &mut Frame, v: &View, (x, y): Point, width: i32, depth: 
                 let ink = match f.get(x + u, source) & !GLOW {
                     GOLD_2 | GOLD_3 | PINK_9 | PINK_10 | WOOD_7 | WOOD_8 | LEAF_7 | LEAF_8 => {
                         bright
+                    }
+                    WHITE_1 | WHITE_2 | VIOLET_19 if opacity > 0.63 => {
+                        if v.dawn {
+                            PINK_11
+                        } else {
+                            VIOLET_14
+                        }
+                    }
+                    BLUE_13 | BLUE_18 | SKY_10 if opacity > 0.54 => {
+                        if v.dawn {
+                            INDIGO_14
+                        } else {
+                            BLUE_13
+                        }
+                    }
+                    WOOD_3 | RED_3 | RED_4 | ORANGE_2 if opacity > 0.70 => {
+                        if v.dawn {
+                            PINK_9
+                        } else {
+                            PINK_4
+                        }
                     }
                     VIOLET_1 | VIOLET_2 | INDIGO_1..=INDIGO_6 | SKY_1 | PINK_1 | STONE_3 => dark,
                     _ if opacity > 0.68 => mid,

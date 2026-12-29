@@ -122,20 +122,25 @@ fn keeper(f: &mut Frame, v: &View, left: i32, y: i32) {
     person(f, &Person::nth(7), act, v.t * 0.68, x, y, back);
 }
 
-fn light(f: &mut Frame, v: &View, x: i32, y: i32) {
+fn light(f: &mut Frame, v: &View, x: i32, y: i32, left: bool) {
     let look = Look {
         lit: v.open > 0.72,
         swap: Some(&OAK),
         ..Look::default()
     };
-    let rows = &["__", "ln"];
+    let (post, hook, lower) = if left {
+        (x + 8, x, "nl")
+    } else {
+        (x, x + 8, "ln")
+    };
+    let rows = &["__", lower];
     blocks::build(f, rows, x, y, 8, &look);
-    f.rect(x + 2, y - 13, 4, 5, PINK_1);
-    f.rect(x + 2, y - 13, 1, 5, WOOD_3);
-    f.rect(x + 11, y - 13, 2, 6, PINK_1);
+    f.rect(post + 2, y - 13, 4, 5, PINK_1);
+    f.rect(post + 2, y - 13, 1, 5, WOOD_3);
+    f.rect(hook + 3, y - 13, 2, 6, PINK_1);
     blocks::cast_with(f, rows, x, y, 8, &look);
     if look.lit {
-        lagoon::shine(f, v, (x + 12, y + 5), 3, 18, lagoon::Light::Lamp);
+        lagoon::shine(f, v, (hook + 4, y + 5), 3, 18, lagoon::Light::Lamp);
     }
 }
 
@@ -173,8 +178,8 @@ pub(super) fn front(f: &mut Frame, v: &View) {
     if inlet.0 > last.0 + 25 {
         patch(f, v, inlet, true);
     }
-    light(f, v, left + 64, y);
-    light(f, v, left + 136, y);
+    light(f, v, left + 64, y, false);
+    light(f, v, left + 136, y, true);
     keeper(f, v, left, y);
     if v.dawn {
         walk(f, v, left + 24, left + 39, y - 8, 3);
