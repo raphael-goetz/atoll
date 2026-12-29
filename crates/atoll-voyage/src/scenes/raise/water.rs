@@ -1,0 +1,217 @@
+//! An island first pushes up a lens of water. Its rim splits into two
+//! breakers, then short curtains pour down the sides of the rising stone.
+
+use atoll_tide::{
+    Frame, GLOW, Rng,
+    ease::{smooth, span, wave},
+    ink::*,
+};
+
+use super::layout::Island;
+use crate::world::{fx, sea};
+
+pub(super) fn surface(f: &mut Frame, island: Island, cut: i32, time: f32) {
+    let p = island.phase;
+    let x = island.x;
+    let y = island.water;
+    let w = island.width();
+    let t = time + x as f32 * 0.041;
+    if p <= 0. {
+        return;
+    }
+    let peak = smooth(span(p, 0., 0.22));
+    let surge = peak * (1. - smooth(span(p, 0.24, 0.4)));
+    let radius = (w as f32 * (0.25 + 0.23 * peak) * smooth(span(p, 0., 0.12))) as i32;
+    if surge > 0. && radius > 0 {
+        let h = (w as f32 * 0.34 * surge).round() as i32;
+        dome(f, island, radius, h, t);
+    }
+    let pour = smooth(span(p, 0.24, 0.36)) * (1. - smooth(span(p, 0.56, 0.9)));
+    if pour > 0. {
+        falls(f, island, cut, t, pour);
+    }
+    let burst = smooth(span(p, 0.10, 0.25)) * (1. - smooth(span(p, 0.32, 0.59)));
+    if burst > 0. {
+        jets(f, island, t, burst);
+    }
+    let churn = (peak * (1. - smooth(span(p, 0.26, 0.44))) + pour).min(1.0);
+    if churn > 0. {
+        let width = if p < 0.24 { radius } else { w / 2 };
+        froth(f, x, y, width, churn, t);
+        sea::shine(
+            f,
+            x,
+            y + 1,
+            (width as f32 * 0.34 * churn) as i32,
+            cut - y - 1,
+            SKY_9,
+            t,
+        );
+    }
+    if p >= 0.33 {
+        sea::foam(f, x, y, w / 2, t);
+        for offset in [0.33, 0.51, 0.67] {
+            let age = span(p, offset, offset + 0.33);
+            if age > 0. && age < 1. {
+                fx::ring(f, x, y + 1, w * 4 / 5, age, SKY_9 | GLOW);
+            }
+        }
+    }
+}
+
+fn dome(f: &mut Frame, island: Island, radius: i32, height: i32, t: f32) {
+    let s = island.size;
+    let cols = island.plan.columns();
+    let y = island.water;
+    let rows = ((height + s / 2) / s).max(1);
+    let mut rng = Rng::new(0x543a);
+    for col in 0..cols {
+        let x = island.left() + col * s;
+        if (x + s / 2 - island.x).abs() > radius {
+            continue;
+        }
+        let edge = (col + 1).min(cols - col);
+        let roof = y - rows.min(edge) * s;
+        for yy in (roof..y).step_by(s as usize) {
+            let surface = yy == roof;
+            let c = if surface && col < cols / 2 {
+                SKY_8
+            } else if surface {
+                BLUE_18
+            } else if rng.unit() > 0.5 {
+                BLUE_13
+            } else {
+                BLUE_15
+            };
+            f.rect(x, yy, s, s, c);
+            f.rect(x + s - 1, yy + 1, 1, s - 1, BLUE_11);
+            f.rect(x, yy + s - 1, s - 1, 1, BLUE_10);
+            if surface {
+                f.rect(x, yy, s, 2, TEAL_3 | GLOW);
+                f.rect(x, yy, s, 1, SKY_10 | GLOW);
+                if col == cols / 3 {
+                    f.rect(x + 1, yy + 1, s - 2, s / 2, WHITE_3 | GLOW);
+                    f.lamp(x + s / 2, yy, s * 2, 170);
+                }
+                if edge <= rows {
+                    let u = if col < cols / 2 { x } else { x + s - 2 };
+                    f.rect(u, yy, 2, s, SKY_9 | GLOW);
+                }
+            } else {
+                let v = ((wave(t + col as f32, 2.4) + 1.) * 1.5) as i32;
+                f.rect(x + 1, yy + v, s / 2, 1, BLUE_19);
+            }
+        }
+    }
+}
+
+fn falls(f: &mut Frame, island: Island, cut: i32, t: f32, amount: f32) {
+    let s = island.size;
+    let y = island.water;
+    let crest = island.grass();
+    let cols = island.plan.columns();
+    // Only whole lips release water. The shorter streams break into drops first.
+    let lips = [0, cols - 1, cols / 2, 2];
+    let count = if cols >= 10 {
+        4
+    } else if cols >= 6 {
+        3
+    } else {
+        2
+    };
+    for (n, &col) in lips[..count].iter().enumerate() {
+        let flow = (amount * 1.4 - n as f32 * 0.15).clamp(0., 1.);
+        if flow <= 0. {
+            continue;
+        }
+        let x = island.left() + s * col;
+        let start = crest + ((1. - flow) * (y - crest) as f32).round() as i32;
+        let depth = (y - start).max(0);
+        f.rect(x, start, s, depth, SKY_8);
+        f.rect(x, start, s / 2, depth, SKY_9 | GLOW);
+        f.rect(x, start, 1, depth, SKY_10 | GLOW);
+        f.rect(x + s - 1, start, 1, depth, BLUE_18);
+        for lane in 0..3 {
+            let speed = 26. + 7. * lane as f32;
+            let shift = n as f32 * 3. + lane as f32 * 5.;
+            let offset = (t * speed + shift).rem_euclid(17.) as i32;
+            for dy in (offset..depth).step_by(17) {
+                f.rect(
+                    x + lane * s / 3,
+                    start + dy,
+                    1,
+                    (depth - dy).min(2 + dy / 8),
+                    SKY_10 | GLOW,
+                );
+            }
+        }
+        f.rect(x - 1, start, s + 2, 1, WHITE_3 | GLOW);
+        froth(f, x + s / 2, y, s / 2 + 2, flow, t + n as f32);
+        sea::shine(f, x + s / 2, y + 1, s / 2 + 1, cut - y - 1, SKY_9, t);
+    }
+}
+
+fn froth(f: &mut Frame, x: i32, y: i32, width: i32, amount: f32, t: f32) {
+    let mut rng = Rng::new(x as u32 + 938);
+    for _ in 0..width * 2 {
+        let dx = rng.range(-width - 4, width + 5);
+        let rise = (rng.unit() + t * 1.83).fract();
+        let h = (rng.unit() * 5. * amount * (4. * rise * (1. - rise))) as i32;
+        let edge = dx.abs() > width - 4;
+        let r = if edge { h } else { h / 2 };
+        f.rect(x + dx, y - r, 2, r + 1, SKY_9 | GLOW);
+        f.rect(x + dx, y - r, 2, 1, WHITE_3 | GLOW);
+    }
+}
+
+fn jets(f: &mut Frame, island: Island, t: f32, burst: f32) {
+    let mut rng = Rng::new(319);
+    for dir in [-1, 1] {
+        for _ in 0..30 {
+            let p = (t * (1. + rng.unit() * 0.7) + rng.unit()).fract();
+            let peak = burst * (0.04 + rng.unit() * 0.33);
+            let dx = island.width() as f32 * (0.34 + p * (0.12 + rng.unit() * 0.26));
+            let dy = island.width() as f32 * peak * 4. * p * (1. - p);
+            let xx = island.x + dir * dx.round() as i32;
+            let yy = island.water - dy.round() as i32;
+            if p < 0.43 {
+                f.rect(xx, yy, 2, 2, SKY_9 | GLOW);
+            }
+            f.set(xx, yy, WHITE_3 | GLOW);
+        }
+    }
+}
+
+/// Below the meniscus the waves turn into a few slowly shifting shafts.
+pub(super) fn depths(f: &mut Frame, cut: i32, t: f32) {
+    let h = f.h() - cut;
+    f.rect(0, cut, f.w(), h, BLUE_5);
+    for v in 0..h {
+        let y = cut + v;
+        let amount = 1. - v as f32 / h as f32;
+        let drift = (t * 0.53 + v as f32 * 0.04).sin();
+        for (u, width) in [(0.51, 11), (0.62, 5), (0.70, 24), (0.89, 16), (0.97, 4)] {
+            let x = (f.w() as f32 * u + 3. * drift) as i32 - v / 4;
+            let strength = (125. * amount * amount) as u8;
+            for dx in 0..width {
+                f.light(x + dx, y, strength);
+            }
+        }
+    }
+    let mut rng = Rng::new(7820);
+    for _ in 0..f.w() / 9 {
+        let x = rng.range(0, f.w());
+        let y = cut
+            + (rng.unit().mul_add(h as f32, -t * (1. + rng.unit() * 2.))).rem_euclid(h as f32)
+                as i32;
+        f.set(
+            x,
+            y,
+            if (t + x as f32).sin() > 0.8 {
+                BLUE_14
+            } else {
+                BLUE_8
+            },
+        );
+    }
+}
