@@ -1,34 +1,16 @@
-//! Native editions of the harbour. The two headlands come from the title
-//! scene. The foreground is an island chain set in Tide type.
-//!
-//! Export a still with `look banner --out banner.png`. For the two link cards
-//! use `look social` with `--size 1280x640` and `--size 1200x630`.
-//! The loop has 64 exposures. Quantise the sheet once so the palette stays
-//! stable, then retain only changed pixels in subsequent frames.
-//! ```text
-//! look banner --film 64 --every 0.1 --cols 8 --raw --out frames.png
-//! magick frames.png -strip +dither -colors 240 -crop 480x200 +repage \
-//!   -set delay 10 -loop 0 -layers OptimizeTransparency -set dispose None \
-//!   -scale 200% banner.gif
-//! ```
-
+//! Native README and social wordmarks. See design/banner.md for export steps.
 #[cfg(test)]
 mod assets;
-mod cast;
 mod letters;
-mod skyline;
-mod water;
 
-use super::{Image, Result, args::Options, contact::Sheet, write};
-use atoll_tide::{Font, Frame, GLOW, Mood, Screen, ink::*};
-use atoll_voyage::{Input, Side, scenes::title, world::blocks};
+use super::{Image, Result, args::Options, contact::Sheet, picture, write};
+use std::path::Path;
 
-const WIDTH: i32 = 480;
-const HEIGHT: i32 = 200;
 const PERIOD: f32 = 6.4;
-const BASE: i32 = 141;
-const HORIZON: i32 = 87;
-const LINE: &str = "Make Minecraft networks affordable again";
+const NIGHT: [u8; 4] = [8, 6, 65, 255];
+const FOAM: [u8; 4] = [255, 247, 227, 255];
+const SUN: [u8; 4] = [250, 214, 92, 255];
+const BANNER: (usize, usize) = (1280, 400);
 
 pub(crate) fn preview(args: &[String]) -> Result<()> {
     if super::help(args) {
@@ -39,31 +21,26 @@ pub(crate) fn preview(args: &[String]) -> Result<()> {
     if social && opts.film > 1 {
         return Err("social cards are single images, use banner for a film".into());
     }
-    let size = if social && args.iter().any(|a| a == "--size") {
-        match opts.sizes.as_slice() {
-            [(1200, 630)] => (1200, 630),
-            [(1280, 640)] => (1280, 640),
-            _ => return Err("social size must be 1280x640 or 1200x630".into()),
-        }
-    } else if social {
-        (1280, 640)
-    } else {
-        (960, 400)
+    let size = match (
+        social,
+        args.iter().any(|a| a == "--size"),
+        opts.sizes.as_slice(),
+    ) {
+        (true, true, [(1200, 630)]) => (1200, 630),
+        (true, false, _) | (true, true, [(1280, 640)]) => (1280, 640),
+        (true, _, _) => return Err("social size must be 1280x640 or 1200x630".into()),
+        (false, false, _) | (false, true, [(1280, 400)]) => BANNER,
+        _ => return Err("banner size must be 1280x400".into()),
     };
     let mut sheet = Sheet::default();
-    let mut poster = Poster::new(social);
+    let poster = Poster::new(size)?;
     for i in 0..opts.film {
         let t = if opts.calm {
             0.0
         } else {
             opts.time + opts.every * i as f32
         };
-        let mut picture = poster.paint(t);
-        if social {
-            picture = card(&picture, size);
-        } else if opts.film == 1 && !opts.raw {
-            picture = enlarge(&picture, size, 2);
-        }
+        let picture = poster.paint(t);
         if opts.film == 1 {
             return write(&opts.out, &picture);
         }
@@ -72,171 +49,75 @@ pub(crate) fn preview(args: &[String]) -> Result<()> {
     sheet.save(&opts, false)
 }
 
-// Crop from the centre of a whole-pixel enlargement, including on the odd
-// widths left by the two social sites' slightly different aspect ratios.
-fn enlarge(image: &Image, (width, height): (usize, usize), scale: usize) -> Image {
-    let mut pixels = Vec::with_capacity(width * height);
-    let margin = (image.width * scale - width) / 2;
-    for y in 0..height {
-        let row = (y / scale) * image.width;
-        for x in 0..width {
-            pixels.push(image.pixels[row + (x + margin) / scale]);
-        }
-    }
-    Image {
-        width,
-        height,
-        pixels,
-    }
-}
-
 struct Poster {
-    plate: Frame,
-    frame: Frame,
-    lettering: letters::Word,
-    inset: i32,
-    social: bool,
-    mood: Mood,
-    screen: Screen,
+    ground: Image,
+    word: letters::Word,
 }
 
 impl Poster {
-    fn new(social: bool) -> Self {
-        let inset = if social { 26 } else { 0 };
-        // A wide camera pushes the shores to either side. Take the exposure
-        // between the outbound and returning passes of the title bird.
-        let mut harbour = title::new();
-        let mut wide = Frame::new(680, 184);
-        harbour.resize(wide.w(), wide.h(), Side::Middle);
-        let input = Input {
-            time: 9.,
-            at: 0.5,
-            side: Side::Middle,
-            ..Input::default()
+    fn new((width, height): (usize, usize)) -> Result<Self> {
+        let mut ground = Image {
+            width,
+            height,
+            pixels: vec![NIGHT; width * height],
         };
-        harbour.draw(&mut wide, &input);
-        let mut plate = Frame::new(WIDTH, 214);
-        skyline::dusk(&mut plate);
-        // Keep only the two shore silhouettes. The crane, citadel and skiff
-        // are behind the type in this view and would fill its counters.
-        let mut take = |left, right, top, bottom, dx, dy| {
-            for y in top..bottom {
-                for x in left..right {
-                    let ink = wide.get(x + 100, y);
-                    if y < HORIZON
-                        && matches!(
-                            ink & !GLOW,
-                            INDIGO_6
-                                | VIOLET_3
-                                | VIOLET_5
-                                | VIOLET_7
-                                | PINK_4
-                                | PINK_6
-                                | PINK_7
-                                | RED_8
-                                | WOOD_5
-                                | WOOD_8
-                        )
-                    {
-                        continue;
-                    }
-                    plate.set(x + dx, y + dy, ink);
-                    plate.light(x + dx, y + dy, wide.light_at(x + 100, y));
+        let banner = (width, height) == BANNER;
+        if banner {
+            // Let the host page show through the stepped corners in either theme.
+            for y in 0..16 {
+                let cut = if y < 8 { 16 } else { 8 };
+                for row in [y, height - 1 - y] {
+                    let start = row * width;
+                    ground.pixels[start..start + cut].fill([0; 4]);
+                    ground.pixels[start + width - cut..start + width].fill([0; 4]);
                 }
             }
-        };
-        take(22, 64, 21, 83, inset, 0);
-        take(71, 103, 67, 83, inset, 0);
-        take(7, 119, 83, 115, inset, 0);
-        take(418, 477, 24, 97, -13 - inset, 6);
-        take(413, 476, 97, 113, -13 - inset, 6);
-        let look = blocks::Look::default();
-        for (x, y) in [
-            (inset, 115),
-            (103 + inset, 115),
-            (392 - inset, 119),
-            (456 - inset, 119),
-        ] {
-            blocks::build(&mut plate, &["ggg", " mc"], x, y, 8, &look);
         }
-        Self {
-            plate,
-            frame: Frame::new(WIDTH, 214),
-            lettering: letters::Word::new(social),
-            inset,
-            social,
-            mood: harbour.mood(&input),
-            screen: Screen::new(),
+        // Jersey 10, set once at its native cell size. No host font lookup.
+        let mask = picture::read(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../design/banner-slogan.png"),
+        )?;
+        if (mask.width, mask.height) != (279, 12) {
+            return Err("expected the 279x12 Jersey 10 slogan".into());
         }
+        let left = (width - mask.width * 4) / 2;
+        let top = if banner { 322 } else { height / 2 + 178 };
+        for (i, pixel) in mask.pixels.iter().enumerate() {
+            if pixel[0] == 0 {
+                let (x, y) = (i % mask.width, i / mask.width);
+                // The space before "affordable" ends at cell 171.
+                let ink = if x < 171 { FOAM } else { SUN };
+                stamp(&mut ground, left + x * 4, top + y * 4, 4, ink);
+            }
+        }
+        Ok(Self {
+            ground,
+            word: letters::Word::new(),
+        })
     }
 
-    fn paint(&mut self, time: f32) -> Image {
-        let t = (time.rem_euclid(PERIOD) + 0.7).rem_euclid(PERIOD);
-        let f = &mut self.frame;
-        let inset = self.inset;
-        f.clear(0);
-        water::ocean(f, &self.plate, t, inset);
-        skyline::stars(f, t);
-        water::lighthouse(f, t, inset);
-        self.lettering.draw(f, t);
-        water::glitter(f, t);
-        water::boat(f, t, inset);
-        let height = if self.social { 214 } else { HEIGHT as usize };
+    fn paint(&self, time: f32) -> Image {
         let mut image = Image {
-            width: WIDTH as usize,
-            height,
-            pixels: vec![[0; 4]; WIDTH as usize * height],
+            width: self.ground.width,
+            height: self.ground.height,
+            pixels: self.ground.pixels.clone(),
         };
-        self.screen
-            .show(f, &self.mood, image.pixels.as_flattened_mut());
+        let (scale, top) = if (image.width, image.height) == BANNER {
+            (3, 10)
+        } else {
+            (4, image.height / 2 - 246)
+        };
+        let left = (image.width - 260 * scale) / 2;
+        self.word.draw(time.rem_euclid(PERIOD), |x, y, colour| {
+            stamp(&mut image, left + x * scale, top + y * scale, scale, colour);
+        });
         image
     }
 }
 
-fn card(source: &Image, size: (usize, usize)) -> Image {
-    let mut image = enlarge(source, size, 3);
-    let w = Font::Big.width(LINE);
-    let mut sign = Frame::new(w, 10);
-    sign.text(Font::Big, 0, 0, LINE, WHITE_2);
-    let left = (image.width - w as usize * 4) / 2;
-    let top = image.height - 86;
-    for (shift, tone) in [(5, INDIGO_1), (0, WHITE_2)] {
-        let [r, g, b] = RGB[tone as usize];
-        for y in 0..40 {
-            for x in 0..w as usize * 4 {
-                if sign.get(x as i32 / 4, y as i32 / 4) != 0 {
-                    image.pixels[(top + y + shift) * image.width + left + x + shift] =
-                        [r, g, b, 255];
-                }
-            }
-        }
-    }
-    image
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn loop_repeats_and_the_first_frame_is_opaque() {
-        let mut poster = Poster::new(false);
-        let still = poster.paint(0.);
-        assert!(still.pixels.iter().all(|c| c[3] == 255));
-        assert_eq!((still.width, still.height), (480, 200));
-        assert!(still.pixels == poster.paint(PERIOD).pixels);
-        assert!(still.pixels != poster.paint(PERIOD / 2.).pixels);
-    }
-
-    #[test]
-    fn full_caption_fits_both_versions_with_space_to_spare() {
-        let mut poster = Poster::new(true);
-        let image = poster.paint(0.);
-        for size in [(1280, 640), (1200, 630)] {
-            let frame = card(&image, size);
-            assert_eq!((frame.width, frame.height), size);
-            assert!(Font::Big.width(LINE) as usize * 4 + 128 < size.0);
-            assert!(frame.pixels.iter().all(|c| c[3] == 255));
-        }
+fn stamp(image: &mut Image, x: usize, y: usize, size: usize, colour: [u8; 4]) {
+    for row in y..y + size {
+        let start = row * image.width + x;
+        image.pixels[start..start + size].fill(colour);
     }
 }

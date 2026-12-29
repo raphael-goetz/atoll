@@ -6,7 +6,7 @@ where you manage them. You can start with a parkour course, let bots try it,
 then open it to friends without writing code.
 
 <p align="center">
-  <picture><source media="(prefers-reduced-motion: reduce)" srcset="design/banner.png"><img src="design/banner.gif" width="960" height="400" alt="Atoll at sunset. A tern perches on the A while an angler fishes from the last letter beside a glowing portal and lighthouse."></picture>
+  <picture><source media="(prefers-reduced-motion: reduce)" srcset="design/banner.png"><img src="design/banner.gif" width="1280" alt="Atoll. Make Minecraft networks affordable again."></picture>
 </p>
 
 **Pre-alpha · Java Edition 26.4.1 only.** No community has run on Atoll yet.
