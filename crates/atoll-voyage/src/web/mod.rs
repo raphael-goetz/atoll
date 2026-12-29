@@ -86,7 +86,9 @@ impl Host {
         let h = host.clone();
         host.listen(&host.doc, "visibilitychange", move |p, _| {
             p.last = None;
-            p.audio.set_visible(!h.doc.hidden() && !h.calm.matches());
+            if h.doc.hidden() {
+                p.audio.set_visible(false);
+            }
             Ok(())
         })?;
         for (target, event) in [
@@ -100,7 +102,6 @@ impl Host {
                 Ok(())
             })?;
         }
-        host.listen(&host.window, "scroll", |_, _| Ok(()))?;
         controls::install(&host)?;
         host.observe()?;
         host.wake();
@@ -225,22 +226,31 @@ impl Player {
                 .iter()
                 .enumerate()
                 .filter(|(_, v)| !v.failed)
-                .map(|(i, v)| {
+                .filter_map(|(i, v)| {
                     // On a phone the game controls and the canvas can be a
                     // screen apart. An explicit edit gets one silent step,
                     // never a running match below the fold.
                     let edit = !v.stage
                         && v.subject.name() == "arena"
                         && (!v.commands.is_empty()
-                            || self.controls.trial.pending() && !v.visible());
-                    (i, if edit { 1.0 } else { v.ratio }, v.priority())
+                            || self.controls.trial.pending() && (self.paused || !v.visible()));
+                    let ratio = scroll::participation(v.ratio, self.paused, v.needs_frame(), edit)?;
+                    Some((i, ratio, v.priority()))
                 }),
         );
         if chosen[0].is_none() {
+            self.audio.set_visible(false);
             self.last = None;
             return false;
         }
-        if !self.paused && self.last.is_some() && !self.cadence.due(now) {
+        if !self.paused
+            && self.last.is_some()
+            && !self.cadence.due(now)
+            && !chosen
+                .into_iter()
+                .flatten()
+                .any(|i| self.views[i].needs_frame())
+        {
             return true;
         }
         let start = host.clock.now();
@@ -262,11 +272,14 @@ impl Player {
                 .and_then(|h| h.as_f64())
                 .unwrap_or(1.0),
         };
-        let mut visible = false;
+        let visible = chosen
+            .into_iter()
+            .flatten()
+            .any(|i| self.views[i].visible());
+        self.audio.set_visible(visible && !self.paused);
         let mut dominant = None;
         for i in chosen.into_iter().flatten() {
             let v = &mut self.views[i];
-            visible |= v.visible();
             match v.draw(&tick) {
                 Ok(true) => {}
                 Ok(false) => continue,
@@ -283,7 +296,6 @@ impl Player {
                 && let Some(root) = host.doc.document_element()
             {
                 self.world = root.set_attribute("data-world", "on").is_ok();
-                self.audio.set_visible(true);
             }
             if let Subject::Scene(index) = v.subject
                 && let Some(out) = v.output()
@@ -308,8 +320,13 @@ impl Player {
             }
         }
         self.cost = host.clock.now() - start;
-        self.cadence.record(self.cost);
-        visible && !self.paused
+        if visible && !self.paused {
+            self.cadence.record(self.cost);
+            true
+        } else {
+            self.last = None;
+            false
+        }
     }
 
     fn say(&mut self, scene: usize, key: &str, value: i32) {
