@@ -158,6 +158,11 @@ pub(crate) const CSS: &str = r#"
 .terminal code { display:inline-block; max-width:100% }
 .terminal [data-copy-status] { margin-left:auto; font-size:.875rem }
 .terminal samp { color:var(--muted) }
+@media screen and (prefers-reduced-motion:no-preference) {
+  .terminal [data-reveal=enter] code { animation:type-command .5s steps(10) }
+  .terminal [data-reveal=enter] samp { opacity:0 }
+  @keyframes type-command { from { clip-path:inset(0 100% 0 0) } to { clip-path:inset(0) } }
+}
 .site .choices { flex-wrap:wrap; align-items:stretch }
 .template { flex:1 1 4.5rem; position:relative; isolation:isolate; display:grid; justify-items:center; gap:8px;
   padding:12px 4px; font:400 1rem/1.25 var(--font-pixel); text-transform:uppercase }

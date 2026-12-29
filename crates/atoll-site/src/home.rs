@@ -6,8 +6,8 @@ mod landing;
 mod studio;
 
 use atoll_ui::{
-    Button, ButtonVariant, ControlSize, Feature, FeatureGrid, Glyph, Icon, Section, SectionHeader,
-    TagTone,
+    Button, ButtonVariant, ControlSize, Feature, FeatureGrid, Glyph, Icon, Reveal, Section,
+    SectionHeader, TagTone,
 };
 use dioxus::prelude::*;
 
@@ -294,10 +294,12 @@ fn raise() -> Element {
                     }
                     div { class: "ui-bento-card terminal",
                         {terminal_header(None)}
-                        pre {
-                            span { aria_hidden: "true", "$ " }
-                            code { "./atoll up" }
-                            samp { "\n\n{READY}" }
+                        Reveal {
+                            pre {
+                                span { aria_hidden: "true", "$ " }
+                                code { "./atoll up" }
+                                samp { "\n\n{READY}" }
+                            }
                         }
                     }
                 }
