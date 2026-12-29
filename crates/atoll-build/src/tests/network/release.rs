@@ -132,14 +132,7 @@ fn preview(store: &Store, maps: &MapStore, map: MapId, before: BlobId, revision:
         }
         input.cursor = Some(page.next.ok_or("missing spawn chunk delta")?);
     }
-    let report = render(
-        store,
-        revision,
-        &RenderConfig {
-            levels: 1,
-            ..Default::default()
-        },
-    )?;
+    let report = render(store, revision, &RenderConfig::default())?;
     let tile = report
         .tiles
         .iter()
