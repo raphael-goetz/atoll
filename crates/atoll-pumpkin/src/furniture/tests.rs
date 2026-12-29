@@ -887,6 +887,33 @@ async fn staff_remove_pieces_without_a_click() -> Result {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn failed_discard_keeps_records_and_collision() -> Result {
+    let dir = tempfile::tempdir()?;
+    let f = Fixture::start(dir.path()).await?;
+    give(&f.engine, &f.owner, 1)?;
+    let piece = f.place().await??;
+    f.owner.disconnect().await?;
+    let path = runtime(&f.engine)?.path.clone();
+    let backup = path.with_extension("bak");
+    fs::rename(&path, &backup)?;
+    fs::create_dir(&path)?;
+    let result = f
+        .engine
+        .remove_furniture(FurnitureTarget::Piece(piece))
+        .ok_or("no furniture")?
+        .await?;
+    fs::remove_dir(&path)?;
+    fs::rename(backup, &path)?;
+    assert_eq!((result.kept, result.removed), (1, 0));
+    assert_eq!(f.engine.placed_furniture().len(), 1);
+    assert_eq!(f.engine.actors().list().len(), 1);
+    assert_eq!(f.solid().await?, [SPOT, EAST]);
+    f.engine.shutdown().await?;
+    assert!(store::load(&path)?.pieces.contains_key(&piece));
+    Ok(())
+}
+
 /// The protected spawn ends beside the piece. Its owner is no operator, so the
 /// turn would fill a cell in which they may not place a block.
 /// Whatever the owner cannot carry stays a piece. On the ground it would belong

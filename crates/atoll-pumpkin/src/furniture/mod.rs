@@ -569,13 +569,18 @@ impl FurnitureRuntime {
         true
     }
 
+    fn snapshot(&self) -> store::Saved {
+        let state = lock(&self.state);
+        store::Saved {
+            pieces: state.pieces.clone(),
+            freed: state.freed.keys().copied().collect(),
+        }
+    }
+
     fn persist(&self) -> Result<(), EngineError> {
-        let (pieces, freed) = {
-            let state = lock(&self.state);
-            (state.pieces.clone(), state.freed.keys().copied().collect())
-        };
+        let saved = self.snapshot();
         self.writes.fetch_add(1, Ordering::Release);
-        store::save(&self.path, &pieces, freed)
+        store::save(&self.path, &saved.pieces, saved.freed)
     }
 
     /// Set one cell to a barrier or to air. Only a comparison with the records
@@ -1264,17 +1269,34 @@ impl FurnitureRuntime {
 
     /// Remove pieces for good, with one write of the records.
     fn discard(&self, ids: &[Uuid]) -> Result<usize, Refusal> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
         let _changes = self.begin()?;
         let (world, _) = self.place_of_change()?;
-        let mut removed = 0;
-        for piece in ids.iter().filter_map(|id| self.settled(*id).ok()) {
-            self.erase(&world, &piece);
-            removed += 1;
+        let mut next = self.snapshot();
+        let mut removed = Vec::new();
+        for &id in ids {
+            if let std::collections::btree_map::Entry::Occupied(entry) = next.pieces.entry(id)
+                && entry.get().stage == FurnitureStage::Ready
+            {
+                let piece = entry.remove();
+                next.freed.extend(&piece.cells);
+                removed.push(piece);
+            }
         }
-        if removed > 0 {
-            self.persist()?;
+        if removed.is_empty() {
+            return Ok(0);
         }
-        Ok(removed)
+        // Keep the live pieces intact on write failure. A restart after the
+        // write can finish clearing any barriers left in the terrain.
+        next.freed.sort_unstable();
+        store::save(&self.path, &next.pieces, next.freed)?;
+        for piece in &removed {
+            self.erase(&world, piece);
+        }
+        self.writes.fetch_add(1, Ordering::Release);
+        Ok(removed.len())
     }
 
     /// Remove pieces without a click. An owner who is on this server gets the
