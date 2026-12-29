@@ -29,6 +29,17 @@ pub(super) fn draw(f: &mut Frame, l: Layout, t: f32) {
     f.rect(x - 3, y - 3, w + 6, h + 7, VIOLET_1);
     f.rect(x - 2, y - 2, w + 4, h + 4, RED_2);
     f.rect(x - 1, y - 1, w + 2, h + 2, ORANGE_2);
+    if l.wide {
+        f.rect(x - 5, y - 6, w + 10, 5, RED_1);
+        f.rect(x - 5, y - 6, w + 10, 1, ORANGE_2);
+        f.rect(x - 2, y - 3, w + 4, 2, RED_3);
+        for u in [x - 4, x + w + 1] {
+            for v in [y - 5, y + h - 1] {
+                f.rect(u, v, 3, 3, ORANGE_2);
+                f.rect(u, v, 2, 2, GOLD_2);
+            }
+        }
+    }
     f.rect(x, y, w, h, BLUE_2);
     let horizon = y + h * 3 / 4;
     for (dy, ink) in [
@@ -53,6 +64,13 @@ pub(super) fn draw(f: &mut Frame, l: Layout, t: f32) {
             f.set(x + i, y + 2 + i * 11 % (h / 4), WHITE_2 | GLOW);
         }
     }
+    if l.wide {
+        let star = x + 15;
+        let v = y + 9;
+        let length = if wave(t, 3.8) > 0.36 { 2 } else { 1 };
+        f.rect(star - length, v, 2 * length + 1, 1, SKY_10 | GLOW);
+        f.rect(star, v - length, 1, 2 * length + 1, WHITE_2 | GLOW);
+    }
     f.rect(x, horizon, w, y + h - horizon, BLUE_6 | GLOW);
     let mut rng = Rng::new(72);
     for j in horizon..y + h {
@@ -70,18 +88,47 @@ pub(super) fn draw(f: &mut Frame, l: Layout, t: f32) {
             },
         );
         let i = rng.range(x, x + w / 2);
-        f.rect(i, j, rng.range(2, 7), 1, BLUE_17 | GLOW);
+        let glint = if j % 4 == 0 { INDIGO_13 } else { BLUE_12 };
+        f.rect(i, j, rng.range(2, 7), 1, glint | GLOW);
+        if w >= 48 {
+            let streak = (wave(t * 0.9 + j as f32, 3.2) * 2.).round() as i32;
+            f.rect(
+                x + w / 3 + streak,
+                j,
+                if j % 2 == 0 { 3 } else { 1 },
+                1,
+                if j % 3 == 0 {
+                    GOLD_2 | GLOW
+                } else {
+                    VIOLET_13 | GLOW
+                },
+            );
+        }
     }
     let bx = x + w / 3;
     let by = horizon - h / 3;
     let width = (h / 10).max(3);
     f.rect(bx - width * 2, horizon - 4, width * 4, 4, INDIGO_1);
     f.rect(bx - width, horizon - 6, width * 2, 3, LEAF_4);
+    if w >= 48 {
+        f.rect(bx - width * 2 - 2, horizon - 2, width * 4 + 5, 2, INDIGO_5);
+        f.rect(bx - width * 2 + 1, horizon - 5, 4, 2, LEAF_1);
+        f.rect(bx - width - 2, horizon - 9, 1, 4, WOOD_1);
+        f.rect(bx - width - 4, horizon - 11, 4, 4, LEAF_1);
+        f.rect(bx - width - 4, horizon - 11, 4, 1, LEAF_4);
+    }
     f.rect(bx - width / 2, by, width, horizon - by - 4, WHITE_1 | GLOW);
     f.rect(bx - width / 2, by + width, width, width / 2, RED_7 | GLOW);
     f.rect(bx - width / 2 - 1, by - 3, width + 2, 4, BLUE_1);
     f.rect(bx - width / 2, by - 2, width, 3, GOLD_2 | GLOW);
     f.rect(bx - width / 2 - 1, by - 5, width + 2, 2, BLUE_12 | GLOW);
+    if w >= 48 {
+        f.rect(bx - 1, by + 2, 2, 2, SKY_1);
+        f.rect(bx - 1, horizon - 8, 2, 3, RED_1);
+        f.rect(bx - 1, by - 7, 2, 2, BLUE_7);
+        f.rect(bx - width / 2, by, 1, 2, ORANGE_3);
+        f.set(bx, by - 1, WHITE_2 | GLOW);
+    }
     let sweep = wave(t + 0.9, 7.6);
     let length = if sweep > 0. { x + w - bx } else { bx - x };
     for d in width / 2..(sweep.abs() * length as f32) as i32 {
