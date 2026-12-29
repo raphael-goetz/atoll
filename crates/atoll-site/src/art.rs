@@ -1,5 +1,4 @@
-//! All coordinates are on the same pixel grid. The island portraits below the
-//! fold are the same drawings as the four stops on the map.
+//! Illustrations for the press kit. Each route ends at a painted island.
 
 use crate::islands::Island;
 
@@ -10,16 +9,14 @@ pub(crate) enum Picture {
     Survival,
     Lobby,
     Support,
-    Manor,
 }
 
-pub(crate) const PICTURES: [Picture; 6] = [
+pub(crate) const PICTURES: [Picture; 5] = [
     Picture::Map,
     Picture::Arena,
     Picture::Survival,
     Picture::Lobby,
     Picture::Support,
-    Picture::Manor,
 ];
 
 impl Picture {
@@ -30,20 +27,18 @@ impl Picture {
             Self::Survival => "survival.svg",
             Self::Lobby => "lobby.svg",
             Self::Support => "support.svg",
-            Self::Manor => "ghost-house.svg",
         }
     }
 
     pub(crate) fn alt(self) -> &'static str {
         match self {
             Self::Map => {
-                "A boat approaches the lobby. Players follow dotted routes between four island servers in a dark sea."
+                "A boat approaches the lobby. Dotted routes lead to an arena, a farm and a harbour with a striped beacon."
             }
             Self::Arena => "Red and blue banners fly above a stone arena.",
             Self::Survival => "A tree shades a cottage and rows of crops.",
             Self::Lobby => "Lanterns light the lobby gate at the end of a wooden pier.",
             Self::Support => "Two players on a jetty exchange private messages.",
-            Self::Manor => "A pale figure looks out of the manor’s only lit window.",
         }
     }
 
@@ -54,7 +49,6 @@ impl Picture {
             Self::Survival => (96, 72, Island::Survival.drawing()),
             Self::Lobby => (96, 72, Island::Lobby.drawing()),
             Self::Support => (96, 72, support()),
-            Self::Manor => (128, 88, haunted()),
         };
         format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" shape-rendering="crispEdges" role="img"><title>{}</title>{drawing}</svg>"#,
@@ -62,15 +56,6 @@ impl Picture {
         )
     }
 }
-
-// Label centres sit just below each shore. The HTML labels keep the shared
-// Tiny5 face and stay readable when the map shrinks down to a phone screen.
-pub(crate) const STOPS: [(Island, &str, u16, u16); 4] = [
-    (Island::Lobby, "Lobby", 57, 134),
-    (Island::Arena, "Arena", 154, 76),
-    (Island::Survival, "Survival", 261, 128),
-    (Island::Manor, "Ghost House", 165, 201),
-];
 
 fn network() -> String {
     let mut scene = String::from(SEA);
@@ -81,15 +66,18 @@ fn network() -> String {
         ("out", "M83 106Q94 69 126 60", "#FFB900", 7),
         ("home", "M137 177Q108 162 89 119", "#F52A89", 10),
         ("farm", "M184 61Q220 66 233 100", "#00D98B", 8),
-        ("night", "M232 113Q223 156 196 175", "#8C78DC", 5),
+        ("port", "M232 113Q223 156 196 175", "#8C78DC", 5),
     ] {
         scene.push_str(&route(name, path, color, delay));
     }
-    for (island, _, x, y) in STOPS {
+    for (island, x, y) in [
+        (Island::Lobby, 9, 62),
+        (Island::Arena, 106, 4),
+        (Island::Survival, 213, 56),
+        (Island::Harbour, 117, 129),
+    ] {
         scene.push_str(&format!(
-            "<g transform='translate({} {})'>{}</g>",
-            x - 48,
-            y - 72,
+            "<g transform='translate({x} {y})'>{}</g>",
             island.drawing()
         ));
     }
@@ -223,24 +211,5 @@ fn support() -> String {
 "##,
         person("#00D98B", 0, 0),
         person("#8C78DC", 0, 0)
-    )
-}
-
-fn haunted() -> String {
-    format!(
-        r##"<style>
-.figure {{opacity:.65}}
-@media screen and (prefers-reduced-motion:no-preference) {{
- .lantern {{animation:flicker 5s steps(3) 2}}
- .figure {{animation:visitor 10s steps(5) 1}}
-}}
-@keyframes flicker {{0%,27%,34%,41%,100%{{opacity:1}} 31%,38%{{opacity:.48}} 70%{{opacity:.85}}}}
-@keyframes visitor {{0%,20%,53%,75%{{opacity:0}} 27%,45%{{opacity:1}} 100%{{opacity:.65}}}}
-</style>
-<path fill="#322A59" d="M13 44h13v-9h5v-6h7v-8h6v-8h29v8h13v7h7v9h6v6h13v7h9v8H8v-5h5z"/>
-<path fill="#514197" d="M6 49h23v1H6zM89 33h19v1H89zM20 34h17v1H20zM88 60h30v1H88zM16 82h36v1H16zM74 84h17v1H74z"/>
-<path fill="#8C78DC" d="M14 30h2v2h-2zM26 14h1v1h-1zM8 38h1v1H8zM113 25h1v1h-1zM105 15h2v2h-2zM92 6h1v1h-1z"/>
-<g transform="translate(16 8)">{}</g>"##,
-        Island::Manor.drawing()
     )
 }

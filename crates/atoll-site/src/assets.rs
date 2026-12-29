@@ -6,26 +6,38 @@ use anyhow::{Result, ensure};
 use atoll_ui::{ISLAND_MARK_RECTS, IslandMark};
 use dioxus::prelude::*;
 
-pub(crate) const SHOTS: [(&str, &str); 3] = [
+// Tight crops keep the live controls legible on a phone. Keep their true
+// dimensions alongside their descriptions in both the gallery and press kit.
+pub(crate) const SHOTS: [(&str, &str, u32, u32); 3] = [
     (
         "studio-home.webp",
-        "Home with players online, three open games and a short list of things to do",
+        "Studio Home with a support request, a report and a backup reminder",
+        1440,
+        476,
     ),
-    ("studio-new-game.webp", "Choosing a template for a new game"),
-    ("studio-map.webp", "A map seen from above"),
+    (
+        "studio-new-game.webp",
+        "Capture, Ring and Parkour templates in the New game dialog",
+        606,
+        248,
+    ),
+    (
+        "studio-map.webp",
+        "Studio map tools for movement, markers, comparison, cuts, comments and fitting the map",
+        628,
+        72,
+    ),
 ];
 
 const CARD: (u32, u32) = (1200, 630);
-const SCREEN: (u32, u32) = (1440, 900);
 
 /// Keep the bytes we checked, so a replacement mid-build cannot change the output.
 pub(crate) fn pictures(root: &Path, issues: &mut Vec<String>) -> BTreeMap<String, Vec<u8>> {
     let dir = root.join("crates/atoll-site/pictures");
     let mut files = BTreeMap::new();
-    for name in SHOTS
-        .map(|(file, _)| file)
+    for (name, _, width, height) in SHOTS
         .into_iter()
-        .chain(["preview.png"])
+        .chain([("preview.png", "", CARD.0, CARD.1)])
     {
         let bytes = match fs::read(dir.join(name)) {
             Ok(bytes) => bytes,
@@ -38,10 +50,10 @@ pub(crate) fn pictures(root: &Path, issues: &mut Vec<String>) -> BTreeMap<String
                 continue;
             }
         };
-        let (size, (width, height), kind) = if name == "preview.png" {
-            (png_size(&bytes), CARD, "PNG")
+        let (size, kind) = if name == "preview.png" {
+            (png_size(&bytes), "PNG")
         } else {
-            (webp_size(&bytes), SCREEN, "WebP")
+            (webp_size(&bytes), "WebP")
         };
         if size == Some((width, height)) {
             files.insert(name.to_owned(), bytes);
@@ -178,7 +190,7 @@ mod tests {
         let mut issues = Vec::new();
         assert!(pictures(root.path(), &mut issues).is_empty());
         assert_eq!(issues.len(), 4);
-        for (file, _) in SHOTS {
+        for (file, ..) in SHOTS {
             assert!(issues.iter().any(|issue| issue.starts_with(file)));
         }
         assert!(issues.iter().any(|issue| issue.contains("1200 × 630")));
@@ -189,7 +201,7 @@ mod tests {
     fn screenshot_size_requires_a_complete_webp_frame() -> Result<()> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("pictures");
         let bytes = fs::read(dir.join(SHOTS[0].0))?;
-        assert_eq!(webp_size(&bytes), Some(SCREEN));
+        assert_eq!(webp_size(&bytes), Some((SHOTS[0].2, SHOTS[0].3)));
         assert!(webp_size(&bytes[..bytes.len() - 1]).is_none());
         let card = fs::read(dir.join("preview.png"))?;
         assert_eq!(png_size(&card), Some(CARD));
