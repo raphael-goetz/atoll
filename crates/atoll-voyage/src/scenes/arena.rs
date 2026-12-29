@@ -39,6 +39,7 @@ struct Change {
 struct Arena {
     sea: crate::world::sea::Sea,
     play: Match,
+    trial: Option<Trial>,
     rules: [i32; 3],
     change: Option<Change>,
     update: u16,
@@ -51,6 +52,7 @@ impl Default for Arena {
     fn default() -> Self {
         Self {
             play: Match::opening(),
+            trial: None,
             sea: crate::world::sea::Sea::default(),
             rules: [3, 3, 2],
             change: None,
@@ -65,6 +67,7 @@ impl Default for Arena {
 impl Arena {
     fn controls(&mut self, input: &Input<'_>, out: &mut Out) {
         let mut game = self.play.game;
+        let mut start = false;
         for &(name, value) in input.said {
             let rule = match name {
                 "game" => {
@@ -74,6 +77,7 @@ impl Arena {
                     continue;
                 }
                 "update" => {
+                    start = true;
                     self.update = if input.calm { UPDATE / 2 } else { UPDATE };
                     if !input.calm {
                         out.sound(Sound::Chime);
@@ -90,6 +94,16 @@ impl Arena {
         }
         let rule = self.rules[game as usize];
         let switched = game != self.play.game;
+        if start {
+            self.trial = Some(Trial::start(game, rule));
+            if !input.calm {
+                out.tell("checks", "1");
+            }
+        } else if switched || rule != self.play.rule {
+            self.trial = None;
+            self.update = 0;
+            out.tell("checks", "0");
+        }
         if switched || rule != self.play.rule {
             self.change = Some(Change {
                 stones: self.tiles(),
@@ -184,6 +198,7 @@ impl Arena {
     }
 
     fn advance(&mut self, out: &mut Out) {
+        self.practice(out, false);
         self.update = self.update.saturating_sub(1);
         if let Some(change) = &mut self.change {
             change.age += 1;
@@ -260,6 +275,56 @@ impl Arena {
         out.tell("score", score);
         out.tell("state", state);
     }
+
+    fn practice(&mut self, out: &mut Out, calm: bool) {
+        if let Some(trial) = &mut self.trial
+            && trial.advance(out, calm)
+        {
+            self.trial = None;
+        }
+    }
+}
+
+/// Rehearse a full round with the selected rules offstage. The rehearsal
+/// never changes the seed, speed or result of the match in the picture.
+struct Trial {
+    game: Match,
+    age: u16,
+    reported: bool,
+}
+
+impl Trial {
+    fn start(game: Game, rule: i32) -> Self {
+        Self {
+            game: Match::new(game, rule, 73),
+            age: 0,
+            reported: false,
+        }
+    }
+
+    fn advance(&mut self, out: &mut Out, calm: bool) -> bool {
+        self.age += 1;
+        // Spread the extra simulation over the time the update banner opens.
+        // Every template has a timeout of at most ten simulated minutes.
+        for _ in 0..if calm { 36_000 } else { 96 } {
+            if self.game.stop > 0 {
+                break;
+            }
+            self.game.step();
+        }
+        if self.game.stop == 0 {
+            return false;
+        }
+        if calm || (self.reported && self.age >= 90) {
+            out.tell("checks", "3");
+            return true;
+        }
+        if self.age >= 39 && !self.reported {
+            out.tell("checks", "2");
+            self.reported = true;
+        }
+        false
+    }
 }
 
 impl Scene for Arena {
@@ -268,7 +333,9 @@ impl Scene for Arena {
     fn step(&mut self, input: &Input<'_>, out: &mut Out) {
         self.controls(input, out);
         let dt = input.dt.clamp(0.0, 0.05);
-        if !input.calm {
+        if input.calm {
+            self.practice(out, true);
+        } else {
             self.elapsed += dt;
             while self.elapsed + f32::EPSILON >= DT {
                 self.elapsed = (self.elapsed - DT).max(0.0);
