@@ -52,7 +52,7 @@ pub(super) fn far(f: &mut Frame, v: &View) {
 }
 
 fn crossing(f: &mut Frame, (x, y): Point, (u, v): Point, s: i32) {
-    let count = ((u - x) / s).max(1);
+    let count = ((u - x + s - 1) / s).max(1);
     let look = Look {
         swap: Some(&OAK),
         ..Look::default()
@@ -64,6 +64,13 @@ fn crossing(f: &mut Frame, (x, y): Point, (u, v): Point, s: i32) {
     for i in 0..count {
         let px = x + i * s;
         let py = y + mix(0, (v - y) / s, i as f32 / count as f32) * s;
+        // Fill the vertical riser on the high side of each change in level.
+        // Overlap the last step with the next landing even on a short span.
+        let next = y + mix(0, (v - y) / s, (i + 1) as f32 / count as f32) * s;
+        if next != py {
+            let riser = if next > py { px } else { px + s };
+            blocks::build(f, &["p"], riser, py.max(next) + s / 2, s, &look);
+        }
         // A short rail at each end frames the open gangway.
         if i % 4 == 0 || i == count - 1 {
             blocks::build(f, &["f"], px, py, s, &look);
