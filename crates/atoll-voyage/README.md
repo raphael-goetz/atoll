@@ -7,6 +7,27 @@ current input and queues sounds and page text in `Out`. Read the queues
 and clear them before the next step. Drawing must leave the simulation
 unchanged.
 
+## Try the guide reader
+
+The guide uses `voyage-reader` on its own. After `cargo xtask site`, assemble
+the [test page](tests/reader/index.html) outside the exported site.
+
+```sh
+mkdir -p target/reader
+cp crates/atoll-voyage/tests/reader/* target/reader/
+cp target/site/voyage/reader-*.js target/reader/reader.js
+cp target/site/voyage/reader-*.wasm target/reader/
+```
+
+Serve `target/reader/` on localhost. Press `/` to focus the search field.
+Only now should the browser request `search.json`. The sample query has a
+typo and should find both sections. Arrow down twice and press Enter to
+reach **Connect**. Try typing a slash in the second field, then try Copy
+with clipboard access allowed and blocked.
+
+Run `cargo test -p atoll-voyage --test browser reader_typing -- --ignored --nocapture`
+for a native timing sample over 35,000 words.
+
 ## Look at a scene
 
 Run `cargo run -p atoll-voyage --bin look -- --help` from the workspace.
