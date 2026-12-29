@@ -1013,9 +1013,7 @@ impl Agent {
                 && state.arena.unwrap_or_default() < command.sequence
             {
                 let path = self.processes.directory(work).join(runtime::ARENA_FILE);
-                if runtime::arena_command(&path) != Some(command) {
-                    local::publish(&path, &command)?;
-                }
+                publish_arena(&path, &command);
             }
             if let Some((sequence, _)) = current.and_then(|state| state.dev)
                 && let Some(command) = work.dev_command
@@ -1222,8 +1220,18 @@ impl Agent {
     }
 }
 
-// A failed publication leaves this sequence outstanding. The next poll
-// retries it, including when a sync failed after the atomic rename.
+// Control keeps unacknowledged commands outstanding. Retry missing files
+// on the next poll without interrupting supervision of other instances.
+fn publish_arena(path: &std::path::Path, command: &atoll_control::ArenaCommand) {
+    if runtime::arena_command(path) != Some(*command)
+        && let Err(error) = local::publish(path, command)
+    {
+        warn!(instance = %command.instance_id, generation = command.generation,
+            sequence = command.sequence, reason = ?error.kind(),
+            "Arena command delivery failed, retrying on the next poll");
+    }
+}
+
 fn publish_dev(path: &std::path::Path, command: &atoll_control::DevCommand) {
     if let Err(error) = local::publish(path, command) {
         warn!(instance = %command.instance_id, generation = command.generation,
@@ -1246,6 +1254,32 @@ mod tests {
     use super::*;
 
     mod ports;
+
+    #[test]
+    fn arena_delivery_retries_without_blocking_a_sibling() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let blocked = root.path().join("blocked");
+        fs::create_dir(&blocked)?;
+        let sibling = root.path().join("sibling");
+        let command = atoll_control::ArenaCommand {
+            instance_id: atoll_types::InstanceId::generate(),
+            generation: 1,
+            sequence: 1,
+            action: atoll_control::ArenaAction::Create { revision: 1 },
+        };
+        let other = atoll_control::ArenaCommand {
+            instance_id: atoll_types::InstanceId::generate(),
+            ..command
+        };
+        publish_arena(&blocked, &command);
+        assert_eq!(runtime::arena_command(&blocked), None);
+        publish_arena(&sibling, &other);
+        assert_eq!(runtime::arena_command(&sibling), Some(other));
+        fs::remove_dir(&blocked)?;
+        publish_arena(&blocked, &command);
+        assert_eq!(runtime::arena_command(&blocked), Some(command));
+        Ok(())
+    }
 
     #[test]
     fn dev_delivery_retries_without_blocking_a_sibling() -> std::io::Result<()> {
