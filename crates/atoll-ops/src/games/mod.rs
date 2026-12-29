@@ -174,7 +174,7 @@ struct Published {
 }
 
 /// What an author states about a pushed component.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Pushed {
     capabilities: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -290,6 +290,18 @@ fn records(
         .get(GAMES, &network)?
         .map(|row| row.value)
         .unwrap_or_default())
+}
+
+/// Launch and rollback use the recorded release even if a newer one carries the same game.
+pub(super) fn retained_releases(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> Result<BTreeSet<ReleaseId>, ApiError> {
+    Ok(records(tx, network)?
+        .into_values()
+        .flat_map(|game| game.published)
+        .map(|publication| publication.release_id)
+        .collect())
 }
 
 fn record(tx: &impl ReadTransaction, network: NetworkId, key: &str) -> Result<Record, ApiError> {

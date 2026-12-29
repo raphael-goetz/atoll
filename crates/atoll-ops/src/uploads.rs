@@ -471,21 +471,28 @@ impl Uploads {
                 }
                 Ok(())
             })?;
-            for (id, _) in &worlds {
-                tx.delete(STAGED, id, None)?;
-            }
             Ok((expired.len(), (live, worlds)))
         })?;
         let (live, worlds) = live;
-        // An imported world was consumed already; only stale pins remain.
-        let maps = MapStore::new(store.clone());
+        // A failed discard must leave its deadline for the next sweep.
+        // Other worlds and unrelated uploads can still be collected.
+        let mut failure = None;
         for (id, scope) in worlds {
-            let _ = maps.discard_upload(&scope, id);
+            if let Err(error) = store.write(|tx| {
+                MapStore::expire_upload(tx, &scope, id)?;
+                tx.delete(STAGED, &id, None)?;
+                Ok(())
+            }) {
+                failure = Some(error);
+            }
         }
         if self.streams() == 0 {
             upload_blobs(store)?
                 .gc(&live, self.limits().grace)
                 .map_err(|_| unavailable())?;
+        }
+        if let Some(error) = failure {
+            return Err(error.into());
         }
         Ok(removed)
     }
@@ -825,7 +832,6 @@ fn stage_world(
             path: skipped.path.clone(),
         })
         .collect();
-    let id = maps.stage_upload(scope, &prepared)?;
     let expires = Timestamp::now()
         .checked_add(STAGED_TTL)
         .ok_or_else(unavailable)?;
@@ -833,14 +839,10 @@ fn stage_world(
         scope: scope.to_owned(),
         expires,
     };
-    if let Err(error) = store.write(|tx| {
+    let id = maps.stage_upload_with(scope, &prepared, |tx, id| {
         tx.put(STAGED, &id, &staged, Some(0))?;
         Ok(())
-    }) {
-        // Never leave a world pinned without its expiry.
-        let _ = maps.discard_upload(scope, id);
-        return Err(error.into());
-    }
+    })?;
     Ok((id, findings))
 }
 
@@ -1371,4 +1373,54 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
             uploads.sweep(store).map(|_| ())
         }));
     Ok(())
+}
+
+#[cfg(test)]
+mod expiry_tests {
+    use super::*;
+
+    #[test]
+    fn failed_unpin_keeps_the_expiry_for_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store::open(dir.path()).unwrap();
+        let maps = MapStore::new(db.clone());
+        let world = maps.stage_new(atoll_world::Generator::Flat).unwrap();
+        let id = maps.stage_upload("test", &world).unwrap();
+        // Make one pin unreadable, as if a batch index were damaged.
+        let checks = Table::<UploadId, Value>::new("world.upload_checks", 1);
+        let staged = StagedWorld {
+            scope: "test".into(),
+            expires: Timestamp::now(),
+        };
+        let other = maps.stage_upload("test", &world).unwrap();
+        let consumed = maps.stage_upload("test", &world).unwrap();
+        maps.discard_upload("test", consumed).unwrap();
+        let saved = db
+            .write(|tx| {
+                let saved = tx.get(checks, &id)?.unwrap().value;
+                tx.put(checks, &id, &Value::Null, None)?;
+                for upload in [id, other, consumed] {
+                    tx.put(STAGED, &upload, &staged, Some(0))?;
+                }
+                Ok(saved)
+            })
+            .unwrap();
+        let uploads = Uploads::default();
+        assert!(uploads.sweep(&db).is_err());
+        assert!(db.read(|tx| tx.get(STAGED, &id)).unwrap().is_some());
+        for upload in [other, consumed] {
+            assert!(db.read(|tx| tx.get(STAGED, &upload)).unwrap().is_none());
+            assert!(matches!(
+                maps.check_upload("test", upload, None),
+                Err(WorldError::NotFound)
+            ));
+        }
+        db.write(|tx| tx.put(checks, &id, &saved, None)).unwrap();
+        uploads.sweep(&db).unwrap();
+        assert!(db.read(|tx| tx.get(STAGED, &id)).unwrap().is_none());
+        assert!(matches!(
+            maps.check_upload("test", id, None),
+            Err(WorldError::NotFound)
+        ));
+    }
 }

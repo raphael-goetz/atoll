@@ -77,9 +77,8 @@ struct Parkour {
     runners: BTreeMap<PlayerId, Runner>,
     /// Players with a place on the course, at most [`MAX_PLAYERS`].
     places: BTreeSet<PlayerId>,
-    /// Best time this round by player name. It outlives the player's handle,
-    /// so somebody who leaves and returns continues from the recorded value.
-    times: BTreeMap<String, u64>,
+    /// Best time and completed runs by name this round, retained across handle changes.
+    times: BTreeMap<String, (u64, u32)>,
     live: bool,
 }
 
@@ -194,9 +193,18 @@ impl Parkour {
         self.runners.insert(player, runner);
     }
 
-    /// Put a player with a place on the spawn.
+    /// Restore completed runs. An interrupted run starts over at the spawn.
     fn ready(&mut self, ctx: &Ctx, player: PlayerId) {
-        self.runners.insert(player, Runner::default());
+        let mut runner = Runner::default();
+        if let Some(&(best, finished)) = ctx.name(player).and_then(|n| self.times.get(n)) {
+            runner.best = Some(best);
+            runner.finished = finished;
+        }
+        self.runners.insert(player, runner);
+        if runner.finished >= self.runs {
+            let _ = ctx.send(player, &text(ctx, "text.done", "course done", &[]));
+            return;
+        }
         let _ = ctx.teleport(player, self.spawn);
         let _ = ctx.send(player, &text(ctx, "text.ready", "go when ready", &[]));
     }
@@ -213,8 +221,10 @@ impl Parkour {
             "{player} finished in {ticks}",
             &[("player", &name), ("ticks", &ticks.to_string())],
         ));
-        let held = self.times.get(&name).copied();
-        runner.best = Some(held.map_or(ticks, |best| best.min(ticks)));
+        let held = runner.best;
+        let best = held.map_or(ticks, |old| old.min(ticks));
+        runner.best = Some(best);
+        self.times.insert(name, (best, runner.finished));
         if held.is_none_or(|best| ticks < best) {
             // The round's total of the statistic is the best time, so a faster
             // run records the difference.
@@ -223,7 +233,6 @@ impl Parkour {
             if let Err(error) = add_stat(player, "best_ticks", change) {
                 ctx.log(&format!("stat refused: {}", error_name(error)));
             }
-            self.times.insert(name, ticks);
             let _ = ctx.send(
                 player,
                 &text(
@@ -317,18 +326,21 @@ impl Game for Parkour {
     fn round_started(&mut self, ctx: &Ctx) {
         self.runners.clear();
         self.falls.clear();
+        self.times.clear();
         for player in self.places.clone() {
             self.ready(ctx, player);
         }
         self.clock.reset();
         self.clock.start(ctx.tick());
-        self.times.clear();
         self.live = true;
     }
 
     fn player_joined(&mut self, ctx: &Ctx, player: PlayerId) {
         if self.places.len() < MAX_PLAYERS {
             self.places.insert(player);
+            if self.live {
+                self.ready(ctx, player);
+            }
             return;
         }
         let _ = ctx.send(

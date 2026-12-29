@@ -726,7 +726,7 @@ fn target(builds: &[Build], serving: u64, revision: Option<u64>) -> Result<Build
         Some(revision) => builds.iter().find(|b| b.revision == revision),
         None => {
             let current = builds.iter().position(|b| b.revision == serving);
-            builds.get(current.map_or(0, |at| at + 1))
+            current.and_then(|at| builds.get(at + 1))
         }
     };
     build
@@ -1082,6 +1082,13 @@ mod tests {
         // The rollout to 3 failed its checks, and the group stayed at 2.
         assert_eq!(to(2, None).unwrap(), 1);
         assert_eq!(to(2, Some(3)).unwrap(), 3);
+        // Only newer attempts remain after the serving build ages out.
+        let newer = &builds[..2];
+        assert_eq!(
+            target(newer, 1, None).unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        assert_eq!(target(newer, 1, Some(2)).unwrap().revision, 2);
         for (serving, revision) in [(1, None), (2, Some(2)), (2, Some(9))] {
             assert_eq!(to(serving, revision).unwrap_err().code, ErrorCode::Conflict);
         }

@@ -1,6 +1,6 @@
 //! `game.test`: a run in the lab and the report it leaves.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use atoll_kraken::{
     DraftId,
@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Candidate, Check, Finding, Issue, MAX_REPORTS, Moment, Progress, Record, SuiteBy, Trial,
-    conflict,
+    Candidate, Check, Finding, Issue, MAX_REPORTS, Moment, Progress, Pushed, Record, SuiteBy,
+    Trial, conflict,
     definition::{Definition, resolve},
     lab,
     operations::{current, drafted, open_draft},
@@ -377,10 +377,23 @@ impl JobOperation for Test {
             finished_at: Timestamp::now(),
             timeline: put(ctx, &timeline)?,
         };
-        Ok(Step::Ready(crate::encode(&Finished {
+        let passed = report.releasable();
+        let ready = crate::encode(&Finished {
             report,
             draft: run.draft,
-        })?))
+        })?;
+        if !passed {
+            return Ok(Step::Ready(ready));
+        }
+        // A push can change the suite or permissions without changing any
+        // entries. Use the immutable trial, even if another push raced us.
+        let trial = load::<Trial>(ctx, run.trial)?;
+        let tested = Pushed {
+            capabilities: trial.manifest.capabilities,
+            secrets: trial.manifest.secrets,
+            scenario: (run.suite == SuiteBy::Author).then_some(trial.scenario),
+        };
+        Ok(Step::prepared(ready, tested, |_| Ok(())))
     }
 
     fn publish(
@@ -399,12 +412,20 @@ impl JobOperation for Test {
         // A later failure must still veto a launch after this report ages
         // out of the recent list. A pass never certifies a different build.
         if let Some(candidate) = &report.candidate {
+            let template = Pushed {
+                capabilities: known.template.capabilities(),
+                secrets: Vec::new(),
+                scenario: None,
+            };
             for published in &mut known.published {
                 if published.definition == candidate.definition
                     && published.seed.is_none_or(|seed| seed == candidate.seed)
                 {
                     if report.releasable() {
-                        published.verified = Some(report.digest);
+                        let tested = ctx.service::<Arc<Pushed>>()?;
+                        if tested.as_ref() == published.pushed.as_ref().unwrap_or(&template) {
+                            published.verified = Some(report.digest);
+                        }
                     } else if published.verified == Some(report.digest) {
                         published.verified = None;
                     }

@@ -205,6 +205,10 @@ impl RawGame for Fixture {
     fn round_ended(round: u32, ended: RoundOutcome) {
         assert_ne!(mode(), "end-trap");
         assert!(mode() != "restart-trap" || round == 1);
+        if mode() == "closing-stats" {
+            let player = PLAYERS.with_borrow(|players| players[0]);
+            assert!(atoll_game_sdk::progress::add_stat(player, "closing", 1).is_ok());
+        }
         host::log(&format!("round {round} ended {}", outcome(ended)));
     }
 }

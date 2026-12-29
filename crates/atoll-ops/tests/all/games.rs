@@ -1032,6 +1032,33 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn retrying_a_push_returns_its_receipt_after_consumption() {
+    let f = Fixture::new().await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    let bytes = b"component retry";
+    let name = "game.build.push";
+    let input = json!({
+        "key":"hill", "upload":f.upload(bytes).await, "digest":BlobId::digest(bytes)
+    });
+    let plan: Plan =
+        serde_json::from_value(f.call(name, Mode::Plan, &input).await.unwrap()).unwrap();
+    let mut call = Call {
+        mode: Mode::Apply,
+        input,
+        plan_id: Some(plan.plan_id),
+    };
+    let ctx = f.ctx.fresh();
+    let first = f.ops.dispatch(&ctx, name, call.clone()).await.unwrap();
+    assert_eq!(
+        f.ops.dispatch(&ctx, name, call.clone()).await.unwrap(),
+        first
+    );
+    call.input["digest"] = json!(BlobId::digest(b"other"));
+    let error = f.ops.dispatch(&ctx, name, call).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+}
+
+#[tokio::test]
 async fn a_pushed_component_is_checked_pinned_and_needs_a_new_test() {
     let f = Fixture::new().await;
     f.change("game.scaffold", capture(json!({}))).await;

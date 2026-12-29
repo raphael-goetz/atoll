@@ -71,7 +71,9 @@ in the timeline. An operator can request the live ring of 256 lines with
 
 The WASI context has no preopens, arguments, environment, network or host
 stdio. Its random seed comes from the match seed and its clocks advance
-only with match ticks.
+only with match ticks. The wall clock starts at the Unix epoch and advances
+50 milliseconds per tick. The SDK reads it when a guest starts so a reload
+can start a countdown before the first tick callback.
 
 The `secrets.read` import requires the `secrets` capability and a name in
 both the game manifest and the server template. The host resolves the
@@ -135,6 +137,11 @@ has used up the allowance.
 | `items` | 64 / 128 | Slot lock or item cooldown, at most 41 active cooldown names per player |
 | `props` | 64 / 128 | Show, glide or remove a display in one of 32 slots |
 | `rules` | 8 / 16 | Restriction set, fixed sky or lightning flash, at least 20 ticks between flashes |
+
+`line-clear` checks the same cells in both directions. It starts at the
+lexicographically smaller endpoint (x, y, z) and crosses simultaneous
+block faces in x, y, z order. A block touched only at an edge can obstruct
+the view.
 
 The original interfaces share the callback's 64 effects. At each guest tick
 the host allows 4,096 message deliveries, 256 teleports, 256 block writes,
@@ -375,6 +382,8 @@ queues an engine effect:
   IDs and stacks of 1 to 99. A player's loadout is released when they leave
   or the match ends.
 - `stats.add-stat` adds to a player's statistic and returns the match total.
+  It accepts changes from round start through the `round-ended` callback.
+  Between rounds it returns `invalid-argument` and leaves both totals unchanged.
   A round changes at most 768 statistics, counted by player and name.
 - `results.commit` and `results.commit-team` share one result per active
   round, with at most 256 placements of current players. The first binds a

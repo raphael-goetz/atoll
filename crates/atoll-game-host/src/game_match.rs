@@ -773,6 +773,7 @@ impl GameMatch {
     /// Seal the round that just ended: its result and statistic changes.
     fn seal_round(&mut self, outcome: RoundOutcome) {
         let data = self.data_mut();
+        data.closing_round = false;
         let finished = outcome == RoundOutcome::Finished;
         let result = data.result.take().filter(|_| finished);
         data.team_result = false;
@@ -1214,11 +1215,7 @@ impl GameMatch {
         // Revoke work already handed to the driver, including moves or
         // equipment waiting for a respawn. Closing cues get their own lease.
         self.writes = Arc::new(());
-        {
-            let data = self.data_mut();
-            data.round_active = false;
-            data.finish = None;
-        }
+        self.data_mut().begin_round_end();
         let round = self.round;
         let delivered = self.deliver("round-ended", |game, store| {
             game.atoll_game_callbacks()
@@ -1391,7 +1388,7 @@ impl GameMatch {
             // guest, its outbox and the published build are still untouched.
             finished = store.data_mut().data.finish.take();
             if let Some(outcome) = finished {
-                store.data_mut().data.round_active = false;
+                store.data_mut().data.begin_round_end();
                 run(store, &instance, "round-ended", |game, store| {
                     game.atoll_game_callbacks()
                         .call_round_ended(store, round, outcome.into())
@@ -1419,7 +1416,7 @@ impl GameMatch {
     pub fn close(&mut self) {
         if self.data().round_active {
             let round = self.round;
-            self.data_mut().round_active = false;
+            self.data_mut().begin_round_end();
             self.deliver("round-ended", |game, store| {
                 game.atoll_game_callbacks().call_round_ended(
                     store,
@@ -1515,6 +1512,36 @@ mod tests {
             .ok_or("target directory")?
             .join("tmp");
         Ok(testing::fixtures(&target)?)
+    }
+
+    #[test]
+    fn idle_statistics_never_reach_the_next_round() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::bindings::atoll::game::{stats, types::HostError};
+
+        let host = GameHost::new(HostPolicy::default())?;
+        let guest = GameManifest::new("idle", "1")
+            .with_setting("mode", "closing-stats")
+            .with_capability(Capability::Stats);
+        host.activate(guest, &std::fs::read(guests()?.first)?)?;
+        let mut game = host.create_match(1, 1, "idle")?;
+        let player = Uuid::from_u128(1);
+        let id = game.player_joined(player, "P1").ok_or("join")?;
+        let add =
+            |g: &mut GameMatch| stats::Host::add_stat(g.store.data_mut(), id, "runs".into(), 1);
+        for round in 1..=2 {
+            assert!(matches!(add(&mut game), Err(HostError::InvalidArgument)));
+            assert!(game.start_round());
+            assert_eq!(add(&mut game).ok(), Some(round));
+            if round == 1 {
+                game.end_round(RoundOutcome::Finished);
+            } else {
+                game.close();
+            }
+            let record = game.take_unsettled().pop().ok_or("no round")?;
+            assert_eq!(record.stats[&player]["runs"], 1);
+            assert_eq!(record.stats[&player]["closing"], 1);
+        }
+        Ok(())
     }
 
     #[test]

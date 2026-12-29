@@ -29,8 +29,9 @@ use crate::{
 /// Distinct statistics one match may track, over all players.
 const MAX_STATS: usize = 4096;
 
-/// Length of one match tick on the guest's clocks.
-const TICK: Duration = Duration::from_millis(50);
+/// The SDK reads this clock when a replacement guest starts.
+const TICKS_PER_SECOND: u64 = 20;
+const TICK: Duration = Duration::from_millis(1000 / TICKS_PER_SECOND);
 
 /// Guest clocks that only advance with match ticks, so runs are repeatable.
 #[derive(Clone)]
@@ -42,7 +43,8 @@ impl HostWallClock for MatchClock {
     }
 
     fn now(&self) -> Duration {
-        TICK.saturating_mul(u32::try_from(self.0.load(Ordering::Relaxed)).unwrap_or(u32::MAX))
+        let ticks = self.0.load(Ordering::Relaxed);
+        Duration::from_secs(ticks / TICKS_PER_SECOND) + TICK * (ticks % TICKS_PER_SECOND) as u32
     }
 }
 
@@ -79,6 +81,7 @@ pub(crate) struct MatchData {
     pub(crate) departing: Vec<String>,
     pub(crate) tick: u64,
     pub(crate) round_active: bool,
+    pub(crate) closing_round: bool,
     /// Due tick and insertion order, then timer ID and tag.
     pub(crate) timers: Timers,
     pub(crate) next_timer: u32,
@@ -107,6 +110,13 @@ impl MatchData {
             .iter()
             .find(|(_, member)| member.uuid == uuid)
             .map(|(handle, _)| *handle)
+    }
+
+    /// Closing callbacks can still contribute to the record about to be sealed.
+    pub(crate) fn begin_round_end(&mut self) {
+        self.round_active = false;
+        self.closing_round = true;
+        self.finish = None;
     }
 
     /// Forget what the current round counted. A restart seals it elsewhere.
@@ -610,6 +620,9 @@ impl kits::Host for MatchState {
 impl stats::Host for MatchState {
     fn add_stat(&mut self, player: u32, stat: String, delta: i64) -> Result<i64, HostError> {
         self.call(Some(Capability::Stats))?;
+        if !self.data.round_active && !self.data.closing_round {
+            return Err(HostError::InvalidArgument);
+        }
         let handle = player;
         let player = self.member(handle)?;
         let since = self
@@ -759,6 +772,16 @@ mod tests {
         fn expose(&self, name: &str) -> Option<&str> {
             (name == "signing").then_some("synthetic")
         }
+    }
+
+    #[test]
+    fn wall_clock_advances_past_the_u32_tick_boundary() {
+        let ticks = 1_u64 << 32;
+        let clock = MatchClock(Arc::new(AtomicU64::new(ticks)));
+        assert_eq!(
+            HostWallClock::now(&clock),
+            Duration::from_millis(ticks * 50)
+        );
     }
 
     #[test]
