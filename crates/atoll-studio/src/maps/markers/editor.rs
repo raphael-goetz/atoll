@@ -14,10 +14,15 @@ pub(super) fn Editor(
     mut layers: Signal<Layers>,
     on_stage: EventHandler<()>,
     on_cancel: EventHandler<()>,
+    #[props(default)] on_modified: EventHandler<bool>,
 ) -> Element {
-    let mut draft = use_signal(|| initial);
+    let mut draft = use_signal(|| initial.clone());
     let mut issue = use_signal(|| None::<Issue>);
     let current = draft();
+    let modified = current != initial;
+    use_effect(use_reactive((&modified,), move |(changed,)| {
+        on_modified.call(changed)
+    }));
     let kind = current.kind;
     let label = kind.label();
     let available = picked.filter(|_| current.dimension == dimension);

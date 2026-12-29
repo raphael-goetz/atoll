@@ -486,7 +486,8 @@ pub fn TimeField(
                     pattern: "([01][0-9]|2[0-3]):[0-5][0-9]",
                     aria_invalid: invalid.then_some("true"), aria_describedby: desc,
                     aria_valuemin: "0", aria_valuemax: "{last}",
-                    aria_valuenow: current.map(|v| v.to_string()), aria_valuetext: "{value}",
+                    aria_valuenow: current.filter(|&v| v <= last).map(|v| v.to_string()),
+                    aria_valuetext: "{value}",
                     oninput: move |event| if editable { on_edit.call(event.value()); },
                     onblur: move |_| if editable { touched.set(true); },
                     oninvalid: move |_| touched.set(true),
@@ -659,6 +660,19 @@ mod tests {
         assert!(html.contains("class=\"ui-cal-month\""));
         assert!(CSS.contains(".ui-cal-month [role=grid] { overflow:auto"));
         assert!(CSS.contains("repeat(7,minmax(max(var(--ui-target),2ch"));
+    }
+
+    #[test]
+    fn late_time_draft_does_not_exceed_the_spoken_maximum() {
+        let html = render(|| {
+            rsx! {
+                TimeField { id: "time", label: "Start", value: "23:59", step: 15, on_edit: |_| {} }
+            }
+        });
+        assert!(html.contains(r#"aria-invalid="true""#));
+        assert!(html.contains(r#"aria-valuemax="1425""#));
+        assert!(html.contains(r#"aria-valuetext="23:59""#));
+        assert!(!html.contains("aria-valuenow="));
     }
 
     #[test]

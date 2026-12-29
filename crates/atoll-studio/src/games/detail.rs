@@ -218,8 +218,9 @@ fn GamePage(
     }
     crate::actions::use_actions(commands);
     let dirty = edit.read().dirty();
-    // A running update has the edits and keeps them on every page.
-    crate::kraken::use_edits(dirty && !running, false);
+    // The frame can disappear while the update is still saving the rules.
+    // The save receipt replaces the editor with its saved generation.
+    crate::kraken::use_edits(dirty, false);
     let (mood, text) = if dirty && game.host().is_some() && game.draft_id.is_none() {
         unsaved(&game, counts)
     } else {
@@ -248,7 +249,7 @@ fn GamePage(
         if template.is_none() {
             section { class:"games-error",role:"alert",
                 p { "The {template_name(&game.template)} template is no longer installed. Ask an administrator to restore it before editing this game." }
-                Link { to:Route::games(session.network,None),"Choose another game" }
+                atoll_ui::page::PageLink { href:Route::games(session.network,None).to_string(),"Choose another game" }
             }
         }
         if progress {
@@ -257,7 +258,7 @@ fn GamePage(
         }
         Stopped { game:game.clone(),chains }
         UpdateDialog { chains,dialog }
-        crate::kraken::LeavePrompt { pending:false,can_save:false,action:"",on_save:|()| {} }
+        crate::kraken::LeavePrompt { pending:dirty && running,can_save:false,action:"",on_save:|()| {} }
         PageTabs { label:"Game",current,tabs:available }
         if !progress && actions.job.read().is_some() {
             TestProgress { game_key:game.key.clone() }
@@ -642,7 +643,7 @@ fn Problems(game: Game) -> Element {
                     else if map_problem(problem) { "Check the map markers. " }
                     "{form::title(problem.message.trim_end_matches('.'))}. "
                     if problem.entry.is_some() {
-                        Link { to:content(session.network,&game,Some(problem)),"Fix in Content" }
+                        atoll_ui::page::PageLink { href:content(session.network,&game,Some(problem)).to_string(),"Fix in Content" }
                     } else if map_problem(problem) && allowed(session,"game.scaffold") {
                         Link { to:game_route(session.network,&game.key,"rules"),"Check the rules" }
                     }
@@ -670,7 +671,7 @@ fn GameMap(game: Game, focus_map: bool) -> Element {
         div { id:"game-map",tabindex:-1,
             match &*pin_read {
                 Some(Ok(Some(pin))) => rsx! {
-                    Link { class:"games-map-link",to:pin.route(session.network),aria_label:"Open map",title:"Open map",
+                    atoll_ui::page::PageLink { class:"games-map-link",href:pin.route(session.network).to_string(),title:"Open map",
                         Picture { pin:pin.clone(),template:(!focus_map).then(||game.template.clone()) }
                     }
                 },
@@ -678,7 +679,7 @@ fn GameMap(game: Game, focus_map: bool) -> Element {
                 Some(Ok(None)) => rsx! { Picture { template:game.template.clone() } },
                 Some(Err(error)) => rsx! {
                     Trouble { title:"Couldn’t load the map",body:read_message(error),on_retry:move |_| pin.restart() }
-                    Link { to:Route::maps(session.network), "Look in Maps" }
+                    atoll_ui::page::PageLink { href:Route::maps(session.network).to_string(), "Look in Maps" }
                 },
                 None => rsx! { Waiting { what:"the map" } },
             }

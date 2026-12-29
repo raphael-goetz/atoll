@@ -18,6 +18,34 @@ async fn groups(client: &Client, network: NetworkId) -> Vec<GroupInfo> {
 }
 
 #[tokio::test]
+async fn saving_a_limit_cannot_replace_a_newer_idle_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (owner, service, base, _) = serve_raw(&store, Limits::default()).await;
+    let (network, _) = ready_lobby(&owner, &base, &store, false).await;
+    let group = groups(&owner, network).await[0].id;
+    let rules = |idle: u32| {
+        json!({"network_id":network,"group_id":group,
+            "policy":{"ready_buffer":{"ready":1,"max":2}},
+            "counter":{"unit":"players","idle_seconds":idle}})
+    };
+    change(&owner, "group.scaling.set", rules(300)).await;
+    let path = format!("/groups/{group}?network={network}&tab=settings");
+    let mut dom = mount(owner.clone(), &path);
+    settle(&mut dom, "limits", |s| ready(s, "server-maximum")).await;
+    interact(&mut dom, "server-maximum", Some("3"));
+    settle(&mut dom, "save", |s| ready(s, "server-save")).await;
+    change(&owner, "group.scaling.set", rules(600)).await;
+    interact(&mut dom, "server-save", None);
+    let html = settle(&mut dom, "review", |s| {
+        s.contains("Reload and review again") || s.contains("Save rules for pier")
+    })
+    .await;
+    assert!(html.contains("Reload and review again"));
+    service.abort();
+}
+
+#[tokio::test]
 async fn the_directory_and_server_tabs_keep_the_network_and_the_viewers_rights() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -364,6 +392,27 @@ async fn ready_lobby(
     });
     tell(&node, "node.heartbeat", &input).await;
     (network, machine)
+}
+
+#[tokio::test]
+async fn a_queue_receipt_does_not_confirm_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (owner, service, base, _) = serve_raw(&store, Limits::default()).await;
+    let (network, _) = ready_lobby(&owner, &base, &store, false).await;
+    let group = groups(&owner, network).await[0].id;
+    let path = format!("/groups/{group}?network={network}&tab=console");
+    let mut dom = mount(owner, &path);
+    settle(&mut dom, "the prompt", |s| {
+        s.contains("instance-console-input") && !s.contains("Commands paused")
+    })
+    .await;
+    interact(&mut dom, "instance-console-input", Some("list"));
+    press(&mut dom, "Run");
+    let html = settle(&mut dom, "the receipt", |s| s.contains("Command queued.")).await;
+    assert!(html.contains("data-level=\"Queued\""));
+    assert!(!html.contains("data-level=\"Completed\""));
+    service.abort();
 }
 
 #[tokio::test]

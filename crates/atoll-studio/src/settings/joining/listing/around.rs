@@ -240,10 +240,13 @@ pub(super) async fn load(
                 Some(row) => publish::proposed(client, row, now).await?,
                 None => None,
             };
-            // An older one with other words stays where it is.
-            if change.is_none() || around.mine.is_none() {
+            // Only replace work the form can actually carry forward.
+            if let Some(change) = change
+                && (change.lines.is_none() || now.text().is_ok())
+            {
                 around.replaces.push(waiting.draft.clone());
-                around.mine = around.mine.take().or(change);
+                around.mine = Some(change);
+                break;
             }
         }
     }

@@ -254,7 +254,10 @@ impl Home {
                 host.is_some_and(|h| h.room) || join.is_none() && game.is_some_and(Game::has_room);
             // A sleeping game with a real waiting room accepts players and
             // starts on demand. A stopped lobby or failed deployment doesn't.
-            let waking = waiting_room && !broken && game.is_some_and(Game::starts_on_join);
+            let waking = serving.is_empty()
+                && waiting_room
+                && !broken
+                && game.is_some_and(Game::starts_on_join);
             if serving.is_empty() && !waking {
                 continue;
             }

@@ -182,7 +182,7 @@ fn PrivateCopy(place: Deployment) -> Element {
     };
     rsx! {
         div { class:"games-version",
-            Link { to:Route::group(session.network,place.group_id), "Your private copy" }
+            atoll_ui::page::PageLink { href:Route::group(session.network,place.group_id).to_string(), "Your private copy" }
             if !state.is_empty() { " · {state}" }
             super::GameAddress { group:place.group_id,private:true }
         }

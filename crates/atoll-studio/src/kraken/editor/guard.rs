@@ -25,6 +25,10 @@ pub(crate) fn use_guard() -> Guard {
 }
 
 impl Guard {
+    pub(crate) fn dirty(self) -> bool {
+        *self.dirty.peek()
+    }
+
     pub(in crate::kraken) fn pending(self) -> bool {
         self.target.read().is_some()
     }
@@ -34,7 +38,7 @@ impl Guard {
         if current == route {
             return;
         }
-        if *self.dirty.peek() && !same_game(&current, &route) {
+        if self.dirty() && !same_game(&current, &route) {
             self.target.set(Some(route));
         } else {
             self.router.push(route);

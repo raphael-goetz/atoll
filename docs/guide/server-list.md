@@ -27,12 +27,20 @@ again when it opens.
 - **Check it and open the review** takes you to the final confirmation for a
   live destination. Follow **Open the review** to finish publishing.
 
+If publication stops after Studio saves a draft, the draft can stay open.
+Choose **Look at it** beside the unfinished change to check what was saved
+before you try again.
+
 ## What else you can change
 
 You can set colours, more languages, the text while the network is closed and
 live values such as `<online:int>` in **Content**, in the entry of the type
 `atoll.server_list`. If the lines have colours or languages, this page changes
 only the picture and links to the entry for the rest.
+
+If someone adds formatting or translations while you're typing, Studio
+shows your unsaved lines separately. Copy them into **Content** before
+discarding them or reloading the page.
 
 If your network has only an older entry of the type `atoll.motd`, the first
 change here makes a new one with the same lines. The old one stays published,

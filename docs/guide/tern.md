@@ -53,6 +53,11 @@ has separate rules for sharing reports and chat.
 Open **Tern** in the top bar. **Ask** answers questions. **Operate** proposes
 one change you have permission to make. Neither applies changes for you.
 
+You can close Tern between reviews and reopen it to continue. Closing the
+panel keeps the conversation and any proposal in memory. A running request
+continues. Reloading Studio, switching networks or signing out clears the
+conversation and any proposal you haven't applied.
+
 1. Choose **Draft**, then **Item**. Leave **Environment** at `dev`.
 2. Try “Make a gold nugget called Parkour Medal. Keep its usual look.”
    Choose **Send**. Read the proposal, assumptions and open questions.

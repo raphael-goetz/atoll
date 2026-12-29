@@ -20,6 +20,10 @@ A **Developer** can prepare a draft. These steps use **Development**
 7. Choose **Add…** → **Description** to add a line players can read.
 8. Wait for **Saved**. Only people working on the draft can see your changes.
 
+If you choose **Leave and keep them**, reopen the same draft in this
+browser. Tabs share one unsaved copy per account, network, environment
+and entry. Finish editing an entry in one tab before changing it in another.
+
 > **Careful.** Avoid a bundle as the base item. Items players store in it
 > can be lost.
 

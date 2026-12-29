@@ -217,10 +217,7 @@ impl Game {
         self.live.as_ref().is_some_and(|live| {
             live.host.is_some()
                 && live.release_id.as_deref() == Some(release)
-                && !matches!(
-                    live.state.as_str(),
-                    "rolling_out" | "rolling_back" | "halted" | "starting" | "failed" | "stopped"
-                )
+                && matches!(live.state.as_str(), "ready" | "playing" | "waiting")
         })
     }
 
@@ -301,7 +298,11 @@ impl Game {
                 );
             }
             "halted" => return (Mood::Bad, format!("{open} · The update stopped, {before}")),
-            _ => {}
+            "starting" => return (Mood::Idle, "Starting".into()),
+            "failed" => return (Mood::Bad, "Server failed to start".into()),
+            "draining" => return (Mood::Attention, "Players are finishing".into()),
+            "ready" | "playing" | "waiting" => {}
+            _ => return (Mood::Idle, "Server stopped".into()),
         }
         if broken {
             return (Mood::Bad, format!("{open} · Your changes need repair"));
@@ -329,23 +330,18 @@ impl Game {
         if let Some(report) = self.current_report().filter(|report| !report.passed()) {
             return (Mood::Attention, format!("{open} · {}", report.result()));
         }
-        match live.state.as_str() {
-            "ready" | "playing" => {
-                let nobody = if counts.playing == Some(0) {
-                    ", nobody playing"
-                } else {
-                    ""
-                };
-                (Mood::Good, format!("Open{nobody}{playing}{waiting}"))
-            }
-            "waiting" => (
+        if live.state == "waiting" {
+            (
                 Mood::Good,
                 format!("Open, starts with the first player{waiting}"),
-            ),
-            "starting" => (Mood::Idle, "Starting".into()),
-            "failed" => (Mood::Bad, "Server failed to start".into()),
-            "draining" => (Mood::Attention, "Players are finishing".into()),
-            _ => (Mood::Idle, "Server stopped".into()),
+            )
+        } else {
+            let nobody = if counts.playing == Some(0) {
+                ", nobody playing"
+            } else {
+                ""
+            };
+            (Mood::Good, format!("Open{nobody}{playing}{waiting}"))
         }
     }
 }
@@ -384,6 +380,22 @@ pub(super) mod tests {
             .unwrap(),
         );
         game
+    }
+
+    #[test]
+    fn a_draft_cannot_make_an_unavailable_game_open() {
+        let mut game = open("six", "six");
+        game.draft_id = Some("draft".into());
+        for (phase, message) in [
+            ("draining", "Players are finishing"),
+            ("stopped", "Server stopped"),
+            ("failed", "Server failed to start"),
+            ("starting", "Starting"),
+        ] {
+            game.live.as_mut().unwrap().state = phase.into();
+            assert!(!game.serves("six"));
+            assert_eq!(game.state(Counts::default(), true, None).1, message);
+        }
     }
 
     #[test]

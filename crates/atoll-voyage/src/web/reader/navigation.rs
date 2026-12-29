@@ -21,6 +21,10 @@ pub(super) fn active_section(
     )
 }
 
+pub(super) fn activate_search(dismissed: bool, event: &str, failed: bool) -> bool {
+    dismissed || (event == "focus" && failed)
+}
+
 pub(super) fn next_option(selected: Option<usize>, count: usize, down: bool) -> Option<usize> {
     match (count, selected, down) {
         (0, _, _) => None,
@@ -42,6 +46,14 @@ mod tests {
         assert_eq!(section(&[350., 650.], false), Some(0));
         assert_eq!(section(&[-500., 200., 700.], false), Some(1));
         assert_eq!(section(&[-500., 200., 700.], true), Some(2));
+    }
+
+    #[test]
+    fn refocus_from_help_retries_a_failed_index_once() {
+        assert!(activate_search(false, "focus", true));
+        assert!(!activate_search(false, "click", true));
+        assert!(!activate_search(false, "focus", false));
+        assert!(activate_search(true, "click", false));
     }
 
     #[test]
