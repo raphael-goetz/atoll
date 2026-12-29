@@ -170,8 +170,16 @@ pub(crate) const CSS: &str = r#"
 .site .ui-bento-card:not(article) { padding:24px; gap:16px }
 .site .ui-bento-card.terminal { padding:0; gap:0 }
 .site .terminal .ui-pane-bar { padding:8px 16px; min-height:56px; color:var(--muted) }
-.terminal pre { padding:16px; font:var(--type-code) }
+.terminal pre { padding:16px; font:var(--type-code); overflow-x:auto }
 .terminal code { display:inline-block; max-width:100% }
+.terminal :is(code,samp) { font:inherit }
+/* The two values in the startup message begin in column 14. Keep indentation
+   in the layout so copying the text does not add spaces or line breaks. */
+.terminal :is(.endpoint,.clone) { display:inline-block; vertical-align:top; width:100%; padding-left:var(--indent); text-indent:calc(-1 * var(--indent)) }
+.endpoint { --indent:13ch }
+.clone { --indent:2ch }
+.terminal :is(.endpoint,.clone)>span { display:inline-block; max-width:100%; vertical-align:top; text-indent:0 }
+.clone>span { white-space:pre }
 .terminal [data-copy-status] { margin-left:auto; font-size:.875rem }
 .terminal samp { color:var(--muted) }
 @media screen and (prefers-reduced-motion:no-preference) {
@@ -302,6 +310,7 @@ pub(crate) const CSS: &str = r#"
 .site .command { margin-top:36px }
 .command .figure { width:80px; height:76px }
 .command pre { user-select:all }
+.command code { width:100% }
 #questions .pair { align-items:start }
 #questions details { border-bottom:1px solid var(--border) }
 #questions summary { padding-block:16px; font-size:1.0625rem }
@@ -390,6 +399,7 @@ pub(crate) const CSS: &str = r#"
   .site .intro h1 { font-size:2.5rem }
 }
 @media (width <= 30rem) {
+  .terminal pre { padding:12px; font-size:clamp(.75rem,3.33vw,.875rem) }
   .site .intro h1 { margin-inline:-8px; font-size:2.5rem; letter-spacing:-.04rem }
   .intro .promise { font-size:3.125rem }
   @media (height >= 760px) { .intro .welcome { margin-top:24px; gap:20px } }

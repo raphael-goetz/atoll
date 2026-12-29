@@ -95,22 +95,19 @@ fn entry(look: u8, name: &str) -> Element {
 pub(super) fn dawn(repo: &str, single: bool) -> Element {
     // The default clone command must match the README verbatim. Quote a
     // configured URL for the shell and keep its destination independent of its name.
-    let clone = if repo == crate::page::REPOSITORY {
-        format!("git clone {repo}")
+    let source = if repo == crate::page::REPOSITORY {
+        repo.to_owned()
     } else {
         let quoted = repo.replace('\'', "'\\''");
-        format!("git clone '{quoted}' atoll")
+        format!("'{quoted}' atoll")
     };
-    let build = format!(
-        "{clone}\ncd atoll\ncargo xtask studio\ncargo xtask games\ncargo run --locked -p atoll -- up"
-    );
     rsx! {
         Section { id: "build", reveal: false,
             div { class: "source stack",
                     SectionHeader { eyebrow: "Source", tone: TagTone::Green, centered: true, title: "Build and start Atoll",
                         lead: "With Git and Rust on Linux or macOS, run these commands in a terminal. The first build takes a while."
                     }
-                    {command("fetch-source", &build)}
+                    {command("fetch-source", &source)}
                     p {
                         "Choose a Studio password of at least 12 characters. Keep the terminal open. Sign in as "
                         code { "owner" } " at " code { "http://127.0.0.1:8080/" } ". In Java Edition {JAVA}, join "
@@ -138,12 +135,17 @@ pub(super) fn dawn(repo: &str, single: bool) -> Element {
     }
 }
 
-fn command(id: &str, text: &str) -> Element {
+fn command(id: &str, source: &str) -> Element {
     rsx! {
         div { class: "command terminal ui-bento-card",
             {figure("chest")}
             {terminal_header(Some(id))}
-            pre { code { id, "{text}" } }
+            pre {
+                code { id,
+                    span { class: "clone", "git clone " span { "{source}" } }
+                    "\ncd atoll\ncargo xtask studio\ncargo xtask games\ncargo run --locked -p atoll -- up"
+                }
+            }
         }
     }
 }

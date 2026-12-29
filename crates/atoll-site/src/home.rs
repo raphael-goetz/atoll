@@ -298,7 +298,17 @@ fn raise() -> Element {
                             pre {
                                 span { aria_hidden: "true", "$ " }
                                 code { "./atoll up" }
-                                samp { "\n\n{READY}" }
+                                samp {
+                                    "\n\n"
+                                    for (index, line) in READY.lines().enumerate() {
+                                        if index > 0 { "\n" }
+                                        if let Some((address, hint)) = line.split_once(", ") {
+                                            span { class: "endpoint", "{address}, " span { "{hint}" } }
+                                        } else {
+                                            "{line}"
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

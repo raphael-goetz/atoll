@@ -150,7 +150,7 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert!(home.contains("data-view=\"title\"") && !home.contains("<canvas"));
     assert_eq!(home.matches("data-variant=\"game\"").count(), 1);
     assert!(home.contains("<header") && home.contains("<nav") && home.contains("<footer"));
-    assert!(home.contains(READY) && home.contains("cargo run --locked -p atoll -- up --friends"));
+    assert!(home.contains("cargo run --locked -p atoll -- up --friends"));
     for file in [
         "index.html",
         "preview.html",
@@ -461,6 +461,21 @@ fn configure(dir: &Path, content: &str) -> Result<config::Publish> {
 #[test]
 fn the_copyable_build_is_the_readme_quickstart() -> Result<()> {
     let html = page::render(Page::Home, None, None)?;
+    let terminal_text = |markup: &str| {
+        markup
+            .replace(r#"<span class="clone">"#, "")
+            .replace(r#"<span class="endpoint">"#, "")
+            .replace("<span>", "")
+            .replace("</span>", "")
+    };
+    let output = html
+        .split_once("<samp>")
+        .unwrap()
+        .1
+        .split_once("</samp>")
+        .unwrap()
+        .0;
+    assert_eq!(terminal_text(output), format!("\n\n{READY}"));
     let build = html
         .split_once("<code id=\"fetch-source\">")
         .unwrap()
@@ -468,6 +483,11 @@ fn the_copyable_build_is_the_readme_quickstart() -> Result<()> {
         .split_once("</code>")
         .unwrap()
         .0;
+    assert!(build.starts_with(&format!(
+        r#"<span class="clone">git clone <span>{}</span></span>"#,
+        page::REPOSITORY
+    )));
+    let build = terminal_text(build);
     let readme = fs::read_to_string(root().join("README.md"))?;
     assert_eq!(build.lines().count(), 5);
     assert!(readme.contains(&format!("\n{build}\n")));
