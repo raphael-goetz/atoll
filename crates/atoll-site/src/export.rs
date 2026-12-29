@@ -102,6 +102,7 @@ pub(crate) fn build(
             page::render(page, config, None)?.into_bytes(),
         );
     }
+    crate::program::add(&mut files)?;
     if let Some(config) = config {
         hosting::add(&mut files, config, &pages)?;
     }
@@ -218,7 +219,7 @@ pub(crate) fn single(root: &Path, file: &Path) -> Result<()> {
             Some("woff2") => "font/woff2",
             _ => continue,
         };
-        for key in ["src", "href"] {
+        for key in ["src", "srcset", "href"] {
             let attr = format!("{key}=\"{name}\"");
             if html.contains(&attr) {
                 html = html.replace(&attr, &format!("{key}=\"{}\"", data(mime, bytes)));
