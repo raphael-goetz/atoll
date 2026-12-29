@@ -296,10 +296,15 @@ pub(crate) const CSS: &str = r#"
 .legal-links { display:grid }
 .ui-footer-legal,.legal-links a { color:var(--muted) }
 .site .notice h2 { margin-bottom:20px }
-.site .notice p+p { margin-top:16px }
+.site .wrap { color:var(--muted); font:400 1.0625rem/1.647 var(--font-body); padding-top:56px }
+.site .wrap p { max-width:46ch }
+.site :is(.notice,.press) p+p { margin-top:16px }
+.site .wrap a { color:var(--text) }
 .mast,.preview { position:relative; isolation:isolate; overflow:hidden }
-.site :is(.mast,.preview) img { position:absolute; inset:0; height:100%; object-fit:cover; image-rendering:pixelated; z-index:-1; filter:brightness(.5) }
-.mast .wide { display:flex; justify-content:space-between; gap:16px; flex-wrap:wrap; padding-block:32px; min-height:240px; align-items:flex-start }
+.site .preview img { position:absolute; inset:0; height:100%; object-fit:cover; image-rendering:pixelated; z-index:-1; filter:brightness(.5) }
+.mast { display:flex; flex-direction:column-reverse }
+.mast .wide { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; min-height:72px }
+.site .mast img { width:min(1120px,100%); margin:auto; aspect-ratio:16/5; object-fit:cover; object-position:50% 36%; image-rendering:pixelated; mask-image:linear-gradient(transparent,var(--canvas) 12% 84%,transparent) }
 .preview { width:1200px; height:630px; display:grid; place-items:center; text-align:center }
 .preview .brand { margin:0 auto 32px }
 /* With scripting disabled, browsers fetch even offscreen lazy images.
@@ -361,7 +366,8 @@ pub(crate) const CSS: &str = r#"
   .swatches label:last-child { grid-column:span 3 }
   .site .ui-feature-grid { grid-template-columns:minmax(0,1fr) }
   .site .ui-stats-band dl { gap:16px; grid-template-columns:minmax(0,1fr) }
-  .topbar .brand svg:first-child { display:none }
+  :is(.mast,.topbar) .brand svg:first-child { display:none }
+  :is(.mast,.topbar) .ui-btn { min-height:44px; padding-inline:6px }
 }
 @media (width < 22rem) {
   .site h1 { font-size:2.5rem }
