@@ -90,6 +90,7 @@ pub(super) struct Match {
     pub bots: [Bot; PLAYERS],
     pub tick: u32,
     pub radius: f32,
+    pub retreat_age: u16,
     pub score: [i32; 2],
     pub round: i32,
     pub cheer: Option<Cheer>,
@@ -110,6 +111,7 @@ impl Match {
             rng,
             tick: 0,
             radius: EDGE,
+            retreat_age: u16::MAX,
             score: [0; 2],
             round: 1,
             cheer: None,
@@ -239,6 +241,7 @@ impl Match {
     }
 
     pub(super) fn step(&mut self) {
+        self.retreat_age = self.retreat_age.saturating_add(1);
         if let Some(plank) = self.plank {
             self.plank = plank.step(&self.bots);
         } else if self.game == Game::Capture && self.stop == 0 {
@@ -255,7 +258,11 @@ impl Match {
         if self.game == Game::Ring {
             // Compress a round into a few seconds. The lit boundary retreats
             // as a visual clock, taking the outer blocks out of play.
-            self.radius = (EDGE - (self.tick.saturating_sub(90) / 66) as f32 * 16.).max(16.0);
+            let safe = (EDGE - (self.tick.saturating_sub(90) / 66) as f32 * 16.).max(16.0);
+            if safe < self.radius {
+                self.retreat_age = 0;
+                self.radius = safe;
+            }
         }
 
         let before = self.bots;

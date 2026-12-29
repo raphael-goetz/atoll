@@ -4,7 +4,7 @@
 use crate::world::blocks;
 use atoll_tide::{Frame, GLOW, ease, ink::*};
 
-use super::{Arena, UPDATE, play::Plank, view::View};
+use super::{Arena, UPDATE, bot::DT, play::Plank, view::View};
 
 pub(super) fn draw(f: &mut Frame, v: &View, arena: &Arena) {
     if let Some(p) = arena.play.plank {
@@ -12,6 +12,14 @@ pub(super) fn draw(f: &mut Frame, v: &View, arena: &Arena) {
     }
     let wave = ease::span(f32::from(UPDATE - arena.update), 0., 60.) * 350. - 175.;
     let destinations = arena.play.game.tiles();
+    if arena.play.retreat_age < 33 && arena.change.is_none() {
+        let age = f32::from(arena.play.retreat_age) * DT;
+        for tile in &destinations {
+            if tile.x.abs() == arena.play.radius + 8. {
+                blocks::break_block(f, tile.face, v.x(tile.x) - 8, v.floor + 16, 16, age);
+            }
+        }
+    }
     for (i, tile) in arena.tiles().into_iter().enumerate() {
         let w = tile.width.round() as i32;
         let x = v.x(tile.x);
@@ -55,24 +63,7 @@ fn bridge(f: &mut Frame, v: &View, p: Plank, actor: f32) {
     let x = v.x(mid);
     let y = v.floor;
     if p.broken {
-        let t = f32::from(p.age) / 29.;
-        if t < 1. {
-            for i in 0..12 {
-                let dx = ((i * 13) % 23 - 11) as f32;
-                let dy = (i * 11 % 21 + 7) as f32;
-                let u = x + (dx * (0.6 + 2.6 * t)) as i32;
-                let h = y + i % 5 * 3 + (54. * t * t - dy * 2. * t) as i32;
-                let size = 2 + i % 3 - (2. * t) as i32;
-                f.rect(u, h, size, size, WOOD_1);
-                f.rect(
-                    u,
-                    h,
-                    size - 1,
-                    size - 1,
-                    if i % 2 == 0 { WOOD_5 } else { ORANGE_3 },
-                );
-            }
-        }
+        blocks::break_block(f, 'p', x - 8, y + 16, 16, f32::from(p.age) * DT);
     } else if p.age < 8 {
         let u = ease::smooth(f32::from(p.age) / 8.);
         let from = actor + (mid - actor).signum() * 7.;

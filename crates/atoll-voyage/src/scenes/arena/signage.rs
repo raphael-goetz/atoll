@@ -42,7 +42,17 @@ pub(super) fn score(f: &mut Frame, v: &View, arena: &Arena) {
         let t = f32::from(UPDATE - arena.update);
         let width =
             (ease::out_back(t / 18.) * ease::smooth(f32::from(arena.update) / 16.) * 28.) as i32;
-        scroll(f, x, y, width, "Updated");
+        scroll(
+            f,
+            x,
+            y,
+            width,
+            if arena.trial.is_some() {
+                "Updating"
+            } else {
+                "Updated"
+            },
+        );
     } else if m.stop > 0 && m.game != Game::Parkour {
         let text = match m.winner.map(team) {
             Some(0) => "Red wins",

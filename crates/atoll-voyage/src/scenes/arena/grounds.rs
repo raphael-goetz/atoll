@@ -81,14 +81,24 @@ fn ring(f: &mut Frame, v: &View, radius: f32) {
         };
         for (inset, width, depth) in [(0, 4, 4), (4, 8, 8), (12, edge - 12, 12)] {
             let u = left(inset, width);
-            f.rect(u, v.floor - depth - 2, width, 2, SKY_9 | GLOW);
+            f.rect(u, v.floor - depth - 2, width, 2, BLUE_18 | GLOW);
             f.rect(u, v.floor + depth, width, 2, TEAL_3 | GLOW);
             f.rect(u, v.floor + depth, width, 1, WHITE_3 | GLOW);
             if inset > 0 {
                 let corner = left(inset, 2);
-                f.rect(corner, v.floor - depth, 2, 4, SKY_9 | GLOW);
+                f.rect(corner, v.floor - depth, 2, 4, BLUE_18 | GLOW);
                 f.rect(corner, v.floor + depth - 4, 2, 4, TEAL_3 | GLOW);
             }
+        }
+        // The current circulates round the perimeter, still visible when
+        // the two active edges lie just outside a narrow frame.
+        let span = edge - 12;
+        let step = (v.clock * 56.) as i32;
+        for i in (0..span).step_by(32) {
+            let dash = (step + i) % span;
+            let w = 5.min(span - dash);
+            f.rect(left(12 + dash, w), v.floor - 14, w, 1, SKY_10 | GLOW);
+            f.rect(left(edge - dash - w, w), v.floor + 12, w, 1, TEAL_3 | GLOW);
         }
         f.lamp(x, v.floor, 25, 235);
         f.rect(x - 1, v.floor - 6, 3, 13, SKY_10 | GLOW);

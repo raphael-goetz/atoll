@@ -25,7 +25,7 @@ pub fn new() -> Box<dyn Scene> {
 }
 
 const BUILD: u16 = 99;
-const UPDATE: u16 = 102;
+const UPDATE: u16 = 150;
 
 struct Change {
     stones: [Tile; TILES],
@@ -217,6 +217,9 @@ impl Arena {
             return;
         }
         self.play.step();
+        if self.play.retreat_age == 0 {
+            out.sound(Sound::Block);
+        }
         if let Some(p) = self.play.plank
             && p.age == 0
         {
