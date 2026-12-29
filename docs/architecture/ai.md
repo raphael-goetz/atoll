@@ -371,9 +371,12 @@ say whether a usable provider answered.
 Tern appends `/chat/completions` to the endpoint and never follows
 redirects. A turn may run for up to 180 seconds, longer than the default
 30-second request deadline, and each provider request for at most 120
-seconds, so a slow local model can answer. Each request first reserves its worst case (prompt estimate plus
-`max_completion_tokens`, priced at the configured rates) in one store
-write, so concurrent turns cannot overspend the network budget together.
+seconds, so a slow local model can answer. Before sending a request, Tern
+reserves the estimated prompt tokens and the full completion allowance
+at the configured prices. One store write checks and reserves both tokens
+and cost so concurrent requests cannot reserve the same budget twice.
+The provider may count more prompt tokens than Tern estimated, so actual
+usage and charges can exceed the network budgets.
 The reported usage then replaces the reservation. Without a usage report,
 or when a request fails after it may have been accepted, the reservation
 stays charged, is counted under `uncertain_micros` and is never retried
