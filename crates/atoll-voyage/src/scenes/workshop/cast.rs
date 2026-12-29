@@ -51,10 +51,15 @@ pub(super) fn draw(f: &mut Frame, scene: &Workshop, age: f32, t: f32, pause: f32
         item::held(f, scene, (hx, hy - (clearance * hat) as i32), age, t, pause);
     }
     if delighted {
+        let y = visitor.feet - l.head * 7 / 4 - 8 - ((pause - 0.65) * 10.) as i32;
         heart(
             f,
             x + l.head / 3,
-            visitor.feet - l.head * 7 / 4 - 8 - ((pause - 0.65) * 10.) as i32,
+            if l.stacked {
+                y.max(l.pots.bottom() + 2)
+            } else {
+                y
+            },
         );
     }
     seedling(f, l, &scene.edit.paper, t, pause, hat > 0.99);
@@ -145,7 +150,7 @@ fn seedling(f: &mut Frame, l: Layout, p: &Picture, t: f32, pause: f32, dressed: 
     let hop =
         (arc(play, 1.08, 1.61) + arc(play, 1.77, 2.12)).max(arc(t.rem_euclid(6.7), 5.87, 6.43));
     let sniff = arc(play, 2.15, 2.95);
-    let n = if l.wide || l.stacked {
+    let n = if l.wide || (l.stacked && f.w() >= 145) {
         16
     } else if l.head >= 22 {
         10

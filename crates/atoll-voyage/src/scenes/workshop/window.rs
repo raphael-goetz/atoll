@@ -20,9 +20,11 @@ pub(super) fn draw(f: &mut Frame, l: Layout, t: f32) {
         f.w() - w - 3
     };
     let y = if l.stacked {
-        l.grid.y - h - 10
+        l.frames.y - h - 7
     } else if l.wide {
         l.feet + 1 - h - 80
+    } else if f.w() - l.customer > w + 24 {
+        (l.feet - h) / 2
     } else {
         l.feet + 1 - h - if l.head > 16 { 64 } else { 48 }
     };

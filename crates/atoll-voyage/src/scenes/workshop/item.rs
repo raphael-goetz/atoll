@@ -86,6 +86,11 @@ pub(super) fn held(
     let swing = arc(pause, 2.8, 3.46);
     let bottom = hy - 3 - (wave(t, 2.9) * 1.5).round() as i32 - (swing * 6.) as i32;
     let center = hx - scale * 2 - (swing * 5.) as i32;
+    let center = if l.stacked {
+        center
+    } else {
+        center.max(l.grid.right() + 8 * scale + 1)
+    };
     let mut pose = Projection {
         center,
         bottom,

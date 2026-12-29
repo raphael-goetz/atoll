@@ -328,3 +328,45 @@ fn the_demo_brush_predicts_each_new_pixel_and_leaves_the_sample_intact() {
     }
     assert_eq!(scene.edit.paper, sword);
 }
+
+#[test]
+fn the_actors_leave_every_cell_clear_during_the_celebration_and_swing() {
+    let mut scene = Workshop::new();
+    step(&mut scene, &[("clear", 0)]);
+    scene.edit.paper = Picture(std::array::from_fn(|i| editor::PAINT[i % 12]));
+    for (w, h) in [
+        (110, 80),
+        (130, 110),
+        (170, 230),
+        (195, 422),
+        (200, 150),
+        (300, 160),
+        (320, 180),
+        (400, 190),
+        (480, 270),
+    ] {
+        scene.resize(w, h, Side::Middle);
+        let mut frame = Frame::new(w, h);
+        let r = scene.layout.grid;
+        let cell = r.w / 16;
+        for pause in [0.92, 3.13] {
+            scene.edit.idle = pause;
+            scene.draw(
+                &mut frame,
+                &Input {
+                    time: pause,
+                    ..Input::default()
+                },
+            );
+            for y in r.y..r.bottom() {
+                for x in r.x..r.right() {
+                    assert_eq!(
+                        frame.get(x, y),
+                        scene.edit.paper.get((x - r.x) / cell, (y - r.y) / cell) | GLOW,
+                        "{w}x{h} at {pause}, ({x},{y})"
+                    );
+                }
+            }
+        }
+    }
+}
