@@ -61,6 +61,9 @@ pub(crate) const CSS: &str = r#"
 .topbar .links a { font:600 .875rem/1.4 var(--font-body); color:var(--muted); min-height:44px; text-decoration:none }
 .topbar .links a:is(:hover,:focus-visible,[aria-current]) { color:var(--text) }
 
+@container (width < 36em) {
+  .topbar .links a:not(:last-child) { display:none }
+}
 @container (width < 21em) {
   .site .topbar .wide { grid-template-columns:auto minmax(0,1fr) }
   .site .topbar .links { display:none }
@@ -360,6 +363,9 @@ pub(crate) const CSS: &str = r#"
   .pair>.scene,.pair>.easel { order:-1 }
   .site .legend .scene,.site #chart .live { display:none }
   .site #chart .static { display:inline }
+}
+/* Text zoom can leave a wide viewport with space for only one window. */
+@container ui-section (width <= 48em) {
   .site .ui-bento-grid { grid-template-columns:minmax(0,1fr) }
   .site .ui-bento-card[data-wide] { grid-column:1 }
 }
