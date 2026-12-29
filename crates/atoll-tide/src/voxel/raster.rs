@@ -331,7 +331,11 @@ impl Renderer {
                 }
                 ramp = reveal.tint;
                 texture = None;
-                if face.block.ramp[3] & crate::GLOW != 0 || cell[1] + 1. >= style.built {
+                if face.lift > 0. {
+                    // Incoming blocks keep three distinct faces. The flash
+                    // across the whole course happens only on contact.
+                    light = plane.sun + 1.15;
+                } else if face.block.ramp[3] & crate::GLOW != 0 || cell[1] + 1. >= style.built {
                     light = 5.;
                 } else if reveal.radius > 0. && distance < (reveal.radius + 1.5).powi(2) {
                     light += 2.5;
