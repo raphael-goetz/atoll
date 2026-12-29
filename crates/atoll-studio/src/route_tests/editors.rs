@@ -14,6 +14,7 @@ mod message;
 mod network;
 mod players;
 mod sidebar;
+mod world;
 
 /// The control for a place of the document.
 fn at(path: &str) -> String {

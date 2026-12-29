@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::kraken::editor::{
-    controls::place,
+    controls::{picker, place},
     entry_key, kept,
     kinds::{self, Need, menu::games},
 };
@@ -184,6 +184,7 @@ fn KindList(kinds: Vec<Kind>, on_choose: EventHandler<Kind>) -> Element {
 #[component]
 fn Asked(
     need: Need,
+    schema: String,
     index: usize,
     data: Rc<Catalog>,
     faces: Signal<Faces>,
@@ -201,17 +202,28 @@ fn Asked(
             _ => Ok(Vec::new()),
         }
     });
+    let emitter = schema == "atoll.sound_emitter";
     let choose = move |answer: String| {
         let value = match need {
             _ if answer.is_empty() => Value::Null,
             Need::Place { .. } => place::place(&answer).unwrap_or_default(),
+            Need::Entry { .. } if emitter => {
+                kinds::game_sound(&answer).unwrap_or(Value::String(answer))
+            }
             _ => Value::String(answer),
         };
         answers.write().insert(index, value);
     };
     match need {
+        Need::File { .. } if schema == "atoll.block" => rsx! {
+            kinds::block::Appearance { id,value,error:missing,
+                // A second picture supersedes the first as soon as it is
+                // chosen. Create must wait for the new model to be ready.
+                on_pending:move |_| { answers.write().remove(&index); },
+                on_select:move |file| { answers.write().insert(index,file); } }
+        },
         Need::File { path, label } => rsx! {
-            crate::library::AssetField { id, label, field:path, value,
+            crate::library::AssetField { id, label, field:if schema=="atoll.rig" {"/rig"} else {path}, value, inline_upload:true,
                 error:(tried && !answers.read().contains_key(&index)).then(||"Choose a file.".to_owned()),
                 on_select:move |file| { answers.write().insert(index,file); } }
         },
@@ -231,8 +243,24 @@ fn Asked(
                 .map(|row| Choice::new(&row.pin.id, row.label(&data, &faces.read())))
                 .collect::<Vec<_>>();
             options.sort_by_cached_key(|row| row.label.to_lowercase());
-            let empty = options.is_empty() && !new;
-            let first = if new {
+            if emitter {
+                options.extend(
+                    kinds::GAME_SOUNDS
+                        .iter()
+                        .map(|(key, name)| Choice::new(*key, format!("{name} (in the game)"))),
+                );
+            }
+            let file = matches!(family, "atoll.rig" | "atoll.sound");
+            let empty = options.is_empty() && !new && !file;
+            if file && let Some(name) = picker::file_label(&value) {
+                options.push(Choice::new(
+                    value.as_str().unwrap_or_default(),
+                    format!("{name} (new)"),
+                ));
+            }
+            let first = if new && schema == "atoll.furniture" {
+                "Make the item for it".to_owned()
+            } else if new {
                 format!("A new {} with this name", kind_name(family))
             } else {
                 format!(
@@ -242,10 +270,11 @@ fn Asked(
             };
             options.insert(0, Choice::new("", first));
             rsx! {
-                Select { id, label, options, value:value.as_str().unwrap_or_default().to_owned(),
+                Select { id:id.clone(), label, options, value:value.as_str().or_else(||value["event"].as_str()).unwrap_or_default().to_owned(),
                     error:missing.filter(|_|!new),
                     hint:empty.then(||format!("There is no {} yet. Make one first.",kind_name(family))),
                     on_select:choose }
+                if file { picker::FromFile { id:"{id}-file",family,on_choose:choose } }
             }
         }
         Need::Place { .. } => {
@@ -315,7 +344,8 @@ fn prepare(
     }
     if let Some(file) = asset {
         match schema {
-            "atoll.rig" | "atoll.block" | "atoll.item" => payload["model"] = file.clone(),
+            "atoll.rig" | "atoll.item" => payload["model"] = file.clone(),
+            "atoll.block" => kinds::block::apply(&mut payload, file),
             "atoll.furniture" => payload["shape"]["model"] = file.clone(),
             "atoll.sound" => payload["variants"] = json!([{"source":{"kind":"file","asset":file}}]),
             "atoll.font" => {
@@ -635,7 +665,7 @@ pub(super) fn New(
                 }
                 if chosen != "copy" && chosen != "games" {
                     for (index,need) in needs.iter().enumerate() {
-                        Asked { key:"{schema}-{index}", need:*need, index, data:data.clone(), faces, draft:open.clone(), answers, tried:tried() }
+                        Asked { key:"{schema}-{index}", schema:schema.clone(), need:*need, index, data:data.clone(), faces, draft:open.clone(), answers, tried:tried() }
                     }
                 }
                 if let Some(message) = error() {

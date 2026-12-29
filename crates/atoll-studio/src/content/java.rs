@@ -31,7 +31,7 @@ pub(crate) fn bound(payload: &Value) -> Bound {
 }
 
 /// The name a pack gives a texture: `demo:textures/block/a.png` is `demo:block/a`.
-fn resource(path: &str) -> String {
+pub(crate) fn resource(path: &str) -> String {
     let (namespace, name) = path.split_once(':').unwrap_or(("minecraft", path));
     let name = name.strip_prefix("textures/").unwrap_or(name);
     format!("{namespace}:{}", name.strip_suffix(".png").unwrap_or(name))

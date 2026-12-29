@@ -237,6 +237,10 @@ fn Reward(page: Page) -> Element {
         .map(|row| summary(&form, row))
         .collect::<Vec<_>>();
     let current = selected().min(rows.len().saturating_sub(1));
+    let last_after_removal = rows.len().saturating_sub(2);
+    let follow = use_callback(move |next: Option<usize>| {
+        selected.set(next.unwrap_or_else(|| current.min(last_after_removal)));
+    });
     let row = {
         let names = names.clone();
         let rows = rows.to_vec();
@@ -279,7 +283,7 @@ fn Reward(page: Page) -> Element {
             if rows.is_empty() {
                 p {"Add at least one thing to save this reward."}
             } else if writable {
-                Rows {form:form.clone(),path:"/grants",names,row,selected}
+                Rows {form:form.clone(),path:"/grants",names,row,follow:(current,follow)}
             } else {
                 for i in 0..rows.len() { {row.call(i)} }
             }

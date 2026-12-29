@@ -4,7 +4,10 @@
 //!
 //! See `docs/development/content-editors.md` for what a new editor has to do.
 
+pub(in crate::kraken) mod block;
+mod emitter;
 mod font;
+mod furniture;
 mod game;
 mod grid;
 pub(super) mod hologram;
@@ -14,13 +17,20 @@ mod joining;
 mod kit;
 pub(in crate::kraken) mod menu;
 mod message;
+mod mob;
 mod network;
 pub(super) mod npc;
 mod players;
 mod reward;
+mod rig;
+mod scene;
 mod screen;
 mod sidebar;
+mod sound;
 mod stack;
+mod world;
+
+pub(in crate::kraken) use emitter::{GAME_SOUNDS, game_sound};
 
 use atoll_content::rich_text::Template;
 use dioxus::prelude::*;
@@ -77,19 +87,18 @@ pub(super) const KINDS: &[Kind] = &[
     game::KIND,
     joining::LISTING,
     joining::GREETING,
+    mob::KIND,
+    block::KIND,
+    sound::KIND,
+    emitter::KIND,
+    furniture::KIND,
+    rig::KIND,
+    scene::KIND,
 ];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
 #[cfg(test)]
 const WAITING: &[&str] = &[
-    // The world.
-    "atoll.block",
-    "atoll.furniture",
-    "atoll.rig",
-    "atoll.mob",
-    "atoll.sound",
-    "atoll.sound_emitter",
-    "atoll.scene",
     // Edited where they live, not here.
     "atoll.map",
 ];
@@ -114,7 +123,18 @@ pub(super) fn fitting(def: &Definition) -> Option<&'static Kind> {
 /// The start from a name, if this version of the type has all its fields.
 pub(in crate::kraken) fn start_for(schema: &Value, name: &str) -> Option<Value> {
     let known = &schema["json_schema"]["properties"];
-    start(schema["id"].as_str()?, name).filter(|payload| {
+    let family = schema["id"].as_str()?;
+    // The New dialog supplies the required choices after this step.
+    let seed = match family {
+        "atoll.mob" => Some(mob::start()),
+        "atoll.block" => Some(block::start(name)),
+        "atoll.sound" => Some(json!({"variants":[]})),
+        "atoll.sound_emitter" => Some(emitter::start()),
+        "atoll.furniture" => Some(furniture::start()),
+        "atoll.rig" => Some(json!({"model":null,"textures":{}})),
+        _ => start(family, name),
+    };
+    seed.filter(|payload| {
         payload
             .as_object()
             .is_some_and(|fields| fields.keys().all(|name| known.get(name).is_some()))
@@ -245,6 +265,7 @@ pub(in crate::kraken) fn start(schema: &str, name: &str) -> Option<Value> {
     let words = text(&title(name));
     Some(match schema {
         "atoll.item" => json!({"material":"minecraft:paper","display_name":[{"text":name}]}),
+        "atoll.scene" => scene::start(name),
         "atoll.menu" => json!({
             "locales":locales,
             "pages":[{"title":words,"rows":3,"background":null,"slots":[{

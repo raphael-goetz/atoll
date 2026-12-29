@@ -146,6 +146,9 @@ pub(in crate::kraken::editor) fn PlaceField(
     path: String,
     #[props(default = true)] facing: bool,
     #[props(default)] lift: f64,
+    /// A sound has no direction. Only a point source has a position.
+    #[props(default)]
+    sound: bool,
 ) -> Element {
     let cms = use_context::<Cms>();
     let mut body = form.body;
@@ -166,7 +169,13 @@ pub(in crate::kraken::editor) fn PlaceField(
         options.insert(0, Choice::new(&current, words));
     }
     let at_place = child(&path, "place");
-    let at_position = child(&path, "position");
+    let has_point = !sound || value["area"]["kind"] == "point";
+    let at_position = if sound {
+        format!("{path}/area/position")
+    } else {
+        child(&path, "position")
+    };
+    let position = at(&form, &at_position);
     let at_yaw = child(&path, "yaw");
     let at_world = child(&path, "world");
     let world_problem = problem(&form, &at_world);
@@ -175,6 +184,9 @@ pub(in crate::kraken::editor) fn PlaceField(
         .iter()
         .map(|(key, name)| Choice::new(*key, *name))
         .collect::<Vec<_>>();
+    if sound {
+        worlds[0] = Choice::new("", "Every world here");
+    }
     if !WORLDS.iter().any(|(key, _)| *key == dimension) {
         worlds.push(Choice::new(
             &dimension,
@@ -198,25 +210,27 @@ pub(in crate::kraken::editor) fn PlaceField(
                         body.write().set(&at_place,next);
                     }
                 } }
-            div { class:"ce-point", role:"group", aria_label:"Point in the world, in blocks",
-                for (axis,letter) in ["X","Y","Z"].into_iter().enumerate() {
-                    TextField { key:"{letter}", id:form.id(&format!("{at_position}/{axis}")), label:letter, kind:TextKind::Number,
-                        value:value["position"][axis].as_str().map_or_else(||value["position"][axis].to_string(),str::to_owned),
-                        on_edit:{
-                            let at = format!("{at_position}/{axis}");
-                            move |typed:String| {
-                                let value = typed.parse::<serde_json::Number>().map_or(Value::String(typed),Value::Number);
-                                body.write().set_row(&at,value);
-                            }
-                        } }
+            if has_point {
+                div { class:"ce-point", role:"group", aria_label:"Point in the world, in blocks",
+                    for (axis,letter) in ["X","Y","Z"].into_iter().enumerate() {
+                        TextField { key:"{letter}", id:form.id(&format!("{at_position}/{axis}")), label:letter, kind:TextKind::Number,
+                            value:position[axis].as_str().map_or_else(||position[axis].to_string(),str::to_owned),
+                            on_edit:{
+                                let at = format!("{at_position}/{axis}");
+                                move |typed:String| {
+                                    let value = typed.parse::<serde_json::Number>().map_or(Value::String(typed),Value::Number);
+                                    body.write().set_row(&at,value);
+                                }
+                            } }
+                    }
+                }
+                if let Some(words) = problem(&form,&at_position) { p { class:"ui-field-error", "{words}" } }
+                if can_look {
+                    Button { id:"{id}-map", label:"Choose on the map", icon:Glyph::Map, size:ControlSize::Small, variant:ButtonVariant::Neutral,
+                        on_press:move |_| map.set(true) }
                 }
             }
-            if let Some(words) = problem(&form,&at_position) { p { class:"ui-field-error", "{words}" } }
-            if can_look {
-                Button { id:"{id}-map", label:"Choose on the map", icon:Glyph::Map, size:ControlSize::Small, variant:ButtonVariant::Neutral,
-                    on_press:move |_| map.set(true) }
-            }
-            if facing {
+            if facing && !sound {
                 Select { id:"{id}-direction", label:"Looks to the", value:direction.map_or_else(||"other".to_owned(),|i|i.to_string()),
                     options:DIRECTIONS.iter().enumerate().map(|(i,(name,_))|Choice::new(i.to_string(),*name))
                         .chain(direction.is_none().then(||Choice::new("other",format!("{yaw}°")))).collect::<Vec<_>>(),
@@ -229,22 +243,23 @@ pub(in crate::kraken::editor) fn PlaceField(
                     } }
             }
             details { class:"ui-disclosure", open:world_problem.is_some(),
-                summary { "World and exact direction" }
+                summary { if sound { "World" } else { "World and exact direction" } }
                 div { class:"kr-stack",
                     Select { id:form.id(&at_world), label:"World", value:dimension.clone(), options:worlds, error:world_problem.clone(),
                         on_select:move |choice:String| body.write().set(&at_world,if choice.is_empty() { Value::Null } else { Value::String(choice) }) }
-                    TextField { id:form.id(&at_yaw), label:"Direction", unit:"degrees", kind:TextKind::Number,
+                    if !sound { TextField { id:form.id(&at_yaw), label:"Direction", unit:"degrees", kind:TextKind::Number,
                         hint:"0 is south, 90 is west, 180 is north, -90 is east.",
                         value:value["yaw"].as_str().map_or_else(||yaw.to_string(),str::to_owned),
                         on_edit:move |typed:String| {
                             let value = typed.parse::<serde_json::Number>().map_or(Value::String(typed),Value::Number);
                             body.write().set(&at_yaw,value);
                         } }
+                    }
                 }
             }
         }
-        if map() {
-            Modal { id:"{id}-choose", title:"Click where it stands", kind:ModalKind::Explanation, on_dismiss:move |_|map.set(false),
+        if map() && has_point {
+            Modal { id:"{id}-choose", title:if sound {"Click where it plays"} else {"Click where it stands"}, kind:ModalKind::Explanation, on_dismiss:move |_|map.set(false),
                 Picking { place:value["place"].clone(), dimension, on_pick:move |[x,y,z]:[i32;3]| {
                     // Stand in the middle, on top of the block.
                     let spot = json!([f64::from(x)+0.5,f64::from(y)+1.+lift,f64::from(z)+0.5]);
@@ -256,13 +271,64 @@ pub(in crate::kraken::editor) fn PlaceField(
     }
 }
 
+/// A template pins a particular map revision. A map placement follows
+/// the same branch as the picker.
+async fn resolve(
+    cms: Cms,
+    server: super::Server,
+) -> Result<(String, Option<String>), atoll_types::ApiError> {
+    let found=(cms.session.client)().read::<Value>(
+        "map.template.resolve",
+        &json!({"network_id":cms.network,"template_id":server.template,"revision":server.revision}),
+    ).await?.output;
+    Ok((
+        super::super::text(&found["map"]),
+        found["revision"].as_str().map(str::to_owned),
+    ))
+}
+
+#[component]
+pub(in crate::kraken::editor) fn Overhead(place: Value) -> Element {
+    let cms = use_context::<Cms>();
+    let world = use_context::<Atlas>().read();
+    let server = world
+        .servers
+        .into_iter()
+        .find(|row| place["template"] == row.template.as_str());
+    let may_resolve = cms
+        .session
+        .catalog
+        .read()
+        .iter()
+        .any(|op| op.name == "map.template.resolve");
+    let pinned = use_resource(use_reactive!(|server, may_resolve| async move {
+        let server = server.filter(|_| may_resolve)?;
+        let (map, revision) = resolve(cms, server).await.ok()?;
+        Some((map, revision?))
+    }));
+    let target = if let Some(map) = place["map"].as_str() {
+        world
+            .revisions
+            .get(map)
+            .map(|rev| (map.to_owned(), rev.clone()))
+    } else if pinned.state().cloned() == UseResourceState::Ready {
+        pinned().flatten()
+    } else {
+        None
+    };
+    rsx! {
+        if let Some((map,revision))=target {
+            crate::map_picture::MapPicture { map,revision,overhead:true }
+        }
+    }
+}
+
 /// Find the map behind the place, then show it.
 #[component]
 fn Picking(place: Value, dimension: String, on_pick: EventHandler<[i32; 3]>) -> Element {
     let cms = use_context::<Cms>();
     let atlas = use_context::<Atlas>();
     let target = use_resource(use_reactive!(|place| async move {
-        let client = (cms.session.client)();
         if place["kind"] == "map" {
             return Ok((super::super::text(&place["map"]), None));
         }
@@ -273,17 +339,7 @@ fn Picking(place: Value, dimension: String, on_pick: EventHandler<[i32; 3]>) -> 
             .find(|server| place["template"] == server.template.as_str())
             .cloned()
             .unwrap_or_default();
-        let found = client
-            .read::<Value>(
-                "map.template.resolve",
-                &json!({"network_id":cms.network,"template_id":server.template,"revision":server.revision}),
-            )
-            .await?
-            .output;
-        Ok::<_, atoll_types::ApiError>((
-            super::super::text(&found["map"]),
-            found["revision"].as_str().map(str::to_owned),
-        ))
+        resolve(cms, server).await
     }));
     match target.read().as_ref() {
         None => rsx! { p { role:"status", "Looking for the map…" } },
@@ -318,7 +374,7 @@ mod tests {
                 },
             ],
             maps: vec![Choice::new("map_1", "Sky Steps")],
-            settings: Vec::new(),
+            ..Default::default()
         }
     }
 

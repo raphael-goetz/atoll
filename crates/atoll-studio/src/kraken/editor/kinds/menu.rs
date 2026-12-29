@@ -227,6 +227,12 @@ fn Menu(page: Page) -> Element {
     let cursor = grid::use_cursor(None);
     let total = payload["pages"].as_array().map_or(0, Vec::len);
     let p = which().min(total.saturating_sub(1));
+    let follow = use_callback(move |next: Option<usize>| {
+        if next.is_none() {
+            cursor.select(None);
+        }
+        which.set(next.unwrap_or_else(|| p.min(total.saturating_sub(2))));
+    });
     let page = &payload["pages"][p];
     let path = format!("/pages/{p}");
     let title_path = format!("{path}/title");
@@ -356,7 +362,7 @@ fn Menu(page: Page) -> Element {
                 if total>0 { Background { key:"{p}",form:form.clone(),path:background } }
                 if total>1 && writable {
                     Group { title:"Page order",
-                        Rows {form:form.clone(),path:"/pages",names,row,least:1,selected:which}
+                        Rows {form:form.clone(),path:"/pages",names,row,least:1,follow:(p,follow)}
                     }
                 }
                 Languages { form:form.clone() }

@@ -606,9 +606,8 @@ impl Editing {
                     // Validate the next edit against them without a reload.
                     Some((references::SETTINGS, network, "Network settings"))
                 }
-                settle::Made::Entry { wish, id } => {
-                    settle::wished_entry(wish).map(|(family, name)| (family, id, name))
-                }
+                settle::Made::Entry { wish, id } => settle::wished_entry(wish)
+                    .map(|(family, name)| (family, id, settle::label(family, name))),
             };
             if let Some((family, id, name)) = target {
                 let mut definition = self.definition.write();
@@ -1536,6 +1535,9 @@ fn Editor(doc: Document, history: bool) -> Element {
                 if editor.is_some() && family != "atoll.item" {
                     Fields { writable,
                         h3 { "Every field" }
+                        if family=="atoll.block" {
+                            p { "Carrier is the game block underneath this one. Keep it the same after publishing. Its collision and fallback must match." }
+                        }
                         Node { form:Form { raw:true, ..form.clone() }, node:definition.schema["json_schema"].clone(), path:"", label:"Fields", required:true }
                     }
                 }

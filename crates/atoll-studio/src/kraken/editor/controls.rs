@@ -51,6 +51,8 @@ pub(super) struct Server {
 pub(super) struct World {
     pub servers: Vec<Server>,
     pub maps: Vec<Choice>,
+    /// The same branch that the map picker opens.
+    pub revisions: BTreeMap<String, String>,
     /// ID, whether players have it now, and the routes with their servers.
     pub settings: Vec<(String, bool, Value)>,
 }
@@ -149,7 +151,18 @@ async fn load(cms: Cms, schema: &str, draft: String) -> Result<World, ApiError> 
             crate::control::list::<Value>(&client, "map.list", json!({"include_archived":false}))
                 .await?
                 .into_iter()
-                .filter_map(|map| Some(Choice::new(map["id"].as_str()?, map["name"].as_str()?)))
+                .filter_map(|map| {
+                    let id = map["id"].as_str()?;
+                    if let Some(branches) = map["branches"].as_object()
+                        && let Some(head) = branches
+                            .get("main")
+                            .or_else(|| branches.values().next())
+                            .and_then(Value::as_str)
+                    {
+                        world.revisions.insert(id.to_owned(), head.to_owned());
+                    }
+                    Some(Choice::new(id, map["name"].as_str()?))
+                })
                 .collect();
         world.maps.sort_by(|a, b| a.label.cmp(&b.label));
     }

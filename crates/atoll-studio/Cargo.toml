@@ -36,6 +36,8 @@ futures-channel.workspace = true
 # `crypto.getRandomValues`. Without this the crate does not compile for WASM.
 getrandom = { workspace = true, features = ["wasm_js"] }
 web-sys = { workspace = true, features = [
+    "AudioBuffer", "AudioBufferSourceNode", "AudioContext", "AudioDestinationNode", "AudioNode",
+    "AudioParam", "AudioScheduledSourceNode", "BaseAudioContext", "GainNode", "OfflineAudioContext",
     "Window", "Performance", "Location", "BroadcastChannel", "Document", "Element", "HtmlDocument",
     "AbortController", "AbortSignal", "HtmlCanvasElement", "HtmlElement", "Storage",
     "Window", "Location", "BroadcastChannel", "Document", "Element", "HtmlDocument",
