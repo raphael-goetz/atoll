@@ -1,0 +1,225 @@
+//! Moving destinations. Each swimmer keeps its own place as the school changes shape.
+
+use super::{Point, View};
+use atoll_tide::ease::{lerp, smooth, span};
+use std::f32::consts::TAU;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Target {
+    pub p: Point,
+    pub depth: f32,
+}
+
+impl Target {
+    fn mix(self, other: Self, amount: f32) -> Self {
+        Self {
+            p: self.p + (other.p - self.p) * amount,
+            depth: lerp(self.depth, other.depth, amount),
+        }
+    }
+}
+
+// Arc-length landmarks along the hooked stroke, in fractions of a digit.
+fn two(u: f32) -> Point {
+    const STROKE: [(f32, f32, f32); 11] = [
+        (0.0, -0.49, -0.24),
+        (0.09, -0.43, -0.4),
+        (0.18, -0.21, -0.49),
+        (0.26, 0.17, -0.49),
+        (0.34, 0.42, -0.42),
+        (0.43, 0.49, -0.26),
+        (0.51, 0.40, -0.12),
+        (0.66, -0.16, 0.16),
+        (0.74, -0.41, 0.32),
+        (0.81, -0.49, 0.49),
+        (1.0, 0.5, 0.49),
+    ];
+    let i = STROKE
+        .partition_point(|k| k.0 < u)
+        .clamp(1, STROKE.len() - 1);
+    let (a, x, y) = STROKE[i - 1];
+    let (b, xx, yy) = STROKE[i];
+    let t = span(u, a, b);
+    Point::new(lerp(x, xx, t), lerp(y, yy, t))
+}
+
+fn hundreds(view: &View, i: usize) -> Point {
+    // Two interleaved lanes per glyph. The leading 2 gets one extra pair.
+    let (digit, n, count) = match i {
+        0..68 => (-1.0, i, 68),
+        68..134 => (0.0, i - 68, 66),
+        _ => (1.0, i - 134, 66),
+    };
+    let lane = if n % 2 == 0 { -1.0 } else { 1.0 };
+    let u = (n as f32 + 0.14 * lane) / count as f32;
+    let width = (view.size.x * 0.219).min(view.size.y * 0.51);
+    let height = (width * 1.53).min(view.size.y * 0.71);
+    let thickness = (width * 0.052).clamp(2.0, 5.0);
+    let offset = if digit < 0.0 {
+        let p = two(u);
+        let d = two(u + 0.01) - two(u - 0.01);
+        let normal = Point::new(-d.y * height, d.x * width);
+        Point::new(p.x * width, p.y * height)
+            + normal * (lane * thickness / normal.length().max(0.01))
+    } else {
+        let (s, c) = (TAU * u).sin_cos();
+        Point::new(
+            s * (1.0 + 0.21 * c * c) * (width * 0.49 + lane * thickness),
+            -c * (1.0 + 0.21 * s * s) * (height * 0.49 + lane * thickness),
+        )
+    };
+    view.center + offset + Point::new(digit * width * 1.5, 0.0)
+}
+
+fn single(view: &View, i: usize) -> Point {
+    // Sloping flag, stem, foot. Stagger the rows so that the inner swimmers
+    // are still visible between the ones nearer the eye.
+    let (x, y) = match i {
+        0..40 => {
+            let f = (i / 4) as f32 / 10.0;
+            (-0.45 + f * 0.41, -0.26 - 0.21 * f + 0.048 * (i % 4) as f32)
+        }
+        40..150 => {
+            let n = i - 40;
+            (
+                (n % 5) as f32 * 0.065 - 0.045,
+                -0.48 + (n / 5) as f32 * 0.038,
+            )
+        }
+        _ => {
+            let n = i - 150;
+            ((n / 5) as f32 * 0.097 - 0.40, 0.35 + (n % 5) as f32 * 0.035)
+        }
+    };
+    let h = (view.size.y * 0.78).min(view.size.x * 0.82).min(176.0);
+    view.center + Point::new(x * h * 0.78, y * h)
+}
+
+// The near side of a folded loop sweeps diagonally up through the light.
+// The school turns at the ends and the returning swimmers sink into blue.
+fn current(view: &View, i: usize) -> Target {
+    const LOOP: [(f32, f32, f32); 14] = [
+        (-0.44, 0.16, 0.38),
+        (-0.33, 0.04, 0.66),
+        (-0.14, -0.01, 0.91),
+        (0.06, -0.06, 1.0),
+        (0.27, -0.14, 0.86),
+        (0.42, -0.24, 0.62),
+        (0.46, -0.38, 0.42),
+        (0.33, -0.46, 0.25),
+        (0.14, -0.39, 0.10),
+        (0.00, -0.13, 0.01),
+        (-0.08, 0.21, 0.08),
+        (-0.06, 0.46, 0.15),
+        (-0.28, 0.38, 0.18),
+        (-0.43, 0.28, 0.26),
+    ];
+    let lane = (i % 5) as f32 - 2.0;
+    let u = (i as f32 / 200.0 + view.t * (0.036 + lane * 0.0007)).fract();
+    let (x, y, depth) = follow(&LOOP, u);
+    let spread = lane * (1.9 + depth * view.size.y.min(180.0) * 0.03);
+    let drift = (view.t * 0.77 + u * TAU * 2.0).sin();
+    Target {
+        p: view.center
+            + Point::new(
+                x * view.size.x + spread * 0.42,
+                y * view.size.y + spread + drift * 3.0,
+            ),
+        depth,
+    }
+}
+
+// Closed Catmull-Rom curves keep the tangent continuous through the seam.
+fn follow(path: &[(f32, f32, f32)], phase: f32) -> (f32, f32, f32) {
+    let u = phase * path.len() as f32;
+    let k = u as usize % path.len();
+    let t = u.fract();
+    let a = path[(k + path.len() - 1) % path.len()];
+    let b = path[k];
+    let c = path[(k + 1) % path.len()];
+    let d = path[(k + 2) % path.len()];
+    let curve = |a: f32, b: f32, c: f32, d: f32| {
+        let start = (c - a) * 0.5;
+        let end = (d - b) * 0.5;
+        b + t
+            * (start + t * (3.0 * (c - b) - 2.0 * start - end + t * (2.0 * (b - c) + start + end)))
+    };
+    let x = curve(a.0, b.0, c.0, d.0);
+    let y = curve(a.1, b.1, c.1, d.1);
+    let depth = curve(a.2, b.2, c.2, d.2);
+    (x, y, depth.clamp(0.0, 1.0))
+}
+
+fn spiral(view: &View, i: usize) -> Target {
+    // Spiral up from the lamp, then slip behind the near coils on the
+    // return. The lowest arc is tied to the sand even on a tall screen.
+    const COILS: [(f32, f32, f32); 20] = [
+        (0.00, 0.99, 0.70),
+        (0.21, 0.93, 0.90),
+        (0.28, 0.79, 0.67),
+        (0.13, 0.70, 0.33),
+        (-0.12, 0.69, 0.21),
+        (-0.30, 0.63, 0.37),
+        (-0.34, 0.52, 0.67),
+        (-0.15, 0.47, 0.92),
+        (0.12, 0.46, 0.97),
+        (0.34, 0.40, 0.80),
+        (0.40, 0.27, 0.60),
+        (0.30, 0.15, 0.41),
+        (0.11, 0.07, 0.26),
+        (-0.10, 0.02, 0.16),
+        (-0.28, 0.08, 0.21),
+        (-0.33, 0.20, 0.31),
+        (-0.19, 0.32, 0.24),
+        (-0.04, 0.46, 0.13),
+        (-0.10, 0.64, 0.11),
+        (-0.16, 0.86, 0.37),
+    ];
+    let split = view.compare;
+    let group = if i < 100 { -1.0 } else { 1.0 };
+    let lane = (i % 3) as f32 - 1.0;
+    let phase = (i as f32 / 100.0 + view.t * 0.042 + group * 0.0025).fract();
+    let (x, y, depth) = follow(&COILS, phase);
+    let width = view.size.x * (1.0 - 0.545 * split);
+    let offset = group * (view.center.x - view.pearl.x);
+    let top = view.center.y - view.size.y * 0.38;
+    let bottom = view.pearl.y - lerp(2.0, 60.0, split);
+    let spread = lane * (2.5 + depth * 3.0);
+    Target {
+        p: Point::new(
+            view.center.x + offset + width * x + spread * 0.8,
+            lerp(top, bottom, y) + spread,
+        ),
+        depth,
+    }
+}
+
+pub(super) fn goal(view: &View, i: usize) -> Target {
+    let id = i as f32;
+    let phase = id * 2.39996;
+    let t = view.t;
+    let stagger = 0.016 * (0.5 + 0.5 * phase.sin());
+    let at = view.at;
+    let write = smooth(span(at, 0.093 + stagger, 0.162 + stagger));
+    let gather = smooth(span(at, 0.30 + stagger, 0.40 + stagger));
+    let release = smooth(span(at, 0.54 + stagger, 0.59 + stagger));
+    let jitter = Point::new((phase + t * 1.7).cos(), (phase * 1.3 + t * 2.0).sin());
+    let mut aim = if release >= 1.0 {
+        spiral(view, i)
+    } else {
+        let shape = Target {
+            p: hundreds(view, i),
+            depth: 0.79 + 0.19 * (phase * 1.31).sin(),
+        };
+        let one = Target {
+            p: single(view, i),
+            depth: 0.68 + 0.23 * (phase * 1.31).sin(),
+        };
+        let digits = shape.mix(one, gather);
+        current(view, i)
+            .mix(digits, write)
+            .mix(spiral(view, i), release)
+    };
+    aim.p = aim.p + jitter * (1.3 + 1.6 * (1.0 - write + release));
+    aim
+}
