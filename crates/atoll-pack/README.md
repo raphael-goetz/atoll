@@ -73,8 +73,11 @@ Use the previous manifest's `allocations` for the same target. The compiler
 keeps selectors reserved across renames and deletions. The manifest's
 `item_carriers` maps active item IDs to vanilla materials. The private
 registry stores the compiled `item_patches` alongside the source and retained
-selectors. Compiler revision 5 verifies these bindings on load. Rebuild older
-releases with their retained allocations before using the item registry.
+selectors. Compiler revisions 5 and 6 verify these bindings on load. Rebuild
+earlier releases with their retained allocations before using the item registry.
+Revision 6 selects atlas sprites after resolving inherited model textures.
+Upgrade pack hosts before staging revision 6 builds. They can still load
+revision 5 builds after the upgrade.
 
 An item can reference a Java model or a Blockbench project. The compiler
 flattens visible, unrotated groups into one static model at rest. It preserves
