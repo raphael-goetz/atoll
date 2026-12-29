@@ -62,7 +62,7 @@ const RETIRED: &str = "discord.accounts discord.codes discord.links discord.play
 // sites. Counts include opening for creation and writing separately. An extra
 // write in a previously reviewed function also needs classification.
 const WRITERS: &[(&str, usize, &str)] = &[
-    ("atoll/src/backup.rs", 2, "backup key"),
+    ("atoll/src/backup.rs", 1, "backup key"),
     ("atoll/src/games/mod.rs", 2, "isolated trial"),
     ("atoll/src/games/project.rs", 1, "guest starter"),
     ("atoll/src/session.rs", 3, "local login"),
