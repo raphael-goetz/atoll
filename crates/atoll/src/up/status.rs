@@ -198,8 +198,8 @@ impl Status {
             }
             let mut ports = self.doors.java.port().to_string();
             let mut name = "port";
-            if let Some(packs) = self.doors.packs {
-                ports += &format!(" and {}", packs.port());
+            if let Some(port) = self.friends.pack_port {
+                ports += &format!(" and {port}");
                 name = "ports";
             }
             text += &format!(
@@ -300,16 +300,17 @@ mod tests {
             .arg(clap::arg!(--json))
             .try_get_matches_from(["up"].iter().chain(line))
             .unwrap();
+        let doors = Doors::from_args(&args).unwrap();
         let friends = Friends {
             home: || vec!["192.168.1.20".parse().unwrap()],
-            pack_port: None,
+            pack_port: doors.pack_port(&args),
             open: String::new(),
             close: String::new(),
         };
         let mut status = Status::new(
             &args,
             "127.0.0.1:8080".parse().unwrap(),
-            Doors::from_args(&args).unwrap(),
+            doors,
             Arc::new(friends),
         )
         .unwrap();
@@ -354,6 +355,22 @@ mod tests {
             Some("owner"),
         );
         assert!(elsewhere.contains("TCP port 25565 to this"), "{elsewhere}");
+    }
+
+    #[test]
+    fn router_advice_omits_a_loopback_pack_listener() {
+        let message = text(
+            &[
+                "--friends",
+                "--pack-base-url",
+                "https://packs.example.org",
+                "--listen-packs",
+                "127.0.0.1:8082",
+            ],
+            Some("owner"),
+        );
+        assert!(message.contains("TCP port 25565 to this"));
+        assert!(!message.contains("8082"));
     }
 
     #[test]
