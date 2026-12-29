@@ -1165,6 +1165,11 @@ mod tests {
             &mut files,
         )?;
         let index = std::str::from_utf8(files.get("licenses/README.md")?)?;
+        let artwork =
+            std::str::from_utf8(files.get("licenses/notices/pumpkin-artwork/README.md")?)?;
+        for image in ["default_icon.png", "icon.ico", "pumpkin-chunk-loading.webp"] {
+            assert!(artwork.contains(image), "missing attribution for {image}");
+        }
         for (name, users) in [
             ("wgpu", vec!["atoll-studio".to_owned()]),
             (
