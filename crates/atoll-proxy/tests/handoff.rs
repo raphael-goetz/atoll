@@ -855,6 +855,58 @@ async fn a_join_that_takes_too_long_ends_with_a_reason() -> Result {
 }
 
 #[tokio::test]
+async fn broken_first_lobby_opener_falls_back_to_limbo() -> Result {
+    timeout(DEADLINE, async {
+        let local = (Ipv4Addr::LOCALHOST, 0);
+        let listener = TcpListener::bind(local).await?;
+        let address = listener.local_addr()?;
+        let source = TcpListener::bind(local).await?;
+        let backend = Backend::ready("source", 1, source.local_addr()?, 1);
+        let proxy = Proxy::new(
+            ProxyConfig {
+                listen: address,
+                online_mode: false,
+                compression_threshold: -1,
+                ..Default::default()
+            },
+            format!("{:032x}", rand::random::<u128>()),
+            Arc::new(atoll_proxy::StaticDirectory::new(vec![backend])?),
+            Arc::new(MojangVerifier::new()?),
+        )
+        .await?;
+        let join = async {
+            let mut client = login(address).await?;
+            let mut old = Peer::backend(&source, 256).await?;
+            let mut first = edge::known_packs()?;
+            first.pop();
+            old.send(first).await?;
+            assert!(matches!(
+                decode_login(&client.receive().await?)?,
+                LoginPacket::Success { .. }
+            ));
+            client.send(actions::login_acknowledged()?).await?;
+            for packet in limbo::configuration()? {
+                assert!(
+                    client.receive().await? == *packet,
+                    "expected limbo configuration"
+                );
+            }
+            client.send(actions::finish_configuration()?).await?;
+            assert!(matches!(
+                decode_play(&client.receive().await?)?,
+                PlayPacket::Login { .. }
+            ));
+            Ok::<(), Box<dyn Error>>(())
+        };
+        tokio::select! {
+            result = proxy.serve(listener) => { result?; Err("proxy stopped".into()) },
+            result = join => result,
+        }
+    })
+    .await?
+}
+
+#[tokio::test]
 async fn malformed_configuration_opener_leaves_the_original_play_stream_intact() -> Result {
     timeout(DEADLINE, async {
         let mut network = Network::start().await?;
