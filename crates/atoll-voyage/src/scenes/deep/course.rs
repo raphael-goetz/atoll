@@ -251,7 +251,7 @@ pub(super) fn goal(view: &View, i: usize) -> Target {
     // legible while the last zero is still coming around the far bend.
     let pen = id / 200.0;
     let at = view.at;
-    let write = smooth(span(at - stagger - 0.045 * pen, 0.091, 0.128));
+    let write = smooth(span(at - stagger - 0.045 * pen, 0.074, 0.108));
     let gather = smooth(span(at - stagger - 0.01 * pen, 0.505, 0.546));
     let release = smooth(span(at - stagger - 0.011 * (1.0 - pen), 0.61, 0.649));
     let jitter = Point::new((phase + t * 1.7).cos(), (phase * 1.3 + t * 2.0).sin());
