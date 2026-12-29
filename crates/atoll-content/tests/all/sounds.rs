@@ -687,6 +687,23 @@ fn everywhere(sound: usize) -> Value {
 }
 
 #[test]
+fn adjacent_sound_regions_do_not_share_a_boundary_chunk() {
+    for edge in [-16.0, 0.0, 16.0] {
+        let right = region(BELL, "ambient", edge, edge + 16.0);
+        let mut emitters = vec![right; MAX_SOUNDS_PER_CHUNK];
+        emitters.push(region(BELL, "ambient", edge - 16.0, edge));
+        SoundRegistry::compile(&content(emitters.clone()), &recordings()).unwrap();
+
+        // A fraction of a block across the boundary really does overlap.
+        emitters[MAX_SOUNDS_PER_CHUNK]["area"]["max"][0] = json!(edge + 0.5);
+        assert!(matches!(
+            SoundRegistry::compile(&content(emitters), &recordings()),
+            Err(SoundError::Crowded { .. })
+        ));
+    }
+}
+
+#[test]
 fn a_crowded_chunk_is_refused_with_its_place_and_count() {
     let compile = |emitters| SoundRegistry::compile(&content(emitters), &recordings());
     // Ten in the whole map, ten in a biome and twelve in chunks 4 to 5.
@@ -705,14 +722,14 @@ fn a_crowded_chunk_is_refused_with_its_place_and_count() {
         error,
         SoundError::Crowded {
             place: map("harbor"),
-            chunk: "chunk 5, 1".into(),
+            chunk: "chunk 5, 0".into(),
             count: 33,
             limit: MAX_SOUNDS_PER_CHUNK,
         }
     );
     assert_eq!(
         error.to_string(),
-        "33 placed sounds reach chunk 5, 1 of map harbor. The limit is 32"
+        "33 placed sounds reach chunk 5, 0 of map harbor. The limit is 32"
     );
     // Another place or a distant chunk does not count.
     emitters.pop();
@@ -729,8 +746,8 @@ fn a_crowded_chunk_is_refused_with_its_place_and_count() {
 fn the_total_area_of_a_release_is_bounded() {
     // 65 by 65 chunks each, far enough apart not to overlap.
     let large = |n: u32| {
-        let x = 2048 * n;
-        json!({"sound":id(TRACK),"area":{"kind":"region","min":[x,0,0],"max":[x + 1024,1,1024]}})
+        let x = 2048 * n + 1;
+        json!({"sound":id(TRACK),"area":{"kind":"region","min":[x,0,1],"max":[x + 1024,1,1025]}})
     };
     let compile = |n| SoundRegistry::compile(&content((0..n).map(large).collect()), &recordings());
     compile(31).unwrap();

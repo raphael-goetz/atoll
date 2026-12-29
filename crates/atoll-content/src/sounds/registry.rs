@@ -121,7 +121,8 @@ fn cells(area: &SoundArea) -> Option<([i32; 2], [i32; 2])> {
             let r = f64::from(*radius);
             (position.map(|v| v - r), position.map(|v| v + r))
         }
-        SoundArea::Region { min, max } => (*min, *max),
+        // The last block touched by a half-open region ends at ceil(max).
+        SoundArea::Region { min, max } => (*min, max.map(|v| v.ceil() - 1.0)),
         SoundArea::Biome { .. } | SoundArea::Everywhere {} => return None,
     };
     Some((
