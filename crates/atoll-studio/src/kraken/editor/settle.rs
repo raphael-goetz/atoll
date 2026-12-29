@@ -275,7 +275,7 @@ async fn route(cms: Cms, record: &mut Record, group: String) -> Result<Made, Api
         cms,
         record,
         SETTINGS,
-        "network",
+        Name::Plain("network"),
         json!({"routes":{(route.clone()):group}}),
     )
     .await?;
@@ -291,9 +291,12 @@ async fn entry(cms: Cms, record: &mut Record, wish: String) -> Result<Made, ApiE
         .ok_or_else(|| ApiError::new(ErrorCode::InvalidInput, "Choose an item again."))?;
     let mut payload = kinds::start(family, name)
         .ok_or_else(|| ApiError::new(ErrorCode::InvalidInput, "Make this in Content first."))?;
-    if let Some((material, _)) = icon_parts(&wish) {
+    let name = if let Some((material, _)) = icon_parts(&wish) {
         payload["material"] = json!(format!("minecraft:{material}"));
-    }
+        Name::Icon(name)
+    } else {
+        Name::Plain(name)
+    };
     // An item's display name is literal, even if it looks like a wish.
     if family != "atoll.item" {
         while let Some(made) = Box::pin(next(cms, record, &payload)).await? {
@@ -304,11 +307,85 @@ async fn entry(cms: Cms, record: &mut Record, wish: String) -> Result<Made, ApiE
     Ok(Made::Entry { wish, id })
 }
 
+#[derive(Clone, Copy)]
+enum Name<'a> {
+    Plain(&'a str),
+    Icon(&'a str),
+}
+
+impl Name<'_> {
+    fn key(self, parent: &str) -> String {
+        match self {
+            Self::Plain(name) => super::entry_key(name),
+            Self::Icon(name) => {
+                // A compass for a second menu must never open the first.
+                let key = super::entry_key(name);
+                let leaf = key.split_once(':').map_or(key.as_str(), |(_, leaf)| leaf);
+                let scoped = format!("{parent}/icons/{leaf}");
+                if scoped.len() <= 250 {
+                    scoped
+                } else {
+                    format!(
+                        "studio:icon_{}",
+                        &blake3::hash(scoped.as_bytes()).to_hex()[..24]
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn pending_icon<'a>(changes: &'a [Value], key: &str, version: u64) -> Option<&'a str> {
+    changes.iter().find_map(|row| {
+        let after = &row["after"];
+        if row["before"].is_null()
+            && after["key"] == key
+            && after["schema"] == "atoll.item"
+            && after["schema_version"] == version
+            && after["tombstone"] == false
+        {
+            row["id"].as_str()
+        } else {
+            None
+        }
+    })
+}
+
+fn same_icon(saved: &Value, key: &str, payload: &Value) -> bool {
+    saved["key"] == key && saved["parent"].is_null() && &saved["payload"] == payload
+}
+
+/// A lost response or a reload can leave a completed child in this draft.
+/// Only recover a new icon whose full payload still matches. Never reuse
+/// a published item or silently replace someone's edits.
+async fn recover_icon(
+    cms: Cms,
+    record: &mut Record,
+    key: &str,
+    version: u64,
+    payload: &Value,
+) -> Result<Option<String>, ApiError> {
+    let changes = cms
+        .pages("draft.diff", json!({"draft_id":record.draft}))
+        .await?;
+    let Some(id) = pending_icon(&changes, key, version) else {
+        return Ok(None);
+    };
+    let saved = cms
+        .read("draft.entry", json!({"draft_id":record.draft,"id":id}))
+        .await?;
+    if same_icon(&saved, key, payload) {
+        record.changes = changes.len();
+        return Ok(Some(id.to_owned()));
+    }
+    Ok(None)
+}
+
 async fn add(
     cms: Cms,
     record: &mut Record,
     family: &str,
-    name: &str,
+    name: Name<'_>,
     payload: Value,
 ) -> Result<String, ApiError> {
     let version = cms
@@ -336,7 +413,14 @@ async fn add(
             }
             Err(error)
                 if error.code == ErrorCode::Conflict
-                    && error.message.to_lowercase().contains("key") => {}
+                    && error.message.to_lowercase().contains("key") =>
+            {
+                if matches!(name, Name::Icon(_))
+                    && let Some(id) = recover_icon(cms, record, &key, version, &payload).await?
+                {
+                    return Ok(id);
+                }
+            }
             Err(error) => return Err(error),
         }
     }
@@ -346,8 +430,8 @@ async fn add(
     ))
 }
 
-fn candidate_keys(name: &str, reserved: &str) -> impl Iterator<Item = String> + use<> {
-    let base = super::entry_key(name);
+fn candidate_keys(name: Name<'_>, reserved: &str) -> impl Iterator<Item = String> + use<> {
+    let base = name.key(reserved);
     let reserved = reserved.to_owned();
     (1..=31)
         .map(move |n| {
@@ -366,14 +450,38 @@ mod tests {
 
     #[test]
     fn the_first_item_cannot_take_the_key_of_its_menu_or_kit() {
-        let keys = candidate_keys("Games", "studio:games")
+        let keys = candidate_keys(Name::Plain("Games"), "studio:games")
             .take(2)
             .collect::<Vec<_>>();
         assert_eq!(keys, ["studio:games_2", "studio:games_3"]);
-        let keys = candidate_keys("Games", "studio:games_2")
+        let keys = candidate_keys(Name::Plain("Games"), "studio:games_2")
             .take(2)
             .collect::<Vec<_>>();
         assert_eq!(keys, ["studio:games", "studio:games_3"]);
+    }
+
+    #[test]
+    fn retry_recognises_only_a_new_icon_of_this_menu_and_version() {
+        let compass = Name::Icon("Game compass");
+        let key = compass.key("studio:games");
+        assert_eq!(key, "studio:games/icons/game_compass");
+        assert_ne!(key, compass.key("studio:more_games"));
+        let mut changes = [json!({"id":"compass","before":null,"after":{
+            "key":key,"schema":"atoll.item","schema_version":1,"tombstone":false
+        }})];
+        assert_eq!(pending_icon(&changes, &key, 1), Some("compass"));
+        assert_eq!(pending_icon(&changes, &key, 2), None);
+        assert_eq!(
+            pending_icon(&changes, "studio:more_games/icons/game_compass", 1),
+            None
+        );
+        changes[0]["before"] = json!({"revision":1});
+        assert_eq!(pending_icon(&changes, &key, 1), None);
+        let payload = json!({"material":"minecraft:compass"});
+        let mut saved = json!({"key":key,"parent":null,"payload":payload});
+        assert!(same_icon(&saved, &key, &payload));
+        saved["payload"]["material"] = json!("minecraft:clock");
+        assert!(!same_icon(&saved, &key, &payload));
     }
 
     #[test]
