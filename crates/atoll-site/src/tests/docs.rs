@@ -115,8 +115,11 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
             .split_once("</article>")
             .unwrap()
             .0;
+        // The chat filter guide shows the literal replacement for a message.
+        // Require code markup for that example and check the remaining prose.
+        let prose = article.replace("<code>***</code>", "");
         assert!(
-            !article.contains("```") && !article.contains("](") && !article.contains("**"),
+            !article.contains("```") && !article.contains("](") && !prose.contains("**"),
             "{file}"
         );
         assert!(html.contains("Improve this page") && html.contains("class=\"doc-pager\""));
