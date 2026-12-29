@@ -443,6 +443,16 @@ pub fn inspect_by(
         if review.excluded_reviewers.contains(&requester.account) {
             return Err(independent());
         }
+        // Older versions could purge a shared case after its first verdict.
+        // With no case to claim there is no way to decide the other appeal.
+        // Keep the appeal flag so the issuer still cannot confirm the lift.
+        if let Some(sanction) = &review.original
+            && tx
+                .get(crate::cases::CASES, &(network, sanction.case_id))?
+                .is_none()
+        {
+            return Ok(review);
+        }
         return Err(ApiError::new(
             ErrorCode::Conflict,
             "To lift this sanction, decide the pending appeal",

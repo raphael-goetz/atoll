@@ -66,7 +66,13 @@ impl Net {
     }
 
     fn sanction(&self, subject: PlayerRef, kind: SanctionKind, case_id: CaseId) -> SanctionId {
-        self.scheduled(subject, kind, case_id, self.now)
+        self.scheduled(
+            subject,
+            kind,
+            case_id,
+            self.now,
+            Some(after(self.now, 30 * 24 * 3600)),
+        )
     }
 
     fn scheduled(
@@ -75,6 +81,7 @@ impl Net {
         kind: SanctionKind,
         case_id: CaseId,
         start: Timestamp,
+        expires_at: Option<Timestamp>,
     ) -> SanctionId {
         let issue = Issue {
             subject,
@@ -86,12 +93,12 @@ impl Net {
             scope: SanctionScope::Network,
             explanation: Explanation::plain("Restricted"),
             starts_at: start,
-            expires_at: Some(after(self.now, 30 * 24 * 3600)),
+            expires_at,
         };
         let confirmation = Confirmation {
             requester: self.issuer,
             reviewer: self.issuer,
-            permanent: false,
+            permanent: expires_at.is_none(),
         };
         self.store
             .write(|tx| {
@@ -387,7 +394,13 @@ fn standing_respects_the_start_boundary() {
     let net = Net::new();
     let p = PlayerRef::generate();
     let start = after(net.now, 60);
-    net.scheduled(p, SanctionKind::Ban, CaseId::generate(), start);
+    net.scheduled(
+        p,
+        SanctionKind::Ban,
+        CaseId::generate(),
+        start,
+        Some(after(start, 3600)),
+    );
     let active = |at| {
         net.store
             .read(|tx| Ok(appeals::standing(tx, net.network, p, at)?[0].active))
@@ -509,6 +522,54 @@ fn a_direct_lift_cannot_strand_an_appeal() {
     net.claim(id, r, net.now).unwrap();
     net.decide(a, r, r, Outcome::Lift, net.now).unwrap();
     assert!(net.allowed(p, Check::Login, net.now));
+}
+
+#[test]
+fn only_independent_staff_can_lift_a_contested_ban_after_its_case_was_purged() {
+    use atoll_store::{Table, WriteTransaction};
+    let net = Net::new();
+    let subject = PlayerRef::generate();
+    let case = CaseId::generate();
+    let id = net.scheduled(subject, SanctionKind::Ban, case, net.now, None);
+    net.file(subject, id, net.now).unwrap();
+    let table: Table<(NetworkId, CaseId), cases::Case> = Table::new("moderation.cases", 1);
+    net.store
+        .write(|tx| {
+            tx.delete(table, &(net.network, case), None)?;
+            Ok(())
+        })
+        .unwrap();
+    let revoke = atoll_types::sanctions::Revoke {
+        subject,
+        id,
+        expected_revision: net.revision(subject),
+        reason: "Reviewed".into(),
+    };
+    let lift = |requester, reviewer, permanent| {
+        let parties = Confirmation {
+            requester,
+            reviewer,
+            permanent,
+        };
+        net.store
+            .write(|tx| {
+                Ok(commit(
+                    tx,
+                    net.network,
+                    parties,
+                    Change::Revoke(&revoke),
+                    net.now,
+                )?)
+            })
+            .map_err(ApiError::from)
+    };
+    let r = net.reviewer;
+    assert_eq!(code(lift(net.issuer, r, true)), Some(ErrorCode::Forbidden));
+    assert_eq!(code(lift(r, net.issuer, true)), Some(ErrorCode::Forbidden));
+    assert_eq!(code(lift(r, r, false)), Some(ErrorCode::Forbidden));
+    assert!(!net.allowed(subject, Check::Login, net.now));
+    lift(r, r, true).unwrap();
+    assert!(net.allowed(subject, Check::Login, net.now));
 }
 
 #[test]
