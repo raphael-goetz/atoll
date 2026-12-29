@@ -295,17 +295,18 @@ async fn a_busy_host_leaves_no_hole_in_a_panel() {
     job.host.refuse(&reads);
     let mut dom = job.panel(&job.host.owner).await;
     interact(&mut dom, "profile-sanction", None);
-    let page = settle(&mut dom, "the whole panel", |html| {
+    // The names of the team come last, after everything about the player.
+    let left = || job.host.busy.lock().unwrap().clone();
+    let page = settle(&mut dom, "the whole panel after every read", |html| {
         html.contains(">Mute for 10 minutes<")
             && html.contains("First seen")
             && html.contains("profile-visits")
+            && left().is_empty()
     })
     .await;
     for hole in ["Try again", "Try loading", "Couldn’t"] {
         assert!(!page.contains(hole), "{hole}");
     }
-    let left = job.host.busy.lock().unwrap().clone();
-    assert!(left.is_empty(), "never asked for {left:?}");
     job.host.server.abort();
 }
 

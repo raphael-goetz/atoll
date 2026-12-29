@@ -622,7 +622,7 @@ async fn the_owner_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
         .with_root_context(admin.clone());
     dom.rebuild_in_place();
     let start = settle(&mut dom, "Tern setup", |html| {
-        html.contains("tern-settings-start")
+        ready(html, "tern-settings-start")
     })
     .await;
     assert!(!start.contains("tern-settings-model") && !start.contains("Provider and budget"));
@@ -647,7 +647,7 @@ async fn the_owner_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
         .with_root_context(owner.clone());
     dom.rebuild_in_place();
     settle(&mut dom, "Tern setup", |html| {
-        html.contains("tern-settings-start")
+        ready(html, "tern-settings-start")
     })
     .await;
     interact(&mut dom, "tern-settings-start", None);

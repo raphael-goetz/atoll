@@ -279,12 +279,11 @@ async fn the_only_machine_is_a_panel_of_servers_and_keeps_viewers_read_only() {
     assert_eq!(saved.select(selected.as_deref()), Destination::Missing);
     let button = format!("machine-limits-{}", machine.id);
     let more = format!("machine-more-{}-trigger", machine.id);
-    let shown = settle(&mut dom, "the machine controls", |html| {
-        html.contains(&button) && html.contains(&more)
+    let shown = settle(&mut dom, "the machine beside its servers", |html| {
+        html.contains(&button) && html.contains(&more) && html.contains("harbor")
     })
     .await;
     assert!(!shown.contains("Network limits") && !shown.contains("Atoll can reserve up to"));
-    assert!(shown.contains("harbor"));
     assert!(!shown.contains("Change ports") && !shown.contains("Put no new servers here"));
     interact(&mut dom, &more, None);
     let menu = dioxus::ssr::render(&dom);
