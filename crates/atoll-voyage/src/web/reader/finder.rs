@@ -293,8 +293,20 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
         dismissed: Cell::new(true),
     });
     finder.close()?;
-    let (focus, window) = (finder.clone(), window.clone());
-    listen(&input, "focus", move || focus.focus(&window))?;
+    for event in ["focus", "click"] {
+        let (search, window) = (finder.clone(), window.clone());
+        listen(&input, event, move || {
+            // Clicking a field that still has focus after Escape should
+            // reopen its results. Some activations send only a click.
+            if event == "click" {
+                search.input.focus()?;
+            }
+            if search.dismissed.get() {
+                search.focus(&window)?;
+            }
+            Ok(())
+        })?;
+    }
     let edit = finder.clone();
     listen(&input, "input", move || {
         edit.dismissed.set(false);
