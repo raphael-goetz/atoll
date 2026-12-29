@@ -243,32 +243,36 @@ pub(crate) fn undecided(
         .any(Appeal::pending))
 }
 
-/// The pending appeal recorded in a case timeline, if any.
+/// The most recently filed appeal still pending on this case, if any.
 pub fn pending(
     tx: &impl ReadTransaction,
     network: NetworkId,
     case: &Case,
 ) -> Result<Option<Appeal>, ApiError> {
-    let mut open = None;
-    for event in &case.timeline {
+    Ok(pending_all(tx, network, case)?.pop())
+}
+
+pub(crate) fn pending_all(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    case: &Case,
+) -> Result<Vec<Appeal>, ApiError> {
+    let mut closed = std::collections::BTreeSet::new();
+    let mut open = Vec::new();
+    for event in case.timeline.iter().rev() {
         match event.kind {
-            EventKind::AppealFiled { appeal, .. } => open = Some(appeal),
+            EventKind::AppealFiled { appeal, .. } if !closed.contains(&appeal) => {
+                open.push(get(tx, network, appeal)?);
+            }
             EventKind::AppealDecided { appeal, .. }
-            | EventKind::AppealSettledByErasure { appeal }
-                if open == Some(appeal) =>
-            {
-                open = None
+            | EventKind::AppealSettledByErasure { appeal } => {
+                closed.insert(appeal);
             }
             _ => {}
         }
     }
-    match open {
-        Some(id) => Ok(tx
-            .get(APPEALS, &(network, id))?
-            .map(|row| row.value)
-            .filter(Appeal::pending)),
-        None => Ok(None),
-    }
+    open.reverse();
+    Ok(open)
 }
 
 fn current(sanction: &Sanction) -> Option<Restriction> {
@@ -693,8 +697,10 @@ pub fn decide_by(
             outcome: input.outcome,
         },
     )?;
-    case.status = Status::Resolved;
-    cases::close(tx, network, &case)?;
+    if pending_all(tx, network, &case)?.is_empty() {
+        case.status = Status::Resolved;
+        cases::close(tx, network, &case)?;
+    }
     cases::save(tx, network, &case, Some(row.version), now)?;
     atoll_store::insights::record(
         tx,

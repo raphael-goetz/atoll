@@ -767,13 +767,17 @@ pub fn edit(
     if case.revision != expected_revision {
         return Err(conflict());
     }
-    let appeal = crate::appeals::pending(tx, network, &case)?;
+    let appeals = crate::appeals::pending_all(tx, network, &case)?;
     match change {
         Edit::Claim => {
-            if case.status != Status::Open {
+            // Older versions closed the case on the first verdict. Let a
+            // reviewer reclaim it if another appeal still needs a decision.
+            if case.status == Status::Claimed
+                || (case.status == Status::Resolved && appeals.is_empty())
+            {
                 return Err(conflict());
             }
-            independent(appeal.as_ref(), staff)?;
+            independent(&appeals, staff)?;
             case.status = Status::Claimed;
             case.assignee = Some(staff);
             push(&mut case, at, EventKind::Claimed { by: staff })?;
@@ -782,7 +786,7 @@ pub fn edit(
             if case.status != Status::Claimed || case.assignee != Some(from) {
                 return Err(conflict());
             }
-            independent(appeal.as_ref(), staff)?;
+            independent(&appeals, staff)?;
             hand_over(&mut case, staff, Some(staff), at)?;
         }
         Edit::Comment(text) => {
@@ -796,7 +800,7 @@ pub fn edit(
                     "Claim the case before resolving it",
                 ));
             }
-            if appeal.is_some() {
+            if !appeals.is_empty() {
                 return Err(ApiError::new(
                     ErrorCode::Conflict,
                     "Decide the pending appeal through moderation.appeal.decide",
@@ -827,8 +831,11 @@ pub fn edit(
 }
 
 // The issuer of an appealed sanction never handles its appeal.
-fn independent(appeal: Option<&crate::appeals::Appeal>, staff: AccountId) -> Result<(), ApiError> {
-    if appeal.is_some_and(|appeal| appeal.excluded.contains(&staff)) {
+fn independent(appeals: &[crate::appeals::Appeal], staff: AccountId) -> Result<(), ApiError> {
+    if appeals
+        .iter()
+        .any(|appeal| appeal.excluded.contains(&staff))
+    {
         return Err(crate::appeals::not_independent());
     }
     Ok(())
@@ -867,7 +874,7 @@ pub fn check_reassign(
         Some(staff) if case.status == Status::Claimed && case.assignee == Some(staff) => {
             Err(invalid("assignee: this account already handles the case"))
         }
-        Some(staff) => independent(crate::appeals::pending(tx, network, case)?.as_ref(), staff),
+        Some(staff) => independent(&crate::appeals::pending_all(tx, network, case)?, staff),
         None if case.status == Status::Open => Err(invalid(
             "assignee: nobody handles this case, so it cannot be released",
         )),

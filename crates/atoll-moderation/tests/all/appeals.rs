@@ -501,6 +501,53 @@ fn an_issuer_claim_is_released_when_the_appeal_reopens_a_case() {
 }
 
 #[test]
+fn the_last_pending_appeal_closes_the_case() {
+    let mut net = Net::new();
+    let p = PlayerRef::generate();
+    let id = CaseId::generate();
+    let file = |net: &Net| {
+        let s = net.sanction(p, SanctionKind::Ban, id);
+        net.file(p, s, net.now).unwrap()
+    };
+    let a = file(&net);
+    std::mem::swap(&mut net.issuer, &mut net.other);
+    let b = file(&net);
+    assert_eq!(
+        code(net.claim(id, net.other, net.now)),
+        Some(ErrorCode::Forbidden)
+    );
+    let r = net.reviewer;
+    net.claim(id, r, net.now).unwrap();
+    let decide = |a| net.decide(a, r, r, Outcome::Uphold, net.now).unwrap().case;
+    assert_eq!(decide(b).status, Status::Claimed);
+    assert_eq!(decide(a).status, Status::Resolved);
+    assert_eq!(code(net.claim(id, r, net.now)), Some(ErrorCode::Conflict));
+}
+
+#[test]
+fn a_prematurely_closed_case_can_be_claimed_for_its_remaining_appeal() {
+    use atoll_store::{Table, WriteTransaction};
+    let net = Net::new();
+    let p = PlayerRef::generate();
+    let id = CaseId::generate();
+    let sanction = net.sanction(p, SanctionKind::Ban, id);
+    let appeal = net.file(p, sanction, net.now).unwrap();
+    let mut case = net.case(id);
+    case.status = Status::Resolved;
+    let table: Table<(NetworkId, CaseId), cases::Case> = Table::new("moderation.cases", 1);
+    net.store
+        .write(|tx| {
+            tx.put(table, &(net.network, id), &case, None)?;
+            Ok(())
+        })
+        .unwrap();
+    let r = net.reviewer;
+    net.claim(id, r, net.now).unwrap();
+    let result = net.decide(appeal, r, r, Outcome::Uphold, net.now).unwrap();
+    assert_eq!(result.case.status, Status::Resolved);
+}
+
+#[test]
 fn reduce_and_lift_change_live_enforcement_and_the_timeline() {
     let net = Net::new();
     let player = PlayerRef::generate();
