@@ -526,8 +526,9 @@ rebuild a missing start record from a running round. The node retries
 delivery while the matching lease is active. Without that roster, control
 cannot accept the round. Files already in `data/refused` stay there.
 
-`game.results.list` returns the records newest first with group, instance and
-generation, filtered by group or game. `game.results.best` reads each player's
+`game.results.list` scans the network's results and returns up to 256 records,
+newest first, with group, instance and generation. You can filter by group
+or game. `game.results.best` reads each player's
 best round total of one statistic of a game over every stored round that
 finished (never an aborted one), lowest first by default or highest with `order = highest`; the parkour example
 records its run times this way (`best_ticks`). Both need `players.read`,
