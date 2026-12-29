@@ -7,7 +7,7 @@ use crate::{
     world::blocks::{self, Look},
 };
 use atoll_tide::{
-    Frame, GLOW, Ink, bayer,
+    Frame, GLOW, Ink,
     ease::{out_back, smooth, span, wave},
     ink::*,
 };
@@ -145,7 +145,11 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, focus: &[f32; 9]) {
         };
         let height = 8 * rows.len() as i32;
         let base_height = if low { 20 } else { 28 };
-        let y = cy + (height - base_height) / 2 + (9.0 * (1.0 - out_back(open))) as i32;
+        // Start at the foot of the map symbol. The new foundations must
+        // meet the old shore before the taller facade needs extra space.
+        let floor = (height - base_height) / 2;
+        let y = cy - 10 + ((floor + 10) as f32 * out_back(open)).round() as i32;
+        f.lamp(x, cy, 112, (open * 236.0) as u8);
         let shown = smooth(span(open, 0.2, 0.91));
         let count = rows
             .iter()
@@ -424,25 +428,18 @@ fn berth(f: &mut Frame, x: i32, y: i32, low: bool, t: f32) {
     }
 }
 
-/// Dim the paper without tinting the liquid dawn light or the model.
+/// In a close-up the paper receives the ambient shade, including the route
+/// dots that normally shine through the ink. The model has its own lamplight.
 pub(super) fn shade_map(f: &mut Frame, focus: &[f32; 9]) {
-    let open = focus[..6].iter().copied().fold(0.0_f32, f32::max);
-    if open <= 0.04 {
-        return;
-    }
-    let dark = (smooth(open) * 16.0) as u8;
-    for y in 0..f.h() {
-        for (x, pixel) in f.row(y).iter_mut().enumerate() {
-            if bayer(x as i32, y) >= dark {
-                continue;
+    if light(focus) > 0.08 {
+        for y in 0..f.h() {
+            for pixel in f.row(y) {
+                *pixel &= !GLOW;
             }
-            *pixel = match *pixel & !GLOW {
-                SKY_1 | SKY_2 => SKY_1,
-                SKY_5 | SKY_7 | SKY_9 | SKY_10 | GOLD_2 => SKY_3,
-                LEAF_1..=LEAF_8 => STONE_3,
-                INDIGO_14 | VIOLET_14..=VIOLET_19 | WOOD_8 => INDIGO_11,
-                _ => INDIGO_2,
-            };
         }
     }
+}
+
+pub(super) fn light(focus: &[f32; 9]) -> f32 {
+    smooth(focus[..6].iter().copied().fold(0.0_f32, f32::max))
 }

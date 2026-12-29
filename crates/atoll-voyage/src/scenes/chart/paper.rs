@@ -135,13 +135,13 @@ pub(super) fn border(f: &mut Frame) {
         } else {
             1
         };
-        f.rect(x, 0, 4, d, WOOD_4);
-        f.rect(w - x - 4, h - d, 4, d, WOOD_3);
+        f.rect(x, 0, 4, d, WOOD_4 | GLOW);
+        f.rect(w - x - 4, h - d, 4, d, WOOD_3 | GLOW);
     }
     for y in (0..h).step_by(4) {
         let d = if (y / 4) % 11 == 6 { 2 } else { 1 };
-        f.rect(0, y, d, 4, WOOD_4);
-        f.rect(w - d, h - y - 4, d, 4, WOOD_3);
+        f.rect(0, y, d, 4, WOOD_4 | GLOW);
+        f.rect(w - d, h - y - 4, d, 4, WOOD_3 | GLOW);
     }
     for (x, y, sx, sy) in [
         (0, 0, 1, 1),
@@ -150,10 +150,10 @@ pub(super) fn border(f: &mut Frame) {
         (w - 1, h - 1, -1, -1),
     ] {
         for j in 0..10 {
-            f.set(x + sx * j, y + sy * 3, GOLD_2);
-            f.set(x + sx * 3, y + sy * j, GOLD_2);
+            f.set(x + sx * j, y + sy * 3, GOLD_2 | GLOW);
+            f.set(x + sx * 3, y + sy * j, GOLD_2 | GLOW);
         }
-        f.rect(x + sx * 3 - 1, y + sy * 3 - 1, 3, 3, ORANGE_3);
-        f.set(x + sx * 3, y + sy * 3, GOLD_3);
+        f.rect(x + sx * 3 - 1, y + sy * 3 - 1, 3, 3, ORANGE_3 | GLOW);
+        f.set(x + sx * 3, y + sy * 3, GOLD_3 | GLOW);
     }
 }
