@@ -5,7 +5,7 @@ use atoll_tide::{Frame, GLOW, How, Rect, Rng, Strip, ease, ink::*};
 
 use super::{
     Arena,
-    bot::{Bot, Motion, RECOVERY, team},
+    bot::{Bot, CLIMB, Motion, RECOVERY, SPLASH, team},
     grounds::{self, TEAM},
     play::{Cheer, Prize},
     stage::{Game, WATER},
@@ -57,13 +57,27 @@ fn draw_bot(f: &mut Frame, v: &View, arena: &Arena, id: usize, bot: Bot) {
     } else if bot.motion == Motion::Out {
         return;
     } else if let Motion::Wet(ticks) = bot.motion {
-        if bot.y <= WATER {
-            let age = f32::from(RECOVERY - ticks) / 28.;
+        if ticks >= CLIMB {
+            let age = f32::from(RECOVERY - ticks) / f32::from(SPLASH);
             splash(f, x, y, age);
-            y += 11 + (ease::wave(time, 0.58) * 2.) as i32;
-            clip = Some(Rect::new(0, 0, f.w(), v.y(WATER) + 1));
+            let dive = (ease::span(age, 0.65, 1.) * 13.) as i32;
+            y += 6 + dive + (ease::wave(time, 0.58) * 2.) as i32;
+            clip = Some(Rect::new(0, 0, f.w(), v.y(WATER) - 4));
         } else {
-            x -= d * 3;
+            let rise = i32::from(CLIMB - ticks);
+            y += (16 - rise * 4).max(0);
+            x -= d * (i32::from(ticks) / 5);
+            if rise < 9 {
+                for side in [-1, 1] {
+                    f.rect(
+                        x + side * (4 + rise),
+                        v.y(WATER) - 5 - rise,
+                        2,
+                        2,
+                        SKY_9 | GLOW,
+                    );
+                }
+            }
         }
         14 + (ticks as usize / 5) % 2
     } else if m.won(id) && bot.motion == Motion::Ground {

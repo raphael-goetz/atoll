@@ -6,8 +6,8 @@ use super::stage::{COURSE, EDGE, Game, Surface, WATER};
 
 pub(super) const DT: f32 = 1.0 / 60.0;
 const GRAVITY: f32 = 450.0;
-const SPLASH: u16 = 28;
-const CLIMB: u16 = 22;
+pub(super) const SPLASH: u16 = 28;
+pub(super) const CLIMB: u16 = 22;
 pub(super) const RECOVERY: u16 = SPLASH + CLIMB;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -253,7 +253,10 @@ impl Bot {
                     (-forward(id) * 102.0, 0.0)
                 };
                 self.x = x;
-                self.y = y - 15.0 * f32::from(ticks - 1) / f32::from(CLIMB - 1);
+                // Rise out of the water towards the home ledge (or the
+                // last checkpoint), slowing as the hands reach the rim.
+                let remaining = f32::from(ticks - 1) / f32::from(CLIMB - 1);
+                self.y = y + (WATER - y) * remaining * remaining;
             }
             self.motion = Motion::Wet(ticks - 1);
         }
