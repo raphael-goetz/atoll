@@ -14,10 +14,23 @@ To upload, [make a Capture game](make-a-game.md) with the key
 
 ## Build your first project
 
-These commands run in your own game folder. If you followed the source
-quickstart, replace `atoll` with the full path to the program, usually
-`target/debug/atoll` inside the Atoll source folder. From an archive,
-use the full path to its `atoll` file. Keep using that path after `cd hill`.
+The generated tests start Atoll themselves. They use `ATOLL` if you set it.
+Otherwise they look for `atoll` on your command search path (`PATH`). If
+typing `atoll` works from any folder, skip to step 1.
+
+If you run from source or use a full path, set `ATOLL` first. Choose one line.
+`$PWD` stands for the folder you're in when you run it.
+
+| Where you start | What to type |
+| --- | --- |
+| In the `atoll` source folder after the [quickstart](quickstart.md#start-from-source) | `export ATOLL="$PWD/target/debug/atoll"` |
+| In the unpacked archive | `export ATOLL="$PWD/atoll"` |
+| Anywhere else | `export ATOLL="/full/path/to/atoll"` with your own path |
+
+Stay in that terminal and go to the folder where you keep your games.
+Replace the first `atoll` in each command below with `"$ATOLL"`, as in
+`"$ATOLL" game new hill --template capture`. In a new terminal, set
+`ATOLL` again.
 
 1. Start a project in a new folder.
 
@@ -44,7 +57,9 @@ use the full path to its `atoll` file. Keep using that path after `cd hill`.
    atoll game check .
    ```
 
-   Use `cargo test` to build and check in one step.
+   To build and check in one step, run `cargo test` inside `hill`. If it
+   says `install atoll, or name its executable in ATOLL`, check that
+   `ATOLL` points to the program itself, using its full path.
 6. Check the requested permissions and secret names first. A normal staff
    push applies the change without pausing for review. Replace `<id>` with
    your network ID from `atoll ops call network.list`.
