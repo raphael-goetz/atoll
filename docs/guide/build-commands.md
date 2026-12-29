@@ -4,7 +4,7 @@ You'll change a marked area, check the result and undo it. The tables
 below also cover copying, furniture and limits.
 
 **You need** [an open build project](building.md) and a small patch of
-ground you can edit.
+grass you can edit.
 
 ## Try a small edit
 
@@ -15,7 +15,7 @@ ground you can edit.
 5. Check `/build history` for the edit number.
 6. Type `/build undo`.
 
-**It worked if the blocks you just placed disappear from the marked area.**
+**It worked if the stone or andesite turns back into grass.**
 If an edit is refused, check for [closed regions](#regions-that-are-closed-to-you)
 and [size limits](#limits).
 

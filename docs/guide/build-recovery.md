@@ -50,14 +50,15 @@ A world with a large edit that had not finished is refused.
 > **Careful.** This reopens the original project at its last successful
 > save. Check the recovered copy first. The files stay on disk.
 
-1. In Studio, open **Settings**, **Developer console**, search for
-   `build.abandon` and open it.
-2. Fill in the ID of the map and the branch, `main` if you use no others. To
-   find the ID, open the map in **Maps**, then **Technical details**. It is
-   called **Map**.
-3. Choose **Review change**. The review names the folder with the files.
-4. Choose **Apply build.abandon**.
-5. In the game, type `/build open` with the name of the map.
+1. Under **Maps**, open the original map.
+2. Under **Technical details**, copy the ID labelled **Map**.
+3. Open **Settings** → **Developer console**.
+4. Search for `build.abandon` and open it.
+5. Enter the map ID and the branch, usually `main`.
+6. Choose **Review change**. The review names the folder with the files.
+   Stop here if you still need to copy the world.
+7. Choose **Apply build.abandon**.
+8. In the game, type `/build open` followed by the original map name.
 
 **It worked if the original map opens at the last successful save.**
 Changes you rescued are on the separate map.
