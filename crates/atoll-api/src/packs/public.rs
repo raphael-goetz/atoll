@@ -29,6 +29,11 @@ use tokio::{
 
 use super::{Downloads, PackLimits, download, source, unavailable};
 
+/// What a client sends first to speak HTTP/2 without asking. It could then
+/// start any number of downloads in one connection, and the limits here count
+/// connections.
+const HTTP2: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
 /// Budgets of the pack listener that strangers can reach.
 #[derive(Clone, Copy, Debug)]
 pub struct PublicLimits {
@@ -40,8 +45,11 @@ pub struct PublicLimits {
     pub request_bytes: usize,
     /// Time for the whole request, up to the first byte of the answer.
     pub request_time: Duration,
-    /// Longest pause of a client that no longer takes the answer.
+    /// Time for each `piece` of the answer after its first byte. A client that
+    /// takes less has stopped, or only holds the place.
     pub stall: Duration,
+    /// Bytes of the answer that a client has to take in this time.
+    pub piece: usize,
     /// Time for the whole connection, however steadily the client reads.
     pub lifetime: Duration,
     /// Requests per minute for each address.
@@ -56,8 +64,11 @@ impl Default for PublicLimits {
             request_bytes: 16 * 1024,
             request_time: Duration::from_secs(10),
             stall: Duration::from_secs(20),
+            // Slower than this, no pack arrives before the proxy gives up.
+            piece: 256 * 1024,
             lifetime: Duration::from_secs(300),
-            requests_per_minute: 120,
+            // Clients keep a pack, so one house needs few of them.
+            requests_per_minute: 20,
         }
     }
 }
@@ -191,6 +202,11 @@ struct Visit {
     limits: PublicLimits,
     /// Bytes the client has sent.
     received: usize,
+    /// How many of them, from the first one on, are the start of `HTTP2`.
+    preface: usize,
+    /// Bytes to take before the alarm moves again. The first byte of the
+    /// answer ends the time for the request.
+    owed: usize,
     /// The connection ends here even while bytes flow.
     end: Instant,
     /// The next moment by which something must have happened.
@@ -212,6 +228,8 @@ impl Visit {
             stream,
             limits,
             received: 0,
+            preface: 0,
+            owed: 1,
             end,
             alarm: Box::pin(sleep_until(end.min(now + limits.request_time))),
             _slot: slot,
@@ -228,10 +246,22 @@ impl Visit {
     }
 
     fn sent(&mut self, bytes: usize) {
-        if bytes > 0 {
+        self.owed = self.owed.saturating_sub(bytes);
+        if self.owed == 0 {
+            self.owed = self.limits.piece.max(1);
             let next = self.end.min(Instant::now() + self.limits.stall);
             self.alarm.as_mut().reset(next);
         }
+    }
+
+    /// Whether what the client has sent so far is acceptable.
+    fn accepts(&mut self, bytes: &[u8]) -> bool {
+        if self.preface == self.received {
+            let expected = HTTP2[self.preface..].iter();
+            self.preface += expected.zip(bytes).take_while(|(a, b)| a == b).count();
+        }
+        self.received += bytes.len();
+        self.preface < HTTP2.len() && self.received <= self.limits.request_bytes
     }
 }
 
@@ -245,8 +275,7 @@ impl AsyncRead for Visit {
         this.in_time(cx)?;
         let before = buffer.filled().len();
         ready!(Pin::new(&mut this.stream).poll_read(cx, buffer))?;
-        this.received += buffer.filled().len() - before;
-        if this.received > this.limits.request_bytes {
+        if !this.accepts(&buffer.filled()[before..]) {
             return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
         }
         Poll::Ready(Ok(()))

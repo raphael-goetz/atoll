@@ -438,6 +438,44 @@ async fn the_public_listener_serves_published_packs_and_nothing_else() {
     }
 }
 
+/// HTTP/2 puts many requests into one connection, and its client decides when
+/// each answer may flow. The limits would count all of that as one.
+#[tokio::test]
+async fn one_connection_cannot_hold_several_downloads() {
+    let fixture = Fixture::stage(true);
+    let limits = PublicLimits {
+        connections: 2,
+        ..PublicLimits::default()
+    };
+    let address = open(fixture.publish(), limits).await;
+    let mut many = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+    // SETTINGS: no byte of a body until the client asks for it.
+    many.extend([0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0]);
+    let length = u8::try_from(fixture.path.len()).unwrap();
+    for stream in [1u32, 3] {
+        // HEADERS: GET, http and the path, with the end of headers and stream.
+        many.extend([0, 0, length + 4, 1, 5]);
+        many.extend(stream.to_be_bytes());
+        many.extend([0x82, 0x86, 0x04, length]);
+        many.extend(fixture.path.as_bytes());
+    }
+    let mut greedy = TcpStream::connect(address).await.unwrap();
+    greedy.write_all(&many).await.unwrap();
+    assert!(drain(&mut greedy).await.is_empty(), "it speaks HTTP/2");
+    // In pieces it is the same beginning, or a request that HTTP/1 refuses.
+    let mut patient = TcpStream::connect(address).await.unwrap();
+    for part in [&many[..3], &many[3..20], &many[20..]] {
+        let _ = patient.write_all(part).await;
+        sleep(Duration::from_millis(20)).await;
+    }
+    let request = format!("GET {} HTTP/1.1\r\nHost: a\r\n\r\n", fixture.path);
+    let answer = exchange(address, request.as_bytes()).await;
+    assert!(answer.starts_with(b"HTTP/1.1 200"));
+    let answer = drain(&mut patient).await;
+    let refused = answer.is_empty() || answer.starts_with(b"HTTP/1.1 400");
+    assert!(refused, "{:?}", String::from_utf8_lossy(&answer));
+}
+
 #[tokio::test]
 async fn slow_and_talkative_clients_lose_their_connection() {
     let fixture = Fixture::stage(true);
@@ -507,7 +545,7 @@ async fn an_unread_transfer_gives_its_slot_back() {
         stall: Duration::from_millis(500),
         ..PublicLimits::default()
     };
-    let address = open(host, limits).await;
+    let address = open(host.clone(), limits).await;
     let request = format!(
         "GET /packs/{}.zip HTTP/1.1\r\nHost: a\r\n\r\n",
         pack.manifest.pack.blake3
@@ -522,6 +560,30 @@ async fn an_unread_transfer_gives_its_slot_back() {
     assert!(answer.starts_with(b"HTTP/1.1 404"));
     let rest = drain(&mut idle).await;
     assert!(rest.len() < pack.zip.len());
+
+    // Neither does one that takes a little all the time.
+    let limits = PublicLimits {
+        connections: 1,
+        stall: Duration::from_millis(500),
+        piece: 1 << 20,
+        ..PublicLimits::default()
+    };
+    let address = open(host.clone(), limits).await;
+    let mut slow = TcpStream::connect(address).await.unwrap();
+    slow.write_all(request.as_bytes()).await.unwrap();
+    let taking = async {
+        let mut piece = vec![0; 64 * 1024];
+        let mut taken = 0;
+        while let Ok(count @ 1..) = slow.read(&mut piece).await {
+            taken += count;
+            sleep(Duration::from_millis(100)).await;
+        }
+        taken
+    };
+    let next = exchange(address, b"GET / HTTP/1.1\r\nHost: a\r\n\r\n");
+    let (taken, answer) = tokio::join!(taking, next);
+    assert!(taken < pack.zip.len());
+    assert!(answer.starts_with(b"HTTP/1.1 404"));
 
     // Every connection has a last moment, whatever its client does.
     let limits = PublicLimits {

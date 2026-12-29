@@ -62,8 +62,9 @@ release without another push.
 computers, on port 8081 or the address in `--listen-packs`. It answers `GET`
 and `HEAD` for `/packs/<hash>.zip` of published packs. Every other path is a
 404 and every other method a 405. It has no Studio, no API and no sign-in.
-Each connection carries one request. The listener limits connections in total
-and per address, the size and time of the request, the time without progress
+Each connection carries one request, because the listener ends a connection
+that starts HTTP/2. It limits connections in total and per address, requests
+per minute for each address, the size and time of the request, the lowest speed
 and the length of a whole transfer
 ([limits](../../crates/atoll-api/src/packs/public.rs)).
 

@@ -29,6 +29,8 @@ subtle.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "time", "sync"] }
 
 [dev-dependencies]
+# The finished program has HTTP/2 through its TLS listener. Test with it, too.
+axum = { workspace = true, features = ["http2"] }
 atoll-client.workspace = true
 atoll-content.workspace = true
 atoll-moderation.workspace = true
