@@ -134,8 +134,18 @@ struct ThemedIndex {
 }
 
 impl ThemedIndex {
-    fn new(index: &Asset) -> Result<Self, ApiError> {
+    fn new(index: &Asset, files: &BTreeMap<String, Bytes>) -> Result<Self, ApiError> {
         let html = std::str::from_utf8(&index.plain).map_err(|_| unavailable())?;
+        // xtask emits root-relative, double-quoted URLs for the entry
+        // module, stylesheet, WASM and module preloads.
+        for field in html.split('"') {
+            if let Some(name) = field.strip_prefix('/')
+                && name.starts_with("studio-")
+                && !files.contains_key(name)
+            {
+                return Err(unavailable());
+            }
+        }
         let themed = |theme: &str| -> Result<Asset, ApiError> {
             let plain = html.replacen("<html", &format!("<html data-theme=\"{theme}\""), 1);
             let gzip = if index.gzip.is_some() {
@@ -198,7 +208,7 @@ pub(super) fn router(
                 header::VARY,
                 HeaderValue::from_static("Cookie, Accept-Encoding"),
             );
-            themes = Some(ThemedIndex::new(&data)?);
+            themes = Some(ThemedIndex::new(&data, &files)?);
             "no-cache"
         } else {
             headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
