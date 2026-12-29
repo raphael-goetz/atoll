@@ -1,21 +1,21 @@
-//! On the cartographers' balcony a model assembles, lights up and opens.
+//! An island on the cartographers' workbench. The map uses the whole
+//! illustration, leaving all copy and controls to the surrounding page.
 
 mod balcony;
 mod harbour;
 mod island;
 mod orbit;
 mod projection;
+mod well;
 
-use std::cell::RefCell;
-
+use crate::{Input, Out, Scene, Side, Sound, world::sea::Sea};
 use atoll_tide::{
     Frame, Mood,
     ease::{smooth, span},
     voxel::{Model, Renderer},
 };
-
-use crate::{Input, Out, Scene, Side, Sound, world::sea::Sea};
 use orbit::Orbit;
+use std::cell::RefCell;
 
 /// A self-contained, rotatable demonstration of the map viewer.
 pub fn new() -> Box<dyn Scene> {
@@ -25,6 +25,7 @@ pub fn new() -> Box<dyn Scene> {
         sea: Sea::default(),
         orbit: Orbit::default(),
         last_at: None,
+        click_delay: 0.,
     })
 }
 
@@ -35,6 +36,7 @@ struct Map {
     sea: Sea,
     orbit: Orbit,
     last_at: Option<f32>,
+    click_delay: f32,
 }
 
 struct Layout {
@@ -45,42 +47,38 @@ struct Layout {
     time: f32,
     at: f32,
     colour: f32,
-    flight: f32,
+}
+
+fn course(at: f32) -> f32 {
+    40. * span(at, 0.07, 0.34)
 }
 
 impl Layout {
     fn new(frame: &Frame, input: &Input<'_>, manual: bool) -> Self {
         let (w, h) = (frame.w(), frame.h());
-        let compact = w < 350;
-        let wide = w * 4 > h * 5 && matches!(input.side, Side::Left | Side::Right);
-        let x = if wide {
-            if input.side == Side::Left {
-                w * 7 / 10
-            } else {
-                w * 3 / 10
-            }
-        } else {
-            w / 2
-        };
+        let wide = w >= 300 && h >= 140;
+        let compact = w < 176 || h < 120;
         let at = if input.calm {
-            0.55
+            0.5
         } else if manual {
-            input.at.max(0.55)
+            input.at.max(0.5)
         } else {
             input.at
         };
-        let flight = smooth(span(at, 0.85, 1.));
-        let drop = ((1. - smooth(span(at, 0., 0.1))) * 16. + flight * flight * 150.) as i32;
-        let table = h - if compact { 45 } else { 58 };
         Self {
-            x,
-            table: table + drop,
+            x: w / 2,
+            table: h - if wide {
+                32
+            } else if compact {
+                4
+            } else {
+                16
+            },
             wide,
             compact,
             at,
-            flight,
             time: if input.calm { 0. } else { input.time },
-            colour: smooth(span(at, 0.4, 0.55)),
+            colour: smooth(span(at, 0.36, 0.49)),
         }
     }
 }
@@ -95,17 +93,20 @@ impl Scene for Map {
         self.orbit.step(input);
         if !input.calm {
             self.sea.step(input.dt);
-            if let Some(old) = self.last_at {
-                for (at, sound) in [
-                    (0.12, Sound::Block),
-                    (0.25, Sound::Block),
-                    (0.41, Sound::Lamp),
-                    (0.54, Sound::Chime),
-                    (0.86, Sound::Whoosh),
-                ] {
-                    if old < at && at <= input.at && input.at - old < 0.1 {
-                        out.sound(sound);
-                    }
+            self.click_delay = (self.click_delay - input.dt).max(0.);
+            if let Some(old) = self.last_at
+                && input.at > old
+                && input.at - old < 0.1
+                && self.orbit.cut.is_none()
+            {
+                if old < 0.49 && input.at >= 0.49 {
+                    out.sound(Sound::Chime);
+                } else if old < 0.36 && input.at >= 0.36 {
+                    out.sound(Sound::Lamp);
+                } else if self.click_delay == 0. && course(old) as i32 != course(input.at) as i32 {
+                    // Coalesce arrivals in the same beat during a fast scroll.
+                    out.sound(Sound::Block);
+                    self.click_delay = 0.075;
                 }
             }
         }
@@ -138,20 +139,27 @@ impl Scene for Map {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn balcony_covers_every_viewport_and_scroll_extreme() {
         let mut scene = new();
-        for (w, h) in [(170, 230), (195, 422), (480, 270), (640, 460)] {
+        for (w, h) in [
+            (110, 80),
+            (130, 110),
+            (200, 150),
+            (400, 190),
+            (170, 230),
+            (195, 422),
+            (480, 270),
+            (640, 460),
+        ] {
             let mut frame = Frame::new(w, h);
-            let side = if w == 640 { Side::Left } else { Side::Top };
-            scene.resize(w, h, side);
+            scene.resize(w, h, Side::Middle);
             for calm in [false, true] {
                 for at in [0., 0.21, 0.5, 0.7, 1.] {
                     let input = Input {
                         at,
                         calm,
-                        side,
+                        side: Side::Middle,
                         ..Input::default()
                     };
                     scene.step(&input, &mut Out::new());

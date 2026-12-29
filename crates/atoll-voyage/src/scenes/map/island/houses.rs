@@ -1,5 +1,12 @@
 use super::*;
 
+// Floorboards stay in the shadow of the loft even with the roof removed.
+const WALNUT: Block = Block::solid([MAGENTA_1, PINK_1, PINK_2, WOOD_2, WOOD_2, PINK_5]);
+const OAK: Block = Block::solid([MAGENTA_1, RED_1, WOOD_2, WOOD_2, PINK_5, WOOD_3]);
+const VELVET: Block = Block::solid([INDIGO_2, PINK_1, PINK_3, RED_2, RED_4, RED_7]);
+const RUG: Block = Block::solid([INDIGO_1, INDIGO_5, BLUE_9, BLUE_11, BLUE_13, BLUE_15]);
+const IRON: Block = Block::solid([BLUE_1, INDIGO_1, INDIGO_2, VIOLET_2, INDIGO_2, VIOLET_6]);
+
 struct House {
     x: i32,
     z: i32,
@@ -76,9 +83,9 @@ impl House {
                 let floor = if edge {
                     TIMBER
                 } else if x % 2 == 0 {
-                    PLANK
+                    OAK
                 } else {
-                    STONE
+                    WALNUT
                 };
                 put(g, x, 13, z, floor);
                 if !edge {
@@ -93,7 +100,7 @@ impl House {
                     } else if door {
                         if x == 0 && y < 17 { AIR } else { TIMBER }
                     } else if window {
-                        FIRE
+                        WINDOW
                     } else {
                         self.walls
                     };
@@ -119,7 +126,7 @@ impl House {
                 if end {
                     for j in height..y {
                         let attic = (j == height + 1 || j == height + 2) && x == 0;
-                        put(g, x, j, z, if attic { FIRE } else { self.walls });
+                        put(g, x, j, z, if attic { WINDOW } else { self.walls });
                     }
                 }
                 put(g, x, y, z, self.roof);
@@ -144,7 +151,7 @@ impl House {
                 }
             }
         }
-        g.lamp(self.world(0, 16, 0).map(|v| v as f32 + 0.5), 6.);
+        g.lamp(self.world(-3, 16, -1).map(|v| v as f32 + 0.5), 5.);
         g.lamp(self.world(0, 16, 4).map(|v| v as f32 + 0.5), 4.5);
         self.furnish(g);
     }
@@ -152,15 +159,14 @@ impl House {
     fn furnish(&self, g: &mut Grid) {
         let put = |g: &mut Grid, x, y, z, b| g.set(self.world(x, y, z), b);
         // Striped runners, work table, bench and a lamp.
+        let carpet = if matches!(self.shop, Shop::Bakery | Shop::Jeweller) {
+            VELVET
+        } else {
+            RUG
+        };
         for z in -1..=2 {
             for x in -1..=1 {
-                put(
-                    g,
-                    x,
-                    13,
-                    z,
-                    if z == -1 || z == 2 { BRASS } else { self.roof },
-                );
+                put(g, x, 13, z, if z == -1 || z == 2 { BRASS } else { carpet });
             }
         }
         for x in -3..=-2 {
@@ -173,27 +179,31 @@ impl House {
         // Stairs against the side wall to the loft.
         for z in 0..=3 {
             for y in 14..=14 + z {
-                put(g, 3, y, 2 - z, PLANK);
+                put(g, 3, y, 2 - z, if y == 14 + z { PLANK } else { WALNUT });
             }
         }
         match self.shop {
             Shop::Inn => {
                 for x in -3..=-2 {
                     for z in 1..=3 {
-                        put(g, x, 14, z, if z == 3 { CHALK } else { TILE });
+                        put(g, x, 14, z, if z == 3 { CHALK } else { VELVET });
                     }
                 }
+                // A brass-bound chest. Leave a dark line beneath the lid
+                // and a second block of clearance for the lock to read.
                 for x in 0..=2 {
-                    put(g, x, 14, -3, TIMBER);
-                    put(g, x, 15, -3, if x == 1 { BRASS } else { COPPER });
+                    for z in -3..=-2 {
+                        put(g, x, 14, z, IRON);
+                        put(g, x, 15, z, if x == 1 { COPPER } else { BRASS });
+                    }
                 }
-                put(g, 1, 14, -2, BRASS);
+                put(g, 1, 14, -1, FIRE);
             }
             Shop::Bakery => {
                 for z in -3..=-2 {
                     for x in -3..=0 {
                         put(g, x, 14, z, SLATE);
-                        put(g, x, 15, z, if z == -2 && x == -2 { FIRE } else { STONE });
+                        put(g, x, 15, z, if z == -2 && x == -2 { FIRE } else { IRON });
                     }
                 }
                 for z in [0, 1] {
@@ -204,17 +214,7 @@ impl House {
                 let books = [TILE, PEACOCK, BRASS, COBALT, COPPER];
                 for y in 14..=17 {
                     for x in -3..=2 {
-                        put(
-                            g,
-                            x,
-                            y,
-                            -3,
-                            if y == 16 {
-                                TIMBER
-                            } else {
-                                books[((x + y) % 5) as usize]
-                            },
-                        );
+                        put(g, x, y, -3, books[((x + y) % 5) as usize]);
                     }
                 }
                 put(g, -2, 15, 0, CHALK);

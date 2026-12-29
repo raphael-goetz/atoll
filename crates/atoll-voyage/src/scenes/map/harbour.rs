@@ -1,31 +1,46 @@
-use atoll_tide::{Frame, GLOW, Rect, Rng, ease::wave, ink::*};
+//! Distant lamps sit on four-pixel tiles. The water mirrors the same
+//! silhouettes as the camera sees, including their dark undersides.
 
 use super::Layout;
 use crate::{
-    art::map::*,
+    art::map::LAYER_GALAXY,
     world::{
+        blocks::{self, Look},
         sea::{self, Sea},
         sky,
     },
 };
+use atoll_tide::{Frame, GLOW, Rng, ease::wave, ink::*};
+
+const BEACON: &[&str] = &[
+    "     u   ",
+    "     o   ",
+    " L   w   ",
+    "LLLr u L ",
+    " gpolwgL ",
+    "ggggggggg",
+];
+const HAMLET: &[&str] = &["   r   L  ", "  rrr LLL ", " Lpop  l  ", "gggggggggg"];
 
 pub(super) fn night(f: &mut Frame, sea: &Sea, l: &Layout) {
     let (w, h) = (f.w(), f.h());
     let t = l.time;
-    let horizon = h * 51 / 100 + (l.flight * h as f32 * 0.26) as i32;
+    let horizon = h * 59 / 100;
     f.clear(BLUE_2);
-    f.rect(0, horizon - 16, w, 16, BLUE_3);
-    let galaxy_x = if l.compact { -104 } else { -6 };
-    let galaxy_y = if l.compact { -9 } else { -2 };
-    f.draw(&LAYER_GALAXY, galaxy_x, galaxy_y);
-    let mut random = Rng::new(57);
-    for i in 0..(w * h / 1320) {
-        let x = random.range(0, w);
-        let y = random.range(0, horizon);
-        if (x - w / 2).abs() < w * 28 / 100 && y < h * 29 / 100 {
-            continue;
-        }
-        let strength = wave(t + i as f32, 3.3 + random.unit() * 5.);
+    f.rect(0, horizon - 12, w, 12, BLUE_3);
+    let gx = if l.wide {
+        0
+    } else if l.compact {
+        -89
+    } else {
+        -66
+    };
+    f.draw(&LAYER_GALAXY, gx, 0);
+    let mut rng = Rng::new(570);
+    for i in 0..(w * h / 1050) {
+        let x = rng.range(0, w);
+        let y = rng.range(0, horizon);
+        let strength = wave(t + i as f32, 3.3 + rng.unit() * 5.);
         let ink = if strength > 0.83 {
             WHITE_1
         } else if strength > 0.1 {
@@ -34,57 +49,53 @@ pub(super) fn night(f: &mut Frame, sea: &Sea, l: &Layout) {
             INDIGO_11
         };
         f.set(x, y, ink | GLOW);
-        if strength > 0.95 && i % 5 == 0 {
-            sparkle(f, x, y);
-        }
     }
-    for (x, y, delay) in [(85, 29, 0.), (149, 16, 1.3), (28, 83, 2.1), (197, 19, 3.8)] {
-        let x = x + galaxy_x;
-        let y = y + galaxy_y;
-        if wave(t + delay, 5.1) > 0.72 {
-            sparkle(f, x, y);
+    for (x, y, delay) in [(55, 17, 0.), (94, 11, 1.3), (21, 54, 2.1)] {
+        let x = x + gx;
+        if wave(t + delay, 5.1) > 0.7 {
+            f.rect(x - 2, y, 5, 1, WOOD_7 | GLOW);
+            f.rect(x, y - 2, 1, 5, WHITE_3 | GLOW);
         }
         f.lamp(x, y, 9, (85. + 70. * wave(t + delay, 5.1)) as u8);
     }
-    let moon_x = w - if l.compact { 17 } else { 38 };
-    let moon_y = if l.compact { 30 } else { h / 9 };
-    sky::moon(f, moon_x, moon_y, if l.compact { 7 } else { 11 });
-    f.draw(&CLOUDLET, 53 + (wave(t, 18.) * 4.) as i32, horizon - 11);
-    f.draw(&CLOUD, w - 69 + (wave(t, 23.) * 6.) as i32, horizon - 10);
-
-    // Distant arc, behind the two near islands and their longer reflections.
-    for (percent, offset) in [(21, 4), (30, 2), (39, 0), (58, 0), (68, 1), (81, 4)] {
-        let x = w * percent / 100;
-        f.draw(&ISLE, x, horizon - offset);
-    }
-    sea.band(f, horizon, (l.table + 30).min(h), sky::NIGHT, t);
-    for (x, y, sprite, window) in [
-        (w * 26 / 100, horizon + 6, &HAMLET, -6),
-        (w * 81 / 100, horizon + 8, &CASTLE, 0),
-        (w * 96 / 100, horizon + 12, &HAMLET, 6),
-        (w * 12 / 100, horizon + 18, &BEACON, 6),
-    ] {
-        f.draw(sprite, x, y);
-        let water = y + 1;
-        sea.reflect(
+    let radius = if l.wide {
+        11
+    } else if l.compact {
+        5
+    } else {
+        8
+    };
+    let moon_x = w - radius * 3;
+    sky::moon(f, moon_x, radius * 3, radius);
+    sky::cloud(
+        f,
+        w - 12 + (wave(t, 23.) * 4.) as i32,
+        horizon - 6,
+        usize::from(l.wide) + 1,
+        sky::NIGHT,
+        false,
+    );
+    if l.wide {
+        sky::cloud(
             f,
-            Rect::new(
-                x - sprite.w() / 2,
-                water - sprite.h(),
-                sprite.w(),
-                sprite.h(),
-            ),
+            25 + (wave(t, 18.) * 3.) as i32,
+            horizon - 12,
+            1,
             sky::NIGHT,
-            t,
+            true,
         );
-        sea::shine(f, x + window, water, 3, 32, GOLD_2, t);
-        f.lamp(x + window, y - 7, 10, 160);
+        let look = Look {
+            time: t,
+            ..Look::default()
+        };
+        blocks::build(f, BEACON, w / 8 - 20, horizon, 4, &look);
+        blocks::build(f, HAMLET, moon_x - 20, horizon, 4, &look);
     }
-    sea::shine(f, moon_x, horizon + 6, 3, 35, WHITE_1, t);
-}
-
-pub(super) fn sparkle(f: &mut Frame, x: i32, y: i32) {
-    f.line(x, y - 2, x, y + 2, WOOD_7 | GLOW);
-    f.line(x - 2, y, x + 2, y, WOOD_7 | GLOW);
-    f.set(x, y, WHITE_3 | GLOW);
+    sea.draw(f, horizon, sky::NIGHT, t);
+    if l.wide {
+        sea::shine(f, w / 8 + 2, horizon, 4, 34, GOLD_2, t);
+        sea::shine(f, moon_x - 6, horizon, 4, 38, GOLD_2, t);
+    } else {
+        sea::shine(f, moon_x, horizon, 2, h / 5, WHITE_1, t);
+    }
 }

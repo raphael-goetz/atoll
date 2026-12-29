@@ -24,6 +24,9 @@ pub struct Model {
 #[derive(Default)]
 pub(super) struct Layer {
     pub faces: [Vec<Face>; 5],
+    // Extremal occupied X coordinates and Z. These row boxes project to
+    // exactly the same screen bounds as all the individual blocks.
+    pub rows: Vec<[u8; 3]>,
     // Buried tops become visible only on the cut plane.
     pub caps: Vec<[u8; 2]>,
 }
@@ -32,6 +35,7 @@ pub(super) struct Face {
     pub cell: [u8; 3],
     pub block: Block,
     pub light: f32,
+    pub lift: f32,
     pub ao: [u8; 4],
 }
 
@@ -46,11 +50,26 @@ pub(super) fn adjacent(p: Cell, dir: usize) -> Cell {
 
 // A ripple with a little stagger builds the nearest blocks in a layer
 // together. Use the same threshold for the sides and the caps underneath.
-pub(super) fn order([x, _, z]: Cell, size: [u8; 3]) -> f32 {
+pub(super) fn order([x, y, z]: Cell, size: [u8; 3]) -> f32 {
     let x_distance = (2 * x + 1 - i32::from(size[0])).abs();
     let z_distance = (2 * z + 1 - i32::from(size[2])).abs();
-    let salt = (x * 37 + z * 101 + x * z * 7) & 15;
-    (x_distance + z_distance + salt) as f32 / (f32::from(size[0]) + f32::from(size[2]) + 15.)
+    let salt = (x * 37 + z * 101 + x * z * 7 + y * 13) & 31;
+    0.56 * (x_distance + z_distance) as f32 / (f32::from(size[0]) + f32::from(size[2]))
+        + salt as f32 * 0.007
+}
+
+/// Arrival is staggered, but the last block always lands before the
+/// next course begins. The cut cap underneath remains until contact.
+pub(super) fn lift(p: Cell, size: [u8; 3], progress: f32) -> Option<f32> {
+    let age = progress - order(p, size);
+    if age < 0. {
+        return None;
+    }
+    let t = (age / 0.22).min(1.);
+    // Ease the drop distance near the ceiling so even the last roof
+    // tile can land inside a camera framed on the finished model.
+    let headroom = f32::from(size[1]) - p[1] as f32;
+    Some((0.55 * headroom).min(4.) * (1. - t * t))
 }
 
 impl Grid {
@@ -107,12 +126,16 @@ impl Grid {
         for y in 0..h {
             let mut layer = Layer::default();
             for z in 0..d {
+                let mut first = w;
+                let mut end = 0;
                 for x in 0..w {
                     let p = [x, y, z];
                     let block = self.get(p);
                     if block == Block::AIR {
                         continue;
                     }
+                    first = first.min(x);
+                    end = x + 1;
                     for (dir, faces) in layer.faces.iter_mut().enumerate() {
                         if self.get(adjacent(p, dir)) == Block::AIR {
                             faces.push(self.face(p, dir, block));
@@ -120,6 +143,9 @@ impl Grid {
                             layer.caps.push([x as u8, z as u8]);
                         }
                     }
+                }
+                if first < end {
+                    layer.rows.push([first as u8, end as u8, z as u8]);
                 }
             }
             layers.push(layer);
@@ -162,6 +188,7 @@ impl Grid {
             cell: p.map(|a| a as u8),
             block,
             light,
+            lift: 0.,
             ao,
         }
     }
@@ -171,6 +198,20 @@ impl Grid {
 mod tests {
     use super::*;
     const ROCK: Block = Block::solid([1, 2, 3, 4, 5, 6]);
+
+    #[test]
+    fn each_drop_accelerates_and_lands_before_the_next_course() {
+        let size = [64, 48, 64];
+        for p in [[0, 0, 0], [31, 12, 32], [63, 47, 63]] {
+            let start = order(p, size);
+            assert_eq!(lift(p, size, start - 0.01), None);
+            let rise = lift(p, size, start).unwrap();
+            assert!(rise > 0. && rise <= 4.);
+            let halfway = lift(p, size, start + 0.11).unwrap();
+            assert!((halfway / rise - 0.75).abs() < 0.001);
+            assert_eq!(lift(p, size, 1.), Some(0.));
+        }
+    }
 
     #[test]
     fn buried_faces_only_exist_as_cut_caps() {
