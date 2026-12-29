@@ -359,10 +359,15 @@ impl Engine {
                 .serve()
                 .await
                 .map_err(|error| EngineError::Shutdown(Box::new(error)));
-            // The writable world is reused even after a failed shutdown. Finish
-            // every record file, but publish only if every step succeeded.
+            // Pumpkin returns only the first failure. Even a player save error
+            // can mask a failed overworld write. Keep the previous block index
+            // unless the terrain save is known to have succeeded.
             let players = transport::verify_disconnects(&pumpkin.server, &local_clients);
-            let blocks = saved_blocks.save();
+            let blocks = if stopped.is_ok() {
+                saved_blocks.save()
+            } else {
+                Ok(())
+            };
             let furniture = saved_furniture
                 .hold()
                 .map_or(Ok(()), |records| records.close(stopped.is_ok()));
