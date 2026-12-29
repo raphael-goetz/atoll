@@ -96,6 +96,15 @@ struct Recall {
 }
 
 impl Recall {
+    fn pause(&mut self, last: Option<u64>, reconnecting: bool) {
+        // A dropped connection cuts off old history, but Escape must still
+        // be able to restore the draft hidden behind a recalled command.
+        if !reconnecting {
+            *self = Self::default();
+        }
+        self.after = last;
+    }
+
     fn navigate(&mut self, history: &[CommandEntry], draft: &str, key: Key) -> Option<String> {
         let eligible = |row: &&CommandEntry| self.after.is_none_or(|id| row.id > id);
         let row = match key {
@@ -208,15 +217,15 @@ fn ConsoleView(
     let mut recall = use_signal(Recall::default);
     let scope = &session.scope;
     let available = active_scope.as_ref() == Some(scope) && connection.is_connected() && can_run;
+    let reconnecting = can_run
+        && matches!(connection, Connection::Reconnecting { .. })
+        && active_scope.as_ref().is_none_or(|active| active == scope);
     let last = live.last().map(|row| row.id);
     use_effect(use_reactive(
-        (&available, &last),
-        move |(available, last)| {
+        (&available, &last, &reconnecting),
+        move |(available, last, reconnecting)| {
             if !available {
-                recall.set(Recall {
-                    after: last,
-                    ..Recall::default()
-                });
+                recall.write().pause(last, reconnecting);
             }
         },
     ));
@@ -407,11 +416,14 @@ mod tests {
             recall.navigate(&history, "draft", Key::ArrowUp).as_deref(),
             Some("[redacted]")
         );
+        let mut revoked = recall.clone();
+        revoked.pause(Some(2), false);
+        assert!(revoked.navigate(&history, "", Key::Escape).is_none());
+        recall.pause(Some(2), true);
         assert_eq!(
             recall.navigate(&history, "", Key::Escape).as_deref(),
             Some("draft")
         );
-        recall.after = Some(2);
         assert!(recall.navigate(&history, "new", Key::ArrowUp).is_none());
     }
 }
