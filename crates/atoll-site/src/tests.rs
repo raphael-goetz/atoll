@@ -77,7 +77,7 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert!(home.contains("Preview. Not published."));
     assert!(home.contains(page::REPOSITORY) && home.contains("Get the code"));
     assert!(home.contains("href=\"#chart\"") && home.contains("Works today"));
-    assert_eq!(home.matches("<section").count(), 12);
+    assert_eq!(home.matches("<section").count(), 13);
     assert_eq!(home.matches("<details").count(), 11);
     assert!(home.contains("Start another game") && home.contains("Stop Ring"));
     assert!(home.contains("Back up now") && home.contains("Backup complete."));
@@ -776,6 +776,46 @@ fn the_rendered_site_is_audited_before_it_can_be_installed() -> Result<()> {
         assert!(all.contains(problem), "{problem}: {all}");
     }
     Ok(())
+}
+
+#[test]
+fn sections_share_the_same_vertical_insets_on_every_screen() {
+    let screen = crate::style::CSS.split("@media print").next().unwrap();
+    let mut insets = Vec::new();
+    for rule in screen.split('}') {
+        let Some((selector, declarations)) = rule.rsplit_once('{') else {
+            continue;
+        };
+        let selector = selector.trim();
+        if declarations.contains("--section-space:") {
+            assert!(selector.ends_with(".site"), "{selector}");
+        }
+        let section = selector.ends_with(".ui-section")
+            || selector.ends_with(":is(.ui-section,.wrap)")
+            || [
+                "raise",
+                "arena",
+                "workshop",
+                "studio",
+                "map",
+                "tern",
+                "deep",
+                "chart",
+                "build",
+                "questions",
+            ]
+            .iter()
+            .any(|id| selector.ends_with(&format!("#{id}")));
+        if section {
+            insets.extend(
+                declarations
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|s| s.starts_with("padding")),
+            );
+        }
+    }
+    assert_eq!(insets, ["padding-block:var(--section-space)"]);
 }
 
 #[test]

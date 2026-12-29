@@ -2,9 +2,12 @@
 //! component states, surfaces, focus rings, typefaces and theme.
 
 pub(crate) const CSS: &str = r#"
-.site { --layout-bar:72px; --reveal-step:50ms; --motion-base:120ms }
+.site { --layout-bar:72px; --section-space:72px; --reveal-step:50ms; --motion-base:120ms }
 .site :is(.wide,.ui-section-container,.wrap) { inline-size:min(1120px,100% - 48px); margin-inline:auto }
-.site :is(.ui-section,.wrap) { padding-block:96px }
+@media (width >= 640px) { .site { --section-space:88px } }
+@media (width >= 1024px) { .site { --section-space:104px } }
+.site :is(.ui-section,.wrap) { padding-block:var(--section-space) }
+.site .ui-section-content { gap:56px }
 .site :is(section,#load,#questions,#main,#status) { scroll-margin-block-start:72px }
 .site .ui-skip:focus { position:fixed; z-index:12; left:12px; top:12px; padding:12px; background:var(--canvas) }
 .site :where(h1,h2,h3,.ui-footer-heading,.ui-stats-band dd) { font:400 3.125rem/1 var(--font-display); color:var(--text); text-wrap:balance }
@@ -130,10 +133,9 @@ pub(crate) const CSS: &str = r#"
 .story,.stack { display:grid; grid-template-columns:minmax(0,1fr); gap:20px; align-content:center }
 .flip>.scene,.workbench>.story { order:-1 }
 .site .intro-copy { margin-top:-8px }
-.site .ui-section[data-band=false]+.ui-section[data-band=false] { padding-top:32px }
 .site .ui-feature-grid { grid-template-columns:repeat(4,minmax(0,1fr)); margin-top:32px }
 .site .ui-feature-grid .ui-icon { margin:0 }
-.desk { margin-top:120px }
+.desk .figure { width:88px; height:76px }
 .site .ui-bento-card:not(article) { padding:24px; gap:16px }
 .site .ui-bento-card.terminal { padding:0; gap:0 }
 .site .terminal .ui-pane-bar { padding:8px 16px; min-height:56px; color:var(--muted) }
@@ -220,7 +222,8 @@ pub(crate) const CSS: &str = r#"
 .desk .ui-field-inline { display:flex; align-items:center; gap:12px }
 .desk .ui-field-inline label { cursor:pointer; display:flex; align-items:center; min-height:44px; font:var(--type-body) }
 .backups:has(:checked) .stopped,.backups:not(:has(:checked)) .scheduled { display:none }
-.studio-shot figcaption { margin-block:24px 12px; color:var(--muted) }
+.studio-shot { margin-top:32px }
+.studio-shot figcaption { margin-bottom:12px; color:var(--muted) }
 .site .studio-shot .ui-media-frame { aspect-ratio:1440/476 }
 .studio-shot a { width:100% }
 .studio-shot a:hover { outline:1px solid var(--card-edge-hover) }
@@ -229,7 +232,7 @@ pub(crate) const CSS: &str = r#"
 .chat .plan { display:flex; align-items:center; gap:16px; padding:16px; background:var(--raised) }
 
 /* Figures and comparison */
-.site .ui-stats-band { padding-block:16px }
+.site .ui-stats-band { padding-block:0; margin-bottom:32px }
 .site .ui-stats-band .ui-section-container { width:100% }
 .site .ui-stats-band dl { gap:24px; text-align:start; grid-template-columns:repeat(3,minmax(0,1fr)) }
 .comparison { align-self:start }
@@ -251,14 +254,14 @@ pub(crate) const CSS: &str = r#"
 /* Build instructions and closing band */
 .source { max-width:760px; width:100%; margin:auto }
 .source>p,.site .thanks { justify-self:center; text-align:center }
-.site .command { margin-top:88px }
+.site .command { margin-top:36px }
 .command .figure { width:80px; height:76px }
 .command pre { user-select:all }
-#questions { align-items:start; margin-top:96px }
+#questions .pair { align-items:start }
 #questions details { border-bottom:1px solid var(--border) }
 #questions summary { padding-block:16px; font-size:1.0625rem }
-#questions p { margin-bottom:20px }
-.site .thanks { margin-top:32px }
+#questions details p { margin-bottom:20px }
+.site .thanks { margin-top:16px }
 .site #dawn { min-height:390px; padding:80px 24px }
 #dawn .scene { position:absolute; inset:0 0 0 -16%; z-index:-1; filter:brightness(.38) }
 #dawn .scene::after { content:""; position:absolute; inset:0; background:radial-gradient(ellipse at 57% 50%,var(--scrim),transparent 64%) }
@@ -295,8 +298,6 @@ pub(crate) const CSS: &str = r#"
   .site h1 { font-size:4.375rem }
 }
 @media (width <= 48rem) {
-  .site :is(.ui-section,.wrap) { padding-block:72px }
-  .site .ui-section[data-band=false]+.ui-section[data-band=false] { padding-top:56px }
   .site h1 { font-size:3.125rem; line-height:.96 }
   .site h2 { font-size:2.5rem }
   .site .ui-stats-band dd { font-size:3.125rem }
@@ -319,11 +320,8 @@ pub(crate) const CSS: &str = r#"
   .pair>.scene,.pair>.easel { order:-1 }
   .site .legend .scene,.site #chart .live { display:none }
   .site #chart .static { display:inline }
-  .site .command,.site .desk { margin-top:8px }
   .site .ui-bento-grid { grid-template-columns:minmax(0,1fr) }
   .site .ui-bento-card[data-wide] { grid-column:1 }
-  .site #questions { margin-top:48px }
-  .site .ui-footer { padding-block:48px }
 }
 @media (width < 40rem) {
   .playback { bottom:160px }
@@ -354,7 +352,7 @@ pub(crate) const CSS: &str = r#"
   .site :is(.topbar,.live,.tool,.belt,.figure,.ui-skip,.playback,canvas,.sea-still) { display:none!important }
   .site [data-live] .still { visibility:visible }
   .site .static { display:inline }
-  .site .ui-section { padding-block:24px }
+  .site { --section-space:24px }
   .site .meter span { background:currentColor!important; print-color-adjust:exact }
   .site details::details-content { content-visibility:visible }
   .site details:not([open])>p { display:block }

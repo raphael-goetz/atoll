@@ -119,6 +119,8 @@ pub(super) fn dawn(repo: &str) -> Element {
                         code { "127.0.0.1:25565" } "."
                     }
             }
+        }
+        Section { id: "questions", reveal: false,
             {questions()}
             p { class: "thanks",
                 "Atoll builds on " a { href: PUMPKIN, "Pumpkin" }
@@ -167,7 +169,7 @@ fn questions() -> Element {
         ),
     ];
     rsx! {
-        div { id: "questions", class: "pair",
+        div { class: "pair",
             h2 { "Questions" }
             div {
             details {
