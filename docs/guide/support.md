@@ -53,12 +53,15 @@ To assign it as a **Moderator**, **Administrator** or **Owner**, follow
 these steps.
 
 1. Choose **More actions** → **Hand over**.
-2. Choose a **Staff member** who can reply. If there are no names,
-   open **Technical details** and enter **Staff account ID**. An
-   administrator with access to all networks can look it up with
-   `account.list` in the **Developer console**.
+2. Under **Staff member**, choose a colleague by name. Only people who can
+   reply in this network appear. New helpers need to choose their own
+   password first.
 3. Choose **Review handover**.
 4. Check the name and choose **Hand over**.
+
+If a name looks like an email address or matches the sign-in name, Studio
+shows **Staff member**. A short code distinguishes people with the same
+name. If you are unsure who to choose, ask the person who invited them.
 
 ## Leave a note for the team
 

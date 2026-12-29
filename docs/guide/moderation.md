@@ -129,7 +129,9 @@ The player can check the answer with `/appeal status`.
 
 1. As an **Owner** or **Administrator**, open **Settings** → **Team** →
    **Staff and limits**.
-2. Choose a staff member other than yourself.
+2. Under **Staff member**, choose another moderator by name. The list
+   includes only people who can handle reports and take action in this
+   network. New moderators must choose their own password first.
 3. Set **Longest mute or ban (hours)**.
 4. Under **Kinds**, type allowed actions, such as `warn, mute`. Other
    choices are `kick`, `ban` and `confine`. Leaving it empty allows all kinds.
@@ -140,6 +142,8 @@ The player can check the answer with `/appeal status`.
 
 Studio keeps an existing rank and uses the role default for a new entry.
 You can see the rank under **Technical details**.
+If a display name matches a sign-in name or looks like an email address,
+you see **Staff member**. A short code distinguishes identical names.
 
 [Staff directory](../architecture/cases.md#staff-directory) has all the rules.
 

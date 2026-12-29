@@ -203,6 +203,16 @@ In a network scope, the same session discovery sets `X-Atoll-Can-Erase: 1`
 for an Owner who can confirm erasure. Studio hides **Erase** without that
 signal. The host still checks the plan and the approval before erasure.
 
+Two reads take `{}` in a staff session scoped to one network. Each returns
+only `id` and `display_name` for other active staff who have chosen their
+own password. Both reject API tokens and agents. A name containing `@` or
+matching the person's sign-in name appears as `Staff member`.
+
+| Read | Caller needs | Listed staff need in this network |
+| --- | --- | --- |
+| `support.responders` | `support.assign` | `support.read` and `support.respond` |
+| `moderation.staff.candidates` | `moderation.staff` | `moderation.read` and `moderation.sanction` |
+
 For staff with installation-wide `auth.admin`, `role.list` with `{}` still
 lists every role. Pass `{"assignable":{"network":"<id>"}}` to see which
 roles you can give there. Omit `network` inside `assignable` for all networks.
