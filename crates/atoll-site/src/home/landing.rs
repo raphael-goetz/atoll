@@ -54,7 +54,7 @@ pub(super) fn chart() -> Element {
     rsx! {
         Section { id: "chart", reveal: false,
             SectionHeader { eyebrow: "Status", title: "Where it stands",
-                lead: "Atoll is in pre-alpha. No community has run it yet. Host on Linux or macOS and join with Java Edition {JAVA} only."
+                lead: "Atoll is in pre-alpha. Host it on Linux or macOS and join with Java Edition {JAVA}."
             }
             p { class: "live note", "Choose a feature to find it on the chart." }
             div { class: "legend", id: "status",
@@ -70,14 +70,12 @@ pub(super) fn chart() -> Element {
                     }
                 }
                 div { class: "later ui-bento-card",
-                    h3 { "Not yet" }
+                    h3 { "Coming next" }
                     ul {
-                        {entry(7, "Travel to the Nether or the End")}
-                        {entry(8, "Run Java plugins")}
-                        {entry(9, "Used by a real community")}
-                        li { "Appeal a ban" }
+                        {entry(8, "Ready-made downloads")}
+                        {entry(7, "The Nether and the End")}
+                        {entry(9, "Ban appeals on the web")}
                     }
-                    p { class: "note", "There’s no ready download yet. For now, build from source." }
                 }
                 {view("chart", "small", "0.5")}
             }
@@ -119,6 +117,8 @@ pub(super) fn dawn(repo: &str) -> Element {
                         code { "127.0.0.1:25565" } "."
                     }
             }
+        }
+        Section { id: "questions", reveal: false,
             {questions()}
             p { class: "thanks",
                 "Atoll builds on " a { href: PUMPKIN, "Pumpkin" }
@@ -158,6 +158,10 @@ fn questions() -> Element {
             "You can make a game from a template in Studio. To write entirely new rules, use Rust.",
         ),
         (
+            "Can I use Paper plugins?",
+            "No. Items, menus, parties, moderation and backups are built in, and you can write your own rules in Rust.",
+        ),
+        (
             "Are backups automatic?",
             "First choose Set up backups in Studio and save the recovery key somewhere safe. Then start the schedule.",
         ),
@@ -167,7 +171,7 @@ fn questions() -> Element {
         ),
     ];
     rsx! {
-        div { id: "questions", class: "pair",
+        div { class: "pair",
             h2 { "Questions" }
             div {
             details {

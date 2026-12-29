@@ -77,8 +77,18 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert!(home.contains("Preview. Not published."));
     assert!(home.contains(page::REPOSITORY) && home.contains("Get the code"));
     assert!(home.contains("href=\"#chart\"") && home.contains("Works today"));
-    assert_eq!(home.matches("<section").count(), 12);
-    assert_eq!(home.matches("<details").count(), 11);
+    assert_eq!(home.matches("<section").count(), 13);
+    assert_eq!(home.matches("<details").count(), 12);
+    assert!(home.contains("Coming next") && home.contains("Can I use Paper plugins?"));
+    for (number, title) in [
+        (8, "Ready-made downloads"),
+        (7, "The Nether and the End"),
+        (9, "Ban appeals on the web"),
+    ] {
+        let marker = format!("data-say=\"chart:look={number}\"");
+        let (_, button) = home.split_once(&marker).unwrap();
+        assert!(button.split_once("</button>").unwrap().0.contains(title));
+    }
     assert!(home.contains("Start another game") && home.contains("Stop Ring"));
     assert!(home.contains("Back up now") && home.contains("Backup complete."));
     assert!(home.contains(PUMPKIN) && home.contains("Nether") && home.contains("End"));
@@ -465,7 +475,7 @@ fn repository_customizes_both_buttons_footer_and_build_command_independently_of_
                 home.contains("git clone") && home.contains("cargo run --locked -p atoll -- up")
             );
             assert_eq!(home.matches(address).count(), 4);
-            assert!(home.contains("build from source"));
+            assert!(home.contains("Build and start Atoll") && home.contains("Ready-made downloads"));
             let press = page::render(Page::Press, Some(&config), None)?;
             assert!(press.contains("Build it from source"));
         }
@@ -776,6 +786,46 @@ fn the_rendered_site_is_audited_before_it_can_be_installed() -> Result<()> {
         assert!(all.contains(problem), "{problem}: {all}");
     }
     Ok(())
+}
+
+#[test]
+fn sections_share_the_same_vertical_insets_on_every_screen() {
+    let screen = crate::style::CSS.split("@media print").next().unwrap();
+    let mut insets = Vec::new();
+    for rule in screen.split('}') {
+        let Some((selector, declarations)) = rule.rsplit_once('{') else {
+            continue;
+        };
+        let selector = selector.trim();
+        if declarations.contains("--section-space:") {
+            assert!(selector.ends_with(".site"), "{selector}");
+        }
+        let section = selector.ends_with(".ui-section")
+            || selector.ends_with(":is(.ui-section,.wrap)")
+            || [
+                "raise",
+                "arena",
+                "workshop",
+                "studio",
+                "map",
+                "tern",
+                "deep",
+                "chart",
+                "build",
+                "questions",
+            ]
+            .iter()
+            .any(|id| selector.ends_with(&format!("#{id}")));
+        if section {
+            insets.extend(
+                declarations
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|s| s.starts_with("padding")),
+            );
+        }
+    }
+    assert_eq!(insets, ["padding-block:var(--section-space)"]);
 }
 
 #[test]
