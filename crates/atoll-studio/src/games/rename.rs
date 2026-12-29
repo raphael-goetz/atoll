@@ -7,6 +7,7 @@ use super::{
     form::{self, Template},
     model::Game,
 };
+use crate::workspace::Session;
 
 #[component]
 pub(super) fn RenameDialog(game: Game, template: Template, mut open: Signal<bool>) -> Element {
@@ -21,7 +22,9 @@ pub(super) fn RenameDialog(game: Game, template: Template, mut open: Signal<bool
         .err()
         .and_then(|problems| form::error_at(problems, "/name"));
     let changed = form.name.trim() != game.name;
-    let ready = changed && error.is_none() && !actions.busy();
+    // Without a connection the save is refused, and the typed name is gone.
+    let connected = use_context::<Session>().connected();
+    let ready = changed && error.is_none() && connected && !actions.busy();
     let save = move |()| {
         if !ready {
             return;
