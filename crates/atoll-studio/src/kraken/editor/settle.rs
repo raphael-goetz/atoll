@@ -299,9 +299,9 @@ async fn add(
         .filter_map(|row| row["version"].as_u64())
         .max()
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "This type is not installed."))?;
-    let base = super::entry_key(name);
-    let mut key = base.clone();
-    for number in 2..32 {
+    // The parent has not been added yet. Never let a first item with the
+    // same name claim the key the New dialog reserved for its menu or kit.
+    for key in candidate_keys(name, &record.key) {
         let result = cms
             .write(
                 "draft.add",
@@ -316,10 +316,7 @@ async fn add(
             }
             Err(error)
                 if error.code == ErrorCode::Conflict
-                    && error.message.to_lowercase().contains("key") =>
-            {
-                key = format!("{base}_{number}");
-            }
+                    && error.message.to_lowercase().contains("key") => {}
             Err(error) => return Err(error),
         }
     }
@@ -329,9 +326,34 @@ async fn add(
     ))
 }
 
+fn candidate_keys<'a>(name: &str, reserved: &'a str) -> impl Iterator<Item = String> + 'a {
+    let base = super::entry_key(name);
+    (1..=31)
+        .map(move |n| {
+            if n == 1 {
+                base.clone()
+            } else {
+                format!("{base}_{n}")
+            }
+        })
+        .filter(move |key| key != reserved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_item_cannot_take_the_key_of_its_menu_or_kit() {
+        let keys = candidate_keys("Games", "studio:games")
+            .take(2)
+            .collect::<Vec<_>>();
+        assert_eq!(keys, ["studio:games_2", "studio:games_3"]);
+        let keys = candidate_keys("Games", "studio:games_2")
+            .take(2)
+            .collect::<Vec<_>>();
+        assert_eq!(keys, ["studio:games", "studio:games_3"]);
+    }
 
     #[test]
     fn a_wish_becomes_the_real_thing_everywhere_and_nothing_else_changes() {
