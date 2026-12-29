@@ -48,6 +48,10 @@ The proxy answers `/support` itself. A command of the same name on a game
 server is never reached. Messages never enter public chat or the chat evidence.
 A click on `[Reply]` puts `/support` into the chat field.
 
+For player messages, `Delivered` covers the transcript through the newest
+message fetched by a staff member. Sending a reply does not advance this
+marker. Older records can include messages marked delivered by a reply alone.
+
 A reply is `Queued` until the player's proxy shows it, then `Delivered`, and
 `Read` once the player responds. A reply to a player who is offline waits and is
 shown at the next login, in order.
