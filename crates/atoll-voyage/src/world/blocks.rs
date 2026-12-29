@@ -289,16 +289,7 @@ fn edges(frame: &mut Frame, cell: Cell, size: i32, look: &Look) {
                 paint(0, size - 1, size, 1, SKY_9 | GLOW);
             }
         }
-        b'W' => {
-            if above != code {
-                paint(0, 0, size, 1, SKY_10);
-            }
-            if below != code {
-                let offset = ((look.time * 7.).floor() as i32).rem_euclid(size);
-                paint(0, size - 1, size, 1, SKY_9);
-                paint(offset / 2, size - 2, size / 2, 1, SKY_10);
-            }
-        }
+        b'W' => waterfall(cell, size, look.time, paint),
         b'd' | b's' | b'c' | b'b' | b'w' | b'p' | b'u' | b'v' | b'l' | b'S'
             if matches!(above, b'r' | b'_' | b'L' | b'M' | b'g') =>
         {
@@ -311,6 +302,44 @@ fn edges(frame: &mut Frame, cell: Cell, size: i32, look: &Look) {
             paint(0, 0, size, (size / 8).max(1), shade);
         }
         _ => {}
+    }
+}
+
+fn waterfall(cell: Cell, size: i32, time: f32, mut paint: impl FnMut(i32, i32, i32, i32, Ink)) {
+    // Measure the two currents from the map's bottom. A highlight exiting
+    // one tile continues into the next, even when the map is scrolled.
+    let phase = (cell.col % 5) as f32 * 0.37;
+    for (x, speed, offset, length) in [
+        (size / 4, 2.25, 0., size / 2),
+        (size * 3 / 4, 3.0, 0.75, size / 3),
+    ] {
+        let period = 3 * size;
+        let tick = ((time * speed + phase + offset).rem_euclid(3.) * size as f32) as i32;
+        let head = (tick + (1 + (cell.row % 3) as i32) * size) % period;
+        let start = (head + 1 - length).max(0);
+        let end = (head + 1).min(size);
+        if start < end {
+            paint(x, start, 1, end - start, SKY_10);
+            if size == 16 && head < size {
+                paint(x - 1, head, 1, 1, SKY_10);
+            }
+        }
+    }
+    if cell.above != b'W' {
+        paint(0, 0, size, 1, SKY_10);
+        if size >= 8 {
+            paint(0, 1, size / 3, 1, SKY_9);
+            paint(size / 2, 1, size / 4, 1, SKY_10);
+        }
+    }
+    if cell.below != b'W' {
+        let tick = ((time * 9. + phase).floor() as i32).rem_euclid(4);
+        let step = (size / 4).max(1);
+        paint(0, size - 1, size, 1, SKY_9);
+        for i in 0..4 {
+            let rise = [1, 2, 1, 0][((tick + i) % 4) as usize];
+            paint(i * step, size - 1 - rise, step, 1, SKY_10);
+        }
     }
 }
 

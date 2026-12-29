@@ -142,6 +142,24 @@ fn extinguished_and_unbuilt_lights_are_dark() {
 }
 
 #[test]
+fn a_waterfall_streak_moves_across_cell_boundaries() {
+    for size in [4, 8, 16] {
+        let mut f = Frame::new(size, size * 3);
+        let rows = ["W", "W", "W"];
+        for step in 0..4 {
+            let y = size - 2 + step;
+            let look = Look {
+                time: (y as f32 + 0.5) / (size as f32 * 2.25),
+                ..Look::default()
+            };
+            build(&mut f, &rows, 0, size * 3, size, &look);
+            assert_eq!(f.get(size / 4, y), SKY_10);
+            assert_eq!(f.get(size / 4, y - 1), SKY_10);
+        }
+    }
+}
+
+#[test]
 fn flowing_tiles_have_four_distinct_phases_and_a_seamless_loop() {
     for size in [4, 8, 16] {
         let Some(strip) = strip(size) else {
