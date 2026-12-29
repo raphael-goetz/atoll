@@ -82,7 +82,8 @@ impl Scene for Harbour {
         {
             let v = self.view(input);
             let (lx, ly) = v.beacon();
-            if (x - lx).abs() < 15 && y > ly - 18 && y < v.gate.1 {
+            let extent = 5 * v.block() / 2;
+            if (x - lx).abs() <= extent && y >= ly - extent && y < v.gate.1 {
                 self.reply = 1.23;
                 out.sound(Sound::Lamp);
             } else if y >= v.horizon {
@@ -203,20 +204,17 @@ impl Scene for Harbour {
 }
 
 fn tern(f: &mut Frame, v: &View, calm: bool) {
-    let flight = if calm {
-        4.6
-    } else {
-        (v.t + 0.6).rem_euclid(23.0)
-    };
+    let flight = if calm { 4.0 } else { v.t.rem_euclid(23.0) };
     let returning = flight > 10.0;
     let p = if returning {
         span(flight, 11.0, 22.0)
     } else {
-        span(flight, 0.0, 8.5)
+        span(flight, 0.0, 7.5)
     };
     let x = mix(-25, v.w + 25, if returning { p } else { 1.0 - p });
-    let base = v.horizon * if v.wide { 23 } else { 30 } / 100;
-    let y = base + ((wave(v.t, 5.9) * 0.08 + wave(v.t, 12.4) * 0.11) * v.horizon as f32) as i32;
+    let air = wave(v.t, 5.9) * 0.035 + wave(v.t, 12.4) * 0.046;
+    let y = ((if v.wide { 0.20 } else { 0.29 } + air) * v.horizon as f32).round() as i32;
+    let y = y.max(if v.wide { 16 } else { 8 });
     let act = if calm || v.t.rem_euclid(3.9) < 2.7 {
         Bird::Glide
     } else {

@@ -152,7 +152,7 @@ pub(super) fn lighthouse(f: &mut Frame, v: &View, answer: f32) {
     let s = v.block();
     let bottom = y + 2 * s;
     let lamp = span(v.open, 0.18, 0.32).max(answer);
-    let energy = 0.48 + 0.52 * span(v.open, 0.30, 0.58);
+    let energy = 0.62 + 0.38 * span(v.open, 0.30, 0.58);
     let (lx, ly) = v.beacon();
     let angle = v.t * 0.54;
     let turn = angle.cos();
@@ -164,14 +164,11 @@ pub(super) fn lighthouse(f: &mut Frame, v: &View, answer: f32) {
         } else {
             std::f32::consts::PI - tilt
         };
-        f.beam(
-            lx,
-            ly,
-            direction,
-            0.11,
-            (turn.abs() * s as f32 * 17.0) as i32,
-            (lamp * 171.0) as u8,
-        );
+        let reach = (turn.abs() * s as f32 * 17.) as i32;
+        f.beam(lx, ly, direction, 0.12, reach, (lamp * 210.) as u8);
+        if lamp > 0.0 {
+            shaft(f, v, reach, turn, tilt);
+        }
     }
     let look = Look {
         time: v.t,
@@ -203,6 +200,32 @@ pub(super) fn lighthouse(f: &mut Frame, v: &View, answer: f32) {
         ((v.h - bottom) as f32 * energy * 0.89) as i32,
         Light::Gate,
     );
+}
+
+// The beam also illuminates mist suspended in the air. Colour only the sky,
+// so the castle windows retain their original colours as the light passes.
+fn shaft(f: &mut Frame, v: &View, reach: i32, turn: f32, tilt: f32) {
+    let (x, y) = v.beacon();
+    let side = if turn > 0. { 1 } else { -1 };
+    for d in 0..reach {
+        let u = x + d * side;
+        let mid = y + (d as f32 * tilt).round() as i32;
+        let half = (d / 12 + 1).min((reach - d) / 4);
+        for j in -half..half {
+            let ink = match f.get(u, mid + j) {
+                INDIGO_6 => VIOLET_5,
+                VIOLET_3 => VIOLET_7,
+                VIOLET_5 => PINK_4,
+                VIOLET_7 => PINK_6,
+                PINK_4 => PINK_6,
+                PINK_6 => PINK_7,
+                PINK_7 => RED_8,
+                RED_8 => WOOD_5,
+                _ => continue,
+            };
+            f.set(u, mid + j, ink);
+        }
+    }
 }
 
 fn facets(f: &mut Frame, v: &View) {

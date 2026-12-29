@@ -71,9 +71,9 @@ impl View {
         let gate = (gx + dx / 2, gy + dy / 2);
         let castle = (
             w * if wide { 49 } else { 79 } / 100 + dx / 6,
-            horizon + if wide { h / 32 } else { -2 } + dy / 6,
+            (horizon + if wide { h / 32 } else { -2 } + dy / 6).max(40),
         );
-        let yard = (w * 76 / 100 + dx / 2, gy + 4);
+        let yard = (w * 76 / 100 + dx / 2, gy + if dawn { 4 } else { -2 });
         Self {
             w,
             h,
