@@ -348,6 +348,41 @@ fn progress_without_its_capability_is_refused() -> Result {
     Ok(())
 }
 
+#[test]
+fn capture_keeps_the_result_when_a_scorer_leaves() -> Result {
+    let mut spec = manifest()
+        .with_capability(Capability::Positions)
+        .with_capability(Capability::Teleport)
+        .with_setting("zone", "4 149 0 6 151 1")
+        .with_setting("base.red", "0 150 0")
+        .with_setting("base.blue", "10 150 0")
+        .with_setting("interval", "1")
+        .with_setting("target", "2");
+    spec.game = "capture".into();
+    let host = GameHost::new(HostPolicy::default())?;
+    let guests = testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?;
+    host.activate(spec, &fs::read(guests.capture)?)?;
+    let mut game = host.create_match(1, 1, "capture")?;
+    let [a, b] = [1, 2].map(Uuid::from_u128);
+    game.player_joined(a, "P1");
+    game.player_joined(b, "P2");
+    assert!(game.start_round());
+    let team = game.loadout(b).ok_or("missing kit")?.kit.clone();
+    game.set_position(a, COURSE);
+    game.tick();
+    game.player_left(a);
+    game.set_position(b, COURSE);
+    game.tick();
+    game.tick();
+    let record = game.take_unsettled().pop().ok_or("no round")?;
+    assert_eq!(record.stats[&a]["captures"], 1);
+    let result = record.result.ok_or("lost result")?;
+    assert_eq!(result.winner, Some(team));
+    assert_eq!(result.placements.len(), 1);
+    assert_eq!(result.placements[0].player, b);
+    Ok(())
+}
+
 /// A straight course: start around x 0, finish around x 10, no checkpoints.
 fn parkour(runs: &str) -> Result<GameHost> {
     let bytes = fs::read(testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?.parkour)?;
