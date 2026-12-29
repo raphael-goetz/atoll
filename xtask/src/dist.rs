@@ -14,6 +14,9 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+#[path = "../../crates/atoll-game-sdk/tests/support/spdx.rs"]
+mod spdx;
+
 use crate::{
     games,
     inventory::{Inventory, Scope},
@@ -754,8 +757,25 @@ fn licenses(
 
     for id in CANONICAL {
         let text = fs::read(root.join(format!("packaging/licenses/{id}.txt")))?;
+        ensure!(!text.is_empty(), "empty canonical license for {id}");
         files.add(&format!("licenses/canonical/{id}.txt"), text, false)?;
     }
+    // Several Cranelift and Wasmtime subcrates omit the shared license.
+    // Point them to the complete text from the same locked build.
+    let llvm = used
+        .keys()
+        .find(|(name, _)| name == "wasmtime")
+        .and_then(|key| packages.get(key).map(|package| (key, package)))
+        .map(|((name, version), package)| -> Result<String> {
+            let text = fs::read(package.directory.join("LICENSE"))?;
+            ensure!(
+                hex(&Sha256::digest(text))
+                    == "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
+                "review the changed Wasmtime license and LLVM exception"
+            );
+            Ok(format!("crates/{name}-{version}/LICENSE"))
+        })
+        .transpose()?;
     for notice in &inventory.notice {
         let source = root.join(&notice.source);
         for (relative, data) in notice_files(&source)? {
@@ -784,21 +804,23 @@ fn licenses(
         let expression = package.license.clone().unwrap_or_default();
         let mut texts = Vec::new();
         let shipped = shipped_licenses(package)?;
+        let complete = if expression.is_empty() {
+            package
+                .license_file
+                .as_ref()
+                .is_some_and(|path| path.is_file())
+        } else {
+            license_coverage(&expression, &shipped, llvm.as_deref(), &mut texts)
+        };
         for (file, data) in shipped {
+            ensure!(!data.is_empty(), "empty {file} for {name} {version}");
             let path = format!("crates/{name}-{version}/{file}");
             files.add(&format!("licenses/{path}"), data, false)?;
             texts.push(path);
         }
-        if texts.is_empty() {
-            for id in spdx_ids(&expression) {
-                if id == "GPL-3.0-only" {
-                    texts.push("../COPYING".to_owned());
-                } else if CANONICAL.contains(&id) {
-                    texts.push(format!("canonical/{id}.txt"));
-                }
-            }
-        }
-        if (expression.is_empty() && package.license_file.is_none()) || texts.is_empty() {
+        texts.sort();
+        texts.dedup();
+        if !complete || texts.is_empty() {
             uncovered.push(format!("{name} {version} ({expression})"));
         }
         let users: Vec<&str> = users.iter().map(String::as_str).collect();
@@ -835,7 +857,7 @@ fn licenses(
     }
     ensure!(
         uncovered.is_empty(),
-        "no license text for:\n  {}\nAdd the canonical text to packaging/licenses",
+        "no complete license alternative for:\n  {}\nReview the required texts and attribution before packaging",
         uncovered.join("\n  ")
     );
     files.add("licenses/README.md", index.into_bytes(), false)?;
@@ -944,12 +966,63 @@ fn notice_files(source: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(found)
 }
 
-/// The license identifiers in an SPDX expression, including the old `/` form.
-fn spdx_ids(expression: &str) -> Vec<&str> {
-    expression
-        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '/'))
-        .filter(|id| !id.is_empty() && !matches!(*id, "OR" | "AND" | "WITH"))
-        .collect()
+/// A package's own license file covers a single declared license. For a
+/// compound expression, require evidence for every term in one alternative.
+/// A NOTICE or COPYRIGHT alone cannot stand in for a license.
+fn license_coverage(
+    expression: &str,
+    shipped: &[(String, Vec<u8>)],
+    llvm: Option<&str>,
+    supplements: &mut Vec<String>,
+) -> bool {
+    let mut supplied = BTreeSet::new();
+    for (name, data) in shipped {
+        let name = name.to_ascii_lowercase();
+        if data.is_empty() || name.starts_with("notice") || name.starts_with("copyright") {
+            continue;
+        }
+        if !expression.contains(char::is_whitespace) && !expression.contains('/') {
+            supplied.insert(expression);
+        } else {
+            supplied.extend(reviewed_terms(data).iter().copied());
+        }
+    }
+    spdx::covered(expression, |term| {
+        if supplied.contains(term) {
+            return true;
+        }
+        match term {
+            "GPL-3.0-only" => supplements.push("../COPYING".to_owned()),
+            "Apache-2.0 WITH LLVM-exception" => {
+                let Some(path) = llvm else { return false };
+                supplements.push(path.to_owned());
+            }
+            id if CANONICAL.contains(&id) => supplements.push(format!("canonical/{id}.txt")),
+            _ => return false,
+        }
+        true
+    })
+}
+
+/// Reviewed non-canonical terms in composite licenses from Cargo.lock.
+/// Some packages combine several grants and attributions in a single file.
+/// A changed text must be inspected again, even if the filename is unchanged.
+fn reviewed_terms(data: &[u8]) -> &'static [&'static str] {
+    match hex(&Sha256::digest(data)).as_str() {
+        // unicode-ident and unicode-normalization, LICENSE-UNICODE
+        "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1" => &["Unicode-3.0"],
+        // encoding_rs LICENSE-WHATWG and matchit LICENSE.httprouter
+        "838118388fe5c2e7f1dbbaeed13e1c7f3ebf88be91319c7c1d77c18e987d1a50"
+        | "162ce11ad71338d0a0c6ebaf5c48af72c6ae237b468859d3656fe2d9ed3f3a85" => &["BSD-3-Clause"],
+        // ring LICENSE-other-bits and aws-lc-rs LICENSE
+        "f025ccfb7dfb6bdfedc75ca0f67acc69e6fb4998143d834f7c2f38a29989680f"
+        | "b50b376e7d24a0598488b730c3034ffcd0b58dd36c0913a24b9903a3cfd04bf7" => &["ISC"],
+        // aws-lc-sys LICENSE
+        "728536b4160e051f86d7c9c388f704866b3d512cd7df97ac3516c65279523c4e" => {
+            &["ISC", "Apache-2.0", "MIT", "BSD-3-Clause"]
+        }
+        _ => &[],
+    }
 }
 
 /// The `SOURCE.md` shipped with each archive.
@@ -1165,6 +1238,24 @@ mod tests {
             &mut files,
         )?;
         let index = std::str::from_utf8(files.get("licenses/README.md")?)?;
+        let unicode = dependencies
+            .iter()
+            .find(|row| row["name"] == "unicode-ident")
+            .context("missing unicode-ident")?;
+        let text = unicode["license_texts"]
+            .as_array()
+            .context("missing Unicode texts")?
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|path| path.ends_with("/LICENSE-UNICODE"))
+            .context("missing mandatory Unicode notice")?;
+        let notice = files.get(text)?;
+        assert!(license_coverage(
+            "(MIT OR Apache-2.0) AND Unicode-3.0",
+            &[("LICENSE-UNICODE".into(), notice.to_vec())],
+            None,
+            &mut Vec::new()
+        ));
         let artwork =
             std::str::from_utf8(files.get("licenses/notices/pumpkin-artwork/README.md")?)?;
         for image in ["default_icon.png", "icon.ico", "pumpkin-chunk-loading.webp"] {
@@ -1242,16 +1333,31 @@ mod tests {
     }
 
     #[test]
-    fn spdx_identifiers_cover_old_and_new_forms() {
-        assert_eq!(spdx_ids("MIT/Apache-2.0"), ["MIT", "Apache-2.0"]);
-        assert_eq!(
-            spdx_ids("(MIT OR Apache-2.0) AND Unicode-3.0"),
-            ["MIT", "Apache-2.0", "Unicode-3.0"]
-        );
-        assert_eq!(
-            spdx_ids("Apache-2.0 WITH LLVM-exception OR MIT"),
-            ["Apache-2.0", "LLVM-exception", "MIT"]
-        );
+    fn one_whole_license_alternative_must_be_present() {
+        let covered = |expression| license_coverage(expression, &[], None, &mut Vec::new());
+        assert!(covered("MIT/Apache-2.0"));
+        assert!(covered("Apache-2.0 WITH LLVM-exception OR MIT"));
+        assert!(covered("MIT AND (GPL-3.0-only OR Unicode-3.0)"));
+        assert!(covered("(MIT AND Unicode-3.0) OR Apache-2.0"));
+        assert!(!covered("Apache-2.0 WITH LLVM-exception"));
+        assert!(!covered("(MIT OR Apache-2.0) AND Unicode-3.0"));
+        assert!(!covered("MIT OR (Apache-2.0 AND Unicode-3.0"));
+        assert!(!covered("MIT OR"));
+        let partial = [("LICENSE-MIT".into(), b"MIT".to_vec())];
+        assert!(!license_coverage(
+            "(MIT OR Apache-2.0) AND Unicode-3.0",
+            &partial,
+            None,
+            &mut Vec::new()
+        ));
+        let mut texts = Vec::new();
+        assert!(license_coverage(
+            "Apache-2.0 WITH LLVM-exception",
+            &[],
+            Some("wasmtime/LICENSE"),
+            &mut texts
+        ));
+        assert_eq!(texts, ["wasmtime/LICENSE"]);
     }
 
     #[test]
