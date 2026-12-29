@@ -136313,7 +136313,7 @@
     },
     "/v1/operations/support.responders": {
       "post": {
-        "description": "List other staff who can answer conversations in this network",
+        "description": "List staff who can answer conversations in this network",
         "operationId": "support.responders",
         "parameters": [
           {
@@ -136386,7 +136386,7 @@
             "session": []
           }
         ],
-        "summary": "List other staff who can answer conversations in this network",
+        "summary": "List staff who can answer conversations in this network",
         "x-capability": "support.assign",
         "x-idempotent": true,
         "x-risk": "read",
