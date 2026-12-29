@@ -1,31 +1,39 @@
-//! Owner-supplied pictures and pixel-aligned versions of the Studio mark.
+//! Studio pictures, the social preview and the island icons.
 
 use std::{collections::BTreeMap, fs, io::Cursor, path::Path};
 
-use anyhow::{Result, ensure};
-use atoll_ui::{ISLAND_MARK_RECTS, IslandMark};
-use dioxus::prelude::*;
-
-pub(crate) const SHOTS: [(&str, &str); 3] = [
+// Tight crops keep the live controls legible on a phone. Keep their true
+// dimensions alongside their descriptions in both the gallery and press kit.
+pub(crate) const SHOTS: [(&str, &str, u32, u32); 3] = [
     (
         "studio-home.webp",
-        "Home with players online, three open games and a short list of things to do",
+        "Studio Home with a support request, a report and a backup reminder",
+        1440,
+        476,
     ),
-    ("studio-new-game.webp", "Choosing a template for a new game"),
-    ("studio-map.webp", "A map seen from above"),
+    (
+        "studio-new-game.webp",
+        "Capture, Ring and Parkour templates in the New game dialog",
+        606,
+        248,
+    ),
+    (
+        "studio-map.webp",
+        "Studio map tools for movement, markers, comparison, cuts, comments and fitting the map",
+        628,
+        72,
+    ),
 ];
 
 const CARD: (u32, u32) = (1200, 630);
-const SCREEN: (u32, u32) = (1440, 900);
 
 /// Keep the bytes we checked, so a replacement mid-build cannot change the output.
 pub(crate) fn pictures(root: &Path, issues: &mut Vec<String>) -> BTreeMap<String, Vec<u8>> {
     let dir = root.join("crates/atoll-site/pictures");
     let mut files = BTreeMap::new();
-    for name in SHOTS
-        .map(|(file, _)| file)
+    for (name, _, width, height) in SHOTS
         .into_iter()
-        .chain(["preview.png"])
+        .chain([("preview.png", "", CARD.0, CARD.1)])
     {
         let bytes = match fs::read(dir.join(name)) {
             Ok(bytes) => bytes,
@@ -38,10 +46,10 @@ pub(crate) fn pictures(root: &Path, issues: &mut Vec<String>) -> BTreeMap<String
                 continue;
             }
         };
-        let (size, (width, height), kind) = if name == "preview.png" {
-            (png_size(&bytes), CARD, "PNG")
+        let (size, kind) = if name == "preview.png" {
+            (png_size(&bytes), "PNG")
         } else {
-            (webp_size(&bytes), SCREEN, "WebP")
+            (webp_size(&bytes), "WebP")
         };
         if size == Some((width, height)) {
             files.insert(name.to_owned(), bytes);
@@ -124,49 +132,31 @@ fn webp_size(bytes: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-pub(crate) fn icons() -> Result<BTreeMap<String, Vec<u8>>> {
-    let mark = dioxus::ssr::render_element(rsx! { IslandMark { size: 32 } });
-    let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" color="#FAFAFA" role="img"><title>Atoll</title><rect width="32" height="32" fill="#000000"/>{mark}</svg>"##
-    );
-    Ok(BTreeMap::from([
-        ("icon.svg".into(), svg.into_bytes()),
-        ("favicon.png".into(), icon_png(32, 2)?),
-        // Leave the palm clear of the rounded home-screen mask.
-        ("apple-touch-icon.png".into(), icon_png(180, 9)?),
-    ]))
-}
+const ICONS: [(&str, &[u8]); 5] = [
+    ("icon.svg", include_bytes!("../pictures/icon.svg")),
+    (
+        "favicon-16.png",
+        include_bytes!("../pictures/favicon-16.png"),
+    ),
+    ("favicon.png", include_bytes!("../pictures/favicon.png")),
+    (
+        "apple-touch-icon.png",
+        include_bytes!("../pictures/apple-touch-icon.png"),
+    ),
+    ("icon-512.png", include_bytes!("../pictures/icon-512.png")),
+];
 
-fn icon_png(side: usize, scale: usize) -> Result<Vec<u8>> {
-    let margin = (side - 16 * scale) / 2;
-    let mut pixels = vec![[0_u8; 3]; side * side];
-    for &(x, y, width, height) in ISLAND_MARK_RECTS {
-        let [x, y, width, height] = [x, y, width, height].map(usize::from);
-        ensure!(
-            x + width <= 16 && y + height <= 16,
-            "IslandMark exceeds its grid"
-        );
-        let left = margin + x * scale;
-        let top = margin + y * scale;
-        for row in top..top + height * scale {
-            let start = row * side + left;
-            pixels[start..start + width * scale].fill([250; 3]);
-        }
-    }
-    let mut bytes = Vec::new();
-    let size = u32::try_from(side)?;
-    let mut encoder = png::Encoder::new(&mut bytes, size, size);
-    encoder.set_color(png::ColorType::Rgb);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header()?;
-    writer.write_image_data(pixels.as_flattened())?;
-    writer.finish()?;
-    Ok(bytes)
+pub(crate) fn icons() -> BTreeMap<String, Vec<u8>> {
+    ICONS
+        .into_iter()
+        .map(|(name, bytes)| (name.to_owned(), bytes.to_vec()))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Result;
 
     #[test]
     fn missing_corrupt_and_wrong_size_pictures_are_reported_together() -> Result<()> {
@@ -174,11 +164,11 @@ mod tests {
         let dir = root.path().join("crates/atoll-site/pictures");
         fs::create_dir_all(&dir)?;
         fs::write(dir.join(SHOTS[0].0), b"RIFF")?;
-        fs::write(dir.join("preview.png"), icon_png(32, 2)?)?;
+        fs::write(dir.join("preview.png"), &icons()["favicon.png"])?;
         let mut issues = Vec::new();
         assert!(pictures(root.path(), &mut issues).is_empty());
         assert_eq!(issues.len(), 4);
-        for (file, _) in SHOTS {
+        for (file, ..) in SHOTS {
             assert!(issues.iter().any(|issue| issue.starts_with(file)));
         }
         assert!(issues.iter().any(|issue| issue.contains("1200 × 630")));
@@ -189,7 +179,7 @@ mod tests {
     fn screenshot_size_requires_a_complete_webp_frame() -> Result<()> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("pictures");
         let bytes = fs::read(dir.join(SHOTS[0].0))?;
-        assert_eq!(webp_size(&bytes), Some(SCREEN));
+        assert_eq!(webp_size(&bytes), Some((SHOTS[0].2, SHOTS[0].3)));
         assert!(webp_size(&bytes[..bytes.len() - 1]).is_none());
         let card = fs::read(dir.join("preview.png"))?;
         assert_eq!(png_size(&card), Some(CARD));
@@ -224,26 +214,23 @@ mod tests {
     }
 
     #[test]
-    fn icons_use_the_studio_mark_on_a_whole_pixel_grid() -> Result<()> {
-        let images = icons()?;
+    fn icons_keep_their_grid_and_dimensions() -> Result<()> {
+        let images = icons();
         let svg = std::str::from_utf8(&images["icon.svg"])?;
-        assert!(svg.contains("ui-mark") && svg.contains("<title>Atoll</title>"));
-        for (name, side, scale) in [("favicon.png", 32, 2), ("apple-touch-icon.png", 180, 9)] {
+        assert!(svg.contains("viewBox=\"0 0 16 16\"") && svg.contains("<title>Atoll</title>"));
+        assert!(svg.contains("crispEdges") && !svg.contains("href=") && !svg.contains("<script"));
+        for (name, side) in [
+            ("favicon-16.png", 16),
+            ("favicon.png", 32),
+            ("apple-touch-icon.png", 180),
+            ("icon-512.png", 512),
+        ] {
+            assert_eq!(png_size(&images[name]), Some((side, side)));
             let mut reader = png::Decoder::new(Cursor::new(&images[name])).read_info()?;
-            let mut rgb = vec![0; side * side * 3];
-            let info = reader.next_frame(&mut rgb)?;
-            assert_eq!(info.width as usize, side);
-            assert_eq!(info.height as usize, side);
-            let margin = (side - scale * 16) / 2;
-            for (i, pixel) in rgb.as_chunks::<3>().0.iter().enumerate() {
-                let (x, y) = (i % side, i / side);
-                let ink = ISLAND_MARK_RECTS.iter().any(|&(left, top, w, h)| {
-                    let [left, top, w, h] = [left, top, w, h].map(usize::from);
-                    (margin + left * scale..margin + (left + w) * scale).contains(&x)
-                        && (margin + top * scale..margin + (top + h) * scale).contains(&y)
-                });
-                assert_eq!(pixel, if ink { &[250; 3] } else { &[0; 3] });
-            }
+            let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+            reader.next_frame(&mut pixels)?;
+            reader.finish()?;
+            assert!(pixels.windows(2).any(|p| p[0] != p[1]));
         }
         Ok(())
     }

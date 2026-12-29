@@ -57,6 +57,33 @@ fn stylesheet(root: &Path, files: &mut Files, issues: &mut Vec<String>) -> Resul
         }
         css.push_str(rest);
     }
+    // The public page uses the same component rules as Studio. Keep whole
+    // rule groups, without sending the editor or inspector to every visitor.
+    let library = atoll_ui::stylesheet();
+    for (first, next) in [
+        (".ui-tag {", ".ui .ui-kbd {"),
+        (".ui-section-container {", ".ui-hero {"),
+        (".ui-feature-grid {", ".ui-marquee {"),
+        (".ui-stats-band {", ".ui-chat-bed {"),
+        (".ui-item-slot {", ".ui-item-art {"),
+        (".ui-media-frame {", ".ui-carousel {"),
+        (
+            ":is(.ui-field,.ui-row-selector) input.ui-check {",
+            ".ui-check[type=radio]::before",
+        ),
+        (
+            "@media (prefers-reduced-motion:no-preference) {\n  .ui-reveal",
+            ".ui-animated-link {",
+        ),
+    ] {
+        let start = library
+            .find(first)
+            .with_context(|| format!("missing {first}"))?;
+        let (rules, _) = library[start..]
+            .split_once(next)
+            .with_context(|| format!("missing {next}"))?;
+        css.push_str(rules);
+    }
     css.push_str(style::CSS);
     css.push_str(&page::positions());
     css.push_str(press::CSS);
@@ -78,7 +105,7 @@ pub(crate) fn build(
     mut issues: Vec<String>,
 ) -> Result<Files> {
     let mut files = assets::pictures(root, &mut issues);
-    files.extend(assets::icons()?);
+    files.extend(assets::icons());
     for picture in PICTURES {
         files.insert(picture.file().into(), picture.svg().into_bytes());
     }
@@ -87,7 +114,7 @@ pub(crate) fn build(
     }
     let css = stylesheet(root, &mut files, &mut issues)?;
     files.insert("site.css".into(), css.into_bytes());
-    let mut pages = vec![Page::Home, Page::Press, Page::Numbers];
+    let mut pages = vec![Page::Home, Page::Press, Page::Numbers, Page::Licenses];
     if let Some(config) = config {
         pages.extend([Page::Privacy, Page::Missing]);
         if config.imprint.is_some() {
@@ -102,6 +129,7 @@ pub(crate) fn build(
             page::render(page, config, None)?.into_bytes(),
         );
     }
+    crate::program::add(&mut files)?;
     if let Some(config) = config {
         hosting::add(&mut files, config, &pages)?;
     }
@@ -218,7 +246,7 @@ pub(crate) fn single(root: &Path, file: &Path) -> Result<()> {
             Some("woff2") => "font/woff2",
             _ => continue,
         };
-        for key in ["src", "href"] {
+        for key in ["src", "srcset", "href"] {
             let attr = format!("{key}=\"{name}\"");
             if html.contains(&attr) {
                 html = html.replace(&attr, &format!("{key}=\"{}\"", data(mime, bytes)));

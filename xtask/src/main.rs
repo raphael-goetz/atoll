@@ -4,9 +4,12 @@ mod dist;
 mod docs;
 mod games;
 mod ghost_look;
+#[path = "../../crates/atoll/src/studio_gzip.rs"]
+mod gzip;
 mod inventory;
 #[cfg(test)]
 mod packaging;
+mod site;
 mod studio;
 mod tarball;
 mod tokens;
@@ -36,15 +39,7 @@ fn main() -> Result<()> {
             games::build(root)?;
         }
         ["ghost-look", rest @ ..] => ghost_look::run(root, rest)?,
-        ["site", rest @ ..] => {
-            // Keep Dioxus out of the token generator's build graph, as for the gallery.
-            let status = Command::new(env!("CARGO"))
-                .args(["run", "--locked", "-p", "atoll-site", "--"])
-                .args(rest)
-                .status()
-                .context("running the static site renderer")?;
-            ensure!(status.success(), "site renderer exited with {status}");
-        }
+        ["site", rest @ ..] => site::build(root, rest)?,
         ["ui-gallery"] => {
             // Only the examples depend on atoll-ui. The token generator must
             // still build when the stylesheet embedded by atoll-ui is missing.

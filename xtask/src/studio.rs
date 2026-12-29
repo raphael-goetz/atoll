@@ -3,8 +3,7 @@
 #[path = "../../crates/atoll-studio/src/style.rs"]
 mod style;
 
-#[path = "../../crates/atoll/src/studio_gzip.rs"]
-mod gzip;
+use crate::gzip;
 
 // Exercise the exact allowlist used by directory hosting and embed-studio
 // without bringing the server runtime into the UI build.

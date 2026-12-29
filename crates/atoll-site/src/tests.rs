@@ -50,7 +50,9 @@ fn check_document(html: &str) {
     for img in html.split("<img ").skip(1) {
         let tag = img.split_once('>').unwrap().0;
         assert!(
-            attributes(tag, "alt=\"").any(|s| !s.trim().is_empty()),
+            attributes(tag, "alt=\"")
+                .any(|s| !s.trim().is_empty()
+                    || (s.is_empty() && tag.contains("aria-hidden=\"true\""))),
             "image missing alternative text"
         );
     }
@@ -73,17 +75,59 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert!(home.contains("href=\"#main\""));
     assert!(home.contains("href=\"press.html\""));
     assert!(home.contains("Preview. Not published."));
-    assert!(home.contains("You can’t download Atoll yet.") && !home.contains("Get the code"));
-    assert!(home.contains("href=\"#status\"") && home.contains("See what works today"));
-    assert_eq!(home.matches("<section").count(), 6);
-    assert_eq!(home.matches("<details").count(), 4);
+    assert!(home.contains(page::REPOSITORY) && home.contains("Get the code"));
+    assert!(home.contains("href=\"#chart\"") && home.contains("Works today"));
+    assert_eq!(home.matches("<section").count(), 12);
+    assert_eq!(home.matches("<details").count(), 11);
+    assert!(home.contains("Start another game") && home.contains("Stop Ring"));
+    assert!(home.contains("Back up now") && home.contains("Backup complete."));
     assert!(home.contains(PUMPKIN) && home.contains("Nether") && home.contains("End"));
     assert_eq!(home.matches("href=\"numbers.html\"").count(), 2);
-    assert!(home.contains("<ol role=\"list\">"));
+    assert!(home.contains("class=\"belt\""));
+    assert_eq!(
+        attributes(&home, "data-show=\"").collect::<Vec<_>>(),
+        ["title", "arena", "workshop", "map", "tern", "deep"]
+    );
+    assert_eq!(
+        attributes(&home, "data-view=\"").collect::<Vec<_>>(),
+        [
+            "title", "raise", "arena", "workshop", "map", "tern", "deep", "chart", "dawn"
+        ]
+    );
+    for (name, _, _, _) in crate::home::STAGE {
+        let target = if name == "title" { "raise" } else { name };
+        let caption = format!("caption-{name}");
+        assert_eq!(
+            home.matches(&format!("aria-describedby=\"{caption}\""))
+                .count(),
+            2
+        );
+        let tag = home
+            .split("<a ")
+            .filter_map(|anchor| anchor.split_once('>'))
+            .map(|(tag, _)| tag)
+            .find(|tag| tag.contains(&format!("id=\"{caption}\"")))
+            .unwrap();
+        assert!(tag.contains(&format!("href=\"#{target}\"")));
+    }
+    assert_eq!(home.matches("aria-live=\"polite\"").count(), 2);
+    assert_eq!(home.matches("data-copy=\"").count(), 1);
+    assert_eq!(home.matches("data-step=\"").count(), 6);
+    assert!(home.contains("data-bot-status") && home.contains("data-copy-status"));
+    assert_eq!(home.matches("name=\"colour\"").count(), 13);
+    assert_eq!(home.matches("type=\"radio\"").count(), 19);
+    assert!(home.contains("data-search") && home.contains("data-paint"));
+    assert!(home.contains("data-view=\"title\"") && !home.contains("<canvas"));
     assert_eq!(home.matches("data-variant=\"game\"").count(), 1);
     assert!(home.contains("<header") && home.contains("<nav") && home.contains("<footer"));
-    assert!(home.contains(READY) && home.contains("atoll up --friends"));
-    for file in ["index.html", "preview.html", "press.html", "numbers.html"] {
+    assert!(home.contains(READY) && home.contains("cargo run --locked -p atoll -- up --friends"));
+    for file in [
+        "index.html",
+        "preview.html",
+        "press.html",
+        "numbers.html",
+        "licenses.html",
+    ] {
         let html = fs::read_to_string(path.join(file))?;
         check_document(&html);
         assert!(html.contains("name=\"robots\" content=\"noindex\""));
@@ -94,7 +138,8 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
             assert!(html.contains(page::LEGAL) && html.contains("Preview. Not published."));
         }
         for url in attributes(&html, "href=\"")
-            .filter(|url| *url != PUMPKIN)
+            .filter(|url| ![PUMPKIN, page::REPOSITORY].contains(url))
+            .chain(attributes(&html, "srcset=\""))
             .chain(attributes(&html, "src=\""))
         {
             assert!(!url.contains(':') && !url.starts_with('/'), "{url}");
@@ -135,11 +180,11 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
         .split_once("</section>")
         .unwrap()
         .0;
-    assert!(load.contains(&format!("With {PLAYERS} bots")));
+    assert!(load.contains(&format!("{PLAYERS} bots")));
     assert!(press.contains(&format!("With {PLAYERS} bots")));
-    assert!(home.contains(&format!("The same {COMPARISON_BOTS} bots")));
-    for html in [&home, &press] {
-        let shots = attributes(html, "src=\"")
+    assert!(home.contains(&format!("A separate test with {COMPARISON_BOTS} bots")));
+    {
+        let shots = attributes(&press, "src=\"")
             .filter(|file| file.ends_with(".webp"))
             .collect::<Vec<_>>();
         assert_eq!(
@@ -151,10 +196,17 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
             ]
         );
     }
-    for (index, (file, alt)) in SHOTS.into_iter().enumerate() {
+    assert_eq!(
+        attributes(&home, "src=\"")
+            .filter(|src| src.ends_with(".webp"))
+            .collect::<Vec<_>>(),
+        [SHOTS[0].0]
+    );
+    for (file, alt, width, height) in SHOTS {
         assert!(press.contains(&format!("download=\"{file}\"")));
-        assert!(home.contains(&format!("href=\"{file}\"")));
-        let tag = home
+        let page = if file == SHOTS[0].0 { &home } else { &press };
+        assert!(page.contains(&format!("href=\"{file}\"")));
+        let tag = page
             .split_once(&format!("src=\"{file}\""))
             .unwrap()
             .1
@@ -162,7 +214,8 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
             .unwrap()
             .0;
         assert!(tag.contains(alt));
-        assert_eq!(tag.contains("loading=\"lazy\""), index > 0);
+        assert!(tag.contains("loading=\"lazy\""));
+        assert!(tag.contains(&format!("width=\"{width}\" height=\"{height}\"")));
     }
     for (name, _, colour) in crate::press::LOGOS {
         let vector = fs::read_to_string(path.join(name))?;
@@ -182,16 +235,24 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
     check_document(&html);
     assert!(!html.contains("rel=\"stylesheet\""));
     // The handout cannot link to the method, so it carries the main limits.
-    assert!(html.contains("bots in flat worlds") && html.contains("the gap was smaller"));
+    assert!(html.contains("bots in flat worlds"));
+    assert!(html.contains(&format!(
+        "With {FEWER_BOTS} bots, Atoll used {FEWER_ATOLL_MS} ms"
+    )));
     assert!(
-        attributes(&html, "href=\"")
-            .all(|href| href.starts_with('#') || href.starts_with("data:") || href == PUMPKIN)
+        attributes(&html, "href=\"").all(|href| href.starts_with('#')
+            || href.starts_with("data:")
+            || [PUMPKIN, page::REPOSITORY].contains(&href))
     );
+    assert_eq!(html.matches("data:image/svg+xml;base64,").count(), 1);
+    // Six choices, eight supporting scenes, six figures and the footer still.
     assert_eq!(
-        html.matches("data:image/svg+xml;base64,").count(),
-        PICTURES.len() + 1
+        attributes(&html, "src=\"")
+            .filter(|src| src.starts_with("data:image/png;base64,"))
+            .count(),
+        6 + 8 + 6 + 1
     );
-    assert_eq!(html.matches("data:image/webp;base64,").count(), SHOTS.len());
+    assert_eq!(html.matches("data:image/webp;base64,").count(), 1);
     assert!(attributes(&html, "src=\"").all(|src| src.starts_with("data:image/")));
     // Three font faces plus the headline preload.
     assert_eq!(html.matches("data:font/woff2;base64,").count(), 4);
@@ -211,22 +272,19 @@ fn a_missing_font_preserves_an_existing_handout() -> Result<()> {
 }
 
 #[test]
-fn readme_shows_the_current_network() -> Result<()> {
-    let path = "design/network.svg";
-    assert!(fs::read_to_string(root().join("README.md"))?.contains(path));
-    assert!(
-        fs::read_to_string(root().join(path))? == Picture::Map.svg(),
-        "run cargo xtask site and copy target/site/network.svg to {path}"
-    );
+fn press_kit_offers_the_current_network() -> Result<()> {
+    let files = export::build(root(), None, Vec::new())?;
+    assert_eq!(files[Picture::Map.file()], Picture::Map.svg().as_bytes());
+    assert!(std::str::from_utf8(&files["press.html"])?.contains("download=\"network.svg\""));
     Ok(())
 }
 
 #[test]
 fn chart_uses_the_same_scale_and_load_figures_include_their_units() {
     let html = page::render(Page::Home, None, None).unwrap();
-    assert!(html.contains("less than half the processor time"));
+    assert!(html.contains("CPU time per bot per second, including each proxy. Lower is better."));
     assert!(html.contains(&format!(
-        "One round with bots in flat worlds, {COMPARISON_DATE}. With {FEWER_BOTS} bots the gap was smaller."
+        "One round with bots in flat worlds on a desktop computer, {COMPARISON_DATE}. With {FEWER_BOTS} bots, Atoll used {FEWER_ATOLL_MS} ms and Paper with Velocity used {FEWER_PAPER_MS} ms."
     )));
     for value in [ATOLL_MS, PAPER_MS] {
         assert!(html.contains(&format!("{value} ms")));
@@ -236,8 +294,8 @@ fn chart_uses_the_same_scale_and_load_figures_include_their_units() {
         )));
     }
     for text in [
-        format!("{IDLE_MIB} MiB"),
-        format!("With {PLAYERS} bots"),
+        format!("{PLAYERS} bots"),
+        format!("{COMPARISON_BOTS} bots"),
         CPU_THREADS.to_string(),
         memory_gib(),
         "GiB of memory".to_owned(),
@@ -273,7 +331,7 @@ fn site_text_meets_four_and_a_half_and_graphics_meet_three_in_both_themes() {
             .split_once('}')
             .unwrap()
             .0;
-        let token = |name| {
+        let token = |name: &str| {
             let rule = format!("--{name}: ");
             let source = if block.contains(&rule) { block } else { css };
             let value = source
@@ -285,7 +343,7 @@ fn site_text_meets_four_and_a_half_and_graphics_meet_three_in_both_themes() {
                 .0;
             luminance(value)
         };
-        let check = |ink, background, minimum| {
+        let check = |ink: &str, background: &str, minimum| {
             let a = token(ink);
             let b = token(background);
             let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
@@ -315,14 +373,18 @@ fn site_text_meets_four_and_a_half_and_graphics_meet_three_in_both_themes() {
         for ink in ["art-foam", "art-sun", "art-cloud"] {
             check(ink, "art-depth", 4.5);
         }
-        let ocean = crate::style::CSS
-            .split_once("--ocean: ")
-            .unwrap()
-            .1
-            .split_once(';')
-            .unwrap()
-            .0;
-        assert!((token("art-foam") + 0.05) / (luminance(ocean) + 0.05) >= 4.5);
+        for ground in ["canvas", "canvas-band", "card", "raised", "selected"] {
+            for ink in ["text", "muted", "accent"] {
+                check(ink, ground, 4.5);
+            }
+            check("edge", ground, 3.0);
+        }
+        for tone in ["green", "red", "pink", "blue", "yellow", "amber", "neutral"] {
+            check(&format!("on-tag-{tone}"), &format!("tag-{tone}"), 4.5);
+        }
+        for action in ["action", "action-hover", "action-pressed"] {
+            check("on-action", action, 4.5);
+        }
     }
 }
 
@@ -354,7 +416,26 @@ fn configure(dir: &Path, content: &str) -> Result<config::Publish> {
 }
 
 #[test]
-fn download_availability_depends_on_the_repository_alone() -> Result<()> {
+fn the_copyable_build_is_the_readme_quickstart() -> Result<()> {
+    let html = page::render(Page::Home, None, None)?;
+    let build = html
+        .split_once("<code id=\"fetch-source\">")
+        .unwrap()
+        .1
+        .split_once("</code>")
+        .unwrap()
+        .0;
+    let readme = fs::read_to_string(root().join("README.md"))?;
+    assert_eq!(build.lines().count(), 5);
+    assert!(readme.contains(&format!("\n{build}\n")));
+    assert!(html.contains("at least 12 characters") && html.contains("http://127.0.0.1:8080/"));
+    assert!(html.contains("127.0.0.1:25565") && html.contains("<code>owner</code>"));
+    Ok(())
+}
+
+#[test]
+fn repository_customizes_both_buttons_footer_and_build_command_independently_of_the_invitation()
+-> Result<()> {
     let tmp = tempdir()?;
     for has_repository in [false, true] {
         for has_invitation in [false, true] {
@@ -370,20 +451,23 @@ fn download_availability_depends_on_the_repository_alone() -> Result<()> {
             let actions = hero.split_once("class=\"actions\"").unwrap().1;
             assert_eq!(actions.matches("data-variant=\"game\"").count(), 1);
             assert_eq!(actions.contains("Join the test"), has_invitation);
-            assert!(actions.contains("See what works today"));
-            assert_eq!(actions.contains("Get the code"), has_repository);
-            assert_eq!(
-                actions.contains("href=\"https://source.isles.test/code\""),
-                has_repository
+            assert!(actions.contains("Look around") && actions.contains("Build Atoll"));
+            assert!(actions.contains("href=\"#build\"") && actions.contains("href=\"#chart\""));
+            assert_eq!(hero.matches(">Get the code<").count(), 1);
+            let address = if has_repository {
+                "https://source.isles.test/code"
+            } else {
+                page::REPOSITORY
+            };
+            assert_eq!(home.matches(&format!("href=\"{address}\"")).count(), 3);
+            assert!(!actions.contains(address));
+            assert!(
+                home.contains("git clone") && home.contains("cargo run --locked -p atoll -- up")
             );
-            let unavailable = "You can’t download Atoll yet.";
-            assert_eq!(home.contains(unavailable), !has_repository);
+            assert_eq!(home.matches(address).count(), 4);
+            assert!(home.contains("build from source"));
             let press = page::render(Page::Press, Some(&config), None)?;
-            assert_eq!(press.contains(unavailable), !has_repository);
-            if !has_repository {
-                let first = home.split_once("Not yet</h3>").unwrap().1;
-                assert!(first.starts_with(&format!("<ul><li>{unavailable}</li>")));
-            }
+            assert!(press.contains("Build it from source"));
         }
     }
     Ok(())
@@ -420,6 +504,7 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
         Page::Home,
         Page::Press,
         Page::Numbers,
+        Page::Licenses,
         Page::Privacy,
         Page::Imprint,
         Page::Missing,
@@ -456,8 +541,10 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
             "icon.svg",
             "apple-touch-icon.png",
             "favicon.png",
-            "og:image:alt",
-            "twitter:image:alt",
+            "favicon-16.png",
+            "icon-512.png",
+            "og:image:alt\" content=\"Atoll. Make Minecraft networks affordable again.\"",
+            "twitter:image:alt\" content=\"Atoll. Make Minecraft networks affordable again.\"",
             "summary_large_image",
             "https://isles.test/atoll/preview.png",
         ] {
@@ -474,7 +561,8 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
     descriptions.dedup();
     assert_eq!(descriptions.len(), 3);
     let error = read("404.html")?;
-    assert_eq!(error.matches("<a ").count(), 2);
+    assert_eq!(error.matches("<a ").count(), 3);
+    assert!(error.contains("href=\"#main\""));
     assert_eq!(error.matches("href=\"/atoll/index.html\"").count(), 2);
     for file in ["press.html", "numbers.html", "privacy.html", "imprint.html"] {
         let html = read(file)?;
@@ -515,7 +603,7 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
     }
     let home = read("index.html")?;
     assert!(home.contains("href=\"https://join.isles.test/invite\""));
-    assert!(home.contains("See what works today") && home.contains("Test distribution"));
+    assert!(home.contains("Works today") && home.contains("Test distribution"));
     assert!(!home.contains("Jetty Square"));
     for label in ["Impressum", "Datenschutz"] {
         assert!(home.contains(&format!("<span lang=\"de\">{label}</span>")));
@@ -581,7 +669,7 @@ name = "Test Crew"
     assert!(!headers.contains("/atoll/"));
     let home = fs::read_to_string(dir.join("index.html"))?;
     assert!(!home.contains("imprint.html") && !home.contains("Join the test"));
-    assert!(home.contains("href=\"#status\"") && home.contains("See what works today"));
+    assert!(home.contains("href=\"#chart\"") && home.contains("Works today"));
     let privacy = fs::read_to_string(dir.join("privacy.html"))?;
     assert!(!privacy.contains("another service") && !privacy.contains("Jetty Square"));
     assert!(privacy.contains("Test Crew is responsible for this site."));
@@ -697,23 +785,37 @@ fn first_view_cost_comes_from_the_files_the_page_requests() -> Result<()> {
     let mut files = export::build(root(), Some(&config), Vec::new())?;
     let css = files["site.css"].len();
     let weight = audit::weight(&files, false);
-    let lazy: usize = SHOTS[1..]
-        .iter()
-        .map(|(name, _)| files[*name].len())
-        .sum::<usize>()
-        + PICTURES[1..]
-            .iter()
-            .map(|pic| files[pic.file()].len())
-            .sum::<usize>();
+    let html = std::str::from_utf8(&files["index.html"])?;
+    let lazy: usize = attributes(html, "src=\"")
+        .filter(|name| *name != "voyage/title-hero.png")
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(|name| files[name].len())
+        .sum();
     assert_eq!(audit::weight(&files, true), weight + lazy);
+    // Without scripts browsers may fetch every image, ignoring loading=lazy.
+    // The local body face saves a network request on this path only.
+    let stylesheet = std::str::from_utf8(&files["site.css"])?;
+    assert!(stylesheet.contains("@media (scripting:none)"));
+    assert!(stylesheet.contains("--font-body:\"Local Noto Sans\",system-ui,sans-serif"));
+    let stills = weight + lazy - files["fonts/notosans/notosans.woff2"].len();
+    assert!(stills <= 400_000, "{stills} script-free bytes");
+    for essential in [
+        "index.html",
+        "site.css",
+        "voyage/title-hero.png",
+        page::HEADLINE_FONT,
+    ] {
+        assert!(weight >= files[essential].len());
+    }
     assert!(
-        css <= 60_000 && weight <= 600_000,
+        css <= 60_000 && weight <= 400_000,
         "{css} CSS bytes, {weight} initial bytes"
     );
     files.get_mut("site.css").unwrap().resize(650_000, b' ');
     let mut issues = Vec::new();
     audit::inspect(&files, Some(&config), &mut issues);
-    assert!(issues.iter().any(|issue| issue.contains("600 KB")));
+    assert!(issues.iter().any(|issue| issue.contains("400 KB")));
     assert!(issues.iter().any(|issue| issue.contains("60 KB")));
     Ok(())
 }
