@@ -1084,7 +1084,10 @@ mod tests {
         assert_eq!(to(2, Some(3)).unwrap(), 3);
         // Only newer attempts remain after the serving build ages out.
         let newer = &builds[..2];
-        assert_eq!(target(newer, 1, None).unwrap_err().code, ErrorCode::Conflict);
+        assert_eq!(
+            target(newer, 1, None).unwrap_err().code,
+            ErrorCode::Conflict
+        );
         assert_eq!(target(newer, 1, Some(2)).unwrap().revision, 2);
         for (serving, revision) in [(1, None), (2, Some(2)), (2, Some(9))] {
             assert_eq!(to(serving, revision).unwrap_err().code, ErrorCode::Conflict);
