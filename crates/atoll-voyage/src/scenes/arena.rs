@@ -94,6 +94,11 @@ impl Arena {
         }
         let rule = self.rules[game as usize];
         let switched = game != self.play.game;
+        // A paused preview can receive just one step per explicit action,
+        // with no intervening clock ticks to release the live status timer.
+        if input.calm && input.dt == 0. && (start || switched || rule != self.play.rule) {
+            self.tell_in = 0.;
+        }
         if start {
             self.trial = Some(Trial::start(game, rule));
             if !input.calm {
@@ -112,7 +117,7 @@ impl Arena {
                 duration: if switched { BUILD } else { 42 },
                 start_pan: self.follow,
                 end_pan: if !switched {
-                    self.follow
+                    self.change.as_ref().map_or(self.follow, |c| c.end_pan)
                 } else if game == Game::Parkour {
                     -110.
                 } else {
