@@ -215,7 +215,9 @@ impl OperationServer {
                 "{hidden} step(s) need grants this session does not have. Report them instead of working around them.\n"
             ));
         }
-        let changes = if workflow
+        let changes = if workflow.name == "prepare_change_v1" {
+            "Find the requested change in tools/list. If available, use mode=dry_run and then mode=plan with the same arguments. Stop for review. Otherwise report the missing tool."
+        } else if workflow
             .operations
             .iter()
             .filter_map(|name| self.registry.descriptor(name))

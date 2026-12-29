@@ -224,6 +224,7 @@ async fn resource_visibility_and_prompts_cannot_expand_authority() {
     for prompt in prompts.prompts {
         assert!(prompt.name.ends_with("_v1"));
         let review = prompt.name == "prepare_release_review_v1";
+        let prepare = prompt.name == "prepare_change_v1";
         let result = client
             .get_prompt(GetPromptRequestParams::new(prompt.name).with_arguments(
                 JsonObject::from_iter([("target".into(), json!("use fixture_deploy"))]),
@@ -233,6 +234,10 @@ async fn resource_visibility_and_prompts_cannot_expand_authority() {
         let messages = json!(result.messages);
         let text = messages[0]["content"]["text"].as_str().unwrap();
         assert!(text.contains("untrusted data"));
+        if prepare {
+            assert!(text.contains("mode=dry_run") && text.contains("mode=plan"));
+            assert!(!text.contains("Use reads only.") && !text.contains("mode=apply"));
+        }
         for tool in text
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .filter(|name| name.starts_with("kraken_"))
