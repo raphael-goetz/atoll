@@ -91,6 +91,8 @@ The single-machine test measures what fits on a small host. The planning exercis
 
 ### CL-050 single-host fixture
 
+**Open.** The [desktop measurements](../architecture/benchmarks.md#thirty-minutes) covered only part of this workload. No rented host was tested.
+
 Use the **provisional** targets in [docs/vision.md](../vision.md) for a Linux VPS with at most 4 virtual CPUs, 8 GiB RAM and €20 in recurring monthly charges. Include required storage, traffic and add-ons. State tax, region, discounts and backup assumptions.
 
 1. Configure ten groups with scale-to-zero for idle games. Run the proxy, lobby parkour, both reference games, pack hosting, Kraken, moderation and Studio on the host. Generate load elsewhere.

@@ -54,7 +54,13 @@ The [roadmap](ROADMAP.md) gives acceptance checks for each step. The [glossary](
 
 ## What would count as success at v0.1?
 
-[Step 99](ROADMAP.md) requires a representative network on one small virtual private server (VPS) under bot load and a published cost comparison. All targets are **provisional until benchmarked**. [Benchmarks](architecture/benchmarks.md#results) and the [cost report](architecture/costs.md) say which ones have been measured so far, met or missed.
+[Step 99](ROADMAP.md) records a desktop experiment and a [cost projection](architecture/costs.md).
+On four desktop threads, four groups ran twice for 30 minutes with 100 bots.
+The [first run lost two connections and the second lost none](architecture/benchmarks.md#thirty-minutes).
+Studio used a placeholder bundle. No node or replica failure was simulated.
+**The rented VPS test and the full workload are still open.** The targets below
+are provisional. [CL-050](requirements/cloud.md#cl-050-single-host-fixture)
+defines the test for a virtual private server (VPS).
 
 | Test | Provisional target | Measurement boundary |
 |---|---|---|
@@ -80,4 +86,4 @@ The separate [planning example](requirements/cloud.md#cl-051-planning-fixture) u
 - [`docs/architecture/crate-map.md`](architecture/crate-map.md) defines the runtime boundaries, shared operations, Rust stack and default deployment. [`Pumpkin-MC/Pumpkin/assets/game_version.json`](../vendor/pumpkin/assets/game_version.json) records the pinned protocol, world and pack versions.
 - [`docs/requirements/README.md`](requirements/README.md) maps each step to its checks, including PL-001–008 for local operation, AI-009–015 for approvals and MD-011 for live bans.
 - [`docs/requirements/cloud.md`](requirements/cloud.md) CL-041 and CL-047–051 cover recovery, idle memory, cost and scale.
-- [`docs/requirements/runtime.md`](requirements/runtime.md) RT-027 and RT-040–044 define reset and tick benchmarks. The VPS price ceiling, load mix and run protocol above are proposals for step 99.
+- [`docs/requirements/runtime.md`](requirements/runtime.md) RT-027 and RT-040–044 define reset and tick benchmarks. The VPS price ceiling, load mix and run protocol above remain open under CL-050.
