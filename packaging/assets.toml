@@ -54,12 +54,14 @@ approved = true
 [[asset]]
 id = "pumpkin-source-data"
 scope = "source"
-provenance = "Vendored Pumpkin compatibility data, mappings, conventional tags, translations, images and test fixtures at the pin in docs/adr/0002-pumpkin-integration.md"
-license = "Separate terms in vendor/pumpkin/assets/NOTICE.md, including Mojang data, MIT mappings and Apache-2.0 / MIT tags"
-redistribution = "Retain upstream attribution and Geyser license. Exclude the downloaded server archive and extracted datapack"
+provenance = "Pumpkin data files, generated Rust tables and structures, language files, conventional tags, mappings, skin masks and fixtures described in vendor/pumpkin/assets/NOTICE.md"
+license = "Separate terms in the notice. Minecraft data is outside the GPL grant. Some sources and terms remain unresolved"
+redistribution = "The pins record the source snapshot only. Resolve the associated game data notices before distribution. Keep attribution and exclude the downloaded JAR and extracted data pack"
 approved = true
 [asset.objects]
 "vendor/pumpkin/assets" = "3d85957b363b4e9dc5ad643c5d9f705c72f55a22"
+"vendor/pumpkin/crates/pumpkin-data/src/generated" = "fcb2c2604d79b3753e397f92840e5321c84c8ba3"
+"vendor/pumpkin/crates/pumpkin-core/src/entity/player.rs" = "447b467aeacdba7e4f262fc008bd4e154f868af9"
 "vendor/pumpkin/crates/pumpkin-util/assets" = "425c5ad88be5a5d7e7e1558e0c8f336fdfdffbe9"
 
 [[asset]]
