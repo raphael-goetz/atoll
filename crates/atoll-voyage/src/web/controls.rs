@@ -27,6 +27,7 @@ pub(super) struct Controls {
     swatches: Vec<(String, i32, Element)>,
     buttons: Vec<(usize, Element)>,
     radios: Vec<(usize, HtmlInputElement)>,
+    game: i32,
     map_status: Option<Element>,
     previous_item: Option<(i32, String)>,
     undo: bool,
@@ -35,6 +36,36 @@ pub(super) struct Controls {
 }
 
 impl Controls {
+    pub(super) fn rule_change(&mut self, index: usize, key: &str, value: i32) {
+        let switched = key == "game" && self.game != value;
+        if switched {
+            self.game = value;
+        }
+        let field = match self.game {
+            0 => "target",
+            1 => "rounds",
+            _ => "runs",
+        };
+        if !switched && key != field {
+            return;
+        }
+        // Scores arrive once a second. Never leave the previous template's
+        // live score beside a newly selected rule for that whole interval.
+        if let Some(label) = self.rules.iter().find_map(|r| r.caption(field)) {
+            for dest in &mut self.destinations {
+                if dest.scene == index && !dest.attribute {
+                    let text = match dest.key.as_str() {
+                        "state" => label.as_str(),
+                        "score" if switched => "Starting match",
+                        _ => continue,
+                    };
+                    dest.element.set_text_content(Some(text));
+                    dest.value = Some(text.to_owned());
+                }
+            }
+        }
+    }
+
     // The painter announces a new drawing with "held". A stock picture
     // also has an item caption. Never leave a preset describing freehand ink.
     fn drawing(&mut self, index: usize, out: &Out) -> Result<()> {
@@ -97,6 +128,16 @@ impl Controls {
                     place_grid(view, text)?;
                 }
             }
+            let start = if SCENES[index] == "arena"
+                && key == "state"
+                && self.game == 2
+                && text.starts_with("0 of ")
+            {
+                self.rules.iter().find_map(|r| r.caption("runs"))
+            } else {
+                None
+            };
+            let text = start.as_ref().unwrap_or(text);
             for dest in &mut self.destinations {
                 if dest.scene != index || dest.key != key || dest.value.as_ref() == Some(text) {
                     continue;

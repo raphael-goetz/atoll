@@ -20,9 +20,28 @@ pub(super) fn edit(number: f64, current: i32, min: i32, max: i32, commit: bool) 
     }
 }
 
+/// A preview of the accepted rule until the next live score arrives.
+pub(super) fn caption(key: &str, value: i32) -> String {
+    match key {
+        "target" => format!("First to {value}"),
+        "rounds" => format!("Best of {value}"),
+        "runs" if value == 1 => "1 run each · 8 bots".to_owned(),
+        "runs" => format!("{value} runs each · 8 bots"),
+        _ => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parkour_shows_the_number_of_runs_per_player() {
+        assert_eq!(caption("runs", 1), "1 run each · 8 bots");
+        assert_eq!(caption("runs", 3), "3 runs each · 8 bots");
+        assert_eq!(caption("rounds", 4), "Best of 4");
+        assert_eq!(caption("target", 10), "First to 10");
+    }
 
     #[test]
     fn every_template_shows_its_actual_rule_when_editing_ends() {
