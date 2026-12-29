@@ -34,7 +34,12 @@ pub(super) fn coast(g: &mut Grid) {
                 g.set([x, y, z], stone);
             }
             if bottom > 7 && seam == 4 && (x + z) % 4 == 0 {
-                fill(g, [x, bottom - 3, z], [1, 3, 1], LEAVES);
+                fill(
+                    g,
+                    [x, bottom - 3, z],
+                    [1, 3, 1],
+                    LEAVES.hanging((bottom + 1) as u8),
+                );
             }
         }
     }
@@ -106,9 +111,9 @@ pub(super) fn river(g: &mut Grid) {
             24 | 27 => 11,
             _ => 13,
         };
-        fill(g, [x, 14 - depth, 46], [1, depth, 1], WATER);
+        fill(g, [x, 14 - depth, 46], [1, depth - 1, 1], WATER.hanging(14));
         if depth >= 11 {
-            g.set([x, 14 - depth, 47], ICE);
+            g.set([x, 14 - depth, 47], ICE.hanging(14));
         }
     }
     // A humpback timber footbridge over the narrowest reach.

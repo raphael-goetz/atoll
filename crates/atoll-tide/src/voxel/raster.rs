@@ -43,8 +43,11 @@ impl Camera {
         let mut y1 = f32::NEG_INFINITY;
         for (height, layer) in model.layers.iter().take(usize::from(cut)).enumerate() {
             let y = height as f32 + 0.5 - ty;
-            for row in &layer.rows {
-                let [start, end, z] = row.map(f32::from);
+            for &[start, end, z, anchor] in &layer.rows {
+                if anchor > cut {
+                    continue;
+                }
+                let [start, end, z] = [start, end, z].map(f32::from);
                 let x = (start + end) * 0.5 - tx;
                 let z = z + 0.5 - tz;
                 let width = end - start;
@@ -379,9 +382,14 @@ impl Renderer {
                     if fraction == 0.
                         || lift(adjacent(p, TOP), surface.size(), fraction) != Some(0.)
                     {
+                        let original = surface.get(p);
                         let face = Face {
                             cell: p.map(|a| a as u8),
-                            block: style.section.unwrap_or_else(|| surface.get(p)),
+                            block: if original.anchor == 0 {
+                                style.section.unwrap_or(original)
+                            } else {
+                                original
+                            },
                             light: 0.,
                             lift: 0.,
                             ao: [0; 4],
@@ -429,6 +437,10 @@ impl Renderer {
     }
 
     fn paint(&mut self, frame: &mut Frame, plane: &Plane, face: &Face, style: Style) {
+        let anchor = face.block.anchor;
+        if anchor > style.cut || f32::from(anchor) > style.built {
+            return;
+        }
         let cell = face.cell.map(f32::from);
         let p = self
             .projection
@@ -455,6 +467,9 @@ impl Renderer {
             let [x, y, z] = std::array::from_fn(|i| cell[i] + 0.5 - reveal.origin[i]);
             let distance = x * x + y * y + z * z;
             if reveal.radius < 0. || distance > reveal.radius * reveal.radius {
+                if anchor > 0 {
+                    return;
+                }
                 ramp = reveal.tint;
                 texture = None;
                 if face.block.ramp[3] & crate::GLOW != 0 || cell[1] + 1. >= style.built {
@@ -692,6 +707,35 @@ mod tests {
                 painter.draw(&mut frame, &model, overhead, style);
                 assert_eq!(frame.get(32, 32), cut);
             }
+        }
+    }
+
+    #[test]
+    fn cutting_the_source_removes_the_fall_but_preserves_the_wall() {
+        let mut grid = Grid::new([1, 2, 2]);
+        grid.set([0, 0, 0], Block::solid([1; 6]));
+        grid.set([0, 0, 1], Block::water([2; 6]).hanging(2));
+        grid.set([0, 1, 1], Block::water([2; 6]));
+        let model = grid.bake();
+        let camera = Camera {
+            target: [0.5, 0.5, 1.],
+            pitch: 0.1,
+            ..CAMERA
+        };
+        let mut frame = Frame::new(64, 64);
+        let mut painter = Renderer::default();
+        for cut in [2, 1] {
+            frame.clear(0);
+            painter.draw(
+                &mut frame,
+                &model,
+                camera,
+                Style {
+                    cut,
+                    ..Style::default()
+                },
+            );
+            assert_eq!(frame.get(32, 32), cut);
         }
     }
 

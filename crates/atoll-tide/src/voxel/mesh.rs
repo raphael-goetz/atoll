@@ -24,9 +24,9 @@ pub struct Model {
 #[derive(Default)]
 pub(super) struct Layer {
     pub faces: [Vec<Face>; 5],
-    // Extremal occupied X coordinates and Z. These row boxes project to
-    // exactly the same screen bounds as all the individual blocks.
-    pub rows: Vec<[u8; 3]>,
+    // Extremal X coordinates, Z and support height. These row boxes
+    // project to the same bounds as all their individual blocks.
+    pub rows: Vec<[u8; 4]>,
     // Buried tops become visible only on the cut plane.
     pub caps: Vec<[u8; 2]>,
 }
@@ -128,16 +128,25 @@ impl Grid {
             for z in 0..d {
                 let mut first = w;
                 let mut end = 0;
+                let mut anchor = 0;
                 for x in 0..w {
                     let p = [x, y, z];
                     let block = self.get(p);
                     if block == Block::AIR {
                         continue;
                     }
+                    if anchor != block.anchor && first < end {
+                        layer.rows.push([first as u8, end as u8, z as u8, anchor]);
+                        first = x;
+                    }
+                    anchor = block.anchor;
                     first = first.min(x);
                     end = x + 1;
                     for (dir, faces) in layer.faces.iter_mut().enumerate() {
-                        if self.get(adjacent(p, dir)) == Block::AIR {
+                        let neighbour = self.get(adjacent(p, dir));
+                        // Keep the wall behind a suspended detail. Its
+                        // support might be absent in a section view.
+                        if neighbour == Block::AIR || neighbour.anchor > block.anchor {
                             faces.push(self.face(p, dir, block));
                         } else if dir == TOP {
                             layer.caps.push([x as u8, z as u8]);
@@ -145,7 +154,7 @@ impl Grid {
                     }
                 }
                 if first < end {
-                    layer.rows.push([first as u8, end as u8, z as u8]);
+                    layer.rows.push([first as u8, end as u8, z as u8, anchor]);
                 }
             }
             layers.push(layer);
