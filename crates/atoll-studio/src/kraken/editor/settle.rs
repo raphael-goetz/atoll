@@ -326,8 +326,9 @@ async fn add(
     ))
 }
 
-fn candidate_keys<'a>(name: &str, reserved: &'a str) -> impl Iterator<Item = String> + 'a {
+fn candidate_keys(name: &str, reserved: &str) -> impl Iterator<Item = String> + use<> {
     let base = super::entry_key(name);
+    let reserved = reserved.to_owned();
     (1..=31)
         .map(move |n| {
             if n == 1 {
@@ -336,7 +337,7 @@ fn candidate_keys<'a>(name: &str, reserved: &'a str) -> impl Iterator<Item = Str
                 format!("{base}_{n}")
             }
         })
-        .filter(move |key| key != reserved)
+        .filter(move |key| key != &reserved)
 }
 
 #[cfg(test)]
