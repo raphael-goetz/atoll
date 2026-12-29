@@ -427,6 +427,7 @@ pub(super) fn New(
         let original = original.cloned();
         let value = suggested.clone();
         let kind = schema.clone();
+        let data = data.clone();
         move |_| {
             if pending() {
                 return;

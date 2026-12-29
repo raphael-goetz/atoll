@@ -303,7 +303,7 @@ fn EntryList(
                                     },
                                     "{name}, {atoll_ui::format_number(group.len())}" }
                                 ul { class: "map-entries", aria_label: "{name}",
-                                    for item in group { {row(item, false)} }
+                                    for item in group.iter().cloned() { {row(item, false)} }
                                 }
                             }
                         }

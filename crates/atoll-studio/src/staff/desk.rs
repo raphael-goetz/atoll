@@ -498,7 +498,7 @@ fn Search() -> Element {
     let lookup = use_context::<crate::workspace::Lookup>().0;
     use_effect(move || {
         let mut lookup = lookup;
-        if roster.tab != Tab::Players || lookup.read().is_none() {
+        if lookup.read().is_none() {
             return;
         }
         let Some(text) = lookup.write().take() else {

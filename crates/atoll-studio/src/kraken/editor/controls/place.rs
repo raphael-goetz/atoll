@@ -231,7 +231,7 @@ pub(in crate::kraken::editor) fn PlaceField(
             details { class:"ui-disclosure", open:world_problem.is_some(),
                 summary { "World and exact direction" }
                 div { class:"kr-stack",
-                    Select { id:form.id(&at_world), label:"World", value:dimension.clone(), options:worlds, error:world_problem,
+                    Select { id:form.id(&at_world), label:"World", value:dimension.clone(), options:worlds, error:world_problem.clone(),
                         on_select:move |choice:String| body.write().set(&at_world,if choice.is_empty() { Value::Null } else { Value::String(choice) }) }
                     TextField { id:form.id(&at_yaw), label:"Direction", unit:"degrees", kind:TextKind::Number,
                         hint:"0 is south, 90 is west, 180 is north, -90 is east.",

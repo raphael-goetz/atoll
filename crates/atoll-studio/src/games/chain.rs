@@ -277,7 +277,7 @@ pub(super) struct Run {
     /// How often the chain saved the open form.
     pub saves: u32,
     order: Order,
-    task: Option<Task>,
+    task: Option<dioxus::core::Task>,
     /// The bot test that this run started itself.
     job: Option<Value>,
 }

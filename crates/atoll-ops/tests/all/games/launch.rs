@@ -547,10 +547,11 @@ async fn players_read_a_new_name_only_after_the_next_launch() {
     f.change("game.scaffold", capture(json!({}))).await;
     f.test("hill").await;
     f.change("game.publish", key.clone()).await;
+    let network: atoll_types::NetworkId = serde_json::from_value(f.network()).unwrap();
     let name = || {
         let games = f
             .store
-            .read(|tx| Ok(atoll_ops::games::launched(tx, f.network())?))
+            .read(|tx| Ok(atoll_ops::games::launched(tx, network)?))
             .unwrap();
         games.first().map(|game| game.name.clone())
     };

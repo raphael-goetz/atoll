@@ -17,7 +17,7 @@ use atoll_routing::{
     matchmaking::Facts,
     seats::{Claim, Member, RequestId, ReservationId, SeatError, Status},
 };
-use atoll_store::Store;
+use atoll_store::{Storage, Store};
 use atoll_types::{InstanceId, NetworkId, PlayerId, Timestamp, TokenId, players::SessionEpoch};
 use axum::{Router, http::StatusCode, response::Response};
 use serde::{Deserialize, Serialize};

@@ -21,7 +21,7 @@ use crate::{
     live::reads::{use_kept, warning},
     players_board::{KnownPlayer, cached_visit, lookup_visit},
     staff::{
-        Privacy, Roster, Tab, Watch,
+        Privacy, Roster, Watch,
         history::{Activity, History},
         offers,
         sanctions::{self, SanctionForm, Under},
