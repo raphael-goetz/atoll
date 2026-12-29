@@ -217,6 +217,7 @@ fn retargeting_during_a_build_preserves_positions_and_lands_on_the_grid() {
     let mut out = Out::default();
     for (key, value) in [("game", 1), ("game", 2), ("runs", 3)] {
         let before = scene.tiles();
+        let climb = scene.climb();
         let feet = (0..PLAYERS).map(|id| scene.feet(id)).collect::<Vec<_>>();
         scene.controls(
             &Input {
@@ -231,6 +232,7 @@ fn retargeting_during_a_build_preserves_positions_and_lands_on_the_grid() {
                 (new.x, new.height, new.width)
             );
         }
+        assert_eq!(scene.climb(), climb);
         for (id, foot) in feet.into_iter().enumerate() {
             assert_eq!(scene.feet(id), foot);
         }

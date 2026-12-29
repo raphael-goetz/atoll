@@ -34,6 +34,7 @@ struct Change {
     duration: u16,
     start_pan: f32,
     end_pan: f32,
+    start_climb: f32,
 }
 
 struct Arena {
@@ -116,6 +117,7 @@ impl Arena {
                 age: 0,
                 duration: if switched { BUILD } else { 42 },
                 start_pan: self.follow,
+                start_climb: self.climb(),
                 end_pan: if !switched {
                     self.change.as_ref().map_or(self.follow, |c| c.end_pan)
                 } else if game == Game::Parkour {
@@ -164,7 +166,8 @@ impl Arena {
             for (i, tile) in tiles.iter_mut().enumerate() {
                 let from = change.stones[i];
                 let delay = (i as f32 - 8.5).abs() * 3.6;
-                let t = ease::span(elapsed - delay, 0., 55.);
+                // Runners pull their feet clear before their block lifts.
+                let t = ease::span(elapsed - delay, 6., 55.);
                 let u = ease::smooth(t);
                 let lift = 4.0 * t * (1. - t);
                 tile.x = ease::lerp(from.x, tile.x, u) + tile.x * 0.08 * lift;
