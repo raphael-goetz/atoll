@@ -28,7 +28,7 @@ pub(super) fn island(
     let cut = (40. - 32. * slice).round() as u8;
     let build = span(at, 0.1, 0.4);
     let built = 40. * build;
-    let tint = [BLUE_11, BLUE_16, SKY_6, SKY_9, SKY_10, WHITE_3].map(|i| i | GLOW);
+    let tint = [BLUE_11, BLUE_16, SKY_4, SKY_6, SKY_9, SKY_10].map(|i| i | GLOW);
     let reveal = (l.colour < 1.).then_some(Reveal {
         origin: LANTERN,
         radius: -1. + l.colour * 54.,
@@ -68,7 +68,7 @@ pub(super) fn island(
             l.flight,
         ),
     ];
-    let focus = [24.5, 17. - 7. * slice, 24.5];
+    let focus = [24.5, 17. - 10. * slice, 24.5];
     let target = std::array::from_fn(|i| lerp(focus[i], LANTERN[i], l.flight));
     let camera = Camera {
         target,
@@ -78,6 +78,7 @@ pub(super) fn island(
         pitch,
     };
     renderer.draw(f, model, camera, style);
+    super::well::assemble(f, l, renderer, built);
     if built >= 33. && cut >= 33 {
         let [x, y] = renderer.project(LANTERN);
         let flash = wave(l.time, 6.3);

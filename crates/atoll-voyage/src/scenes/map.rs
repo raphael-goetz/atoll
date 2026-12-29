@@ -5,6 +5,7 @@ mod harbour;
 mod island;
 mod orbit;
 mod projection;
+mod well;
 
 use std::cell::RefCell;
 

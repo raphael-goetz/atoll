@@ -1,7 +1,7 @@
 //! Stonework, the projection well and the two cartographers.
 
 use crate::art::map::*;
-use atoll_tide::{Frame, GLOW, How, Ink, ease::wave, ink::*};
+use atoll_tide::{Frame, How, Ink, ease::wave, ink::*};
 
 use super::{Layout, harbour::sparkle};
 
@@ -45,27 +45,7 @@ fn table(f: &mut Frame, l: &Layout) {
     let (x, y) = (l.x, l.table);
     let r = if l.compact { 43 } else { 72 };
     let base = if l.compact { 32 } else { 43 };
-    let t = l.time;
-    for row in 0..28 {
-        let half = r + 15 - row;
-        for side in [-1, 1] {
-            let a = x + side * half;
-            f.line(
-                a,
-                y + base + row - 9,
-                a + side * 15,
-                y + base + row - 9,
-                BLUE_13,
-            );
-            f.line(
-                a,
-                y + base + row - 9,
-                a + side * 5,
-                y + base + row - 9,
-                SKY_8,
-            );
-        }
-    }
+    super::well::spill(f, l, r, base);
     oval(f, x, y + base + 2, r - 7, 7, INDIGO_1);
     // Each front facet has its own cap and foot. The central paving
     // picks up a narrow shaft of blue light through the lower moulding.
@@ -103,37 +83,8 @@ fn table(f: &mut Frame, l: &Layout) {
         };
         f.rect(x + i, y + curve, 1, 11, colour);
     }
-    oval(f, x, y, r, 10, SKY_10 | GLOW);
-    oval(f, x, y, r - 3, 9, BLUE_15);
-    oval(f, x, y, r - 9, 8, SKY_9);
-    for i in 0..24 {
-        let angle = i as f32 * std::f32::consts::TAU / 24.;
-        let (s, c) = angle.sin_cos();
-        let tick = if i % 3 == 0 { SKY_10 | GLOW } else { SKY_8 };
-        f.line(
-            x + (c * (r - 8) as f32) as i32,
-            y + (s * 8.) as i32,
-            x + (c * (r - 2) as f32) as i32,
-            y + (s * 9.) as i32,
-            tick,
-        );
-    }
-    for i in 0..3 {
-        let pulse = (t * 0.49 + i as f32 / 3.).fract();
-        let size = (pulse * (r - 10) as f32) as i32;
-        let ry = (pulse * 8.) as i32 + 1;
-        oval(
-            f,
-            x,
-            y,
-            size,
-            ry,
-            if pulse < 0.7 { SKY_10 | GLOW } else { SKY_9 },
-        );
-        oval(f, x, y, (size - 4).max(0), ry.max(2) - 1, SKY_9);
-    }
-    oval(f, x, y, r / 5, 2, SKY_10 | GLOW);
-    f.lamp(x, y, r + 8, 150);
+    super::well::dial(f, l, r);
+    super::well::rays(f, l);
 }
 
 fn pose(time: f32, period: f32, offset: f32) -> usize {
@@ -147,8 +98,8 @@ fn pose(time: f32, period: f32, offset: f32) -> usize {
 }
 
 pub(super) fn builders(f: &mut Frame, l: &Layout) {
-    let (w, h) = (f.w(), f.h());
     let t = l.time;
+    let (w, h) = (f.w(), f.h());
     let base = h - 1 + (l.flight * 155.) as i32;
     let (red, blue) = if l.compact {
         (&SMALL_RED, &SMALL_BLUE)
