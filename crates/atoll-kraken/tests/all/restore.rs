@@ -136,6 +136,33 @@ fn incompatible_schema_and_mixed_build_fail_before_publication() -> TestResult {
 }
 
 #[test]
+fn a_historical_pin_cannot_reverse_a_deployed_schema_migration() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let cms = Kraken::new(Store::open(dir.path())?, NetworkId::generate());
+    let actor = AccountId::generate();
+    cms.register_schema(Schema::new("card", 1, json!({"type":"string"})))?;
+    let old = cms.create("hub:a".parse()?, "card", 1, json!("first"))?;
+    let mut next = Schema::new("card", 2, json!({"type":"object"}));
+    next.migrations.insert(1, "to-object".into());
+    cms.register_schema(next)?;
+    let new = cms.update(old.id, 1, 2, json!({"title":"first"}))?;
+    let head = publish(&cms, actor, &[&new], BuildOutput::default())?;
+
+    let draft = cms.create_draft("dev", "Pins", actor)?;
+    let edit = cms.save_draft(draft.id, 0, &[DraftEdit::Pin(old.reference())])?;
+    let error = cms
+        .submit_with(edit.id, edit.edit_version, |_| panic!("built a downgrade"))
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert_eq!(error.details["path"], "/schema_version");
+    assert_eq!(error.details["retained"], 1);
+    assert_eq!(error.details["current"], 2);
+    assert!(cms.draft(draft.id)?.candidate.is_none());
+    assert_eq!(cms.active_release("dev")?, Some(head));
+    Ok(())
+}
+
+#[test]
 fn promotion_cannot_reverse_a_deployed_schema_migration() -> TestResult {
     let dir = tempfile::tempdir()?;
     let cms = Kraken::new(Store::open(dir.path())?, NetworkId::generate());
