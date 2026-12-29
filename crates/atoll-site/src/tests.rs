@@ -798,6 +798,13 @@ fn first_view_cost_comes_from_the_files_the_page_requests() -> Result<()> {
         .map(|name| files[name].len())
         .sum();
     assert_eq!(audit::weight(&files, true), weight + lazy);
+    // Without scripts browsers may fetch every image, ignoring loading=lazy.
+    // The local body face saves a network request on this path only.
+    let stylesheet = std::str::from_utf8(&files["site.css"])?;
+    assert!(stylesheet.contains("@media (scripting:none)"));
+    assert!(stylesheet.contains("--font-body:\"Local Noto Sans\",system-ui,sans-serif"));
+    let stills = weight + lazy - files["fonts/notosans/notosans.woff2"].len();
+    assert!(stills <= 400_000, "{stills} script-free bytes");
     for essential in [
         "index.html",
         "site.css",

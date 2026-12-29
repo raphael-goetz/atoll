@@ -258,7 +258,7 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
 .site .desk .switch input:focus-visible { outline:4px solid var(--sun) }
 
 /* A plan needs a person to say yes. */
-.site .chat {display:grid; gap:20px; margin-top:112px }
+.site .chat { display:grid; gap:20px; margin-top:112px }
 .site .chat .figure { --w:110; --h:84; bottom:calc(100% - 40px); left:-16px }
 .site .chat p { font-size:1.0625rem; margin:0 }
 .chat strong { display:block; color:var(--foam); font:400 1.875rem/1 var(--font-display); margin-bottom:4px }
@@ -333,6 +333,13 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
 .site .preview .brand { margin-bottom:2.5rem }
 .site .preview h1 { font-size:84px }
 .site .preview h1 span { display:block }
+
+/* With scripting disabled, browsers fetch even offscreen lazy images.
+   Save the body-font request there. The offline handout embeds the font. */
+@media (scripting:none) {
+  @font-face { font-family:"Local Noto Sans"; src:local("Noto Sans") }
+  html:has(link[rel=stylesheet]) { --font-body:"Local Noto Sans",system-ui,sans-serif }
+}
 
 /* A root-relative container also responds to text-only zoom. */
 html { container:page / inline-size }
