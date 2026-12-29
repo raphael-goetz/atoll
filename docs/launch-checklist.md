@@ -47,6 +47,13 @@ has a separate checklist below.
 
 ## Before publishing binaries
 
+- [ ] Pin the Minecraft version metadata and the expected server archive
+  size and digest in the [Pumpkin build](../vendor/pumpkin/crates/pumpkin-data/build.rs).
+  Check them before extraction. Verify cached files against the pin before
+  reuse. Test a partial cache, a changed download and a missing or invalid
+  `PUMPKIN_MINECRAFT_SERVER_JAR`. An explicit bad path must stop the build
+  without downloading a replacement. Today the build trusts a directory's
+  presence and can silently download if that path is missing.
 - [ ] Review [known issues](STATUS.md#known-issues-and-follow-ups), including
   the outstanding [AI-044 release checks](requirements/ai.md#providers-cost-and-evaluation).
   Record unresolved risks and test results for the candidate.
