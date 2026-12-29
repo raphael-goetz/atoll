@@ -8,6 +8,8 @@ use serde_json::Value;
 const TABLE: &[(&str, &str, &str)] = &[
     ("atoll.kit", "/entries/*/item", "atoll.item"),
     ("atoll.kit", "/entries/*/places", "atoll.block"),
+    ("atoll.reward", "/grants/*/item", "atoll.item"),
+    ("atoll.reward", "/grants/*/places", "atoll.block"),
     ("atoll.menu", "/opened_by/*", "atoll.item"),
     ("atoll.menu", "/pages/*/background/font", "atoll.font"),
     ("atoll.menu", "/pages/*/slots/*/item", "atoll.item"),
@@ -15,6 +17,14 @@ const TABLE: &[(&str, &str, &str)] = &[
     ("atoll.furniture", "/item", "atoll.item"),
     ("atoll.item", "/components/use_remainder", "atoll.item"),
     ("atoll.item", "/components/equippable/sound", "atoll.sound"),
+    ("atoll.item", "/display_name/*/font", "atoll.font"),
+    ("atoll.item", "/lore/*/*/font", "atoll.font"),
+    (
+        "atoll.item",
+        "/translations/*/display_name/*/font",
+        "atoll.font",
+    ),
+    ("atoll.item", "/translations/*/lore/*/*/font", "atoll.font"),
     ("atoll.block", "/item", "atoll.item"),
     ("atoll.block", "/drops/*/item", "atoll.item"),
     ("atoll.block", "/sounds/place", "atoll.sound"),
@@ -34,6 +44,7 @@ const TABLE: &[(&str, &str, &str)] = &[
     ("atoll.scene", "/tracks/*/actor/id", SIBLING),
     ("atoll.scene", "/tracks/*/cues/*/value", "atoll.sound"),
     ("atoll.scene", "/tracks/*/cues/*/value/*/item", "atoll.item"),
+    ("atoll.scene", "/tracks/*/cues/*/value/*/font", "atoll.font"),
     (
         "atoll.network_settings",
         "/maintenance/message",
