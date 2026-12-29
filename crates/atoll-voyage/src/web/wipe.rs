@@ -4,6 +4,7 @@
 use atoll_tide::{Ink, RGB, bayer, ink::*};
 use std::f32::consts::TAU;
 
+pub(super) const BLOCKS: usize = 4;
 pub(super) const OPEN: usize = 8;
 type Pixel = [u8; 4];
 
@@ -28,25 +29,29 @@ pub(super) fn join(dest: &mut [u8], other: &[u8], width: i32, kind: usize, progr
     let w = width as usize;
     let h = pixels.len() / w;
     let t = progress * progress * (3.0 - 2.0 * progress);
-    let mut surface = [0; 640];
-    let mut slope = [0; 460];
-    let (wf, hf) = (w as f32, h as f32);
-    // The lens starts in the round window, then tracks towards the model.
-    let pan = ((t - 0.17) / 0.76).clamp(0.0, 1.0);
-    let window = if w > h { (0.90, 0.36) } else { (0.83, 0.31) };
-    let cx = (wf * (window.0 + (0.50 - window.0) * pan)) as i32;
-    let cy = (hf * (window.1 + (0.50 - window.1) * pan)) as i32;
-    let radius = (t * (wf.hypot(hf) * 0.5 + 48.0) - 16.0) as i32;
-    if kind == 4 {
+    if kind == BLOCKS {
         tiles(pixels, next, w, h, t);
         return;
     }
+    // A compact stage samples two artwork units per output pixel. Keep
+    // the Bayer pattern on the real pixel grid to avoid a striped fringe.
+    let unit = if w < 280 || h < 134 { 2 } else { 1 };
+    let scale = unit as f32;
+    let mut surface = [0; 640];
+    let mut slope = [0; 460];
+    let (wf, hf) = (w as f32 * scale, h as f32 * scale);
+    // The lens starts in the round window, then tracks towards the model.
+    let pan = ((t - 0.10) / 0.66).clamp(0.0, 1.0);
+    let window = if w > h { (0.86, 0.34) } else { (0.83, 0.31) };
+    let cx = (wf * (window.0 + (0.50 - window.0) * pan)) as i32;
+    let cy = (hf * (window.1 + (0.50 - window.1) * pan)) as i32;
+    let radius = (t * (wf.hypot(hf) * 0.5 + 48.0) - 16.0) as i32;
     if kind == 7 {
-        fog_banks(pixels, next, w, t);
+        fog_banks(pixels, next, w, t, scale);
         return;
     }
     for (x, line) in surface[..w].iter_mut().enumerate() {
-        let x = x as f32;
+        let x = x as f32 * scale;
         let swell = (x * 0.041 + t * 6.0).sin() * 7.0
             + (x * 0.092 - t * 9.0).sin() * 3.5
             + (x * 0.24 + t * 15.0).sin() * 1.4;
@@ -61,7 +66,7 @@ pub(super) fn join(dest: &mut [u8], other: &[u8], width: i32, kind: usize, progr
         };
     }
     for (y, line) in slope[..h].iter_mut().enumerate() {
-        let y = y as f32;
+        let y = y as f32 * scale;
         *line = (t * (wf + hf * 0.32 + 154.0) - 32.0 - y * 0.32
             + 12.0 * (y * 0.038 + t * TAU).sin()) as i32;
     }
@@ -70,14 +75,14 @@ pub(super) fn join(dest: &mut [u8], other: &[u8], width: i32, kind: usize, progr
         .zip(next.chunks_exact(w))
         .enumerate()
     {
-        let iy = y as i32;
+        let iy = y as i32 * unit;
         for (x, (a, b)) in row.iter_mut().zip(to).enumerate() {
-            let ix = x as i32;
-            let dither = i32::from(bayer(ix, iy));
+            let ix = x as i32 * unit;
+            let dither = i32::from(bayer(x as i32, y as i32));
             let dy = iy - surface[x];
             let (reveal, ink) = match kind {
                 1 => foam(dy, dither),
-                2 => flag(slope[y] - ix, iy - h as i32 / 2, dither),
+                2 => flag(slope[y] - ix, iy - h as i32 * unit / 2, dither),
                 3 => iris(ix - cx, iy - cy, radius, dither),
                 5 => water(-dy, dither, ix),
                 6 => paper(-dy, dither, ix, iy, *a, *b),
@@ -91,7 +96,7 @@ pub(super) fn join(dest: &mut [u8], other: &[u8], width: i32, kind: usize, progr
         }
     }
     if matches!(kind, 0 | 1 | 5 | OPEN) {
-        spray(pixels, w, h, &surface, kind, t);
+        spray(pixels, w, h, &surface, kind, t, unit);
     }
 }
 
@@ -293,21 +298,21 @@ fn paper(d: i32, k: i32, x: i32, y: i32, sea: Pixel, map: Pixel) -> (bool, Ink) 
     (d > 0, ink)
 }
 
-fn fog_banks(pixels: &mut [Pixel], next: &[Pixel], w: usize, t: f32) {
-    let half = w as f32 * 0.5;
+fn fog_banks(pixels: &mut [Pixel], next: &[Pixel], w: usize, t: f32, scale: f32) {
+    let half = w as f32 * scale * 0.5;
     let spread = (half + 156.0) * t - 78.0;
     for (y, (row, to)) in pixels
         .chunks_exact_mut(w)
         .zip(next.chunks_exact(w))
         .enumerate()
     {
-        let v = y as f32;
+        let v = y as f32 * scale;
         let banks = [
             cloud(v, t) + 12.0 * (v * 0.042 + t * 4.0).sin(),
             cloud(v + 178.0, -t) + 9.0 * (v * 0.057 - t * 3.0).sin(),
         ];
         for (x, (a, b)) in row.iter_mut().zip(to).enumerate() {
-            let dx = x as f32 - half;
+            let dx = x as f32 * scale - half;
             let d = (spread - dx.abs() + banks[usize::from(dx > 0.0)]) as i32;
             let k = i32::from(bayer(x as i32, y as i32));
             let ink = match d {
@@ -335,14 +340,15 @@ fn tiles(pixels: &mut [Pixel], next: &[Pixel], w: usize, h: usize, t: f32) {
     // Each square turns a quarter turn. Its departing and arriving faces
     // share a moving vertical arris. Crop the top and bottom at the back
     // corners, using one small scratch tile to avoid overwriting the source.
-    const TILE: usize = 22;
-    let mut source = [[0; 4]; TILE * TILE];
-    for y in (0..h).step_by(TILE) {
-        for x in (0..w).step_by(TILE) {
-            let (n, m) = (TILE.min(w - x), TILE.min(h - y));
+    const MAX: usize = 24;
+    let tile = (w / 17).clamp(10, MAX);
+    let mut source = [[0; 4]; MAX * MAX];
+    for y in (0..h).step_by(tile) {
+        for x in (0..w).step_by(tile) {
+            let (n, m) = (tile.min(w - x), tile.min(h - y));
             let delay = x as f32 / w as f32 * 0.44
                 + y as f32 / h as f32 * 0.35
-                + (((x / TILE) * 31 + y / TILE * 17) % 9) as f32 * 0.007;
+                + (((x / tile) * 31 + y / tile * 17) % 9) as f32 * 0.007;
             let p = ((t * 1.16 - delay) / 0.30).clamp(0.0, 1.0);
             if p <= 0.0 {
                 continue;
@@ -353,14 +359,15 @@ fn tiles(pixels: &mut [Pixel], next: &[Pixel], w: usize, h: usize, t: f32) {
                 if p >= 1.0 {
                     row.copy_from_slice(&next[start..start + n]);
                 } else {
-                    source[j * TILE..j * TILE + n].copy_from_slice(row);
+                    source[j * tile..j * tile + n].copy_from_slice(row);
                 }
             }
             if p >= 1.0 {
                 continue;
             }
             let edge = (n as f32 * (1.0 - p)).round() as usize;
-            let tilt = (4.0 * p * (1.0 - p) * 4.0).round() as usize;
+            let depth = (tile / 5).max(2);
+            let tilt = (4.0 * p * (1.0 - p) * depth as f32).round() as usize;
             for i in 0..n {
                 let arriving = i >= edge;
                 let (u, span) = if arriving {
@@ -388,7 +395,7 @@ fn tiles(pixels: &mut [Pixel], next: &[Pixel], w: usize, h: usize, t: f32) {
                         if arriving {
                             next[(y + sy) * w + x + sx]
                         } else {
-                            source[sy * TILE + sx]
+                            source[sy * tile + sx]
                         }
                     };
                 }
@@ -397,18 +404,20 @@ fn tiles(pixels: &mut [Pixel], next: &[Pixel], w: usize, h: usize, t: f32) {
     }
 }
 
-fn spray(pixels: &mut [Pixel], w: usize, h: usize, line: &[i32], kind: usize, t: f32) {
+fn spray(pixels: &mut [Pixel], w: usize, h: usize, line: &[i32], kind: usize, t: f32, unit: i32) {
     for i in 0..w / 7 {
         let age = (t * 2.0 + (i * 137 % 101) as f32 / 101.0).fract();
         let cx = ((i * 71 + 13) % w) as i32 + (age * 7.0).round() as i32;
         let offset = (age * 34.0) as i32;
-        let cy =
-            line[cx.clamp(0, w as i32 - 1) as usize] + if kind == 5 { -offset } else { offset - 9 };
+        let cy = (line[cx.clamp(0, w as i32 - 1) as usize]
+            + if kind == 5 { -offset } else { offset - 9 })
+            / unit;
         let r = if kind == 5 {
             2 + (i % 6) as i32
         } else {
             1 + (i % 3) as i32
         };
+        let r = ((r + unit - 1) / unit).max(1);
         for y in -r..=r {
             for x in -r..=r {
                 let d = x * x + y * y;

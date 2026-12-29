@@ -222,7 +222,9 @@ impl Renderer {
             && !job.paused
         {
             let reverse = index < old.index;
-            let effect = old.index.max(index) - 1;
+            // The six inventory slots all use the same travelling block
+            // turn. Reversing the selection reverses the wave of tiles.
+            let effect = wipe::BLOCKS;
             let (previous, snapshot) = if self.cut.is_none() {
                 (Some(old), Vec::new())
             } else {
