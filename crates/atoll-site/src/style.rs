@@ -3,10 +3,10 @@
 
 pub(crate) const CSS: &str = r#"
 .site {
-  --night:#0C1225; --ink:#080E1D; --sea:#19233A; --black:#080E1D;
-  --foam:#FFF7E3; --sun:#FAD65C; --muted:#BDC6D8; --border:#697993; --paper:#A5ACB9;
-  --band:#10182D; --canvas:var(--night); --text:var(--foam); --accent:var(--foam); --focus:var(--sun);
-  --face:#2A3853; --rim:#91A0BA; --base:var(--black);
+  --night:#0B0B2B; --ink:#07071E; --sea:#17183D; --black:#07071E;
+  --foam:#FFF7E3; --sun:#FAD65C; --muted:#BDC6D8; --border:#606598; --paper:#A5ACB9;
+  --band:#101032; --canvas:var(--night); --text:var(--foam); --accent:var(--foam); --focus:var(--sun);
+  --face:#292C51; --rim:#9298BD; --base:var(--black);
   --gutter:40px; --air:96px; --space:32px; --pad:24px; --px:3px;
   --copy:1.125rem; --shade:0 4px var(--ink), 4px 4px var(--ink);
   --notches:polygon(4px 0,calc(100% - 4px) 0,calc(100% - 4px) 4px,100% 4px,
@@ -38,7 +38,7 @@ pub(crate) const CSS: &str = r#"
 .site .panel,.site .frame { position:relative; isolation:isolate; padding:var(--pad) }
 .site :is(.panel,.frame)::before {
   content:""; position:absolute; inset:0; z-index:-1; pointer-events:none; clip-path:var(--notches);
-  background:var(--sea); box-shadow:inset 2px 2px var(--border),inset -2px -2px var(--black),inset 0 -8px #080E1D80
+  background:var(--sea); box-shadow:inset 2px 2px var(--border),inset -2px -2px var(--black),inset 0 -8px #07071E80
 }
 .site .frame { padding:8px }
 .site .key,.site .ui-btn.ui-game-frame {
@@ -104,6 +104,7 @@ pub(crate) const CSS: &str = r#"
 .site .welcome .note { font-size:.875rem }
 .site .welcome .note a { display:inline }
 .site .topbar .links a { min-block-size:44px }
+.site .topbar .links a:not(:hover,:focus-visible) { text-decoration:none }
 .stage { position:relative }
 .stage .hero { width:100%; max-height:clamp(280px,100svh - 344px,560px) }
 .stage .frame { padding:12px }
@@ -181,7 +182,7 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
 .site #workshop { margin-top:148px }
 .site .workbench { padding:var(--space); position:relative }
 .site .workbench h2 { font-size:clamp(2.75rem,4.5vw,4.25rem); text-wrap:initial }
-.workbench .figure { --w:100; left:4%; bottom:calc(100% - 36px); --px:2px }
+.workbench .figure { clip-path:polygon(0 0,62% 0,62% 36%,70% 36%,70% 44%,100% 44%,100% 100%,0 100%); --w:100; left:4%; bottom:calc(100% - 36px); --px:2px }
 .site .try { font-weight:600 }
 .key-help { display:none }
 .easel:has([data-paint]:focus-visible) .key-help { display:block }
@@ -194,7 +195,7 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
 .site .paintbox { color:var(--foam); flex-direction:column; gap:16px; padding:16px }
 .paintbox .swatches { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px }
 .site .swatches label { display:grid; place-items:center; background:var(--paint); position:relative; height:44px; border:2px solid #FFF7E380;
-  min-inline-size:0; box-shadow:inset 0 -4px #080E1D80,inset 0 4px #FFF7E340 }
+  min-inline-size:0; box-shadow:inset 0 -4px #07071E80,inset 0 4px #FFF7E340 }
 .swatches input { position:absolute; width:100%; height:100%; margin:0; inset:0; opacity:0; cursor:pointer }
 .swatches label:is(:hover,:has(:checked)) { outline:4px solid var(--sun); outline-offset:0; z-index:1 }
 .swatches label:has(:focus-visible) { outline:4px solid var(--sun); outline-offset:4px; z-index:2 }
@@ -278,15 +279,15 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
 .comparison figcaption { font-size:var(--copy) }
 .comparison a { gap:8px; font-weight:600; justify-self:start }
 .site .meter { grid-column:1/-1; background:var(--sea); height:20px }
-.site .meter span { display:block; height:100%; background:var(--sun); box-shadow:inset 0 -4px #080E1D40 }
+.site .meter span { display:block; height:100%; background:var(--sun); box-shadow:inset 0 -4px #07071E40 }
 .site .meter.paper span { background:var(--paper) }
 .site .legend h3 { font-size:2.5rem; color:var(--foam); margin-bottom:12px }
 .site .legend li,.site .legend button { font:400 1rem/1.5 var(--font-body) }
 .legend ul { margin:0; padding:0 0 0 20px; list-style:square }
-.legend li::marker { color:var(--foam) }
-.legend .later li::marker { color:var(--foam) }
-.site .legend button { color:var(--foam); text-decoration:underline; text-underline-offset:4px; align-items:center; text-align:left; white-space:normal; overflow-wrap:anywhere }
-.site .legend button:is(:hover,:focus-visible) { text-decoration-thickness:2px }
+.legend li::marker { color:var(--muted) }
+.legend li:has(button:is(:hover,:focus))::marker { color:var(--sun) }
+.site .legend button { color:var(--foam); align-items:center; text-align:left; white-space:normal; overflow-wrap:anywhere }
+.site .legend button:is(:hover,:focus-visible) { text-decoration:underline; text-underline-offset:4px }
 .site .legend li { padding-block:4px }
 .site .later p { margin-top:12px }
 .legend .frame { align-self:center }
