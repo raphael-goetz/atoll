@@ -519,6 +519,10 @@ fn the_copy_kept_by_an_upgrade_is_cleaned_and_found_under_its_old_digest() -> Re
         second.parse().unwrap(),
         BlobId::digest(b"planned"),
     )?;
+    // A different checkpoint is cleaned before we retry the retained copy.
+    // The rollout must still be able to follow its first name to the second.
+    kept::rename(instance, BlobId::digest(b"other"), BlobId::digest(b"new"))?;
+    assert_eq!(digest(&first)?.as_ref(), Some(&second));
     fs::create_dir(saves.join(".tmpAbc345"))?;
     assert!(clean(instance, &[other], now)?);
     assert!(!mentions(instance, TWO)?);
