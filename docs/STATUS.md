@@ -24,8 +24,9 @@ Check CI separately on the public revision.
   back. Whoever reaches a lobby reads what is open. A lobby takes over new games and menus while it runs, so
   nobody there is moved. [Commands of a network](guide/release-notes.md).
 - **Who can join**. A network is open to everybody, to people invited by name, or to its team. Somebody who
-  may not join is refused before they learn anything about it, and the server list shows that it is closed.
-  Its name and picture in that list are one button now. [Who can join](guide/who-can-join.md).
+  may not join is turned away before they reach a server. The server list shows a network as closed while only
+  its team may join. With an invitation list it shows the usual name, text and number of players. Name and
+  picture in that list are one button now. [Who can join](guide/who-can-join.md).
   [Server list](guide/server-list.md).
 - **Inviting friends**. The all-in-one service and container start on loopback. Save
   [who can join](guide/who-can-join.md) before opening TCP 25565 for the game and 8081 for packs with
