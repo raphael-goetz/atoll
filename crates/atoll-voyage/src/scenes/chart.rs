@@ -17,15 +17,15 @@ type Point = (i32, i32);
 
 /// The order here matches the nine HTML list entries, starting with the gate.
 const WIDE: [Point; 9] = [
-    (43, 201),
-    (125, 141),
-    (40, 109),
-    (106, 49),
-    (202, 83),
-    (201, 198),
-    (294, 43),
-    (289, 128),
-    (284, 211),
+    (41, 202),
+    (119, 159),
+    (41, 88),
+    (113, 62),
+    (198, 93),
+    (209, 199),
+    (281, 49),
+    (279, 132),
+    (278, 215),
 ];
 const TALL: [Point; 9] = [
     (38, 174),
@@ -46,12 +46,14 @@ struct Map {
     area: Rect,
     tall: bool,
     small: bool,
+    mini: bool,
     offset: Point,
 }
 
 impl Map {
     fn new(w: i32, h: i32, side: Side) -> Self {
         let area = match side {
+            Side::Middle => Rect::new(0, 0, w, h),
             Side::Top => Rect::new(0, h * 46 / 100, w, h - h * 46 / 100),
             Side::Right => Rect::new(0, 0, w * 64 / 100, h),
             _ => Rect::new(w * 36 / 100, 0, w - w * 36 / 100, h),
@@ -61,10 +63,11 @@ impl Map {
             area,
             tall,
             small: if tall {
-                area.w < 266 || area.h < 286
+                area.w < 260 || area.h < 276
             } else {
-                area.w < 280 || area.h < 231
+                area.w < 300 || area.h < 177
             },
+            mini: area.w < 176 || area.h < 134,
             offset: (0, 0),
         }
     }
@@ -92,7 +95,7 @@ impl Map {
         let (x, y) = self.island(look - 1);
         let dx = self.area.x + self.area.w / 2 - x;
         let dy = self.area.y + self.area.h / 2 + 5 - y;
-        if look > 6 {
+        if look > 6 || self.small {
             (dx, dy)
         } else {
             (dx * 3 / 4, dy * 3 / 4)
@@ -185,7 +188,9 @@ impl Scene for Chart {
         ocean::water(frame, map, time);
         ocean::voyage(frame, map, time * smooth(span(at, 0.09, 0.19)));
         islands::draw(frame, map, time, &self.focus);
-        ocean::gulls(frame, map, time);
+        if !map.small {
+            ocean::gulls(frame, map, time);
+        }
         fog::draw(frame, map, time, at, &self.lantern, &self.focus);
         if rise > 0.0 {
             morning::horizon(frame, map, time, rise);
@@ -193,7 +198,11 @@ impl Scene for Chart {
         if at < 0.23 {
             paper::unroll(frame, map, at, time);
         }
-        paper::margin(frame, self.map.area, input.side, rise);
+        if input.side != Side::Middle {
+            paper::margin(frame, self.map.area, input.side, rise);
+        } else {
+            paper::border(frame);
+        }
     }
 
     fn mood(&self, input: &Input<'_>) -> Mood {

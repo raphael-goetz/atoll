@@ -8,7 +8,7 @@ use atoll_tide::{
 };
 
 pub(super) fn serpent(f: &mut Frame, map: Map, t: f32, boats: &[Point]) {
-    let (cx, cy) = map.project((194, 18), (93, 11));
+    let (cx, cy) = map.project((194, 27), (93, 11));
     let radius = if map.small { 42.0 } else { 61.0 };
     // Each segment swims through the head's earlier position. The whole
     // tail follows it into a dive rather than flipping at the end of a lap.
@@ -68,7 +68,7 @@ pub(super) fn serpent(f: &mut Frame, map: Map, t: f32, boats: &[Point]) {
 }
 
 pub(super) fn whales(f: &mut Frame, map: Map, t: f32) {
-    let (x, y) = map.project((111, 220), (40, 211));
+    let (x, y) = map.project((153, 229), (40, 211));
     for baby in [false, true] {
         let time = t + if baby { 1.1 } else { 0.0 };
         let u = x + (wave(time, 15.2) * 10.0) as i32 + if baby { 24 } else { 0 };

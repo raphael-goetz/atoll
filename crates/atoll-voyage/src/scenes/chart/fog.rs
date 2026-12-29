@@ -1,10 +1,10 @@
-//! Two drifting banks. The last few positions of the lantern leave a
-//! shrinking channel so a quick sweep reveals a trail, not a hard circle.
+//! The blank survey squares on the eastern fold keep the pencilled plans
+//! hidden. A lantern exposes whole squares and leaves a fading trail.
 
 use super::{Map, Point};
 use crate::{Input, art::chart::*};
 use atoll_tide::{
-    Frame, How, Ink, Sprite, bayer,
+    Frame, GLOW, Ink, Sprite,
     ease::{smooth, span, wave},
     ink::*,
 };
@@ -31,16 +31,12 @@ impl Lantern {
     }
 
     fn opening(&self, x: i32, y: i32) -> i32 {
-        self.trail
-            .iter()
-            .fold(-10000, |best, &((px, py), strength)| {
-                if strength == 0.0 {
-                    return best;
-                }
-                let dx = x - px;
-                let dy = y - py;
-                best.max((1500.0 * strength * strength) as i32 - dx * dx - dy * dy)
-            })
+        self.trail.iter().fold(-100, |best, &((px, py), strength)| {
+            if strength == 0.0 {
+                return best;
+            }
+            best.max((39.0 * strength) as i32 - (x - px).abs().max((y - py).abs()))
+        })
     }
 }
 
@@ -54,58 +50,98 @@ fn tint(c: Ink, day: f32) -> Ink {
     }
 }
 
+const PLANS: [&Sprite; 3] = [&SEALED, &COFFEE, &BRIDGE];
+
 pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, focus: &[f32; 9]) {
-    let retreat = (smooth(span(at, 0.68, 0.96)) * 24.0) as i32;
-    let left = map.area.right() + map.offset.0 - if map.small { 65 } else { 83 } + retreat;
-    let bottom = map.area.bottom() + map.offset.1;
+    let a = map.area;
+    let size = if map.small { 4 } else { 6 };
+    let retreat = (smooth(span(at, 0.68, 0.96)) * a.w as f32 * 0.04) as i32;
+    let left = a.x + map.offset.0 + a.w * 4 / 5 + retreat;
     let dyes: [Ink; 256] = std::array::from_fn(|i| tint(i as Ink, at));
-    let colored = How {
-        swap: Some(&dyes),
-        ..How::default()
-    };
-    let edge = |y: i32| {
-        left + (wave(t + y as f32 * 0.036, 8.7) * 4.0 + wave(t - y as f32 * 0.02, 5.3) * 2.0) as i32
-    };
-    for y in 0..f.h() {
-        let start = edge(y);
+    let sites = [6, 7, 8].map(|i| map.island(i));
+    let pointer = lamp.trail.iter().any(|e| e.1 > 0.0);
+    let far = focus[6..].iter().copied().fold(0.0_f32, f32::max);
+    let margin = (smooth(far) * 44.0) as i32;
+    for y in (0..f.h()).step_by(size as usize) {
         let v = (y - map.area.y - map.offset.1 / 4 + 29 + (wave(t, 12.7) * 5.0) as i32)
             .rem_euclid(MIST.h() * 2);
         let v = v.min(MIST.h() * 2 - 1 - v);
         let src = &MIST.pixels()[(v * MIST.w()) as usize..][..MIST.w() as usize];
         let first = src.iter().position(|&c| c != 0).unwrap_or(src.len()) as i32;
-        f.rect(start + first - 4, y, 5, 1, BLUE_5);
-        let row = f.row(y);
-        for (x, pixel) in row
-            .iter_mut()
-            .enumerate()
-            .skip((start + first).max(0) as usize)
-        {
-            let u = x as i32 - start;
-            let col = u.min(2 * MIST.w() - 1 - u).max(0);
-            let ink = src[col as usize];
-            if ink != 0 {
-                *pixel = dyes[ink as usize];
+        let drift = (wave(t + y as f32 * 0.09, 9.0) * 3.0) as i32;
+        let start = left - margin + (first - 30) * a.w / 470 + drift;
+        let start = start.div_euclid(size) * size;
+        f.rect(start - 3, y, 3, size, BLUE_5);
+        let i = sites
+            .iter()
+            .position(|&(_, sy)| y < sy + a.h / 6)
+            .unwrap_or(2);
+        let (cx, cy) = sites[i];
+        let sprite = PLANS[i];
+        let radius = (smooth(focus[i + 6]) * 49.0) as i32;
+        for x in (start.max(0)..f.w()).step_by(size as usize) {
+            let u = (first + x - start).clamp(0, MIST.w() - 1);
+            let ink = dyes[src[u as usize] as usize];
+            let paper = if ink == 0 { VIOLET_17 } else { ink };
+            let grain = ((x / size * 61 + y / size * 31).rem_euclid(13) - 6) / 2;
+            let cast = if pointer {
+                lamp.opening(x + size / 2, y + size / 2)
+            } else {
+                -100
+            };
+            let d = (x + size / 2 - cx).abs().max((y + size / 2 - cy).abs() + 6);
+            let light = cast.max(if radius > 0 { radius - d } else { -100 }) + grain;
+            if light >= 0 {
+                let blue = match light {
+                    0..=3 => VIOLET_14,
+                    4..=8 => INDIGO_11,
+                    9..=14 => INDIGO_7,
+                    _ => INDIGO_3,
+                };
+                f.rect(x, y, size, size, blue);
+                f.rect(x, y, size, 1, if light > 10 { INDIGO_5 } else { VIOLET_17 });
+                for j in 0..size {
+                    for k in 0..size {
+                        let c =
+                            sprite.get(x + k - cx + sprite.w() / 2, y + j - cy + sprite.h() / 2);
+                        if c != 0 {
+                            f.set(x + k, y + j, c);
+                        }
+                    }
+                }
+            } else {
+                let shadow = match paper {
+                    WOOD_8 | PINK_11 | PINK_10 => VIOLET_18,
+                    VIOLET_18 => VIOLET_17,
+                    VIOLET_17 => INDIGO_14,
+                    _ => VIOLET_14,
+                };
+                f.rect(
+                    x,
+                    y,
+                    size,
+                    size,
+                    if light >= -5 { WOOD_8 | GLOW } else { paper },
+                );
+                if grain > 0 || light >= -5 {
+                    f.rect(x, y + size - 1, size, 1, shadow);
+                    f.rect(x + size - 1, y, 1, size, shadow);
+                }
             }
         }
     }
-    let y = bottom.max(map.area.bottom() - 9)
-        + if map.small { 15 } else { 6 }
-        + retreat / 2
-        + (wave(t, 7.4) * 2.0) as i32;
-    let x = map.area.x + 113 + map.offset.0 / 2 + (wave(t, 11.0) * 9.0) as i32;
-    for j in -1..=2 {
-        f.draw_with(&CURL, x + j * 221, y, &colored);
-        f.draw_with(&ROLL, x + j * 221 + 68, y + 10, &colored);
-    }
-    f.draw_with(
-        &BANK,
-        left + 70,
-        y - 5 + (wave(t, 8.0) * 4.0) as i32,
-        &colored,
-    );
-    for (i, sprite) in [&SEALED, &COFFEE, &BRIDGE].into_iter().enumerate() {
-        let pos = map.island(i + 6);
-        plan(f, sprite, pos, t, focus[i + 6], lamp, edge(pos.1));
+    for (i, (cx, cy)) in sites.into_iter().enumerate() {
+        let glow = focus[i + 6];
+        if glow > 0.0 {
+            f.lamp(cx + 14, cy - 5, 56, (glow * 175.0) as u8);
+            let ly = cy - 25 + wave(t, 3.8).round() as i32;
+            f.lamp(cx + 36, ly, 31, (glow * 240.0) as u8);
+            if glow > 0.5 {
+                f.draw(&LANTERN, cx + 36, ly + 5);
+            }
+        } else if far == 0.0 && lamp.opening(cx, cy) < -12 {
+            mark(f, cx, cy, i);
+        }
     }
     if let (p, 1.0) = lamp.trail[0] {
         f.lamp(p.0, p.1, 38, 235);
@@ -113,99 +149,24 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
     }
 }
 
-fn plan(
-    f: &mut Frame,
-    sprite: &Sprite,
-    (cx, cy): Point,
-    t: f32,
-    focus: f32,
-    lamp: &Lantern,
-    left: i32,
-) {
-    if cx > f.w() + 60 || cx < -60 || cy > f.h() + 55 || cy < -55 {
-        return;
-    }
-    let radius = (smooth(focus) * 48.0) as i32;
-    let pointer = lamp
-        .trail
-        .iter()
-        .any(|&((x, y), strength)| strength > 0.0 && (x - cx).abs() < 94 && (y - cy).abs() < 84);
-    if radius == 0 && !pointer {
-        for (v, row) in sprite
-            .pixels()
-            .chunks_exact(sprite.w() as usize)
-            .enumerate()
-        {
-            let y = cy + v as i32 - sprite.h() / 2;
-            if !(0..f.h()).contains(&y) {
-                continue;
+fn mark(f: &mut Frame, x: i32, y: i32, i: usize) {
+    // Miniature drafting marks on the unopened paper.
+    let rows = match i {
+        0 => [
+            "  ###  ", " #   # ", "#######", "## # ##", "## # ##", "#######",
+        ],
+        1 => [
+            "    ## ", " ###   ", "#   #  ", " ###   ", "# # #  ", "#####  ",
+        ],
+        _ => [
+            " #     ", " ##    ", " # #   ", "###### ", " #  #  ", " #     ",
+        ],
+    };
+    for (j, line) in rows.iter().enumerate() {
+        for (k, c) in line.bytes().enumerate() {
+            if c == b'#' {
+                f.rect(x - 7 + k as i32 * 2, y - 6 + j as i32 * 2, 2, 2, INDIGO_11);
             }
-            for (u, &c) in row.iter().enumerate() {
-                let x = cx + u as i32 - sprite.w() / 2;
-                if c != 0
-                    && !matches!(c, GOLD_2 | GOLD_3 | PINK_11 | VIOLET_19)
-                    && matches!(f.get(x, y), INDIGO_14 | VIOLET_14 | VIOLET_17)
-                {
-                    f.set(x, y, INDIGO_11);
-                }
-            }
-        }
-        return;
-    }
-    let wind = |p: f32| (wave(t + p * 0.17, 5.3) * 158.0 + wave(t - p * 0.39, 4.4) * 108.0) as i32;
-    let ripples: [i32; 119] = std::array::from_fn(|i| wind(i as f32));
-    let shimmer = (wave(t, 5.0) * 62.0) as i32;
-    for dy in -49..=49 {
-        let y = cy + dy;
-        if !(0..f.h()).contains(&y) {
-            continue;
-        }
-        let curl = wind(dy as f32) + shimmer;
-        for dx in -59..=59 {
-            let x = cx + dx;
-            if x < left.min(cx - 56) || x >= f.w() {
-                continue;
-            }
-            let c = sprite.get(dx + sprite.w() / 2, dy + sprite.h() / 2);
-            let d = dx * dx + dy * dy * 5 / 4;
-            if d > 3072 {
-                continue;
-            }
-            let clear = if radius > 0 {
-                radius * radius - d
-            } else {
-                -10000
-            };
-            let cursor = if pointer { lamp.opening(x, y) } else { -10000 };
-            let gap = clear.max(cursor) + curl + ripples[(dx + 59) as usize];
-            if gap > -540 {
-                let edge = gap + i32::from(bayer(x, y)) * 10;
-                let ink = match edge {
-                    100.. if c != 0 => c,
-                    950.. => INDIGO_3,
-                    350.. => INDIGO_5,
-                    100.. => INDIGO_7,
-                    -80.. => INDIGO_11,
-                    -235.. => VIOLET_14,
-                    -375.. => PINK_10,
-                    _ => VIOLET_18,
-                };
-                f.set(x, y, ink);
-            } else if c != 0
-                && matches!(f.get(x, y), INDIGO_14 | VIOLET_14 | VIOLET_17)
-                && !matches!(c, GOLD_2 | GOLD_3 | PINK_11 | VIOLET_19)
-            {
-                f.set(x, y, INDIGO_11);
-            }
-        }
-    }
-    if focus > 0.0 {
-        f.lamp(cx + 14, cy - 5, 56, (focus * 175.0) as u8);
-        let lx = cx + 36;
-        let ly = cy - 25 + wave(t, 3.8).round() as i32;
-        f.lamp(lx, ly, 31, (focus * 240.0) as u8);
-        if focus > 0.5 {
-            f.draw(&LANTERN, lx, ly + 5);
         }
     }
 }

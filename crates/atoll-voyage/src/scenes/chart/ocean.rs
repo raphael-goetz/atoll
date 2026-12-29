@@ -22,8 +22,11 @@ pub(super) fn water(f: &mut Frame, map: Map, t: f32) {
         f.rect(x, y, l, 1, c);
         f.rect(x + l - 1, y - 1, l - 2, 1, c);
     }
-    let (x, y) = map.project((31, 33), (20, 135));
-    compass(f, x, y, if map.small { 12 } else { 21 }, t);
+    if map.mini {
+        return;
+    }
+    let (x, y) = map.project((17, 26), (20, 135));
+    compass(f, x, y, if map.small { 6 } else { 11 }, t);
 }
 
 fn spark(f: &mut Frame, x: i32, y: i32, r: i32, c: Ink) {
@@ -88,16 +91,16 @@ fn compass(f: &mut Frame, x: i32, y: i32, r: i32, t: f32) {
 
 const COURSE: [(Point, Point); 14] = [
     ((77, 79), (69, 29)),
-    ((119, 98), (77, 66)),
+    ((119, 111), (77, 66)),
     ((155, 64), (115, 78)),
-    ((163, 42), (146, 58)),
-    ((212, 38), (153, 94)),
+    ((163, 56), (146, 58)),
+    ((212, 52), (153, 94)),
     ((246, 62), (146, 126)),
-    ((246, 122), (130, 145)),
-    ((194, 137), (88, 145)),
-    ((161, 167), (77, 182)),
-    ((142, 188), (64, 144)),
-    ((94, 180), (66, 105)),
+    ((236, 132), (130, 145)),
+    ((194, 142), (88, 145)),
+    ((166, 173), (77, 182)),
+    ((139, 218), (64, 144)),
+    ((91, 214), (66, 105)),
     ((74, 150), (61, 75)),
     ((83, 112), (63, 60)),
     ((79, 93), (68, 45)),
@@ -129,7 +132,8 @@ fn course(map: Map, part: f32) -> Point {
 pub(super) fn voyage(f: &mut Frame, map: Map, t: f32) {
     let mut last = (-500, -500);
     for i in 0..280 {
-        let (x, y) = course(map, i as f32 / 280.0);
+        let (px, py) = course(map, i as f32 / 280.0);
+        let (x, y) = (px & !1, py & !1);
         let (dx, dy) = (x - last.0, y - last.1);
         if dx * dx + dy * dy >= 25 {
             f.rect(x, y, 2, 2, GOLD_2 | GLOW);
@@ -141,9 +145,17 @@ pub(super) fn voyage(f: &mut Frame, map: Map, t: f32) {
     }
     let turns = [0.105, 0.458, 0.773].map(|start| t / 39.0 + start);
     let boats = turns.map(|p| course(map, p));
-    let count = if map.small { 2 } else { 3 };
-    wildlife::serpent(f, map, t, &boats[..count]);
-    wildlife::whales(f, map, t);
+    let count = if map.mini {
+        1
+    } else if map.small {
+        2
+    } else {
+        3
+    };
+    if !map.small {
+        wildlife::serpent(f, map, t, &boats[..count]);
+        wildlife::whales(f, map, t);
+    }
     for (i, &(x, y)) in boats[..count].iter().enumerate() {
         let p = turns[i];
         let (next, _) = course(map, p + 0.008);

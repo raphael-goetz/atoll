@@ -125,3 +125,35 @@ pub(super) fn margin(f: &mut Frame, a: Rect, side: Side, rise: f32) {
         }
     }
 }
+
+/// A double ruled edge with little brass joints, drawn inside the picture.
+pub(super) fn border(f: &mut Frame) {
+    let (w, h) = (f.w(), f.h());
+    for x in (0..w).step_by(4) {
+        let d = if (x / 4) % 13 == 3 || (x / 4) % 17 == 7 {
+            2
+        } else {
+            1
+        };
+        f.rect(x, 0, 4, d, WOOD_4);
+        f.rect(w - x - 4, h - d, 4, d, WOOD_3);
+    }
+    for y in (0..h).step_by(4) {
+        let d = if (y / 4) % 11 == 6 { 2 } else { 1 };
+        f.rect(0, y, d, 4, WOOD_4);
+        f.rect(w - d, h - y - 4, d, 4, WOOD_3);
+    }
+    for (x, y, sx, sy) in [
+        (0, 0, 1, 1),
+        (w - 1, 0, -1, 1),
+        (0, h - 1, 1, -1),
+        (w - 1, h - 1, -1, -1),
+    ] {
+        for j in 0..10 {
+            f.set(x + sx * j, y + sy * 3, GOLD_2);
+            f.set(x + sx * 3, y + sy * j, GOLD_2);
+        }
+        f.rect(x + sx * 3 - 1, y + sy * 3 - 1, 3, 3, ORANGE_3);
+        f.set(x + sx * 3, y + sy * 3, GOLD_3);
+    }
+}

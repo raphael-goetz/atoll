@@ -1,10 +1,7 @@
 //! Landmarks and their miniature inhabitants.
 
 use super::{Map, Point};
-use crate::{
-    art::chart::*,
-    folk::{Act, Person, person_small},
-};
+use crate::art::chart::*;
 use atoll_tide::{
     Frame, GLOW, How, Ink, Sprite,
     ease::{out_back, smooth, wave},
@@ -22,13 +19,28 @@ const SMALL: [&Sprite; 6] = [
     &PORT_SMALL,
 ];
 
+const MINI: [&Sprite; 6] = [
+    &GATE_MINI,
+    &ARENA_MINI,
+    &TOWN_MINI,
+    &TOWER_MINI,
+    &FARM_MINI,
+    &PORT_MINI,
+];
+
 pub(super) fn draw(f: &mut Frame, map: Map, t: f32, focus: &[f32; 9]) {
-    for (i, sprite) in (if map.small { SMALL } else { LAND })
-        .into_iter()
-        .enumerate()
+    for (i, sprite) in (if map.mini {
+        MINI
+    } else if map.small {
+        SMALL
+    } else {
+        LAND
+    })
+    .into_iter()
+    .enumerate()
     {
         let (x, y) = map.island(i);
-        let bottom = y + sprite.h() / 2;
+        let bottom = y + sprite.h() / 2 - 1;
         let lift = (out_back(focus[i]) * 9.0).round() as i32;
         let glow = smooth(focus[i]);
         if x < -45 || x > f.w() + 45 || y < -45 || y > f.h() + 55 {
@@ -48,27 +60,31 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, focus: &[f32; 9]) {
         let local = |dx: i32, dy: i32| {
             let d = |v| {
                 if map.small {
-                    (v as f32 * 0.72).round() as i32
+                    (v as f32 * if map.mini { 0.39 } else { 0.63 }).round() as i32
                 } else {
                     v
                 }
             };
             (x + d(dx), y - lift + d(dy))
         };
-        let light = match i {
+        match i {
             0 => {
-                let (gx, gy) = local(0, -12);
+                let (gx, gy) = local(0, -10);
                 f.lamp(gx, gy, 20, (120.0 + wave(t, 3.6) * 55.0) as u8);
-                for k in 0..4 {
+                for k in 0..if map.mini { 1 } else { 4 } {
                     let p = (t / 2.2 + k as f32 * 0.25).fract();
-                    let a = gx + (wave(p, 1.0) * 4.0) as i32;
+                    let a = gx + (wave(p, 1.0) * if map.mini { 1.0 } else { 4.0 }) as i32;
                     f.set(a, gy + 4 - (p * 12.0) as i32, WHITE_3 | GLOW);
                 }
-                local(0, 3)
             }
             1 => {
-                for (dx, dy, color) in [(0, -32, RED_7), (-20, -20, BLUE_18), (18, -20, SKY_9)] {
-                    flag(f, local(dx, dy), color, t + dx as f32 * 0.13, map.small);
+                for (dx, color) in [(-22, RED_7), (22, SKY_8)] {
+                    let (u, v) = local(dx, -22);
+                    f.rect(u, v - 5, 1, 6, WOOD_1);
+                    flag(f, (u, v - 5), color, t + dx as f32 * 0.13, map.small);
+                }
+                if map.mini {
+                    continue;
                 }
                 let stride = (wave(t, 5.2) * 6.0) as i32;
                 person(f, local(stride - 6, 3), RED_7, t, 1);
@@ -80,58 +96,49 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, focus: &[f32; 9]) {
                     1,
                     GOLD_3 | GLOW,
                 );
-                local(0, 18)
             }
             2 => {
-                smoke(f, local(8, -25), t);
-                local(8, -5)
+                if !map.mini {
+                    smoke(f, local(6, -26), t);
+                }
             }
             3 => {
-                let (lx, ly) = local(5, -18);
+                let (lx, ly) = local(6, -20);
                 f.beam(lx, ly, t * 0.71, 0.15, 75, 235);
                 f.lamp(lx, ly, 25, 182);
-                f.disc(lx, ly, 2, GOLD_3 | GLOW);
-                local(6, 8)
+                f.rect(lx - 1, ly - 1, 2, 2, GOLD_3 | GLOW);
             }
             4 => {
-                mill(f, local(9, -12), if map.small { 11 } else { 15 }, t);
-                local(9, 0)
+                mill(
+                    f,
+                    local(10, -14),
+                    if map.mini {
+                        6
+                    } else if map.small {
+                        9
+                    } else {
+                        13
+                    },
+                    t,
+                );
             }
             _ => {
-                let (rx, ry) = local(8, 10);
+                let (rx, ry) = local(4, 10);
+                if map.mini {
+                    f.rect(rx - 3, ry - 3, 7, 3, RED_7);
+                    f.rect(rx - 1, ry - 5, 3, 2, WHITE_2);
+                    continue;
+                }
                 f.draw(
                     &RESCUE,
                     rx + (2.0 * wave(t, 4.1)).round() as i32,
                     ry + wave(t, 2.6).round() as i32,
                 );
                 f.rect(rx - 4, ry + 2, 8, 1, SKY_9);
-                local(-3, -13)
             }
         };
         if glow > 0.0 {
-            let (lx, ly) = light;
-            f.lamp(lx, ly, 39, (glow * 250.0) as u8);
-            if glow > 0.25 {
-                f.rect(lx - 1, ly - 2, 3, 3, GOLD_1 | GLOW);
-                f.set(lx, ly - 1, WHITE_2 | GLOW);
-                let walk = (10.0 * glow) as i32;
-                for dir in [-1, 1] {
-                    let feet = local(dir * (walk - 2), if i == 5 { -5 } else { 12 });
-                    let action = if glow < 0.94 {
-                        Act::Walk
-                    } else {
-                        match (i, dir) {
-                            (2, 1) => Act::Hammer,
-                            (5, 1) => Act::Fish,
-                            (1, _) => Act::Cheer,
-                            (_, 1) => Act::Wave,
-                            _ => Act::Point,
-                        }
-                    };
-                    let visitor = Person::nth((i as u32 + u32::from(dir > 0) * 3) % 7);
-                    person_small(f, &visitor, action, t, feet.0, feet.1, dir < 0);
-                }
-            }
+            f.lamp(x, y, 36, (220.0 * glow) as u8);
         }
     }
 }
@@ -181,7 +188,7 @@ fn flag(f: &mut Frame, (x, y): Point, ink: Ink, t: f32, small: bool) {
     }
 }
 
-fn mill(f: &mut Frame, (x, y): Point, r: i32, t: f32) {
+pub(super) fn mill(f: &mut Frame, (x, y): Point, r: i32, t: f32) {
     for arm in 0..4 {
         let (s, c) = (arm as f32 * FRAC_PI_2 + t * 0.58 + 0.4).sin_cos();
         let p = |d: i32, a: i32| {
@@ -199,8 +206,8 @@ fn mill(f: &mut Frame, (x, y): Point, r: i32, t: f32) {
             f.line(a, b, u, v, if d % 5 == 0 { WOOD_8 } else { WHITE_2 });
         }
     }
-    f.disc(x, y, 2, RED_1);
-    f.disc(x, y, 1, GOLD_1);
+    f.rect(x - 2, y - 2, 4, 4, RED_1);
+    f.rect(x - 1, y - 1, 2, 2, GOLD_1);
 }
 
 fn smoke(f: &mut Frame, (x, y): Point, t: f32) {
