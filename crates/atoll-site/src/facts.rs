@@ -227,6 +227,9 @@ mod tests {
         assert!(READY.contains(&format!("with Java Edition {JAVA}\n")));
         let guide = guide.replace("\n   ", "\n");
         assert!(guide.contains(READY));
-        assert!(guide.contains("atoll up --friends"));
+        let friends = include_str!("../../../docs/guide/friends.md");
+        assert!(guide.contains("](friends.md)"));
+        assert!(friends.contains("./atoll up --friends"));
+        assert!(friends.contains("cargo run --locked -p atoll -- up --friends"));
     }
 }
