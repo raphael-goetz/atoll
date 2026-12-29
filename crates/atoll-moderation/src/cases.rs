@@ -580,19 +580,32 @@ fn file(
         if !attached.insert(message) {
             continue;
         }
-        // Keep one copy per source, with a timeline reference for each
-        // statement. The listener could only know the provisional id.
         snapshot.case_id = case.id;
-        let digest = if let Some(existing) = case
+        // A relay preserves the display but each proxy records its own audience.
+        let incoming = &snapshot.evidence.dispatch;
+        let mut matched = None;
+        for old in case
             .evidence
             .iter()
-            .find(|s| s.evidence.dispatch.record.id == message)
+            .filter(|s| s.evidence.dispatch.record.id == message)
         {
-            snapshot.frozen_at = existing.frozen_at;
-            if !case.intact(existing) || digest(&snapshot)? != existing.digest {
+            let prior = &old.evidence.dispatch;
+            if !case.intact(old)
+                || prior
+                    .displayed
+                    .iter()
+                    .map(|d| &d.display)
+                    .ne(incoming.displayed.iter().map(|d| &d.display))
+            {
                 return Err(invalid("The source differs from the preserved evidence"));
             }
-            existing.digest.clone()
+            if prior.record == incoming.record && prior.displayed == incoming.displayed {
+                matched = Some(old.digest.clone());
+                break;
+            }
+        }
+        let digest = if let Some(value) = matched {
+            value
         } else {
             snapshot.digest = digest(&snapshot)?;
             let value = snapshot.digest.clone();
