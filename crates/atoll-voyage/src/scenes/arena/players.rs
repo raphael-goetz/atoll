@@ -1,11 +1,14 @@
 //! Runners, their props, landing dust and spray.
 
-use crate::{art::arena::*, world::fx};
+use crate::{
+    art::arena::*,
+    world::{blocks, fx},
+};
 use atoll_tide::{Frame, GLOW, How, Rect, Rng, Strip, ease, ink::*};
 
 use super::{
     Arena,
-    bot::{Bot, Motion, RECOVERY, team},
+    bot::{Bot, CLIMB, Motion, RECOVERY, SPLASH, team},
     grounds::{self, TEAM},
     play::{Cheer, Prize},
     stage::{Game, WATER},
@@ -27,6 +30,18 @@ const KIT: [u8; 256] = {
 };
 
 pub(super) fn draw(f: &mut Frame, v: &View, arena: &Arena) {
+    if arena.play.game != Game::Ring && arena.change.is_none() {
+        for (id, b) in arena.play.bots.iter().enumerate() {
+            let reach = match b.motion {
+                Motion::Wet(ticks) => ease::span(f32::from(RECOVERY - ticks), 9., 24.),
+                _ if b.wet > 43 => ease::span(f32::from(b.wet), 43., 58.),
+                _ => continue,
+            };
+            if reach > 0. {
+                ladder(f, v, b.return_point(arena.play.game, id), reach);
+            }
+        }
+    }
     // Paint the flag carrier last so a scrum never hides the story.
     for carrying in [false, true] {
         for (id, b) in arena.play.bots.iter().enumerate() {
@@ -37,6 +52,22 @@ pub(super) fn draw(f: &mut Frame, v: &View, arena: &Arena) {
     }
     if let Some(cheer) = arena.play.cheer {
         confetti(f, v, cheer);
+    }
+}
+
+fn ladder(f: &mut Frame, v: &View, point: (f32, f32), reach: f32) {
+    let Some(rung) = blocks::tile('h', 16) else {
+        return;
+    };
+    let x = v.x(point.0);
+    let y = v.y(point.1);
+    let length = ((v.y(WATER) - y - 6) as f32 * reach).round() as i32;
+    let how = How {
+        clip: Some(Rect::new(x - 8, y, 16, length)),
+        ..How::default()
+    };
+    for offset in (0..length).step_by(16) {
+        f.draw_with(rung, x, y + offset + 15, &how);
     }
 }
 
@@ -57,13 +88,27 @@ fn draw_bot(f: &mut Frame, v: &View, arena: &Arena, id: usize, bot: Bot) {
     } else if bot.motion == Motion::Out {
         return;
     } else if let Motion::Wet(ticks) = bot.motion {
-        if bot.y <= WATER {
-            let age = f32::from(RECOVERY - ticks) / 28.;
+        clip = Some(Rect::new(0, 0, f.w(), v.y(WATER) - 4));
+        if ticks >= CLIMB {
+            let age = f32::from(RECOVERY - ticks) / f32::from(SPLASH);
             splash(f, x, y, age);
-            y += 11 + (ease::wave(time, 0.58) * 2.) as i32;
-            clip = Some(Rect::new(0, 0, f.w(), v.y(WATER) + 1));
+            let dive = (ease::span(age, 0.65, 1.) * 13.) as i32;
+            y += 6 + dive + (ease::wave(time, 0.58) * 2.) as i32;
         } else {
-            x -= d * 3;
+            let rise = i32::from(CLIMB - ticks);
+            y += (16 - rise * 4).max(0);
+            x -= d * (i32::from(ticks) / 5);
+            if rise < 9 {
+                for side in [-1, 1] {
+                    f.rect(
+                        x + side * (4 + rise),
+                        v.y(WATER) - 5 - rise,
+                        2,
+                        2,
+                        SKY_9 | GLOW,
+                    );
+                }
+            }
         }
         14 + (ticks as usize / 5) % 2
     } else if m.won(id) && bot.motion == Motion::Ground {

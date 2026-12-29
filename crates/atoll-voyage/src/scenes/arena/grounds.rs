@@ -247,12 +247,13 @@ fn torch(f: &mut Frame, x: i32, y: i32, t: f32) {
 
 fn standard(f: &mut Frame, x: i32, y: i32, side: usize, d: i32, flying: bool, t: f32) {
     let pole = x + d * 8;
-    f.rect(pole - 1, y - 94, 3, 46, PINK_1);
-    f.rect(pole, y - 94, 1, 46, WOOD_4);
-    f.rect(pole - 2, y - 96, 5, 5, GOLD_1 | GLOW);
-    f.rect(pole - 2, y - 96, 3, 3, GOLD_3 | GLOW);
+    let tip = (y - 96).max(3).min(y - 86);
+    f.rect(pole - 1, tip + 2, 3, y - tip - 50, PINK_1);
+    f.rect(pole, tip + 2, 1, y - tip - 50, WOOD_4);
+    f.rect(pole - 2, tip, 5, 5, GOLD_1 | GLOW);
+    f.rect(pole - 2, tip, 3, 3, GOLD_3 | GLOW);
     if flying {
-        pennant(f, pole, y - 90, d, side, t);
+        pennant(f, pole, tip + 6, d, side, t);
     }
     let left = x - 8;
     f.rect(left - 2, y - 82, 20, 2, WOOD_2);

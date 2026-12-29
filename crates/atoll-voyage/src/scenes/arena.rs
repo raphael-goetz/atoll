@@ -40,6 +40,21 @@ struct Change {
     start_climb: f32,
 }
 
+impl Change {
+    // Both a short rule change and a full rebuild use the same timeline.
+    fn elapsed(&self) -> f32 {
+        f32::from(self.age) * f32::from(BUILD) / f32::from(self.duration)
+    }
+
+    fn delay(i: usize) -> f32 {
+        (i as f32 - (TILES - 1) as f32 * 0.5).abs() * 3.6
+    }
+
+    fn landed(&self, i: usize) -> f32 {
+        self.elapsed() - Self::delay(i) - 55.
+    }
+}
+
 struct Arena {
     sea: crate::world::sea::Sea,
     play: Match,
@@ -80,10 +95,10 @@ impl Arena {
             }
         }
         if let Some(change) = &self.change {
-            let elapsed = f32::from(change.age) * f32::from(BUILD) / f32::from(change.duration);
+            let elapsed = change.elapsed();
             for (i, tile) in tiles.iter_mut().enumerate() {
                 let from = change.stones[i];
-                let delay = (i as f32 - 8.5).abs() * 3.6;
+                let delay = Change::delay(i);
                 // Runners pull their feet clear before their block lifts.
                 let t = ease::span(elapsed - delay, 6., 55.);
                 let u = ease::smooth(t);
@@ -96,7 +111,7 @@ impl Arena {
                 };
                 tile.height = ease::lerp(from.height, tile.height, u) + flight * lift;
                 tile.width = ease::lerp(from.width, tile.width, u);
-                tile.turn = ease::lerp(from.turn, 1., u);
+                tile.turn = ease::lerp(from.turn.fract(), 1., u);
                 if t < 0.5 {
                     tile.face = from.face;
                 }
@@ -111,7 +126,7 @@ impl Arena {
             return (b.x, b.y);
         };
         let (x, y) = change.feet[id];
-        let elapsed = f32::from(change.age) * f32::from(BUILD) / f32::from(change.duration);
+        let elapsed = change.elapsed();
         let t = ease::span(elapsed - id as f32, 0., 90.);
         let u = ease::smooth(t);
         let height = if change.duration == BUILD {
@@ -130,7 +145,15 @@ impl Arena {
             change.age += 1;
             let t = f32::from(change.age) / f32::from(change.duration);
             self.follow = ease::lerp(change.start_pan, change.end_pan, ease::smooth(t));
-            if change.age == change.duration * 2 / 3 {
+            let click = if change.duration == BUILD {
+                // One cue per group rather than eighteen simultaneous hits.
+                [8, 4, 1]
+                    .into_iter()
+                    .any(|i| (0.0..1.0).contains(&change.landed(i)))
+            } else {
+                change.age == change.duration * 2 / 3
+            };
+            if click {
                 out.sound(Sound::Block);
             }
             if change.age >= change.duration {
