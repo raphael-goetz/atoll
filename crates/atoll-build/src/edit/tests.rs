@@ -204,10 +204,37 @@ fn paste(clipboard: &Arc<Clipboard>, origin: Pos, transform: Transform) -> Opera
 }
 
 #[test]
+fn cut_leaves_later_contents_and_displays_alone() -> Result {
+    let mut grid = scene();
+    let source = copied(&grid, [0; 3])?;
+    let pos = [-1, 60, -1];
+    grid.set(pos, chest(b"changed"));
+    grid.set([0, 60, -1], Cell::plain(STONE));
+    grid.add(display(2, [0.5, 60.5, -0.5], 0.0));
+    let cut = prepare(&grid, &plan(scene_box(), Operation::Cut(source)))?;
+    for change in &cut.changes().blocks {
+        assert_eq!(
+            grid.write(change.pos, &change.old, &change.new),
+            change.pos != pos
+        );
+    }
+    for change in &cut.changes().displays {
+        grid.write_display(change);
+    }
+    assert_eq!(grid.cell(pos), Some(chest(b"changed")));
+    assert_eq!(grid.cell([0, 60, -1]), Some(Cell::plain(STONE)));
+    assert_eq!(grid.all_displays(), [&display(2, [0.5, 60.5, -0.5], 0.0)]);
+    Ok(())
+}
+
+#[test]
 fn cut_and_paste_move_blocks_contents_and_displays() -> Result {
     let mut grid = scene();
     let clipboard = copied(&grid, [-1, 60, -2])?;
-    run(&mut grid, &plan(scene_box(), Operation::Clear))?;
+    run(
+        &mut grid,
+        &plan(scene_box(), Operation::Cut(clipboard.clone())),
+    )?;
     assert_eq!(grid, Grid::default());
     run(
         &mut grid,

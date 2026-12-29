@@ -784,6 +784,7 @@ impl BuildNetwork {
                 let copied = edit
                     .copy(area, Mask::Any, origin, progress.clone())
                     .await
+                    .map(Arc::new)
                     .map_err(failed)?;
                 let mut text = format!("Copied {} blocks", grouped(area.volume()));
                 for note in runs::notes(copied.omitted(), &[]) {
@@ -793,7 +794,7 @@ impl BuildNetwork {
                     let clear = Wanted {
                         selection: area,
                         mask: Mask::Any,
-                        operation: Operation::Clear,
+                        operation: Operation::Cut(copied.clone()),
                         seed: 0,
                     };
                     self.change(edit, &caller, progress, clear, Some(base))
@@ -801,7 +802,7 @@ impl BuildNetwork {
                 } else {
                     Left::default()
                 };
-                left.clipboard = Some(Arc::new(copied));
+                left.clipboard = Some(copied);
                 if !left.text.is_empty() {
                     text += "\n";
                 }
