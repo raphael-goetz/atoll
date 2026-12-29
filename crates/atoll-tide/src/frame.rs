@@ -9,17 +9,23 @@ pub struct Frame {
     h: i32,
     pub(crate) ink: Vec<Ink>,
     pub(crate) light: Vec<u8>,
+    // Conservative set of light levels used since clear. A stale level costs
+    // one extra lookup row when the mood changes, never a scan of the frame.
+    pub(crate) levels: [bool; 256],
 }
 impl Frame {
     /// Create an unlit transparent canvas.
     pub fn new(w: i32, h: i32) -> Self {
         let (w, h) = (w.max(0), h.max(0));
         let size = w as usize * h as usize;
+        let mut levels = [false; 256];
+        levels[0] = true;
         Self {
             w,
             h,
             ink: vec![0; size],
             light: vec![0; size],
+            levels,
         }
     }
     /// Number of columns.
@@ -38,6 +44,8 @@ impl Frame {
     pub fn clear(&mut self, ink: Ink) {
         self.ink.fill(ink);
         self.light.fill(0);
+        self.levels.fill(false);
+        self.levels[0] = true;
     }
     #[inline]
     fn index(&self, x: i32, y: i32) -> Option<usize> {
@@ -142,10 +150,22 @@ impl Frame {
             return;
         }
         let pixels = s.pixels();
+        let plain = !how.flip && how.seen >= 16 && how.solid.is_none() && how.swap.is_none();
+        let skip = (area.x - left) as usize;
         for row in area.y..area.bottom() {
             let start = (row - top) as usize * s.w() as usize;
             let src = &pixels[start..start + s.w() as usize];
             let dst = &mut self.row(row)[area.x as usize..area.right() as usize];
+            // Most pixels come from unmodified background layers. Give the
+            // compiler a contiguous loop without a per-pixel transform.
+            if plain {
+                for (pixel, &ink) in dst.iter_mut().zip(&src[skip..]) {
+                    if ink & !GLOW != 0 {
+                        *pixel = ink;
+                    }
+                }
+                continue;
+            }
             for (i, pixel) in dst.iter_mut().enumerate() {
                 let u = area.x - left + i as i32;
                 let sx = if how.flip { s.w() - 1 - u } else { u };
@@ -166,7 +186,9 @@ impl Frame {
     #[inline]
     pub fn light(&mut self, x: i32, y: i32, add: u8) {
         if let Some(i) = self.index(x, y) {
-            self.light[i] = self.light[i].saturating_add(add);
+            let level = self.light[i].saturating_add(add);
+            self.light[i] = level;
+            self.levels[usize::from(level)] = true;
         }
     }
     /// Read illumination. Outside the canvas is dark.
@@ -193,26 +215,34 @@ impl Frame {
             }
             let edge = (dx * sin - dy * cos).abs();
             let width = forward * slope + 0.5;
-            ((width - edge) / (width * 0.25 + 0.5)).clamp(0.0, 1.0)
+            let feather = (width * 0.25).max(0.5);
+            ((width - edge) / feather).clamp(0.0, 1.0)
         });
     }
     fn cast(&mut self, x: i32, y: i32, r: i32, strength: u8, shape: impl Fn(f32, f32) -> f32) {
         if r <= 0 || strength == 0 {
             return;
         }
-        let inv = 1.0 / (r as f32 * r as f32);
+        let radius_sq = r as f32 * r as f32;
+        let inv = 1.0 / radius_sq;
         for row in y.saturating_sub(r).max(0)..=y.saturating_add(r).min(self.h - 1) {
             let dy = (row - y) as f32;
-            for col in x.saturating_sub(r).max(0)..=x.saturating_add(r).min(self.w - 1) {
+            let extent = (radius_sq - dy * dy).max(0.).sqrt() as i32;
+            for col in x.saturating_sub(extent).max(0)..=x.saturating_add(extent).min(self.w - 1) {
                 let dx = (col - x) as f32;
                 let fall = 1.0 - (dx * dx + dy * dy) * inv;
-                if fall <= 0.0 {
+                let amount = fall * fall * shape(dx, dy);
+                if amount <= 0.0 {
                     continue;
                 }
-                let amount = fall * fall * shape(dx, dy) * f32::from(strength);
-                let dither = f32::from(bayer(col, row)) + 0.5;
-                let add = (((amount + dither) / 16.0).floor() * 16.0).min(strength as f32) as u8;
-                self.light(col, row, add);
+                // Dither relative to the source, so a moving lantern carries
+                // its halo. Quantize before scaling to retain dim lights.
+                let threshold = (15.5 - f32::from(bayer(col - x, row - y))) / 16.;
+                let step = (amount * 16. + threshold) as u16;
+                let add = ((step * u16::from(strength) + 8) / 16) as u8;
+                if add != 0 {
+                    self.light(col, row, add);
+                }
             }
         }
     }
