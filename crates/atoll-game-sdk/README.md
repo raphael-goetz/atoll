@@ -69,7 +69,11 @@ CMS can change them without a new build.
   moved to their bases; players on the hill score for their team at most once
   per interval; the first team to the target wins. The zone, bases, kits,
   target, timings and texts all come from settings, so the CMS defines the
-  map, kits and texts. `crates/atoll-server/tests/games.rs` plays it in an
+  map, kits and texts. A departing scorer keeps their statistics and drops
+  out of the rankings and team score. Update any existing copy of the
+  template and rebuild the component to get this behaviour. A missing
+  winner in an older result cannot be recovered from empty placements.
+  `crates/atoll-server/tests/games.rs` plays it in an
   arena with bots and checks the real inventories;
   `crates/atoll-server/tests/managed_games.rs` plays a full round on a
   managed arena launched by the node agent and reads the durable result back
