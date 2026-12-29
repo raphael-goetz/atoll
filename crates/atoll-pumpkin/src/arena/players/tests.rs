@@ -130,6 +130,7 @@ impl Fixture {
 #[derive(Default)]
 struct Observed {
     killed: bool,
+    chat: bool,
     closed: Vec<i32>,
     selected: Vec<i32>,
     corrections: Vec<atoll_wire::PositionSync>,
@@ -231,6 +232,7 @@ impl Bot {
                 let mut packet = frame.as_slice();
                 match PacketId(atoll_wire::read_varint(&mut packet)?) {
                     client::PLAYER_COMBAT_KILL => observed.killed = true,
+                    client::SYSTEM_CHAT => observed.chat = true,
                     client::ADD_ENTITY => observed.spawned.push(atoll_wire::read_varint(&mut packet)?),
                     client::CONTAINER_CLOSE => observed.closed.push(atoll_wire::read_varint(&mut packet)?),
                     client::SET_HELD_SLOT => observed.selected.push(atoll_wire::read_varint(&mut packet)?),

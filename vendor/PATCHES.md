@@ -139,3 +139,4 @@ Update the upstream status as the patch is proposed, merged or retired.
 | P237 | 2026-12-29 | Failed final player saves | `crates/pumpkin-core/src/{data/player_server,entity/player}.rs` | not yet proposed | Refuse stale player reads after all disconnect save attempts fail. |
 | P238 | 2026-12-29 | Inventory destination recheck | `crates/pumpkin-inventory/src/player/player_inventory.rs` | not yet proposed | Preserve incompatible stacks and uninserted quantities when a selected slot changes. |
 | P239 | 2026-12-29 | Personal screen inventory | `crates/pumpkin-core/src/entity/player.rs` | downstream only | Include cursor and personal crafting contents in death and host loadout replacement. |
+| P240 | 2026-12-29 | Isolated death announcements | `crates/pumpkin-core/src/entity/living.rs` | downstream only | Keep player death announcements in the host-selected world audience. |
