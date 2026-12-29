@@ -1089,6 +1089,15 @@ async fn early_known_packs_reply_waits_for_the_matching_destination_request() ->
 
 #[tokio::test]
 async fn shutdown_tries_the_next_lobby_without_losing_the_client() -> Result {
+    shutdown_move(false).await
+}
+
+#[tokio::test]
+async fn chat_during_shutdown_gets_a_retry_notice() -> Result {
+    shutdown_move(true).await
+}
+
+async fn shutdown_move(in_flight: bool) -> Result {
     timeout(DEADLINE, async {
         let mut network = Network::start().await?;
         network.directory.replace(Snapshot::new(
@@ -1102,13 +1111,25 @@ async fn shutdown_tries_the_next_lobby_without_losing_the_client() -> Result {
             network.client.receive().await?,
             switch::start_configuration()?
         );
+        if in_flight {
+            network.client.send(actions::chat("in flight")?).await?;
+        }
+        network.client.send(actions::chat_ack(1)?).await?;
         network.acknowledge(&mut lobby).await?;
         network.client.send(actions::known_packs()?).await?;
         assert_eq!(lobby.receive().await?, actions::known_packs()?);
         lobby.finish(&mut network.client).await?;
+        if in_flight {
+            assert_eq!(
+                network.client.receive().await?,
+                limbo::status("Message not delivered. Send it again.")?
+            );
+        }
         let packet = actions::chat("after shutdown")?;
         network.client.send(packet.clone()).await?;
         assert_eq!(lobby.receive().await?, packet);
+        lobby.send(limbo::status("ready")?).await?;
+        assert_eq!(network.client.receive().await?, limbo::status("ready")?);
         Ok(())
     })
     .await?
