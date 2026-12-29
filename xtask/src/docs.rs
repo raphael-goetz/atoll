@@ -2,8 +2,8 @@
 //!
 //! The book includes the existing Markdown files in place. Links that leave
 //! the book, such as crate READMEs and source files, must name an existing
-//! repository path. They are rewritten to the repository's file view at the
-//! current revision. Any other unresolved link or fragment fails the build.
+//! repository path. Images need the raw file at the current revision, while
+//! links open the file view. Other unresolved links or fragments fail the build.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -46,6 +46,7 @@ pub(crate) fn build(root: &Path) -> Result<()> {
         book: &out,
         root,
         blob: format!("{repository}/blob/{revision}"),
+        raw: format!("{repository}/raw/{revision}"),
         tree: format!("{repository}/tree/{revision}"),
     };
     let stats = links.check()?;
@@ -102,6 +103,7 @@ struct Links<'a> {
     book: &'a Path,
     root: &'a Path,
     blob: String,
+    raw: String,
     tree: String,
 }
 
@@ -127,8 +129,8 @@ impl Links<'_> {
         for page in &pages {
             let relative = page.strip_prefix(self.book)?.to_owned();
             let html = fs::read_to_string(page)?;
-            let rewritten = rewrite(&html, |link| {
-                self.resolve(&relative, link, &mut ids, &mut stats)
+            let rewritten = rewrite(&html, |link, image| {
+                self.resolve(&relative, link, image, &mut ids, &mut stats)
                     .map_err(|error| {
                         broken.push(format!("{}: {link} ({error})", relative.display()))
                     })
@@ -151,6 +153,7 @@ impl Links<'_> {
         &self,
         page: &Path,
         link: &str,
+        image: bool,
         ids: &mut BTreeMap<PathBuf, BTreeSet<String>>,
         stats: &mut Stats,
     ) -> Result<Option<String>> {
@@ -202,7 +205,13 @@ impl Links<'_> {
         let source =
             normalize(&Path::new("docs").join(dir).join(&path)).context("leaves the repository")?;
         let markdown = source.with_extension("md");
-        let (url, found) = if source.extension().is_some_and(|e| e == "html")
+        let (url, found) = if image {
+            ensure!(
+                self.root.join(&source).is_file(),
+                "no such repository image"
+            );
+            (&self.raw, source)
+        } else if source.extension().is_some_and(|e| e == "html")
             && self.root.join(&markdown).is_file()
         {
             (&self.blob, markdown)
@@ -292,8 +301,8 @@ fn anchors(html: &str) -> BTreeSet<String> {
 }
 
 /// Apply `replace` to every `href` and `src` attribute value outside a
-/// `<base>` element. A `Some` result replaces the value.
-fn rewrite(html: &str, mut replace: impl FnMut(&str) -> Option<String>) -> String {
+/// `<base>` element. The second argument identifies an image source.
+fn rewrite(html: &str, mut replace: impl FnMut(&str, bool) -> Option<String>) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
     while let Some(index) = [" href=\"", " src=\""]
@@ -312,8 +321,10 @@ fn rewrite(html: &str, mut replace: impl FnMut(&str) -> Option<String>) -> Strin
         let tag = rest[..start]
             .rfind('<')
             .map_or("", |open| &rest[open..start]);
+        let image = tag.split_ascii_whitespace().next() == Some("<img")
+            && rest[start..].starts_with(" src=\"");
         match (!tag.starts_with("<base"))
-            .then(|| replace(value))
+            .then(|| replace(value, image))
             .flatten()
         {
             Some(new) => out.push_str(&new.replace('&', "&amp;").replace('"', "&quot;")),
@@ -338,29 +349,38 @@ mod tests {
         fs::create_dir_all(repo.path().join("docs/guide"))?;
         fs::write(repo.path().join("crates/demo/README.md"), "# Demo")?;
         fs::write(repo.path().join("crates/demo/src/lib.rs"), "")?;
+        fs::write(repo.path().join("crates/demo/map.webp"), "image")?;
         fs::write(book.join("index.html"), r#"<h1 id="top">Top</h1>"#)?;
         let page = r##"<base href="/"><a href="../index.html#top">ok</a>
 <a href="#here">self</a><h2 id="here">x</h2>
 <a href="https://example.org/x">external</a>
 <a href="../../crates/demo/README.html#run">readme</a>
 <a href="../../crates/demo/src">dir</a>
-<img src="../../crates/demo/src/lib.rs">"##;
+<a href="../../crates/demo/map.webp"><img alt="Map" src="../../crates/demo/map.webp"></a>
+<img src="../../crates/demo/map.webp" alt="Map">"##;
         fs::write(book.join("guide/page.html"), page)?;
         let links = Links {
             book: &book,
             root: repo.path(),
             blob: "https://forge.test/blob/abc".into(),
+            raw: "https://forge.test/raw/abc".into(),
             tree: "https://forge.test/tree/abc".into(),
         };
         let stats = links.check()?;
-        assert_eq!((stats.pages, stats.internal, stats.repository), (2, 2, 3));
+        assert_eq!((stats.pages, stats.internal, stats.repository), (2, 2, 5));
         let html = fs::read_to_string(book.join("guide/page.html"))?;
         assert!(html.contains(r#"href="https://forge.test/blob/abc/crates/demo/README.md#run""#));
         assert!(html.contains(r#"href="https://forge.test/tree/abc/crates/demo/src""#));
-        assert!(html.contains(r#"src="https://forge.test/blob/abc/crates/demo/src/lib.rs""#));
+        assert!(html.contains(r#"href="https://forge.test/blob/abc/crates/demo/map.webp""#));
+        assert_eq!(
+            html.matches(r#"src="https://forge.test/raw/abc/crates/demo/map.webp""#)
+                .count(),
+            2
+        );
         assert!(html.contains(r#"<base href="/">"#));
 
         for bad in [
+            r#"<img src="../../crates/demo/missing.webp">"#,
             r#"<a href="../missing.html">"#,
             r#"<a href="../index.html#nowhere">"#,
             r#"<a href="../../../../outside.md">"#,
