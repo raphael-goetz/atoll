@@ -39,6 +39,20 @@ for a choice on conflicting values, deletions or ambiguous ordering. A changed
 authoring parent requires a fresh draft. **History** can stage an earlier
 payload as a forward revision.
 
+### Sidebars
+
+Choose **New**, **More kinds**, **Sidebar**. The first line shows how many
+players are online. Choose the title or any line in the picture to edit it.
+Drag a line or use the arrow buttons to move it. **Only show** can limit
+one line or the entire board to viewers who match an exact value. Blank
+lines count toward the limit of 15.
+
+The picture keeps every line available for editing. In **Language preview**,
+try different **Example values** to see which lines the saved draft shows
+a player. Add a language under **More options**. To change the refresh
+interval, turn on **Show technical details** in the account menu and open
+**Technical details** below the editor.
+
 ## Define an own type
 
 1. Open **More actions**, **Own types**, then **New type**. Enter an ID such as
