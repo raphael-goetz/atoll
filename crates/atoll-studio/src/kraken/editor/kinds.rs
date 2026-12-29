@@ -5,6 +5,7 @@
 //! See `docs/development/content-editors.md` for what a new editor has to do.
 
 mod font;
+mod game;
 pub(super) mod hologram;
 mod hud;
 mod item;
@@ -64,6 +65,7 @@ pub(super) const KINDS: &[Kind] = &[
     network::KIND,
     hud::KIND,
     font::KIND,
+    game::KIND,
 ];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
@@ -84,7 +86,6 @@ const WAITING: &[&str] = &[
     // Edited where they live, not here.
     "atoll.motd",
     "atoll.server_list",
-    "atoll.game",
     "atoll.map",
 ];
 
