@@ -101,11 +101,12 @@ fn insert(
 ) -> Option<Value> {
     let mut next = document.clone();
     let text = &document["text"];
-    let code = words::tongue(document, text, chosen);
+    let shown = words::tongue(document, text, chosen);
     let original = text["translations"]
-        .get(&code)
+        .get(&shown)
         .unwrap_or(&text["packaged"])
         .as_str()?;
+    let code = words::selected_tab(&words::languages(document), chosen).unwrap_or(shown);
     let tag = words::tag_for(name, kind);
     let changed = words::inserted(original, selection, &tag)?;
     let new = document["placeholders"].get(name).is_none();
@@ -134,15 +135,17 @@ fn insert(
             .any(|pair| pair == (name, kind))
             .then_some(())
     };
-    let first = document["locales"]["network_default"] == code.as_str()
-        || text["translations"]
-            .as_object()
-            .is_none_or(|t| t.len() <= 1);
     update(
         &mut next["text"]["packaged"],
-        code.is_empty() || (first && text["packaged"] == original),
+        words::edits_packaged(document, text, &code),
     )?;
-    for (lang, source) in next["text"]["translations"].as_object_mut()? {
+    let translations = next["text"]["translations"].as_object_mut()?;
+    if !code.is_empty() {
+        translations
+            .entry(code.clone())
+            .or_insert_with(|| json!(original));
+    }
+    for (lang, source) in translations {
         update(source, lang == &code)?;
     }
     next["placeholders"][name] = json!(kind);
@@ -350,6 +353,18 @@ fn Message(page: Page) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inserting_an_existing_value_on_a_missing_tab_keeps_the_fallback() {
+        let mut start = super::super::start("atoll.message", "Hello").unwrap();
+        start["locales"]["required"] = json!(["en", "de"]);
+        start["placeholders"] = json!({"player":"text"});
+        start["text"] = super::super::text("Hello <player>");
+        let next = insert(&start, "de", None, "player", Binding::Text).unwrap();
+        assert_eq!(next["text"]["translations"]["de"], "Hello <player><player>");
+        assert_eq!(next["text"]["translations"]["en"], "Hello <player>");
+        assert_eq!(next["text"]["packaged"], "Hello <player>");
+    }
 
     #[test]
     fn a_missing_value_can_be_put_back_one_language_at_a_time() {

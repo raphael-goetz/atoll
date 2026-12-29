@@ -133,7 +133,7 @@ pub(in crate::kraken::editor) fn plain(markup: &str) -> String {
 }
 
 /// The selected tab is the write destination even when a translation is missing.
-fn selected_tab(codes: &[String], chosen: &str) -> Option<String> {
+pub(in crate::kraken::editor) fn selected_tab(codes: &[String], chosen: &str) -> Option<String> {
     let [first, _, ..] = codes else {
         return None;
     };
@@ -178,17 +178,24 @@ pub(in crate::kraken::editor) fn shown(form: &Form, path: &str) -> String {
         .to_owned()
 }
 
-/// Change one language. The text for everybody else follows as long as it was
-/// the same, and stays as it is once somebody made it different.
+/// The default follows an existing translation only while they agree.
+pub(in crate::kraken::editor) fn edits_packaged(
+    document: &Value,
+    text: &Value,
+    code: &str,
+) -> bool {
+    let synced = text["translations"]
+        .get(code)
+        .is_some_and(|old| *old == text["packaged"]);
+    let first = document["locales"]["network_default"] == code;
+    code.is_empty() || synced && (first || languages(document).len() <= 1)
+}
+
 pub(in crate::kraken::editor) fn say(body: &mut Body, path: &str, code: &str, words: &str) {
     let Some(mut text) = body.payload.pointer(path).cloned() else {
         return;
     };
-    let synced = text["translations"]
-        .get(code)
-        .is_some_and(|old| *old == text["packaged"]);
-    let first = body.payload["locales"]["network_default"] == code;
-    if code.is_empty() || synced && (first || languages(&body.payload).len() <= 1) {
+    if edits_packaged(&body.payload, &text, code) {
         text["packaged"] = json!(words);
     }
     if !code.is_empty() {
