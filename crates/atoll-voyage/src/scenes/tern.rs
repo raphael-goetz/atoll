@@ -38,7 +38,7 @@ struct View {
 
 impl View {
     fn return_offset(&self) -> i32 {
-        (self.width - self.home - 54).clamp(0, 17)
+        (self.width - self.home - 66).clamp(0, 17)
     }
 }
 fn ramp(p: f32, from: f32, to: f32) -> f32 {

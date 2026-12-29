@@ -198,14 +198,23 @@ impl Pose {
             f.rect(xx - 5, foot - 2, 9, 2, RED_7);
             f.rect(xx - 5, foot - 2, 6, 1, ORANGE_3);
         }
-        if let Some(i @ 0..=2) = self.wing {
+        // Tern spreads outward on short cards so the tips of the primaries
+        // clear the upper frame even at the crest of the landing beat.
+        let wing = self.wing.map(|i| {
+            i.max(match y {
+                ..19 => 2,
+                19..35 => 1,
+                _ => 0,
+            })
+        });
+        if let Some(i @ 0..=2) = wing {
             f.draw(art::BRACE.at(i), x + 48, y + 28);
         }
         let tuck = (x + 83 - f.w()).clamp(0, 9);
         f.draw(&art::STREAMERS, x + 67 - tuck, y + 45 + self.tail);
         let open = (0.351..0.378).contains(&v.story);
         f.draw(art::MANTLE.at(usize::from(open)), x + 40, y + 50);
-        if let Some(i) = self.wing {
+        if let Some(i) = wing {
             f.draw(art::BRAKE.at(i), x + 64, y + 40);
         }
         let hx = x + 28 + self.lean;
@@ -297,7 +306,7 @@ fn flight(f: &mut Frame, v: &View) {
     let rx = (v.ring.rx / 3).clamp(13, 44).min((f.w() - ix - 13).max(8));
     let ry = (v.ring.ry / 2).clamp(9, 18);
     let wave_y = py - 36;
-    let high = wave_y - (py - 64).clamp(0, 42);
+    let high = (wave_y - (py - 64).clamp(0, 42)).max(35);
     let end = (ix + rx, iy - 15);
     let (x, y, s, flip) = if t < 0.31 {
         let u = span(t, 0., 0.31);
@@ -314,7 +323,7 @@ fn flight(f: &mut Frame, v: &View) {
         let a = TAU * span(t, 0.31, 0.7);
         (
             ix + mix(0, rx, a.cos()),
-            end.1 - mix(0, ry, a.sin()),
+            end.1 + mix(0, ry, a.sin()),
             if v.width >= 160 {
                 &art::DISTANT
             } else {
@@ -349,10 +358,20 @@ fn flight(f: &mut Frame, v: &View) {
         ];
         (x, y, tiers[(u * 8.).min(6.) as usize], u < 0.54)
     };
+    if (IGNITION - 0.007..IGNITION).contains(&v.story) {
+        // A little light falls from the satchel into the empty gate.
+        let drop = span(v.story, IGNITION - 0.007, IGNITION);
+        let dx = mix(x, ix + 2, drop);
+        let dy = mix(y + 3, iy - 12, drop * drop);
+        f.rect(dx, dy - 3, 1, 3, ORANGE_3 | GLOW);
+        f.rect(dx - 1, dy - 1, 3, 3, GOLD_2 | GLOW);
+        f.set(dx, dy, WHITE_3 | GLOW);
+        f.lamp(dx, dy, 11, 190);
+    }
     let sprite = if t < 0.057 {
-        s.at(mix(0, 4, t / 0.057) as usize)
+        s.at(mix(if y < 46 { 2 } else { 0 }, 4, t / 0.057) as usize)
     } else if t > 0.98 {
-        s.at(1)
+        s.at(if y < 46 { 2 } else { 1 })
     } else {
         s.looped(v.time + 2.7 * t, 18.)
     };

@@ -54,7 +54,7 @@ impl Ring {
         let ry = mix((h / 9).max(14), h * 21 / 100, pan);
         let x = mix(
             if small {
-                (w / 5).max(23) - rx
+                (w / 5).min((w / 2 - 52).max(15)) - rx
             } else {
                 w * 25 / 100
             },
