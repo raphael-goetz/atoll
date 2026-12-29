@@ -37,16 +37,11 @@ pub enum Animal {
 /// select idle, travel and a special gesture. Time is in seconds.
 ///
 /// Swimmers are centered on `(x, y)`. Other creatures sit just above `y`.
-pub fn animal(
-    frame: &mut Frame,
-    which: Animal,
-    act: u32,
-    time: f32,
-    x: i32,
-    y: i32,
-    flip: bool,
-) {
-    let how = How { flip, ..How::default() };
+pub fn animal(frame: &mut Frame, which: Animal, act: u32, time: f32, x: i32, y: i32, flip: bool) {
+    let how = How {
+        flip,
+        ..How::default()
+    };
     let sprite = pose(which, act, time);
     let offset = match which {
         Animal::Whale | Animal::Turtle | Animal::Dolphin | Animal::Fish => sprite.h() / 2,
@@ -77,32 +72,39 @@ fn pose(which: Animal, act: u32, time: f32) -> &'static Sprite {
         Animal::Cat => ANIMAL_CAT.at(match act {
             1 => 4 + tick(time, 12., 8),
             2 => cycle(2.5, &[12, 12, 13, 13, 12]),
-            _ => cycle(7., &[0, 0, 1, 2, 2, 1, 0, 0, 0, 0, 0, 1, 2, 2, 2, 2, 1, 0, 0, 3, 0, 0]),
+            _ => cycle(
+                7.,
+                &[
+                    0, 0, 1, 2, 2, 1, 0, 0, 0, 0, 0, 1, 2, 2, 2, 2, 1, 0, 0, 3, 0, 0,
+                ],
+            ),
         }),
         Animal::Dog => ANIMAL_DOG.at(match act {
             1 => 4 + tick(time, 14., 8),
             2 => cycle(6., &[12, 12, 13, 12, 12, 12, 1, 0, 1]),
-            _ => cycle(8., &[0, 1, 2, 1, 0, 1, 2, 1, 0, 0, 1, 2, 1, 0, 1, 2, 3, 2, 1, 0, 0]),
+            _ => cycle(
+                8.,
+                &[
+                    0, 1, 2, 1, 0, 1, 2, 1, 0, 0, 1, 2, 1, 0, 1, 2, 3, 2, 1, 0, 0,
+                ],
+            ),
         }),
         Animal::Crab => ANIMAL_CRAB.at(match act {
             1 => cycle(10., &[0, 1, 2, 3]),
             2 => cycle(9., &[0, 4, 5, 4, 4, 5, 4, 0, 0, 1]),
             _ => cycle(4., &[0, 0, 1, 2, 2, 3, 0, 0, 0, 1]),
         }),
-        Animal::Turtle => ANIMAL_TURTLE.at(cycle(
-            pace(4., 7., 10.),
-            &[0, 0, 1, 2, 3, 4, 4, 4, 5, 6, 7],
-        )),
+        Animal::Turtle => {
+            ANIMAL_TURTLE.at(cycle(pace(4., 7., 10.), &[0, 0, 1, 2, 3, 4, 4, 4, 5, 6, 7]))
+        }
         Animal::Whale => ANIMAL_WHALE.at(tick(time, pace(3.2, 5., 3.8), 8)),
         Animal::Fish => ANIMAL_FISH.at(tick(time, pace(6., 11., 16.), 4)),
-        Animal::Dolphin => ANIMAL_DOLPHIN.at(cycle(
-            pace(5., 8., 12.),
-            &[0, 1, 2, 3, 4, 4, 3, 2, 1],
-        )),
-        Animal::Butterfly => ANIMAL_BUTTERFLY.at(cycle(
-            pace(10., 17., 22.),
-            &[0, 1, 2, 3, 4, 0, 0],
-        )),
+        Animal::Dolphin => {
+            ANIMAL_DOLPHIN.at(cycle(pace(5., 8., 12.), &[0, 1, 2, 3, 4, 4, 3, 2, 1]))
+        }
+        Animal::Butterfly => {
+            ANIMAL_BUTTERFLY.at(cycle(pace(10., 17., 22.), &[0, 1, 2, 3, 4, 0, 0]))
+        }
         Animal::Chicken => ANIMAL_CHICKEN.at(match act {
             1 => tick(time, 9., 4),
             2 => cycle(9., &[0, 6, 7, 7, 6, 7, 6, 0, 0, 0]),
@@ -111,7 +113,10 @@ fn pose(which: Animal, act: u32, time: f32) -> &'static Sprite {
         Animal::Sprig => ANIMAL_SPRIG.at(match act {
             1 => 12 + tick(time, 9., 4),
             2 => cycle(13., &[4, 5, 6, 7, 8, 9, 10, 11, 0, 0, 1, 1]),
-            _ => cycle(7., &[0, 0, 1, 1, 2, 2, 1, 0, 0, 0, 0, 1, 2, 3, 2, 1, 0, 0, 0, 0]),
+            _ => cycle(
+                7.,
+                &[0, 0, 1, 1, 2, 2, 1, 0, 0, 0, 0, 1, 2, 3, 2, 1, 0, 0, 0, 0],
+            ),
         }),
     }
 }
