@@ -22,6 +22,13 @@ impl Actor<'_> {
         self.rect(-22, -27, 4, 19, h[3]);
         self.cube(-21, -27, 6, 6, [SKY_1, TEAL_1, TEAL_2]);
         self.face(tap);
+        self.rect(-27, -11 + nod, 3, 12, h[1]);
+        self.rect(-24, -7 + nod, 3, 5, h[3]);
+        self.rect(-13, -28, 3, 3, h[4]);
+        if !writing && !tap {
+            self.rect(1, -4, 7, 2, RED_2);
+            self.rect(1, -4, 6, 1, WHITE_2);
+        }
         self.rect(-15, -29, 4, 11, h[3]);
         self.rect(-7, -22, 5, 4, h[2]);
         self.rect(-3, -22, 9, 2, h[2]);
@@ -48,7 +55,7 @@ impl Actor<'_> {
         self.cube(-6, -5, 6, 4, [INDIGO_1, INDIGO_8, SKY_9]);
         self.y -= nod;
         let hand = if writing {
-            (7 + (n % 5) as i32, 11)
+            (1 + ((n - 13) % 6) as i32, 5 + ((n - 13) / 6) as i32 * 3)
         } else if n < 12 || tap {
             let sway = [0, 2, 4, 2, 0, -2, -3, -1][n % 8];
             (23 + sway, -9 + sway / 2)
@@ -61,13 +68,15 @@ impl Actor<'_> {
         self.glove((-18, 11));
         if writing {
             self.band(
-                (hand.0 + 3, hand.1 - 9),
+                (hand.0 + 5, hand.1 - 7),
                 (hand.0 - 10, hand.1 + 2),
                 3,
                 ORANGE_1,
                 GOLD_2,
             );
-            self.rect(hand.0 - 11, hand.1 + 2, 2, 2, INDIGO_1);
+            self.rect(hand.0 - 10, hand.1 + 2, 2, 2, INDIGO_1);
+            self.rect(hand.0 + 4, hand.1 - 8, 3, 3, PINK_7);
+            self.rect(hand.0 + 4, hand.1 - 8, 3, 1, PINK_11);
             self.glove(hand);
         } else if tap {
             // The chat bubble fills with a pink pixel heart.
@@ -93,7 +102,14 @@ impl Actor<'_> {
         for i in 0..lines {
             let y = 7 + 3 * i as i32;
             self.rect(-14, y, 2, 2, LEAF_4);
-            self.rect(-10, y, if i == 2 { 5 } else { 9 }, 1, INDIGO_14);
+            let width = if writing && i + 1 == lines {
+                (n - 13) % 6 + 1
+            } else if i == 2 {
+                5
+            } else {
+                9
+            };
+            self.rect(-10, y, width as i32, 1, INDIGO_14);
         }
     }
 }
