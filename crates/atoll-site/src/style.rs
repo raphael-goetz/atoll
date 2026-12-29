@@ -183,7 +183,7 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
 .site #workshop { margin-top:148px }
 .site .workbench { padding:var(--space); position:relative }
 .site .workbench h2 { font-size:clamp(2.75rem,4.5vw,4.25rem); text-wrap:initial }
-.workbench .figure { clip-path:polygon(0 0,62% 0,62% 36%,70% 36%,70% 44%,100% 44%,100% 100%,0 100%); --w:100; left:4%; bottom:calc(100% - 36px); --px:2px }
+.workbench .figure { --w:100; left:4%; bottom:calc(100% - 36px); --px:2px }
 .site .try { font-weight:600 }
 .key-help { display:none }
 .easel:has([data-paint]:focus-visible) .key-help { display:block }
