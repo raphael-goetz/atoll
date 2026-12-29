@@ -345,6 +345,33 @@ fn only_the_owner_or_a_lead_acts() {
 }
 
 #[test]
+fn queued_stops_reading_when_the_reply_page_is_full() {
+    use atoll_store::{Table, WriteTransaction};
+
+    let net = Net::new();
+    let owner = staff();
+    let id = net.send(key(), "Help", 0).unwrap().ticket;
+    net.step(id, owner, Step::Claim, 1).unwrap();
+    let first = net.reply(id, owner, key(), "First", 2).unwrap();
+    let later = net.reply(id, owner, key(), "Later", 3).unwrap();
+    net.store
+        .write(|tx| {
+            // A missing later row must only affect a page that reaches it.
+            let rows: Table<((NetworkId, TicketId), u64), ()> = Table::new("support.messages", 1);
+            assert!(tx.delete(rows, &((net.network, id), later.seq), None)?);
+            let page = support::queued(tx, net.network, id, 1)?;
+            assert_eq!(page.len(), 1);
+            assert_eq!(page[0].seq, first.seq);
+            assert_eq!(
+                support::queued(tx, net.network, id, 2).unwrap_err().code,
+                ErrorCode::Internal
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn a_long_absence_is_read_in_pages_and_only_what_was_shown_counts() {
     let net = Net::new();
     let owner = staff();

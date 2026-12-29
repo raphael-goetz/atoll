@@ -1212,12 +1212,25 @@ fn range(
     after: u64,
     until: u64,
 ) -> Result<Vec<(u64, Message)>, ApiError> {
+    messages(tx, key, after, until, usize::MAX, |_| true)
+}
+
+fn messages(
+    tx: &impl ReadTransaction,
+    key: Key,
+    after: u64,
+    until: u64,
+    limit: usize,
+    include: impl Fn(Author) -> bool,
+) -> Result<Vec<(u64, Message)>, ApiError> {
     let mut found = vec![];
-    for seq in after + 1..=until {
+    let mut seq = after;
+    while seq < until && found.len() < limit {
+        seq += 1;
         let row = tx
             .get(MESSAGES, &(key, seq))?
             .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Support transcript damaged"))?;
-        if !row.value.body.is_empty() {
+        if !row.value.body.is_empty() && include(row.value.from) {
             found.push((seq, row.value));
         }
     }
@@ -1342,14 +1355,8 @@ fn staff_message(
     after: u64,
     until: u64,
 ) -> Result<Option<u64>, ApiError> {
-    for seq in after + 1..=until {
-        for (_, message) in range(tx, key, seq - 1, seq)? {
-            if message.from != Author::Player {
-                return Ok(Some(seq));
-            }
-        }
-    }
-    Ok(None)
+    let replies = messages(tx, key, after, until, 1, |from| from != Author::Player)?;
+    Ok(replies.first().map(|(seq, _)| *seq))
 }
 
 // How many of these messages fit into one page.
@@ -1459,15 +1466,14 @@ pub fn queued(
     limit: usize,
 ) -> Result<Vec<PlayerMessage>, ApiError> {
     let ticket = load(tx, (network, id))?.value;
-    let mut found = shown(range(
+    Ok(shown(messages(
         tx,
         (network, id),
         ticket.player_delivered,
         ticket.last,
-    )?);
-    found.retain(|message| message.staff);
-    found.truncate(limit);
-    Ok(found)
+        limit,
+        |from| from != Author::Player,
+    )?))
 }
 
 /// Record that everything up to `seq` was shown to `player`, and `read` it if
