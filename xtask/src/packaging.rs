@@ -1,5 +1,5 @@
-//! Syntax-level checks for the files under `packaging/` and the release, docs
-//! and CI workflows. Nothing here builds images, installs units or runs CI.
+//! Syntax-level checks for `packaging/`, GitHub workflows and issue forms.
+//! Nothing here builds images, installs units or runs CI.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -555,13 +555,14 @@ fn workflows_pin_actions_and_keep_pull_requests_read_only() -> Result<()> {
                 "{reference} is not pinned to a commit"
             );
         }
+        let triggers = keys(&workflow["on"]);
         ensure!(
-            workflow["on"]["pull_request_target"].is_badvalue(),
+            !triggers.contains("pull_request_target"),
             "{file}: do not run pull request code in a privileged context"
         );
         let pull_requests = matches!(file, "ci" | "docs");
         ensure!(
-            workflow["on"]["pull_request"].is_badvalue() != pull_requests,
+            triggers.contains("pull_request") == pull_requests,
             "{file}: only CI and Docs should run on pull requests"
         );
         if !pull_requests {
@@ -596,6 +597,43 @@ fn workflows_pin_actions_and_keep_pull_requests_read_only() -> Result<()> {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_forms_accept_input_and_offer_a_private_reporting_route() -> Result<()> {
+    let config = yaml(".github/ISSUE_TEMPLATE/config.yml")?;
+    let links = config["contact_links"].as_vec().context("contact links")?;
+    ensure!(
+        links.iter().any(|link| link["url"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("https://") && link["about"].as_str().is_some())),
+        "missing reporting instructions"
+    );
+    let mut names = BTreeSet::new();
+    for file in ["bug", "idea", "question"] {
+        let form = yaml(&format!(".github/ISSUE_TEMPLATE/{file}.yml"))?;
+        let name = form["name"].as_str().context("form name")?;
+        ensure!(names.insert(name.to_owned()), "duplicate form name {name}");
+        ensure!(
+            form["description"].as_str().is_some(),
+            "{name}: description"
+        );
+        let fields = form["body"].as_vec().context("form body")?;
+        let mut ids = BTreeSet::new();
+        for field in fields {
+            if field["type"].as_str() == Some("markdown") {
+                continue;
+            }
+            let id = field["id"].as_str().context("field ID")?;
+            ensure!(ids.insert(id), "{name}: duplicate field {id}");
+            ensure!(
+                field["attributes"]["label"].as_str().is_some(),
+                "{name}: label for {id}"
+            );
+        }
+        ensure!(!ids.is_empty(), "{name}: no input fields");
     }
     Ok(())
 }
