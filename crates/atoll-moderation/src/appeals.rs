@@ -620,8 +620,8 @@ pub struct Decided {
 }
 
 /// Commit a confirmed decision. Neither party may be an issuer. A reduction
-/// or lift commits the sanction change, its journal entry and the case
-/// closure in this transaction. The caller stages the audit.
+/// or lift commits the sanction change and its journal entry here. The same
+/// transaction closes the case if no appeals remain. The caller stages the audit.
 pub fn decide(
     tx: &mut impl WriteTransaction,
     network: NetworkId,

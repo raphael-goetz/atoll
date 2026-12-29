@@ -165,7 +165,7 @@ pub enum EventKind {
         /// Appeal record.
         appeal: AppealId,
     },
-    /// An independent reviewer decided the appeal and closed the case.
+    /// An independent reviewer decided the appeal. The last decision closes the case.
     AppealDecided {
         /// Appeal record.
         appeal: AppealId,

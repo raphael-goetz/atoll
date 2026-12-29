@@ -71,7 +71,8 @@ service account, which is excluded and can never decide.
 An owner may take back a decision of their own
 ([Staff directory](cases.md#staff-directory)), but not while an appeal against
 it is pending. To lift a contested sanction, another moderator must decide
-the appeal. A separate revocation is refused.
+the appeal. A separate revocation is refused. If an earlier version allowed
+a separate revocation, review the case history before deciding the appeal.
 
 A reduction or lift is an ordinary `sanction.reduce` or `sanction.revoke`
 decision in the same transaction. It appends to the sanction history and
