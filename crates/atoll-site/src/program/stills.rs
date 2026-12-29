@@ -12,11 +12,30 @@ use crate::export::Files;
 
 const LIMIT: usize = 60_000;
 const SIZES: [(&str, i32, i32); 3] = [("hero", 400, 190), ("half", 200, 150), ("small", 130, 110)];
+const FIGURES: [&str; 6] = [
+    "runner-red",
+    "painter",
+    "helper",
+    "tern-perch",
+    "cat",
+    "chest",
+];
 
 /// A responsive title starts at the same camera and instant as the live
 /// scene. Keep the existing calm artwork for the standalone illustrations.
 fn crops(name: &str) -> impl Iterator<Item = (String, i32, i32, bool)> {
-    let ordinary = SIZES.map(|(shape, w, h)| (shape.to_owned(), w, h, true));
+    let ordinary = SIZES
+        .into_iter()
+        .filter(move |&(shape, _, _)| match shape {
+            "hero" => name == "dawn" || crate::home::STAGE.iter().any(|entry| entry.0 == name),
+            "half" => matches!(
+                name,
+                "raise" | "arena" | "workshop" | "map" | "tern" | "deep"
+            ),
+            "small" => name == "chart",
+            _ => false,
+        })
+        .map(|(shape, w, h)| (shape.to_owned(), w, h, true));
     let panorama = [342, 427, 480, 640, 854]
         .into_iter()
         .flat_map(|w| [100, 120, 140, 150, 160, 190].map(|h| (w, h)))
@@ -31,7 +50,7 @@ fn crops(name: &str) -> impl Iterator<Item = (String, i32, i32, bool)> {
         ])
         .filter(move |_| name == "title")
         .map(|(w, h)| (format!("{w}x{h}"), w, h, false));
-    ordinary.into_iter().chain(panorama)
+    ordinary.chain(panorama)
 }
 
 pub(super) fn render() -> Result<Files> {
@@ -59,7 +78,7 @@ pub(super) fn render() -> Result<Files> {
             files.insert(path, bytes);
         }
     }
-    for &name in folk::FIGURES {
+    for name in FIGURES {
         let path = format!("voyage/figures/{name}.png");
         let (w, h) = folk::figure_size(name).context("unknown figure")?;
         let mut frame = Frame::new(w, h);
@@ -186,6 +205,11 @@ mod tests {
     fn every_scene_and_panorama_decodes_as_a_small_indexed_image() -> Result<()> {
         let mut files = Files::new();
         super::super::add(&mut files)?;
+        // Fourteen scene stills, 37 responsive title crops and six figures.
+        assert_eq!(
+            files.keys().filter(|path| path.ends_with(".png")).count(),
+            57
+        );
         for name in SCENES {
             for (shape, w, h, _) in crops(name) {
                 let png = &files[&format!("voyage/{name}-{shape}.png")];
@@ -207,7 +231,7 @@ mod tests {
     fn figures_keep_their_dimensions_and_transparent_ground() -> Result<()> {
         let mut files = Files::new();
         super::super::add(&mut files)?;
-        for &name in folk::FIGURES {
+        for name in FIGURES {
             let (w, h) = folk::figure_size(name).context("figure size")?;
             let png = &files[&format!("voyage/figures/{name}.png")];
             let mut reader = png::Decoder::new(Cursor::new(png)).read_info()?;
