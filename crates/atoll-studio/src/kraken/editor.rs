@@ -709,7 +709,11 @@ impl Editing {
             self.guard.dismiss();
             return Ok(());
         }
-        shelf.forget(&kept::name(&record.id, definition.id()));
+        // History restored a server revision without saving the browser copy.
+        // Let the reopened editor compare it with the restored version.
+        if !restoring {
+            shelf.forget(&kept::name(&record.id, definition.id()));
+        }
         {
             let mut body = self.body.write();
             if restoring {
