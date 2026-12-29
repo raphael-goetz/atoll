@@ -74,6 +74,23 @@ move them into order. Unlisted ranks come last. The picture uses example
 players with the ranks `member`, `guest` and `staff`. Try your own rank
 and name under **Language preview**, **Example values**.
 
+### Network settings
+
+**Where players can go** lists the destinations that other editors create
+when you pick a server. Changing one affects all its links after publication.
+Check the warnings from the last saved change before you publish.
+
+**Maintenance** shows who can join now. The schedule, roles and text are
+content for games that read them. To restrict joining at the proxy, follow
+**Settings → Joining**. Saving a schedule leaves that policy alone.
+
+Open **More options** to schedule an event at a destination or set a switch
+for everyone, a share of players or certain roles. Use the role names your
+game recognises. Times use the browser's time zone. The end time is the
+first instant outside the window. During a repeated hour in autumn the date
+picker uses the earlier instant. Use technical details to enter an explicit
+offset or to remove a destination.
+
 ## Define an own type
 
 1. Open **More actions**, **Own types**, then **New type**. Enter an ID such as
