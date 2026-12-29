@@ -32,6 +32,7 @@ struct Lens {
     top: i32,
     side: i32,
 }
+
 impl Lens {
     fn new(v: &View) -> Self {
         let (px, py) = v.perch;
@@ -42,6 +43,7 @@ impl Lens {
             side,
         }
     }
+
     fn center(&self) -> (i32, i32) {
         (self.left + self.side / 2, self.top + self.side / 2)
     }
@@ -196,30 +198,12 @@ pub(super) fn gallery(f: &mut Frame, v: &View) {
         16,
         &look,
     );
-    blocks::build(
-        f,
-        &[
-            "uuuuuuuuuuuu",
-            "wwwwwwwwwwww",
-            "wwwwwwwwwwww",
-            "uuuuuuuuuuuu",
-            "uuuuuuuuuuuu",
-            "wwwwwwwwwwww",
-            "wwwwwwwwwwww",
-            "uuuuuuuuuuuu",
-            "uuuuuuuuuuuu",
-            "wwwwwwwwwwww",
-            "wwwwwwwwwwww",
-            "uuuuuuuuuuuu",
-            "uuuuuuuuuuuu",
-            "wwwwwwwwwwww",
-            "wwwwwwwwwwww",
-        ],
-        x,
-        py + 14 * 16,
-        16,
-        &look,
-    );
+    const BLUE: &str = "uuuuuuuuuuuu";
+    const WHITE: &str = "wwwwwwwwwwww";
+    blocks::build(f, &[BLUE, WHITE, WHITE], x, py + 32, 16, &look);
+    for top in (py + 32..f.h()).step_by(64) {
+        blocks::build(f, &[BLUE, BLUE, WHITE, WHITE], x, top + 64, 16, &look);
+    }
     glass(f, v, &lens);
     // Fences on a projecting gallery. The cap catches a moving line of fire.
     let left = px - 32;
