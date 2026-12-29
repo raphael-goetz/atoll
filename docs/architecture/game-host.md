@@ -394,9 +394,14 @@ shutdown the server tries to save the results every second until shortly
 before the monitor ends it. `RoundRecord::key` names the round within one process. A shared sink
 adds the process to the key. Guests never reach storage.
 
-The guest side lives in the SDK's standard library (`crates/atoll-game-sdk`):
+The guest side lives in the [SDK's standard library](../../crates/atoll-game-sdk/README.md#standard-library):
 the `Game` trait and `export_game!`, teams, kits, objectives, cooldowns and
 countdowns, and progress.
+
+`Teams::balance` places the largest parties first. If a party cannot fit,
+the SDK tries other assignments for up to 16 incoming players and 16 teams.
+Above either limit it can report overflow even when a different arrangement
+would fit everyone. An unsuccessful search keeps the first pass's assignments.
 
 ## Hot reload
 
