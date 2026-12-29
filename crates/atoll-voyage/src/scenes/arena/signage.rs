@@ -31,7 +31,7 @@ pub(super) fn score(f: &mut Frame, v: &View, arena: &Arena) {
     } else {
         teams(f, x, top, large, m);
     }
-    let y = if bottom && m.game == Game::Capture {
+    let y = if bottom && (m.game == Game::Capture || f.h() < 134) {
         5
     } else if bottom {
         top - 15
@@ -40,12 +40,16 @@ pub(super) fn score(f: &mut Frame, v: &View, arena: &Arena) {
     };
     if arena.update > 0 {
         let t = f32::from(UPDATE - arena.update);
+        // In a small race card the banner opens inside the time panel.
+        // This leaves the entire jump arc between the gate and the bell.
+        let inset = bottom && m.game == Game::Parkour && f.h() < 134;
+        let span = if inset { 20. } else { 28. };
         let width =
-            (ease::out_back(t / 18.) * ease::smooth(f32::from(arena.update) / 16.) * 28.) as i32;
+            (ease::out_back(t / 18.) * ease::smooth(f32::from(arena.update) / 16.) * span) as i32;
         scroll(
             f,
-            x,
-            y,
+            if inset { x + 16 } else { x },
+            if inset { top + 2 } else { y },
             width,
             if arena.trial.is_some() {
                 "Updating"
