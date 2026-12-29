@@ -388,3 +388,55 @@ async fn a_welcome_scene_adds_a_camera_move_and_starts_on_arrival() {
     desk.publish().await;
     desk.server.abort();
 }
+
+#[tokio::test]
+async fn changing_one_volume_keeps_the_rest_of_a_hand_written_sound() {
+    let desk = desk().await;
+    let asset = file(&desk, "demo:sounds/rain.ogg", "sound", OGG.to_vec()).await;
+    let draft = change(
+        &desk.staff,
+        "kraken.draft.create",
+        json!({"environment":"dev","name":"Rain"}),
+    )
+    .await;
+    let id = draft["draft_id"].as_str().unwrap();
+    let payload = json!({
+        "subtitle":"demo.rain",
+        "variants":[
+            {"weight":7,"volume":0.65,"pitch":0.89,
+             "source":{"kind":"file","stream":true,"attenuation_distance":35,"asset":asset}},
+            {"weight":3,"pitch":1.1,
+             "source":{"kind":"file","preload":true,"asset":asset}}
+        ]
+    });
+    let added = change(&desk.staff, "kraken.draft.add", json!({
+        "draft_id":id,"expected":0,"key":"demo:rain","schema":"atoll.sound","version":1,"payload":payload
+    })).await;
+    let entry = added["entry_id"].as_str().unwrap();
+    let mut expected = desk.made("atoll.sound").await["payload"].clone();
+    let path = format!(
+        "/operations/kraken?network={}&screen=entry&entry={entry}&draft={id}",
+        desk.network
+    );
+    let (mut dom, _) = desk.mount(&path);
+    saved(&mut dom, "the first recording", |html| {
+        html.contains("Recording 1 of 2")
+    })
+    .await;
+    interact(&mut dom, &at("/variants/0/volume"), Some("29"));
+    settle(&mut dom, "an unsaved volume", |html| {
+        !html.contains(">Saved<")
+    })
+    .await;
+    saved(&mut dom, "the new volume", |html| {
+        html.contains("Recording 1 of 2")
+    })
+    .await;
+    drop(dom);
+    expected["variants"][0]["volume"] = json!(0.29);
+    assert_eq!(desk.made("atoll.sound").await["payload"], expected);
+    let drafts = desk.drafts().await;
+    assert_eq!(drafts[0]["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(drafts[0]["edit_version"], 2);
+    desk.server.abort();
+}
