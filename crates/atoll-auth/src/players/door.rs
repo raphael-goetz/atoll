@@ -132,19 +132,20 @@ fn welcome(tx: &impl ReadTransaction, subject: Subject, access: Access) -> Resul
 }
 
 /// Whether this visit has to end because the owner sent the person home. An
-/// opening, or an invitation since then, lets them stay.
+/// opening, or an invitation since then, lets them stay. The mark ends with
+/// the connection, so for a moment it says nothing about somebody who changes
+/// proxies.
 fn must_leave(
     tx: &impl ReadTransaction,
     subject: Subject,
     now: Timestamp,
 ) -> Result<bool, ApiError> {
     let key = (subject.network, subject.player);
-    Ok(tx.get(SENT_HOME, &key)?.is_some()
-        && !welcome(
-            tx,
-            subject,
-            setting::load(tx, subject.network)?.at(now).access,
-        )?)
+    let setting = setting::load(tx, subject.network)?;
+    Ok(
+        (setting.just_cleared(now) || tx.get(SENT_HOME, &key)?.is_some())
+            && !welcome(tx, subject, setting.at(now).access)?,
+    )
 }
 
 /// Decide in the transaction that opens the session, before it stores

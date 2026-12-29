@@ -370,6 +370,30 @@ async fn the_plan_counts_who_could_not_come_back_and_warns_the_person_who_closes
     assert!(plan.impact.warnings.is_empty());
 }
 
+/// Between two proxies a person has no visit that anybody could end.
+#[tokio::test]
+async fn nobody_escapes_being_sent_home_by_changing_proxies() {
+    let b = Bench::new();
+    let friend = b.login(1, "Friend").unwrap();
+    let early = b.login(2, "Early").unwrap();
+    let late = b.login(3, "Late").unwrap();
+    b.invite(&["Friend"]).await;
+    // One proxy reports the end of the visit before the change, one after it.
+    b.leave(&friend);
+    b.leave(&early);
+    b.set(json!({"access": "invited", "send_home": true})).await;
+    b.leave(&late);
+    for (index, name) in [(2, "Early"), (3, "Late")] {
+        assert!(b.auth.sent_home(b.subject(index)).unwrap().is_some());
+        assert!(b.arrive(index, name, Arrival::Continued).is_err(), "{name}");
+    }
+    assert!(b.arrive(1, "Friend", Arrival::Continued).is_ok());
+
+    // A change that sends nobody home takes it back.
+    b.set(json!({"access": "invited"})).await;
+    assert!(b.arrive(3, "Late", Arrival::Continued).is_ok());
+}
+
 #[tokio::test]
 async fn a_hidden_guest_looks_as_if_they_never_joined() {
     let b = Bench::new();

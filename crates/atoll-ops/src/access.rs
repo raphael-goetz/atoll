@@ -7,11 +7,17 @@
 //! proxy's authority then stores the opening with [`reopen`], so a clock that
 //! jumps back later cannot close the network again.
 
+use std::time::Duration;
+
 use atoll_store::{ReadTransaction, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, NetworkId, Timestamp, access::*};
 use serde::{Deserialize, Serialize};
 
 const SETTINGS: Table<NetworkId, Setting> = Table::new("network.access", 1);
+
+/// Longer than anybody is between two proxies. The proof for that lasts ten
+/// seconds, and a proxy may still hand it out until it knows of the change.
+const ON_THE_WAY: Duration = Duration::from_secs(30);
 
 /// What the door of a network does, without anything about a person.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -34,6 +40,9 @@ pub struct Setting {
     /// opens to strangers only because it was closed for an hour.
     #[serde(default)]
     open: Door,
+    /// When this change sent people home, if it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cleared_at: Option<Timestamp>,
 }
 
 impl Door {
@@ -61,6 +70,14 @@ impl Setting {
     /// Whom a closed network lets in when it opens.
     pub fn reopens_for(&self) -> Access {
         self.open.access
+    }
+
+    /// Whether people were sent home so recently that somebody may have been
+    /// on the way to another proxy, where nobody could tell them.
+    pub fn just_cleared(&self, now: Timestamp) -> bool {
+        self.cleared_at
+            .and_then(|at| at.checked_add(ON_THE_WAY))
+            .is_some_and(|end| now < end)
     }
 
     /// Check a change and return the setting it leads to.
@@ -103,7 +120,11 @@ impl Setting {
         } else {
             door.clone()
         };
-        Ok(Self { door, open })
+        Ok(Self {
+            door,
+            open,
+            cleared_at: input.send_home.then_some(now),
+        })
     }
 }
 
@@ -180,6 +201,23 @@ mod tests {
         let again = closed.change(&set(Access::Team), later)?;
         assert_eq!(again.reopens_for(), Access::Invited);
         assert_eq!(again.at(later).reopens_at, None);
+        Ok(())
+    }
+
+    #[test]
+    fn people_are_sent_home_from_between_two_proxies_only_at_first() -> Result<(), ApiError> {
+        let now = Timestamp::now();
+        let after = |seconds| now.checked_add(Duration::from_secs(seconds)).unwrap();
+        let clearing = SetAccess {
+            send_home: true,
+            ..set(Access::Invited)
+        };
+        let cleared = Setting::default().change(&clearing, now)?;
+        assert!(cleared.just_cleared(now) && cleared.just_cleared(after(20)));
+        // Somebody whose invitation ends later stays until they leave.
+        assert!(!cleared.just_cleared(after(30)));
+        let next = cleared.change(&set(Access::Invited), after(1))?;
+        assert!(!next.just_cleared(after(1)));
         Ok(())
     }
 
