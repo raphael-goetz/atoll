@@ -85495,8 +85495,60 @@
         "type": "string"
       },
       "role.list.Input": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "RoleSelection": {
+            "additionalProperties": false,
+            "description": "Where and to whom a role would be given.",
+            "properties": {
+              "account_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/role.list.Input/$defs/AccountId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Omit for a new invitation."
+              },
+              "network": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/role.list.Input/$defs/NetworkId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Omit for a role across the installation."
+              }
+            },
+            "type": "object"
+          }
+        },
         "additionalProperties": false,
-        "description": "No arguments for ListRoles.",
+        "description": "Inspect roles or ask which ones you can give.",
+        "properties": {
+          "assignable": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/role.list.Input/$defs/RoleSelection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Omit to inspect every role."
+          }
+        },
         "title": "ListRoles",
         "type": "object"
       },
