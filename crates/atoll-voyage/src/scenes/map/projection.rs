@@ -51,10 +51,11 @@ pub(super) fn island(
         h * 0.24
     };
     let room = (l.table as f32 - top - 7. - 150. * l.flight * l.flight).max(60.);
-    let scale = (room / 45.).min(w / 51.) * (0.76 + 0.24 * smooth(build));
+    let inspect = smooth(span(slice, 0.28, 0.72));
+    let scale = (room / 45. * (1. + 0.21 * inspect)).min(w / 49.) * (0.76 + 0.24 * smooth(build));
     let yaw = 0.47 + (build - 1.) * 0.57 + phase * TAU + orbit.angle;
     let yaw = (yaw * 128.).round() / 128.;
-    let pitch = lerp(0.35 + smooth(slice / 0.75) * 0.66, 0.11, l.flight);
+    let pitch = lerp(0.35 + smooth(slice / 0.75) * 0.52, 0.11, l.flight);
     let centre = [
         lerp(
             l.x as f32,
@@ -67,7 +68,7 @@ pub(super) fn island(
             l.flight,
         ),
     ];
-    let focus = [24.5, 17. - 6. * slice, 24.5];
+    let focus = [24.5, 17. - 7. * slice, 24.5];
     let target = std::array::from_fn(|i| lerp(focus[i], LANTERN[i], l.flight));
     let camera = Camera {
         target,
@@ -115,19 +116,20 @@ pub(super) fn island(
 
 fn people(f: &mut Frame, r: &mut Renderer, time: f32) {
     for (n, (x, y, z, shirt)) in [
-        (15.5, 14., 34.5, RED_7),
-        (34.5, 14., 33.5, BLUE_15),
-        (10.5, 14., 24.5, TEAL_1),
-        (38.5, 14., 20.5, PINK_7),
+        (16.5, 14.35, 36., RED_7),
+        (36., 14.35, 34., BLUE_15),
+        (11., 14.35, 24.5, TEAL_1),
+        (38., 14.35, 21., PINK_7),
         (25. + wave(time, 7.3) * 1.5, 16., 28.5, RED_7),
         (31.5, 14., 42., GOLD_1),
     ]
     .into_iter()
     .enumerate()
     {
-        let hair = if n % 2 == 0 { RED_1 } else { ORANGE_2 };
+        let hair = [RED_1, WHITE_2, ORANGE_2, INDIGO_2, RED_1, WOOD_2][n];
         let face = WOOD_6;
-        let boot = INDIGO_1;
+        let boot = STONE_2;
+        let step = wave(time + n as f32 * 0.5, 2.4) > 0.85;
         r.billboard(
             f,
             [x, y, z],
@@ -136,8 +138,10 @@ fn people(f: &mut Frame, r: &mut Renderer, time: f32) {
                 [hair, hair, hair, hair, hair],
                 [hair, face, face, face, hair],
                 [face, boot, face, boot, face],
+                [0, face, face, face, 0],
                 [0, shirt, shirt, shirt, 0],
-                [face, shirt, shirt, shirt, face],
+                [face, shirt, shirt, shirt, if step { 0 } else { face }],
+                [0, shirt, GOLD_1, shirt, 0],
                 [0, boot, 0, boot, 0],
             ],
         );

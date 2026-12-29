@@ -100,7 +100,9 @@ fn lighthouse(g: &mut Grid) {
                 if x * x + z * z <= r * (r + 1) {
                     let support = (32..=34).contains(&y) && x.abs() + z.abs() == 3;
                     let p = [17 + x, y, 13 + z];
-                    g.set(p, if support { TIMBER } else { block });
+                    if !(15..=29).contains(&y) || x * x + z * z > (r - 1) * r {
+                        g.set(p, if support { TIMBER } else { block });
+                    }
                     if y == 31 && x * x + z * z == 20 {
                         g.set([17 + x, 32, 13 + z], BRASS);
                     }
@@ -108,6 +110,21 @@ fn lighthouse(g: &mut Grid) {
             }
         }
     }
+    // Spiral steps and an open stairwell behind the slit windows.
+    let spiral = [
+        (-1, 1),
+        (0, 1),
+        (1, 1),
+        (1, 0),
+        (1, -1),
+        (0, -1),
+        (-1, -1),
+        (-1, 0),
+    ];
+    for (i, &(dx, dz)) in spiral.iter().cycle().take(15).enumerate() {
+        g.set([17 + dx, 15 + i as i32, 13 + dz], PLANK);
+    }
+    fill(g, [17, 15, 13], [1, 15, 1], TIMBER);
     for [dx, dz] in [[1, 0], [0, 1], [-1, 0], [0, -1]] {
         for y in [16, 22, 28] {
             let r = if y > 23 { 2 } else { 3 };
