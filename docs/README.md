@@ -1,9 +1,12 @@
 # Atoll
 
-Atoll is a free, Rust-only game maker for Minecraft Java Edition servers and
-networks. One executable runs a lobby, a proxy with limbo, the control plane,
-Studio and MCP on one machine, with embedded storage and no paid services.
-Teams add nodes when they outgrow that machine.
+Atoll runs your Minecraft lobby and games on one Linux or macOS computer.
+You make games and manage the network in Studio, a web app that comes with
+Atoll. Start with [your first lobby](guide/quickstart.md).
+
+**Pre-alpha.** You need Minecraft Java Edition 26.4.1. No community has run
+on Atoll yet. A second machine can register but cannot host games. Read the
+[known issues](STATUS.md#known-issues-and-follow-ups) before bringing in players.
 
 The pages under **Run Atoll** are for people who run a network. Each one is one
 job, with the steps to do it. The other parts are for people who work on Atoll
@@ -17,7 +20,7 @@ or connect programs to it.
 | Choose who gets in | [Who can join](guide/who-can-join.md) |
 | Give my network a name and a picture | [Name and picture in the server list](guide/server-list.md) |
 | Put it on a server | [Install Atoll on a server](guide/installation.md) or [in containers](guide/containers.md) |
-| Make a game | [Make a game](guide/make-a-game.md) and [Ghost House](guide/ghost-house.md) |
+| Make a game | [Start from a template](guide/make-a-game.md) |
 | Send players from the lobby to a game | [Make a lobby menu](guide/menu-actions.md) |
 | Give kits or start servers from a menu | [Give a kit or run an operation](guide/menu-buttons.md) |
 | Add a map and build in it | [Add a map](guide/maps.md) and [Build in the game](guide/building.md) |
@@ -42,6 +45,9 @@ or connect programs to it.
 | Look up what Atoll has to do | [Requirements](requirements/README.md) |
 | See measured memory, CPU and tick times | [Benchmarks](architecture/benchmarks.md) |
 | Compare what a small server and a network cost | [Cost report](architecture/costs.md) |
+| Propose a change or run tests | [Contributing](../CONTRIBUTING.md) and [continuous integration](development/ci.md) |
+| Report a security issue | [Private reporting](../SECURITY.md) |
+| Check the terms for my game or client | [Licensing](adr/0012-licensing.md) |
 
 Build the book from the repository root with `cargo xtask docs`. The task
 installs [mdBook](https://rust-lang.github.io/mdBook/) with `cargo install`
