@@ -450,13 +450,14 @@ mod tests {
     fn both_directions_show_the_target_on_the_first_frame() {
         for (w, h) in [(160, 150), (427, 140), (480, 190), (854, 190), (960, 143)] {
             let from = [15, 20, 25, 255].repeat(w * h);
-            let to = [70, 80, 90, 255].repeat(w * h);
+            let target = [70, 80, 90, 255];
+            let to = target.repeat(w * h);
             let mut forward = from.clone();
             join(&mut forward, &to, w as i32, BLOCKS, progress(0.));
-            assert!(forward.as_chunks::<4>().0.contains(&[70, 80, 90, 255]));
+            assert!(forward.as_chunks::<4>().0.contains(&target));
             let mut back = to.clone();
             join(&mut back, &from, w as i32, BLOCKS, 1. - progress(0.));
-            assert!(back.as_chunks::<4>().0.contains(&[70, 80, 90, 255]));
+            assert!(back.as_chunks::<4>().0.contains(&target));
         }
         assert_eq!(progress(381.), 1.);
     }
