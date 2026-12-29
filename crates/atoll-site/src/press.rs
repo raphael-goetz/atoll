@@ -120,15 +120,16 @@ pub(crate) fn press(publish: Option<&Publish>) -> Element {
 }
 
 pub(crate) const CSS: &str = r#"
-.site .press .one-line { max-width:32ch; margin-block:1.75rem 4rem; font-size:clamp(1.375rem,2.4vw,2rem); line-height:1.4 }
+.site .press .one-line { max-width:40ch; margin-block:28px 56px; font:var(--type-lead) }
 .site .press section { display:grid; grid-template-columns:1fr 2fr; gap:2rem; border-top:1px solid var(--border); padding-block:clamp(2rem,4vw,4rem) }
-.site .press h2 { margin:0; font-size:clamp(2.5rem,4vw,4rem); text-wrap:initial }
-.site .press :is(h3,dt) { font:var(--type-label); letter-spacing:var(--tracking-label); color:var(--muted); margin-block:0 .5rem }
-.site .press dd { margin-bottom:1.5rem; font-size:var(--copy); max-width:52ch }
+.site .press h2 { margin:0; text-wrap:balance }
+.site .press dt { color:var(--text); font-weight:600 }
+.site .press h3 { margin-bottom:16px }
+.site .press dd { margin-bottom:24px; max-width:46ch }
 .site .press .logos,.site .press .artwork { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:2rem }
 .site .press :is(.logos,.artwork) a { display:grid; gap:.75rem; align-items:end }
 .site .press :is(.logos,.artwork) span { display:flex; gap:8px; align-items:center; min-height:2.75rem }
-.site .press p+.logos { margin-top:1.5rem }
+.site .press p+.logos { margin-top:24px }
 .site .press .logos img { box-sizing:content-box; padding:2rem max(0px,50% - 76px); width:min(152px,100%); background:#0A0A0A }
 .site .press .logos a+a img { background:#FAFAFA }
 .site .press .artwork img { max-height:16rem; object-fit:contain }

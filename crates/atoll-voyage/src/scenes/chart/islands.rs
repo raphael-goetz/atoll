@@ -132,7 +132,7 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, focus: &[f32; 9]) {
                 f.rect(lx - 1, ly - 1, 2, 2, GOLD_3 | GLOW);
             }
             4 => {
-                mill(
+                rotor(
                     f,
                     local(10, if map.mini { -10 } else { -14 }),
                     if map.mini {
@@ -222,7 +222,7 @@ fn flag(f: &mut Frame, (x, y): Point, ink: Ink, t: f32, small: bool) {
     }
 }
 
-pub(super) fn mill(f: &mut Frame, (x, y): Point, r: i32, t: f32) {
+pub(super) fn rotor(f: &mut Frame, (x, y): Point, r: i32, t: f32) {
     // Read each destination pixel once in the rotor's local grid. Drawing
     // adjacent moving ribs in order lets the next rib's shadow eat the sail.
     let (s, c) = (t * 0.58 + 0.4).sin_cos();

@@ -60,9 +60,9 @@ pub(super) fn details(f: &mut Frame, (x, y): Point, i: usize, t: f32, phase: f32
         }
         4 => {
             if low {
-                islands::mill(f, (x + 6, y - 20), 14, t);
+                islands::rotor(f, (x + 6, y - 20), 14, t);
             } else {
-                islands::mill(f, (x + 6, y - 34), 20, t);
+                islands::rotor(f, (x + 6, y - 34), 20, t);
             }
             for j in 0..5 {
                 let px = x + 17 + 4 * j;

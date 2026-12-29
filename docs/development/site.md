@@ -114,9 +114,11 @@ blocks, so visitors could not read yours.
    the invitation link if you added one.
 5. Read the imprint, if enabled, and both languages of the privacy notice.
    Check that the email address is readable there and in the press kit.
-6. Only the home page loads scripts. Its controls module in `voyage/` loads
-   the renderer when motion is enabled. Check that the host added no other
-   scripts. Turn scripts off and confirm the text, pictures and links still work.
+6. The home page loads its controls and, when motion is enabled, the renderer.
+   Guide pages load only the reader from `voyage/`. Press `/` to focus search
+   and check that the browser requests the guide index only then. Check that
+   the host added no other scripts. Turn scripts off and confirm the text,
+   pictures and links still work.
 7. Open the browser’s developer tools and check that the site has set no cookie.
    Check there too that the response has the headers from `_headers`.
 8. Try a narrow screen, keyboard navigation and reduced motion. Check that

@@ -34,8 +34,8 @@ pub(super) fn build(root: &Path, args: &[&str]) -> Result<()> {
         let bundle = staging.path().join("program");
         let bindgen = studio::bindgen_cli(root)?;
         let mut transfer = 0;
-        // Both components come from one Cargo invocation. Only the small
-        // controls module is needed when the visitor prefers still images.
+        // The home page and the guide never load each other's modules.
+        // Build them together but budget each visit independently.
         for (prefix, wasm) in compile(root)? {
             let bindings = staging.path().join(prefix);
             let status = Command::new(&bindgen)
@@ -53,7 +53,15 @@ pub(super) fn build(root: &Path, args: &[&str]) -> Result<()> {
                 .status()
                 .context("generating voyage bindings")?;
             ensure!(status.success(), "wasm-bindgen exited with {status}");
-            transfer += package(&bindings, &bundle, prefix)?;
+            let size = package(&bindings, &bundle, prefix)?;
+            if prefix == "reader" {
+                ensure!(
+                    size <= 45_000,
+                    "guide reader exceeds the 45 KB transfer budget"
+                );
+            } else {
+                transfer += size;
+            }
         }
         println!("Voyage: {transfer} bytes compressed including tools and bindings");
         ensure!(
@@ -69,7 +77,7 @@ pub(super) fn build(root: &Path, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn compile(root: &Path) -> Result<[(&'static str, PathBuf); 2]> {
+fn compile(root: &Path) -> Result<[(&'static str, PathBuf); 3]> {
     let build = Command::new(env!("CARGO"))
         .args([
             "build",
@@ -87,6 +95,8 @@ fn compile(root: &Path) -> Result<[(&'static str, PathBuf); 2]> {
             "--lib",
             "--bin",
             "voyage-tools",
+            "--bin",
+            "voyage-reader",
             "--message-format=json-render-diagnostics",
         ])
         .current_dir(root)
@@ -102,6 +112,7 @@ fn compile(root: &Path) -> Result<[(&'static str, PathBuf); 2]> {
     // also work with a shared target directory or a cross build.
     let mut renderer = None;
     let mut tools = None;
+    let mut reader = None;
     for line in build
         .stdout
         .split(|b| *b == b'\n')
@@ -118,6 +129,7 @@ fn compile(root: &Path) -> Result<[(&'static str, PathBuf); 2]> {
             match message["target"]["name"].as_str() {
                 Some("atoll_voyage") => renderer = Some(PathBuf::from(path)),
                 Some("voyage-tools") => tools = Some(PathBuf::from(path)),
+                Some("voyage-reader") => reader = Some(PathBuf::from(path)),
                 _ => {}
             }
         }
@@ -125,6 +137,7 @@ fn compile(root: &Path) -> Result<[(&'static str, PathBuf); 2]> {
     Ok([
         ("tools", tools.context("missing page controls binary")?),
         ("voyage", renderer.context("missing voyage renderer")?),
+        ("reader", reader.context("missing guide reader binary")?),
     ])
 }
 
@@ -200,6 +213,12 @@ mod tests {
         let transfer = package(root, &bundle, "voyage")?;
         assert!(transfer > 0 && transfer < data.len());
         package(root, &bundle, "tools")?;
+        package(root, &bundle, "reader")?;
+        let reader = format!("reader-{}.wasm", blake3::hash(&data));
+        let glue = original.replace("voyage_bg.wasm", &reader);
+        let loader = format!("reader-{}.js", blake3::hash(glue.as_bytes()));
+        assert_eq!(fs::read_to_string(bundle.join(loader))?, glue);
+        assert_eq!(fs::read(bundle.join(reader))?, data);
         assert!(
             bundle
                 .join(format!("tools-{}.wasm", blake3::hash(&data)))

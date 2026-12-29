@@ -250,7 +250,10 @@ pub(crate) fn inspect(files: &Files, publish: Option<&Publish>, issues: &mut Vec
     }
     if let Some(css) = text(files, "site.css") {
         if css.len() > CSS_LIMIT {
-            issues.push("site.css is larger than 60 KB.".into());
+            issues.push(format!(
+                "site.css is larger than 60 KB ({} bytes).",
+                css.len()
+            ));
         }
         for font in fonts(css) {
             if !files.contains_key(font) {

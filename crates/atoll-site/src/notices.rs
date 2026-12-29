@@ -105,13 +105,12 @@ pub(crate) fn licenses(repo: &str) -> Element {
 }
 
 pub(crate) const CSS: &str = r#"
-.site .notice { max-width:48rem; min-height:55vh }
+.site .notice { min-height:44vh }
 .site .notice h1 { margin-bottom:2rem }
 .site .notice h1 span { color:var(--muted); font-size:.65em; display:inline }
 .site .notice h2 { margin-top:4rem }
-.site .notice address { font-size:var(--copy); font-style:normal; line-height:1.75 }
+.site .notice address { font-style:normal; line-height:1.75 }
 .site .notice a { display:inline; overflow-wrap:anywhere }
-.site .notice p { max-width:none }
 .site .notice .back { margin-top:2.5rem }
 .site .notice .back a { display:inline-flex; gap:8px }
 "#;

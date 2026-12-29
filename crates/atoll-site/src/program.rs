@@ -33,6 +33,7 @@ pub(crate) fn mime(name: &str) -> Option<&'static str> {
     let name = name.strip_suffix(".gz").unwrap_or(name);
     let leaf = name
         .strip_prefix("voyage/voyage-")
+        .or_else(|| name.strip_prefix("voyage/reader-"))
         .or_else(|| name.strip_prefix("voyage/tools-"))?;
     let (digest, extension) = leaf.rsplit_once('.')?;
     if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -45,15 +46,28 @@ pub(crate) fn mime(name: &str) -> Option<&'static str> {
     }
 }
 
+fn module<'a>(files: &'a Files, prefix: &str) -> Option<(&'a str, String)> {
+    let mut scripts = files.iter().filter(|(name, _)| {
+        name.starts_with(prefix) && name.ends_with(".js") && mime(name).is_some()
+    });
+    let (name, bytes) = scripts.next()?;
+    if scripts.next().is_some() {
+        return None;
+    }
+    Some((name, STANDARD.encode(Sha384::digest(bytes))))
+}
+
+/// Opening tag contents for a page one directory below the site root.
+pub(crate) fn reader(files: &Files) -> Option<String> {
+    let (script, integrity) = module(files, "voyage/reader-")?;
+    Some(format!(
+        r#"script type="module" src="../{script}" integrity="sha384-{integrity}""#
+    ))
+}
+
 pub(crate) fn loader(files: &Files) -> Option<String> {
-    let module = |prefix: &str| {
-        let (name, bytes) = files.iter().find(|(name, _)| {
-            name.starts_with(prefix) && name.ends_with(".js") && mime(name).is_some()
-        })?;
-        Some((name, STANDARD.encode(Sha384::digest(bytes))))
-    };
-    let (boot, integrity) = module("voyage/tools-")?;
-    let (renderer, hash) = module("voyage/voyage-")?;
+    let (boot, integrity) = module(files, "voyage/tools-")?;
+    let (renderer, hash) = module(files, "voyage/voyage-")?;
     Some(format!(
         r#"script type="module" src="{boot}" fetchpriority="low" integrity="sha384-{integrity}" data-renderer="{renderer}" data-integrity="sha384-{hash}""#
     ))
@@ -73,21 +87,18 @@ fn install(files: &mut Files, dir: &Path) -> Result<()> {
         );
         files.insert(name, fs::read(path)?);
     }
-    for prefix in ["voyage/tools-", "voyage/voyage-"] {
-        for extension in [".js", ".wasm"] {
-            ensure!(
-                files
-                    .keys()
-                    .filter(|s| s.starts_with(prefix)
-                        && s.ends_with(extension)
-                        && mime(s).is_some())
-                    .count()
-                    == 1,
-                "expected one {prefix}*{extension} asset"
-            );
-        }
+    for prefix in ["voyage/tools-", "voyage/voyage-", "voyage/reader-"] {
+        ensure!(
+            files
+                .keys()
+                .filter(|s| s.starts_with(prefix) && s.ends_with(".wasm") && mime(s).is_some())
+                .count()
+                == 1,
+            "expected one {prefix}*.wasm asset"
+        );
     }
-    let script = loader(files).context("missing voyage module")?;
+    reader(files).context("expected one guide reader module")?;
+    let script = loader(files).context("expected one controls module and one renderer")?;
     let home = files.get_mut("index.html").context("missing front page")?;
     let mut html = String::from_utf8(std::mem::take(home))?;
     let end = html
@@ -122,8 +133,24 @@ mod tests {
             dir.path().join(format!("tools-{}.wasm", "d".repeat(64))),
             b"\0asm",
         )?;
+        assert!(install(&mut files, dir.path()).is_err());
+        assert!(reader(&files).is_none());
+        let guide = format!("reader-{}.js", "e".repeat(64));
+        fs::write(dir.path().join(&guide), b"guide")?;
+        fs::write(
+            dir.path().join(format!("reader-{}.wasm", "f".repeat(64))),
+            b"\0asm",
+        )?;
         install(&mut files, dir.path())?;
+        let integrity = STANDARD.encode(Sha384::digest(b"guide"));
+        assert_eq!(
+            reader(&files),
+            Some(format!(
+                r#"script type="module" src="../voyage/{guide}" integrity="sha384-{integrity}""#
+            ))
+        );
         let home = std::str::from_utf8(&files["index.html"])?;
+        assert!(!home.contains(&guide));
         assert!(home.contains(&format!(
             "</picture><script type=\"module\" src=\"voyage/{tools}\""
         )));

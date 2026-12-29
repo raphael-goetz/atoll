@@ -187,12 +187,26 @@ pub(crate) fn document(
             {footer(publish, compact, home, head.prefix)}
         }
     });
-    // The exported document has a strict style-src. Move the two constant
-    // presentation hints from Reveal and MediaFrame into the shared sheet.
-    let body = body
+    // Keep constant component styles in the sheet for a strict style-src.
+    let mut body = body
         .replace(" style=\"--reveal-step:50ms;\"", "")
+        .replace(" style=\"--slider-low:0;--slider-high:0;\"", "")
         .replace(" style=\"aspect-ratio:1440 / 476;\"", "")
         .replace(" aria-checked=\"true\"", "");
+    // These are server-rendered Studio controls. Connect their unique input
+    // IDs to the small browser program without shipping Dioxus hydration.
+    if home {
+        for (id, binding) in [
+            ("target", "data-say=\"arena:target\""),
+            ("rounds", "data-say=\"arena:rounds\""),
+            ("runs", "data-say=\"arena:runs\""),
+            ("cut", "data-say=\"map:cut\""),
+            ("player-search", "data-search=\"\""),
+        ] {
+            let input = format!(" id=\"{id}\"");
+            body = body.replacen(&input, &format!("{input} {binding}"), 1);
+        }
+    }
     let heading = escape(head.title);
     let description = escape(head.description);
     let links = metadata(head.file, publish);

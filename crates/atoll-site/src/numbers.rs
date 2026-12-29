@@ -67,10 +67,11 @@ pub(crate) fn numbers() -> Element {
 }
 
 pub(crate) const CSS: &str = r#"
-.site .methods { padding-block:clamp(2rem,4vw,3rem) }
-.site .methods h1 { font-size:clamp(3rem,5vw,5rem); margin-bottom:1.25rem }
-.site .methods p { font-size:1rem; line-height:1.55; max-width:none }
-.site .methods .limits { font-size:clamp(1.125rem,1.5vw,1.375rem); line-height:1.4; max-width:76ch }
+.site .methods { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:28px 80px }
+.methods :is(h1,table) { grid-column:1/-1 }
+.site .methods .limits { font:var(--type-lead); color:var(--text) }
+.methods :is(strong,tbody th) { color:var(--text) }
+.methods p:last-child { grid-column:1 }
 .methods table { margin-block:1.5rem; border-collapse:collapse; text-align:start; font-variant-numeric:tabular-nums }
 .methods :is(th,td) { text-align:start; padding-block:.875rem; vertical-align:top; border-bottom:1px solid var(--border) }
 .methods :is(th,td):not(:last-child) { padding-inline-end:1.5rem }
@@ -79,6 +80,7 @@ pub(crate) const CSS: &str = r#"
 .methods thead th:last-child { width:27% }
 .methods td strong { display:block }
 @media (width < 48rem) {
+  .site .methods { grid-template-columns:minmax(0,1fr) }
   .methods thead { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden }
   .methods tbody tr { display:grid; gap:.625rem; padding-block:1.25rem; border-block:1px solid var(--border) }
   .methods tbody tr+tr { border-top:0 }

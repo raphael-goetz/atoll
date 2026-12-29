@@ -5,6 +5,9 @@ fn every_viewport_has_an_opaque_chart_and_a_still_mode() {
     for (w, h, side) in [
         (110, 80, Side::Middle),
         (130, 110, Side::Middle),
+        (130, 130, Side::Middle),
+        (160, 120, Side::Middle),
+        (200, 130, Side::Middle),
         (200, 150, Side::Middle),
         (400, 190, Side::Middle),
         (480, 270, Side::Middle),

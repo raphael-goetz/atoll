@@ -10,7 +10,7 @@ use crate::folk;
 use crate::{Out, SCENES, Side};
 use std::cell::Ref;
 use wasm_bindgen::JsCast;
-use web_sys::{HtmlCanvasElement, HtmlElement, Window};
+use web_sys::{HtmlCanvasElement, HtmlElement, HtmlImageElement, Window};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Subject {
@@ -61,6 +61,7 @@ pub(super) struct View {
     pub failed: bool,
     progress: Progress,
     canvas: HtmlCanvasElement,
+    poster: Option<HtmlImageElement>,
     artist: Option<Artist>,
     live: bool,
 }
@@ -89,6 +90,13 @@ impl View {
         };
         let progress = Progress::parse(element.get_attribute("data-at").as_deref());
         let stage = element.has_attribute("data-stage");
+        let poster = if stage {
+            element
+                .query_selector("picture img[data-picture=title]")?
+                .and_then(|el| el.dyn_into().ok())
+        } else {
+            None
+        };
         if let Some((w, h)) = subject.size() {
             element.style().set_property("--w", &w.to_string())?;
             element.style().set_property("--h", &h.to_string())?;
@@ -134,6 +142,7 @@ impl View {
             failed: false,
             progress,
             canvas,
+            poster,
             artist: None,
             live: false,
         }))
@@ -193,7 +202,10 @@ impl View {
                 return Ok(false);
             }
             let next = if self.stage || self.closing() {
-                Grid::panorama(w, h, tick.phone)
+                let grid = Grid::panorama(w, h, tick.phone);
+                self.poster.as_ref().map_or(grid, |img| {
+                    grid.poster(h, img.natural_width() as i32, img.natural_height() as i32)
+                })
             } else {
                 Grid::fit(
                     w,

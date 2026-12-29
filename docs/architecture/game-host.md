@@ -37,7 +37,7 @@ exports `events.on-input` separately. The host binds the original callbacks
 first and loads the typed input function only when the component exports
 it and the manifest grants `events`. An original component needs no rebuild,
 even with that grant. The frozen contract in the SDK's `examples/legacy`
-directory exercises this case. See the [author guide](../guide/make-a-game.md#give-players-something-to-do)
+directory exercises this case. See the [author guide](../guide/game-rules.md#give-players-something-to-do)
 for the Rust calls and a playable example.
 
 ## Builds and capabilities
@@ -86,7 +86,7 @@ that arena's live build and grants.
 
 The host rejects or masks direct echoes of values read by the guest in
 messages, logs, errors and results. A game can still encode a value in
-other output. Only [grant credentials](../guide/make-a-game.md#give-a-game-a-service-secret)
+other output. Only [grant credentials](../guide/game-rules.md#give-a-game-a-service-secret)
 to trusted components.
 
 ## Budgets
@@ -421,7 +421,7 @@ If necessary, the same transaction publishes the corresponding template
 revision without rolling the group. This pins the bytes for collection and
 lets the node report results for the new build. A revision number instead
 selects an existing pair of pins on the same template. The world and runtime
-must stay compatible. See [Try a build](../guide/make-a-game.md#try-a-build-without-restarting-the-server).
+must stay compatible. See [Try a build](../guide/game-rules.md#try-a-build-without-restarting-the-server).
 
 The node fetches the two command pins through `node.artifact` into the
 generation's private directory as `game-reload.wasm` and `game-reload.json`.

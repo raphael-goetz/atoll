@@ -1,12 +1,20 @@
-# Who can join
+# Choose who can join
 
-A Minecraft server with a public address gets visits from strangers within
-hours. At the end, only the people that you want get into your network. You need
-the role **Developer**, **Administrator** or **Owner**.
+You can keep your network just for friends or close it while the team works.
+A ban always overrides an invitation or a team role.
 
-1. In Studio, open **Settings**, then **Joining**.
+**You need** the **Developer**, **Administrator** or **Owner** role.
+
+1. In Studio, open **Settings** → **Joining**.
 2. Under **Who can join**, choose **Change**.
-3. Choose one of the three, then **Save**.
+3. Pick one of the options below. If you choose **Only people I invite**,
+   include your own Minecraft name unless you have linked your team account.
+4. Choose **Save**.
+5. If Studio asks about people already online, choose whether they can stay.
+6. Confirm with **Change** if asked.
+
+**It worked if the line under Who can join describes your choice.**
+With an empty invitation list, only the team can join.
 
 | Choice | Who gets in |
 |---|---|
@@ -19,13 +27,12 @@ Minecraft account to their Studio account. The owner belongs to it as well,
 but only with a linked account. A role for one server or one part of the
 content alone does not count.
 
-A ban is stronger than an invitation and stronger than a role.
-
 ## Invite friends
 
-Under **Who can join**, type or paste the **Minecraft names**, separated by
-spaces, commas or lines, and choose **Invite**. Upper and lower case do not
-matter. A network can have up to 1000 invited people.
+1. With **Only people I invite** active, find **Minecraft names**.
+2. Enter up to 100 names at a time. Separate them with spaces, commas or
+   new lines. Capital letters don't matter.
+3. Choose **Invite**. The list can hold 1,000 people.
 
 A name on the list becomes a person when somebody joins with it for the first
 time. Somebody who has been on your network before is recognized at once. From
@@ -39,7 +46,7 @@ an invitation still means them. The new person cannot be invited until the old
 one has joined with their new name.
 
 Taking somebody off the list does not end their visit. Until they leave they can
-also go to another game with `/play`. They cannot come back.
+also go to another game with `/play`. They'll need another invitation to come back unless they qualify as team members.
 
 ## Close for a while
 
@@ -59,14 +66,12 @@ They read "This network is private. Ask its owner for an invitation." or "This
 network is closed right now. It opens again in 2 hours." and below it your own
 sentence, if you wrote one. They do not learn who is online or whether a name
 is invited. Somebody who comes for the first time reads this in English,
-because the client has not told its language yet. Atoll stores nothing about
-them.
+because the client has not told its language yet.
 
 ## People who are online
 
-Changing the setting ends nobody's visit. If somebody who is online could not
-join again, Studio asks whether they can stay until they leave or go home now.
-It also tells you if you could not join yourself.
+Choose **They can stay until they leave** or **Send them home now** for
+people who would no longer get in. Studio also tells you if you could not join yourself.
 
 To play while only the team gets in, link your account first:
 
@@ -92,6 +97,9 @@ does not know it and lets everybody in.
 
 ## From the command line or with an agent
 
+[Sign in at the terminal](terminal.md#sign-in-and-run-an-operation) and replace
+`<id>` with the network ID.
+
 `network.access.get` and `network.guest.list` read, `network.access.set`,
 `network.guest.add` and `network.guest.remove` change. Changing and the list
 need `network.write`, which the administrator, developer and owner roles have.
@@ -106,3 +114,9 @@ token can prepare a new setting or an invitation, but a person has to confirm it
 ```
 
 `maintenance` in the `atoll.network` settings of older content closes nothing.
+
+## Next
+
+- [Let your friends in](friends.md) opens the game to other computers.
+- [Invite a helper](invite-helpers.md) gives someone a Studio role.
+- [Change the server list](server-list.md) shows players a message while you're closed.

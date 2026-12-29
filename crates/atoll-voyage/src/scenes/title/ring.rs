@@ -158,6 +158,9 @@ pub(super) fn front(f: &mut Frame, v: &View) {
     let (wx, wy) = v.yard;
     let (dx, dy) = v.drift;
     if v.panorama() {
+        if v.w >= 740 {
+            ferry(f, v);
+        }
         landing(f, v);
         return;
     }
@@ -211,8 +214,9 @@ fn landing(f: &mut Frame, v: &View) {
     let (wx, wy) = v.yard;
     let end = (gx + 64).min(v.w / 2 - 78);
     if v.h < 166 {
-        crossing(f, (gx + 40, gy), (gx + 72, gy), 8);
-        keeper(f, v, gx + 47, gx + 65, gy);
+        let length = if v.w < 470 { 56 } else { 72 };
+        crossing(f, (gx + 40, gy), (gx + length, gy), 8);
+        keeper(f, v, gx + 43, gx + length - 7, gy);
         return;
     }
     let y = gy + 24 + v.drift.1 / 2;
@@ -233,5 +237,35 @@ fn landing(f: &mut Frame, v: &View) {
         crossing(f, last, (wx - 40, wy + 8), 8);
         patch(f, v, last, false);
         light(f, v, right + 16, wy + 16, true);
+    }
+}
+
+// A small ferry stop occupies the extra span of water on broad screens.
+// Its cargo and hanging light face the approaching travellers.
+const FERRY: &[&str] = &[
+    "       MM",
+    "      MMLL",
+    "    __LLLLL",
+    "    n  l V ",
+    " f C * l  *",
+    "ggggggggggg",
+    "  mcbmccsm ",
+];
+
+fn ferry(f: &mut Frame, v: &View) {
+    let (wx, wy) = v.yard;
+    let x = wx + (v.w * 22 / 100 + 16) / 2;
+    let y = wy + 8;
+    let look = Look {
+        time: v.t,
+        lit: v.open > 0.9,
+        ..Look::default()
+    };
+    crossing(f, (wx + 48, wy + 4), (x - 16, y), 4);
+    blocks::build(f, FERRY, x - 22, y + 8, 4, &look);
+    blocks::cast_with(f, FERRY, x - 22, y + 8, 4, &look);
+    lagoon::mirror(f, v, (x, y + 8), 42, 18);
+    if look.lit {
+        lagoon::shine(f, v, (x - 4, y + 8), 3, 21, lagoon::Light::Lamp);
     }
 }

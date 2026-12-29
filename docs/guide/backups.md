@@ -1,50 +1,48 @@
 # Set up backups
 
-At the end, Atoll saves your whole network by itself, encrypted, to another
-disk. You need
+Atoll will save encrypted copies of your network on a schedule while players
+stay online. You'll check that the first copy can be opened with your key.
 
-- the owner account,
-- a folder on another disk, a network share or a USB disk that stays connected,
-- a safe place for one small file, the recovery key.
+**You need** an **Owner** account, a folder on another disk or network
+share that stays connected, and a separate safe place for the recovery key.
 
-Atoll keeps running while it makes a backup, and players can stay.
+> **Careful.** Atoll is pre-alpha. Test a restore before relying on backups.
+> If you lose the recovery key, Atoll can't replace it or open the backups.
 
 ## In Studio
 
-1. Sign in as the owner. On **Home**, choose **Set up backups**. You also find
-   it under **Settings**, **This installation**.
-2. Studio suggests a folder. If another disk has room, it is there. If Studio
-   says that the folder is on the same disk as Atoll, choose a better one: enter
-   the full path of a folder on the host, for example `/mnt/backups/atoll`.
-   Atoll makes the folder if it is missing. The top folder of a disk is rarely
-   empty, so name a new one on it. If Atoll runs as a service, [give it access
-   to the folder](installation.md#allow-a-backup-repository) first. Choose
-   **Next**.
-3. Choose **Save the recovery key**. Look for the file in your downloads, such
-   as `atoll-recovery-3fa2c1d0.key`, and move it to a USB stick or another
-   computer. To put the key in a password manager, choose **Copy instead**.
-4. Tick **I can find it again**, or choose the file under **Check a key file**,
-   which proves that it is the right one. Choose **Next**.
-5. Keep the suggested times or change them. Choose **Review settings**, then
-   **Start backups**.
-6. Wait for the first backup. **Settings**, **This installation** then shows
-   **Last backup** and when it was.
+1. On **Home**, choose **Set up backups**. You can also start in
+   **Settings** → **This installation**.
+2. Check the suggested folder. If it's on the same disk as Atoll, enter a full
+   path on another disk, such as `/mnt/backups/atoll`. For a systemd service,
+   [give it access](installation.md#allow-a-backup-repository) first.
+3. Choose **Next**. Use an empty folder for a new key. Atoll can create it.
+4. Choose **Save the recovery key**. Look for a file like
+   `atoll-recovery-3fa2c1d0.key` in your downloads. For a password manager,
+   choose **Copy instead** if your browser allows it.
+5. Keep two copies of the key away from both the server and its backup disk.
+6. Use **Check a key file** to test your saved copy, or tick
+   **I can find it again** once you've found it.
+7. Choose **Next**.
+8. Check the schedule. Studio suggests backups every 15 minutes, keeping
+   24 hourly, 7 daily and 4 weekly copies with no size limit.
+9. Choose **Review settings**.
+10. Check the folder and choose **Start backups**.
 
-**Only the recovery key opens your backups. Atoll cannot make it again, and
-nobody can help you without it.** Keep a second copy.
+**It worked if Last backup under Settings → This installation shows a recent
+time.** Now [check a copy with your key](#check-that-you-can-restore).
 
-**The right key is the one with the mark that Studio shows.** The mark is the
-eight characters in the name of the file. You also see it beside the folder
-under **Settings**, **This installation**. **Recovery key**, **Check a key
-file** there says whether a file opens your backups. The file never leaves your
-browser. Delete files with another mark, unless they belong to older backups.
+## Find the right key
 
-To go on with a folder that holds backups already, enter it and choose its key
-file. For a new folder with a key that you have, open **More options** and
-choose **I already have a key**. A new key always needs a new, empty folder.
-Studio forgets the key when you go on or close the dialog.
+The eight characters in the filename match the mark next to the backup
+folder. Under **Recovery key**, use **Check a key file** to verify a file in
+your browser. The key stays on your computer. Keep older keys for any
+older backups that still need them.
 
-**Copy instead** works only over HTTPS or in a browser on the host itself.
+To continue with an existing folder, use **Choose the key file** for that
+folder. To use an existing key with a new folder, open **More options** →
+**I already have a key**. Studio forgets a new key when you continue or
+close the dialog.
 
 ## Without a browser
 
@@ -58,8 +56,9 @@ Studio forgets the key when you go on or close the dialog.
    command prints the `recipient`, the public half of the key. Atoll needs only
    that half.
 
-2. Sign in as the owner and start the backups. Replace the folder and the
-   `recipient`. Never enter the content of the key file.
+2. Sign in as the owner and configure backups. Replace the folder and the
+   public `recipient`. Never enter the contents of the key file. This example
+   adds a storage limit of 50 billion bytes.
 
    ```sh
    atoll auth login
@@ -74,7 +73,9 @@ Studio forgets the key when you go on or close the dialog.
    Read what will happen and type `apply`.
 
 3. Take the key away from the host.
-4. Check the first backup. `last_success` shows its ID, and `problems` is empty.
+4. Check `last_success` and any warnings under `unsatisfied` in the status.
+   The second command should return no `problems`. It checks the stored files
+   without decrypting them.
 
    ```sh
    atoll ops call backup.status
@@ -83,16 +84,20 @@ Studio forgets the key when you go on or close the dialog.
 
 ## Check that you can restore
 
-A backup that nobody has tried is a hope. Once now, and then every few months,
-check one with the key as in
-[Restore a backup](restore.md#check-the-backup). This changes nothing.
+[Check a backup with your recovery key](restore.md#check-the-backup) now
+and every few months. The `--verify-only` command decrypts and checks the
+backup without restoring files.
 
 ## What you can lose
 
-Atoll saves your accounts, content and settings with every backup. It saves a
-world that players change every 15 minutes, and the next backup takes that copy.
-With the suggested times you lose about half an hour of building at most, if no
-backup failed.
+The backup includes accounts, content, settings and the latest complete
+save of each persistent world. By default a running world tries to make a
+save every 15 minutes. A separate backup schedule picks up that save.
+Both take time. A delay, full disk or failed save can leave a much older
+world in the backup.
+
+Unsaved work in an open build project is missing. Check
+[when your work is saved](building.md#when-your-work-is-saved) first.
 
 A backup covers this host only. A machine that you added to the network needs
 [its own
@@ -114,3 +119,8 @@ has the full list. One saved state is called a generation there.
 [Conditions](../architecture/backups.md#conditions-in-unsatisfied) lists every
 message. Later changes keep the same key. For a new key, use a new, empty
 folder.
+
+## Next
+
+- [Restore a backup](restore.md) checks a saved copy and starts it in a new folder.
+- [Update Atoll](upgrades.md) protects the old data before you switch versions.

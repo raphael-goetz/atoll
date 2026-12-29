@@ -158,7 +158,7 @@ the pinned template, group and deployment environment, audits the handoff
 and sends the values once per request over the private node connection.
 A retry across a rotation requires a fresh generation. The operation is
 unavailable to MCP and Tern. `secret.set`, `secret.delete` and `secret.list`
-return only metadata. See [service secrets](../guide/make-a-game.md#give-a-game-a-service-secret).
+return only metadata. See [service secrets](../guide/game-rules.md#give-a-game-a-service-secret).
 
 Use `token.list` to find the ID of an active delegation you issued.
 From an installation-wide staff session with `auth.tokens`, plan and confirm

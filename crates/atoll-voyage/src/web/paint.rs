@@ -26,6 +26,7 @@ pub(super) struct Artist {
 #[derive(Default)]
 struct Job {
     subject: Option<Subject>,
+    stage: bool,
     grid: Grid,
     side: Side,
     time: f32,
@@ -63,6 +64,7 @@ impl Artist {
         {
             let mut job = self.job.borrow_mut();
             job.subject = Some(view.subject);
+            job.stage = view.stage;
             job.grid = view.grid;
             job.side = view.side;
             job.at = view.at;
@@ -158,6 +160,7 @@ struct Renderer {
     ctx: CanvasRenderingContext2d,
     surface: Surface,
     live: Option<Live>,
+    island: Option<Live>,
     cut: Option<Cut>,
     figure_screen: Option<Screen>,
     react: f32,
@@ -172,17 +175,38 @@ impl Renderer {
             ctx,
             surface,
             live: None,
+            island: None,
             cut: None,
             figure_screen: None,
             react: 0.0,
         })
     }
 
+    // On a slow device there may be no idle callback before the first
+    // press. Mesh the island under the opening poster, before exposing
+    // the hotbar. Only the stage owns it, so the map demo cannot use it up.
+    fn prepare_island(&mut self, job: &Job) {
+        if job.stage
+            && self.live.is_none()
+            && self.island.is_none()
+            && let Some(index) = SCENES.iter().position(|&id| id == "map")
+            && job.subject != Some(Subject::Scene(index))
+            && let Some(scene) = crate::scene("map")
+        {
+            self.island = Some(Live {
+                index,
+                scene,
+                screen: Screen::new(),
+            });
+        }
+    }
+
     fn switch(&mut self, index: usize, job: &Job) -> Result<()> {
         if self.live.as_ref().is_some_and(|live| live.index == index) {
             return Ok(());
         }
-        if let Some(old) = self.live.take()
+        let previous = self.live.take();
+        if let Some(old) = &previous
             && !job.paused
         {
             let count = self.surface.pixels.len();
@@ -196,7 +220,22 @@ impl Renderer {
             cut.start = job.now;
             cut.snapshot.copy_from_slice(&self.surface.pixels);
         }
-        let mut scene = super::preload::take(SCENES[index]).ok_or("unknown scene")?;
+        // A return to Maps should be as quick as a first visit. Retain the
+        // stage's meshed model, including its orbit, without ticking it.
+        if previous
+            .as_ref()
+            .is_some_and(|old| SCENES[old.index] == "map")
+        {
+            self.island = previous;
+        }
+        if SCENES[index] == "map"
+            && let Some(mut map) = self.island.take()
+        {
+            map.scene.resize(job.grid.w, job.grid.h, job.side);
+            self.live = Some(map);
+            return Ok(());
+        }
+        let mut scene = crate::scene(SCENES[index]).ok_or("unknown scene")?;
         scene.resize(job.grid.w, job.grid.h, job.side);
         self.live = Some(Live {
             index,
@@ -230,6 +269,7 @@ impl Renderer {
         let name = subject.name();
         let pointer = job.pointer.point.map(|(x, y)| job.grid.point(x, y));
         if let Subject::Scene(index) = subject {
+            self.prepare_island(job);
             self.switch(index, job)?;
             let live = self.live.as_mut().ok_or("scene")?;
             let said: Vec<_> = job

@@ -8,7 +8,11 @@ pub(crate) const CSS: &str = r#"
 @media (width >= 1024px) { .site { --section-space:104px } }
 .site :is(.ui-section,.wrap) { padding-block:var(--section-space) }
 .site .ui-section-content { gap:56px }
-.site :is(section,#load,#questions,#main,#status) { scroll-margin-block-start:72px }
+.site :where(section,#load,#main,#status) { scroll-margin-block-start:var(--layout-bar) }
+.site .voyage>.ui-section { scroll-margin-block-start:calc(var(--layout-bar) + 32px - var(--section-space)) }
+@media (prefers-reduced-motion:no-preference) {
+  html:has(a:focus) { scroll-behavior:smooth }
+}
 .site .ui-skip:focus { position:fixed; z-index:12; left:12px; top:12px; padding:12px; background:var(--canvas) }
 .site :where(h1,h2,h3,.ui-footer-heading,.ui-stats-band dd) { font:400 3.125rem/1 var(--font-display); color:var(--text); text-wrap:balance }
 .site h1 { font-size:5rem; line-height:.9 }
@@ -19,9 +23,16 @@ pub(crate) const CSS: &str = r#"
 .site :where(.ui-section-lead,.ui-section-copy,.voyage p,.comparison figcaption) {
   font:400 1.0625rem/1.647 var(--font-body); max-inline-size:46ch; color:var(--muted); text-wrap:pretty
 }
+.site .ui-section-lead,.site .farewell p { font-weight:500 }
 .site .voyage .note { font-size:.875rem; line-height:1.45 }
 .site .note a,.site .thanks a { display:inline; color:inherit }
 .site .ui-btn { white-space:normal }
+.site .ui-game-face { text-shadow:none }
+.site input { caret-color:var(--text) }
+.site .farewell .ui-btn { min-height:48px; padding-inline:24px }
+.site :is(.topbar a,.ui-item-slot,summary,.legend button) { transition:color var(--motion-base),border-color var(--motion-base),background-color var(--motion-base) }
+.site :is(#questions,.paintbox) summary:is(:hover,:focus-visible) { color:var(--text); background:var(--raised) }
+.site :is(#questions,.paintbox) summary:active,.belt .ui-item-slot:active { background:var(--action-pressed); color:var(--on-action) }
 .site .ui-btn-text>span { white-space:normal; overflow:visible }
 .site summary { list-style:none; cursor:pointer }
 .site summary::-webkit-details-marker { display:none }
@@ -69,11 +80,12 @@ pub(crate) const CSS: &str = r#"
 .opening { display:flex; flex-direction:column; min-height:calc(clamp(640px,100svh,1100px) - var(--layout-bar)) }
 .intro { text-align:center; position:relative; z-index:2; padding-top:clamp(8px,25svh - 184px,96px) }
 .intro h1 { text-wrap:initial }
-.site .welcome .note { max-inline-size:none }
+.site .welcome .note { max-inline-size:none; text-wrap:balance }
 .intro .promise { display:block }
+.welcome .note a { white-space:nowrap }
 .welcome { display:grid; justify-items:center; gap:16px; margin-top:16px }
-.site .welcome p:first-child { font:var(--type-lead); max-width:46ch; text-wrap:balance }
-.welcome .actions,.tools,.choices,.stepper,.publish,.rule,.score { display:flex; flex-wrap:wrap; align-items:center; gap:12px }
+.site .welcome p:first-child { font:var(--type-lead); font-weight:500; max-width:46ch; text-wrap:balance }
+.welcome .actions,.tools,.choices,.publish,.rule,.score { display:flex; flex-wrap:wrap; align-items:center; gap:12px }
 .welcome .actions { justify-content:center; gap:16px }
 .welcome .ui-btn { min-width:152px; min-height:52px }
 .site .welcome .ui-game-frame { --game-depth:4px; min-height:56px }
@@ -112,7 +124,10 @@ pub(crate) const CSS: &str = r#"
   .welcome { margin-top:8px; gap:8px }
 }
 
-@media (height < 710px) { .stage { --sky:300px } }
+@media (height < 710px) {
+  .stage { --sky:300px }
+  .site h1 { font-size:4.375rem }
+}
 
 /* Alternating editorial rows share an edge with the header and footer. */
 .site .pair { --row-gap:80px; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:center; gap:var(--row-gap) }
@@ -153,10 +168,11 @@ pub(crate) const CSS: &str = r#"
 [data-world=on] .game:has([data-say="arena:game=0"][aria-pressed=true]) .target,
 [data-world=on] .game:has([data-say="arena:game=1"][aria-pressed=true]) .rounds,
 [data-world=on] .game:has([data-say="arena:game=2"][aria-pressed=true]) .runs { display:flex }
-.stepper { gap:8px }
-.site .stepper .ui-btn,.site .map-tools .ui-btn { width:44px; min-width:44px; height:44px; padding:0 }
-.game input { width:4rem; height:44px; background:var(--canvas); border:1px solid var(--edge); text-align:center; font:var(--type-body); appearance:textfield }
-.game input::-webkit-inner-spin-button { appearance:none }
+.rule .ui-field { width:100%; flex-flow:row wrap; gap:12px; align-items:center; justify-content:space-between }
+.rule .ui-number { flex-wrap:nowrap; width:176px }
+.rule input { text-align:center }
+.rule .ui-btn:first-of-type { order:-1 }
+.site .map-tools .ui-btn { min-width:44px; height:44px; padding:0 }
 .site .publish,.site .score { justify-content:space-between; border-top:1px solid var(--border); padding-top:16px }
 .site [data-bot-status] { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
 .game b { font-weight:600 }
@@ -198,8 +214,8 @@ pub(crate) const CSS: &str = r#"
 .tools .ui-btn { flex:auto; min-height:44px }
 .site :is(.paintbox,#questions) summary { display:flex; align-items:center; gap:8px; min-height:44px; justify-content:space-between }
 .map-tools { flex-direction:row; align-items:center }
-.map-tools label { display:grid; flex:1; text-align:center; gap:4px }
-.map-tools input { width:100%; margin:0; cursor:pointer; accent-color:var(--action); min-height:44px }
+.map-tools .ui-field { flex:1; text-align:center }
+.map-tools .ui-slider { --slider-low:0; --slider-high:0 }
 
 /* Studio's example network */
 .site .ui-bento-grid { grid-auto-rows:auto; gap:24px }
@@ -207,18 +223,25 @@ pub(crate) const CSS: &str = r#"
 .desk .ui-section-copy:empty { display:none }
 .desk .ui-bento-content>div { display:flex; flex:1; flex-direction:column; gap:12px; width:100% }
 .desk .entry { display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:40px; border-bottom:1px solid var(--border) }
+.desk .servers>.entry { flex:1 }
 .desk .entry>span:last-child { margin-left:auto; color:var(--muted) }
 .servers .entry strong { width:28% }
 .desk .ui-status-pill { display:flex; gap:4px; align-items:center }
 .desk .ui-avatar { display:grid; place-items:center; width:28px; height:28px; background:var(--raised) }
-.desk .search { align-items:center; gap:8px; background:var(--canvas); padding-inline:12px; border:1px solid var(--edge); height:44px }
-.desk .search input { width:100%; background:transparent; border:none }
-.desk .search:focus-within { outline:2px solid var(--focus) }
-.desk .search input:focus-visible { outline:0 }
-[data-search-status] { min-height:20px }
+.search .ui-field { width:100% }
+.search label { position:absolute; clip-path:inset(50%); width:1px; height:1px }
+.players .entry { min-height:44px }
+[data-search-status] { min-height:28px; align-items:center }
 .desk blockquote { border-left:1px solid var(--edge); padding-left:16px; margin:0 }
-.desk details { margin-top:auto; padding-top:12px }
-.desk details p,.chat details p { margin-top:12px }
+.desk details { margin-top:auto; display:flex; flex-direction:column-reverse; align-items:start; gap:12px }
+.desk summary { min-height:44px }
+.desk .servers { min-height:252px }
+.desk .servers details { align-items:stretch }
+.desk .servers summary { align-self:start }
+.desk :is(.help,.report)>p,.desk blockquote,.desk details p,.desk .backups>p { min-height:56px }
+.desk :is(.help,.report):has([open]) blockquote,.desk .backups:has([open])>p { display:none }
+.desk .backups .ui-field-inline { min-height:56px }
+.chat details p { margin-top:12px }
 .desk .ui-field-inline { display:flex; align-items:center; gap:12px }
 .desk .ui-field-inline label { cursor:pointer; display:flex; align-items:center; min-height:44px; font:var(--type-body) }
 .backups:has(:checked) .stopped,.backups:not(:has(:checked)) .scheduled { display:none }
@@ -249,7 +272,8 @@ pub(crate) const CSS: &str = r#"
 .legend button { align-items:center; white-space:normal; overflow-wrap:anywhere; text-align:left }
 .legend button:is(:hover,:focus-visible) { text-decoration:underline; color:var(--text) }
 .legend li { padding-block:4px }
-.legend .later li { padding-block:12px }
+.legend .later li+li { margin-top:16px }
+.site #chart .note { margin-bottom:-36px }
 .legend .view { height:100%; aspect-ratio:13/11; width:100% }
 
 /* Build instructions and closing band */
@@ -264,22 +288,27 @@ pub(crate) const CSS: &str = r#"
 #questions details p { margin-bottom:20px }
 .site .thanks { margin-top:16px }
 .site #dawn { min-height:390px; padding:80px 24px }
-#dawn .scene { position:absolute; inset:0 0 0 -16%; z-index:-1; filter:brightness(.38) }
-#dawn .scene::after { content:""; position:absolute; inset:0; background:radial-gradient(ellipse at 57% 50%,var(--scrim),transparent 64%) }
+#dawn .scene { position:absolute; inset:0; z-index:-1; filter:brightness(.38) }
+#dawn .scene::after { content:""; position:absolute; inset:0; background:radial-gradient(ellipse at center,var(--scrim),transparent 64%) }
 #dawn .hero { border:0; height:100%; width:100%; aspect-ratio:auto }
 .farewell { display:grid; justify-items:center; text-align:center; gap:20px }
 .site .farewell p { color:var(--text); text-wrap:balance }
 .shore { position:relative; overflow:hidden; isolation:isolate; background:var(--canvas) }
-.site .ui-footer { background:none; padding-block:80px 48px }
+.site .ui-footer { font-size:1rem; line-height:1.5; background:none; padding-block:80px 48px }
 .site .sea-still { position:absolute; inset:auto 0 0; object-fit:cover; object-position:bottom; height:240%; z-index:-1; image-rendering:pixelated;
   filter:brightness(.15); mask-image:linear-gradient(transparent 86%,var(--canvas)) }
 .legal-links { display:grid }
 .ui-footer-legal,.legal-links a { color:var(--muted) }
 .site .notice h2 { margin-bottom:20px }
-.site .notice p+p { margin-top:16px }
+.site .wrap { color:var(--muted); font:400 1.0625rem/1.647 var(--font-body); padding-top:56px }
+.site .wrap p { max-width:46ch }
+.site :is(.notice,.press) p+p { margin-top:16px }
+.site .wrap a { color:var(--text) }
 .mast,.preview { position:relative; isolation:isolate; overflow:hidden }
-.site :is(.mast,.preview) img { position:absolute; inset:0; height:100%; object-fit:cover; image-rendering:pixelated; z-index:-1; filter:brightness(.5) }
-.mast .wide { display:flex; justify-content:space-between; gap:16px; flex-wrap:wrap; padding-block:32px; min-height:240px; align-items:flex-start }
+.site .preview img { position:absolute; inset:0; height:100%; object-fit:cover; image-rendering:pixelated; z-index:-1; filter:brightness(.5) }
+.mast { display:flex; flex-direction:column-reverse }
+.mast .wide { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; min-height:72px }
+.site .mast img { width:min(1120px,100%); margin:auto; aspect-ratio:16/5; object-fit:cover; object-position:50% 36%; image-rendering:pixelated; mask-image:linear-gradient(transparent,var(--canvas) 12% 84%,transparent) }
 .preview { width:1200px; height:630px; display:grid; place-items:center; text-align:center }
 .preview .brand { margin:0 auto 32px }
 /* With scripting disabled, browsers fetch even offscreen lazy images.
@@ -306,7 +335,7 @@ pub(crate) const CSS: &str = r#"
   .topbar .wide { grid-template-columns:1fr auto; gap:8px }
   .stage { --sky:300px; margin-top:-20px; flex-basis:204px }
   .intro { margin-block:auto }
-  @media (height >= 800px) { .stage { --sky:360px } }
+  @media (height >= 800px) { .stage { --sky:360px; flex:0 0 var(--sky) } }
   @media (height >= 960px) { .stage { --sky:480px } }
   .intro { padding-top:28px }
   .welcome { margin-top:16px; gap:16px }
@@ -334,19 +363,27 @@ pub(crate) const CSS: &str = r#"
   .site .intro h1 { font-size:2.5rem }
 }
 @media (width <= 30rem) {
-  .intro h1 span { display:block }
+  .site .intro h1 { margin-inline:-8px; font-size:2.5rem; letter-spacing:-.04rem }
+  .intro .promise { font-size:3.125rem }
+  @media (height >= 760px) { .intro .welcome { margin-top:24px; gap:20px } }
   .site :is(.ui-bento-content,.ui-bento-card:not(article)) { padding:16px }
   .publish,.score { flex-direction:column; align-items:start }
   .site .swatches { grid-template-columns:repeat(5,minmax(0,1fr)) }
   .swatches label:last-child { grid-column:span 3 }
   .site .ui-feature-grid { grid-template-columns:minmax(0,1fr) }
   .site .ui-stats-band dl { gap:16px; grid-template-columns:minmax(0,1fr) }
-  .topbar .brand svg:first-child { display:none }
+  :is(.mast,.topbar) .brand svg:first-child { display:none }
+  :is(.mast,.topbar) .ui-btn { min-height:44px; padding-inline:6px }
+}
+@media (width < 23.75rem) {
+  .site .intro h1 { font-size:1.875rem }
+  .intro .promise { font-size:2.5rem }
 }
 @media (width < 22rem) {
   .site h1 { font-size:2.5rem }
   .welcome .ui-btn,.welcome .ui-game-face { --control-padding:8px; min-height:44px }
   .welcome .explore { padding-inline:4px; gap:4px }
+  .site .choices { gap:8px }
 }
 @media print {
   .site,.site * { background:Canvas!important; color:CanvasText!important }

@@ -423,7 +423,14 @@ fn stage(host: &Rc<Host>, root: &Element) -> Result<()> {
             .controls
             .buttons
             .push((i, el.clone()));
+        let stage = host.clone();
         host.listen(&el, "click", move |p, event| {
+            if p.views
+                .iter()
+                .all(|v| !v.stage || v.subject == Subject::Scene(i))
+            {
+                return Ok(());
+            }
             if p.controls.debug {
                 for v in p
                     .views
@@ -433,7 +440,14 @@ fn stage(host: &Rc<Host>, root: &Element) -> Result<()> {
                     v.meter.press(event.time_stamp());
                 }
             }
-            show(p, i)
+            show(p, i)?;
+            // A cold press may arrive just after the browser granted its
+            // idle period. Present the first tiles in the input turn, so
+            // the caption and picture reach the very same paint.
+            if !stage.doc.hidden() && p.views.iter().any(|v| v.stage && v.visible()) {
+                p.frame(&stage, stage.clock.now());
+            }
+            Ok(())
         })
     })?;
     let mut checked = None;

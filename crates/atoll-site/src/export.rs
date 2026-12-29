@@ -52,7 +52,13 @@ fn stylesheet(root: &Path, files: &mut Files, issues: &mut Vec<String>) -> Resul
                 }
             }
             css.push_str("@font-face {");
-            css.push_str(face);
+            // The headline is preloaded. Keep it hidden through the short
+            // initial exchange instead of painting a wider system face.
+            if url == page::HEADLINE_FONT {
+                css.push_str(&face.replace("font-display: swap", "font-display: block"));
+            } else {
+                css.push_str(face);
+            }
             css.push('}');
         }
         css.push_str(rest);
@@ -73,8 +79,24 @@ fn stylesheet(root: &Path, files: &mut Files, issues: &mut Vec<String>) -> Resul
         (".ui-tag {", ".ui .ui-kbd {"),
         (".ui-pane-bar,.ui-pane-foot {", ".ui-pane-filters {"),
         (".ui-section-container {", ".ui-hero {"),
-        (".ui-feature-grid {", ".ui-marquee {"),
-        (".ui-stats-band {", ".ui-chat-bed {"),
+        (".ui-feature-grid {", ".ui-bento-media {"),
+        (
+            ".ui-bento-content { margin-block-start:auto;",
+            ".ui-bento-link {",
+        ),
+        (".ui-stats-band {", ".ui-logo-wall {"),
+        (".ui-footer {", ".ui-chat-bed {"),
+        (".ui-field {\n    --field-extra", "/* Keep the input still"),
+        (
+            ".ui-field :is(input,textarea)::placeholder",
+            ".ui-field-help,",
+        ),
+        (".ui-input-row { display:flex;", "/* Reserve the reveal"),
+        (
+            "\n.ui-field-box { flex:1 1 auto;",
+            ".ui-field-box[data-trailing]",
+        ),
+        (".ui-slider {\n    --thumb-size", ".ui-slider[data-invalid]"),
         (".ui-item-slot {", ".ui-item-art {"),
         (".ui-media-frame {", ".ui-carousel {"),
         (
@@ -100,7 +122,16 @@ fn stylesheet(root: &Path, files: &mut Files, issues: &mut Vec<String>) -> Resul
     css.push_str(press::CSS);
     css.push_str(numbers::CSS);
     css.push_str(notices::CSS);
-    Ok(css)
+    // Line boundaries keep adjacent selectors and values separate.
+    Ok(css
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("; ", ";")
+        .replace(" {", "{")
+        .replace(" }", "}"))
 }
 
 fn check(issues: Vec<String>) -> Result<()> {

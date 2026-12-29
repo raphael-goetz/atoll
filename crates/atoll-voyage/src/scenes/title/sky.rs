@@ -67,13 +67,14 @@ pub(super) fn draw(f: &mut Frame, v: &View) {
     let base = h * 4 / 5;
     let radius = if w < 176 || h < 60 {
         6
-    } else if w < 320 {
+    } else if w < 320 || (v.panorama() && w < 420) {
         8
     } else {
         11
     };
     let sun_y = h - radius * 2;
-    sky::cloud(f, w / 3 + distance, base + 4, 0, day, false);
+    let wisp = if v.closing() { v.gate.0 } else { w / 3 };
+    sky::cloud(f, wisp + distance, base + 4, 0, day, false);
     if v.dawn {
         sky::cloud(
             f,
