@@ -54,7 +54,7 @@ pub(super) const CSS: &str = r#"
 .topic h3 { display:flex; align-items:center; flex-wrap:wrap; gap:16px; margin-bottom:16px }
 .topic a,.topic summary { color:var(--edge-strong); min-height:44px; display:flex; border-top:1px solid var(--border); padding-block:8px; text-decoration:none }
 .topic summary { align-items:center; justify-content:space-between; color:var(--accent); gap:12px }
-.topic :is(a,summary):hover { color:var(--text); text-decoration:underline }
+.topic :is(a,summary):is(:hover,:focus-visible) { color:var(--text); text-decoration:underline }
 .dev-links { display:flex; align-items:center; gap:12px 32px; flex-wrap:wrap; border-top:1px solid var(--border); padding-top:40px }
 .dev-links h2 { display:flex; align-items:center; gap:16px; font-size:2.5rem; margin:0 auto 0 0 }
 .dev-links a,.improve { gap:8px; min-height:44px }
@@ -63,10 +63,11 @@ pub(super) const CSS: &str = r#"
 .doc-layout { display:grid; align-items:start; margin-inline:auto;
   grid-template-columns:264px minmax(0,720px) 208px; gap:44px;
   padding-block:48px var(--section-space) }
-.doc-side,.doc-toc { position:sticky; top:96px; max-height:calc(100dvh - 120px); scrollbar-width:thin }
+.doc-side,.doc-toc { position:sticky; top:96px; max-height:calc(100dvh - 136px); scrollbar-width:thin }
 .doc-side { display:flex; flex-direction:column; gap:24px; z-index:2 }
 .doc-menu,.doc-toc { overflow:auto; overscroll-behavior:contain; padding:4px; margin:-4px }
 .doc-menu summary { display:flex; align-items:center; justify-content:space-between; padding:12px; background:var(--card); border:1px solid var(--card-edge) }
+.doc-menu summary:is(:hover,:focus-visible) { background:var(--raised); border-color:var(--card-edge-hover) }
 .doc-layout :is(.doc-toc,.chapters) h2,.doc-pager span {
   color:var(--muted); font:400 1rem/1.25 var(--font-pixel); letter-spacing:var(--tracking-label); text-transform:uppercase; text-wrap:wrap }
 .chapters h2 { margin:28px 0 8px 12px }
@@ -90,7 +91,9 @@ pub(super) const CSS: &str = r#"
   .doc-side { position:static; gap:12px; max-height:none }
   .doc-menu { max-height:64dvh }
   .doc-menu summary { position:sticky; top:0; z-index:1 }
+  .doc-menu[open] { border-bottom:1px solid var(--border) }
   .chapters a { min-height:44px }
+  .topbar :is(.brand,.links a) { min-width:44px; min-height:44px; justify-content:center }
   .topics { grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px }
   .topics .topic { grid-column:auto }
   .topic:last-child:nth-child(odd) { grid-column:1/-1 }
@@ -103,7 +106,7 @@ pub(super) const CSS: &str = r#"
 .doc-search label { display:flex; align-items:center; gap:10px; padding-inline:12px; min-height:48px;
   color:var(--muted); background:var(--surface); border:1px solid var(--edge); cursor:text }
 .doc-search label:focus-within { outline:2px solid var(--focus); outline-offset:2px }
-.doc-search input { flex:1; border:none; background:none; color:var(--text); width:100%; padding:0 }
+.doc-search input { flex:1; border:none; background:none; color:var(--text); width:100%; min-height:44px; padding:0 }
 .doc-search input:focus-visible { outline:none }
 .doc-intro .doc-search { max-width:620px; margin-top:12px }
 .doc-intro .doc-search label { padding-inline:20px; min-height:64px }
@@ -113,7 +116,7 @@ pub(super) const CSS: &str = r#"
   max-height:min(480px,48dvh); padding:8px; overflow:auto; overscroll-behavior:contain; text-align:left;
   border:1px solid var(--edge); background:var(--surface) }
 .doc-intro [data-found] { width:100% }
-[data-found] .found { display:grid; gap:4px; padding:12px; color:var(--text); text-decoration:none; border-left:2px solid transparent }
+[data-found] .found { display:grid; gap:4px; padding:12px; color:var(--text); text-decoration:none; border-left:2px solid transparent; overflow-wrap:anywhere }
 .found+.found { border-top:1px solid var(--border) }
 [data-found] .found:is(:hover,:focus-visible,[aria-current=true],[aria-selected=true]) { border-left-color:var(--tag-blue); background:var(--raised) }
 .found-page { font-weight:600 }
@@ -170,10 +173,13 @@ pub(super) const CSS: &str = r#"
 .doc-pager a:last-child { text-align:right; justify-items:end }
 .doc-pager span { display:flex; align-items:center; gap:8px }
 .doc-pager strong,.prose #next+ul a { color:var(--text); font:400 1.75rem/1 var(--font-display); text-decoration:none }
+.prose #next+ul a { display:block; margin-bottom:8px }
 .prose #next+ul a::after { content:""; position:absolute; inset:0 }
-.doc-pager a:hover,.prose #next+ul>li:is(:hover,:focus-within) { border-color:var(--card-edge-hover) }
+.prose #next+ul a:focus-visible { outline:none }
+.prose #next+ul a:focus-visible::after { outline:2px solid var(--focus); outline-offset:2px }
+.doc-pager a:is(:hover,:focus-visible),.prose #next+ul>li:is(:hover,:focus-within) { border-color:var(--card-edge-hover) }
 .improve { color:var(--muted); margin-top:16px }
-.improve:hover { color:var(--text) }
+.improve:is(:hover,:focus-visible) { color:var(--text) }
 @media (width < 700px) {
   .doc-start { padding-top:32px }
   .doc-start section { margin-top:48px }
