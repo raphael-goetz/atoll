@@ -33,3 +33,5 @@ web-sys = { workspace = true, features = [
     "Location", "MediaQueryList", "MouseEvent", "Node", "NodeList", "Performance",
     "PointerEvent", "Window", "console",
 ] }
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+png.workspace = true
