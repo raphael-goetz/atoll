@@ -29,7 +29,8 @@ impl View {
         if game == Game::Parkour {
             // Track the leading runner up the stairway in shallow frames.
             let climb = ease::smooth((pan as f32 + 115.) / 200.);
-            floor += ((156 - h).max(0) as f32 * climb * 0.75) as i32;
+            // Leave room for the timber beam above the finish bell.
+            floor += ((104 - floor).max(0) as f32 * climb).round() as i32;
         }
         let water = floor + (h / 5).clamp(18, 43);
         Self {
