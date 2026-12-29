@@ -1,6 +1,6 @@
 //! Swimmers drawn back to front, from three-pixel silhouettes to twelve-pixel divers.
 
-use super::{Point, School, View, school::Swimmer};
+use super::{School, View, light::Pulse, school::Swimmer};
 use atoll_tide::{Frame, GLOW, Ink, ink::*};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,76 +160,26 @@ fn diver(frame: &mut Frame, s: &Swimmer, i: usize, view: &View, flash: bool) {
     }
 }
 
-fn thread(frame: &mut Frame, root: Point, end: Point, t: f32, pulse: f32) {
-    let mut prev = root;
-    let bend = (end.x - root.x) * 0.027;
-    let phase = t.fract();
-    for j in 1..=36 {
-        let q = j as f32 / 36.0;
-        let x = root.x + (end.x - root.x) * q * q * (3.0 - 2.0 * q);
-        let y = root.y + (end.y - root.y) * q - bend * (q * std::f32::consts::TAU).sin();
-        let point = Point::new(x, y);
-        let dot = (q - phase).abs() < 0.042 || (q - pulse * 2.0).abs() < 0.09;
-        let ink = if dot {
-            SKY_10 | GLOW
-        } else if q < 0.24 {
-            TEAL_3 | GLOW
-        } else {
-            SKY_9
-        };
-        let (a, b) = prev.pixel();
-        let (c, d) = point.pixel();
-        if q < 0.24 {
-            frame.line(a + 1, b, c + 1, d, SKY_6);
-        }
-        frame.line(a, b, c, d, ink);
-        if dot {
-            frame.light(c, d, 75);
-        }
-        prev = point;
-    }
-}
-
-pub(super) fn draw(frame: &mut Frame, view: &View, school: &School, pulse: f32) {
-    let root = view.pearl + Point::new(0.0, -25.0);
-    let other = view.furnace + Point::new(0.0, -46.0);
-    let links = if view.compare > 0.5 {
-        [2, 24, 51, 76, 103, 127, 150, 178]
-    } else if (0.36..0.56).contains(&view.at) {
-        [150, 159, 165, 174, 181, 189, 193, 199]
-    } else {
-        [53, 60, 67, 94, 105, 159, 167, 174]
-    };
-    for (n, id) in links.into_iter().enumerate() {
-        let from = if view.compare > 0.5 && id >= 100 {
-            other
-        } else {
-            root
-        };
-        thread(
-            frame,
-            from,
-            school.swimmers[id].p,
-            view.t * 0.54 + n as f32 * 0.39,
-            pulse,
-        );
-    }
-    super::reef::turtle(frame, view);
-    let speed = view.size.length() * 1.18;
+pub(super) fn draw(frame: &mut Frame, view: &View, school: &School, pulse: &Pulse) {
     for layer in 0..4 {
         for (i, s) in school.swimmers.iter().enumerate() {
             if ((s.depth * 4.0) as usize).min(3) != layer {
                 continue;
             }
-            let flash = pulse < 1.5 && ((s.p - root).length() / speed - pulse + 0.07).abs() < 0.08;
+            let brightness = pulse.intensity(i);
+            let flash = brightness > 0.1;
             let (x, y) = s.p.pixel();
             if s.depth > 0.42 {
                 frame.lamp(x, y, 7, 30);
             }
             diver(frame, s, i, view, flash);
             if flash {
-                frame.lamp(x, y, 7, 82);
+                frame.lamp(x, y, 10, (144.0 * brightness) as u8);
                 frame.set(x, y - 2, WHITE_3 | GLOW);
+                if brightness > 0.75 && i % 4 == 0 {
+                    frame.rect(x - 1, y - 4, 3, 1, SKY_10 | GLOW);
+                    frame.rect(x, y - 5, 1, 3, WHITE_3 | GLOW);
+                }
             }
         }
     }

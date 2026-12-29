@@ -1,8 +1,29 @@
 //! Moving destinations. Each swimmer keeps its own place as the school changes shape.
 
-use super::{Point, View};
+use super::{Point, View, school::COUNT};
 use atoll_tide::ease::{lerp, smooth, span};
 use std::f32::consts::TAU;
+
+// The same eight swimmers carry the light through the whole dive. Exchange
+// slots, never occupants: all 200 destinations must remain in use.
+pub(super) const TETHERS: [usize; 8] = [53, 60, 67, 94, 105, 159, 167, 174];
+const STEM: [usize; COUNT] = slots([150, 157, 164, 170, 176, 183, 190, 197]);
+const SPIRAL: [usize; COUNT] = slots([3, 27, 51, 75, 103, 127, 151, 177]);
+
+const fn slots(dest: [usize; 8]) -> [usize; COUNT] {
+    let mut ids = [0; COUNT];
+    let mut i = 0;
+    while i < COUNT {
+        ids[i] = i;
+        i += 1;
+    }
+    let mut n = 0;
+    while n < TETHERS.len() {
+        ids.swap(TETHERS[n], dest[n]);
+        n += 1;
+    }
+    ids
+}
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Target {
@@ -208,14 +229,14 @@ pub(super) fn goal(view: &View, i: usize) -> Target {
     let release = smooth(span(at - stagger - 0.011 * (1.0 - pen), 0.54, 0.584));
     let jitter = Point::new((phase + t * 1.7).cos(), (phase * 1.3 + t * 2.0).sin());
     let mut aim = if release >= 1.0 {
-        spiral(view, i)
+        spiral(view, SPIRAL[i])
     } else {
         let shape = Target {
             p: hundreds(view, i),
             depth: 0.79 + 0.19 * (phase * 1.31).sin(),
         };
         let one = Target {
-            p: single(view, i),
+            p: single(view, STEM[i]),
             depth: 0.68 + 0.23 * (phase * 1.31).sin(),
         };
         let mut digits = shape.mix(one, gather);
@@ -224,7 +245,7 @@ pub(super) fn goal(view: &View, i: usize) -> Target {
         digits.p.y -= view.size.y * 0.39 * turn * (TAU * pen).cos();
         current(view, i)
             .mix(digits, write)
-            .mix(spiral(view, i), release)
+            .mix(spiral(view, SPIRAL[i]), release)
     };
     aim.p = aim.p + jitter * (1.3 + 1.6 * (1.0 - write + release));
     aim

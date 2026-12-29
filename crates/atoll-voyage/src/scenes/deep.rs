@@ -1,6 +1,7 @@
 //! A shoal of two hundred swimmers connected to a single light on the reef.
 
 mod course;
+mod light;
 mod reef;
 mod school;
 mod swimmers;
@@ -10,6 +11,7 @@ use atoll_tide::{
     Frame, Mood,
     ease::{lerp, smooth, span},
 };
+use light::Pulse;
 use school::{Point, School};
 
 /// Start the dive.
@@ -17,14 +19,14 @@ pub fn new() -> Box<dyn Scene> {
     Box::new(Deep {
         size: (480, 270),
         school: School::default(),
-        pulse: 2.0,
+        pulse: Pulse::default(),
     })
 }
 
 struct Deep {
     size: (i32, i32),
     school: School,
-    pulse: f32,
+    pulse: Pulse,
 }
 
 impl Scene for Deep {
@@ -37,20 +39,22 @@ impl Scene for Deep {
         let view = View::new(self.size, input);
         self.school.step(&view, input);
         if input.calm {
-            self.pulse = 2.0;
+            self.pulse.age = 2.0;
         } else if input.tap {
-            self.pulse = 0.0;
+            self.pulse.send(&view, &self.school);
             out.sound(Sound::Bubble);
         } else {
-            self.pulse = (self.pulse + input.dt).min(2.0);
+            self.pulse.age = (self.pulse.age + input.dt).min(2.0);
         }
     }
 
     fn draw(&self, frame: &mut Frame, input: &Input<'_>) {
         let view = View::new(self.size, input);
         reef::background(frame, &view);
-        reef::machines(frame, &view, self.pulse);
-        swimmers::draw(frame, &view, &self.school, self.pulse);
+        reef::machines(frame, &view, self.pulse.age);
+        light::connect(frame, &view, &self.school, &self.pulse);
+        reef::turtle(frame, &view);
+        swimmers::draw(frame, &view, &self.school, &self.pulse);
         reef::foreground(frame, &view);
     }
 
