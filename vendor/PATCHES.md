@@ -141,3 +141,4 @@ Update the upstream status as the patch is proposed, merged or retired.
 | P239 | 2026-12-29 | Personal screen inventory | `crates/pumpkin-core/src/entity/player.rs` | downstream only | Include cursor and personal crafting contents in death and host loadout replacement. |
 | P240 | 2026-12-29 | Isolated death announcements | `crates/pumpkin-core/src/entity/living.rs` | downstream only | Keep player death announcements in the host-selected world audience. |
 | P241 | 2026-12-29 | Pickup after item refresh | `crates/pumpkin-core/src/entity/item.rs` | downstream only | Check refreshed stack compatibility before refusing pickup for lack of space. |
+| P242 | 2026-12-29 | Unique saved inventory slots | `crates/pumpkin-world/src/data/player_data.rs` | not yet proposed | Refuse duplicate physical inventory and ender chest destinations before loading. |

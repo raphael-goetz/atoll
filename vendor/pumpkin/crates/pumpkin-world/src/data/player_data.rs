@@ -207,9 +207,21 @@ fn check_sections(data: &NbtCompound) -> Result<(), &'static str> {
     let list = |name, slots: fn(i8) -> bool| {
         data.get(name).is_none_or(|_| {
             data.get_list(name).is_some_and(|items| {
+                let mut seen = [false; 41];
                 items.iter().all(|tag| {
-                    tag.extract_compound()
-                        .is_some_and(|tag| tag.get_byte("Slot").is_some_and(slots) && item(tag))
+                    let Some(tag) = tag.extract_compound() else {
+                        return false;
+                    };
+                    let Some(slot) = tag.get_byte("Slot").filter(|s| slots(*s)) else {
+                        return false;
+                    };
+                    // Legacy and current equipment numbers name the same slots.
+                    let index = match slot {
+                        100..=103 => slot - 64,
+                        -106 => 40,
+                        other => other,
+                    };
+                    !std::mem::replace(&mut seen[index as usize], true) && item(tag)
                 })
             })
         })

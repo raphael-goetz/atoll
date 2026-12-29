@@ -254,6 +254,7 @@ fn a_player_file_that_ends_early_or_has_a_wrong_shape_is_not_read() -> Result {
         for bad in [
             NbtTag::Int(1),
             NbtTag::List(vec![NbtTag::Int(1)]),
+            NbtTag::List(vec![NbtTag::Compound(item(1)), NbtTag::Compound(item(2))]),
             list(item(-1)),
             list(no_slot),
             list(elsewhere),
@@ -261,6 +262,18 @@ fn a_player_file_that_ends_early_or_has_a_wrong_shape_is_not_read() -> Result {
             save(Some((field, bad)))?;
             assert!(storage.load_data(&id).is_err(), "{field}");
         }
+    }
+    // Each legacy slot works on its own, but cannot overwrite its alias.
+    for (current, legacy) in [(36, 100), (37, 101), (38, 102), (39, 103), (40, -106)] {
+        let mut a = item(1);
+        a.put_byte("Slot", legacy);
+        save(Some(("Inventory", list(a.clone()))))?;
+        assert!(storage.load_data(&id)?.is_some());
+        let mut b = item(2);
+        b.put_byte("Slot", current);
+        let both = NbtTag::List(vec![NbtTag::Compound(a), NbtTag::Compound(b)]);
+        save(Some(("Inventory", both)))?;
+        assert!(storage.load_data(&id).is_err());
     }
     let mut equipment = NbtCompound::new();
     equipment.put_compound("head", item(-1));
