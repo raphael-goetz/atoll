@@ -37,7 +37,7 @@ license = "MIT OR Apache-2.0"
 redistribution = "Keep the SDK license texts and artwork provenance"
 approved = true
 [asset.objects]
-"crates/atoll-game-sdk/examples" = "e9b64b69868239cab26b787ef27dedc5ca09419a"
+"crates/atoll-game-sdk/examples" = "4a1458520d5b95b2caae50e05e8cecc9700b1498"
 
 [[asset]]
 id = "generated-compatibility-tables"
@@ -73,7 +73,7 @@ approved = true
 [asset.objects]
 "vendor/pumpkin/assets" = "ac1ba94a1d7ea384162806e7ec1a5c26ec855019"
 "vendor/pumpkin/crates/pumpkin-data/src/generated" = "fcb2c2604d79b3753e397f92840e5321c84c8ba3"
-"vendor/pumpkin/crates/pumpkin-core/src/entity/player.rs" = "447b467aeacdba7e4f262fc008bd4e154f868af9"
+"vendor/pumpkin/crates/pumpkin-core/src/entity/player.rs" = "53c8a24d7e6af88d217db223fc70b570ec7105b0"
 "vendor/pumpkin/crates/pumpkin-util/assets" = "425c5ad88be5a5d7e7e1558e0c8f336fdfdffbe9"
 
 [[asset]]
