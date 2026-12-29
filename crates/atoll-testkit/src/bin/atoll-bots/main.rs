@@ -385,6 +385,12 @@ impl House {
             vec![Status::Declined]
         };
         let options = BotOptions {
+            // The proxy routes the handshake by the name the operator entered.
+            host: if host.parse::<SocketAddr>().is_ok() {
+                None
+            } else {
+                host.rsplit_once(':').map(|(name, _)| name.to_owned())
+            },
             connect_timeout: CONNECT + self.pack_delay + self.load_delay,
             pack_responses: vec![answer; PACKS],
             pack_delay: self.pack_delay,

@@ -51,6 +51,26 @@ impl Output {
     }
 }
 
+#[tokio::test]
+async fn the_cli_keeps_the_host_name_in_the_handshake() -> Result {
+    let listener = tokio::net::TcpListener::bind("localhost:0").await?;
+    let host = format!("localhost:{}", listener.local_addr()?.port());
+    let dir = tempfile::tempdir()?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atoll-bots"))
+        .args(["--host", &host, "--names", "P1", "--commands"])
+        .arg(dir.path().join("commands"))
+        .kill_on_drop(true)
+        .spawn()?;
+    let (mut peer, _) = timeout(WAIT, listener.accept()).await??;
+    let frame = timeout(WAIT, atoll_wire::read_frame(&mut peer, None)).await??;
+    child.kill().await?;
+    assert_eq!(
+        atoll_wire::edge::handshake_with_host(&frame)?.1,
+        "localhost"
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bots_follow_the_command_file_and_print_what_they_see() -> Result {
     run_scenario(async |server| {
