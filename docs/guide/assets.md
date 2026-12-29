@@ -68,6 +68,8 @@ linked sound to preview its own recordings.
 
 1. In **Content**, choose **New** → **More kinds** → **Sound in a place**.
    Name it, choose a sound or add a recording, then choose a server or map.
+   You can also choose the game's bell, chime, cave sounds or thunder.
+   Players already have those sounds.
 2. Press **Create sound in a place**. Use **Choose on the map** or enter X,
    Y and Z in blocks. Check the starting point before publishing. The
    overhead picture, when available, shows the map. The circle below it
@@ -75,7 +77,10 @@ linked sound to preview its own recordings.
 3. Set **Radius** between 1 and 256 blocks. Use mono for a sound that fades
    with distance. **World** limits it to one dimension. **Who hears it** can
    also select a box, a biome or the whole place.
-4. Open **More options** to choose how often it plays, the volume control
+4. For a game sound, check **Longest recording**. Studio starts with a
+   three-second estimate. Set it to the length at your chosen pitch so
+   the sound has time to finish before it repeats.
+5. Open **More options** to choose how often it plays, the volume control
    players use and the time between starts. See [Sounds](../development/sounds.md)
    for how servers and maps share these settings.
 
