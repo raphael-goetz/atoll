@@ -1,13 +1,13 @@
 # Recover a build project
 
-At the end, a project whose last save failed is open again, and you have what
-could be saved of the lost work. You need the role **Owner** and a terminal on
-the machine that runs Atoll.
+You'll reopen a project after a failed save. First you'll try to rescue
+any work that reached disk by importing it into a separate map.
 
-If the last save of a project fails, Atoll keeps the project closed. So nobody
-builds on without the lost work. When `atoll up` stops, it names these projects
-and their folders. The files stay on the disk. As a service, Atoll then shows as
-failed in `systemctl status`.
+**You need** the **Owner** role and a terminal on the machine running Atoll.
+
+After a failed final save, Atoll keeps the project closed. Look for its
+folder in the shutdown message or in the review for `build.abandon`
+below. The service can restart automatically after a failure.
 
 ## Copy the lost work into a new map
 
@@ -15,7 +15,7 @@ Do this first. The files hold the blocks that reached the disk.
 
 1. Find the folder. `atoll up` named it when it stopped. The review in the next
    part shows it too.
-2. Start Atoll again. This project stays closed, the others work.
+2. Start Atoll again if it stopped. The affected project stays closed.
 3. On the machine that runs Atoll, go into the data directory. That is
    `~/.atoll/control`, or `/var/lib/atoll/control` for the service. For the
    service, become `root` first and put `sudo -u atoll` before the next
@@ -30,7 +30,8 @@ Do this first. The files hold the blocks that reached the disk.
    atoll ops import-world --from-build build/session/instance/world --name Recovered --scope '{"network":"net_..."}'
    ```
 
-6. In Studio, open **Maps** and look at the new map.
+6. In Studio, open **Maps** and look for **Recovered**.
+7. Open the copy in Minecraft with `/build open Recovered` to check your work.
 
 The new map holds the world alone. Set its access rules, protected regions,
 starts, objectives and markers again. The undo history is gone.
@@ -43,7 +44,8 @@ A world with a large edit that had not finished is refused.
 
 ## Open the project again
 
-This gives up the work since the last save. The files stay on the disk.
+> **Careful.** This reopens the original project at its last successful
+> save. Check the recovered copy first. The files stay on disk.
 
 1. In Studio, open **Settings**, **Developer console**, search for
    `build.abandon` and open it.
@@ -51,11 +53,19 @@ This gives up the work since the last save. The files stay on the disk.
    find the ID, open the map in **Maps**, then **Technical details**. It is
    called **Map**.
 3. Choose **Review change**. The review names the folder with the files.
-4. Confirm.
+4. Choose **Apply build.abandon**.
 5. In the game, type `/build open` with the name of the map.
+
+**It worked if the original map opens at the last successful save.**
+Changes you rescued are on the separate map.
 
 ## After you restored a backup
 
 A backup holds no files of open projects. The review then says that the files
 are gone, and only the second part helps. Every project opens at its last save
 before the backup.
+
+## Next
+
+- [Build in the game](building.md) explains when a project is saved.
+- [Set up backups](backups.md) keeps a second copy of saved work.

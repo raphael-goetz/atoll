@@ -1,7 +1,23 @@
-# Build commands
+# Use build commands
 
-This page lists every `/build` command. To get into a project and make a first
-edit, start with [Build in the game](building.md).
+You'll change a marked area, check the result and undo it. The tables
+below also cover copying, furniture and limits.
+
+**You need** [an open build project](building.md) and a small patch of
+ground you can edit.
+
+## Try a small edit
+
+1. Stand on one corner and type `/build corner 1`.
+2. Walk a few blocks and type `/build corner 2`.
+3. Check the size with `/build area`.
+4. Type `/build fill 3*stone,andesite`.
+5. Check `/build history` for the edit number.
+6. Type `/build undo`.
+
+**It worked if the blocks you just placed disappear from the marked area.**
+If an edit is refused, check for [closed regions](#regions-that-are-closed-to-you)
+and [size limits](#limits).
 
 ## Open a project
 
@@ -60,7 +76,7 @@ Add words to `paste` to change the copy. They apply in the order you type them.
 | Command | What it does |
 | --- | --- |
 | `/build undo` | Takes back your last edit. Add a number for an older one. |
-| `/build redo` | Repeats an edit that you took back. |
+| `/build redo` | Repeats an edit you undid. Add an edit number to choose which one. |
 | `/build history` | Lists your last ten edits with their numbers. |
 | `/build save` | Saves the project now, for everybody in it. |
 | `/build confirm` | Starts a large edit that waits for your answer. |
@@ -91,7 +107,7 @@ number before `*` makes one more likely. Do not type spaces.
 | You type | You get |
 | --- | --- |
 | `stone` | Stone |
-| `3*stone,andesite` | Three stone for each andesite |
+| `3*stone,andesite` | Each block has a 3 in 4 chance of being stone, otherwise it is andesite |
 | `oak_stairs[facing=east]` | Stairs to the east |
 | `air` | Nothing |
 
@@ -142,3 +158,8 @@ place or break by hand are not recorded.**
 
 Programs can make the same edits, with `build.edit` and the other `build`
 operations. See [Build projects](../api/README.md#build-projects).
+
+## Next
+
+- [Build in the game](building.md) explains saving and leaving a project.
+- [Add a map](maps.md) lets you make an independent copy.
