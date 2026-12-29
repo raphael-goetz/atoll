@@ -1,7 +1,7 @@
 //! The surface and the sand move at different speeds during the dive.
 
 use super::View;
-use crate::art::deep::{ANCHOR, FURNACE, GARDEN, LAYER_SAND, LAYER_SUN, PEARL, TURTLE};
+use crate::art::deep::{ANCHOR, FAN, FURNACE, GARDEN, LAYER_SAND, LAYER_SUN, PEARL, TURTLE};
 use atoll_tide::{Frame, GLOW, How, Ink, Rng, Sprite, ease::wave, ink::*};
 
 // Continue the edges in the widest viewports. Copy the uninterrupted center
@@ -150,7 +150,12 @@ fn kelp(frame: &mut Frame, x: i32, y: i32, h: i32, t: f32, inks: [Ink; 3]) {
 
 pub(super) fn turtle(frame: &mut Frame, v: &View) {
     // One long traverse, with a slow recovery and a quick downstroke.
-    let x = (v.w + 27.0 - (v.w + 54.0) * ((v.at - 0.09) / 0.67).clamp(0.0, 1.0)) as i32;
+    let travel = if v.tall {
+        (v.at - 0.123) / 0.341
+    } else {
+        (v.at - 0.09) / 0.67
+    };
+    let x = (v.w + 27.0 - (v.w + 54.0) * travel.clamp(0.0, 1.0)) as i32;
     let bed = v.pearl.y as i32;
     let y = bed - 41 + (wave(v.t, 5.7) * 3.0 + wave(v.at, 0.5) * 5.0) as i32;
     let y = if v.size.y < 105.0 {
@@ -160,7 +165,31 @@ pub(super) fn turtle(frame: &mut Frame, v: &View) {
     };
     let fin = [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4, 3, 2, 1];
     let pose = fin[(v.t * 7.0) as usize % fin.len()];
-    frame.draw(TURTLE.at(pose), x, y);
+    let sprite = TURTLE.at(pose);
+    if (!v.tall && x < (v.w * 0.39) as i32) || v.size.y < 105.0 {
+        // The turtle dives behind the far ledges as it leaves the light.
+        let mut blue = [BLUE_9; 256];
+        for ink in [GOLD_2, GOLD_3, WOOD_8, ORANGE_3] {
+            blue[ink as usize] = BLUE_17;
+        }
+        for ink in [LEAF_6, LEAF_7, ORANGE_2] {
+            blue[ink as usize] = SKY_4;
+        }
+        for ink in [RED_4, RED_5, RED_6, RED_7] {
+            blue[ink as usize] = BLUE_13;
+        }
+        frame.draw_with(
+            sprite,
+            x,
+            y,
+            &How {
+                swap: Some(&blue),
+                ..How::default()
+            },
+        );
+    } else {
+        frame.draw(sprite, x, y);
+    }
 }
 
 fn wildlife(frame: &mut Frame, v: &View) {
@@ -243,10 +272,26 @@ pub(super) fn machines(frame: &mut Frame, v: &View, pulse: f32) {
     }
 }
 
+// The rock stays fixed. Only the free ends of the branches move.
+fn sway(frame: &mut Frame, sprite: &Sprite, x: i32, y: i32, tip: i32, t: f32) {
+    let left = x - sprite.w() / 2;
+    let top = y + 1 - sprite.h();
+    let w = sprite.w() as usize;
+    for (j, row) in sprite.pixels().chunks_exact(w).enumerate() {
+        let f = (1.0 - j as f32 / tip as f32).max(0.0);
+        let shift = (wave(t + f * 0.65, 4.7) * f * 2.7).round() as i32;
+        for (u, &ink) in row.iter().enumerate() {
+            if ink != 0 {
+                frame.set(left + u as i32 + shift, top + j as i32, ink);
+            }
+        }
+    }
+}
+
 pub(super) fn foreground(frame: &mut Frame, v: &View) {
     let base = (v.pearl.y + 29.0 + v.compare * 17.0).round() as i32;
     let w = frame.w();
-    let retreat = if v.tall { 39 } else { 0 };
+    let retreat = if v.tall { 34 } else { 0 };
     let dx = (v.compare * if v.tall { 46.0 } else { 31.0 }) as i32;
     let left = 41 - retreat - dx;
     let right = w - 46 + retreat + dx;
@@ -272,7 +317,7 @@ pub(super) fn foreground(frame: &mut Frame, v: &View) {
         };
         frame.draw_with(&GARDEN, left + 52, base - 12, &how);
         frame.draw_with(&GARDEN, right - 35, base - 11, &How { flip: true, ..how });
-        frame.draw(&GARDEN, left - 13, base - 33);
+        sway(frame, &GARDEN, left - 5, base - 23, 24, v.t);
         frame.draw_with(
             &GARDEN,
             right + 28,
@@ -292,25 +337,16 @@ pub(super) fn foreground(frame: &mut Frame, v: &View) {
         v.t,
         [BLUE_8, SKY_3, SKY_5],
     );
-    frame.draw(&GARDEN, left, base);
-    if !v.tall {
-        frame.draw(&GARDEN, left + 37, base + 30);
-        frame.draw_with(
-            &GARDEN,
-            right - 35,
-            base + 42,
-            &How {
-                flip: true,
-                ..How::default()
-            },
-        );
+    if v.tall {
+        sway(frame, &GARDEN, left + 5, base - 13, 24, v.t);
     }
-    frame.draw(&ANCHOR, right, base);
+    sway(frame, &FAN, left + 12, base + 4, 26, v.t + 1.3);
+    sway(frame, &ANCHOR, right, base, 19, v.t + 2.7);
     kelp(
         frame,
-        left + 26,
+        left + 41,
         base + 3,
-        28,
+        22,
         v.t,
         [INDIGO_3, SKY_2, TEAL_1],
     );
