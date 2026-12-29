@@ -145,6 +145,7 @@ fn Line(
     };
     // A hit must be visible, wherever it stands in the message.
     let found = !query.is_empty() && message.contains(&query);
+    let plain = plain || (entry.skip > 0 && !query.is_empty() && !found);
     let long = long(message).filter(|_| !plain && !found);
     rsx! {
         button { r#type:"button", class:"server-log-line", id:"server-log-line-{record.id}",
@@ -530,6 +531,9 @@ mod tests {
         assert!(whole.contains("Show less") && whole.matches("data-long=\"wide\"").count() == 1);
         interact(&mut dom, "server-log-more-4", None);
         // A search must show its hit, also behind the cut.
+        interact(&mut dom, "server-log-find", Some("server::tick"));
+        let target = dioxus::ssr::render(&dom);
+        assert!(target.contains("1 of 1") && target.contains("<mark>server::tick</mark>"));
         interact(&mut dom, "server-log-find", Some("settings="));
         assert!(!dioxus::ssr::render(&dom).contains("data-long"));
         interact(&mut dom, "server-log-find", Some(""));
