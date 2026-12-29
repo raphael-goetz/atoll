@@ -22,19 +22,7 @@ use web_sys::{
 
 type Result<T> = std::result::Result<T, JsValue>;
 
-// The sound implementation lands independently of the browser and the scenes.
-mod audio {
-    #[derive(Default)]
-    pub(super) struct Audio;
-    impl Audio {
-        pub(super) fn set_enabled(&mut self, _: bool) -> bool {
-            false
-        }
-        pub(super) fn set_visible(&mut self, _: bool) {}
-        pub(super) fn scene(&mut self, _: &str) {}
-        pub(super) fn play(&mut self, _: crate::Sound) {}
-    }
-}
+mod audio;
 
 /// Start the decorative layer after the deferred module has loaded.
 #[wasm_bindgen(start)]
@@ -203,7 +191,6 @@ struct Player {
     spring: Spring,
     cadence: Cadence,
     last: Option<f64>,
-    elapsed: f64,
     cost: f64,
 }
 
@@ -220,7 +207,6 @@ impl Player {
             spring: Spring::default(),
             cadence: Cadence::default(),
             last: None,
-            elapsed: 0.0,
             cost: 0.0,
         }
     }
@@ -237,7 +223,6 @@ impl Player {
             .replace(now)
             .map_or(0.0, |t| ((now - t) / 1000.0).max(0.0));
         let dt = if animate { delta.min(0.05) as f32 } else { 0.0 };
-        self.elapsed += f64::from(dt);
         let y = host.window.scroll_y()?;
         let resize = std::mem::take(&mut self.resize);
         if resize {
