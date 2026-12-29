@@ -9,10 +9,10 @@ fn joint((x, y): Point) -> Point {
 
 impl Actor<'_> {
     pub(super) fn big(&mut self) {
-        let map = self.who.swap();
         if self.act == Act::Swim {
-            return self.big_swim(&map);
+            return self.big_swim();
         }
+        let map = self.who.swap();
         let p = self.pose();
         let w = self.who;
         let c = w.shirt;
