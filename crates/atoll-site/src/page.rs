@@ -25,7 +25,6 @@ pub(crate) const HEADLINE_FONT: &str = "fonts/jersey10/jersey10.woff2";
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
     Home,
-    Preview,
     Press,
     Numbers,
     Imprint,
@@ -38,7 +37,6 @@ impl Page {
     pub(crate) fn file(self) -> &'static str {
         match self {
             Self::Home => "index.html",
-            Self::Preview => "preview.html",
             Self::Press => "press.html",
             Self::Numbers => "numbers.html",
             Self::Imprint => "imprint.html",
@@ -56,7 +54,7 @@ impl Page {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Home | Self::Preview => "Atoll · Make Minecraft networks affordable again",
+            Self::Home => "Atoll · Make Minecraft networks affordable again",
             Self::Press => "Atoll press kit",
             Self::Numbers => "Atoll · How we measured",
             Self::Imprint => "Atoll · Imprint · Impressum",
@@ -82,7 +80,7 @@ impl Page {
             Self::Privacy => {
                 "How this site handles your information and how to reach its operator."
             }
-            _ => INTRO,
+            Self::Home => INTRO,
         }
     }
 
@@ -102,14 +100,8 @@ pub(crate) fn render(
         (Page::Missing, Some(config)) => config.site_path()?,
         _ => String::new(),
     };
-    let content = match (page, publish) {
-        (Page::Preview, _) => rsx! {
-            main { class: "preview",
-                img { src: "network.svg", alt: "", aria_hidden: "true" }
-                div { Brand {} Headline {} }
-            }
-        },
-        (Page::Home, _) => home::home(publish, single),
+    let content = match page {
+        Page::Home => home::home(publish, single),
         _ => {
             let main = match (page, publish) {
                 (Page::Press, _) => press::press(publish),
@@ -183,9 +175,7 @@ pub(crate) fn document(
     let compact = inline.is_some() || head.file == Page::Missing.file();
     let body = dioxus::ssr::render_element(rsx! {
         {content}
-        if head.file != Page::Preview.file() {
-            {footer(publish, compact, home, head.prefix)}
-        }
+        {footer(publish, compact, home, head.prefix)}
     });
     // Keep constant component styles in the sheet for a strict style-src.
     let mut body = body

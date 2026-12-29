@@ -174,8 +174,6 @@ pub(crate) fn build(
         if config.imprint.is_some() {
             pages.push(Page::Imprint);
         }
-    } else {
-        pages.push(Page::Preview);
     }
     for &page in &pages {
         files.insert(

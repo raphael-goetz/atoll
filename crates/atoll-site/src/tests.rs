@@ -151,22 +151,14 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert_eq!(home.matches("data-variant=\"game\"").count(), 1);
     assert!(home.contains("<header") && home.contains("<nav") && home.contains("<footer"));
     assert!(home.contains("cargo run --locked -p atoll -- up --friends"));
-    for file in [
-        "index.html",
-        "preview.html",
-        "press.html",
-        "numbers.html",
-        "licenses.html",
-    ] {
+    for file in ["index.html", "press.html", "numbers.html", "licenses.html"] {
         let html = fs::read_to_string(path.join(file))?;
         check_document(&html);
         assert!(html.contains("name=\"robots\" content=\"noindex\""));
         assert!(!html.contains("rel=\"canonical\"") && !html.contains("property=\"og:image\""));
         assert!(html.contains("rel=\"preload\"") && html.contains(page::HEADLINE_FONT));
         assert!(!html.contains(" style="));
-        if file != "preview.html" {
-            assert!(html.contains(page::LEGAL) && html.contains("Preview. Not published."));
-        }
+        assert!(html.contains(page::LEGAL) && html.contains("Preview. Not published."));
         for url in attributes(&html, "href=\"")
             .filter(|url| ![PUMPKIN, page::REPOSITORY].contains(url))
             .chain(attributes(&html, "srcset=\""))
@@ -546,7 +538,6 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
     let config = configure(tmp.path(), COMPLETE)?;
     export::publish(root(), &source, &target)?;
     let dir = target.join("publish");
-    assert!(!dir.join("preview.html").exists());
     let bytes = fs::read(target.join("atoll-site.zip"))?;
     let mut zip = zip::ZipArchive::new(Cursor::new(&bytes))?;
     let files = export::build(root(), Some(&config), Vec::new())?;
