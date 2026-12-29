@@ -1,8 +1,8 @@
-//! Staff account names require installation-wide access. Keep the network
-//! client for every moderation action, including assignment.
+//! Installation readers can see the full roster. Pickers use only eligible
+//! display names from the network client that will perform the action.
 use atoll_client::Client;
 use atoll_types::ApiError;
-use atoll_ui::{Choice, Select, TextField};
+use atoll_ui::{Choice, Select};
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
@@ -129,29 +129,56 @@ fn use_list() -> Resource<Vec<Account>> {
     })
 }
 
+/// A choice in a scoped action. No sign-in name or other account data.
+#[derive(Clone, PartialEq, Deserialize)]
+pub(crate) struct Recipient {
+    pub id: String,
+    pub display_name: String,
+}
+
+pub(super) fn recipient_name(people: &[Recipient], id: &str) -> String {
+    people
+        .iter()
+        .find(|p| p.id == id)
+        .map_or_else(|| "Staff member".into(), |p| p.display_name.clone())
+}
+
+pub(super) async fn recipients(
+    client: &Client,
+    operation: &str,
+) -> Result<Vec<Recipient>, ApiError> {
+    let mut list = crate::control::list::<Recipient>(client, operation, json!({})).await?;
+    list.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+    for group in list.chunk_by_mut(|a, b| a.display_name == b.display_name) {
+        if group.len() > 1 {
+            for person in group {
+                // Distinguish equal names in the picker and in the review
+                // without ever substituting a private sign-in name.
+                let suffix = person
+                    .id
+                    .get(person.id.len().saturating_sub(6)..)
+                    .unwrap_or_default();
+                person.display_name.push_str(" · ");
+                person.display_name.push_str(suffix);
+            }
+        }
+    }
+    Ok(list)
+}
+
 #[component]
-pub(crate) fn AccountField(
+pub(super) fn AccountField(
     id: String,
     value: String,
-    accounts: Vec<Account>,
+    accounts: Vec<Recipient>,
     disabled: bool,
     on_edit: EventHandler<String>,
 ) -> Element {
     let mut choices = vec![Choice::new("", "Choose a staff member")];
-    choices.extend(
-        accounts
-            .iter()
-            .filter(|a| a.state == "active" || a.id == value)
-            .map(|a| Choice::new(a.id.clone(), a.label())),
-    );
-    if choices.len() > 1 {
-        return rsx! { Select { id, label: "Staff member", value, disabled, options: choices, on_select: on_edit } };
+    for person in accounts {
+        choices.push(Choice::new(person.id, person.display_name));
     }
     rsx! {
-        details {
-            summary { "Technical details" }
-            TextField { id, label: "Staff account ID", value, disabled, on_edit,
-                hint: "Account names are unavailable. Ask an administrator for the account ID." }
-        }
+        Select { id, label: "Staff member", value, disabled, options: choices, on_select: on_edit }
     }
 }

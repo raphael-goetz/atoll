@@ -100,11 +100,15 @@ async fn serve(store: &Store) -> (Served, Pipeline) {
 
 impl Served {
     async fn staff(&self, handle: &str, role: &str) -> Client {
+        self.named_staff(handle, handle, role).await
+    }
+
+    async fn named_staff(&self, handle: &str, display_name: &str, role: &str) -> Client {
         let password = OperationId::generate().to_string();
         let account = change(
             &self.owner,
             "account.create",
-            json!({"handle":handle,"display_name":handle,"password":password}),
+            json!({"handle":handle,"display_name":display_name,"password":password}),
         )
         .await;
         change(
@@ -216,6 +220,101 @@ async fn inbox_fixture(store: &Store) -> (Served, PlayerRef) {
     )
     .await;
     (host, reference)
+}
+
+#[tokio::test]
+async fn handover_and_limits_offer_the_right_people_by_name() {
+    use crate::route_tests::{interact, settle};
+    use dioxus_history::{History, MemoryHistory};
+    use std::rc::Rc;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (host, _) = inbox_fixture(&store).await;
+    let network = host.network;
+    let moderator = host
+        .named_staff("reviewer", "Harbor watch", "moderator")
+        .await;
+    host.named_staff("answerer", "Harbor desk", "supporter")
+        .await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/support?network={network}"
+    )));
+    let mut dom = VirtualDom::new(crate::App)
+        .with_root_context(history)
+        .with_root_context(moderator);
+    dom.rebuild_in_place();
+    let inbox = settle(&mut dom, "the conversation", |html| {
+        html.contains("open-tkt_") && html.contains("My boat is gone")
+    })
+    .await;
+    let ticket = inbox
+        .split("id=\"")
+        .find_map(|s| {
+            let (id, _) = s.split_once('"')?;
+            id.starts_with("open-tkt_").then_some(id)
+        })
+        .unwrap();
+    interact(&mut dom, ticket, None);
+    settle(&mut dom, "conversation actions", |s| {
+        s.contains("support-actions-trigger")
+    })
+    .await;
+    interact(&mut dom, "support-actions-trigger", None);
+    let menu = settle(&mut dom, "handover", |s| {
+        s.contains("aria-label=\"Hand over\"")
+    })
+    .await;
+    let handover = menu
+        .split("<button ")
+        .filter_map(|s| s.split_once('>'))
+        .find(|(attrs, _)| attrs.contains("aria-label=\"Hand over\""))
+        .and_then(|(attrs, _)| attrs.split_once("id=\"")?.1.split_once('"'))
+        .unwrap()
+        .0;
+    interact(&mut dom, handover, None);
+    let form = settle(&mut dom, "a colleague who can reply", |s| {
+        s.contains("support-assignee") && s.contains("Harbor desk")
+    })
+    .await;
+    assert!(!form.contains("answerer") && !form.contains("Staff account ID"));
+    let choice = form
+        .split_once("id=\"support-assignee\"")
+        .unwrap()
+        .1
+        .split("<option ")
+        .find(|s| s.contains(">Harbor desk</option>"))
+        .unwrap();
+    let value = choice
+        .split_once("value=\"")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    interact(&mut dom, "support-assignee", Some(value));
+    interact(&mut dom, "support-review-handover", None);
+    settle(&mut dom, "the name in the review", |s| {
+        s.contains("Pass the conversation to Harbor desk.")
+    })
+    .await;
+    drop(dom);
+    let settings = render(
+        &host.owner,
+        &format!("/settings/team?network={network}"),
+        "staff-account",
+    )
+    .await;
+    let picker = settings
+        .split_once("id=\"staff-account\"")
+        .unwrap()
+        .1
+        .split_once("</select>")
+        .unwrap()
+        .0;
+    assert!(picker.contains("Harbor watch"));
+    assert!(!picker.contains("reviewer") && !picker.contains("Harbor desk"));
+    host.server.abort();
 }
 
 #[tokio::test]

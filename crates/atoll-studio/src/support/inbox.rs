@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use super::{
     Workload,
-    accounts::{self, Account, AccountField, use_accounts},
+    accounts::{self, Account, AccountField, Recipient, use_accounts},
     timeline,
 };
 use atoll_client::Client;
@@ -629,7 +629,6 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
     let mut problem = use_signal(|| None::<String>);
     let mut asking = use_signal(|| None::<Ticket>);
     let mut review = use_signal(|| None::<(Proposal, String)>);
-    let mut assignee = use_signal(String::new);
     let mut loading = use_signal(|| false);
     let mut draft = use_signal(String::new);
     let mut sending = use_signal(|| false);
@@ -687,7 +686,6 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
             };
             problem.set(None);
             if action == "assign" {
-                assignee.set(String::new());
                 asking.set(Some(ticket.clone()));
                 return;
             }
@@ -813,32 +811,64 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
             }
         }
         if let Some(original) = asking() {
-            Modal { id: "support-confirm", title: "Hand over the conversation", kind: ModalKind::Form,
+            Handover {
                 on_dismiss: move |_| asking.set(None),
-                actions: rsx! {
-                    Button { label: "Review handover", variant: ButtonVariant::Primary, disabled: assignee().trim().is_empty(),
-                        on_press: {
-                            let accounts = accounts.clone();
-                            move |_| {
-                                let mut scope = session.scope();
-                                scope.target.clone_from(&player);
-                                let next = accounts::name(&accounts,assignee().trim());
-                                let proposal = Proposal { title:"Hand over".into(), operation:"support.assign",
-                                    input:input(&original,"assign",&assignee()), scope, destructive:false };
-                                asking.set(None);
-                                review.set(Some((proposal,format!("Pass the conversation to {next}."))));
-                            }
-                        } }
-                },
-                AccountField { id: "support-assignee", value: assignee(), accounts, disabled: busy(),
-                    on_edit: move |text| assignee.set(text) }
-                p { "Choose someone who can answer support conversations in this network." }
+                on_review: move |person: Recipient| {
+                    let mut scope = session.scope();
+                    scope.target.clone_from(&player);
+                    let proposal = Proposal { title:"Hand over".into(), operation:"support.assign",
+                        input:input(&original,"assign",&person.id), scope, destructive:false };
+                    asking.set(None);
+                    review.set(Some((proposal,format!("Pass the conversation to {}.", person.display_name))));
+                }
             }
         }
         if let Some((proposal, explanation)) = review() {
             crate::staff::Change { proposal, explanation,
                 on_applied: move |_| changes += 1,
                 on_close: move |_| { review.set(None); thread.restart(); } }
+        }
+    }
+}
+
+#[component]
+fn Handover(on_dismiss: EventHandler<()>, on_review: EventHandler<Recipient>) -> Element {
+    let session = use_context::<Session>();
+    let mut people = use_resource(move || async move {
+        accounts::recipients(&(session.client)(), "support.responders").await
+    });
+    let mut assignee = use_signal(String::new);
+    let result = people.read();
+    let selected = result
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .and_then(|list| list.iter().find(|p| p.id == assignee()))
+        .cloned();
+    rsx! {
+        Modal { id: "support-confirm", title: "Hand over the conversation", kind: ModalKind::Form,
+            on_dismiss,
+            actions: rsx! {
+                Button { id: "support-review-handover", label: "Review handover", variant: ButtonVariant::Primary, disabled: selected.is_none(),
+                    on_press: move |_| {
+                        if let Some(person) = selected.clone() {
+                            on_review.call(person);
+                        }
+                    } }
+            },
+            match &*result {
+                None => rsx! { Spinner { label: "Finding staff who can reply…" } },
+                Some(Err(_)) => rsx! {
+                    p { role:"alert", "Couldn’t load staff who can reply." }
+                    Button { label:"Try again", on_press:move |_| people.restart() }
+                },
+                Some(Ok(list)) if list.is_empty() => rsx! {
+                    p { "Nobody else can answer conversations in this network." }
+                },
+                Some(Ok(list)) => rsx! {
+                    AccountField { id: "support-assignee", value: assignee(), accounts:list.clone(), disabled:false,
+                        on_edit: move |text| assignee.set(text) }
+                },
+            }
         }
     }
 }

@@ -4,7 +4,7 @@
 //! grant) also edit and remove entries here. The editor sets network-wide
 //! scope; narrower scopes stay available through `moderation.staff.set`.
 
-use super::accounts::{Account, AccountField, name, use_accounts};
+use super::accounts::{AccountField, Recipient, recipient_name, recipients};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Checkbox, EmptyKind, EmptyState, Spinner, Tag,
     TagTone, TextField, TextKind,
@@ -147,7 +147,7 @@ pub(crate) fn draft_of(entry: &Entry) -> Draft {
 pub(crate) fn input(draft: &Draft, directory: &Directory) -> Result<Value, &'static str> {
     let account = draft.account.trim();
     if !account.starts_with("acc_") {
-        return Err("Enter the staff account ID (it starts with acc_).");
+        return Err("Choose a moderator.");
     }
     let max_duration_secs = match draft.kept_secs {
         Some(secs) => secs,
@@ -196,16 +196,24 @@ pub(crate) fn StaffDirectory() -> Element {
 #[component]
 fn DirectoryEditor() -> Element {
     let session = use_context::<Session>();
-    let accounts = use_accounts();
     let manage = session.catalog.read().iter().any(|op| op.name == SET);
     let client = session.client;
-    let mut data =
-        use_resource(move || async move { read::<Directory>(&client(), LIST, &json!({})).await });
+    let mut data = use_resource(move || async move {
+        let client = client();
+        let directory = read::<Directory>(&client, LIST, &json!({})).await?;
+        let accounts = recipients(&client, "moderation.staff.candidates").await?;
+        Ok::<_, atoll_types::ApiError>((directory, accounts))
+    });
     let mut change = use_signal(|| None::<Proposal>);
-    let labels = accounts.clone();
+    let view = data.read();
+    let labels = view
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .map(|(_, people)| people.clone())
+        .unwrap_or_default();
     let mut propose = move |remove: bool, account: String, input: Value| {
         let mut scope = session.scope();
-        scope.target = name(&labels, &account);
+        scope.target = recipient_name(&labels, &account);
         change.set(Some(Proposal {
             title: if remove {
                 "Remove staff entry".into()
@@ -219,7 +227,6 @@ fn DirectoryEditor() -> Element {
         }));
     };
     let mut save_entry = propose.clone();
-    let view = data.read();
     rsx! {
         match &*view {
             None => rsx! { Spinner { label: "Reading the staff directory…" } },
@@ -227,8 +234,8 @@ fn DirectoryEditor() -> Element {
                 Alert { title: "Staff directory unavailable", tone: AlertTone::Warning, body: failure(e) }
                 Button { label: "Try again", on_press: move |_| data.restart() }
             },
-            Some(Ok(directory)) => rsx! {
-                Panel { directory: directory.clone(), accounts, manage, busy: change().is_some(),
+            Some(Ok((directory, accounts))) => rsx! {
+                Panel { directory: directory.clone(), accounts:accounts.clone(), manage, busy: change().is_some(),
                     on_set: move |input: Value| {
                         let account = input["account_id"].as_str().unwrap_or_default().to_owned();
                         save_entry(false, account, input);
@@ -254,7 +261,7 @@ fn DirectoryEditor() -> Element {
 #[component]
 pub(crate) fn Panel(
     directory: Directory,
-    #[props(default)] accounts: Vec<Account>,
+    #[props(default)] accounts: Vec<Recipient>,
     manage: bool,
     busy: bool,
     on_set: EventHandler<Value>,
@@ -263,8 +270,13 @@ pub(crate) fn Panel(
     let mut draft = use_signal(Draft::default);
     let mut invalid = use_signal(|| None::<&'static str>);
     let snapshot = directory.clone();
+    let eligible = accounts.iter().any(|a| a.id == draft.read().account);
     let save = move |event: FormEvent| {
         event.prevent_default();
+        if !eligible {
+            invalid.set(Some("Choose a moderator."));
+            return;
+        }
         match input(&draft(), &snapshot) {
             Ok(value) => {
                 invalid.set(None);
@@ -297,7 +309,7 @@ pub(crate) fn Panel(
                     ul { class: "ui-stack", aria_label: "Staff entries",
                         for entry in directory.entries.iter() {
                             li { class: "ui-row", key: "{entry.account}",
-                                strong { "{name(&accounts, &entry.account)}" }
+                                strong { "{recipient_name(&accounts, &entry.account)}" }
                                 details { summary { "Technical details" }
                                     p { "Rank {entry.limits.rank}" }
                                     atoll_ui::page::CopyField { label: "Account ID", value: entry.account.clone(), compact: true }
@@ -307,7 +319,7 @@ pub(crate) fn Panel(
                                     span { class: "ui-caption", "{entry.characters.len()} bound characters" }
                                 }
                                 if manage {
-                                    if entry.limits.scopes.iter().all(|s| s == "network") {
+                                    if accounts.iter().any(|a| a.id == entry.account) && entry.limits.scopes.iter().all(|s| s == "network") {
                                         Button { label: "Edit", disabled: busy, variant: ButtonVariant::Secondary,
                                             on_press: {
                                                 let entry = entry.clone();
@@ -324,7 +336,9 @@ pub(crate) fn Panel(
                         }
                     }
                 }
-                if manage {
+                if manage && accounts.is_empty() {
+                    p { "No other moderator has access to this network." }
+                } else if manage {
                     form { class: "ui-stack", aria_label: "Set a staff entry",
                         onsubmit: save,
                         h3 { "Set an entry" }
@@ -345,7 +359,7 @@ pub(crate) fn Panel(
                         if let Some(message) = invalid() {
                             p { class: "ui-caption", role: "alert", "{message}" }
                         }
-                        Button { label: "Review entry", submit: true, disabled: busy }
+                        Button { label: "Review entry", submit: true, disabled: busy || !eligible }
                         p { class: "ui-caption",
                             "Nobody changes their own entry or grants more than they hold, except address ranges, which nobody has by default. You review the change before it applies."
                         }
@@ -363,7 +377,11 @@ mod tests {
 
     #[component]
     fn Fixture(directory: Directory, manage: bool) -> Element {
-        rsx! { Panel { directory, manage, busy: false, on_set: |_| {}, on_remove: |_| {} } }
+        let accounts = vec![Recipient {
+            id: "acc_01TEST".into(),
+            display_name: "Watch".into(),
+        }];
+        rsx! { Panel { directory, accounts, manage, busy: false, on_set: |_| {}, on_remove: |_| {} } }
     }
 
     fn directory() -> Directory {
@@ -393,6 +411,7 @@ mod tests {
         assert!(html.contains("Up to 30 days · all kinds"));
         assert!(html.contains("no limit"));
         assert!(html.contains("Set an entry"));
+        assert!(html.contains("Watch") && !html.contains("Staff account ID"));
         assert!(!html.contains("staff-rank") && !html.contains("Rank (1 to 999)"));
         assert!(html.contains("Technical details") && html.contains("Rank 5"));
         assert!(html.contains("Remove"));
