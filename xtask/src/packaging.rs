@@ -514,7 +514,12 @@ fn release_workflow_publishes_only_for_version_tags() -> Result<()> {
         "only publish may write"
     );
     for (name, job) in release["jobs"].as_hash().context("jobs")? {
-        if name.as_str() != Some("publish") {
+        if name.as_str() == Some("plan") {
+            ensure!(
+                job["permissions"].as_hash().is_some_and(|p| p.is_empty()),
+                "selecting targets needs no token permissions"
+            );
+        } else if name.as_str() != Some("publish") {
             ensure!(
                 job["permissions"].is_badvalue(),
                 "{name:?} must keep the read-only token"
@@ -532,9 +537,16 @@ fn release_workflow_publishes_only_for_version_tags() -> Result<()> {
         run_steps(&docs["jobs"]["book"]).contains("cargo xtask docs"),
         "docs job"
     );
-    for workflow in [&release, &docs] {
+    Ok(())
+}
+
+#[test]
+fn workflows_pin_actions_and_keep_pull_requests_read_only() -> Result<()> {
+    for file in ["ci", "docs", "bench", "release"] {
+        let path = format!(".github/workflows/{file}.yml");
+        let workflow = yaml(&path)?;
         let mut uses = Vec::new();
-        pinned_actions(workflow, &mut uses);
+        pinned_actions(&workflow, &mut uses);
         ensure!(!uses.is_empty(), "no actions found");
         for reference in uses {
             let (_, sha) = reference.split_once('@').context("unversioned action")?;
@@ -542,6 +554,47 @@ fn release_workflow_publishes_only_for_version_tags() -> Result<()> {
                 sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
                 "{reference} is not pinned to a commit"
             );
+        }
+        ensure!(
+            workflow["on"]["pull_request_target"].is_badvalue(),
+            "{file}: do not run pull request code in a privileged context"
+        );
+        let pull_requests = matches!(file, "ci" | "docs");
+        ensure!(
+            workflow["on"]["pull_request"].is_badvalue() != pull_requests,
+            "{file}: only CI and Docs should run on pull requests"
+        );
+        if !pull_requests {
+            continue;
+        }
+        let permissions = &workflow["permissions"];
+        ensure!(
+            keys(permissions) == BTreeSet::from(["contents".to_owned()])
+                && permissions["contents"].as_str() == Some("read"),
+            "{file}: pull requests need only read access to contents"
+        );
+        let text = read(&path)?.to_ascii_lowercase();
+        for forbidden in ["secrets.", "secrets[", "github.token"] {
+            ensure!(!text.contains(forbidden), "{file}: remove {forbidden}");
+        }
+        for (_, job) in workflow["jobs"].as_hash().context("missing jobs")? {
+            ensure!(
+                job["permissions"].is_badvalue()
+                    && job["runs-on"].as_str() == Some("ubuntu-latest")
+                    && job["environment"].is_badvalue(),
+                "{file}: use hosted runners without environments or permission overrides"
+            );
+            for step in job["steps"].as_vec().context("missing steps")? {
+                if step["uses"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("actions/checkout@"))
+                {
+                    ensure!(
+                        step["with"]["persist-credentials"].as_bool() == Some(false),
+                        "{file}: checkout must not leave credentials behind"
+                    );
+                }
+            }
         }
     }
     Ok(())

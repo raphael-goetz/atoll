@@ -18,12 +18,22 @@ An engine change touches the root `Cargo.toml` or `Cargo.lock`, anything under
 Markdown is excluded here too. A test in `xtask` fails when a crate is left out
 that the job builds.
 
-The merge checks on the developer laptop compile three slow test programs
-without running them: `-p atoll --test up`, `-p atoll-testkit --test all` and
-the network tests of `atoll-build`. They run only in the Engine job. The test
-that compares the pages of Studio with those the host serves
-(`-p atoll --test studio`)
-is in this job too, so a change to Studio alone needs a local run of it.
+The Engine job runs the network tests of `atoll-build`, `atoll-testkit`
+and `atoll`. It also compares Studio's pages with those the host serves.
+For a Studio-only change, run `cargo test -p atoll --test studio` locally
+because the path filter skips Engine.
+
+## Pull requests from forks
+
+Only CI and Docs run on `pull_request`. Both use GitHub-hosted runners,
+read-only access to repository contents and no repository secrets.
+Checkouts disable credential persistence. Only `main` saves the shared caches.
+Treat a book built from a pull request as unreviewed content. Neither workflow
+publishes artifacts to a site or release.
+
+Keep actions pinned to full commit hashes. Review workflow changes before
+approving a run from a fork. The [workflow tests](../../xtask/src/packaging.rs)
+check the pins and the permissions used by pull requests.
 
 ## Rust version
 
@@ -34,10 +44,9 @@ every `dtolnay/rust-toolchain` step. The variable takes precedence over
 `rust-toolchain.toml`, so rustup does not read that file in CI and each step
 also lists the components and targets. Keep those lists in line with the file.
 
-The version is fixed because the merge checks on a developer machine and CI
-must agree, and a new stable release brings new lints. Raise it in one change:
-the version in all three workflow files, plus the fixes for what the newer
-Clippy reports. Local work follows `rust-toolchain.toml`, which selects
+New stable releases bring new lints. Update all three workflow files and
+fix the new Clippy findings in one change. Local work follows
+`rust-toolchain.toml`, which selects
 stable, so `rustc --version` can differ from the CI version.
 
 [bench.yml](../../.github/workflows/bench.yml) is started by hand and has no
@@ -74,18 +83,18 @@ cargo deny --locked --all-features --manifest-path crates/atoll-client/Cargo.tom
 cargo deny --locked --all-features --manifest-path crates/atoll-game-sdk/Cargo.toml --config deny-permissive.toml check licenses
 
 cargo clippy --locked --workspace \
-  --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server \
+  --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server --exclude atoll-build \
   --exclude atoll-testkit --exclude atoll-proxy --exclude atoll \
   --all-targets -- -D warnings
-cargo test --locked --workspace \
-  --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server \
+cargo test --locked --no-fail-fast --workspace \
+  --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server --exclude atoll-build \
   --exclude atoll-testkit --exclude atoll-proxy --exclude atoll
 cargo build --locked --target wasm32-unknown-unknown \
   -p atoll-types -p atoll-client -p atoll-content -p atoll-model \
   -p atoll-mapview -p atoll-ui -p atoll-studio
 cargo check --locked --target wasm32-wasip2 -p atoll-game-sdk
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace \
-  --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server \
+  --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server --exclude atoll-build \
   --exclude atoll-testkit --exclude atoll-proxy --exclude atoll --no-deps
 ```
 
@@ -93,14 +102,14 @@ RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace \
 
 ```sh
 cargo clippy --locked \
-  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy -p atoll \
+  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll \
   --all-targets -- -D warnings
 cargo build --locked \
-  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy -p atoll
-cargo test --locked \
-  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy -p atoll
+  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll
+cargo test --locked --no-fail-fast \
+  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll
 RUSTDOCFLAGS="-D warnings" cargo doc --locked \
-  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy -p atoll \
+  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll \
   --no-deps
 ```
 
@@ -199,15 +208,15 @@ before publishing.
 
 ## Release and docs workflows
 
-- [Release](../../.github/workflows/release.yml) publishes only for a
-  pushed version tag such as `v0.1.0`. It checks that the tag matches the
+- [Release](../../.github/workflows/release.yml) creates a draft only for a
+  version tag such as `v0.1.0`. It checks that the tag matches the
   workspace version, runs `cargo xtask dist` natively on Linux x86_64 and
   aarch64 (Ubuntu 22.04, glibc 2.35 at most) and macOS aarch64 and x86_64,
   verifies each archive and attaches the archives, the source archive and
-  `SHA256SUMS` to a draft release. Only the publish job can write to the
-  repository.
-- Every run verifies what it builds: the archive and source checksums, the
-  member list and `--version` of both binaries. On Linux it also installs the
+  `SHA256SUMS` to a draft release. Planning needs no token permissions.
+  Builds have read access. Only the draft release job can write to the repository.
+- Every run checks the archive and source checksums, license files, clean
+  source revision, member list and `--version` of both binaries. On Linux it also installs the
   archive on the runner as in the
   [installation guide](../guide/installation.md#install-as-a-systemd-service),
   runs `systemd-analyze verify` on the four units (any message about them
@@ -217,8 +226,7 @@ before publishing.
 - A manual run is a dry run. Start it under Actions, Release, "Run workflow",
   or with `gh workflow run release.yml --ref main` (add
   `-f aarch64-unknown-linux-gnu=true` and so on for more targets). Only
-  x86_64 Linux is selected by default, because macOS and Arm runners are
-  billed on private repositories. The archives stay as workflow artifacts and
+  x86_64 Linux is selected by default to limit runner use. The archives stay as workflow artifacts and
   nothing is published. Turning `dry-run` off is accepted only on a version
   tag with all four targets selected.
 - [Docs](../../.github/workflows/docs.yml) runs `cargo xtask docs` on changes
