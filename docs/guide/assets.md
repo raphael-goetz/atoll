@@ -42,8 +42,16 @@ uses. A Blockbench file with embedded textures already carries its pictures.
 
 1. Open **Content** → **New** → **More kinds** → **Sound**.
 2. Enter a name and choose your Ogg Vorbis file under **Sound file**.
-3. Choose **Create sound**. To play it at a location, add a
-   **Sound placement** too. See [Sounds](../development/sounds.md).
+3. Choose **Create sound**. Press **Play recording** to hear the current
+   volume and pitch. Press **Stop** and play again after a change. Preview
+   needs a browser that can decode Ogg Vorbis and caps volume at 100%.
+4. Set the hearing distance in blocks. For subtitles, enter a translation
+   key from the pack. Leave it blank for no subtitle.
+
+Under **More options**, add recordings or link another sound. Give a
+recording a weight of 2 to play it twice as often as one with 1. Open a
+linked sound to preview its own recordings. To play a sound at a location,
+add a **Sound placement** too. See [Sounds](../development/sounds.md).
 
 ## Replace a file
 
