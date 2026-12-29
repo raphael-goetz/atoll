@@ -1209,6 +1209,13 @@ pub fn notes(
     Ok(notes)
 }
 
+fn message_at(tx: &impl ReadTransaction, key: Key, seq: u64) -> Result<Message, ApiError> {
+    let row = tx
+        .get(MESSAGES, &(key, seq))?
+        .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Support transcript damaged"))?;
+    Ok(row.value)
+}
+
 // The messages in `(after, until]`, in order. Empty slots are expired.
 fn range(
     tx: &impl ReadTransaction,
@@ -1218,11 +1225,9 @@ fn range(
 ) -> Result<Vec<(u64, Message)>, ApiError> {
     let mut found = vec![];
     for seq in after + 1..=until {
-        let row = tx
-            .get(MESSAGES, &(key, seq))?
-            .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Support transcript damaged"))?;
-        if !row.value.body.is_empty() {
-            found.push((seq, row.value));
+        let message = message_at(tx, key, seq)?;
+        if !message.body.is_empty() {
+            found.push((seq, message));
         }
     }
     Ok(found)
@@ -1347,10 +1352,9 @@ fn staff_message(
     until: u64,
 ) -> Result<Option<u64>, ApiError> {
     for seq in after + 1..=until {
-        for (_, message) in range(tx, key, seq - 1, seq)? {
-            if message.from != Author::Player {
-                return Ok(Some(seq));
-            }
+        let message = message_at(tx, key, seq)?;
+        if message.from != Author::Player && !message.body.is_empty() {
+            return Ok(Some(seq));
         }
     }
     Ok(None)
@@ -1463,15 +1467,17 @@ pub fn queued(
     limit: usize,
 ) -> Result<Vec<PlayerMessage>, ApiError> {
     let ticket = load(tx, (network, id))?.value;
-    let mut found = shown(range(
-        tx,
-        (network, id),
-        ticket.player_delivered,
-        ticket.last,
-    )?);
-    found.retain(|message| message.staff);
-    found.truncate(limit);
-    Ok(found)
+    let mut found = Vec::new();
+    for seq in ticket.player_delivered + 1..=ticket.last {
+        if found.len() == limit {
+            break;
+        }
+        let message = message_at(tx, (network, id), seq)?;
+        if message.from != Author::Player && !message.body.is_empty() {
+            found.push((seq, message));
+        }
+    }
+    Ok(shown(found))
 }
 
 /// Record that everything up to `seq` was shown to `player`, and `read` it if

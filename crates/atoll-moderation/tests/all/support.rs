@@ -367,6 +367,29 @@ fn only_the_owner_or_a_lead_acts() {
 }
 
 #[test]
+fn the_queue_stops_after_the_requested_replies() -> atoll_store::Result<()> {
+    use atoll_store::{Table, WriteTransaction};
+    let net = Net::new();
+    let owner = staff();
+    let id = net.send(key(), "Question", 0)?.ticket;
+    net.step(id, owner, Step::Claim, 1)?;
+    net.reply(id, owner, key(), "First", 2)?;
+    net.reply(id, owner, key(), "Second", 3)?;
+    let table: Table<((NetworkId, TicketId), u64), ()> = Table::new("support.messages", 1);
+    net.store.write(|tx| {
+        tx.delete(table, &((net.network, id), 3), None)?;
+        Ok(())
+    })?;
+    let read = |limit| {
+        net.store
+            .read(|tx| Ok(support::queued(tx, net.network, id, limit)?))
+    };
+    assert_eq!(read(1)?[0].seq, 2);
+    assert!(read(2).is_err());
+    Ok(())
+}
+
+#[test]
 fn a_long_absence_is_read_in_pages_and_only_what_was_shown_counts() {
     let net = Net::new();
     let owner = staff();
