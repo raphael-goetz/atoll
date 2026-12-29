@@ -1,6 +1,6 @@
 # Atoll requirements
 
-This is the acceptance checklist for the [100-step roadmap](../ROADMAP.md). Start with a domain below or [look up a roadmap step](#roadmap-traceability). The ten files contain **483 requirements** distilled from nine research reports and the platform brief.
+This is the acceptance checklist for the [100-step roadmap](../ROADMAP.md). Start with a domain below or [look up a roadmap step](#roadmap-traceability). The ten files contain **483 requirements** with a priority and a verification check for each.
 
 ## Find a requirement
 
@@ -35,11 +35,11 @@ An ID consists of a two-letter domain prefix, a hyphen and a three-digit number.
 
 **Provisional** marks an unmeasured performance or cost target, or a proposed tuning value. Run the stated check and publish misses as well as successes. Record workload, build, hardware and measurement boundaries before revising a target. Fixed protocol values, test inputs and correctness invariants such as zero duplicate grants have different roles. They do not predict production capacity.
 
-For example, step 52 races requests for two remaining seats under [NW-022](network.md#reservations-and-session-ownership). Step 56 repeats the race across three proxies. The [single-host acceptance run](cloud.md#cl-050-single-host-fixture) measures a complete network, while the [35-process planning fixture](cloud.md#cl-051-planning-fixture) tests a cost calculation.
+For example, step 52 races requests for two remaining seats under [NW-022](network.md#reservations-and-session-ownership). Step 56 repeats the race across three proxies. The [single-host acceptance run](cloud.md#cl-050-single-host-fixture) measures a complete network, while the [six-server planning example](cloud.md#cl-051-planning-fixture) tests a cost calculation.
 
 ## Scope and evidence
 
-[docs/ROADMAP.md](../ROADMAP.md) defines delivery steps. [docs/architecture/crate-map.md](../architecture/crate-map.md) fixes crate boundaries, storage, licensing constraints and build targets. These take precedence over alternative designs in the research. Each Steps cell cites the corresponding rows of that roadmap. Public implementation references beside the tables use `owner/repo/path`. Proposed requirements describe Atoll behavior. They make no claim of equivalent behavior in a reference project.
+[docs/ROADMAP.md](../ROADMAP.md) defines delivery steps. [docs/architecture/crate-map.md](../architecture/crate-map.md) fixes crate boundaries, storage, licensing constraints and build targets. Each Steps cell cites the corresponding rows of that roadmap. Public implementation references beside the tables use `owner/repo/path`. Proposed requirements describe Atoll behavior. They make no claim of equivalent behavior in a reference project.
 
 Shared obligations have one primary home. [Platform](platform.md) covers installation, identity, security, audit and accessibility. [Operations](ai.md) defines the common execution contract for Studio, REST, CLI and MCP. Domain files specify the additional outcomes to test. For instance, [content](content.md#hosting-and-client-readiness) decides when a pack is applied, [routing](network.md#backend-switching-and-fallback) enforces that decision at a switch and [Kraken](cms.md#delivery-and-safe-activation) controls when a release can activate.
 
@@ -53,7 +53,7 @@ Read across a row for all IDs attached to one step. Each link opens the section 
 
 | Step | Roadmap work | Requirement IDs |
 |---:|---|---|
-| 1 | Research and requirements | [PL-040](platform.md#build-licensing-and-release-evidence) |
+| 1 | Requirements by domain | [PL-040](platform.md#build-licensing-and-release-evidence) |
 | 2 | Style guide and design tokens | [PL-028](platform.md#studio-and-accessibility), [PL-030–PL-034](platform.md#studio-and-accessibility) |
 | 3 | Vision, principles, glossary | [CL-051](cloud.md#acceptance-and-affordability), [PL-002](platform.md#one-installation-and-a-free-default), [PL-040](platform.md#build-licensing-and-release-evidence) |
 | 4 | Architecture and ADRs | [KR-001](cms.md#identity-history-and-schemas), [PL-001](platform.md#one-installation-and-a-free-default), [PL-008–PL-010](platform.md#workspace-interfaces-and-storage), [PL-017](platform.md#workspace-interfaces-and-storage), [PL-036–PL-037](platform.md#build-licensing-and-release-evidence), [PL-040](platform.md#build-licensing-and-release-evidence) |

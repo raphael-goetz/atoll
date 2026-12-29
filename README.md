@@ -9,7 +9,7 @@ then open it to friends without writing code.
   <picture><source media="(prefers-reduced-motion: reduce)" srcset="design/banner.png"><img src="design/banner.gif" width="1280" alt="Atoll. Make Minecraft networks affordable again."></picture>
 </p>
 
-**Pre-alpha · Java Edition 26.4.1 only.** No community has run on Atoll yet.
+**Pre-alpha · Java Edition 26.4.1 only.**
 The [load tests](docs/architecture/benchmarks.md#results) used bots on a
 desktop computer. Try a fresh world and keep backups of anything you care about.
 
@@ -54,8 +54,9 @@ Only this computer can connect by default. Before opening the game to
   and [set up encrypted backups](docs/guide/backups.md).
 
 Plan on **one machine**. A second node can register but cannot run a server yet.
-Survival has no travel to the Nether or the End. Bedrock clients and Java
-plugins are unsupported. Check the [known issues](docs/STATUS.md#known-issues-and-follow-ups)
+Survival has no travel to the Nether or the End. Bedrock clients cannot join.
+Atoll does not run Java plugins and has no plans to support them.
+Check the [known issues](docs/STATUS.md#known-issues-and-follow-ups)
 before trusting Atoll with a world or player data.
 
 ## Pumpkin and Paper
@@ -74,6 +75,7 @@ you can't bring those JARs across. For custom game logic, the
 | [Guide](docs/README.md) | [Quickstart](docs/guide/quickstart.md), [installation](docs/guide/installation.md) and everyday jobs |
 | [Crates](crates/) | [The executable](crates/atoll/), [Studio](crates/atoll-studio/) and the [crate map](docs/architecture/crate-map.md) |
 | [Architecture](docs/architecture/overview.md) | How the parts fit together and [why](docs/adr/README.md) |
+| [Project website](docs/development/site.md) | Build a local preview with `cargo xtask site` or [render a scene](crates/atoll-voyage/README.md) |
 | [xtask](xtask/) and [packaging](packaging/) | Build tools, archive contents and service files |
 | [Status](docs/STATUS.md) and [roadmap](docs/ROADMAP.md) | What's been tried, what broke and what's planned |
 

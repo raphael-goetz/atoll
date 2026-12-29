@@ -60,12 +60,15 @@ fn main() -> Result<()> {
         }
         ["bench", rest @ ..] => bench(root, rest)?,
         ["dist", rest @ ..] => dist::run(root, dist::parse(rest)?)?,
+        ["source-inventory"] | ["source-inventory", _] => {
+            dist::source_inventory(root, args.get(1).map_or("HEAD", String::as_str))?;
+        }
         ["docs"] => docs::build(root)?,
         ["wasm-traces"] => traces::run(root)?,
         ["tokens"] => tokens::run(&root.join("design"), false)?,
         ["tokens", "--check"] => tokens::run(&root.join("design"), true)?,
         _ => bail!(
-            "usage: cargo xtask <tokens [--check] | ui-gallery | site [--single FILE | --publish FILE] | studio | games | ghost-look [--sounds | --sheet DIR] | dist [--target TRIPLE] [--out DIR] [--max-glibc X.Y] | docs | wasm-traces | bench [options] | --version>"
+            "usage: cargo xtask <tokens [--check] | ui-gallery | site [--single FILE | --publish FILE] | studio | games | ghost-look [--sounds | --sheet DIR] | source-inventory [COMMIT] | dist [--release] [--dry-run] [--target TRIPLE] [--out DIR] [--max-glibc X.Y] | docs | wasm-traces | bench [options] | --version>"
         ),
     }
     Ok(())

@@ -92,26 +92,35 @@ Discord has no page for this step. You send one request from a terminal on your
 own computer.
 
 1. In the Developer Portal, open **Bot** and create a token.
-2. Replace `<application ID>` below and run the lines. Paste the token when the
-   terminal waits. It shows nothing while you paste.
+2. Replace `<application ID>` below. Run the entire block in Bash or Zsh.
+   At the prompt, paste the token and press Enter. The shell hides it and
+   sends the header to curl through standard input, keeping the token out
+   of the process arguments.
 
    ```sh
-   read -rs DISCORD_BOT_TOKEN
-   curl -X POST "https://discord.com/api/v10/applications/<application ID>/commands" \
-     -H "Authorization: Bot $DISCORD_BOT_TOKEN" \
-     -H "Content-Type: application/json" \
-     -d '{
-       "name": "link",
-       "description": "Link your Minecraft character",
-       "options": [{
-         "type": 3, "name": "code", "required": true,
-         "description": "The code from /link discord in the game"
-       }]
-     }'
-   unset DISCORD_BOT_TOKEN
+   (
+     set +x
+     set +a
+     unset DISCORD_BOT_TOKEN
+     builtin printf 'Bot token: ' >&2
+     IFS= read -rs DISCORD_BOT_TOKEN || exit 1
+     builtin printf '\n' >&2
+     builtin printf 'Authorization: Bot %s\n' "$DISCORD_BOT_TOKEN" |
+       curl -q --header @- "https://discord.com/api/v10/applications/<application ID>/commands" \
+         -H "Content-Type: application/json" \
+         -d '{
+           "name": "link",
+           "description": "Link your Minecraft character",
+           "options": [{
+             "type": 3, "name": "code", "required": true,
+             "description": "The code from /link discord in the game"
+           }]
+         }'
+   )
    ```
 
-3. Reset the token on the page **Bot**. Atoll does not need it.
+3. Reset the token on the page **Bot**, even if the request failed. Atoll
+   does not need it.
 
 You can translate the two descriptions. The names `link` and `code` must stay.
 

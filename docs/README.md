@@ -4,8 +4,10 @@ Atoll runs your Minecraft lobby and games on one Linux or macOS computer.
 You make games and manage the network in Studio, a web app that comes with
 Atoll. Start with [your first lobby](guide/quickstart.md).
 
-**Pre-alpha.** You need Minecraft Java Edition 26.4.1. No community has run
-on Atoll yet. A second machine can register but cannot host games. Read the
+**Pre-alpha.** You need Minecraft Java Edition 26.4.1.
+Remote enrollment is experimental. A second machine can register,
+but no operation publishes the server executable and configuration it needs
+to host a game. Run games on the local machine. Read the
 [known issues](STATUS.md#known-issues-and-follow-ups) before bringing in players.
 
 The pages under **Run Atoll** are for people who run a network. Each one is one
@@ -41,6 +43,7 @@ or connect programs to it.
 | To work on Atoll or with its API | Read |
 |---|---|
 | See how the parts fit together | [Architecture overview](architecture/overview.md) |
+| Preview the project website or change its pictures | [Static site](development/site.md) and [scene preview](../crates/atoll-voyage/README.md) |
 | Call operations over REST, the CLI or MCP | [Management API](api/README.md) |
 | Look up what Atoll has to do | [Requirements](requirements/README.md) |
 | See measured memory, CPU and tick times | [Benchmarks](architecture/benchmarks.md) |
@@ -51,6 +54,6 @@ or connect programs to it.
 
 Build the book from the repository root with `cargo xtask docs`. The task
 installs [mdBook](https://rust-lang.github.io/mdBook/) with `cargo install`
-when the pinned version is missing, renders to `target/book` and fails on any
-broken link. Links to source files and crate READMEs open the repository at
+when the pinned version is missing, renders to `target/book` and checks local
+links. Links to source files and crate READMEs open the repository at
 the revision the book was built from.

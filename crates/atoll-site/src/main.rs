@@ -4,6 +4,7 @@ mod art;
 mod assets;
 mod audit;
 mod config;
+mod docs;
 mod export;
 mod facts;
 mod home;

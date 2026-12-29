@@ -87,11 +87,7 @@ impl Page {
     }
 
     pub(crate) fn canonical(self, config: &Publish) -> String {
-        if self == Self::Home {
-            format!("{}/", config.address)
-        } else {
-            format!("{}/{}", config.address, self.file())
-        }
+        canonical(self.file(), config)
     }
 }
 
@@ -157,10 +153,38 @@ pub(crate) fn render(
             }
         }
     };
+    Ok(document(
+        Document {
+            file: page.file(),
+            title: page.title(),
+            description: page.description(),
+            prefix: &prefix,
+        },
+        content,
+        publish,
+        inline,
+    ))
+}
+
+pub(crate) struct Document<'a> {
+    pub file: &'a str,
+    pub title: &'a str,
+    pub description: &'a str,
+    pub prefix: &'a str,
+}
+
+pub(crate) fn document(
+    head: Document<'_>,
+    content: Element,
+    publish: Option<&Publish>,
+    inline: Option<&str>,
+) -> String {
+    let home = head.file == Page::Home.file();
+    let compact = inline.is_some() || head.file == Page::Missing.file();
     let body = dioxus::ssr::render_element(rsx! {
         {content}
-        if page != Page::Preview {
-            {footer(publish, single || page == Page::Missing, page == Page::Home)}
+        if head.file != Page::Preview.file() {
+            {footer(publish, compact, home, head.prefix)}
         }
     });
     // Keep constant component styles in the sheet for a strict style-src.
@@ -171,7 +195,7 @@ pub(crate) fn render(
         .replace(" aria-checked=\"true\"", "");
     // These are server-rendered Studio controls. Connect their unique input
     // IDs to the small browser program without shipping Dioxus hydration.
-    if page == Page::Home {
+    if home {
         for (id, binding) in [
             ("target", "data-say=\"arena:target\""),
             ("rounds", "data-say=\"arena:rounds\""),
@@ -183,15 +207,18 @@ pub(crate) fn render(
             body = body.replacen(&input, &format!("{input} {binding}"), 1);
         }
     }
-    let heading = escape(page.title());
-    let description = escape(page.description());
-    let links = metadata(page, publish);
-    let prefix = escape(&prefix);
+    let heading = escape(head.title);
+    let description = escape(head.description);
+    let links = metadata(head.file, publish);
+    let prefix = escape(head.prefix);
     let style = match inline {
         Some(css) => format!("<style>{css}</style>"),
+        None if head.file.starts_with("docs/") => r#"<link rel="stylesheet" href="../site.css">
+<link rel="stylesheet" href="docs.css">"#
+            .to_owned(),
         None => format!(r#"<link rel="stylesheet" href="{prefix}site.css">"#),
     };
-    Ok(format!(
+    format!(
         r#"<!doctype html>
 <html lang="en" data-theme="dark"><head>
 <meta charset="utf-8">
@@ -214,7 +241,7 @@ pub(crate) fn render(
 {style}
 </head><body class="ui site">{body}</body></html>
 "#
-    ))
+    )
 }
 
 pub(crate) fn escape(text: &str) -> String {
@@ -225,14 +252,14 @@ pub(crate) fn escape(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn metadata(page: Page, publish: Option<&Publish>) -> String {
+fn metadata(file: &str, publish: Option<&Publish>) -> String {
     let Some(config) = publish else {
         return r#"<meta name="robots" content="noindex">"#.to_owned();
     };
-    let canonical = escape(&page.canonical(config));
+    let canonical = escape(&canonical(file, config));
     let image = escape(&format!("{}/preview.png", config.address));
     let alt = "Atoll. Make Minecraft networks affordable again.";
-    let robots = if page.personal() {
+    let robots = if [Page::Imprint.file(), Page::Privacy.file()].contains(&file) {
         "<meta name=\"robots\" content=\"noindex\">\n"
     } else {
         ""
@@ -251,17 +278,22 @@ fn metadata(page: Page, publish: Option<&Publish>) -> String {
     )
 }
 
-fn footer(publish: Option<&Publish>, compact: bool, home: bool) -> Element {
+pub(crate) fn canonical(file: &str, config: &Publish) -> String {
+    let path = if file == Page::Home.file() { "" } else { file };
+    format!("{}/{path}", config.address)
+}
+
+fn footer(publish: Option<&Publish>, compact: bool, home: bool, prefix: &str) -> Element {
     let mut columns = Vec::new();
     if !compact {
         let local = |label: &str, id: &str| {
             let path = if home { "" } else { "index.html" };
-            SectionLink::new(label, format!("{path}#{id}"))
+            SectionLink::new(label, format!("{prefix}{path}#{id}"))
         };
         let mut project = vec![
             SectionLink::new("Repository", repository(publish)),
-            SectionLink::new("Press kit", "press.html"),
-            SectionLink::new("Licenses", "licenses.html"),
+            SectionLink::new("Press kit", format!("{prefix}press.html")),
+            SectionLink::new("Licenses", format!("{prefix}licenses.html")),
         ];
         if let Some(config) = publish {
             project.push(SectionLink::new(
@@ -279,11 +311,12 @@ fn footer(publish: Option<&Publish>, compact: bool, home: bool) -> Element {
                 ],
             },
             FooterColumn {
-                heading: "Guide".into(),
+                heading: "Docs".into(),
                 links: vec![
+                    SectionLink::new("Read the docs", format!("{prefix}docs/index.html")),
                     local("Build Atoll", "build"),
                     local("Questions", "questions"),
-                    SectionLink::new("How we measured", "numbers.html"),
+                    SectionLink::new("How we measured", format!("{prefix}numbers.html")),
                 ],
             },
             FooterColumn {
@@ -293,7 +326,7 @@ fn footer(publish: Option<&Publish>, compact: bool, home: bool) -> Element {
         ];
     }
     let brand = rsx! {
-        Brand {}
+        Brand { guide: prefix == "../" }
         p { "{INTRO}" }
         if publish.is_none() {
             p { "Preview. Not published." }
@@ -303,16 +336,16 @@ fn footer(publish: Option<&Publish>, compact: bool, home: bool) -> Element {
         if let Some(config) = publish.filter(|_| !compact) {
             div { class: "legal-links",
                 if config.imprint.is_some() {
-                    a { href: "imprint.html", "Imprint · " span { lang: "de", "Impressum" } }
+                    a { href: "{prefix}imprint.html", "Imprint · " span { lang: "de", "Impressum" } }
                 }
-                a { href: "privacy.html", "Privacy · " span { lang: "de", "Datenschutz" } }
+                a { href: "{prefix}privacy.html", "Privacy · " span { lang: "de", "Datenschutz" } }
             }
         }
     };
     rsx! {
         div { class: "shore",
-            if home {
-                img { class: "sea-still", src: "voyage/arena-hero.png", alt: "", aria_hidden: "true", loading: "lazy" }
+            if home || prefix == "../" {
+                img { class: "sea-still", src: "{prefix}voyage/arena-hero.png", alt: "", aria_hidden: "true", loading: "lazy" }
             }
             Footer { brand, columns, legal: LEGAL }
         }
@@ -321,19 +354,24 @@ fn footer(publish: Option<&Publish>, compact: bool, home: bool) -> Element {
 
 /// The mark and the name. Pages other than the front page pass its address.
 #[component]
-pub(crate) fn Brand(home: Option<String>) -> Element {
+pub(crate) fn Brand(home: Option<String>, #[props(default)] guide: bool) -> Element {
+    // Let the browser cache the same two marks across every guide chapter.
+    let artwork = if guide {
+        rsx! { img { src: "../atoll-white.svg", width: "152", height: "32", alt: "Atoll" } }
+    } else {
+        rsx! {
+            IslandMark { size: 32 }
+            AtollWordmark { size: 24, decorative: home.is_some() }
+        }
+    };
     match home {
         Some(href) => rsx! {
             a { class: "brand", href, aria_label: "Atoll home",
-                IslandMark { size: 32 }
-                AtollWordmark { size: 24, decorative: true }
+                {artwork}
             }
         },
         None => rsx! {
-            span { class: "brand",
-                IslandMark { size: 32 }
-                AtollWordmark { size: 24 }
-            }
+            span { class: "brand", {artwork} }
         },
     }
 }

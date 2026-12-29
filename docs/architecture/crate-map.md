@@ -16,7 +16,7 @@ out of the three permissive libraries, including transitive dependencies.
 | `atoll-api` | lib | HTTP transport: REST and WebSocket event streams generated from `atoll-ops`, OpenAPI document | GPL | no | no |
 | `atoll-client` | lib | Typed API client for native (CLI, node, servers) and WASM (Studio) | permissive | no | yes |
 | `atoll-control` | lib | Control plane: nodes, groups, templates, instances, desired state, scheduling, autoscaling, deployments | GPL | no | no |
-| `atoll-node` | lib | Node agent: supervises server processes, ports, resource budgets, logs, health, drain | GPL | no | no |
+| `atoll-node` | lib | Supervises server processes, ports, resource budgets, logs, health and draining on a node | GPL | no | no |
 | `atoll-wire` | lib | Version-pinned Java protocol facade on Pumpkin's protocol crate, shared by proxy, limbo and test bots | GPL | yes | no |
 | `atoll-proxy` | lib | Edge proxy: listeners, Mojang auth, encryption, compression, Velocity-modern forwarding, switching, built-in limbo, transfer and cookies, server list from the followed content release | GPL | via `atoll-wire` | no |
 | `atoll-routing` | lib | Routing rules, registry snapshots, seat reservations, admission, queues, party-aware matchmaking | GPL | no | no |
@@ -39,9 +39,11 @@ out of the three permissive libraries, including transitive dependencies.
 | `atoll-mcp` | lib | MCP server (rmcp) generated from `atoll-ops`: tools, resources, prompts | GPL | no | no |
 | `atoll-ai` | lib | Optional model providers (bring your own key, local models), context for Tern, the Studio assistant, AI content pipelines | GPL | no | no |
 | `atoll-ui` | lib | Dioxus component library implementing the style guide and design tokens; defines `ASSISTANT_NAME`, the display name of Tern, the Studio assistant | GPL | no | yes |
-| `atoll-site` | bin | Native Dioxus renderer for the [static site](../development/site.md), original SVG illustrations and portable HTML, invoked by `cargo xtask site` | GPL | no | no |
+| [`atoll-tide`](../../crates/atoll-tide/README.md) | lib | Pixel and voxel renderer, palette, lighting and sprites shared by native and browser builds | GPL | no | yes |
+| [`atoll-voyage`](../../crates/atoll-voyage/README.md) | lib + bins | Site scenes, sound and browser controls. The native `look` tool previews scenes and renders the banner | GPL | no | yes (library and `voyage-tools`) |
+| `atoll-site` | bin | Native Dioxus renderer for the [static site](../development/site.md). Builds HTML, Voyage stills and the press kit. `cargo xtask site` adds the browser modules | GPL | no | no |
 | `atoll-studio` | bin | Studio web app (Dioxus, client-side WASM), served as static assets by `atoll` | GPL | no | yes |
-| `atoll` | bin | The single executable: CLI, `atoll up` all-in-one mode, control plane, node agent, proxy, API, MCP, Kraken, Studio assets | GPL | via proxy | no |
+| `atoll` | bin | The single executable: CLI, `atoll up` all-in-one mode, control plane, node supervisor, proxy, API, MCP, Kraken, Studio assets | GPL | via proxy | no |
 | `atoll-server` | bin | Game server runtime: Pumpkin plus content runtime, game host and distro features | GPL | yes | no |
 | `xtask` | bin | Development automation in Rust (`cargo xtask ...`) | GPL | no | no |
 

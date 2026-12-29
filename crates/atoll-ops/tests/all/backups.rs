@@ -327,8 +327,7 @@ const OWNER: &[&str] = &[
     "ops.production",
 ];
 
-// Fails on main: a backup that fails at the limit returned from `tick` before
-// retention ran, so nothing ever freed the space it needed.
+// Retention must free space even if the backup hits the storage limit.
 #[tokio::test]
 async fn a_full_repository_recovers_by_itself() {
     let host = Host::new();
@@ -386,8 +385,7 @@ async fn a_full_repository_recovers_by_itself() {
     );
 }
 
-// Fails on main: `tick` returned before retention when backups are disabled
-// and when the backup failed, so the old generation stayed.
+// Retention deadlines apply even when no new generation is written.
 #[tokio::test]
 async fn erasure_deadlines_hold_while_backups_fail_or_are_disabled() {
     for (enabled, max) in [(true, Some(1)), (false, None::<u64>)] {
@@ -468,7 +466,6 @@ fn ids(listed: &Value) -> Vec<String> {
         .collect()
 }
 
-// Fails on main: the plan held nothing but `prune_requested: true`.
 #[tokio::test]
 async fn the_prune_plan_names_what_it_deletes_and_what_stays() {
     let host = Host::new();

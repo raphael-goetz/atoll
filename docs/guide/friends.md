@@ -16,15 +16,16 @@ join](who-can-join.md). Each player needs their own Minecraft account.
 
 ## Friends in your home
 
-1. Press Ctrl-C in the terminal of Atoll and wait until it has ended.
+1. If you use other options, first copy **Command to open** from **Settings**,
+   **Joining**, **Let friends join** in Studio. Press Ctrl-C in the terminal
+   of Atoll and wait until it has ended.
 2. Start it again.
 
    ```sh
    ./atoll up --friends
    ```
 
-   If you use other options, copy the command from Studio instead: **Settings**,
-   **Joining**, **Let friends join**, **Command to open**.
+   If you copied a command, use it instead.
 3. Give your friends the address that ends with `in your home network`, for
    example `192.168.1.20`.
 
@@ -41,7 +42,24 @@ In the lobby, your friends type `/play` to see [your open games](lobby.md).
 
 ## Close it again
 
-Stop Atoll and start it without `--friends`. Then only this computer can join.
+1. While Atoll is running, open **Settings**, **Joining**, **Let friends join**
+   in Studio and copy **Command to close**.
+2. Stop Atoll with Ctrl-C. Remove the router forwards and firewall exceptions
+   you added for the game and packs, including any custom ports.
+3. Restart with the copied command. Use `./atoll` if you run the program
+   from its folder. From source, replace `atoll up` with
+   `cargo run --locked -p atoll -- up`.
+4. Check that Studio says **Only this computer can join**.
+
+**Removing `--friends` alone can leave the game open.** If editing your own
+command, also remove `--listen-packs` and any public `--listen-public` address.
+The default is `127.0.0.1:25565`. To keep a custom port, use a loopback
+address such as `--listen-public 127.0.0.1:25570`.
+
+For systemd, clear `ATOLL_UP_ARGS=` in `/etc/atoll/atoll.env` and restart
+the service. For [Compose](containers.md#start-the-network), run `up`
+without `friends.yaml`. Remove the same firewall and router rules in both cases.
+
 To keep it open but let nobody else in for a while, use [Only the
 team](who-can-join.md#close-for-a-while).
 
@@ -88,4 +106,4 @@ the second port stays closed.
 accounts, anybody can call themselves by your name.
 
 On a server with systemd, set `ATOLL_UP_ARGS=--friends` as in [Install Atoll on
-a server](installation.md#install-as-a-systemd-service).
+a server](installation.md#open-the-systemd-service-to-players).

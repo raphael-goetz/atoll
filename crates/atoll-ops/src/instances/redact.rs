@@ -391,7 +391,7 @@ mod tests {
             ("mail admin@example.org now", "mail [email] now"),
             ("from 203.0.113.7:25565 joined", "from [ip] joined"),
             (
-                "uuid 0f8fad5b-d9cb-469f-a165-70867728950e logged in",
+                "uuid cccccccc-cccc-4ccc-8ccc-cccccccccccc logged in",
                 "uuid [uuid] logged in",
             ),
             (

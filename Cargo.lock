@@ -998,6 +998,8 @@ dependencies = [
  "base64 0.22.1",
  "dioxus",
  "png",
+ "pulldown-cmark",
+ "serde_json",
  "sha2 0.11.3",
  "tempfile",
  "toml",

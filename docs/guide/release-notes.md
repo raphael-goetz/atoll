@@ -34,6 +34,13 @@ the update. See [Store versions](../architecture/store-versions.md).
   you tell players about `/support`. See [Answer players who need
   help](support.md).
 
+### If you build an archive
+
+`cargo xtask dist` builds an archive for your own machine, even with local
+changes. Keep it private. It contains Minecraft data outside Atoll's license.
+For publication, [use `cargo xtask dist --release`](../development/ci.md#build-a-release-archive).
+It requires a clean checkout and stops if any rights review is open.
+
 ### If players come from other computers
 
 Start Atoll with `--friends` in place of `--listen-public 0.0.0.0:25565`. It
@@ -64,8 +71,10 @@ or that has another type. Correct the settings.
      `"unbound": true` and no `network_id`.
 - Before you give a secret to a server, update the server program that its
   settings name. An older one can refuse to start.
-- Keep the file `secrets.key` with your backup. Without it, nobody can read the
-  secrets.
+- Atoll encrypts `secrets.key` inside the backup along with your game secrets.
+  Never leave a loose copy beside the backup. Keep the separate
+  [recovery key](backups.md) off the host and away from the backup disk.
+  You need it to restore the network.
 
 <a id="players-link-discord-again"></a>
 ### If players linked Discord accounts

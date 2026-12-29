@@ -155,14 +155,24 @@ can count shared pages twice.
 
 ## Build a release archive
 
-From the repository root, run
+For [your own installation](../guide/installation.md#build-an-archive-from-source),
+`cargo xtask dist` accepts local changes and lists open reviews. It builds
+only the platform archive and its checksum. Keep it private, as it includes
+Minecraft data outside Atoll's license. `SOURCE.md` records local changes.
+Use `cargo xtask dist --dry-run` to check the inputs without building archives.
+
+The [game data review](../launch-checklist.md#before-publishing-binaries)
+currently blocks publication. Once it is complete, run this from the repository root.
 
 ```sh
-cargo xtask dist
+cargo xtask dist --release
 ```
 
-Use a clean Git checkout for distribution. The source archive contains
-`HEAD`, so local edits would be missing from the source delivered to users.
+Build releases only from the reviewed public revision. Open rights reviews
+block publication. The task requires a clean Git checkout, checks it again
+after building and archives the recorded
+commit. For an extracted source archive, use the
+[binary build instructions](../guide/installation.md#build-the-programs-from-a-source-archive-without-git).
 The task builds Studio and the game templates, then the release binaries for the host with
 the revision and commit date compiled in, and writes to `target/dist`:
 
@@ -170,18 +180,37 @@ the revision and commit date compiled in, and writes to `target/dist`:
 - `atoll-<version>-source.tar.gz`, the committed tree as corresponding
   source, and its `.sha256` file.
 
-Before archiving, it runs each staged binary with `--version` and checks
-every member against [the asset inventory](../../packaging/assets.toml).
-Unlisted or unapproved material stops the build. The license bundle comes
-from `cargo tree` for each binary, with the license and notice files each
-crate ships. Crates without a license file get the canonical text for their
-declared license. `--target TRIPLE` cross-builds without the smoke test.
+Before building, `dist --release` checks the committed source tree against
+[the asset inventory](../../packaging/assets.toml). To run just that check,
+use `cargo xtask source-inventory`. It reads both files and rules from
+`HEAD`, ignoring local edits. Supply a full commit ID after the command to
+review that revision instead. Each file needs an approved rule.
+
+The inventory matches [site artwork](site.md#for-developers), the Tide
+palette and the banner by path. Inspect changed pictures for third-party
+material and private details. A passing path check cannot do this for you.
+
+For vendor data, compatibility tables, fonts, the slide deck, the sound
+fixture and SDK examples, the Git object ID must also match. Review any
+change and its redistribution terms before recording the new ID from
+`git ls-tree HEAD -- <path>`. A directory ID covers all its contents.
+
+The Studio bundle, game components and final archive members have separate
+rules. Before archiving, the task runs each staged binary with `--version`.
+The license bundle merges `cargo tree` for both native binaries, Studio on
+`wasm32-unknown-unknown` and the SDK examples on `wasm32-wasip2`. The examples
+share a dependency list that includes development dependencies. The license
+index and `manifest.json` name the consumers of each crate. Missing license
+texts block packaging unless a canonical text is available.
+`--target TRIPLE` cross-builds without the smoke test.
 `--out DIR` changes the output directory.
 
 The Linux archives are built on Ubuntu 22.04. `--max-glibc 2.35` fails the
 release when a binary needs a newer glibc, and `manifest.json` records the
 measured minimum. The macOS archives use the Rust toolchain's default minimum
-macOS version and are not notarized.
+macOS version and are not notarized. A matching checksum alone does not
+authenticate the publisher. Keep macOS protections enabled and build locally
+from trusted source if a download is blocked.
 
 A source build downloads crates. Unless `PUMPKIN_MINECRAFT_SERVER_JAR` points
 to a local copy, it also downloads the vanilla server data that Pumpkin's build
@@ -210,7 +239,7 @@ before publishing.
 
 - [Release](../../.github/workflows/release.yml) creates a draft only for a
   version tag such as `v0.1.0`. It checks that the tag matches the
-  workspace version, runs `cargo xtask dist` natively on Linux x86_64 and
+  workspace version, runs `cargo xtask dist --release` natively on Linux x86_64 and
   aarch64 (Ubuntu 22.04, glibc 2.35 at most) and macOS aarch64 and x86_64,
   verifies each archive and attaches the archives, the source archive and
   `SHA256SUMS` to a draft release. Planning needs no token permissions.

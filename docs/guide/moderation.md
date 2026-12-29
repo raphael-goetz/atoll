@@ -3,6 +3,42 @@
 At the end, you can answer reports, warn, mute, kick and ban. You need the role
 **Moderator** in the network. All pages are in Studio.
 
+## Before you invite players
+
+**New networks have no chat filter rules.** A player's Microsoft account
+filter setting changes nothing in Atoll. The proxy delivers unsigned chat,
+so Minecraft's report screen has no signed messages to attach. Tell players
+to use `/report <player> <reason>` and agree who will check
+[Players, Inbox](#answer-a-report).
+
+As the **Owner**, [sign in at the terminal](terminal.md#sign-in-and-run-an-operation).
+Run `atoll ops call network.list` and replace `<id>` with your network ID.
+First read the current rules and the top-level `revision`.
+
+```sh
+atoll ops call chat.config.get --scope '{"network":"<id>"}'
+```
+
+On a new network the revision is 0. This example masks messages containing
+“sample phrase” in all channels that use the `default` filter. Replace the
+phrase with one you want to filter. **The list replaces all rules in that
+filter.** If rules exist, keep the ones you need and use the current revision.
+
+```sh
+atoll ops call chat.config.update --scope '{"network":"<id>"}' --review --input '{
+  "expected_revision": 0,
+  "change": {"filter": {"name": "default", "rules": [
+    {"matcher": {"pattern": "sample phrase"}, "action": "mask"}
+  ]}}
+}'
+```
+
+Read the plan and type `apply` to confirm. Check the rules again. Try the
+phrase in the lobby and check that the whole message becomes `***`. The first
+matching rule wins. [Test more rules](../architecture/chat.md#configure-and-inspect)
+with `chat.filter.evaluate`. A list of phrases can miss abuse and mask harmless
+messages.
+
 <a id="add-a-moderator"></a>
 ## Who can moderate
 

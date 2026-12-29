@@ -92,7 +92,7 @@ fn entry(look: u8, name: &str) -> Element {
     }
 }
 
-pub(super) fn dawn(repo: &str) -> Element {
+pub(super) fn dawn(repo: &str, single: bool) -> Element {
     // The default clone command must match the README verbatim. Quote a
     // configured URL for the shell and keep its destination independent of its name.
     let clone = if repo == crate::page::REPOSITORY {
@@ -118,6 +118,7 @@ pub(super) fn dawn(repo: &str) -> Element {
                     }
             }
         }
+        crate::docs::Landing { repo: repo.to_owned(), single }
         Section { id: "questions", reveal: false,
             {questions()}
             p { class: "thanks",

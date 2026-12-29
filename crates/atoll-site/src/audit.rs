@@ -136,6 +136,18 @@ fn inspect_html(
             }
             _ => target,
         };
+        // A guide page has local siblings and uses ../ for the site's shared assets.
+        let nested;
+        let relative = if page.starts_with("docs/") && !relative.starts_with('#') {
+            if let Some(root_path) = relative.strip_prefix("../") {
+                root_path
+            } else {
+                nested = format!("docs/{relative}");
+                &nested
+            }
+        } else {
+            relative
+        };
         if target.starts_with("//") || !local_target(files, page, relative) {
             if target.contains(':') || config::local_path(target) {
                 issues.push(format!(

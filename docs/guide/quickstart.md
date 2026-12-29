@@ -79,6 +79,12 @@ Now open `http://127.0.0.1:8080/` in your browser and sign in as `owner`.
 <a id="let-friends-join"></a>
 ## Let your friends in
 
+**Before inviting players, [set up chat rules](moderation.md#before-you-invite-players).**
+Atoll starts with no filter rules and ignores the Microsoft account's profanity
+filter setting. Proxy chat is unsigned, so Minecraft's report screen has no
+signed messages to attach. Tell players to use `/report <player> <reason>`
+to reach your team.
+
 1. Decide who may join. In Studio, open **Settings**, then **Joining**. At first
    everyone with the address can. [Who can join](who-can-join.md) shows how to
    let in only people you invite.

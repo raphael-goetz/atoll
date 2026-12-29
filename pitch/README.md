@@ -96,13 +96,16 @@ computer. The right side is a calculation from our CPU comparison and the memory
 suggests. Atoll itself costs nothing: no licence fee, no paid add-on and no subscription. You pay for the
 machine, the traffic and the electricity.
 
-## 12. The platform is built, a real network comes next
+## 12. What works in the pre-alpha
 
 ![Slide 12: The platform is built, a real network comes next](slides/12-status.webp)
 
-Say this openly, because network owners will ask. Atoll is a pre-alpha: the parts are there and tested by
-machines, but nobody has run a community on it. Teams that depend on Bukkit plugins have to replace them with
-Atoll’s own content and games, or wait.
+The [load tests](../docs/architecture/benchmarks.md#the-network) used bots on a desktop computer.
+Java plugin support is outside the project's scope. Teams that rely on Bukkit plugins would need to
+rebuild those features with Atoll's content tools or [game SDK](../crates/atoll-game-sdk/).
+
+The slide predates the [licensing decision](../docs/adr/0012-licensing.md).
+Use the [current status](../docs/STATUS.md) when presenting it.
 
 ## 13. Bring your network
 

@@ -1,6 +1,6 @@
 name: Release
 
-# A version tag builds every archive with `cargo xtask dist`, verifies it and
+# A version tag builds every archive with `cargo xtask dist --release`, verifies it and
 # attaches it to a draft release for review.
 #
 # A manual run (Actions, Release, "Run workflow") is a dry run by default: it
@@ -146,7 +146,7 @@ jobs:
           test "$(rustc -vV | sed -n 's/^host: //p')" = "${{ matrix.target }}"
       - name: Build the archive
         shell: bash
-        run: cargo xtask dist ${{ matrix.dist-args }}
+        run: cargo xtask dist --release ${{ matrix.dist-args }}
       - name: Verify the archive
         shell: bash
         env:
@@ -164,7 +164,7 @@ jobs:
             test -s "$dir/$file" || { echo "missing $file" >&2; exit 1; }
           done
           cmp ../../LICENSE "$dir/COPYING"
-          jq -e '.licensing == "final" and .source.dirty == false' "$dir/manifest.json"
+          jq -e '.distribution == "release" and .licensing == "final" and .source.dirty == false' "$dir/manifest.json"
           "$dir/atoll" --version
           "$dir/atoll-proxy" --version
           tar -tzf atoll-*-source.tar.gz > source-members.txt
@@ -231,6 +231,7 @@ jobs:
             test "$(docker image inspect -f '{{.Config.User}}' "atoll-$role:dry-run")" = 65532:65532
           done
           ATOLL_ARCHIVE="$ARCHIVE" docker compose -f packaging/container/compose.yaml config -q
+          ATOLL_ARCHIVE="$ARCHIVE" docker compose -f packaging/container/compose.yaml -f packaging/container/friends.yaml config -q
           ATOLL_ARCHIVE="$ARCHIVE" docker compose -f packaging/container/compose.yaml --profile split config -q
           docker image ls 'atoll-*'
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
