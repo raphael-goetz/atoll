@@ -34,7 +34,8 @@ pub(super) fn draw(f: &mut Frame, v: &View, reaction: Option<(u8, f32)>) {
 #[derive(Default)]
 struct Pose {
     tilt: usize,
-    front: bool,
+    // The beak and the paper follow the same turn toward the visitor.
+    turn: usize,
     flip: bool,
     blink: bool,
     lift: i32,
@@ -42,9 +43,15 @@ struct Pose {
     duck: i32,
     tap: i32,
     tail: i32,
+    ruffle: usize,
     hop: i32,
     wing: Option<usize>,
     drift: i32,
+}
+
+fn glance(t: f32, start: f32, end: f32) -> usize {
+    let edge = (t - start).min(end - t);
+    mix(0, 3, span(edge, 0., 0.21)) as usize
 }
 
 impl Pose {
@@ -54,6 +61,7 @@ impl Pose {
         let gust = wave(t, 4.7).max(0.).powi(3);
         let mut pose = Self {
             lift: wave(t, 2.38).round() as i32,
+            ruffle: mix(0, 2, gust * (0.67 + 0.33 * wave(t, 0.42))) as usize,
             tail: (wave(t + 0.2, 2.9) + 1.8 * gust * wave(t, 0.42)).round() as i32,
             blink: (t + 0.43) % 4.13 < 0.115 || (t + 1.6) % 7.01 < 0.10,
             ..Self::default()
@@ -63,15 +71,13 @@ impl Pose {
                 if t % 12.7 > 10.9 {
                     pose.tilt = 1;
                 }
-                if t % 12.7 > 12. {
-                    pose.front = true;
-                }
+                pose.turn = glance(t % 12.7, 11.84, 12.7);
             }
             0.1..0.22 => {
                 pose.tilt = if wave(t, 3.8) > 0.68 { 2 } else { 1 };
                 pose.lean = -3;
                 pose.duck = 1;
-                pose.front = t % 5.3 > 4.5;
+                pose.turn = glance(t % 5.3, 4.35, 5.3);
             }
             0.22..0.34 => {
                 pose.tilt = if wave(t, 2.7) > 0.28 { 7 } else { 6 };
@@ -80,7 +86,12 @@ impl Pose {
             }
             0.34..0.46 => {
                 // Turn to the bag, dip, pull out a scroll and bring it around.
-                pose.front = (0.346..0.352).contains(&p) || (0.374..0.38).contains(&p);
+                pose.turn = match p {
+                    0.343..0.346 | 0.380..0.383 => 1,
+                    0.346..0.349 | 0.377..0.380 => 2,
+                    0.349..0.352 | 0.374..0.377 => 3,
+                    _ => 0,
+                };
                 pose.tilt = match p {
                     ..0.346 => 1,
                     0.352..0.357 | 0.37..0.374 => 3,
@@ -96,8 +107,8 @@ impl Pose {
                 // Offer the finished plan straight to the viewer, then wait.
                 if (0.423..0.46).contains(&p) {
                     let pause = t.rem_euclid(7.6);
-                    pose.front = (5.45..6.52).contains(&pause);
-                    pose.duck = if pose.front { 2 } else { 0 };
+                    pose.turn = glance(pause, 5.26, 6.62);
+                    pose.duck = if pose.turn >= 2 { 2 } else { 0 };
                     pose.tilt = usize::from((6.52..7.0).contains(&pause));
                 }
             }
@@ -136,6 +147,7 @@ impl Pose {
                 let settle = span(p, LAND + 0.005, 0.6);
                 pose.lean = mix(0, 3, wave(settle, 0.33) * (1. - settle));
                 pose.tail += pose.lean;
+                pose.ruffle = pose.ruffle.max(pose.lean.unsigned_abs().min(2) as usize);
                 pose.blink |= compression > 0.6 || (0.18..0.68).contains(&settle);
                 pose.tilt = if p >= 0.595 { 5 } else { 0 };
             }
@@ -150,7 +162,7 @@ impl Pose {
         let bounce = (PI * span(age, 0.08, 0.65)).sin();
         match kind {
             0 => {
-                self.front = true;
+                self.turn = glance(age, 0., 0.9);
                 self.duck = mix(0, 4, bounce);
                 self.blink = false;
             }
@@ -180,6 +192,12 @@ impl Pose {
         let (px, py) = v.perch;
         let x = px - 33 + self.drift;
         let y = py - 56 - self.lift - self.hop;
+        let beam = v.beam_strength();
+        if self.hop < 9 {
+            let from = px - 14 - mix(0, 9, beam);
+            f.rect(from, py, px + 6 - from, 2, INDIGO_6);
+            f.rect(from + 4, py, px - from, 1, BLUE_2);
+        }
         for (i, offset) in [26, 39].into_iter().enumerate() {
             let foot = py - self.hop - if i == 0 { self.tap } else { 0 };
             let xx = x + offset;
@@ -189,19 +207,39 @@ impl Pose {
             f.rect(xx - 5, foot - 2, 9, 2, RED_7);
             f.rect(xx - 5, foot - 2, 6, 1, ORANGE_3);
         }
-        if let Some(i @ 0..=2) = self.wing {
+        // Tern spreads outward on short cards so the tips of the primaries
+        // clear the upper frame even at the crest of the landing beat.
+        let wing = self.wing.map(|i| {
+            i.max(match y {
+                ..19 => 2,
+                19..35 => 1,
+                _ => 0,
+            })
+        });
+        if let Some(i @ 0..=2) = wing {
             f.draw(art::BRACE.at(i), x + 48, y + 28);
         }
         let tuck = (x + 83 - f.w()).clamp(0, 9);
         f.draw(&art::STREAMERS, x + 67 - tuck, y + 45 + self.tail);
         let open = (0.351..0.378).contains(&v.story);
-        f.draw(art::MANTLE.at(usize::from(open)), x + 40, y + 50);
-        if let Some(i) = self.wing {
+        let mantle = if open {
+            1
+        } else if self.ruffle > 0 && wing.is_none() {
+            1 + self.ruffle
+        } else {
+            0
+        };
+        f.draw(art::MANTLE.at(mantle), x + 40, y + 50);
+        if !open && beam > 0.88 {
+            let highlight = mix(0, 4, span(beam, 0.88, 1.));
+            f.set(x + 37 + highlight, y + 39, WHITE_2 | GLOW);
+        }
+        if let Some(i) = wing {
             f.draw(art::BRAKE.at(i), x + 64, y + 40);
         }
         let hx = x + 28 + self.lean;
         let hy = y + 14 + self.duck;
-        if self.front {
+        if self.turn == 3 {
             f.draw(&art::PEER, hx, hy + 11);
             if self.blink {
                 for xx in [hx - 9, hx + 5] {
@@ -209,6 +247,9 @@ impl Pose {
                     f.rect(xx, hy - 2, 5, 1, BLUE_1);
                 }
             }
+        } else if self.turn != 0 {
+            let i = self.turn - 1 + 2 * usize::from(self.blink);
+            f.draw(art::TURN.at(i), hx - 6, hy + 11);
         } else {
             let i = self.tilt + 8 * usize::from(self.blink);
             f.draw_with(
@@ -221,6 +262,13 @@ impl Pose {
                 },
             );
         }
+        // The rim grows along the crown as the lens sweeps behind it.
+        let rim = mix(0, 15, span(beam, 0.53, 1.));
+        if rim > 0 {
+            f.rect(hx + 14 - rim, hy - 12, rim, 1, GOLD_2 | GLOW);
+            f.rect(hx + 13, hy - 12, 1, 1 + rim / 2, GOLD_2 | GLOW);
+            f.set(hx + 13, hy - 12, WHITE_2 | GLOW);
+        }
         if (0.36..0.473).contains(&v.story) {
             let (dx, dy) = [
                 (-27, 2),
@@ -232,14 +280,15 @@ impl Pose {
                 (-26, -6),
                 (-24, -8),
             ][self.tilt];
-            let beak = if self.front {
-                (hx + 10, hy + 6)
-            } else {
-                (hx + if self.flip { -dx } else { dx }, hy + dy)
+            let beak = match self.turn {
+                1 => (hx - 16, hy + 5),
+                2 => (hx - 2, hy + 6),
+                3 => (hx + 10, hy + 6),
+                _ => (hx + if self.flip { -dx } else { dx }, hy + dy),
             };
             plan(f, beak, v);
         }
-        f.lamp(x + 42, y + 20, 50, 82);
+        f.lamp(x + 42, y + 20, 50, mix(28, 92, beam) as u8);
     }
 }
 
@@ -279,16 +328,16 @@ fn plan(f: &mut Frame, (x, y): (i32, i32), v: &View) {
 }
 fn flight(f: &mut Frame, v: &View) {
     let t = span(v.story, TAKEOFF, FLARE);
-    let (px, py) = v.perch;
+    let (px, py) = (v.home, v.perch.1);
     let (ix, iy) = v.ring.target();
-    let rx = (v.ring.rx / 3).clamp(16, 44);
-    let ry = (v.ring.ry / 3).clamp(7, 18);
+    let rx = (v.ring.rx / 3).clamp(13, 44).min((f.w() - ix - 13).max(8));
+    let ry = (v.ring.ry / 2).clamp(9, 18);
     let wave_y = py - 36;
-    let high = wave_y - (py - 64).clamp(0, 42);
-    let end = (ix + rx, iy - 17);
+    let high = (wave_y - (py - 64).clamp(0, 42)).max(35);
+    let end = (ix + rx, iy - 15);
     let (x, y, s, flip) = if t < 0.31 {
         let u = span(t, 0., 0.31);
-        let x = mix(px, end.0, u) - mix(0, 23, (PI * u).sin());
+        let x = mix(px, end.0, u) - mix(0, (v.width / 7).min(36), (PI * u).sin());
         let y = mix(wave_y, end.1, u * u) - mix(0, (py - 74).clamp(0, 45), (PI * u).sin());
         if t >= 0.105 {
             let i = (span(t, 0.105, 0.31) * 10.) as usize;
@@ -301,8 +350,12 @@ fn flight(f: &mut Frame, v: &View) {
         let a = TAU * span(t, 0.31, 0.7);
         (
             ix + mix(0, rx, a.cos()),
-            iy - 17 - mix(0, ry, a.sin()),
-            &art::FAR,
+            end.1 + mix(0, ry, a.sin()),
+            if v.width >= 160 {
+                &art::DISTANT
+            } else {
+                &art::FAR
+            },
             a > PI,
         )
     } else {
@@ -318,7 +371,11 @@ fn flight(f: &mut Frame, v: &View) {
             return;
         }
         let tiers = [
-            &art::FAR,
+            if v.width >= 160 {
+                &art::DISTANT
+            } else {
+                &art::FAR
+            },
             &art::DISTANT,
             &art::SWOOP,
             &art::REACH,
@@ -328,10 +385,20 @@ fn flight(f: &mut Frame, v: &View) {
         ];
         (x, y, tiers[(u * 8.).min(6.) as usize], u < 0.54)
     };
+    if (IGNITION - 0.007..IGNITION).contains(&v.story) {
+        // A little light falls from the satchel into the empty gate.
+        let drop = span(v.story, IGNITION - 0.007, IGNITION);
+        let dx = mix(x, ix + 2, drop);
+        let dy = mix(y + 3, iy - 12, drop * drop);
+        f.rect(dx, dy - 3, 1, 3, ORANGE_3 | GLOW);
+        f.rect(dx - 1, dy - 1, 3, 3, GOLD_2 | GLOW);
+        f.set(dx, dy, WHITE_3 | GLOW);
+        f.lamp(dx, dy, 11, 190);
+    }
     let sprite = if t < 0.057 {
-        s.at(mix(0, 4, t / 0.057) as usize)
+        s.at(mix(if y < 46 { 2 } else { 0 }, 4, t / 0.057) as usize)
     } else if t > 0.98 {
-        s.at(1)
+        s.at(if y < 46 { 2 } else { 1 })
     } else {
         s.looped(v.time + 2.7 * t, 18.)
     };
