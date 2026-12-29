@@ -527,27 +527,23 @@ impl Query for ListGameResults {
 
     fn query(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<Self::Output, ApiError> {
         scope.network(self.network_id)?;
-        let mut rows = Vec::new();
-        tx.visit(RESULTS, |(network, _), row| {
+        let mut rows = BTreeMap::new();
+        tx.visit_group(RESULTS, &self.network_id, |key, row| {
             let row = row.value;
-            if network == self.network_id
-                && self.group_id.is_none_or(|group| group == row.group_id)
+            if self.group_id.is_none_or(|group| group == row.group_id)
                 && self
                     .game
                     .as_ref()
                     .is_none_or(|game| *game == row.record.game)
             {
-                rows.push(row);
+                rows.insert((std::cmp::Reverse(row.recorded_at), key), row);
+                if rows.len() > LISTED {
+                    rows.pop_last();
+                }
             }
             Ok(())
         })?;
-        rows.sort_by(|a, b| {
-            b.recorded_at
-                .cmp(&a.recorded_at)
-                .then_with(|| a.record.key.cmp(&b.record.key))
-        });
-        rows.truncate(LISTED);
-        Ok(rows)
+        Ok(rows.into_values().collect())
     }
 }
 
@@ -1036,6 +1032,47 @@ mod tests {
             },
             concealed: 0,
         }
+    }
+
+    #[test]
+    fn listing_keeps_only_the_newest_page() -> atoll_store::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network_id = NetworkId::generate();
+        let now = Timestamp::now();
+        let latest = example(now.checked_add(std::time::Duration::from_secs(1)).unwrap());
+        let mut keys = Vec::new();
+        store.write(|tx| {
+            for _ in 0..=LISTED {
+                let row = example(now);
+                let key = row.record.key.clone();
+                keys.push(key.clone());
+                tx.put(RESULTS, &(network_id, key), &row, None)?;
+            }
+            tx.put(
+                RESULTS,
+                &(network_id, latest.record.key.clone()),
+                &latest,
+                None,
+            )?;
+            Ok(())
+        })?;
+        keys.sort();
+        keys.insert(0, latest.record.key);
+        let query = ListGameResults {
+            network_id,
+            group_id: None,
+            game: None,
+        };
+        let rows = store.read(|tx| Ok(query.query(tx, Boundary::Installation)?))?;
+        assert_eq!(rows.len(), LISTED);
+        assert!(rows.capacity() <= LISTED);
+        assert!(
+            rows.iter()
+                .map(|r| &r.record.key)
+                .eq(keys.iter().take(LISTED))
+        );
+        Ok(())
     }
 
     #[test]
