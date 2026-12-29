@@ -89,9 +89,17 @@ To check the rules, open **Content** → **More actions** → **Versions** →
   same after publication. The server saves **Breaks like** and **Light** but
   still uses the game block's mining speed and light. See the
   [block runtime limits](../architecture/block-runtime.md#known-limits).
-- **Furniture** needs an item that places it: make both and name the item in the
-  furniture. Players can place it only where the world can be changed, not in
-  the lobby. Before you remove a kind, remove the placed pieces, or they stay as
+- **Furniture** starts under **New** → **More kinds**. Choose a Blockbench or
+  Java model. Keep **Make the item for it** to save both together, or pick an
+  item that places no other furniture. Choose how it turns and what happens
+  when a player uses it.
+
+  Open **Seats and boxes**, then choose a seat or a box to edit its position
+  in blocks. Green marks seats, amber marks solid boxes and blue marks
+  clickable boxes. Keep at least one box so players can remove the piece.
+  **More options** lets you move the model separately or require a permission
+  to place it. Players can place furniture only where they may build.
+  Remove placed pieces before removing their definition or they stay as
   invisible blocks. See [Placed furniture](../architecture/furniture.md).
 - **Sound in a place** can use a recording or a game sound. See
   [Play a sound in a place](assets.md#play-a-sound-in-a-place).
