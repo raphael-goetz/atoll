@@ -35,7 +35,8 @@ Every statement passes these checks in one transaction:
 - A report about a player with an open case joins that case. An identical
   repeat from the same reporter changes nothing. A newly cited source
   makes another statement eligible even if the reason is unchanged.
-- Preserved messages are deduplicated by source message ID.
+- Identical deliveries share one preserved copy. Different proxy audiences
+  for the same source message retain their own sealed records.
 - Three or more independent reporters raise the priority. Reports never
   impose a sanction.
 - Every snapshot must match its statement, sender, channel and delivered
@@ -130,9 +131,9 @@ its claim gets the case unchanged. An example claim follows.
 
 The timeline records `reported`, `evidence_attached`, `evidence_referenced`,
 `claimed`, `reassigned`, `commented`, `resolved`, `appeal_filed` and
-`appeal_decided` events. A case with a
-pending appeal cannot be resolved with `moderation.case.resolve`; the appeal
-decision closes it. Resolution clears the open-case index, so a later
+`appeal_decided` events. While any appeal is pending, the case cannot be
+resolved with `moderation.case.resolve`. The last appeal decision closes
+it. Resolution clears the open-case index, so a later
 report opens a new case. The registry and in-game writer use the same
 hashed case reference for audit. In-game reports commit their audit row,
 private event and evidence in the same transaction.
