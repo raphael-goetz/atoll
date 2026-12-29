@@ -55,7 +55,6 @@ pub(super) fn draw(f: &mut Frame, v: &View) {
         11
     };
     let sun_y = h - radius * 2;
-    sky::sun(f, v.sun, sun_y, radius);
     sky::cloud(f, w / 3 + distance, base + 4, 0, day, false);
     if v.dawn {
         sky::cloud(
@@ -72,7 +71,7 @@ pub(super) fn draw(f: &mut Frame, v: &View) {
         } else {
             w - 160
         };
-        let base = base.max(if w >= 320 { 76 } else { 48 });
+        let base = base.max(if w >= 320 { 82 } else { 48 }).min(h - 5);
         if h >= 91 {
             bank(f, CROWN, x + distance, base - 4);
         }
@@ -83,10 +82,11 @@ pub(super) fn draw(f: &mut Frame, v: &View) {
         bank(
             f,
             FRONT,
-            if h < 62 { w - 152 } else { x + 32 } + (wave(v.t, 31.) * 9.) as i32,
+            if h < 62 { w - 96 } else { x + 32 } + (wave(v.t, 31.) * 9.) as i32,
             base + 5,
         );
     }
+    sky::sun(f, v.sun, sun_y, radius);
     // A long thin streamer crosses the lower edge of the sun.
     let x = v.sun - 2 * radius + (wave(v.t, 29.3) * 6.) as i32;
     f.rect(
