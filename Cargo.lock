@@ -1157,7 +1157,10 @@ name = "atoll-voyage"
 version = "0.0.0"
 dependencies = [
  "atoll-tide",
+ "js-sys",
  "png",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
