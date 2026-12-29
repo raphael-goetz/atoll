@@ -606,6 +606,8 @@ During a [rolling deployment](../../docs/architecture/rollouts.md), keep
 the old generation in the directory with `draining = true`. Publish healthy
 destinations in the same group first. On each refresh the proxy requests
 up to 32 moves for confirmed lobby sessions or waiting game sessions.
+The next pass resumes after the last submission so everyone gets a turn
+on a stable roster. Joins and departures can change that order.
 Players with a match placement and games already in progress stay put.
 Standalone replicas need a shared `routing_group` for these moves.
 
