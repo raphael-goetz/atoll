@@ -78,7 +78,9 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert!(home.contains(page::REPOSITORY) && home.contains("Get the code"));
     assert!(home.contains("href=\"#chart\"") && home.contains("Works today"));
     assert_eq!(home.matches("<section").count(), 11);
-    assert_eq!(home.matches("<details").count(), 9);
+    assert_eq!(home.matches("<details").count(), 11);
+    assert!(home.contains("Start another game") && home.contains("Stop Ring"));
+    assert!(home.contains("Back up now") && home.contains("Backup complete."));
     assert!(home.contains(PUMPKIN) && home.contains("Nether") && home.contains("End"));
     assert_eq!(home.matches("href=\"numbers.html\"").count(), 2);
     assert!(home.contains("class=\"belt panel\""));

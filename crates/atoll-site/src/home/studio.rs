@@ -32,6 +32,10 @@ pub(super) fn tour(single: bool) -> Element {
                         }
                         p { class: "scheduled", "Next backup tomorrow" }
                         p { class: "stopped", "Schedule paused" }
+                        details {
+                            summary { class: "key", span { "Back up now" } span { "Dismiss result" } }
+                            p { "Backup complete. Saved just now." }
+                        }
                     }
                 }
                 figure { class: "studio-shot",
@@ -50,12 +54,22 @@ fn servers() -> Element {
         div { class: "panel servers",
             h3 { Icon { glyph: Glyph::Servers, size: 20 } "Servers" }
             for (name, count) in [("Lobby", 3), ("Capture", 8), ("Survival", 2)] {
-                div { class: "entry",
-                    strong { "{name}" }
-                    StatusPill { status: Status::Healthy, label: "Online" }
-                    span { "{count} players" }
-                }
+                {server(name, count)}
             }
+            details {
+                summary { class: "key", span { "Start another game" } span { "Stop Ring" } }
+                {server("Ring", 0)}
+            }
+        }
+    }
+}
+
+fn server(name: &str, count: u8) -> Element {
+    rsx! {
+        div { class: "entry",
+            strong { "{name}" }
+            StatusPill { status: Status::Healthy, label: "Online" }
+            span { "{count} players" }
         }
     }
 }

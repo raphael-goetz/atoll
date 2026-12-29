@@ -231,7 +231,8 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
 .desk .entry { display:flex; align-items:center; gap:12px; padding-block:8px; min-height:48px; border-bottom:2px solid var(--border) }
 .desk .entry:last-child { border-bottom:none }
 .desk .entry>span:last-child { margin-left:auto; color:var(--muted) }
-.servers .entry { min-height:60px; display:grid; grid-template-columns:1fr 1fr 1fr }
+.desk :is(.servers,.backups) details { margin-top:12px }
+.servers .entry { min-height:48px; display:grid; grid-template-columns:1fr 1fr 1fr }
 .desk .ui-status-pill { display:flex; align-items:center; gap:4px; color:var(--foam); font-weight:600 }
 .desk .ui-avatar { display:grid; place-items:center; width:32px; height:32px; font:400 1.5rem/1 var(--font-display); background:var(--face) }
 .desk .ui-status-pill svg { color:#8AD3B1 }
@@ -242,7 +243,7 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
 .desk .search input:focus-visible { outline:0; box-shadow:none }
 .desk .players:has([data-player]:not([hidden])) .no-match { display:none }
 .desk blockquote { border-left:4px solid var(--border); padding:8px 12px; margin:12px 0; background:var(--black) }
-.site .desk .key { font-size:1.5rem; min-height:40px }
+.site .desk .key { font-size:1.5rem; min-height:44px }
 .desk details p,.desk .backups p { margin-top:16px }
 .switch { display:flex; gap:12px; align-items:center; padding-top:12px; cursor:pointer }
 .site .switch input { appearance:none; width:52px; min-width:52px; min-height:28px; height:28px; margin:0; padding:4px; border:0; cursor:pointer; background:var(--black) }
@@ -378,7 +379,7 @@ html { container:page / inline-size }
   .site .desk { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .site .desk .servers { grid-column:auto }
   .site .desk .backups { grid-column:1/-1; display:flex; flex-wrap:wrap; align-items:center; gap:16px 32px }
-  .site .backups :is(h3,p,.switch) { margin:0; padding:0 }
+  .site .desk .backups :is(h3,p,.switch,details) { margin:0; padding:0 }
   .site .legend { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .site .legend .frame { grid-column:1/-1; justify-self:center; width:min(100%,400px) }
 }
