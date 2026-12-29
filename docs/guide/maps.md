@@ -77,6 +77,10 @@ with `cargo run --locked -p atoll --`.
    atoll ops import-world harbor.zip --name Harbor --scope '{"network":"net_..."}'
    ```
 
+   Success means the map was committed. A failed job uses its diagnostic
+   exit code. Cancellation exits with 5 and a polling timeout with 6.
+   Check the job with `job.get` before submitting another import.
+
 ## Next
 
 - [Build in the game](building.md) opens the map in Minecraft.
