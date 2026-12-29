@@ -1,14 +1,30 @@
 //! A mason's crane at sunset, a pennant above the finished tower at sunrise.
 use crate::world::blocks::{self, Look};
 use atoll_tide::{
-    Frame, GLOW, How, Rect,
+    Frame, GLOW, How, Ink, Rect,
     ease::{lerp, smooth, span, wave},
     ink::*,
+    ramp_swap,
 };
+use std::sync::LazyLock;
 
 const SHORE: &[&str] = &["ggggggggggggggg", " mcscbcmmsccsm "];
-const TREE: &[&str] = &["  LLL", " LLLLL", "LLLLLLL", "VLLlLL", "  Vl  V"];
-const COTTAGE: &[&str] = &["     b", "  rrrb", " rorrrr", "owEpoo", "wwDppp"];
+// Separate crowns overlap in steps, with golden leaves on the sunward edge.
+const SHADE: &[&str] = &["   LL", "  LLLL", " LLLLLL", " LLlL", "  Vl"];
+const CROWN: &[&str] = &["  LL", " LLLL", "LLLL L", "VL"];
+const SUNLIT: &[&str] = &["  L", " LL", "L"];
+const FOLIAGE: &[Ink] = &[SKY_1, LEAF_1, LEAF_3, LEAF_4, LEAF_7];
+static COOL: LazyLock<[Ink; 256]> =
+    LazyLock::new(|| ramp_swap(FOLIAGE, &[INDIGO_2, SKY_1, STONE_3, LEAF_1, LEAF_3]));
+static SUN: LazyLock<[Ink; 256]> =
+    LazyLock::new(|| ramp_swap(FOLIAGE, &[LEAF_1, LEAF_3, LEAF_6, LEAF_7, LEAF_8]));
+static TIMBER: LazyLock<[Ink; 256]> = LazyLock::new(|| {
+    ramp_swap(
+        &[PINK_1, WOOD_1, WOOD_2, WOOD_3, WOOD_5],
+        &[VIOLET_1, PINK_1, RED_1, ORANGE_1, WOOD_5],
+    )
+});
+const COTTAGE: &[&str] = &["     b", "  rrrb", "rrorrrr", "owEpoo", "wwDppp"];
 const CRANE: &[&str] = &[
     "ppppppp", "     _l", "      l", "      l", "      l", "      l", "      l", "p     l",
 ];
@@ -27,9 +43,7 @@ pub(crate) fn draw(f: &mut Frame, t: f32, x: i32, y: i32, dawn: bool, evening: f
         ..Look::default()
     };
     blocks::build(f, SHORE, x - 60, y + 16, S, &look);
-    blocks::build(f, TREE, x - 4, y - 32, S, &look);
-    // Warm shafts catch just the exposed faces. The right edge stays cool.
-    f.lamp(x + 13, y - 59, 20, 98);
+    orchard(f, t, x + 4, y - 72, &look);
     blocks::build(
         f,
         COTTAGE,
@@ -57,8 +71,69 @@ pub(crate) fn draw(f: &mut Frame, t: f32, x: i32, y: i32, dawn: bool, evening: f
     chimney(f, t, x + 48, y - 40, dawn);
 }
 
+fn orchard(f: &mut Frame, t: f32, x: i32, y: i32, look: &Look) {
+    blocks::build(
+        f,
+        SHADE,
+        x,
+        y + 40,
+        S,
+        &Look {
+            swap: Some(&COOL),
+            ..*look
+        },
+    );
+    blocks::build(f, CROWN, x, y + 32, S, look);
+    blocks::build(
+        f,
+        SUNLIT,
+        x,
+        y + 24,
+        S,
+        &Look {
+            swap: Some(&SUN),
+            ..*look
+        },
+    );
+    // A breeze runs along the crown. Each fruit catches the sun in turn.
+    for (dx, dy) in [(6, 21), (13, 16), (20, 12), (31, 20), (41, 22)] {
+        let wind = wave(t - dx as f32 * 0.06, 3.9);
+        let u = x + dx + i32::from(wind > 0.55);
+        let v = y + dy;
+        f.rect(u, v - 1, 1, 2, LEAF_1);
+        f.rect(u - 1, v, 3, 3, RED_2);
+        f.rect(u - 1, v, 2, 2, if wind > 0.3 { ORANGE_3 } else { RED_6 });
+        f.set(u - 1, v, GOLD_3);
+    }
+    f.lamp(x + 16, y + 9, 18, 87);
+}
+
 fn crane(f: &mut Frame, t: f32, x: i32, y: i32, look: &Look) {
-    blocks::build(f, CRANE, x - 60, y, S, look);
+    blocks::build(
+        f,
+        CRANE,
+        x - 60,
+        y,
+        S,
+        &Look {
+            swap: Some(&TIMBER),
+            ..*look
+        },
+    );
+    // The hoist runs on a brass rail. Metal straps bind the mast to the boom.
+    f.rect(x - 60, y - 64, 54, 1, WOOD_5);
+    f.rect(x - 60, y - 57, 48, 1, RED_1);
+    f.rect(x - 60, y - 58, 48, 1, ORANGE_3);
+    for dx in [-60, -14] {
+        f.rect(x + dx, y - 65, 3, 10, VIOLET_2);
+        f.rect(x + dx, y - 65, 2, 8, RED_3);
+        f.rect(x + dx, y - 65, 2, 2, GOLD_2);
+    }
+    for dy in [-55, -34, -9] {
+        f.rect(x - 13, y + dy, 10, 4, VIOLET_1);
+        f.rect(x - 13, y + dy, 8, 2, RED_3);
+        f.rect(x - 12, y + dy, 2, 2, WOOD_5);
+    }
     blocks::build(f, STONE, x - 44, y, S, look);
     blocks::build(f, &["h", "h", "h"], x - 12, y, S, look);
     blocks::build(f, &["fffff", "l   l"], x - 52, y, S, look);
@@ -96,8 +171,11 @@ fn crane(f: &mut Frame, t: f32, x: i32, y: i32, look: &Look) {
     let bottom = y + lerp(high, -16.0, drop).round() as i32;
 
     f.line(pulley, y - 56, load, bottom - 10, PINK_1);
-    f.rect(pulley - 3, y - 59, 6, 5, RED_1);
-    f.rect(pulley - 2, y - 58, 3, 2, ORANGE_3);
+    f.rect(pulley - 4, y - 61, 8, 7, VIOLET_1);
+    f.rect(pulley - 3, y - 60, 6, 5, RED_3);
+    f.rect(pulley - 2, y - 60, 4, 4, ORANGE_3);
+    let tooth = ((pulley + bottom) / 3).rem_euclid(2);
+    f.rect(pulley - 2 + tooth, y - 60, 2, 2, GOLD_3);
     f.rect(load - 1, bottom - 12, 2, 4, WOOD_1);
     f.rect(load - 4, bottom - 10, S, 2, RED_2);
     f.rect(load - 3, bottom - 10, 5, 1, ORANGE_3);
@@ -105,6 +183,10 @@ fn crane(f: &mut Frame, t: f32, x: i32, y: i32, look: &Look) {
         let kind = if index == 3 { 'b' } else { 'w' };
         if let Some(tile) = blocks::tile(kind, S) {
             f.draw(tile, load, bottom - 1);
+            for dx in [-4, 2] {
+                f.rect(load + dx, bottom - 8, 2, 4, RED_1);
+                f.set(load + dx, bottom - 8, ORANGE_3);
+            }
         }
     } else {
         let age = span(p, 0.68, 0.75);
