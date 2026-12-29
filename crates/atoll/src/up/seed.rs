@@ -306,7 +306,7 @@ async fn provision_on(
     let network = match existing {
         Some(network) => network,
         None => {
-            resources::remember_first_start(store, budget);
+            resources::remember_first_start(store, budget)?;
             apply(
                 registry,
                 &setup,
