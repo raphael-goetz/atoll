@@ -58,6 +58,11 @@ pub(crate) fn preview(args: &[String]) -> Result<()> {
             for &at in &options.at {
                 let mut scene = scene(name)
                     .or_else(|| (name == "folk").then(atoll_voyage::folk::cast))
+                    .or_else(|| {
+                        (name == "blocks").then(|| {
+                            Box::new(super::blocks::Village) as Box<dyn atoll_voyage::Scene>
+                        })
+                    })
                     .ok_or_else(|| format!("unknown scene {name:?} (see look --help)"))?;
                 scene.resize(w, h, side);
                 let mut out = Out::new();
