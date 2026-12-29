@@ -199,6 +199,9 @@ a network that does not exist.
 The older `X-Atoll-Networks` header still lists IDs from a staff session's
 individual network roles when the client asks for its handle. To read budgets
 with `network.list`, select one of your networks or use a role for all networks.
+In a network scope, the same session discovery sets `X-Atoll-Can-Erase: 1`
+for an Owner who can confirm erasure. Studio hides **Erase** without that
+signal. The host still checks the plan and the approval before erasure.
 
 For staff with installation-wide `auth.admin`, `role.list` with `{}` still
 lists every role. Pass `{"assignable":{"network":"<id>"}}` to see which
