@@ -253,6 +253,9 @@ html:not([data-world=on]) .site .choices { background:var(--sea); padding:8px }
 .studio-shot figcaption { margin-bottom:12px; font:400 2rem/1 var(--font-display) }
 .studio-shot a { display:block; cursor:zoom-in }
 .studio-shot img { border:4px solid var(--border) }
+.studio-shot a:hover img { border-color:var(--foam) }
+.switch:hover input { outline:2px solid var(--foam) }
+.site .desk .switch input:focus-visible { outline:4px solid var(--sun) }
 
 /* A plan needs a person to say yes. */
 .site .chat {display:grid; gap:20px; margin-top:112px }
@@ -338,20 +341,19 @@ html { container:page / inline-size }
   .site .topbar .links:last-child { display:flex }
   .site .topbar .links { order:1; width:100%; justify-content:space-between; margin:4px 0 0 }
   .site .topbar .brand { margin-right:auto }
-  .site .pair,.site .intro { grid-template-columns:minmax(0,1fr) }
+  .site .pair,.site .opening .intro { grid-template-columns:minmax(0,1fr) }
   .site .desk { grid-template-columns:repeat(auto-fit,minmax(min(18rem,100%),1fr)) }
   .site .desk .servers { grid-column:auto }
-  .site .intro h1 { font-size:clamp(3rem,8vw,4.5rem) }
+  @media (width >= 60rem) {
+    .site .opening .intro h1 { font-size:clamp(3rem,8vw,4.5rem) }
+    .site .opening .welcome { max-width:42rem }
+    .site .topbar { position:relative }
+  }
 }
 @container page (width < 30rem) {
   .site .topbar .links { gap:8px 12px }
   .site .topbar .links a { font:400 1.25rem/1 var(--font-display) }
   .site .topbar .wide { gap:8px }
-}
-@container page (width < 20rem) {
-  .site .topbar { position:relative }
-  .site :is(.intro h1,h2) { font-size:2rem }
-  .site .services,.site .stats { grid-template-columns:minmax(0,1fr) }
 }
 @media (width < 72rem) {
   .site { --gutter:32px; --space:24px; --pad:20px; --copy:1rem; --air:80px }
@@ -465,11 +467,22 @@ html { container:page / inline-size }
   .site .swatches { grid-template-columns:repeat(4,minmax(0,1fr)) }
   .site .swatches label:last-child { grid-column:1/-1 }
 }
+@container page (width < 20rem) {
+  .site .topbar { position:relative }
+  .site .opening .intro h1,.site .voyage h2 { font-size:2rem }
+  .site .desk .entry { display:flex; flex-wrap:wrap }
+  .site .desk .entry>span:last-child { margin-left:0 }
+  .site .services,.site .stats { grid-template-columns:minmax(0,1fr) }
+}
 @media (height < 32rem),(width < 20rem) {
   .site .topbar { position:relative }
 }
 @media screen and (prefers-reduced-motion:no-preference) {
   @supports (animation-timeline:view()) {
+    [data-world=on] .site:not(:has([data-pause][aria-pressed=true])) .voyage h2 {
+      animation:arrive auto steps(3) both; animation-timeline:view();
+      animation-range:entry 0% entry 75%
+    }
     .site:not(:has([data-pause][aria-pressed=true])) .terminal { view-timeline-name:--command }
     .site:not(:has([data-pause][aria-pressed=true])) .terminal code {
       animation:type-command auto steps(10) both; animation-timeline:--command;
@@ -481,6 +494,7 @@ html { container:page / inline-size }
     }
   }
 }
+@keyframes arrive { from { transform:translateY(12px) } to { transform:translateY(0) } }
 @keyframes type-command { from { clip-path:inset(0 100% 0 0) } to { clip-path:inset(0 -12px 0 0) } }
 @keyframes ready { from { visibility:hidden } to { visibility:visible } }
 @media print {
