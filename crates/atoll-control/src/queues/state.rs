@@ -450,16 +450,17 @@ impl Book {
         for rule in &policy.rooms {
             let room = self.rooms.entry(rule.group).or_default();
             if !room.locked.is_empty() {
+                let intact = room.locked.iter().all(|id| present.contains(id));
                 if room.deadline.is_some_and(|end| now >= end) {
                     // Only the frozen participants time out. Pending readiness,
                     // reconnect grace and in-flight transfers retain ownership.
-                    if rule.matchmaking.is_none() {
+                    if rule.matchmaking.is_none() && intact {
                         expired.extend(room.locked.iter().copied());
                     }
                     *room = Countdown::default();
                     continue;
                 }
-                if room.locked.iter().all(|id| present.contains(id)) {
+                if intact {
                     continue;
                 }
                 // A missing participant invalidates the whole pre-allocation

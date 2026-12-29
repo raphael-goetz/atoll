@@ -378,6 +378,28 @@ fn countdown_shortens_cancels_then_closes_before_a_late_join_and_times_out() {
 }
 
 #[test]
+fn edge_recovery_keeps_grace_when_the_roster_also_expires() {
+    let rule = room();
+    let (a, now) = clock(QueuePolicy {
+        rooms: vec![rule.clone()],
+        ..Default::default()
+    });
+    let keys = [1, 2].map(|id| a.enqueue(player(id), &rule.host, &[]).unwrap());
+    for at in [0, 10, 20, 40] {
+        now.store(at, SeqCst);
+        a.queue_positions(&keys.map(|key| (key, true))).unwrap();
+    }
+    let before = a.inspect_queues().unwrap();
+    assert_eq!(before.rooms[&rule.group].locked.len(), 2);
+    now.store(70, SeqCst);
+    a.recover_local_edge().unwrap();
+    assert_eq!(a.inspect_queues().unwrap().retained, 2);
+    a.enqueue(player(1), &rule.host, &[]).unwrap();
+    let after = a.inspect_queues().unwrap();
+    assert_eq!(after.tickets[0].ticket, before.tickets[0].ticket);
+}
+
+#[test]
 fn a_player_who_lost_their_server_gets_a_lobby_while_the_mode_is_locked() {
     let rule = room();
     let (a, now) = clock(QueuePolicy {
