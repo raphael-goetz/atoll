@@ -142,6 +142,15 @@ struct Pending {
 }
 
 impl Pending {
+    fn check_part_limit(&self, limit: usize) -> Result<(), ApiError> {
+        if self.parts.len() >= limit {
+            return Err(invalid(format!(
+                "An upload may have at most {limit} parts. Restart with larger parts."
+            )));
+        }
+        Ok(())
+    }
+
     fn bytes(&self) -> u64 {
         self.done.as_ref().map_or(self.received, |d| d.size)
     }
@@ -761,12 +770,7 @@ fn append(
             pending.received
         )));
     }
-    if pending.parts.len() >= uploads.limits().max_parts {
-        return Err(invalid(format!(
-            "An upload may have at most {} parts. Send larger parts.",
-            uploads.limits().max_parts
-        )));
-    }
+    pending.check_part_limit(uploads.limits().max_parts)?;
     let received = pending.received.saturating_add(len);
     if received > pending.declared {
         return Err(invalid("The chunk goes past the declared size"));
@@ -1159,6 +1163,7 @@ impl Mutation for Append {
                 row.value.received
             )));
         }
+        row.value.check_part_limit(uploads.limits().max_parts)?;
         if row.value.received + bytes.len() as u64 > row.value.declared {
             return Err(invalid("The chunk goes past the declared size"));
         }
