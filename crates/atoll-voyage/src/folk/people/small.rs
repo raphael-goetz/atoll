@@ -69,6 +69,11 @@ impl Actor<'_> {
         } else {
             self.dot(-2, y - 3 - i32::from(gait && spread > 1), f[2]);
         }
+        if self.act == Carry {
+            self.rect(2, y - 5, 3, 3, WOOD_3);
+            self.rect(2, y - 5, 3, 1, GOLD_2);
+            self.dot(3, y - 4, RED_7);
+        }
         if matches!(self.act, Fish | Hammer | Paint) {
             let tip = if self.act == Fish { 6 } else { 4 };
             self.line((dest, hand_y), (tip, hand_y - 3), WOOD_4);

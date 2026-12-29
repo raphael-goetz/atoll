@@ -19,20 +19,33 @@ impl Actor<'_> {
         let back = self.act.back();
         let (x, y) = joint(p.shoulder);
         let y = y - 1;
-        let hip = (0, y + 11);
+        let hip = (0, y + 10);
         let long = !self.act.seated()
             && matches!(
                 self.who.extra,
                 Extra::Bun | Extra::Ponytail | Extra::Hood | Extra::Band
             );
+        let turning = matches!(self.act, Act::Run | Act::Walk | Act::Jump);
+        let arm = joint(p.arms[0].1);
+        let far_elbow = joint(p.arms[0].0);
+        let near_elbow = joint(p.arms[1].0);
+        // In profile the shoulder of the reaching arm travels forward.
+        // Leave the cuff clear of the chin at the front of the swing.
+        let twist = if turning {
+            (near_elbow.0 / 3).clamp(-2, 3)
+        } else {
+            0
+        };
+        if !back {
+            self.train(x, y, &map);
+        }
         self.boot(hip, p.legs[0], false);
         self.boot(hip, p.legs[1], true);
-        let arm = joint(p.arms[0].1);
-        self.sleeve((x + 5, y + 3), joint(p.arms[0].0), arm, false);
+        self.sleeve((x + 5 - twist, y + 4), far_elbow, arm, false);
         let index = usize::from(long) + 2 * usize::from(back);
         self.part(
             art::COAT.at(index),
-            (x, (if long { y + 20 } else { y + 17 }).min(-1)),
+            (x, y + if long { 16 } else { 13 }),
             &map,
         );
         let c = self.who.shirt;
@@ -44,7 +57,7 @@ impl Actor<'_> {
             for j in 0..2 {
                 self.line(
                     (x + 4 + j, y + 1),
-                    (x - 7 + j, y + 13),
+                    (x - 7 + j, y + 11),
                     if j == 0 { WOOD_1 } else { ORANGE_1 },
                 );
             }
@@ -57,7 +70,7 @@ impl Actor<'_> {
             };
             self.part(
                 art::POUCH.at(usize::from(self.who.extra == Extra::Bun)),
-                (at, (y + 18).min(-1)),
+                (at, (y + 16).min(-1)),
                 &map,
             );
         }
@@ -66,12 +79,21 @@ impl Actor<'_> {
             self.who.extra,
             Extra::Scarf | Extra::Cape | Extra::Bun | Extra::Hood
         ) {
-            self.mantle(x, y, p.drag);
+            self.mantle(x, y);
         } else {
             self.line((x - 4, y), (x + 1, y + 2), c[3]);
             self.line((x + 1, y + 2), (x + 5, y), c[4]);
         }
-        self.sleeve((x - 5, y + 3), joint(p.arms[1].0), joint(p.arms[1].1), true);
+        let sleeve = (x - 5 + twist, y + 4);
+        let elbow = if turning {
+            ((near_elbow.0 + sleeve.0) / 2, near_elbow.1 + 1)
+        } else {
+            near_elbow
+        };
+        self.sleeve(sleeve, elbow, joint(p.arms[1].1), true);
+        if back {
+            self.train(x, y, &map);
+        }
         self.portrait(joint(p.head), p.drag, &map);
         self.big_tool(arm, joint(p.arms[1].1));
     }
@@ -79,7 +101,15 @@ impl Actor<'_> {
     fn boot(&mut self, hip: Point, leg: Limb, near: bool) {
         let (mut x, mut y) = joint(leg.1);
         let mut knee = joint(leg.0);
+        if !matches!(
+            self.act,
+            Act::Run | Act::Walk | Act::Jump | Act::Land | Act::Fall | Act::Cheer
+        ) {
+            x = if near { -4 } else { 4 };
+            knee.0 = x;
+        }
         if self.act.seated() {
+            x = joint(leg.1).0;
             y = -5;
             if self.act.back() {
                 x = if near { -9 } else { 8 };
@@ -88,7 +118,13 @@ impl Actor<'_> {
         }
         let c = self.who.pants;
         let shade = usize::from(near);
-        self.band(hip, knee, 6, c[0], c[shade]);
+        self.band(
+            offset(hip, (if near { -2 } else { 2 }, 0)),
+            knee,
+            6,
+            c[0],
+            c[shade],
+        );
         self.band(knee, (x, y), 5, c[0], c[shade]);
         self.rect(knee.0 - 2, knee.1 - 2, 5, 4, c[shade]);
         self.rect(knee.0, knee.1 - 2, 3, 1, c[shade + 1]);
@@ -99,6 +135,8 @@ impl Actor<'_> {
         self.rect(x - 1, y + 2, 5, 2, if near { ORANGE_1 } else { RED_1 });
         self.rect(x + 2, y + 2, 2, 1, if near { WOOD_4 } else { WOOD_3 });
         self.rect(x - 3, y + 4, 7, 1, STONE_2);
+        self.dot(x + 4, y + 3, WOOD_2);
+        self.dot(x + 4, y + 4, MAGENTA_1);
     }
 
     fn band(&mut self, from: Point, to: Point, width: i32, dark: Ink, light: Ink) {
@@ -143,29 +181,21 @@ impl Actor<'_> {
         self.rect(x - 1, y + 2, 3, 1, f[1]);
     }
 
-    fn mantle(&mut self, x: i32, y: i32, drag: i32) {
-        let c = self.who.shirt;
-        let cape = self.who.extra == Extra::Cape;
-        let run = matches!(self.act, Act::Run | Act::Jump | Act::Fall);
-        if cape || run {
-            let end = y + drag * 2 + if run { 0 } else { 5 };
-            let fringe = if cape { 10 } else { 4 };
-            let length = if cape { 21 } else { 15 };
-            for j in 0..fringe {
-                let mid = (x - 10, y + j + 1);
-                let shade = if j < 2 {
-                    3
-                } else if j < fringe / 2 + 1 {
-                    2
-                } else if j < fringe - 1 {
-                    1
-                } else {
-                    0
-                };
-                self.line((x - 2, y + j), mid, c[shade]);
-                self.line(mid, (x - length + j / 3, end + j), c[shade]);
-            }
+    fn train(&mut self, x: i32, y: i32, map: &[Ink; 256]) {
+        let moving = matches!(self.act, Act::Run | Act::Jump | Act::Fall);
+        let t = self.t;
+        if self.who.extra == Extra::Cape {
+            let frame = cycle(t, if moving { 13. } else { 5.2 }, 6);
+            let behind = if self.act.back() { -9 } else { -14 };
+            self.part(art::CAPE.at(frame), (x + behind, y + 13), map);
+        } else if moving && matches!(self.who.extra, Extra::Bun | Extra::Scarf) {
+            let frame = cycle(t - 1. / 16., 16., 4);
+            self.part(art::SILK.at(frame), (x - 11, y + 4), map);
         }
+    }
+
+    fn mantle(&mut self, x: i32, y: i32) {
+        let c = self.who.shirt;
         for j in 0..4 {
             let fold = (x + if self.act.back() { 0 } else { 2 }, y + j + 2);
             let col = c[[3, 2, 2, 1][j as usize]];
@@ -271,6 +301,20 @@ impl Actor<'_> {
     fn big_tool(&mut self, (x, y): Point, (a, b): Point) {
         match self.act {
             Act::Point | Act::PointBack => self.rect(x + 1, y - 2, 6, 2, self.who.skin[3]),
+            Act::Carry => {
+                let left = x - 11;
+                self.rect(left, y - 8, 14, 10, WOOD_1);
+                self.rect(left + 1, y - 7, 12, 8, WOOD_3);
+                self.rect(left + 4, y - 7, 9, 7, WOOD_4);
+                self.rect(left, y - 8, 14, 1, GOLD_2);
+                self.rect(left + 1, y - 6, 13, 1, WOOD_2);
+                self.rect(left + 7, y - 8, 2, 9, RED_3);
+                self.rect(left + 8, y - 8, 1, 8, RED_7);
+                self.line((left + 5, y - 10), (left + 10, y - 8), RED_5);
+                self.line((left + 10, y - 10), (left + 6, y - 8), RED_5);
+                self.rect(a - 1, b - 2, 4, 4, self.who.skin[2]);
+                self.rect(a, b - 2, 3, 2, self.who.skin[3]);
+            }
             Act::Fish => {
                 let tip = (x + 15, y - 20);
                 self.band((x - 2, y + 2), tip, 2, WOOD_2, WOOD_5);
@@ -280,10 +324,19 @@ impl Actor<'_> {
             }
             Act::Paint => {
                 self.band((x, y + 1), (x + 4, y - 8), 2, RED_1, ORANGE_3);
-                self.rect(x + 3, y - 10, 4, 4, GOLD_2);
+                self.rect(x + 2, y - 7, 3, 2, INDIGO_2);
+                self.rect(x + 3, y - 7, 2, 1, WHITE_1);
+                self.rect(x + 3, y - 10, 4, 3, GOLD_2);
+                self.rect(x + 5, y - 12, 2, 2, RED_7);
                 self.rect(x + 4, y - 11, 3, 2, RED_7);
+                self.rect(a - 8, b - 3, 14, 6, RED_1);
                 self.rect(a - 7, b - 4, 12, 8, ORANGE_1);
+                self.rect(a - 5, b + 4, 8, 1, RED_1);
+                self.rect(a - 8, b - 2, 14, 3, ORANGE_3);
                 self.rect(a - 6, b - 5, 10, 8, ORANGE_3);
+                self.rect(a - 4, b - 6, 6, 1, WOOD_8);
+                self.rect(a + 3, b - 3, 2, 2, WOOD_2);
+                self.rect(a - 4, b + 2, 2, 1, WOOD_8);
                 for (dx, dy, i) in [
                     (-5, -2, LEAF_4),
                     (-3, -4, RED_7),
@@ -305,6 +358,9 @@ impl Actor<'_> {
                 self.rect(a - w / 2, b - h / 2, w, h, INDIGO_2);
                 self.rect(a - w / 2, b - h / 2, w, 2, VIOLET_14);
                 self.rect(a - w / 2, b - h / 2, w, 1, VIOLET_19);
+                self.rect(a - 1, b - 1, 2, 2, WOOD_2);
+                self.dot(a, b - 1, WOOD_4);
+                self.dot(a + w / 2, b - h / 2, WHITE_1);
             }
             _ => {}
         }

@@ -100,6 +100,13 @@ impl Actor<'_> {
     fn tool(&mut self, (x, y): Point) {
         match self.act {
             Act::Point | Act::PointBack => self.rect(x + 1, y - 1, 2, 1, self.who.skin[3]),
+            Act::Carry => {
+                self.rect(x - 4, y - 4, 6, 5, WOOD_2);
+                self.rect(x - 3, y - 3, 5, 3, WOOD_4);
+                self.rect(x - 4, y - 4, 6, 1, GOLD_2);
+                self.rect(x - 2, y - 4, 1, 5, RED_5);
+                self.rect(x - 4, y - 1, 2, 2, self.who.skin[2]);
+            }
             Act::Fish => {
                 let top = (x + 7, y - 8);
                 self.line((x - 1, y + 1), top, WOOD_4);
