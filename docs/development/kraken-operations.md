@@ -117,8 +117,9 @@ promotion or restore, and without a restart:
   answer has room for 32,767 bytes, so keep the icon below 10 KiB. One that
   does not fit is left out, and the proxy log names the content release.
   Player counts change once per `refresh_ticks`. If a line gets too long for
-  its values, the last answer of this content release that fits stays. The maintenance variant is not shown yet, because the proxy does
-  not evaluate the network settings.
+  its values, the proxy can reuse the last answer that fit for the same
+  release and opening state. When the network closes, the proxy shows the
+  maintenance variant. Without one, the second line reads “Closed right now”.
 
 The proxy keeps the last content release on disk and shows it after a restart.
 
