@@ -265,6 +265,12 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
     // The handout cannot link to the method, so it carries the main limits.
     assert!(html.contains("bots in flat worlds"));
     assert!(html.contains(&format!("{}/blob/main/docs/SUMMARY.md", page::REPOSITORY)));
+    for chapter in ["quickstart", "make-a-game", "friends", "backups"] {
+        assert!(html.contains(&format!(
+            "{}/blob/main/docs/guide/{chapter}.md",
+            page::REPOSITORY
+        )));
+    }
     assert!(!html.contains("href=\"docs/"));
     assert!(html.contains(&format!(
         "With {FEWER_BOTS} bots, Atoll used {FEWER_ATOLL_MS} ms"

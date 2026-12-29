@@ -25,6 +25,14 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
     let sitemap = read("sitemap.xml");
     let headers = read("_headers");
     let chapters = chapters()?;
+    let summary = fs::read_to_string(root().join("docs/SUMMARY.md"))?;
+    let parts: Vec<_> = summary
+        .lines()
+        .take_while(|line| *line != "# Project")
+        .filter_map(|line| line.strip_prefix("# "))
+        .filter(|heading| *heading != "Summary")
+        .collect();
+    assert_eq!(parts.len(), 5);
     let mut titles = BTreeSet::new();
     let mut descriptions = BTreeSet::new();
     let mut pages = BTreeSet::new();
@@ -70,6 +78,8 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
                 && html.contains("aria-current=\"true\">Docs")
         );
         assert!(html.contains("type=\"search\"") && html.contains("data-index=\"search.json\""));
+        assert_eq!(html.matches("data-find=").count(), 1);
+        assert_eq!(html.matches("data-found=").count(), 1);
         assert!(attributes(html, "src=\"").all(|src| src.starts_with("../") && !src.contains(':')));
         let mut ids = BTreeSet::new();
         for id in attributes(html, " id=\"") {
@@ -79,6 +89,7 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
             assert!(html.contains(&format!("<code id=\"{id}\">")));
         }
         if file == "index.html" {
+            assert_eq!(html.matches("class=\"topic\"").count(), parts.len());
             for label in [
                 "Learn Atoll",
                 "Your first evening",
@@ -103,6 +114,12 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
             .unwrap()
             .0;
         assert_eq!(nav.matches("aria-current=\"page\"").count(), 1);
+        let headings: Vec<_> = nav
+            .split("<h2>")
+            .skip(1)
+            .map(|s| s.split_once("</h2>").unwrap().0)
+            .collect();
+        assert_eq!(headings, parts, "{file}");
         assert!(nav.contains(&format!("href=\"{file}\" aria-current=\"page\"")));
         assert_eq!(
             attributes(nav, "href=\"").skip(1).collect::<Vec<_>>(),
@@ -115,6 +132,12 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
             .split_once("</article>")
             .unwrap()
             .0;
+        let outline = html
+            .split_once("data-spy=")
+            .map_or("", |(_, tail)| tail.split_once("</nav>").unwrap().0);
+        let links: Vec<_> = attributes(outline, "href=\"#").collect();
+        let sections: Vec<_> = attributes(article, "<h2 id=\"").collect();
+        assert_eq!(links, sections, "{file}");
         // The chat filter's literal mask is three stars. Check the prose
         // around code samples without rejecting what users should type.
         for segment in article.split("</code>") {
