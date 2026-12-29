@@ -63,14 +63,16 @@ pub(super) fn distance(f: &mut Frame, v: &View) {
         let y = v.horizon + 3 + (i * 11) % (v.h / 8).max(1);
         f.rect(x, y, 18 + i * 9 % 42, 1, PINK_11);
     }
-    for i in 0..if v.wide() { 2 } else { 1 } {
-        let x = v.w - if v.wide() { 40 - i * 23 } else { 28 };
-        let y = if v.wide() {
-            (v.horizon - 57).max(12) + i * 13
-        } else {
-            (v.horizon / 5).max(11)
-        };
-        kite(f, v.t + i as f32 * 0.4, x, y, i != 0);
+    // Fly the pair above the lobby so their tails never merge with the
+    // parkour steps, the orchard or the two flags on the keep.
+    if v.wide() {
+        let x = v.w * 29 / 100;
+        let y = v.horizon / 4;
+        kite(f, v.t, x, y, false);
+        kite(f, v.t + 0.4, x + 21, y + 12, true);
+    } else {
+        let x = if v.w < 176 { v.w - 28 } else { v.w * 61 / 100 };
+        kite(f, v.t, x, (v.horizon / 5).max(11), false);
     }
 }
 
@@ -183,7 +185,8 @@ pub(super) fn foreground(f: &mut Frame, v: &View, at: f32) {
     }
     if at < 0.64 {
         let start = (
-            v.w * 41 / 100 + (wave(v.t, 12.) * v.w as f32 * 0.05) as i32,
+            v.w * if v.wide() { 46 } else { 41 } / 100
+                + (wave(v.t, 12.) * v.w as f32 * 0.04) as i32,
             v.h / 6 + (wave(v.t, 5.4) * v.h as f32 * 0.035) as i32,
         );
         // Come down the strip of water between the keep and market before
