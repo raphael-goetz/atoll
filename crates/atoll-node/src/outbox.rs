@@ -257,7 +257,7 @@ mod tests {
             stats: vec![
                 GameStat {
                     since: None,
-                    player: "5f1c8a4e-2b3d-4c6e-8f9a-0b1c2d3e4f5a".into(),
+                    player: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into(),
                     stat: "falls".into(),
                     delta: 1,
                 };
