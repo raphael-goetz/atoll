@@ -9,6 +9,7 @@ mod seed;
 mod status;
 
 use std::{
+    collections::HashMap,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
@@ -710,7 +711,36 @@ async fn supervise(
     }
 }
 
+// Ignore failures from before this shutdown. An automatic restart can race
+// the drain request, so check the generation we actually saw running.
+fn unclean_exit(pending: &mut HashMap<InstanceId, u64>, instance: &Instance) -> bool {
+    let a = &instance.assignment;
+    let previous = if matches!(instance.phase, Phase::Stopped | Phase::Failed) {
+        pending.remove(&a.id)
+    } else {
+        pending
+            .insert(a.id, a.generation)
+            .filter(|&g| g != a.generation)
+    };
+    let Some(generation) = previous else {
+        return false;
+    };
+    let failed = generation == a.generation && instance.phase == Phase::Failed
+        || instance
+            .transitions
+            .iter()
+            .rev()
+            .find(|t| t.generation == generation)
+            .is_some_and(|t| t.phase == Phase::Failed || t.reason == "forced_stop");
+    if failed {
+        tracing::error!(instance = %a.id, generation, "Unclean server exit during shutdown");
+    }
+    failed
+}
+
 async fn drain(registry: &Registry, seed: &Seed, node: &mut Node) -> Result<(), ApiError> {
+    let mut pending = HashMap::new();
+    let mut failed = false;
     loop {
         if node.exited()? {
             return Err(unavailable("Local node unavailable during shutdown"));
@@ -720,6 +750,7 @@ async fn drain(registry: &Registry, seed: &Seed, node: &mut Node) -> Result<(), 
         let mut waiting = false;
         let mut stuck = true;
         for instance in &list {
+            failed |= unclean_exit(&mut pending, instance);
             if matches!(instance.phase, Phase::Stopped | Phase::Failed) {
                 continue;
             }
@@ -746,6 +777,11 @@ async fn drain(registry: &Registry, seed: &Seed, node: &mut Node) -> Result<(), 
             }
         }
         if !waiting {
+            if failed {
+                return Err(unavailable(
+                    "A server did not stop cleanly. Check instance history and its last save",
+                ));
+            }
             return Ok(());
         }
         if stuck {
@@ -817,21 +853,17 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn failed_slot_does_not_abort_a_replacement_starting_in_another_slot() {
-        let group = GroupId::generate();
-        let host = atoll_types::NodeId::generate();
-        let template = atoll_types::TemplateId::generate();
-        let lobby = |phase, generation, port| Instance {
+    fn lobby(group: GroupId, phase: Phase, generation: u64, port: u16) -> Instance {
+        Instance {
             assignment: Assignment {
                 id: InstanceId::generate(),
                 group_id: group,
-                node_id: host,
+                node_id: atoll_types::NodeId::generate(),
                 generation,
                 restarts: 0,
                 port,
                 intent: Intent::Run,
-                template_id: template,
+                template_id: atoll_types::TemplateId::generate(),
                 revision: 1,
             },
             group_kind: Some(atoll_control::GroupKind::Lobby),
@@ -845,10 +877,46 @@ mod tests {
             runtime: None,
             runtime_at: None,
             transitions: vec![],
-        };
+        }
+    }
+
+    #[test]
+    fn shutdown_reports_only_unclean_exits_seen_during_this_drain() {
+        let mut pending = HashMap::new();
+        for (phase, reason, failed) in [
+            (Phase::Stopped, "graceful_stop", false),
+            (Phase::Stopped, "forced_stop", true),
+            (Phase::Failed, "save_failed", true),
+        ] {
+            let mut server = lobby(GroupId::generate(), Phase::Saving, 2, 25566);
+            assert!(!unclean_exit(&mut pending, &server));
+            server.phase = phase;
+            server.transitions.push(atoll_control::Transition {
+                generation: 2,
+                node_id: server.assignment.node_id,
+                phase,
+                reason: reason.into(),
+                at: Timestamp::now(),
+                outcome: None,
+            });
+            assert_eq!(unclean_exit(&mut pending, &server), failed);
+            assert!(!unclean_exit(&mut pending, &server));
+
+            // The next poll might already show a replacement.
+            server.assignment.generation = 3;
+            server.phase = Phase::Assigned;
+            pending.insert(server.assignment.id, 2);
+            assert_eq!(unclean_exit(&mut pending, &server), failed);
+            assert_eq!(pending[&server.assignment.id], 3);
+        }
+    }
+
+    #[test]
+    fn failed_slot_does_not_abort_a_replacement_starting_in_another_slot() {
+        let group = GroupId::generate();
         let mut list = [
-            lobby(Phase::Failed, 1, 25566),
-            lobby(Phase::Assigned, 2, 25567),
+            lobby(group, Phase::Failed, 1, 25566),
+            lobby(group, Phase::Assigned, 2, 25567),
         ];
         assert!(failed_lobby(&list).is_none());
         list.swap(0, 1);
