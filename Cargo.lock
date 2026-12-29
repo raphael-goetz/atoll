@@ -1155,6 +1155,7 @@ name = "atoll-voyage"
 version = "0.0.0"
 dependencies = [
  "atoll-tide",
+ "png",
 ]
 
 [[package]]
