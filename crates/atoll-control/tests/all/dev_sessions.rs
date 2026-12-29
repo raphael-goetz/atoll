@@ -382,6 +382,43 @@ fn a_managed_countdown_shows_everyone_the_same_time() {
 }
 
 #[test]
+fn a_dev_match_lease_does_not_count_as_a_fifth_player() {
+    let dir = TempDir::new().unwrap();
+    let dev = Dev::new(&dir, true);
+    dev.room(2, 0);
+    dev.ready();
+    let (seats, _) = dev.queue();
+    for _ in 1..4 {
+        dev.queue();
+    }
+    seats.refresh().unwrap();
+    assert_eq!(
+        seats.inspect_queues().unwrap().matches[0].phase,
+        MatchPhase::Preparing
+    );
+    let plan = scaling::ScalingPlan {
+        network_id: dev.group.network_id,
+        group_id: dev.group.group_id,
+    };
+    change::<scaling::SetScalingPolicy>(
+        &dev.store,
+        Boundary::Installation,
+        dev.now,
+        json!({
+            "network_id":plan.network_id,"group_id":plan.group_id,
+            "policy":{"ready_buffer":{"ready":0,"max":2}}
+        }),
+    );
+    let status = dev
+        .store
+        .read(|tx| Ok(plan.query(tx, Boundary::Installation)?))
+        .unwrap();
+    let f = status.forecast;
+    assert_eq!((f.busy, f.occupied, f.reserved, f.queued), (1, 0, 0, 4));
+    assert_eq!(status.plan.target, 1);
+}
+
+#[test]
 fn only_the_selected_roster_sees_match_preparation() {
     let dir = TempDir::new().unwrap();
     let dev = Dev::new(&dir, true);
