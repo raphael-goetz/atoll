@@ -61,7 +61,7 @@ and moonlight at 1. The default 480×270 sheet includes all three tile sizes.
 
 ```sh
 look ink original.png gate.png --key ff00ff --trim --size 96x64 --box
-look sheet crates/atoll-voyage/art/title --out title-art.png
+look sheet crates/atoll-voyage/art/arena --out arena-art.png
 ```
 
 The converter can crop with `--crop x,y,width,height`. It removes the
