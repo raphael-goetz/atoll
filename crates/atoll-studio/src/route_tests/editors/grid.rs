@@ -35,7 +35,13 @@ async fn chest_edits_keep_the_item_and_action_in_a_single_draft() {
     press_key(&mut dom, "kr-cell-13", Key::ArrowRight);
     interact(&mut dom, "kr-cell-14", None);
     interact(&mut dom, "kr-move-cell", None);
-    interact(&mut dom, "kr-cell-8", None);
+    interact(&mut dom, "kr-cell-7", None);
+    press_modified_key(
+        &mut dom,
+        "kr-cell-7",
+        Key::ArrowRight,
+        dioxus_html::Modifiers::SHIFT,
+    );
     press_key(&mut dom, "kr-cell-8", Key::Escape);
     assert!(dioxus::ssr::render(&dom).contains("Page title"));
     interact(&mut dom, "kr-add-opener", None);
@@ -125,6 +131,25 @@ async fn a_new_guide_opens_the_chosen_menu_without_a_pasted_id() {
         npc["payload"]["placements"][0]["place"]["template"],
         desk.lobby["template_id"]
     );
+    drop(dom);
+    let draft = desk.drafts().await[0]["draft_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let id = menu["id"].as_str().unwrap();
+    let link = format!("entry={}", npc["id"].as_str().unwrap());
+    let (mut dom, _history) = desk.mount(&format!(
+        "/operations/kraken?network={}&screen=entry&entry={id}&draft={draft}",
+        desk.network
+    ));
+    settle(
+        &mut dom,
+        "the link back to the guide that opens this menu",
+        |html| {
+            html.contains("Players open it with") && html.contains(&link) && html.contains("Guide")
+        },
+    )
+    .await;
     drop(dom);
     desk.publish().await;
     desk.server.abort();
@@ -332,6 +357,63 @@ async fn a_reward_keeps_the_order_and_values_of_all_four_choices_without_promisi
             {"kind":"item","item":medal["id"],"quantity":2,"places":null},
             {"kind":"cosmetic","cosmetic":"game:gold_trail"}
         ])
+    );
+    drop(dom);
+    desk.publish().await;
+    desk.server.abort();
+}
+
+#[tokio::test]
+async fn a_background_uses_a_bitmap_in_the_chosen_font_in_this_draft() {
+    let desk = desk().await;
+    let bytes = skin();
+    let size = bytes.len() as u64;
+    let source = Source::Bytes(Rc::new(bytes));
+    let receipt = send(&desk.staff, "asset", "panel.png", size, &source, |_| {})
+        .await
+        .unwrap();
+    let path = "demo:textures/font/panel.png";
+    let asset = change(
+        &desk.staff,
+        "asset.register",
+        json!({
+            "upload":receipt["upload"],"path":path,"used_as":"font","grid":{"columns":1,"rows":1}
+        }),
+    )
+    .await;
+    let (mut dom, history) = desk.mount(&desk.library());
+    create(&mut dom, &history, "menu", "Worlds").await;
+    let address = history.current_route();
+    drop(dom);
+    let drafts = desk.drafts().await;
+    let draft = &drafts[0];
+    let bitmap =
+        json!({"kind":"bitmap","source":{"path":path,"hash":asset["hash"]},"height":32,"ascent":8});
+    let font=change(&desk.staff,"kraken.draft.add",json!({
+        "draft_id":draft["draft_id"],"expected":draft["edit_version"],"schema":"atoll.font","version":1,"key":"demo:panels",
+        "payload":{"glyphs":{"dark":bitmap,"light":bitmap,"padding":{"kind":"space","advance":4}}}
+    })).await;
+    let (mut dom, _history) = desk.mount(&address);
+    settle(&mut dom, "the page options", |html| {
+        html.contains("kr-font")
+    })
+    .await;
+    interact(&mut dom, "kr-font", None);
+    interact(&mut dom, "kr-background-pick-0", None);
+    let html = settle(&mut dom, "the two pictures in the font", |html| {
+        html.contains("kr-glyph") && html.contains("value=\"light\"")
+    })
+    .await;
+    assert!(!html.contains("value=\"padding\""));
+    select(&mut dom, "kr-glyph", "light");
+    saved(&mut dom, "the picture on the menu", |html| {
+        html.contains("ce-bitmap")
+    })
+    .await;
+    let menu = desk.made("atoll.menu").await;
+    assert_eq!(
+        menu["payload"]["pages"][0]["background"],
+        json!({"font":font["entry_id"],"glyph":"light"})
     );
     drop(dom);
     desk.publish().await;

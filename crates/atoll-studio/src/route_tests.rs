@@ -166,6 +166,15 @@ pub(crate) fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
 
 /// Press a key on a mounted element.
 pub(crate) fn press_key(dom: &mut VirtualDom, id: &str, key: dioxus::prelude::Key) {
+    press_modified_key(dom, id, key, Default::default());
+}
+
+fn press_modified_key(
+    dom: &mut VirtualDom,
+    id: &str,
+    key: dioxus::prelude::Key,
+    modifiers: dioxus_html::Modifiers,
+) {
     use dioxus_html::{
         PlatformEventData, SerializedHtmlEventConverter, SerializedKeyboardData,
         set_event_converter,
@@ -178,7 +187,7 @@ pub(crate) fn press_key(dom: &mut VirtualDom, id: &str, key: dioxus::prelude::Ke
         Default::default(),
         Default::default(),
         false,
-        Default::default(),
+        modifiers,
         false,
     );
     let event = Event::new(
