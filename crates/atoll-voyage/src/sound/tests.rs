@@ -113,3 +113,25 @@ fn every_cue_has_short_distinct_variants_and_soft_edges() {
         }
     }
 }
+
+#[test]
+fn bursts_are_bounded_and_action_variants_do_not_repeat() {
+    let mut player = Player::new("workshop");
+    for _ in 0..50 {
+        player.play(Sound::Bell);
+    }
+    assert_eq!(player.cues.len(), 1);
+    let mut previous = player.seed;
+    for _ in 0..15 {
+        for _ in 0..RATE / 40 {
+            player.sample();
+        }
+        let count = player.cues.len();
+        player.play(Sound::Bell);
+        assert!(player.cues.len() <= 8);
+        if count < 8 {
+            assert_ne!(player.seed % 4, previous % 4);
+        }
+        previous = player.seed;
+    }
+}

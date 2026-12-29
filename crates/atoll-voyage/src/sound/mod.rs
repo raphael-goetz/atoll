@@ -137,14 +137,25 @@ impl Player {
 
     /// Play a quiet variant of a scene effect. Bound the work on input bursts.
     pub fn play(&mut self, sound: Sound) {
+        if self.cues.len() >= 8 || self.cues.iter().any(|cue| cue.just_started(sound)) {
+            return;
+        }
+        let previous = self.seed;
         let pan = noise(&mut self.seed) * 0.38;
-        self.cue(sound, 0.075, pan);
+        // The two low bits choose the pitched variant. Two successive
+        // strikes should never play exactly the same interval.
+        if self.seed % 4 == previous % 4 {
+            self.seed ^= 2;
+        }
+        self.cues.push(Cue::new(sound, self.seed, 0.075, pan));
     }
 
-    fn cue(&mut self, sound: Sound, level: f32, pan: f32) {
+    fn distant(&mut self, sound: Sound, level: f32, pan: f32) {
         if level > 0.0 && self.cues.len() < 8 {
-            noise(&mut self.seed);
-            self.cues.push(Cue::new(sound, self.seed, level, pan));
+            // Wildlife belongs to the score. A click mustn't alter the next
+            // call, or the sound still ringing at the splice of a preview.
+            self.cues
+                .push(Cue::new(sound, 19_341 + self.frame, level, pan));
         }
     }
 
@@ -167,12 +178,17 @@ impl Player {
 
         let mix = self.faders.current;
         match (bar % 4, tick) {
-            (1, 17) | (3, 32) => self.cue(Sound::Cheer, 0.022 * mix[15], -0.5),
-            (1, 20) | (3, 34) => self.cue(Sound::Cheer, 0.017 * mix[15], 0.63),
-            (0, 35) | (2, 7) | (2, 13) | (3, 41) => self.cue(Sound::Bubble, 0.046 * mix[14], 0.45),
-            (1, 6) | (1, 26) | (3, 11) if self.faders.scene == 8 => {
-                self.cue(Sound::Bird, 0.022 * mix[6], -0.6)
+            (1, 17) | (3, 32) => self.distant(Sound::Cheer, 0.022 * mix[15], -0.5),
+            (1, 20) | (3, 34) => self.distant(Sound::Cheer, 0.017 * mix[15], 0.63),
+            (0, 35) | (2, 7) | (2, 13) | (3, 41) => {
+                let pan = if tick == 13 || tick == 35 { -0.5 } else { 0.45 };
+                self.distant(Sound::Bubble, 0.046 * mix[14], pan);
             }
+            (1, 6) | (1, 26) | (3, 11) if self.faders.scene == 8 => self.distant(
+                Sound::Bird,
+                0.022 * mix[6],
+                if tick == 26 { 0.3 } else { -0.6 },
+            ),
             _ => {}
         }
         self.tick = (tick + 1) % 48;

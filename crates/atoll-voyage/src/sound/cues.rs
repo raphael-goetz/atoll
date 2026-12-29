@@ -30,6 +30,10 @@ impl Cue {
         self.length - self.age
     }
 
+    pub(super) fn just_started(&self, sound: Sound) -> bool {
+        self.kind == sound && self.age < super::RATE / 40
+    }
+
     pub(super) fn new(kind: Sound, mut seed: u32, level: f32, pan: f32) -> Self {
         let (hz, seconds) = match kind {
             Splash => (420.0, 0.58),
@@ -100,8 +104,11 @@ impl Cue {
             Step => (0.7 * sine(p) + 2.2 * self.low + 0.58 * spray) * hit * left,
             Jump => (0.78 * sine(p) + 0.16 * sine(2.0 * p)) * left,
             Bell => sine(p + 0.12 * hit * sine(q)) * hit,
-            Chime | Lamp => {
-                0.72 * sine(p) * hit + 0.57 * sine(q) * smooth((t - 0.16) * 21.0) * left
+            Chime => 0.72 * sine(p) * hit + 0.57 * sine(q) * smooth((t - 0.16) * 21.0) * left,
+            Lamp => {
+                // A little switch, then a soft octave as the light blooms.
+                let contact = (1.0 - smooth(t * 15.0)) * (0.51 * sine(q) + spray);
+                contact + (0.53 * sine(p) + 0.25 * sine(p * 2.0)) * smooth(t * 6.5) * hit
             }
             Pop => sine(p) * hit,
             Whoosh => (4.0 * self.low + 1.1 * spray) * smooth(t * 2.7) * left,
