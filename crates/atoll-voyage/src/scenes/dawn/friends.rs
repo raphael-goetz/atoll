@@ -33,11 +33,11 @@ const TURN: [f32; 5] = [0.595, 0.575, 0.535, 0.555, 0.585];
 /// Return the patch of grass where the tern can settle.
 pub(super) fn draw(f: &mut Frame, t: f32, at: f32, dx: i32, dy: i32) -> (i32, i32) {
     let (strips, stride, depth, perch) = if f.w() >= 248 && f.h() >= 150 {
-        (LARGE, 28, 13, 86)
+        (LARGE, 28, 13, 92)
     } else if f.w() >= 168 && f.h() >= 122 {
-        (MEDIUM, 22, 10, 70)
+        (MEDIUM, 22, 10, 76)
     } else {
-        (SMALL, 16, 8, 50)
+        (SMALL, 16, 8, 52)
     };
     let cx = f.w() / 2 - (stride / 2).min(10) + dx.clamp(-depth / 3, depth / 3);
     let ground = f.h() - depth + dy.clamp(-3, 3);
@@ -58,20 +58,16 @@ fn meadow(f: &mut Frame, t: f32, cx: i32, ground: i32, stride: i32) {
     let (rows, left): (&[&str], _) = match stride {
         28 => (
             &[
-                "   *               *",
-                "  gg *            gg",
-                " ggddgggggggggggggddg",
-                " dddddddddddddddddddd",
+                "   *              *",
+                "  ggm*           LggM",
+                "ggddmggggggggggggdddd",
             ],
             cx - 160,
         ),
-        22 => (
-            &[" *          *", " gggggggggggg", " dddddddddddd"],
-            cx - 112,
-        ),
-        _ => (&["*       *", "ggggggggg", "ddddddddd"], cx - 64),
+        22 => (&["*", "ggggggggggg"], cx - 80),
+        _ => (&["ggggggg"], cx - 48),
     };
-    blocks::build(f, rows, left, ground + 32, 16, &blocks::Look::default());
+    blocks::build(f, rows, left, ground + 16, 16, &blocks::Look::default());
     // The buds sit below the hands, even during the turn.
     for i in [-2, -1, 0, 1] {
         let x = cx + i * stride + stride / 2;
@@ -136,6 +132,25 @@ fn watching(i: usize, t: f32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tern_has_room_to_land_even_at_the_edges_of_parallax() {
+        for (w, h) in [(110, 80), (130, 110), (200, 150), (400, 190)] {
+            let mut f = Frame::new(w, h);
+            let half = if w < 200 { 6 } else { 16 };
+            for drift in [-6, 6] {
+                for at in [0.5, 0.7] {
+                    f.clear(0);
+                    let (x, y) = draw(&mut f, 4.0, at, drift, drift);
+                    assert!(x - half >= 0 && x + half < w);
+                    for u in x - half..=x + half {
+                        assert_ne!(f.get(u, y), 0);
+                        assert_eq!(f.get(u, y - 1), 0);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn all_sizes_watch_at_halfway_and_wave_by_seven_tenths() {
