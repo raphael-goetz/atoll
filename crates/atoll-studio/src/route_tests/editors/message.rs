@@ -34,8 +34,12 @@ async fn a_welcome_text_inserts_one_name_in_both_languages_and_links_back_to_mai
         }
     })).await;
     let mut reopened = desk.open(&draft["draft_id"], &row["id"]);
+    let scene_version = format!("version={}", atoll_kraken::builtin::SCENE_VERSION);
     let html = saved(&mut reopened, "a link to the maintenance window", |html| {
         html.contains("Maintenance · Weekend")
+            && html
+                .split('<')
+                .any(|tag| tag.contains("scene") && tag.contains(&scene_version))
     })
     .await;
     assert!(html.contains(added["entry_id"].as_str().unwrap()));

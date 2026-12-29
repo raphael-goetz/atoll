@@ -274,9 +274,9 @@ fn decode<T: DeserializeOwned>(v: Value) -> Result<T, ApiError> {
     })
 }
 
-pub(super) type Versions = BTreeMap<String, BTreeSet<u32>>;
+pub(in crate::kraken) type Versions = BTreeMap<String, BTreeSet<u32>>;
 
-pub(super) async fn versions(cms: Cms) -> Result<Versions, ApiError> {
+pub(in crate::kraken) async fn versions(cms: Cms) -> Result<Versions, ApiError> {
     let mut families = Versions::new();
     for row in cms.pages("schema.list", json!({})).await? {
         let schema: String = decode(row["schema"].clone())?;

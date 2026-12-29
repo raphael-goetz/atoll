@@ -15,7 +15,7 @@ use crate::kraken::{
         controls::{Language, Languages, MoreOptions, TextBox, text as words},
         fields::{Definition, Errors},
     },
-    explorer::message_sources,
+    explorer::{message_sources, versions},
 };
 
 pub(super) const KIND: Kind = Kind {
@@ -184,12 +184,24 @@ fn Sources(id: String) -> Element {
         let id = id.clone();
         async move { message_sources(cms, &id).await }
     });
-    let library = |schema: &str| {
-        View::Kind {
+    let installed = use_resource(move || versions(cms));
+    let library = |schema: &str, label: &str| {
+        let families = installed.read();
+        let Some(version) = families
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .and_then(|kinds| kinds.get(schema))
+            .and_then(|versions| versions.last())
+            .copied()
+        else {
+            return rsx! {"{label}"};
+        };
+        let route = View::Kind {
             schema: schema.into(),
-            version: 1,
+            version,
         }
-        .route(Some(cms.network), cms.env)
+        .route(Some(cms.network), cms.env);
+        rsx! {Link {to:route,"{label}"}}
     };
     rsx! {
         section { class:"kr-stack", aria_label:"Where this text is used",
@@ -208,9 +220,9 @@ fn Sources(id: String) -> Element {
                 None=>rsx!{ p {role:"status","Checking links…"} }
             }
             p { class:"ui-field-help",
-                Link { to:library("atoll.network_settings"), "Maintenance" }
-                " and " Link { to:library("atoll.game"), "game rules" }
-                " can use this text. " Link { to:library("atoll.scene"), "Scenes" } " have their own lines."
+                {library("atoll.network_settings","Maintenance")}
+                " and " {library("atoll.game","game rules")}
+                " can use this text. " {library("atoll.scene","Scenes")} " have their own lines."
             }
         }
     }
