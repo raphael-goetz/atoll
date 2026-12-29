@@ -685,6 +685,42 @@ fn erasing_a_reviewer_honors_the_appellants_pending_deletion() {
 }
 
 #[test]
+fn an_appeal_keeps_its_sanction_until_the_response_expires() {
+    use atoll_moderation::privacy as sanctions;
+    let net = Net::new();
+    let p = PlayerRef::generate();
+    let id = CaseId::generate();
+    let s = net.sanction(p, SanctionKind::Ban, id);
+    let a = net.file(p, s, net.now).unwrap();
+    let late = after(net.now, 400 * 86_400);
+    let cutoff = after(net.now, 35 * 86_400);
+    let sweep = |cut| {
+        net.store
+            .write(|tx| {
+                Ok(sanctions::retain(tx, late, cut, |_| {
+                    Ok(sanctions::Protection::Ordinary)
+                })?)
+            })
+            .unwrap()
+    };
+    let preview = net
+        .store
+        .read(|tx| {
+            Ok(sanctions::preview(tx, late, cutoff, |_| {
+                Ok(sanctions::Protection::Ordinary)
+            })?)
+        })
+        .unwrap();
+    assert_eq!(preview, 0);
+    assert!(sweep(cutoff).is_empty());
+    let r = net.reviewer;
+    net.claim(id, r, late).unwrap();
+    net.decide(a, r, r, Outcome::Uphold, late).unwrap();
+    assert!(sweep(cutoff).is_empty());
+    assert_eq!(sweep(late), [(net.network, s)]);
+}
+
+#[test]
 fn appeal_texts_follow_retention_and_erasure() {
     let net = Net::new();
     let player = PlayerRef::generate();

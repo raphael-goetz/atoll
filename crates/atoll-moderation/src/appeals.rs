@@ -214,7 +214,7 @@ pub fn get(
     Ok(tx.get(APPEALS, &(network, id))?.ok_or_else(missing)?.value)
 }
 
-fn for_sanction(
+pub(crate) fn for_sanction(
     tx: &impl ReadTransaction,
     network: NetworkId,
     sanction: SanctionId,
