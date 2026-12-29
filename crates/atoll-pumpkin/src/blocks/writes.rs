@@ -170,6 +170,7 @@ fn check(runtime: &BlockRuntime, world: &Arc<World>, lamp: &LogicalBlockState) {
         // Nothing is left that a later write of the cell could commit.
         assert!(PLANNED.with(|planned| planned.borrow().is_none()), "{name}");
     }
+    assert!(!runtime.chunks().contains_key(&(256, 0)));
 
     // A competing commit in the same chunk between planning and writing: the
     // guard refuses under the chunk lock although the cell looks as expected.

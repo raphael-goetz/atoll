@@ -283,7 +283,8 @@ impl BlockRuntime {
         };
         let (revision, physical) = {
             let mut chunks = self.chunks();
-            let entry = chunks.entry(chunk).or_default();
+            let mut empty = BlockChunk::default();
+            let entry = chunks.get_mut(&chunk).unwrap_or(&mut empty);
             let revision = entry.revision();
             let prepared = entry.prepare(revision, [edit.clone()], self.registry())?;
             let after = prepared.changes()[0].after.as_ref().map(|s| s.carrier);
