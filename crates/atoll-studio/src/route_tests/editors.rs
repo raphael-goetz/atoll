@@ -7,6 +7,7 @@ use super::{content::select, *};
 use crate::library::{Source, send};
 
 mod message;
+mod players;
 mod sidebar;
 
 /// The control for a place of the document.

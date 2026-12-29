@@ -19,6 +19,18 @@ r#"
 .ce-screen-tools { display:flex; flex-wrap:wrap; gap:var(--space-1); align-items:center }
 .ce-chat { align-content:end; text-align:start }
 .ce-chat .ce-screen-pick { background:rgb(0 0 0 / .7) }
+.ce-roster { align-content:start; text-align:center; gap:var(--space-1) }
+.ce-roster .ce-screen-pick { background:rgb(0 0 0 / .65) }
+.ce-player { display:flex; text-align:start; align-items:center; gap:.625rem; padding:.25rem; background:rgb(255 255 255 / .08) }
+.ce-player + .ce-player { margin-block-start:2px }
+.ce-player::before { content:""; inline-size:1.125rem; block-size:1.125rem; flex:none;
+    background:linear-gradient(to bottom,#272335 30%,transparent 30%),linear-gradient(to right,#dbad79 22%,#302733 22% 38%,#dbad79 38% 62%,#302733 62% 78%,#dbad79 78%) center/100% 20% no-repeat,#dbad79 }
+.ce-player:nth-child(2)::before { filter:hue-rotate(135deg) }
+.ce-player:nth-child(3)::before { filter:hue-rotate(270deg) }
+.ce-player::after { content:""; margin-inline-start:auto; inline-size:1rem; block-size:1rem; flex:none;
+    background:linear-gradient(#6ff597,#6ff597) bottom left/20% 30% no-repeat,linear-gradient(#6ff597,#6ff597) bottom center/20% 60% no-repeat,linear-gradient(#6ff597,#6ff597) bottom right/20% 90% no-repeat }
+.ce-ranks .ce-row { align-items:center }
+.ce-ranks .ce-row-tools,.ce-ranks .ce-grip { margin-block-start:0 }
 .ce-screen .ce-screen-pick .ui-sr-only { text-shadow:none }
 @media (pointer:coarse) { .ce-screen-pick { min-block-size:2.75rem } }
 "#

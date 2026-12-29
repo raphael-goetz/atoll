@@ -8,6 +8,7 @@ pub(super) mod hologram;
 mod item;
 mod message;
 pub(super) mod npc;
+mod players;
 mod screen;
 mod sidebar;
 
@@ -56,6 +57,7 @@ pub(super) const KINDS: &[Kind] = &[
     hologram::KIND,
     sidebar::KIND,
     message::KIND,
+    players::KIND,
 ];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
@@ -74,7 +76,6 @@ const WAITING: &[&str] = &[
     "atoll.sound_emitter",
     "atoll.scene",
     // The screen.
-    "atoll.tab_list",
     "atoll.hud",
     "atoll.font",
     "atoll.network_settings",
@@ -257,6 +258,11 @@ pub(in crate::kraken) fn start(schema: &str, name: &str) -> Option<Value> {
             "hidden":false,"follow_viewer":true,"on_click":null,"placements":[]
         }),
         "atoll.message" => json!({"locales":locales,"placeholders":{},"text":words}),
+        "atoll.tab_list" => json!({
+            "locales":locales, "refresh_ticks":20, "header":words,
+            "footer":text("Players online: <online:int>"),
+            "name_format":text("<player>"), "sorting_groups":[]
+        }),
         "atoll.sidebar" => json!({
             "locales":locales, "refresh_ticks":20, "title":text(&limited_title(name,192)),
             "lines":[{"text":text("Players online: <online:int>")}]
@@ -428,7 +434,7 @@ mod tests {
                         let item: atoll_content::Item = serde_json::from_value(payload).unwrap();
                         assert!(item.analyze().1.is_empty());
                     }
-                    "atoll.message" | "atoll.sidebar" => {
+                    "atoll.message" | "atoll.sidebar" | "atoll.tab_list" => {
                         BindingCatalog::default()
                             .compile(&schema.id, &payload)
                             .unwrap();
