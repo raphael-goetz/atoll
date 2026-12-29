@@ -80,7 +80,7 @@ fn store(
     row.value.password_made_by = temporary.map(|password| password.maker);
     let id = row.value.id;
     tx.put(PASSWORDS, &id, &hash.to_owned(), None)?;
-    tx.put(ACCOUNTS, &id, &row.value, Some(row.version))?;
+    super::recipients::save(tx, &row.value, row.version)?;
     Ok(())
 }
 

@@ -1201,6 +1201,101 @@ async fn a_session_learns_the_networks_of_its_own_roles_and_no_other() {
 }
 
 #[tokio::test]
+async fn network_pickers_reveal_only_other_active_staff_with_the_requested_duty() {
+    let host = Host::new(Limits::default()).await;
+    let here = NetworkId::generate();
+    let elsewhere = NetworkId::generate();
+    let create = async |handle: &str, display: &str, role: &str, network: NetworkId| {
+        let password = OperationId::generate().to_string();
+        let id = host
+            .approved(
+                "account.create",
+                json!({
+                    "handle":handle,"display_name":display,"password":password
+                }),
+            )
+            .await;
+        let grant = json!({"account_id":id,"role":role,"scope":{"network":network}});
+        host.approved("role.assign", grant.clone()).await;
+        (id, password, grant)
+    };
+    let activate = |handle: &str, password: &str| {
+        host.auth.reset_password(handle, password).unwrap();
+        let session = host.auth.login(handle, password, "fixture").unwrap();
+        Client::new(&host.url).unwrap().cookie(session.token)
+    };
+    let (reviewer, password, mut grant) = create("reviewer", "Watch", "moderator", here).await;
+    let moderator = activate("reviewer", &password);
+    let (answerer, password, _) = create("answerer", "Desk", "supporter", here).await;
+    let (_, other, _) = create("unrelated", "Other", "supporter", elsewhere).await;
+    activate("unrelated", &other);
+    let readers = "support.responders";
+    let moderators = "moderation.staff.candidates";
+    let read = async |client: &Client, op: &str| {
+        client.read::<Value>(op, &json!({})).await.map(|p| p.output)
+    };
+    let local = |client: &Client| client.clone().with_scope(Scope::Network(here));
+    let owner = local(&host.owner);
+    // A temporary password can only be used to choose a new one.
+    assert_eq!(read(&owner, readers).await.unwrap(), json!([]));
+    let helper = activate("answerer", &password);
+    let choices = json!([{"id":answerer,"display_name":"Desk"}]);
+    assert_eq!(read(&owner, readers).await.unwrap(), choices);
+    assert_eq!(
+        read(&owner, moderators).await.unwrap(),
+        json!([{"id":reviewer,"display_name":"Watch"}])
+    );
+    let shown = read(&local(&moderator), readers).await.unwrap();
+    assert!(shown.as_array().unwrap().contains(&choices[0]));
+    assert_eq!(shown.as_array().unwrap().len(), 2); // The global owner can answer too.
+    assert!(!shown.to_string().contains("answerer"));
+    // The owner's display name differs from the handle only in case.
+    assert!(
+        shown
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["display_name"] == "Staff member")
+    );
+    let denied = async |client: &Client, op: &str| {
+        let mut error = read(client, op).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden);
+        error.details["trace_id"] = Value::Null;
+        error
+    };
+    let anonymous = Client::new(&host.url).unwrap();
+    let token = anonymous
+        .clone()
+        .bearer(host.delegate(&["support.assign", "moderation.staff"]).await);
+    for op in [readers, moderators] {
+        assert_eq!(
+            read(&anonymous, op).await.unwrap_err().code,
+            ErrorCode::Unauthorized
+        );
+        denied(&host.owner, op).await;
+        denied(&local(&token), op).await;
+        denied(&local(&helper), op).await;
+        let wrong = moderator.clone().with_scope(Scope::Network(elsewhere));
+        let missing = moderator
+            .clone()
+            .with_scope(Scope::Network(NetworkId::generate()));
+        assert_eq!(denied(&wrong, op).await, denied(&missing, op).await);
+    }
+    denied(&local(&moderator), moderators).await;
+    grant["remove"] = json!(true);
+    host.approved("role.assign", grant).await;
+    denied(&local(&moderator), readers).await;
+    assert_eq!(read(&owner, moderators).await.unwrap(), json!([]));
+    host.approved("account.disable", json!({"account_id":answerer}))
+        .await;
+    assert_eq!(read(&owner, readers).await.unwrap(), json!([]));
+    assert_eq!(
+        read(&local(&helper), readers).await.unwrap_err().code,
+        ErrorCode::Unauthorized
+    );
+}
+
+#[tokio::test]
 async fn studio_erasure_confirmation_follows_the_owner_role_in_this_network() {
     let host = Host::new(Limits::default()).await;
     let password = OperationId::generate().to_string();

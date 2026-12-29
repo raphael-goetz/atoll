@@ -273,7 +273,23 @@ macro_rules! empty {
         pub struct $name {}
     )*};
 }
-empty!(Logout, ListAccounts, ListTokens, NetworkDirectory);
+empty!(
+    Logout,
+    ListAccounts,
+    ListTokens,
+    NetworkDirectory,
+    SupportResponders,
+    ModerationCandidates
+);
+
+/// A staff member eligible for the selected action in this network.
+#[derive(Serialize, JsonSchema)]
+pub struct StaffChoice {
+    /// Opaque reference for the assignment or limits form.
+    pub id: AccountId,
+    /// Staff-facing name.
+    pub display_name: String,
+}
 
 /// Inspect roles or ask which ones you can give.
 #[derive(Deserialize, JsonSchema)]
@@ -399,6 +415,22 @@ contract!(
     "Let a disabled staff account sign in again with a temporary password",
     SENSITIVE,
     CONFIRM
+);
+contract!(
+    SupportResponders,
+    Vec<StaffChoice>,
+    "support.responders",
+    "support.assign",
+    Read,
+    "List other staff who can answer conversations in this network"
+);
+contract!(
+    ModerationCandidates,
+    Vec<StaffChoice>,
+    "moderation.staff.candidates",
+    "moderation.staff",
+    Read,
+    "List other moderators for the limits form in this network"
 );
 contract!(
     NetworkDirectory,
@@ -611,6 +643,8 @@ pub fn register<S>(registry: &mut Registry) -> Result<(), RegistrationError>
 where
     S: Query<ListAccounts>
         + Query<NetworkDirectory>
+        + Query<SupportResponders>
+        + Query<ModerationCandidates>
         + Query<ListRoles>
         + Query<ListTokens>
         + Query<AuditQuery>
@@ -629,6 +663,8 @@ where
 {
     registry.register_read(Handler::<S, ListAccounts>(PhantomData))?;
     registry.register_read_hidden(Handler::<S, NetworkDirectory>(PhantomData), None)?;
+    registry.register_read_hidden(Handler::<S, SupportResponders>(PhantomData), None)?;
+    registry.register_read_hidden(Handler::<S, ModerationCandidates>(PhantomData), None)?;
     registry.register_read(Handler::<S, ListRoles>(PhantomData))?;
     registry.register_read(Handler::<S, ListTokens>(PhantomData))?;
     registry.register_read(Handler::<S, AuditQuery>(PhantomData))?;
