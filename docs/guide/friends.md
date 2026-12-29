@@ -39,7 +39,8 @@ need permission to change your router settings.
 1. Do the steps above.
 2. In your router, give this computer an address that does not change.
 3. Forward TCP port 25565 to this computer for the game.
-4. Forward TCP port 8081 for resource packs. Leave Studio's port 8080 private.
+4. Forward TCP port 8081 for resource packs unless you [host them elsewhere](#other-ports).
+   Leave Studio's port 8080 private.
 5. Share your router's public address with a friend outside your home.
 
 Port forwarding tells the router which computer should receive a connection
@@ -99,15 +100,24 @@ refuses the account, ask your friend to sign in to the launcher again.
 
 ## Other ports
 
-`--listen-public` and `--listen-packs` choose other addresses and ports:
+To use port 25570 for Minecraft and 8082 for packs on this computer, run
 
 ```sh
 ./atoll up --friends --listen-public 0.0.0.0:25570 --listen-packs 0.0.0.0:8082
 ```
 
-Forward the ports that you chose. If you serve the packs [from another
-address](../architecture/pack-hosting.md#remote-clients) with `--pack-base-url`,
-leave out `--listen-packs` to keep the second port closed.
+Forward both ports if friends join from outside your home.
+
+If you [host packs elsewhere](../architecture/pack-hosting.md#remote-clients),
+**remove `--listen-packs 0.0.0.0:8082`**. Adding `--pack-base-url` alone
+leaves port 8082 open. Replace the example address with your pack host.
+
+```sh
+./atoll up --friends --listen-public 0.0.0.0:25570 --pack-base-url https://assets.example.org
+```
+
+With this command, forward only port 25570. Remove any router or firewall
+rule you added for the old pack port.
 
 `--friends` does not work together with `--offline-dev`. Without the check of
 accounts, anybody can call themselves by your name.
