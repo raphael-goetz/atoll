@@ -44,6 +44,9 @@ pub struct DiscoveredSession {
     /// The session began with a temporary password. The host refuses
     /// everything except choosing another one and signing out.
     pub choose_password: bool,
+    /// The current owner session can confirm erasure in the selected network.
+    /// Older hosts and non-session credentials give no such assurance.
+    pub can_erase: bool,
     /// Networks that this session may read through a role for just them.
     pub networks: Vec<NetworkId>,
 }
@@ -190,6 +193,7 @@ impl Client {
                 operations: self.discover().await?,
                 handle: None,
                 choose_password: false,
+                can_erase: false,
                 networks: Vec::new(),
             });
         }
@@ -205,6 +209,10 @@ impl Client {
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
         let choose_password = response.headers().contains_key("x-atoll-choose-password");
+        let can_erase = response
+            .headers()
+            .get("x-atoll-can-erase")
+            .is_some_and(|v| v == "1");
         let networks = response
             .headers()
             .get("x-atoll-networks")
@@ -217,6 +225,7 @@ impl Client {
             operations: self.finish_discovery(page).await?,
             handle,
             choose_password,
+            can_erase,
             networks,
         })
     }

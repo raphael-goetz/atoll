@@ -60,6 +60,32 @@ fn live(tx: &impl ReadTransaction, principal: &Principal) -> Result<Credential, 
 }
 
 impl Authenticator {
+    /// Studio confirms a destructive change with the current session. A
+    /// privacy role may plan an erasure for separate approval, but only
+    /// offer the combined action to an owner of the selected network.
+    pub fn session_can_erase(&self, principal: &Principal) -> Result<bool, ApiError> {
+        if principal.kind() != PrincipalKind::Staff {
+            return Ok(false);
+        }
+        let scope = parse_scope(&principal.scope)?;
+        if !matches!(scope, Some(Scope::Network(_))) {
+            return Ok(false);
+        }
+        self.store
+            .read(|tx| {
+                let credential = live(tx, principal)?;
+                let (grants, _) = credential.grants(tx, scope.as_ref(), Timestamp::now(), false)?;
+                Ok(grants.contains("privacy.erase")
+                    && grants.contains("ops.production")
+                    && account(tx, credential.issuer)?
+                        .value
+                        .assignments
+                        .iter()
+                        .any(|a| a.role == "owner" && (a.scope.is_none() || a.scope == scope)))
+            })
+            .map_err(Into::into)
+    }
+
     /// Compatibility with Studio clients that ask for the original ID header.
     pub fn session_networks(&self, principal: &Principal) -> Result<BTreeSet<NetworkId>, ApiError> {
         if principal.kind() != PrincipalKind::Staff {

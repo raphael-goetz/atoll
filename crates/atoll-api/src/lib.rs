@@ -289,8 +289,8 @@ async fn list(
         )?;
         let (next_cursor, _) = pages.slice(&mut items, discovery_envelope()?)?;
         let mut response = Json(Page { items, next_cursor }).into_response();
-        // Only Studio's first discovery asks for the signed-in name. Keep it
-        // out of descriptors, cursor contents and ordinary catalog refreshes.
+        // Only session discovery asks for the signed-in name. Keep it
+        // out of descriptors, cursor contents and ordinary catalog reads.
         if query.cursor.is_none()
             && headers
                 .get("x-atoll-include-handle")
@@ -300,6 +300,11 @@ async fn list(
             let mut value = HeaderValue::from_str(&handle).map_err(|_| internal())?;
             value.set_sensitive(true);
             response.headers_mut().insert("x-atoll-handle", value);
+            if api.auth.session_can_erase(&ctx.principal)? {
+                response
+                    .headers_mut()
+                    .insert("x-atoll-can-erase", HeaderValue::from_static("1"));
+            }
             let networks = api.auth.session_networks(&ctx.principal)?;
             if !networks.is_empty() {
                 let ids: Vec<_> = networks.iter().map(ToString::to_string).collect();

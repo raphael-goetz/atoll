@@ -1201,6 +1201,44 @@ async fn a_session_learns_the_networks_of_its_own_roles_and_no_other() {
 }
 
 #[tokio::test]
+async fn studio_erasure_confirmation_follows_the_owner_role_in_this_network() {
+    let host = Host::new(Limits::default()).await;
+    let password = OperationId::generate().to_string();
+    let id = host
+        .approved(
+            "account.create",
+            json!({
+                "handle":"helper","display_name":"Helper","password":password
+            }),
+        )
+        .await;
+    let here = NetworkId::generate();
+    let grant = json!({"account_id":id,"role":"owner","scope":{"network":here}});
+    host.approved("role.assign", grant.clone()).await;
+    let login = || {
+        let session = host.auth.login("helper", &password, "fixture").unwrap();
+        Client::new(&host.url).unwrap().cookie(session.token)
+    };
+    let can = async |client: Client| client.discover_session().await.unwrap().can_erase;
+    assert!(!can(login().with_scope(Scope::Network(here))).await);
+    host.auth.reset_password("helper", &password).unwrap();
+    let session = login();
+    assert!(!can(session.clone()).await);
+    assert!(
+        !can(session
+            .clone()
+            .with_scope(Scope::Network(NetworkId::generate())))
+        .await
+    );
+    let scoped = session.with_scope(Scope::Network(here));
+    assert!(can(scoped.clone()).await);
+    let mut remove = grant;
+    remove["remove"] = json!(true);
+    host.approved("role.assign", remove).await;
+    assert!(!can(scoped).await);
+}
+
+#[tokio::test]
 async fn role_choices_follow_the_giver_the_network_and_the_temporary_password() {
     let host = Host::new(Limits::default()).await;
     let password = OperationId::generate().to_string();
