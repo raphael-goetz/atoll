@@ -5,7 +5,10 @@ mod items;
 mod landing;
 mod studio;
 
-use atoll_ui::{Button, ButtonVariant, ControlSize, Glyph, Icon};
+use atoll_ui::{
+    Button, ButtonVariant, ControlSize, Feature, FeatureGrid, Glyph, Icon, Section, SectionHeader,
+    TagTone,
+};
 use dioxus::prelude::*;
 
 use crate::{
@@ -41,7 +44,7 @@ pub(crate) fn home(publish: Option<&Publish>, single: bool) -> Element {
             {raise()}
             {controls::arena()}
             {controls::workshop()}
-            {studio::tour(single)}
+            studio::StudioTour { single }
             {controls::map()}
             {studio::conversation()}
             {landing::measurements(single)}
@@ -67,15 +70,12 @@ fn sections() -> Element {
 }
 
 fn header(repo: &str) -> Element {
-    // Only the visible nav participates in keyboard order. On narrow screens
-    // it follows the button on a new line, even in browsers without reading-flow.
     rsx! {
         header { class: "topbar",
             div { class: "wide",
                 Brand { home: "#title" }
                 {sections()}
-                CodeLink { repo: repo.to_owned() }
-                {sections()}
+                CodeLink { repo: repo.to_owned(), small: true }
             }
         }
     }
@@ -84,14 +84,14 @@ fn header(repo: &str) -> Element {
 fn title(publish: Option<&Publish>) -> Element {
     let invite = publish.and_then(|config| config.join.as_ref());
     rsx! {
-        section { class: "wide opening", id: "title", aria_labelledby: "title-heading",
-            div { class: "intro",
+        section { class: "opening", id: "title", aria_labelledby: "title-heading",
+            div { class: "wide intro",
                 Headline {}
                 div { class: "welcome",
                     p { "{INTRO}" }
                     div { class: "actions",
                         CodeLink { repo: "#build" }
-                        a { class: "key explore", href: "#raise",
+                        a { class: "ui-btn explore", "data-variant": "secondary", "data-size": "lg", href: "#raise",
                             "Look around" Icon { glyph: Glyph::ArrowDown, size: 20 }
                         }
                         if let Some(join) = invite {
@@ -111,23 +111,21 @@ fn title(publish: Option<&Publish>) -> Element {
 fn stage() -> Element {
     rsx! {
         div { class: "stage", "data-stage-group": "", "data-now": "title",
-            div { class: "frame",
-                div { class: "view hero", "data-view": "title", "data-stage": "", "data-side": "middle", "data-at": "play",
+            div { class: "view hero", "data-view": "title", "data-stage": "", "data-side": "middle", "data-at": "play",
                     for (name, _, _, _) in STAGE {
                         img { class: "still", "data-picture": name, src: "voyage/{name}-hero.png",
                             width: "400", height: "190", alt: "", aria_hidden: "true",
                             loading: if name == "title" { "eager" } else { "lazy" },
                         }
                     }
-                }
             }
             div { class: "playback",
-                button { class: "live pause key", "data-pause": "", aria_pressed: "false",
+                button { class: "live pause ui-btn", "data-square": "true", "data-size": "lg", "data-variant": "secondary", "data-pause": "", aria_pressed: "false",
                     aria_label: "Pause animation", title: "Pause animation",
                     span { class: "mute", Icon { glyph: Glyph::Pause, size: 20 } }
                     span { class: "waves", Icon { glyph: Glyph::Play, size: 20 } }
                 }
-                button { class: "live sound key", "data-sound": "", aria_pressed: "false",
+                button { class: "live sound ui-btn", "data-square": "true", "data-size": "lg", "data-variant": "secondary", "data-sound": "", aria_pressed: "false",
                     aria_label: "Sound", title: "Sound",
                     svg { view_box: "0 0 16 16", width: "24", height: "24", fill: "currentColor", "aria-hidden": "true",
                         path { d: "M1 6h3V5h1V4h1V3h2v10H6v-1H5v-1H4v-1H1z" }
@@ -137,9 +135,9 @@ fn stage() -> Element {
                 }
             }
             div { class: "selector",
-                div { class: "belt panel", role: "group", aria_label: "Explore Atoll",
+                div { class: "belt", role: "group", aria_label: "Explore Atoll",
                     for (i, (name, label, _, _)) in STAGE.into_iter().enumerate() {
-                        div { class: "slot",
+                        div { class: "ui-item-slot",
                             button { class: "live", "data-show": name, aria_label: label, aria_describedby: "caption-{name}",
                                 aria_pressed: "{i == 0}", "aria-keyshortcuts": "{i + 1}",
                             }
@@ -151,7 +149,7 @@ fn stage() -> Element {
                         }
                     }
                 }
-                div { class: "captions panel",
+                div { class: "captions",
                     for (name, label, action, still) in STAGE {
                         p { "data-caption": name,
                             strong { "{label}" }
@@ -169,12 +167,13 @@ fn stage() -> Element {
 }
 
 #[component]
-fn CodeLink(repo: String) -> Element {
+fn CodeLink(repo: String, #[props(default)] small: bool) -> Element {
+    let build = repo == "#build";
     rsx! {
         Button {
-            label: if repo == "#build" { "Build Atoll" } else { "Get the code" },
-            href: repo, size: ControlSize::Large,
-            variant: ButtonVariant::Game,
+            label: if build { "Build Atoll" } else { "Get the code" },
+            href: repo, size: if small { ControlSize::Medium } else { ControlSize::Large },
+            variant: if build { ButtonVariant::Game } else { ButtonVariant::Primary },
         }
     }
 }
@@ -187,7 +186,13 @@ fn view(name: &str, shape: &str, progress: &str) -> Element {
         _ => (200, 150),
     };
     rsx! {
-        div { class: "frame",
+        div { class: "scene",
+            {match name {
+                "arena" => figure("runner-red"),
+                "workshop" => figure("painter"),
+                "tern" => figure("tern-perch"),
+                _ => rsx! {},
+            }}
             div { class: "view {shape}", "data-view": name, "data-side": "middle", "data-at": progress,
                 img { class: "still", src: "voyage/{name}-{shape}.png",
                     width: "{width}", height: "{height}", alt: "", aria_hidden: "true", loading: "lazy",
@@ -222,12 +227,13 @@ fn raise() -> Element {
         (Glyph::Clock, "Backups", "Set up a schedule in Studio."),
     ];
     rsx! {
-        section { class: "wide stop", id: "raise",
+        Section { id: "raise", reveal: false,
             div { class: "pair",
-                div { class: "stack",
-                    h2 { "One command," br {} span { "a whole network" } }
-                    p { "The proxy, lobby and Studio start together. No Java, database or containers to set up on the server." }
-                    div { class: "panel terminal",
+                div { class: "story",
+                    SectionHeader { eyebrow: "Start", tone: TagTone::Green, title: "One command, a whole network",
+                        lead: "The proxy, lobby and Studio start together. No Java, database or containers to set up on the server."
+                    }
+                    div { class: "ui-bento-card terminal",
                         div { class: "bar", Icon { glyph: Glyph::Terminal, size: 20 } "Terminal" }
                         pre {
                             span { aria_hidden: "true", "$ " }
@@ -238,12 +244,9 @@ fn raise() -> Element {
                 }
                 {view("raise", "half", "scroll")}
             }
-            dl { class: "services",
+            FeatureGrid {
                 for (glyph, name, line) in services {
-                    div { class: "panel",
-                        dt { Icon { glyph, size: 20 } "{name}" }
-                        dd { "{line}" }
-                    }
+                    Feature { icon: glyph, title: name, copy: line }
                 }
             }
         }

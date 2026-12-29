@@ -57,6 +57,33 @@ fn stylesheet(root: &Path, files: &mut Files, issues: &mut Vec<String>) -> Resul
         }
         css.push_str(rest);
     }
+    // The public page uses the same component rules as Studio. Keep whole
+    // rule groups, without sending the editor or inspector to every visitor.
+    let library = atoll_ui::stylesheet();
+    for (first, next) in [
+        (".ui-tag {", ".ui .ui-kbd {"),
+        (".ui-section-container {", ".ui-hero {"),
+        (".ui-feature-grid {", ".ui-marquee {"),
+        (".ui-stats-band {", ".ui-chat-bed {"),
+        (".ui-item-slot {", ".ui-item-art {"),
+        (".ui-media-frame {", ".ui-carousel {"),
+        (
+            ":is(.ui-field,.ui-row-selector) input.ui-check {",
+            ".ui-check[type=radio]::before",
+        ),
+        (
+            "@media (prefers-reduced-motion:no-preference) {\n  .ui-reveal",
+            ".ui-animated-link {",
+        ),
+    ] {
+        let start = library
+            .find(first)
+            .with_context(|| format!("missing {first}"))?;
+        let (rules, _) = library[start..]
+            .split_once(next)
+            .with_context(|| format!("missing {next}"))?;
+        css.push_str(rules);
+    }
     css.push_str(style::CSS);
     css.push_str(&page::positions());
     css.push_str(press::CSS);

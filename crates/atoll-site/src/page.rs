@@ -1,7 +1,7 @@
 //! The document frame is escaped here. Dioxus renders the entire visible page.
 
 use anyhow::{Result, bail};
-use atoll_ui::{AtollWordmark, Glyph, Icon, IslandMark};
+use atoll_ui::{AtollWordmark, Footer, FooterColumn, Glyph, Icon, IslandMark, SectionLink};
 use dioxus::prelude::*;
 
 use crate::{
@@ -150,7 +150,7 @@ pub(crate) fn render(
                     img { src: "{prefix}voyage/{scene}-hero.png", alt: "", aria_hidden: "true" }
                     div { class: "wide",
                         Brand { home: "{prefix}index.html" }
-                        a { class: "key", href: "{prefix}index.html", Icon { glyph: Glyph::ArrowLeft } "Back to Atoll" }
+                        a { class: "ui-btn", "data-variant": "primary", href: "{prefix}index.html", Icon { glyph: Glyph::ArrowLeft } "Back to Atoll" }
                     }
                 }
                 {main}
@@ -160,9 +160,15 @@ pub(crate) fn render(
     let body = dioxus::ssr::render_element(rsx! {
         {content}
         if page != Page::Preview {
-            {footer(publish, single || page == Page::Missing)}
+            {footer(publish, single || page == Page::Missing, page == Page::Home)}
         }
     });
+    // The exported document has a strict style-src. Move the two constant
+    // presentation hints from Reveal and MediaFrame into the shared sheet.
+    let body = body
+        .replace(" style=\"--reveal-step:50ms;\"", "")
+        .replace(" style=\"aspect-ratio:1440 / 476;\"", "")
+        .replace(" aria-checked=\"true\"", "");
     let heading = escape(page.title());
     let description = escape(page.description());
     let links = metadata(page, publish);
@@ -177,6 +183,7 @@ pub(crate) fn render(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
+<meta name="theme-color" content="black">
 <title>{heading}</title>
 <meta name="description" content="{description}">
 <meta property="og:type" content="website">
@@ -230,38 +237,70 @@ fn metadata(page: Page, publish: Option<&Publish>) -> String {
     )
 }
 
-fn footer(publish: Option<&Publish>, compact: bool) -> Element {
-    let repo = repository(publish);
-    rsx! {
-        footer { class: "ui-footer",
-            div { class: "wrap",
-                div { class: "foot-links",
-                    Brand {}
-                    if !compact {
-                        a { href: "numbers.html", "How we measured" }
-                        a { href: "press.html", "Press kit" }
-                        a { href: "{repo}", "Repository" }
-                        a { href: "licenses.html", "Licenses" }
-                        if let Some(config) = publish {
-                            a { href: "mailto:{config.email}", "Contact" }
-                            if config.imprint.is_some() {
-                                a { href: "imprint.html",
-                                    span { "Imprint · " span { lang: "de", "Impressum" } }
-                                }
-                            }
-                            a { href: "privacy.html",
-                                span { "Privacy · " span { lang: "de", "Datenschutz" } }
-                            }
-                        }
-                    }
+fn footer(publish: Option<&Publish>, compact: bool, home: bool) -> Element {
+    let mut columns = Vec::new();
+    if !compact {
+        let local = |label: &str, id: &str| {
+            let path = if home { "" } else { "index.html" };
+            SectionLink::new(label, format!("{path}#{id}"))
+        };
+        let mut project = vec![
+            SectionLink::new("Repository", repository(publish)),
+            SectionLink::new("Press kit", "press.html"),
+            SectionLink::new("Licenses", "licenses.html"),
+        ];
+        if let Some(config) = publish {
+            project.push(SectionLink::new(
+                "Contact",
+                format!("mailto:{}", config.email),
+            ));
+        }
+        columns = vec![
+            FooterColumn {
+                heading: "Atoll".into(),
+                links: vec![
+                    local("Games", "arena"),
+                    local("Studio", "studio"),
+                    local("Status", "chart"),
+                ],
+            },
+            FooterColumn {
+                heading: "Guide".into(),
+                links: vec![
+                    local("Build Atoll", "build"),
+                    local("Questions", "questions"),
+                    SectionLink::new("How we measured", "numbers.html"),
+                ],
+            },
+            FooterColumn {
+                heading: "Project".into(),
+                links: project,
+            },
+        ];
+    }
+    let brand = rsx! {
+        Brand {}
+        p { "{INTRO}" }
+        if publish.is_none() {
+            p { "Preview. Not published." }
+        } else if let Some(line) = publish.and_then(|config| config.licence.as_ref()) {
+            p { "{line}" }
+        }
+        if let Some(config) = publish.filter(|_| !compact) {
+            div { class: "legal-links",
+                if config.imprint.is_some() {
+                    a { href: "imprint.html", "Imprint · " span { lang: "de", "Impressum" } }
                 }
-                if publish.is_none() {
-                    p { class: "note", "Preview. Not published." }
-                } else if let Some(line) = publish.and_then(|config| config.licence.as_ref()) {
-                    p { class: "note", "{line}" }
-                }
-                p { class: "ui-footer-legal", "{LEGAL}" }
+                a { href: "privacy.html", "Privacy · " span { lang: "de", "Datenschutz" } }
             }
+        }
+    };
+    rsx! {
+        div { class: "shore",
+            if home {
+                img { class: "sea-still", src: "voyage/arena-hero.png", alt: "", aria_hidden: "true", loading: "lazy" }
+            }
+            Footer { brand, columns, legal: LEGAL }
         }
     }
 }

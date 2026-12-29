@@ -77,13 +77,13 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert!(home.contains("Preview. Not published."));
     assert!(home.contains(page::REPOSITORY) && home.contains("Get the code"));
     assert!(home.contains("href=\"#chart\"") && home.contains("Works today"));
-    assert_eq!(home.matches("<section").count(), 11);
+    assert_eq!(home.matches("<section").count(), 12);
     assert_eq!(home.matches("<details").count(), 11);
     assert!(home.contains("Start another game") && home.contains("Stop Ring"));
     assert!(home.contains("Back up now") && home.contains("Backup complete."));
     assert!(home.contains(PUMPKIN) && home.contains("Nether") && home.contains("End"));
     assert_eq!(home.matches("href=\"numbers.html\"").count(), 2);
-    assert!(home.contains("class=\"belt panel\""));
+    assert!(home.contains("class=\"belt\""));
     assert_eq!(
         attributes(&home, "data-show=\"").collect::<Vec<_>>(),
         ["title", "arena", "workshop", "map", "tern", "deep"]
@@ -98,7 +98,8 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
         let target = if name == "title" { "raise" } else { name };
         let caption = format!("caption-{name}");
         assert_eq!(
-            home.matches(&format!("aria-describedby=\"{caption}\"")).count(),
+            home.matches(&format!("aria-describedby=\"{caption}\""))
+                .count(),
             2
         );
         let tag = home
@@ -117,7 +118,7 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert_eq!(home.matches("type=\"radio\"").count(), 19);
     assert!(home.contains("data-search") && home.contains("data-paint"));
     assert!(home.contains("data-view=\"title\"") && !home.contains("<canvas"));
-    assert_eq!(home.matches("data-variant=\"game\"").count(), 3);
+    assert_eq!(home.matches("data-variant=\"game\"").count(), 1);
     assert!(home.contains("<header") && home.contains("<nav") && home.contains("<footer"));
     assert!(home.contains(READY) && home.contains("cargo run --locked -p atoll -- up --friends"));
     for file in [
@@ -235,19 +236,21 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
     assert!(!html.contains("rel=\"stylesheet\""));
     // The handout cannot link to the method, so it carries the main limits.
     assert!(html.contains("bots in flat worlds"));
-    assert!(html.contains(&format!("With {FEWER_BOTS} bots, Atoll used {FEWER_ATOLL_MS} ms")));
+    assert!(html.contains(&format!(
+        "With {FEWER_BOTS} bots, Atoll used {FEWER_ATOLL_MS} ms"
+    )));
     assert!(
         attributes(&html, "href=\"").all(|href| href.starts_with('#')
             || href.starts_with("data:")
             || [PUMPKIN, page::REPOSITORY].contains(&href))
     );
     assert_eq!(html.matches("data:image/svg+xml;base64,").count(), 1);
-    // Six hero choices, eight supporting scenes and six transparent figures.
+    // Six choices, eight supporting scenes, six figures and the footer still.
     assert_eq!(
         attributes(&html, "src=\"")
             .filter(|src| src.starts_with("data:image/png;base64,"))
             .count(),
-        6 + 8 + 6
+        6 + 8 + 6 + 1
     );
     assert_eq!(html.matches("data:image/webp;base64,").count(), 1);
     assert!(attributes(&html, "src=\"").all(|src| src.starts_with("data:image/")));
@@ -328,7 +331,7 @@ fn site_text_meets_four_and_a_half_and_graphics_meet_three_in_both_themes() {
             .split_once('}')
             .unwrap()
             .0;
-        let token = |name| {
+        let token = |name: &str| {
             let rule = format!("--{name}: ");
             let source = if block.contains(&rule) { block } else { css };
             let value = source
@@ -340,7 +343,7 @@ fn site_text_meets_four_and_a_half_and_graphics_meet_three_in_both_themes() {
                 .0;
             luminance(value)
         };
-        let check = |ink, background, minimum| {
+        let check = |ink: &str, background: &str, minimum| {
             let a = token(ink);
             let b = token(background);
             let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
@@ -370,32 +373,19 @@ fn site_text_meets_four_and_a_half_and_graphics_meet_three_in_both_themes() {
         for ink in ["art-foam", "art-sun", "art-cloud"] {
             check(ink, "art-depth", 4.5);
         }
-        for ground in ["night", "sea", "band"] {
-            assert!((token("art-foam") + 0.05) / (site_ink(ground) + 0.05) >= 4.5);
+        for ground in ["canvas", "canvas-band", "card", "raised", "selected"] {
+            for ink in ["text", "muted", "accent"] {
+                check(ink, ground, 4.5);
+            }
+            check("edge", ground, 3.0);
+        }
+        for tone in ["green", "red", "pink", "blue", "yellow", "amber", "neutral"] {
+            check(&format!("on-tag-{tone}"), &format!("tag-{tone}"), 4.5);
+        }
+        for action in ["action", "action-hover", "action-pressed"] {
+            check("on-action", action, 4.5);
         }
     }
-}
-
-fn site_ink(name: &str) -> f64 {
-    let (_, value) = crate::style::CSS.split_once(&format!("--{name}:")).unwrap();
-    luminance(value.split_once(';').unwrap().0)
-}
-
-#[test]
-fn the_site_palette_keeps_text_controls_and_bars_distinct() {
-    let check = |light: &str, dark: &str, minimum: f64| {
-        let contrast = (site_ink(light) + 0.05) / (site_ink(dark) + 0.05);
-        assert!(contrast >= minimum, "{light} on {dark} has contrast {contrast}");
-    };
-    for surface in ["night", "band", "sea", "black", "face"] {
-        check("foam", surface, 4.5);
-        check("muted", surface, 4.5);
-        check("sun", surface, 4.5);
-    }
-    check("sun", "ink", 4.5);
-    check("rim", "face", 3.0);
-    check("border", "sea", 3.0);
-    check("paper", "sea", 3.0);
 }
 
 // Reserved test domains only. The address prefix exercises nested 404 paths.
@@ -471,7 +461,9 @@ fn repository_customizes_both_buttons_footer_and_build_command_independently_of_
             };
             assert_eq!(home.matches(&format!("href=\"{address}\"")).count(), 3);
             assert!(!actions.contains(address));
-            assert!(home.contains("git clone") && home.contains("cargo run --locked -p atoll -- up"));
+            assert!(
+                home.contains("git clone") && home.contains("cargo run --locked -p atoll -- up")
+            );
             assert_eq!(home.matches(address).count(), 4);
             assert!(home.contains("build from source"));
             let press = page::render(Page::Press, Some(&config), None)?;
