@@ -23,6 +23,10 @@ const ROCK: [[&str; 4]; 2] = [
     ["mmmgggg", " cmddV ", " VscV  ", "  Vx   "],
 ];
 const KEEP: [&str; 4] = ["v v", "vov", "bEb", "vDv"];
+const RING_ROCK: [[&str; 4]; 2] = [
+    ["gggg   ", " Vdm   ", "  cV   ", "  x    "],
+    ["   gggg", "   mdV ", "   Vc  ", "    x  "],
+];
 
 pub(super) fn stage(f: &mut Frame, v: &View, arena: &Arena) {
     for side in 0..2 {
@@ -123,8 +127,13 @@ fn stand(f: &mut Frame, v: &View, arena: &Arena, side: usize) {
         ..Look::default()
     };
     let left = if side == 0 { v.x(-208.) } else { v.x(96.) };
-    blocks::build(f, &ROCK[side], left, y + 64, 16, &look);
-    blocks::cast(f, &ROCK[side], left, y + 64, 16);
+    let base = if arena.play.game == Game::Ring {
+        &RING_ROCK[side]
+    } else {
+        &ROCK[side]
+    };
+    blocks::build(f, base, left, y + 64, 16, &look);
+    blocks::cast(f, base, left, y + 64, 16);
     let finishing = arena.play.game == Game::Parkour && side == 1;
     let tower = if finishing { &KEEP[1..] } else { &KEEP[..] };
     blocks::build(f, tower, x - 24, y, 16, &look);

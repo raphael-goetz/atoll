@@ -5,7 +5,7 @@ use atoll_tide::Rng;
 
 use super::{
     bot::{Bot, Motion, forward, team},
-    stage::{COURSE, EDGE, Game, HILL, Surface},
+    stage::{COURSE, EDGE, Game, HILL, RING_EDGE, Surface},
 };
 
 pub(super) const PLAYERS: usize = 8;
@@ -110,7 +110,7 @@ impl Match {
             bots,
             rng,
             tick: 0,
-            radius: EDGE,
+            radius: if game == Game::Ring { RING_EDGE } else { EDGE },
             retreat_age: u16::MAX,
             score: [0; 2],
             round: 1,
@@ -258,7 +258,7 @@ impl Match {
         if self.game == Game::Ring {
             // Compress a round into a few seconds. The lit boundary retreats
             // as a visual clock, taking the outer blocks out of play.
-            let safe = (EDGE - (self.tick.saturating_sub(90) / 66) as f32 * 16.).max(16.0);
+            let safe = (RING_EDGE - (self.tick.saturating_sub(90) / 66) as f32 * 16.).max(16.0);
             if safe < self.radius {
                 self.retreat_age = 0;
                 self.radius = safe;
@@ -423,8 +423,8 @@ impl Match {
         for (id, b) in self.bots.iter_mut().enumerate() {
             if b.motion == Motion::Ground {
                 b.vx = 0.0;
-                if self.game == Game::Capture {
-                    b.vx = take_a_bow(id, &before);
+                if self.game != Game::Parkour {
+                    b.vx = take_a_bow(id, &before, self.game, self.radius);
                 }
             }
             b.advance(self.game, self.radius, id, floor);
@@ -445,9 +445,9 @@ impl Match {
 
 /// Step apart for the end-of-round cheer, in the order the runners
 /// finished. No one should turn around and walk into the sea.
-fn take_a_bow(id: usize, bots: &[Bot; PLAYERS]) -> f32 {
+fn take_a_bow(id: usize, bots: &[Bot; PLAYERS], game: Game, radius: f32) -> f32 {
     let b = bots[id];
-    let Some(ledge) = Game::Capture
+    let Some(ledge) = game
         .platforms()
         .iter()
         .find(|p| p.height == b.y && p.contains(b.x))
@@ -467,7 +467,9 @@ fn take_a_bow(id: usize, bots: &[Bot; PLAYERS]) -> f32 {
     if count <= 1 {
         return 0.;
     }
-    let spacing = ((ledge.right - ledge.left - 12.) / (count - 1) as f32).min(21.);
+    let width = (ledge.right - ledge.left).min(radius * 2.);
+    let space = if game == Game::Ring { 32. } else { 21. };
+    let spacing = ((width - 12.) / (count - 1) as f32).min(space);
     let goal = ledge.middle() + (before as f32 - (count - 1) as f32 * 0.5) * spacing;
     ((goal - b.x) * 12.).clamp(-70., 70.)
 }

@@ -30,6 +30,7 @@ impl Game {
 
 pub(super) const TILES: usize = 18;
 pub(super) const EDGE: f32 = 144.0;
+pub(super) const RING_EDGE: f32 = EDGE - 16.;
 pub(super) const WATER: f32 = -51.0;
 pub(super) const HILL: f32 = 16.0;
 

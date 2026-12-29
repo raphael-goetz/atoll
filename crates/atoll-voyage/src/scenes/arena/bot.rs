@@ -62,6 +62,8 @@ impl Bot {
         };
         if game == Game::Parkour {
             bot.queue(id);
+        } else if game == Game::Ring {
+            bot.x += forward(id) * 16.;
         }
         bot
     }
@@ -188,7 +190,12 @@ impl Bot {
         }
 
         self.x += self.vx * DT;
-        if game != Game::Ring {
+        if game == Game::Ring && self.x.abs() > radius {
+            // Once knocked out, fall into the open channel, not through
+            // the island supporting the crowd on the other side.
+            self.x = self.x.clamp(-EDGE + 7., EDGE - 7.);
+            self.vx *= 0.88;
+        } else if game != Game::Ring {
             self.x = self.x.clamp(-EDGE, EDGE);
         }
         let before = self.y;
