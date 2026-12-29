@@ -526,6 +526,7 @@ fn a_direct_lift_cannot_strand_an_appeal() {
 
 #[test]
 fn only_independent_staff_can_lift_a_contested_ban_after_its_case_was_purged() {
+    use atoll_moderation::privacy as sanctions;
     use atoll_store::{Table, WriteTransaction};
     let net = Net::new();
     let subject = PlayerRef::generate();
@@ -570,6 +571,21 @@ fn only_independent_staff_can_lift_a_contested_ban_after_its_case_was_purged() {
     assert!(!net.allowed(subject, Check::Login, net.now));
     lift(r, r, true).unwrap();
     assert!(net.allowed(subject, Check::Login, net.now));
+
+    // As with a direct lift on older versions, no verdict is possible now.
+    // The pending appeal must not retain the revoked sanction indefinitely.
+    let later = after(net.now, 86_400);
+    net.store
+        .write(|tx| {
+            let ordinary = |_| Ok(sanctions::Protection::Ordinary);
+            assert_eq!(sanctions::preview(tx, later, net.now, ordinary)?, 1);
+            assert_eq!(
+                sanctions::retain(tx, later, net.now, ordinary)?,
+                [(net.network, id)]
+            );
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]
