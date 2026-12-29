@@ -192,6 +192,7 @@ fn closed_case(
 struct Fixture {
     before: String,
     after: String,
+    password: String,
     owner: Issued,
     user: Issued,
     game: PlayerSession,
@@ -340,6 +341,7 @@ async fn seed(data: &Path, repository: &Path, key_file: &Path) -> Result<Fixture
     Ok(Fixture {
         before,
         after,
+        password,
         owner,
         user,
         game,
@@ -352,12 +354,24 @@ async fn seed(data: &Path, repository: &Path, key_file: &Path) -> Result<Fixture
     })
 }
 
+/// Sign in over the API with the password of the backup.
+async fn sign_in(base: &str, f: &Fixture) -> Result<String> {
+    let visitor = atoll_client::Client::new(base)?;
+    let input = json!({"handle":"owner", "password":f.password});
+    let plan = visitor.plan("auth.login", &input).await?;
+    let issued = visitor
+        .apply::<Value>("auth.login", &input, plan.plan_id, None)
+        .await?;
+    Ok(issued.output["token"].as_str().unwrap().into())
+}
+
 async fn inspect(data: &Path, f: &Fixture) -> Result<()> {
     let store = Store::open(data)?;
     let auth = Authenticator::new(store.clone());
+    let owner = auth.login("owner", &f.password, "fixture")?;
     let network = f.game.subject().network;
     let registry = atoll_auth::registry()?;
-    let operator = staff(&auth, &f.owner, Some(network))?;
+    let operator = staff(&auth, &owner, Some(network))?;
     assert!(auth.player_context(&f.game).is_err());
     assert!(
         auth.authenticate(&f.user.token, PrincipalKind::Staff, None)
@@ -386,7 +400,7 @@ async fn inspect(data: &Path, f: &Fixture) -> Result<()> {
         Kraken::new(store, network).draft(f.draft)?.status,
         DraftStatus::Discarded
     );
-    let admin = staff(&auth, &f.owner, None)?;
+    let admin = staff(&auth, &owner, None)?;
     let report = registry
         .dispatch(&admin, "privacy.retention.preview", Call::default())
         .await?;
@@ -443,17 +457,22 @@ async fn restore_enforces_later_erasures_before_the_first_request() -> Result<()
         .no_proxy()
         .timeout(Duration::from_secs(30))
         .build()?;
-    let request = |issued: &Issued| {
+    let request = |token: &str| {
         client
             .get(format!("{base}/v1/operations"))
-            .header("cookie", format!("atoll_session={}", issued.token))
+            .header("cookie", format!("atoll_session={token}"))
     };
+    // The backup may hold a session that ended since, so nobody stays signed
+    // in. The password is the one of the backup.
+    for ended in [&f.user, &f.owner] {
+        assert_eq!(
+            request(&ended.token).send().await?.status(),
+            reqwest::StatusCode::UNAUTHORIZED
+        );
+    }
+    let owner = sign_in(&base, &f).await?;
     assert_eq!(
-        request(&f.user).send().await?.status(),
-        reqwest::StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        request(&f.owner).send().await?.status(),
+        request(&owner).send().await?.status(),
         reqwest::StatusCode::OK
     );
     // Nothing can open a restored world before the host answers.
