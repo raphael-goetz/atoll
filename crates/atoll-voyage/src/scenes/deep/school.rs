@@ -50,7 +50,7 @@ pub(super) struct Swimmer {
     pub depth: f32,
     pub left: bool,
     pub bank: f32,
-    velocity: Point,
+    pub velocity: Point,
 }
 
 pub(super) struct School {
