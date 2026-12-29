@@ -29,20 +29,27 @@ pub(super) fn current(frame: &mut Frame, rows: &[&str], cell: Cell, size: i32, l
     }
     let w = (width as i32).saturating_mul(size);
     let h = (height as i32).saturating_mul(size);
-    let unit = (w.min(h) / 16).min(4);
-    if unit == 0 {
-        return;
-    }
     let cx = cell.x.saturating_add(size).saturating_sub(w / 2);
     let cy = cell.y.saturating_add(h / 2);
     if cx < -64 || cy < -64 || cx > frame.w() + 64 || cy > frame.h() + 64 {
         return;
     }
-    let x = cx - 6 * unit;
-    let y = cy - 6 * unit;
-    // A small light travels inward along the coil. Draw the shadow first
-    // so the line reads against both dark and bright phases of the glass.
-    const COIL: [(i32, i32); 10] = [
+    // At the horizon the opening can be only eight pixels across. Fewer
+    // turns leave a whole pixel of dark glass between adjacent highlights.
+    const FAR: &[(i32, i32)] = &[(0, 0), (5, 0), (5, 5), (0, 5), (0, 2), (3, 2), (3, 4)];
+    const SMALL: &[(i32, i32)] = &[
+        (0, 0),
+        (7, 0),
+        (7, 7),
+        (0, 7),
+        (0, 2),
+        (5, 2),
+        (5, 5),
+        (2, 5),
+        (2, 4),
+        (4, 4),
+    ];
+    const LARGE: &[(i32, i32)] = &[
         (0, 1),
         (11, 1),
         (11, 11),
@@ -54,9 +61,18 @@ pub(super) fn current(frame: &mut Frame, rows: &[&str], cell: Cell, size: i32, l
         (4, 6),
         (6, 6),
     ];
-    // Perimeter in grid steps, excluding the finishing point.
-    const STEPS: i32 = 11 + 10 + 11 + 7 + 8 + 4 + 4 + 2 + 2;
-    let tick = ((look.time * 17.).floor() as i32).rem_euclid(STEPS);
+    let (coil, span, unit) = match w.min(h) {
+        8 => (FAR, 6, 1),
+        12 => (SMALL, 8, 1),
+        n => (LARGE, 12, (n / 16).min(4)),
+    };
+    let x = cx - span * unit / 2;
+    let y = cy - span * unit / 2;
+    let steps: i32 = coil
+        .array_windows::<2>()
+        .map(|&[(a, b), (c, d)]| (c - a).abs() + (d - b).abs())
+        .sum();
+    let tick = ((look.time * (span + 5) as f32).floor() as i32).rem_euclid(steps);
     let mut stamp = |u: i32, v: i32, side: i32, ink: Ink| {
         let ink = look.swap.map_or(ink, |swap| swap[ink as usize]);
         if ink & !GLOW != 0 {
@@ -64,11 +80,18 @@ pub(super) fn current(frame: &mut Frame, rows: &[&str], cell: Cell, size: i32, l
         }
     };
     // Leave the moving cyan glass visible around a calmer blue core.
-    stamp(-unit, -unit, 14 * unit, BLUE_16);
-    stamp(2 * unit, 2 * unit, 8 * unit, SKY_8);
+    if span < 12 {
+        stamp(0, 0, span, BLUE_11);
+    } else {
+        stamp(-unit, -unit, 14 * unit, BLUE_16);
+        stamp(2 * unit, 2 * unit, 8 * unit, SKY_8);
+    }
     for shadow in [true, false] {
+        if shadow && span < 12 {
+            continue;
+        }
         let mut step = 0;
-        for &[(a, b), (c, d)] in COIL.array_windows::<2>() {
+        for &[(a, b), (c, d)] in coil.array_windows::<2>() {
             let length = (c - a).abs() + (d - b).abs();
             for i in 0..length {
                 let u = (a + (c - a).signum() * i) * unit;
@@ -76,7 +99,7 @@ pub(super) fn current(frame: &mut Frame, rows: &[&str], cell: Cell, size: i32, l
                 if shadow {
                     stamp(u, v + 1, unit + 1, BLUE_11);
                 } else {
-                    let ink = if (tick - step).rem_euclid(STEPS) < 9 {
+                    let ink = if (tick - step).rem_euclid(steps) < span * 3 / 4 {
                         SKY_10
                     } else {
                         SKY_9

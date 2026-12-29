@@ -19,23 +19,39 @@ pub fn shadow(frame: &mut Frame, x: i32, y: i32, width: i32, size: i32) {
             if ink == 0 || ink & GLOW != 0 {
                 continue;
             }
-            let shade = match ink {
-                LEAF_6..=LEAF_8 => LEAF_4,
-                LEAF_3..=LEAF_5 => LEAF_1,
-                LEAF_1..=LEAF_2 => SKY_1,
-                WOOD_5..=WOOD_8 | GOLD_1..=GOLD_3 => WOOD_3,
-                WOOD_3 | WOOD_4 => WOOD_2,
-                WOOD_1 | WOOD_2 => PINK_1,
-                RED_4..=RED_10 => RED_2,
-                RED_1..=RED_3 => PINK_1,
-                VIOLET_14..=VIOLET_19 | WHITE_1..=WHITE_3 => VIOLET_11,
-                VIOLET_8..=VIOLET_13 => VIOLET_6,
-                SKY_5..=SKY_10 | TEAL_1..=TEAL_3 => SKY_3,
-                BLUE_9..=BLUE_19 => BLUE_5,
-                _ => INDIGO_2,
-            };
-            frame.set(col, row, shade);
+            frame.set(col, row, ground_shade(ink));
         }
+    }
+}
+
+// Keep the grain of shaded stone and timber. A single dark outline colour
+// would flatten both materials and could brighten the deepest blue tiles.
+fn ground_shade(ink: Ink) -> Ink {
+    match ink {
+        LEAF_6..=LEAF_8 => LEAF_4,
+        LEAF_3..=LEAF_5 | SAND_1 => LEAF_1,
+        LEAF_1..=LEAF_2 => SKY_1,
+        WOOD_5..=WOOD_8 | GOLD_1..=GOLD_3 | SAND_2 => WOOD_3,
+        WOOD_3 | WOOD_4 | ORANGE_2 | ORANGE_3 => WOOD_2,
+        WOOD_2 | ORANGE_1 => WOOD_1,
+        WOOD_1 | RED_1 | PINK_2 => PINK_1,
+        RED_4..=RED_10 => RED_2,
+        RED_2 | RED_3 => RED_1,
+        PINK_6..=PINK_11 | MAGENTA_4..=MAGENTA_6 => PINK_3,
+        PINK_3..=PINK_5 | MAGENTA_3 => PINK_2,
+        PINK_1 | MAGENTA_2 => MAGENTA_1,
+        VIOLET_14..=VIOLET_19 | WHITE_1..=WHITE_3 => VIOLET_11,
+        VIOLET_8..=VIOLET_13 => VIOLET_5,
+        VIOLET_4..=VIOLET_7 | INDIGO_11..=INDIGO_14 => VIOLET_2,
+        VIOLET_2 | VIOLET_3 | INDIGO_7..=INDIGO_10 => INDIGO_1,
+        SKY_5..=SKY_10 | TEAL_1..=TEAL_3 => SKY_3,
+        SKY_3 | SKY_4 | STONE_3 | STONE_4 => SKY_1,
+        BLUE_13..=BLUE_19 => BLUE_8,
+        BLUE_8..=BLUE_12 => BLUE_5,
+        STONE_5 => STONE_4,
+        STONE_2 | MAGENTA_1 => STONE_1,
+        BLUE_2..=BLUE_7 | INDIGO_1..=INDIGO_6 | VIOLET_1 | SKY_1 | SKY_2 => BLUE_1,
+        _ => ink,
     }
 }
 
