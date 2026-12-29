@@ -1693,10 +1693,6 @@ impl Player {
     pub(crate) async fn save_on_disconnect(self: &Arc<Self>, server: &Arc<Server>) {
         let pending = std::mem::take(&mut *self.pending_kills.write().await);
         if let Err(error) = self.save_for_the_last_time(server, pending).await {
-            server
-                .player_data_storage
-                .failed
-                .store(true, Ordering::Release);
             tracing::error!("Failed to save player on disconnect: {error}");
         }
     }
@@ -1714,6 +1710,11 @@ impl Player {
             warn!("The last save of a player failed and is tried again: {error}");
             tokio::time::sleep(Duration::from_millis(wait)).await;
             result = self.save_with_kills(server, PendingKills::default()).await;
+        }
+        if result.is_err() {
+            server
+                .player_data_storage
+                .failed_disconnect(self.gameprofile.id);
         }
         result
     }

@@ -190,6 +190,28 @@ async fn a_last_save_that_fails_is_tried_again() -> Result {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn failed_logout_does_not_reopen_the_previous_inventory() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = saving_engine(dir.path()).await?;
+    let first = join_saved(&engine).await?;
+    let id = first.player().gameprofile.id;
+    first.set_held_item(Hand::Right, ItemStack::new(1, &Item::DIAMOND))?;
+    first.disconnect().await?;
+    let next = join_saved(&engine).await?;
+    next.set_held_item(Hand::Right, ItemStack::EMPTY.clone())?;
+    let temp = dir.path().join(format!("world/players/data/{id}.dat.new"));
+    std::fs::create_dir(&temp)?;
+    assert!(next.disconnect().await.is_err());
+    std::fs::remove_dir(temp)?;
+    assert!(join_saved(&engine).await.is_err());
+    let storage = &engine.server.player_data_storage;
+    assert!(storage.load_data(&id).is_err());
+    assert!(storage.load_data(&uuid::Uuid::new_v4())?.is_none());
+    assert!(engine.shutdown().await.is_err());
+    Ok(())
+}
+
 #[test]
 fn a_player_file_that_ends_early_or_has_a_wrong_shape_is_not_read() -> Result {
     use pumpkin_core::data::player_server::ServerPlayerData;

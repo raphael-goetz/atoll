@@ -29,6 +29,9 @@ pub struct ServerPlayerData {
     save_interval: Duration,
     last_save: AtomicCell<Instant>,
     sessions: Arc<Mutex<HashSet<uuid::Uuid>>>,
+    // Recorded before releasing the session. The last file may be stale
+    // even if the storage error clears while this server is still running.
+    unsaved: Mutex<HashSet<uuid::Uuid>>,
 }
 
 /// The place of one player on this server, from before their data is read until
@@ -86,6 +89,7 @@ impl ServerPlayerData {
             save_interval,
             last_save: AtomicCell::new(Instant::now()),
             sessions: Arc::default(),
+            unsaved: Mutex::default(),
         }
     }
 
@@ -186,9 +190,27 @@ impl ServerPlayerData {
         Ok(())
     }
 
+    pub(crate) fn failed_disconnect(&self, id: uuid::Uuid) {
+        self.unsaved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id);
+        self.failed.store(true, Ordering::Release);
+    }
+
     /// Reads a player's saved data. `None` is a player without data. Data that
     /// cannot be read is an error, and nobody may play and be saved over it.
     pub fn load_data(&self, uuid: &uuid::Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
+        if self
+            .unsaved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(uuid)
+        {
+            return Err(PlayerDataError::Io(std::io::Error::other(
+                "last player save failed",
+            )));
+        }
         let (found, data) = self.storage.load_player_data(uuid)?;
         Ok(found.then_some(data))
     }
