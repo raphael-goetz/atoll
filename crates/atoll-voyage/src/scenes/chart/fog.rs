@@ -170,7 +170,7 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
                 f.draw(&LANTERN, cx + 36, ly + 5);
             }
         } else if far == 0.0 && lamp.opening(cx, cy, beam) < -10 {
-            mark(f, cx, cy, i);
+            mark(f, cx, cy, i, map.mini);
         }
     }
     if let (p, 1.0) = lamp.trail[0] {
@@ -179,7 +179,7 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
     }
 }
 
-fn mark(f: &mut Frame, x: i32, y: i32, i: usize) {
+fn mark(f: &mut Frame, x: i32, y: i32, i: usize, mini: bool) {
     // Two impressions of a woodcut stamp. The displaced light edge keeps
     // the silhouettes legible on both sunlit and shaded patches of paper.
     let rows = match i {
@@ -196,11 +196,18 @@ fn mark(f: &mut Frame, x: i32, y: i32, i: usize) {
             " #      ",
         ],
     };
-    for (dy, ink) in [(1, VIOLET_19), (0, INDIGO_7)] {
+    let s = if mini { 1 } else { 2 };
+    for (dy, ink) in [(1, VIOLET_19), (0, INDIGO_3)] {
         for (j, line) in rows.iter().enumerate() {
             for (k, c) in line.bytes().enumerate() {
                 if c == b'#' {
-                    f.rect(x - 8 + k as i32 * 2, y - 8 + j as i32 * 2 + dy, 2, 2, ink);
+                    f.rect(
+                        x + (k as i32 - 4) * s,
+                        y + (j as i32 - 4) * s + dy,
+                        s,
+                        s,
+                        ink,
+                    );
                 }
             }
         }
