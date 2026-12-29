@@ -94,7 +94,7 @@ pub(super) fn dawn(repo: &str) -> Element {
     let build = format!("git clone '{quoted}' atoll\ncd atoll\ncargo xtask dist");
     rsx! {
         section { class: "wide stop", id: "build",
-            div { class: "ground",
+            div { class: "ground panel",
                 {terrain()}
                 {figure("chest")}
                 div { class: "stack",
@@ -141,14 +141,14 @@ fn command(id: &str, text: &str) -> Element {
 /// A repeating soil tile, with a separate strip of turf along the top edge.
 fn terrain() -> Element {
     rsx! {
-        svg { class: "terrain", width: "100%", height: "100%", "aria-hidden": "true", "shape-rendering": "crispEdges",
+        svg { class: "terrain", width: "100%", height: "64", "aria-hidden": "true", "shape-rendering": "crispEdges",
             defs {
-                pattern { id: "soil", width: "64", height: "64", "patternUnits": "userSpaceOnUse",
+                pattern { id: "soil", width: "32", height: "32", view_box: "0 0 64 64", "patternUnits": "userSpaceOnUse",
                     rect { width: "64", height: "64", fill: "#8A5138" }
                     path { fill: "#5C3326", d: "M0 56h56V0h8v64H0zM4 20h8v4h8v8H4zM32 8h12v8H32zM32 36h16v8H36v4h-4zM8 44h8v8H8z" }
                     path { fill: "#B9774F", d: "M0 0h48v4H4v12H0zM20 8h8v8h-8zM36 24h12v8h-8v-4h-4zM8 36h16v4H8zM24 48h4v4h-4z" }
                 }
-                pattern { id: "turf", width: "64", height: "48", "patternUnits": "userSpaceOnUse",
+                pattern { id: "turf", width: "32", height: "32", view_box: "0 0 64 48", preserve_aspect_ratio: "none", "patternUnits": "userSpaceOnUse",
                     path { fill: "#296134", d: "M0 0h64v32H52v12H40V28H20v8H8v-8H0z" }
                     path { fill: "#5D9C33", d: "M0 0h60v24H48v12h-4V20H16v8h-4v-8H0z" }
                     path { fill: "#ADCE24", d: "M0 0h64v8H44v4H28v8h-4V8H8v4H0zM52 12h4v8h-4z" }
@@ -156,7 +156,7 @@ fn terrain() -> Element {
                 }
             }
             rect { width: "100%", height: "100%", fill: "url(#soil)" }
-            rect { width: "100%", height: "48", fill: "url(#turf)" }
+            rect { width: "100%", height: "32", fill: "url(#turf)" }
         }
     }
 }
@@ -185,7 +185,7 @@ fn questions() -> Element {
         ),
     ];
     rsx! {
-        div { id: "questions",
+        div { id: "questions", class: "panel",
             h3 { "Questions" }
             for (question, answer) in questions {
                 details {

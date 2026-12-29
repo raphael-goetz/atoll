@@ -221,12 +221,12 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
             || [PUMPKIN, page::REPOSITORY].contains(&href))
     );
     assert_eq!(html.matches("data:image/svg+xml;base64,").count(), 1);
-    // Six hero choices, eight supporting scenes and eight transparent figures.
+    // Six hero choices, eight supporting scenes and six transparent figures.
     assert_eq!(
         attributes(&html, "src=\"")
             .filter(|src| src.starts_with("data:image/png;base64,"))
             .count(),
-        6 + 8 + 8
+        6 + 8 + 6
     );
     assert_eq!(html.matches("data:image/webp;base64,").count(), 1);
     assert!(attributes(&html, "src=\"").all(|src| src.starts_with("data:image/")));
@@ -349,15 +349,32 @@ fn site_text_meets_four_and_a_half_and_graphics_meet_three_in_both_themes() {
         for ink in ["art-foam", "art-sun", "art-cloud"] {
             check(ink, "art-depth", 4.5);
         }
-        let ocean = crate::style::CSS
-            .split_once("--ocean: ")
-            .unwrap()
-            .1
-            .split_once(';')
-            .unwrap()
-            .0;
-        assert!((token("art-foam") + 0.05) / (luminance(ocean) + 0.05) >= 4.5);
+        for ground in ["night", "sea", "band"] {
+            assert!((token("art-foam") + 0.05) / (site_ink(ground) + 0.05) >= 4.5);
+        }
     }
+}
+
+fn site_ink(name: &str) -> f64 {
+    let (_, value) = crate::style::CSS.split_once(&format!("--{name}:")).unwrap();
+    luminance(value.split_once(';').unwrap().0)
+}
+
+#[test]
+fn the_site_palette_keeps_text_controls_and_bars_distinct() {
+    let check = |light: &str, dark: &str, minimum: f64| {
+        let contrast = (site_ink(light) + 0.05) / (site_ink(dark) + 0.05);
+        assert!(contrast >= minimum, "{light} on {dark} has contrast {contrast}");
+    };
+    for surface in ["night", "band", "sea", "black", "face"] {
+        check("foam", surface, 4.5);
+        check("muted", surface, 4.5);
+        check("sun", surface, 4.5);
+    }
+    check("sun", "ink", 4.5);
+    check("rim", "face", 3.0);
+    check("border", "sea", 3.0);
+    check("paper", "sea", 3.0);
 }
 
 // Reserved test domains only. The address prefix exercises nested 404 paths.

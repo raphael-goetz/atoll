@@ -21,7 +21,6 @@ pub(super) fn arena() -> Element {
             div { class: "banner",
                 {figure("runner-red")}
                 h2 { "Make a game " span { "without writing code" } }
-                {figure("runner-blue")}
             }
             div { class: "pair",
                 div { class: "stack",
