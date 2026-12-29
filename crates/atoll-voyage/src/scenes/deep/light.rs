@@ -26,7 +26,7 @@ impl Pulse {
         self.age = 0.0;
         // Freeze the wavefront on tap. A diver turning or a scroll during
         // flight must not skip the wave or make it flash twice.
-        let root = view.pearl + Point::new(0.0, -25.0);
+        let root = view.pearl + Point::new(0.0, -(view.block as f32));
         let mut farthest = 1.0_f32;
         for (dt, s) in self.arrival.iter_mut().zip(&school.swimmers) {
             *dt = (s.p - root).length();
@@ -108,9 +108,13 @@ pub(super) fn connect(frame: &mut Frame, view: &View, school: &School, pulse: &P
         let transfer = id >= COUNT / 2;
         let warm = transfer && view.compare > 0.5;
         let start = if warm {
-            view.furnace + Point::new((n as f32 - 5.5) * 6.5, -47.0)
+            view.furnace
+                + Point::new(
+                    (n as f32 - 5.5) * view.block as f32 * 0.45,
+                    -2.0 * view.block as f32,
+                )
         } else {
-            view.pearl + Point::new((n as f32 - 3.5) * 0.75, -25.0)
+            view.pearl + Point::new((n as f32 - 3.5) * 0.55, -(view.block as f32))
         };
         let length = if transfer {
             smooth((view.compare * 2.0 - 1.0).abs() * 1.7)

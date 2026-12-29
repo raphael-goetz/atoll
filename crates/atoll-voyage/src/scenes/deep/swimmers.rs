@@ -39,8 +39,7 @@ fn colours(id: usize) -> Colours {
 fn diver(frame: &mut Frame, s: &Swimmer, i: usize, view: &View, flash: bool) {
     let (x, y) = s.p.pixel();
     let dir = if s.left { -1 } else { 1 };
-    let room = (view.size.y / 128.0).clamp(0.52, 1.0);
-    let size = (3.0 + 9.0 * s.depth * room).round() as i32;
+    let size = (3.0 + 9.0 * s.depth * (view.size.x / 315.0).clamp(0.31, 1.0)).round() as i32;
     let kick =
         ((view.t * (8.0 + (i % 11) as f32 * 0.41) + i as f32 * 2.4).sin() * 1.25).round() as i32;
     let tilt = (s.bank * 1.6).round() as i32;
@@ -51,110 +50,71 @@ fn diver(frame: &mut Frame, s: &Swimmer, i: usize, view: &View, flash: bool) {
         trim,
     } = colours(i);
     let trim = if flash { WHITE_3 | GLOW } else { trim };
-    let mut dot = |u: i32, v: i32, ink: Ink| frame.set(x + dir * u, y + v, ink);
+    // Keep the head square even in a steep turn. The cap leads, the
+    // shoulders follow, and the two straight legs alternate one pixel.
+    let mut block = |u: i32, v: i32, w: i32, h: i32, ink: Ink| {
+        let start = if dir == 1 { u } else { 1 - u - w };
+        frame.rect(x + start, y + v, w, h, ink);
+    };
     match size {
         ..=4 => {
-            dot(
-                -1,
-                kick.min(0),
-                if i.is_multiple_of(3) {
-                    BLUE_19
-                } else {
-                    VIOLET_17
-                },
-            );
-            dot(0, 0, if flash { WHITE_3 } else { VIOLET_17 });
-            dot(1, 0, if i.is_multiple_of(3) { RED_9 } else { WOOD_7 });
+            block(-1, kick.min(0), 1, 1, trim);
+            block(0, -1, 2, 1, if s.depth < 0.24 { VIOLET_17 } else { hair });
+            block(0, 0, 2, 1, skin);
             if size == 4 {
-                dot(1, -1, trim);
+                block(-2, 0, 1, 1, suit);
             }
         }
         5..=6 => {
-            dot(-2, kick, SKY_8);
-            dot(-1, 0, suit);
-            dot(-1, 1, suit);
-            dot(0, 0, trim);
-            dot(0, 1, VIOLET_11);
-            dot(1, -1, hair);
-            dot(2, -1, hair);
-            dot(1, 0, skin);
-            dot(2, 0, WOOD_7);
+            block(-2, kick, 1, 1, trim);
+            block(-1, 0, 2, 2, suit);
+            block(0, -1, 3, 3, skin);
+            block(0, -1, 3, 1, hair);
+            block(0, 0, 1, 1, if size == 6 { hair } else { trim });
+            block(2, 0, 1, 1, INDIGO_1);
             if size == 6 {
-                dot(3, 0, trim);
+                block(2, 1, 2, 1, skin);
             }
         }
         7..=9 => {
-            let bank = tilt.signum();
-            dot(-3, kick - bank, trim);
-            dot(-2, -bank, skin);
-            dot(-2, 1 - bank, RED_3);
-            dot(-1, -1, trim);
-            dot(-1, 0, suit);
-            dot(-1, 1, suit);
-            dot(0, -1, suit);
-            dot(0, 0, suit);
-            dot(0, 1, skin);
-            for u in 1..=3 {
-                dot(u, bank - 2, hair);
-                dot(u, bank - 1, skin);
-                dot(u, bank, skin);
+            let b = tilt.signum();
+            block(-3, kick - b, 2, 1, trim);
+            block(-3, 1 - kick - b, 2, 1, WOOD_3);
+            block(-2, -b, 3, 2, suit);
+            block(-1, -1, 2, 1, trim);
+            block(0, b - 2, 4, 4, skin);
+            block(0, b - 2, 4, 1, hair);
+            block(0, b - 1, 1, 2, hair);
+            block(2, b, 1, 1, WHITE_2);
+            block(3, b, 1, 1, INDIGO_1);
+            if size >= 8 {
+                block(2, b + 1, 3, 1, skin);
             }
-            dot(1, bank - 1, hair);
-            dot(2, bank, WOOD_7);
-            dot(3, bank, skin);
-            dot(4, bank, WOOD_7);
-            if size > 7 {
-                dot(-4, kick - bank, trim);
-            }
-            if size > 8 {
-                dot(3, bank - 1, INDIGO_1);
-                dot(2, bank - 3, trim);
+            if size >= 9 {
+                block(-4, kick - b, 1, 1, trim);
             }
         }
         _ => {
-            // The head leads the turn. The two legs trail at opposite
-            // phases, and the back arm sweeps forward on every other kick.
-            let bank = tilt.signum();
-            let back = -bank;
-            dot(-5, back + kick, trim);
-            dot(-4, back + kick, suit);
-            dot(-4, back + 1 - kick, WOOD_5);
-            dot(-3, back, skin);
-            dot(-3, back + 1, WOOD_3);
-            dot(-2, back, suit);
-            dot(-2, back + 1, suit);
-            for u in -1..=1 {
-                dot(u, -1, trim);
-                dot(u, 0, suit);
-                dot(u, 1, suit);
-                dot(u, 2, if i.is_multiple_of(2) { PINK_3 } else { RED_3 });
+            let b = tilt.signum();
+            block(-5, kick - b, 3, 1, trim);
+            block(-5, 2 - kick - b, 3, 1, WOOD_3);
+            block(-3, -1 - b, 4, 4, suit);
+            block(-3, -1 - b, 3, 1, trim);
+            block(-3, 2 - b, 4, 1, RED_3);
+            block(0, tilt - 3, 5, 5, skin);
+            block(0, tilt - 3, 5, 2, hair);
+            block(0, tilt - 2, 1, 3, hair);
+            block(1, tilt - 1, 1, 1, hair);
+            if i.is_multiple_of(3) {
+                block(0, tilt - 3, 5, 1, trim);
             }
-            for u in 1..=4 {
-                dot(u, tilt - 2, hair);
-                dot(u, tilt - 1, skin);
-                dot(u, tilt, skin);
-                dot(u, tilt + 1, skin);
-            }
-            dot(1, tilt, hair);
-            dot(1, tilt - 1, hair);
-            dot(2, tilt - 1, hair);
-            dot(2, tilt - 3, if i.is_multiple_of(4) { trim } else { hair });
-            dot(3, tilt - 3, hair);
-            dot(3, tilt - 1, INDIGO_1);
-            dot(4, tilt, WOOD_7);
-            dot(4, tilt + 1, skin);
-            dot(5, tilt + 1, skin);
-            if size == 12 {
-                dot(6, tilt + 1, WOOD_7);
-            }
+            block(3, tilt, 1, 1, WHITE_2);
+            block(4, tilt, 1, 1, INDIGO_1);
+            block(1, tilt + 1, 3, 1, skin);
+            block(0, tilt + 2, 3, 1, trim);
+            block(3, tilt + 2, if size == 12 { 4 } else { 3 }, 1, skin);
             if kick > 0 {
-                dot(0, 1, skin);
-                dot(1, 1 + bank, skin);
-                dot(2, 1 + bank, WOOD_7);
-            } else {
-                dot(-1, 1, skin);
-                dot(0, 1, skin);
-                dot(-2, 2, WOOD_7);
+                block(-2, 1 - b, 3, 1, skin);
             }
         }
     }

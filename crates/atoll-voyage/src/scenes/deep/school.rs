@@ -79,7 +79,7 @@ impl School {
         self.last = None;
     }
 
-    fn neighbours(&self) -> [Point; COUNT] {
+    fn neighbours(&self, room: f32) -> [Point; COUNT] {
         let mut heads = [EMPTY; STRIDE * ROWS];
         let mut next = [EMPTY; COUNT];
         let mut forces = [Point::default(); COUNT];
@@ -101,7 +101,7 @@ impl School {
                             continue;
                         }
                         let distance = distance2.sqrt().max(0.1);
-                        let space = 3.0 + 2.7 * (a.depth + b.depth);
+                        let space = (3.0 + 2.7 * (a.depth + b.depth)) * room;
                         let push = (space - distance).max(0.0) * 132.0 / distance;
                         let alignment = (b.velocity - a.velocity) * 0.65;
                         let force = delta * push + alignment;
@@ -123,14 +123,14 @@ impl School {
         let forces = if reset {
             [Point::default(); COUNT]
         } else {
-            self.neighbours()
+            self.neighbours((view.size.x / 290.0).clamp(0.35, 1.0))
         };
         for (i, swimmer) in self.swimmers.iter_mut().enumerate() {
             let mut goal = course::goal(view, i);
             if let Some((x, y)) = input.pointer.filter(|_| !input.calm) {
                 let away = goal.p - Point::new(x as f32, y as f32);
                 let d = away.length();
-                let radius = (view.size.x * 0.16).clamp(23.0, 40.0);
+                let radius = (view.size.x * 0.14).clamp(11.0, 37.0);
                 if d < radius {
                     let direction = if d > 0.01 {
                         away * (1.0 / d)

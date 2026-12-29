@@ -40,56 +40,56 @@ impl Target {
     }
 }
 
-// Arc-length landmarks along the hooked stroke, in fractions of a digit.
-fn two(u: f32) -> Point {
-    const STROKE: [(f32, f32, f32); 11] = [
-        (0.0, -0.49, -0.24),
-        (0.09, -0.43, -0.4),
-        (0.18, -0.21, -0.49),
-        (0.26, 0.17, -0.49),
-        (0.34, 0.42, -0.42),
-        (0.43, 0.49, -0.26),
-        (0.51, 0.40, -0.12),
-        (0.66, -0.16, 0.16),
-        (0.74, -0.41, 0.32),
-        (0.81, -0.49, 0.49),
-        (1.0, 0.5, 0.49),
+// Paired lanes follow the outside and inside of each stroke. The long
+// straight portions get more swimmers than the clipped corners.
+fn stroke(two: bool, u: f32) -> Point {
+    const TWO: &[(f32, f32, f32)] = &[
+        (0.0, -0.5, -0.26),
+        (0.05, -0.5, -0.39),
+        (0.10, -0.32, -0.5),
+        (0.25, 0.32, -0.5),
+        (0.30, 0.5, -0.39),
+        (0.39, 0.5, -0.17),
+        (0.68, -0.5, 0.28),
+        (0.76, -0.5, 0.5),
+        (1.0, 0.5, 0.5),
     ];
-    let i = STROKE
-        .partition_point(|k| k.0 < u)
-        .clamp(1, STROKE.len() - 1);
-    let (a, x, y) = STROKE[i - 1];
-    let (b, xx, yy) = STROKE[i];
+    const ZERO: &[(f32, f32, f32)] = &[
+        (0.0, 0.0, -0.5),
+        (0.068, 0.32, -0.5),
+        (0.121, 0.50, -0.37),
+        (0.379, 0.50, 0.37),
+        (0.432, 0.32, 0.50),
+        (0.568, -0.32, 0.50),
+        (0.621, -0.50, 0.37),
+        (0.879, -0.50, -0.37),
+        (0.932, -0.32, -0.50),
+        (1.0, 0.0, -0.50),
+    ];
+    let path = if two { TWO } else { ZERO };
+    let i = path.partition_point(|k| k.0 < u).clamp(1, path.len() - 1);
+    let (a, x, y) = path[i - 1];
+    let (b, xx, yy) = path[i];
     let t = span(u, a, b);
     Point::new(lerp(x, xx, t), lerp(y, yy, t))
 }
 
 fn hundreds(view: &View, i: usize) -> Point {
-    // Two interleaved lanes per glyph. The leading 2 gets one extra pair.
     let (digit, n, count) = match i {
         0..68 => (-1.0, i, 68),
         68..134 => (0.0, i - 68, 66),
         _ => (1.0, i - 134, 66),
     };
     let lane = if n % 2 == 0 { -1.0 } else { 1.0 };
-    let u = (n as f32 + 0.14 * lane) / count as f32;
-    let width = (view.size.x * 0.219).min(view.size.y * 0.51);
-    let height = (width * 1.53).min(view.size.y * 0.71);
-    let thickness = (width * 0.052).clamp(2.0, 5.0);
-    let offset = if digit < 0.0 {
-        let p = two(u);
-        let d = two(u + 0.01) - two(u - 0.01);
-        let normal = Point::new(-d.y * height, d.x * width);
-        Point::new(p.x * width, p.y * height)
-            + normal * (lane * thickness / normal.length().max(0.01))
-    } else {
-        let (s, c) = (TAU * u).sin_cos();
-        Point::new(
-            s * (1.0 + 0.21 * c * c) * (width * 0.49 + lane * thickness),
-            -c * (1.0 + 0.21 * s * s) * (height * 0.49 + lane * thickness),
-        )
-    };
-    view.center + offset + Point::new(digit * width * 1.5, 0.0)
+    let u = (n as f32 + 0.5) / count as f32;
+    let width = view.size.x * 0.241;
+    let height = (width * 1.5).min(view.size.y * 0.73);
+    let gap = (width * 0.067).clamp(1.7, 4.7);
+    let p = stroke(digit < 0.0, u);
+    let d = stroke(digit < 0.0, u + 0.011) - stroke(digit < 0.0, u - 0.011);
+    let normal = Point::new(-d.y * height, d.x * width);
+    let offset = normal * (gap * lane / normal.length().max(0.01));
+    view.center + Point::new(digit * view.size.x * 0.344 + p.x * width, p.y * height) + offset
 }
 
 fn single(view: &View, i: usize) -> Point {
@@ -204,8 +204,8 @@ fn spiral(view: &View, i: usize) -> Target {
     let width = view.size.x * (1.0 - 0.545 * split);
     let offset = group * (view.center.x - view.pearl.x);
     let top = view.center.y - view.size.y * 0.38;
-    let bottom = view.pearl.y - lerp(2.0, 60.0, split);
-    let spread = lane * (2.5 + depth * 3.0);
+    let bottom = view.pearl.y - lerp(2.0, view.block as f32 * 2.35 + 4.0, split);
+    let spread = lane * (2.5 + depth * 3.0) * (view.size.y / 140.0).clamp(0.45, 1.0);
     Target {
         p: Point::new(
             view.center.x + offset + width * x + spread * 0.8,
@@ -225,15 +225,15 @@ pub(super) fn goal(view: &View, i: usize) -> Target {
     let pen = id / 200.0;
     let at = view.at;
     let write = smooth(span(at - stagger - 0.045 * pen, 0.091, 0.128));
-    let gather = smooth(span(at - stagger - 0.044 * pen, 0.30, 0.365));
-    let release = smooth(span(at - stagger - 0.011 * (1.0 - pen), 0.54, 0.584));
+    let gather = smooth(span(at - stagger - 0.01 * pen, 0.505, 0.546));
+    let release = smooth(span(at - stagger - 0.011 * (1.0 - pen), 0.61, 0.649));
     let jitter = Point::new((phase + t * 1.7).cos(), (phase * 1.3 + t * 2.0).sin());
     let mut aim = if release >= 1.0 {
         spiral(view, SPIRAL[i])
     } else {
         let shape = Target {
             p: hundreds(view, i),
-            depth: 0.79 + 0.19 * (phase * 1.31).sin(),
+            depth: 0.69 + 0.13 * (phase * 1.31).sin(),
         };
         let one = Target {
             p: single(view, STEM[i]),
@@ -247,6 +247,7 @@ pub(super) fn goal(view: &View, i: usize) -> Target {
             .mix(digits, write)
             .mix(spiral(view, SPIRAL[i]), release)
     };
-    aim.p = aim.p + jitter * (1.3 + 1.6 * (1.0 - write + release));
+    aim.p = aim.p
+        + jitter * (0.85 + 2.0 * (1.0 - write + release)) * (view.size.x / 230.0).clamp(0.45, 1.0);
     aim
 }
