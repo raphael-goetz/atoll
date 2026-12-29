@@ -111,7 +111,34 @@ fn course(map: Map, part: f32) -> Point {
     (curve(a.0, b.0, c.0, d.0), curve(a.1, b.1, c.1, d.1))
 }
 
-pub(super) fn voyage(f: &mut Frame, map: Map, t: f32) {
+pub(super) struct Boat {
+    x: i32,
+    y: i32,
+    flip: bool,
+}
+
+impl Boat {
+    pub(super) fn draw(self, f: &mut Frame, map: Map) {
+        let sprite = if map.mini {
+            &SKIFF
+        } else if map.small {
+            &CUTTER
+        } else {
+            &SLOOP
+        };
+        f.draw_with(
+            sprite,
+            self.x,
+            self.y,
+            &How {
+                flip: self.flip,
+                ..How::default()
+            },
+        );
+    }
+}
+
+pub(super) fn voyage(f: &mut Frame, map: Map, t: f32) -> [Option<Boat>; 3] {
     let mut last = (-500, -500);
     for i in 0..280 {
         let (px, py) = course(map, i as f32 / 280.0);
@@ -138,6 +165,7 @@ pub(super) fn voyage(f: &mut Frame, map: Map, t: f32) {
         wildlife::serpent(f, map, t, &boats[..count]);
         wildlife::whales(f, map, t);
     }
+    let mut fleet = [None, None, None];
     for (i, &(x, y)) in boats[..count].iter().enumerate() {
         let p = turns[i];
         let (next, next_y) = course(map, p + 0.008);
@@ -159,22 +187,13 @@ pub(super) fn voyage(f: &mut Frame, map: Map, t: f32) {
                 }
             }
         }
-        f.draw_with(
-            if map.mini {
-                &SKIFF
-            } else if map.small {
-                &CUTTER
-            } else {
-                &SLOOP
-            },
+        fleet[i] = Some(Boat {
             x,
-            y + wave(t + i as f32, 2.7).round() as i32,
-            &How {
-                flip: next < prev,
-                ..How::default()
-            },
-        );
+            y: y + wave(t + i as f32, 2.7).round() as i32,
+            flip: next < prev,
+        });
     }
+    fleet
 }
 
 pub(super) fn gulls(f: &mut Frame, map: Map, t: f32) {

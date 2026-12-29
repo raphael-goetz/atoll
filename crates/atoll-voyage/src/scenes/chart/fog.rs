@@ -56,15 +56,20 @@ const ETCHINGS: [&Sprite; 3] = [&GATE_PLAN, &MILL_PLAN, &BRIDGE_PLAN];
 pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, focus: &[f32; 9]) {
     let a = map.area;
     let size = if map.small { 4 } else { 6 };
-    let dawn = smooth(span(at, 0.39, 0.8));
-    let retreat = (dawn * a.w as f32 * 0.025) as i32;
+    let dawn = smooth(span(at, 0.2, 0.8));
+    let retreat = (smooth(span(at, 0.5, 0.9)) * a.w as f32 * 0.025) as i32;
     let left = map.camera(a.x + a.w * 4 / 5 + retreat, 0).0;
     let dyes: [Ink; 256] = std::array::from_fn(|i| tint(i as Ink, at));
     let sites = [6, 7, 8].map(|i| map.island(i));
     let pointer = lamp.trail.iter().any(|e| e.1 > 0.0);
     let far = focus[6..].iter().copied().fold(0.0_f32, f32::max);
-    let margin = (smooth(far) * 50.0) as i32;
+    let margin = (smooth(far) * (a.w as f32 * 0.48 + 14.0)) as i32;
     let selected = focus[6..].iter().position(|&n| n == far && far > 0.0);
+    let scale = if selected.is_some() && !map.small {
+        2
+    } else {
+        1
+    };
     // Three complete little drawings fit in the unrolled strip on the small
     // cards. The larger plans are reserved for a deliberate list selection.
     let miniature = map.small && selected.is_none();
@@ -76,6 +81,11 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
         let src = &MIST.pixels()[(v * MIST.w()) as usize..][..MIST.w() as usize];
         let first = src.iter().position(|&c| c != 0).unwrap_or(src.len()) as i32;
         let drift = (wave(t + y as f32 * 0.09, 9.0) * 3.0) as i32;
+        // Sunlight runs farther along the face of each moving fold than
+        // into the little shaded coves between them.
+        let crest = (dawn * (3.4 + 2.2 * wave(t * 0.5 + y as f32 * 0.11, 6.7)))
+            .round()
+            .min(3.0) as i32;
         let start = left - margin + (first - 30) * a.w / 470 + drift;
         let i = selected.unwrap_or_else(|| {
             sites
@@ -95,12 +105,13 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
         }
         let start = (start - reach / 2).div_euclid(size) * size;
         f.rect(start - 3, y, 3, size, BLUE_5);
-        let radius = (smooth(focus[i + 6]) * 49.0) as i32;
+        let radius = (smooth(focus[i + 6]) * 49.0) as i32 * scale;
         for x in (start.max(0)..f.w()).step_by(size as usize) {
-            let u = (first + x - start).clamp(0, MIST.w() - 1);
+            let u = (first + x - start).rem_euclid(MIST.w() * 2);
+            let u = u.min(MIST.w() * 2 - 1 - u);
             let ink = dyes[src[u as usize] as usize];
             // The first sun catches the raised western lip of each bank.
-            let rim = ((dawn * 3.5) as i32 - (x - start) / size).max(0);
+            let rim = crest - (x - start) / size;
             let paper = match rim {
                 3.. => WOOD_8,
                 2 => PINK_11,
@@ -108,13 +119,16 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
                 _ if ink == 0 => VIOLET_17,
                 _ => ink,
             };
-            let grain = ((x / size * 61 + y / size * 31).rem_euclid(13) - 6) / 2;
+            let (col, row) = (x / size, y / size);
+            let grain = ((col * 61 + row * 31 + (col ^ row) * 11).rem_euclid(17) - 8) / 3;
             let cast = if pointer {
                 lamp.opening(x + size / 2, y + size / 2, beam)
             } else {
                 -100
             };
-            let d = (x + size / 2 - cx).abs().max((y + size / 2 - cy).abs() + 6);
+            let d = (x + size / 2 - cx)
+                .abs()
+                .max((y + size / 2 - cy).abs() + 6 * scale);
             let light = cast.max(if radius > 0 { radius - d } else { -100 }) + grain;
             if light >= 0 {
                 let blue = match light {
@@ -132,8 +146,10 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
                 }
                 for j in 0..size {
                     for k in 0..size {
-                        let c =
-                            sprite.get(x + k - cx + sprite.w() / 2, y + j - cy + sprite.h() / 2);
+                        let c = sprite.get(
+                            (x + k - cx).div_euclid(scale) + sprite.w() / 2,
+                            (y + j - cy).div_euclid(scale) + sprite.h() / 2,
+                        );
                         if c != 0 {
                             f.set(x + k, y + j, c);
                         }
@@ -163,11 +179,12 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, at: f32, lamp: &Lantern, foc
     for (i, (cx, cy)) in sites.into_iter().enumerate() {
         let glow = focus[i + 6];
         if glow > 0.0 {
-            f.lamp(cx + 14, cy - 5, 56, (glow * 175.0) as u8);
-            let ly = cy - 25 + wave(t, 3.8).round() as i32;
-            f.lamp(cx + 36, ly, 31, (glow * 240.0) as u8);
+            let lx = cx + 36 * scale;
+            let ly = cy - 25 * scale + wave(t, 3.8).round() as i32;
+            f.lamp(cx + 14 * scale, cy - 5, 56 * scale, (glow * 175.0) as u8);
+            f.lamp(lx, ly, 31, (glow * 240.0) as u8);
             if glow > 0.5 {
-                f.draw(&LANTERN, cx + 36, ly + 5);
+                f.draw(&LANTERN, lx, ly + 5);
             }
         } else if far == 0.0 && lamp.opening(cx, cy, beam) < -10 {
             mark(f, cx, cy, i, map.mini);
