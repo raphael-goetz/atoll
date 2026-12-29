@@ -1,8 +1,7 @@
 //! The actors share the same ground line. Only the visitor's paper is
 //! projected, in whole quarter turns with a one-pixel enamel edge.
 
-use super::item;
-use super::{Layout, Picture, Workshop, editor::PAINT, people::Person};
+use super::{Layout, Picture, Workshop, editor::PAINT, item, people::Person};
 use atoll_tide::{
     Frame, GLOW,
     ease::{smooth, span, wave},
@@ -39,9 +38,15 @@ pub(super) fn draw(f: &mut Frame, scene: &Workshop, age: f32, t: f32, pause: f32
     visitor.clothes(f, stride);
     visitor.face(f, (t + 1.15).rem_euclid(4.3) > 4.12, delighted, 0);
     let lift = arc(pause, 0.29, 1.82) + arc(pause, 3.8, 5.75) * 0.75;
-    let (hx, hy) = visitor.arm(f, (lift * 8.) as i32);
+    let hat = if scene.edit.paper.fits_as_hat() {
+        smooth(span(pause, 3.1, 3.5))
+    } else {
+        0.
+    };
+    let (hx, hy) = visitor.arm(f, (lift * 8.).max(hat * 10.) as i32);
     if active {
-        item::held(f, scene, (hx, hy), age, t, pause);
+        let clearance = if l.wide { 1. } else { 6. };
+        item::held(f, scene, (hx, hy - (clearance * hat) as i32), age, t, pause);
     }
     if delighted {
         heart(
@@ -50,7 +55,7 @@ pub(super) fn draw(f: &mut Frame, scene: &Workshop, age: f32, t: f32, pause: f32
             visitor.feet - l.head * 7 / 4 - 8 - ((pause - 0.65) * 10.) as i32,
         );
     }
-    seedling(f, l, &scene.edit.paper, t, pause);
+    seedling(f, l, &scene.edit.paper, t, pause, hat > 0.99);
 }
 
 pub(super) fn arc(t: f32, start: f32, end: f32) -> f32 {
@@ -137,9 +142,11 @@ fn heart(f: &mut Frame, x: i32, y: i32) {
     f.set(x - 1, y + 1, WHITE_2 | GLOW);
 }
 
-fn seedling(f: &mut Frame, l: Layout, p: &Picture, t: f32, pause: f32) {
-    let hop = arc(pause, 1.08, 1.61) + arc(pause, 1.77, 2.12) + arc(t.rem_euclid(6.7), 5.87, 6.43);
-    let sniff = arc(pause, 2.15, 3.27);
+fn seedling(f: &mut Frame, l: Layout, p: &Picture, t: f32, pause: f32, dressed: bool) {
+    let play = if *p == Picture::EMPTY { 0. } else { pause };
+    let hop =
+        (arc(play, 1.08, 1.61) + arc(play, 1.77, 2.12)).max(arc(t.rem_euclid(6.7), 5.87, 6.43));
+    let sniff = arc(play, 2.15, 2.95);
     let n = if l.wide || l.stacked {
         16
     } else if l.head >= 22 {
@@ -151,7 +158,8 @@ fn seedling(f: &mut Frame, l: Layout, p: &Picture, t: f32, pause: f32) {
         f.w() / 2
     } else {
         let near_hand = l.customer - l.head - if l.wide { 14 } else { 7 };
-        near_hand.max(l.pots.right() + 3 + n / 2)
+        let brim = if dressed { 8 } else { n / 2 };
+        near_hand.max(l.pots.right() + 3 + brim)
     } + (sniff * 3. + hop * 2.) as i32;
     let y = l.feet - (hop * n as f32 * 0.48 + sniff * 2.) as i32;
     let a = x - n / 2;
@@ -164,18 +172,39 @@ fn seedling(f: &mut Frame, l: Layout, p: &Picture, t: f32, pause: f32) {
     f.rect(a, b, n - 2, n - 2, LEAF_4);
     f.rect(a, b, n - 2, n / 2, LEAF_7);
     f.rect(a + 1, b + 1, n - 3, n - 4, GOLD_3);
+    let pleased = dressed && (3.77..4.72).contains(&pause);
     for dx in [n / 3, n * 2 / 3] {
-        f.rect(a + dx, b + n / 3, 1, (n / 6).max(1), INDIGO_1);
+        let eye = a + dx + i32::from(sniff > 0.5 && n >= 10);
+        if pleased && n >= 10 {
+            f.rect(eye - 1, b + n / 3 + 1, 2, 1, INDIGO_1);
+            f.set(eye, b + n / 3, INDIGO_1);
+        } else {
+            f.rect(eye, b + n / 3, (n / 8).max(1), (n / 5).max(1), INDIGO_1);
+            if n == 16 {
+                f.set(eye, b + n / 3, WHITE_2 | GLOW);
+            }
+        }
     }
     if n >= 10 {
         f.rect(a + 1, b + n / 2 + 1, 2, 1, RED_8);
         f.rect(a + n - 4, b + n / 2 + 1, 2, 1, RED_8);
     }
     if sniff > 0.3 {
-        f.rect(x, b + n / 2, 2, 1, PINK_3);
+        let nose = x + n / 4;
+        f.rect(nose, b + n / 2 + 1, 2, 1, PINK_3);
+        for i in [0., 0.5] {
+            let inhale = (pause * 3. + i).fract();
+            f.set(
+                nose + 2 + ((1. - inhale) * 3.) as i32,
+                b - 3 + (inhale * 5.) as i32,
+                GOLD_3 | GLOW,
+            );
+        }
+    } else if n >= 10 {
+        f.rect(x - 1, b + n / 2 + 1, 2, if pleased { 2 } else { 1 }, PINK_3);
     }
-    if p.fits_as_hat() && pause > 1.3 {
-        let dy = (10. * (1. - smooth(span(pause, 1.3, 1.8)))) as i32;
+    if dressed {
+        let dy = (5. * (1. - smooth(span(pause, 3.47, 3.76))) + 2. * arc(pause, 3.76, 3.98)) as i32;
         item::miniature(f, p, x, b - dy);
     } else {
         let stem = x + (wave(t, 2.1) * 1.1) as i32;
