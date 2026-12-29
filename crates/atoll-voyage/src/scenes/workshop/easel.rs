@@ -83,30 +83,25 @@ fn slots(f: &mut Frame, l: Layout, input: &Input<'_>, e: &Editor) {
         let x = r.x + i as i32 * n;
         let y = r.y;
         f.rect(x, y, n, n, BLUE_1);
-        f.rect(
-            x + 1,
-            y + 1,
-            n - 2,
-            n - 2,
-            if hover == Some(i) {
-                WHITE_1 | GLOW
-            } else {
-                VIOLET_8
-            },
-        );
+        if hover == Some(i) {
+            f.rect(x, y, n, n, WHITE_1 | GLOW);
+        } else if n >= 9 {
+            f.rect(x + 1, y + 1, n - 2, n - 2, VIOLET_8);
+        }
         let inset = if n >= 9 { 2 } else { 1 };
+        let face = n - inset * 2 + i32::from(n < 7);
         if c == 0 {
-            f.rect(x + inset, y + inset, n - inset * 2, n - inset * 2, WHITE_2);
-            f.rect(x + inset, y + inset, n - inset * 2, n / 2 - inset, PINK_7);
+            f.rect(x + inset, y + inset, face, face, WHITE_2 | GLOW);
+            f.rect(x + inset, y + inset, face, face / 2, PINK_7 | GLOW);
             f.line(
                 x + inset,
-                y + n - inset - 1,
-                x + n - inset - 1,
+                y + inset + face - 1,
+                x + inset + face - 1,
                 y + inset,
                 BLUE_1,
             );
         } else {
-            f.rect(x + inset, y + inset, n - inset * 2, n - inset * 2, c | GLOW);
+            f.rect(x + inset, y + inset, face, face, c | GLOW);
             if n >= 8 {
                 f.rect(x + inset, y + inset, n / 3, 1, WHITE_2);
                 f.rect(x + inset, y + inset, 1, 2, WHITE_2);
@@ -135,17 +130,22 @@ fn slots(f: &mut Frame, l: Layout, input: &Input<'_>, e: &Editor) {
     }
 }
 fn focus(f: &mut Frame, r: Rect, c: Ink) {
-    for (x, dx) in [(r.x, 1), (r.right() - 1, -1)] {
-        for (y, dy) in [(r.y, 1), (r.bottom() - 1, -1)] {
-            f.rect(x - 1, y - 1, 3, 3, BLUE_1);
-            f.line(x, y, x + dx * 2, y, WHITE_2 | GLOW);
-            f.line(x, y, x, y + dy * 2, WHITE_2 | GLOW);
+    // At thumbnail sizes put the brackets outside the cell. The drawing
+    // and the selected ink must both remain visible under the cursor.
+    let pad = i32::from(r.w < 6);
+    let length = if r.w < 6 { 1 } else { 2 };
+    for (x, dx) in [(r.x - pad, 1), (r.right() - 1 + pad, -1)] {
+        for (y, dy) in [(r.y - pad, 1), (r.bottom() - 1 + pad, -1)] {
+            f.set(x + dx, y + dy, BLUE_1);
+            f.line(x, y, x + dx * length, y, WHITE_2 | GLOW);
+            f.line(x, y, x, y + dy * length, WHITE_2 | GLOW);
         }
     }
     let cx = r.x + r.w / 2;
     let cy = r.y + r.h / 2;
     if c != 0 {
-        f.rect(cx - 1, cy - 1, 2, 2, c | GLOW);
+        let d = i32::from(r.w >= 4);
+        f.rect(cx - d, cy - d, d + 1, d + 1, c | GLOW);
     } else {
         f.line(cx - 1, cy + 1, cx + 1, cy - 1, PINK_7 | GLOW);
     }

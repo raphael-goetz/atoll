@@ -208,3 +208,98 @@ fn wide_pictures_fit_the_seedling_and_first_touch_stops_the_demo() {
     }
     assert!(scene.edit.paper.fits_as_hat());
 }
+
+#[test]
+fn a_stroke_reaches_the_edge_without_crossing_the_sheet_on_return() {
+    let mut scene = Workshop::new();
+    scene.resize(130, 110, Side::Middle);
+    step(&mut scene, &[("clear", 0), ("colour", 7)]);
+    let grid = scene.layout.grid;
+    let n = grid.w / 16;
+    for (x, y, tap, down) in [
+        (7, 5, true, true),
+        (24, 5, false, true),
+        (2, 1, false, false),
+    ] {
+        let pointer = Some((grid.x + n * x + n / 2, grid.y + n * y + n / 2));
+        scene.step(
+            &Input {
+                pointer,
+                tap,
+                down,
+                ..Input::default()
+            },
+            &mut Out::new(),
+        );
+    }
+    for x in 7..16 {
+        assert_eq!(scene.edit.paper.get(x, 5), BLUE_18);
+    }
+    assert_eq!(scene.edit.paper.get(2, 1), BLUE_18);
+    assert_eq!(scene.edit.paper.0.iter().filter(|&&c| c != 0).count(), 10);
+    step(&mut scene, &[("undo", 0)]);
+    assert_eq!(scene.edit.paper, Picture::EMPTY);
+}
+
+#[test]
+fn selecting_ink_after_the_demo_does_not_send_the_customer_away() {
+    let mut scene = Workshop::new();
+    for i in 0..180 {
+        scene.step(
+            &Input {
+                time: i as f32 * 0.05,
+                dt: 0.05,
+                ..Input::default()
+            },
+            &mut Out::new(),
+        );
+    }
+    step(&mut scene, &[("colour", 3)]);
+    assert_eq!(scene.edit.idle, 0.);
+    assert_eq!(scene.keepsake, Picture::EMPTY);
+    let out = step(
+        &mut scene,
+        &[("clear", 0), ("paint", 0), ("colour", 12), ("paint", 0)],
+    );
+    assert_eq!(
+        out.messages.last(),
+        Some(&("held", "The canvas is empty.".into()))
+    );
+}
+
+#[test]
+fn every_sample_and_paint_slot_can_be_picked_directly() {
+    let mut scene = Workshop::new();
+    for (w, h) in [(110, 80), (130, 110), (200, 150), (300, 160), (400, 190)] {
+        scene.resize(w, h, Side::Middle);
+        let l = scene.layout;
+        let tap = |scene: &mut Workshop, x, y| {
+            let mut out = Out::new();
+            scene.step(
+                &Input {
+                    pointer: Some((x, y)),
+                    tap: true,
+                    ..Input::default()
+                },
+                &mut out,
+            );
+            out
+        };
+        for index in 0..6 {
+            let r = l.item_slot(index);
+            let out = tap(&mut scene, r.x + r.w / 2, r.y + r.h / 2);
+            assert!(out.messages.contains(&("preset", index.to_string())));
+            assert_eq!(scene.edit.paper, Picture::item(index as usize));
+        }
+        let pitch = l.pots.w / 13;
+        for index in 0..13 {
+            let out = tap(
+                &mut scene,
+                l.pots.x + index * pitch + pitch / 2,
+                l.pots.y + pitch / 2,
+            );
+            assert!(out.messages.contains(&("colour", index.to_string())));
+            assert_eq!(scene.edit.colour, index as usize);
+        }
+    }
+}

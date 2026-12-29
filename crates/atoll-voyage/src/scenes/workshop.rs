@@ -161,6 +161,28 @@ impl Layout {
         Some(((x - self.grid.x) / size, (y - self.grid.y) / size))
     }
 
+    // A fast drag can cross the edge between input samples. Cut the last
+    // segment at the first side it reaches, even on a diagonal.
+    fn stroke_exit(self, (x, y): Cell, pointer: (i32, i32)) -> Cell {
+        let size = (self.grid.w / 16) as f32;
+        let x = x as f32 + 0.5;
+        let y = y as f32 + 0.5;
+        let dx = (pointer.0 as f32 - self.grid.x as f32) / size - x;
+        let dy = (pointer.1 as f32 - self.grid.y as f32) / size - y;
+        let reach = |start: f32, delta: f32| {
+            if delta > 0. {
+                (16. - start) / delta
+            } else if delta < 0. {
+                -start / delta
+            } else {
+                1.
+            }
+        };
+        let t = reach(x, dx).min(reach(y, dy));
+        let end = |v: f32| v.clamp(0., 15.) as i32;
+        (end(x + dx * t), end(y + dy * t))
+    }
+
     fn pot_hit(self, input: &Input<'_>) -> Option<usize> {
         let (x, y) = input.pointer?;
         (self.pots.contains(x, y)).then(|| ((x - self.pots.x) / (self.pots.w / 13)) as usize)
