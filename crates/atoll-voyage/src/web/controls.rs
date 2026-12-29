@@ -90,6 +90,12 @@ fn place_grid(view: &View, text: &str) -> Result<()> {
 }
 
 fn pressed(el: &Element, on: bool) -> Result<()> {
+    if let Some(input) = el.dyn_ref::<HtmlInputElement>()
+        && input.type_() == "radio"
+    {
+        input.set_checked(on);
+        return Ok(());
+    }
     el.set_attribute("aria-pressed", if on { "true" } else { "false" })
 }
 
