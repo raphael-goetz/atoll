@@ -1,10 +1,7 @@
 //! Each bit of a Tide glyph becomes one block of pale island limestone.
 use super::{BASE, PERIOD};
-use atoll_tide::{Font, Frame, GLOW, Ink, ease::wave, ink::*};
-use atoll_voyage::{
-    folk::{self, Act, Bird, Person},
-    world::{blocks, fx},
-};
+use atoll_tide::{Font, Frame, Ink, ease::wave, ink::*};
+use atoll_voyage::world::blocks;
 
 const TOP: i32 = BASE - 80;
 
@@ -12,6 +9,7 @@ pub(super) struct Word {
     word: Frame,
     left: i32,
     spacing: i32,
+    seat: Frame,
 }
 
 impl Word {
@@ -26,17 +24,28 @@ impl Word {
             pen += mask.text(Font::Big, pen, 0, ch, WHITE_1) + spacing;
         }
         let mut word = Frame::new(260, 90);
-        for y in 0..10 {
-            for x in 0..31 {
-                if mask.get(x, y) == 0 {
-                    continue;
+        // A stepped extrusion, one hard shadow down and to the right.
+        // Work from the back so an inner corner never cuts its neighbour.
+        for depth in (0..=6).rev() {
+            for y in 0..10 {
+                for x in 0..31 {
+                    if mask.get(x, y) == 0 {
+                        continue;
+                    }
+                    let px = x * 8 + 3 + depth;
+                    let py = y * 8 + 3 + depth * 2 / 3;
+                    if depth == 6 || depth == 0 {
+                        word.rect(px - 1, py - 1, 10, 10, INDIGO_1);
+                    }
+                    let side = match (y, depth) {
+                        (0..=3, 1..=4) => VIOLET_8,
+                        (0..=5, _) => VIOLET_3,
+                        (_, 1..=4) => INDIGO_7,
+                        _ => INDIGO_3,
+                    };
+                    word.rect(px, py, 8, 7, side);
+                    word.rect(px, py + 7, 8, 1, INDIGO_1);
                 }
-                let px = x * 8 + 3;
-                let py = y * 8 + 3;
-                word.rect(px - 2, py - 2, 12, 12, INDIGO_1);
-                word.rect(px, py, 14, 13, VIOLET_6);
-                word.rect(px + 2, py + 3, 13, 11, INDIGO_1);
-                word.rect(px + 2, py + 1, 11, 11, VIOLET_3);
             }
         }
         let mut face = Frame::new(248, 80);
@@ -63,23 +72,17 @@ impl Word {
                 if ink == 0 {
                     continue;
                 }
-                let edge = face.get(x - 1, y) == 0;
-                let block = map[(y / 8) as usize].as_bytes()[(x / 8) as usize];
-                let colour = if block == b'g' {
+                let turf = map[(y / 8) as usize].as_bytes()[(x / 8) as usize] == b'g';
+                let colour = if turf {
                     match ink {
+                        LEAF_7 if y % 8 == 0 => LEAF_8,
+                        LEAF_4 if y % 8 <= 1 => LEAF_7,
                         WOOD_1 => WOOD_2,
                         WOOD_2 => WOOD_3,
-                        WOOD_3 => WOOD_4,
                         _ => ink,
                     }
-                } else if edge {
-                    GOLD_3
-                } else if face.get(x + 1, y) == 0 {
-                    VIOLET_14
-                } else if face.get(x, y + 1) == 0 {
-                    VIOLET_17
                 } else {
-                    stone(ink, y / 8)
+                    limestone(&face, x, y, ink)
                 };
                 word.set(x + 3, y + 3, colour);
             }
@@ -88,14 +91,16 @@ impl Word {
             word,
             left,
             spacing,
+            seat: Frame::new(40, 40),
         }
     }
 
-    pub(super) fn draw(&self, f: &mut Frame, t: f32) {
+    pub(super) fn draw(&mut self, f: &mut Frame, t: f32) {
         let Self {
             ref word,
             left,
             spacing,
+            ref mut seat,
         } = *self;
         for y in 0..83 {
             for x in 0..word.w() {
@@ -119,64 +124,47 @@ impl Word {
             f.rect(x + 5, y - 2, 1, 2, LEAF_4);
         }
         let hook = left + (10 + spacing) * 8;
-        f.line(hook, TOP + 40, hook, TOP + 47, INDIGO_1);
-        blocks::build(f, &["n"], hook - 4, TOP + 55, 8, &blocks::Look::default());
-        f.lamp(hook, TOP + 51, 18, 240);
-        angler(f, t, left + (21 + 4 * spacing) * 8 - 1, TOP);
-        tern(f, t, left + 24, TOP);
+        let swing = (wave(t, PERIOD / 3.) * 1.3).round() as i32;
+        let flame = hook + swing;
+        f.line(hook, TOP + 40, flame, TOP + 46, INDIGO_1);
+        blocks::build(f, &["n"], flame - 4, TOP + 54, 8, &blocks::Look::default());
+        f.lamp(
+            flame,
+            TOP + 50,
+            21,
+            (213. + wave(t, PERIOD / 9.) * 29.) as u8,
+        );
+        super::cast::angler(f, seat, t, left + (21 + 4 * spacing) * 8 - 1, TOP);
+        super::cast::tern(f, t, left + 24, TOP);
     }
 }
 
-fn stone(ink: Ink, row: i32) -> Ink {
-    let ramp = match row {
-        0..=4 => [PINK_10, WOOD_7, WHITE_2, WHITE_2, WHITE_2],
-        5..=7 => [VIOLET_17, VIOLET_19, WHITE_1, WHITE_1, WHITE_2],
-        _ => [VIOLET_14, VIOLET_17, VIOLET_19, VIOLET_19, WHITE_1],
+// The west edge catches late sun. Shoreward blocks take on progressively
+// more blue from the water, with some neighbouring stones in the same band.
+fn limestone(face: &Frame, x: i32, y: i32, ink: Ink) -> Ink {
+    let variation = ((x / 8) * 17 + (y / 8) * 3) % 7;
+    let height = y + if variation < 2 { 4 } else { 0 };
+    if face.get(x - 1, y) == 0 {
+        return if height < 54 { GOLD_3 } else { WHITE_1 };
+    }
+    if face.get(x + 1, y) == 0 {
+        return if height < 50 { PINK_9 } else { VIOLET_14 };
+    }
+    if face.get(x, y + 1) == 0 {
+        return VIOLET_11;
+    }
+    let ramp = match height {
+        0..=29 => [PINK_9, WOOD_7, WOOD_8, WHITE_2, WHITE_2],
+        30..=41 => [PINK_10, WOOD_7, WHITE_2, WHITE_2, WHITE_2],
+        42..=55 => [VIOLET_17, PINK_10, WHITE_1, WHITE_2, WHITE_2],
+        56..=67 => [VIOLET_14, VIOLET_17, VIOLET_19, WHITE_1, WHITE_2],
+        _ => [VIOLET_8, VIOLET_14, VIOLET_17, VIOLET_19, WHITE_1],
     };
     ramp[match ink {
         INDIGO_2 => 0,
         VIOLET_2 => 1,
-        VIOLET_6 => 2,
-        VIOLET_11 => 3,
-        _ => 4,
+        VIOLET_6 if variation == 0 || x % 8 == 7 || y % 8 == 7 => 2,
+        VIOLET_17 => 4,
+        _ => 3,
     }]
-}
-
-fn angler(f: &mut Frame, t: f32, x: i32, y: i32) {
-    folk::person_big(f, &Person::nth(0), Act::Sit, t, x - 5, y + 5, false);
-    let tip = y - 24 + (wave(t, PERIOD / 2.) * 1.6).round() as i32;
-    f.line(x + 4, y - 1, x + 31, tip, WOOD_1);
-    f.line(x + 5, y - 1, x + 31, tip + 1, GOLD_2);
-    let bx = x + 32;
-    let by = BASE + 13 + (wave(t, PERIOD / 3.) * 1.3).round() as i32;
-    f.line(x + 31, tip, bx, by, VIOLET_19);
-    f.rect(x + 4, y - 4, 5, 4, WOOD_5);
-    f.rect(x + 4, y - 4, 4, 2, WOOD_7);
-    f.rect(x + 29, tip, 3, 2, GOLD_2 | GLOW);
-    fx::ring(f, bx, by, 10, (t * 2. / PERIOD).fract(), SKY_10);
-    f.rect(bx - 1, by - 3, 3, 4, WHITE_2);
-    f.rect(bx - 1, by - 1, 3, 3, RED_7 | GLOW);
-}
-
-fn tern(f: &mut Frame, t: f32, x: i32, y: i32) {
-    let p = (t + 3.4).rem_euclid(PERIOD);
-    let (act, time, x, y) = if p < 3.4 {
-        let u = p / 3.4;
-        let x = x + ((504 - x) as f32 * (1. - u) * (1. - u * 0.36)).round() as i32;
-        let y = 18 + (29. * u.powi(4)).round() as i32 + (wave(u, 0.65) * 2.).round() as i32;
-        (if p < 1.6 { Bird::Flap } else { Bird::Glide }, p, x, y)
-    } else if p < 4. {
-        (Bird::Land, p - 3.4, x, y)
-    } else if p < 4.9 {
-        (Bird::Think, p - 4., x, y + 1)
-    } else {
-        let u = (p - 4.9) / 1.5;
-        (
-            Bird::Flap,
-            p - 4.9,
-            x - (u * 172.) as i32,
-            y - 9 - (u.sqrt() * 30.).round() as i32,
-        )
-    };
-    folk::tern(f, act, time, x, y, true);
 }

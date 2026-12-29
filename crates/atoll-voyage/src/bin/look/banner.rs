@@ -14,6 +14,7 @@
 
 #[cfg(test)]
 mod assets;
+mod cast;
 mod letters;
 mod water;
 
