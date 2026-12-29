@@ -218,8 +218,9 @@ fn GamePage(
     }
     crate::actions::use_actions(commands);
     let dirty = edit.read().dirty();
-    // A running update has the edits and keeps them on every page.
-    crate::kraken::use_edits(dirty && !running, false);
+    // The frame can disappear while the update is still saving the rules.
+    // The save receipt replaces the editor with its saved generation.
+    crate::kraken::use_edits(dirty, false);
     let (mood, text) = if dirty && game.host().is_some() && game.draft_id.is_none() {
         unsaved(&game, counts)
     } else {
@@ -257,7 +258,7 @@ fn GamePage(
         }
         Stopped { game:game.clone(),chains }
         UpdateDialog { chains,dialog }
-        crate::kraken::LeavePrompt { pending:false,can_save:false,action:"",on_save:|()| {} }
+        crate::kraken::LeavePrompt { pending:dirty && running,can_save:false,action:"",on_save:|()| {} }
         PageTabs { label:"Game",current,tabs:available }
         if !progress && actions.job.read().is_some() {
             TestProgress { game_key:game.key.clone() }

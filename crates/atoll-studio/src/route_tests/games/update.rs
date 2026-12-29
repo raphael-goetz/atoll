@@ -339,6 +339,19 @@ async fn ask(dom: &mut VirtualDom, button: &str) -> String {
     reach(dom, "the dialog", |html| ready(html, YES)).await
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn leaving_before_the_save_receipt_still_asks() {
+    let stage = Stage::open().await;
+    let mut dom = stage.page(&stage.session, "rules");
+    reach(&mut dom, "the rules", |html| ready(html, RUNS)).await;
+    interact(&mut dom, RUNS, Some("3"));
+    ask(&mut dom, UPDATE).await;
+    // Keep the host paused between approval and navigation.
+    interact(&mut dom, YES, None);
+    choose(&mut dom, "View server");
+    assert!(dioxus::ssr::render(&dom).contains("Waiting for your changes to save"));
+}
+
 #[tokio::test]
 async fn one_dialog_takes_a_changed_rule_to_the_players() {
     let stage = Stage::open().await;
