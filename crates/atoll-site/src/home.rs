@@ -83,7 +83,7 @@ fn title(publish: Option<&Publish>) -> Element {
                 div { class: "welcome",
                     p { "{INTRO}" }
                     div { class: "actions",
-                        Button { label: "Build Atoll", href: "#build", size: ControlSize::Large, variant: ButtonVariant::Game }
+                        CodeLink { repo: "#build" }
                         a { class: "key explore", href: "#raise",
                             "Look around" Icon { glyph: Glyph::ArrowDown, size: 20 }
                         }
@@ -158,7 +158,8 @@ fn stage() -> Element {
 fn CodeLink(repo: String) -> Element {
     rsx! {
         Button {
-            label: "Get the code", href: repo, size: ControlSize::Large,
+            label: if repo == "#build" { "Build Atoll" } else { "Get the code" },
+            href: repo, size: ControlSize::Large,
             variant: ButtonVariant::Game,
         }
     }
