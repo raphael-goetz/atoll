@@ -195,6 +195,27 @@ async fn duplicates_gaps_reordering_replay_and_compaction_converge() -> TestResu
 }
 
 #[tokio::test]
+async fn a_delayed_snapshot_cannot_displace_a_newer_download() -> TestResult {
+    let mut f = Fixture::new()?;
+    let grant = grant("edge", ConsumerKind::Proxy);
+    let mut client = f.client(&grant, Path::new("proxy"), 1).await?;
+    f.publish(1, 1, false)?;
+    let mut sub = f.hub.subscribe(grant, client.hello()).await?;
+    let delayed = sub.next().await?;
+    f.publish(2, 1, true)?;
+    let fresh = sub.receive(ClientMessage::Resync).await?.unwrap();
+    let fetch = client.receive(fresh).await?.pop().unwrap();
+    assert!(matches!(fetch, ClientMessage::Fetch { .. }));
+    assert!(client.receive(delayed).await?.is_empty());
+    let bytes = sub.receive(fetch).await?.unwrap();
+    let phases = feed(&mut client, &mut sub, bytes).await?;
+    assert_eq!(phases, [Phase::Downloaded, Phase::Staged]);
+    activate(&mut client, &mut sub, 2).await?;
+    assert_eq!(client.view().unwrap().get::<u64>(f.row.id), Some(&2));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_publisher_reset_can_replace_a_newer_offline_view() -> TestResult {
     let mut f = Fixture::new()?;
     let mut restored = Fixture::in_network(f.network)?;
