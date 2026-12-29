@@ -1,7 +1,7 @@
 # Publish the static site
 
-These steps turn the landing page into a folder and a ZIP file that you upload
-yourself. No command here uploads anything.
+These steps package the landing page and the server guide in a folder and a
+ZIP file that you upload yourself. No command here uploads anything.
 
 ## Before you start
 
@@ -21,11 +21,19 @@ Run `cargo xtask site` for a preview. The preview and published site use the
 The first build can take several minutes. Like Studio, it installs the
 `wasm-bindgen` CLI version in `Cargo.lock` if needed.
 
-Open `target/site/index.html` directly for the still pictures. Use a web host
-to check the animation. To share a single file with still pictures, run
-`cargo xtask site --single target/site-single.html`. This skips the browser
-module and needs no WebAssembly target. The preview and handout carry a
-preview notice and ask search engines to leave them out.
+Open `target/site/index.html` for the landing page and
+`target/site/docs/index.html` for the guide. You can read both directly from
+disk. Use a web host to check the animation, search and Copy buttons.
+
+The guide follows the parts above **Project** in `docs/SUMMARY.md`.
+Each entry there under `guide/` becomes a page with the same filename ending
+in `.html`. Links between those pages stay on the site. Links to the rest of
+the book open the source repository.
+
+To share a single file with still pictures, run
+`cargo xtask site --single target/site-single.html`. This handout links to the
+guide on GitHub and needs no WebAssembly target. The preview and handout carry
+a preview notice and ask search engines to leave them out.
 
 ## Fill in your details
 
@@ -76,9 +84,10 @@ Run `cargo xtask site --publish site/publish.toml`. A failed check lists all
 problems together and leaves the previous output alone. Fix the file and run
 the command again.
 
-Open `target/publish/index.html`. Read the front page, `numbers.html`, the press
-kit, licenses, privacy notice and the imprint if enabled. Check `404.html` on
-the host because its links start at the configured site path.
+Open `target/publish/index.html`. Follow **Docs** and open a chapter. Check
+its links to the next chapter and the front page. Read `numbers.html`, the
+press kit, licenses, privacy notice and the imprint if enabled. Check
+`404.html` on the host because its links start at the configured site path.
 
 ## Choose one way to upload
 
