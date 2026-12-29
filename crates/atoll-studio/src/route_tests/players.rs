@@ -305,11 +305,13 @@ async fn offline_search_keeps_the_tab_and_reopens_without_a_name_in_the_address(
     }
     assert!(!html.contains("ui-wait-count"));
     find_player(&mut dom, "Windward");
+    // The list is read again for this name, so it can come after the panel.
     let html = settle(&mut dom, "the offline player beside the list", |html| {
-        html.contains("Last here") && html.contains("profile-sanction")
+        html.contains("Last here")
+            && html.contains("profile-sanction")
+            && html.contains("player-directory")
     })
     .await;
-    assert!(html.contains("player-directory"));
     // Nobody can watch an offline player or answer one who never wrote.
     for absent in ["profile-watch", "profile-message", "players-active"] {
         assert!(!html.contains(absent), "{absent}");

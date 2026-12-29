@@ -376,6 +376,14 @@ pub(crate) async fn member(
 }
 
 /// Render until `done` holds for the page.
+/// Whether a person can press this button. Until the page is connected, it
+/// refuses every change.
+pub(crate) fn ready(html: &str, id: &str) -> bool {
+    html.split('<')
+        .filter_map(|part| part.split_once('>').map(|(tag, _)| tag))
+        .any(|tag| tag.contains(&format!("id=\"{id}\"")) && !tag.contains("disabled"))
+}
+
 pub(crate) async fn settle(
     dom: &mut VirtualDom,
     what: &str,

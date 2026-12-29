@@ -1500,7 +1500,7 @@ async fn a_network_is_closed_for_strangers_and_friends_are_invited_on_one_page()
         .with_root_context(owner.clone());
     dom.rebuild_in_place();
     settle(&mut dom, "the open network", |html| {
-        html.contains("Everyone with the address") && html.contains("joining-change")
+        html.contains("Everyone with the address") && ready(html, "joining-change")
     })
     .await;
     interact(&mut dom, "joining-change", None);

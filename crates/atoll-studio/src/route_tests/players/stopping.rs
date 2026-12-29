@@ -249,6 +249,16 @@ fn confirm(dom: &mut VirtualDom) {
     interact(dom, &id, None);
 }
 
+/// Press a button as soon as a person can. A page that was just opened refuses
+/// every change until it is connected.
+async fn press(dom: &mut VirtualDom, id: &str) {
+    settle(dom, &format!("a button {id} to press"), |html| {
+        ready(html, id)
+    })
+    .await;
+    interact(dom, id, None);
+}
+
 /// The button in the panel that takes a penalty back.
 fn undo(html: &str) -> Option<String> {
     starting_with(html, "undo-san_")
@@ -309,7 +319,7 @@ async fn an_owner_mutes_with_one_question_and_takes_it_back() {
     })
     .await;
     interact(&mut dom, "profile-reason", Some("Please stop spamming"));
-    interact(&mut dom, "profile-review", None);
+    press(&mut dom, "profile-review").await;
     let question = settle(&mut dom, "the one question", |html| {
         html.contains("Mute Diver for 10 minutes?")
     })
@@ -325,8 +335,13 @@ async fn an_owner_mutes_with_one_question_and_takes_it_back() {
     })
     .await;
     interact(&mut dom, "action-retry", None);
+    // The mute shows as soon as the page reads it again, and the page says how
+    // long the rest of the decision takes.
     let muted = settle(&mut dom, "the mute under the name", |html| {
-        html.contains("Muted until") && undo(html).is_some() && !html.contains("action-retry")
+        html.contains("Muted until")
+            && undo(html).is_some()
+            && !html.contains("action-retry")
+            && !html.contains("Saving the decision")
     })
     .await;
     assert!(muted.contains("“Please stop spamming”"));
@@ -377,7 +392,7 @@ async fn an_owner_mutes_with_one_question_and_takes_it_back() {
     job.host.lose("sanction.revoke");
     interact(&mut dom, "undo-confirm", None);
     settle(&mut dom, "the lost answer", |html| {
-        html.contains("undo-confirm") && html.contains("role=\"alert\"")
+        html.contains("Couldn’t confirm the result.") && ready(html, "undo-confirm")
     })
     .await;
     interact(&mut dom, "undo-confirm", None);
@@ -419,7 +434,7 @@ async fn an_owner_shortens_a_ban_from_the_list_of_players() {
         html.contains("1 person is banned") && html.contains("Banned for ever")
     })
     .await;
-    interact(&mut dom, &undo_in_list(&list).unwrap(), None);
+    press(&mut dom, &undo_in_list(&list).unwrap()).await;
     settle(&mut dom, "the question", |html| {
         html.contains("Unban Diver?")
     })
@@ -461,7 +476,7 @@ async fn a_moderator_gets_no_offer_that_the_host_refuses() {
     interact(&mut dom, "profile-kind", Some("ban"));
     interact(&mut dom, "profile-length", Some("604800"));
     interact(&mut dom, "profile-reason", Some("Griefing"));
-    interact(&mut dom, "profile-review", None);
+    press(&mut dom, "profile-review").await;
     settle(&mut dom, "the question", |html| {
         html.contains("Ban Diver for 7 days?")
     })
@@ -489,7 +504,7 @@ async fn a_moderator_gets_no_offer_that_the_host_refuses() {
         undo(html).is_some()
     })
     .await;
-    interact(&mut dom, &undo(&html).unwrap(), None);
+    press(&mut dom, &undo(&html).unwrap()).await;
     settle(&mut dom, "the question", |html| {
         html.contains("Unban Diver?") && !html.contains("You decided this yourself.")
     })
@@ -515,7 +530,7 @@ async fn a_report_is_closed_with_the_reason_that_was_typed() {
     for absent in ["I’ll take it", "Claim", "Nothing wrong", "has this"] {
         assert!(!html.contains(absent), "{absent}");
     }
-    interact(&mut dom, "report-close", None);
+    press(&mut dom, "report-close").await;
     let question = settle(&mut dom, "the question", |html| {
         html.contains("Close the report about Diver?")
     })
@@ -595,7 +610,7 @@ async fn an_answer_to_an_appeal_takes_it_by_itself() {
     interact(&mut dom, "appeal-outcome", Some("lift"));
     interact(&mut dom, "appeal-reason", Some("Believable"));
     interact(&mut dom, "appeal-response", Some("Welcome back"));
-    interact(&mut dom, "appeal-decide", None);
+    press(&mut dom, "appeal-decide").await;
     settle(&mut dom, "the question", |html| {
         html.contains("Take back the ban?") && html.contains("Diver reads: “Welcome back”.")
     })
