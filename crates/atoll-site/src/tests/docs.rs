@@ -115,10 +115,15 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
             .split_once("</article>")
             .unwrap()
             .0;
-        assert!(
-            !article.contains("```") && !article.contains("](") && !article.contains("**"),
-            "{file}"
-        );
+        // The chat filter's literal mask is three stars. Check the prose
+        // around code samples without rejecting what users should type.
+        for segment in article.split("</code>") {
+            let prose = segment.split("<code").next().unwrap();
+            assert!(
+                !prose.contains("```") && !prose.contains("](") && !prose.contains("**"),
+                "{file}"
+            );
+        }
         assert!(html.contains("Improve this page") && html.contains("class=\"doc-pager\""));
         assert!(html.contains(&format!(
             "{}/blob/main/docs/guide/{}.md",
