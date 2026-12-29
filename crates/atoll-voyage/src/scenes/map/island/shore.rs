@@ -29,56 +29,19 @@ pub(super) fn coast(g: &mut Grid) {
                     12 => TIMBER,
                     10..=11 if seam > 3 => SLATE,
                     _ if y == bottom && seam == 2 => SLATE,
-                    _ => ROCK,
+                    _ => cave::strata(x, y, z, seam),
                 };
                 g.set([x, y, z], stone);
             }
             if bottom > 7 && seam == 4 && (x + z) % 4 == 0 {
-                fill(g, [x, bottom - 3, z], [1, 3, 1], LEAVES);
+                fill(
+                    g,
+                    [x, bottom - 3, z],
+                    [1, 3, 1],
+                    LEAVES.hanging((bottom + 1) as u8),
+                );
             }
         }
-    }
-}
-
-pub(super) fn cavern(g: &mut Grid) {
-    // A natural tunnel leading from the cliff mouth to the geode,
-    // with an underground pool visible from above on a deep cut.
-    for z in 10..44 {
-        for x in 9..36 {
-            let distance = ((x - 22_i32).pow(2) + (z - 24_i32).pow(2)) as f32;
-            let tunnel = (x - 17_i32).abs();
-            if distance > 108. && !(z > 25 && tunnel <= 4) {
-                continue;
-            }
-            let roof = if z > 31 { 11 - tunnel / 2 } else { 10 };
-            let floor = if z > 31 { 6 } else { 5 };
-            for y in floor..=roof {
-                let p = [x, y, z];
-                if y == floor && g.get([x, 13, z]) != AIR {
-                    g.set(p, if distance < 52. { WATER } else { ROCK });
-                } else {
-                    g.set(p, AIR);
-                }
-            }
-        }
-    }
-    for (x, z, h) in [
-        (14, 36, 3),
-        (16, 35, 4),
-        (20, 37, 3),
-        (19, 36, 2),
-        (18, 24, 4),
-        (24, 17, 3),
-        (26, 29, 4),
-        (29, 22, 3),
-        (15, 19, 3),
-    ] {
-        let y = if z > 31 { 7 } else { 6 };
-        for i in 0..h {
-            g.set([x, y + i, z], if (x + z) % 2 == 0 { ICE } else { AMETHYST });
-        }
-        g.set([x + 1, y, z], AMETHYST);
-        g.lamp([x as f32 + 0.5, (y + h) as f32, z as f32 + 0.5], 5.);
     }
 }
 
@@ -106,9 +69,19 @@ pub(super) fn river(g: &mut Grid) {
             24 | 27 => 11,
             _ => 13,
         };
-        fill(g, [x, 14 - depth, 46], [1, depth, 1], WATER);
+        let stream = if matches!(x, 24 | 28) {
+            Block::water([BLUE_14, SKY_4, SKY_6, SKY_9, SKY_10, WHITE_3])
+        } else {
+            WATER
+        };
+        fill(
+            g,
+            [x, 14 - depth, 46],
+            [1, depth - 1, 1],
+            stream.hanging(14),
+        );
         if depth >= 11 {
-            g.set([x, 14 - depth, 47], ICE);
+            g.set([x, 14 - depth, 47], ICE.hanging(14));
         }
     }
     // A humpback timber footbridge over the narrowest reach.
@@ -154,9 +127,11 @@ pub(super) fn pier(g: &mut Grid) {
     for x in [35, 37] {
         fill(g, [x, 13, 41], [1, 1, 7], COPPER);
     }
-    fill(g, [36, 13, 44], [1, 7, 1], TIMBER);
-    for y in 15..=18 {
-        fill(g, [36, y, 45], [1, 1, 19 - y], CHALK);
+    let canvas = Block::solid([VIOLET_14, PINK_10, WOOD_7, GOLD_3, WHITE_2, WHITE_3]);
+    fill(g, [36, 13, 44], [1, 9, 1], TIMBER);
+    for y in 15..=20 {
+        fill(g, [36, y, 45], [1, 1, ((22 - y) * 2 / 3).min(4)], canvas);
     }
-    fill(g, [36, 19, 42], [1, 1, 2], TILE);
+    fill(g, [36, 21, 41], [1, 1, 3], TILE);
+    g.set([36, 20, 43], TILE);
 }

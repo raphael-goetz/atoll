@@ -1,0 +1,147 @@
+//! Moving details all use the same depth buffer as the masonry. The
+//! inhabitants are visible through doors, under eaves and through cuts.
+
+use super::{Layout, island::PORTAL};
+use atoll_tide::{Frame, GLOW, ease::wave, ink::*, voxel::Renderer};
+
+pub(super) fn animate(f: &mut Frame, r: &mut Renderer, l: &Layout, cut: u8, scale: f32) {
+    if l.colour <= 0.3 {
+        return;
+    }
+    let time = l.time;
+    if cut >= 20 {
+        let [x, y] = r.project(PORTAL);
+        f.lamp(
+            x,
+            y,
+            (scale * 5.) as i32,
+            (100. + 35. * wave(time, 2.1)) as u8,
+        );
+        gate(f, r, time);
+    }
+    if cut >= 26 && l.colour > 0.55 {
+        chimney(f, r, time);
+    }
+    if cut >= 14 && l.colour > 0.91 {
+        foam(f, r, time);
+    }
+    people(f, r, time, cut, scale);
+}
+
+fn gate(f: &mut Frame, r: &mut Renderer, time: f32) {
+    let a = WHITE_3 | GLOW;
+    let b = SKY_9 | GLOW;
+    let path = [
+        (-2., -2.),
+        (-2., -1.),
+        (-2., 0.),
+        (-2., 1.),
+        (-1., 1.),
+        (0., 1.),
+        (1., 1.),
+        (2., 1.),
+        (2., 0.),
+        (2., -1.),
+        (1., -1.),
+        (0., -1.),
+    ];
+    let [x, y, z] = PORTAL;
+    let index = (time * 7.) as usize % path.len();
+    let (u, v) = path[index];
+    for side in [-0.75, 0.75] {
+        r.billboard(
+            f,
+            [x + u, y + v, z + side],
+            &[[0, b, 0], [b, a, b], [0, b, 0]],
+        );
+    }
+}
+
+fn chimney(f: &mut Frame, r: &mut Renderer, time: f32) {
+    let light = VIOLET_17;
+    let shade = INDIGO_11;
+    for i in 0..3 {
+        let rise = (time * 0.33 + i as f32 / 3.).fract();
+        let x = 32.5 + rise * rise * 3. + wave(time + i as f32, 4.) * 0.3;
+        let puff = [x, 26. + rise * 6., 31.5];
+        if rise < 0.45 {
+            r.billboard(f, puff, &[[light, light, shade], [light, shade, shade]]);
+        } else if rise < 0.8 {
+            r.billboard(f, puff, &[[shade, shade], [shade, INDIGO_7]]);
+        } else {
+            r.billboard(f, puff, &[[INDIGO_7]]);
+        }
+    }
+}
+
+fn foam(f: &mut Frame, r: &mut Renderer, time: f32) {
+    for i in 0..14 {
+        let age = (time * 1.4 + i as f32 * 0.317).fract();
+        let (s, c) = (i as f32 * 2.4).sin_cos();
+        let x = 26.5 + c * (1. + age * 3.);
+        let y = 0.4 + 8. * age * (1. - age) - age;
+        let z = 47. + s * (0.5 + age * 1.8);
+        let ink = if age < 0.5 { WHITE_3 } else { SKY_9 };
+        r.billboard(f, [x, y, z], &[[ink | GLOW]]);
+    }
+}
+
+fn people(f: &mut Frame, r: &mut Renderer, time: f32, cut: u8, scale: f32) {
+    for (n, (x, y, z, shirt)) in [
+        (16.5, 14.35, 35., RED_7),
+        (36., 14.35, 34., BLUE_15),
+        (11., 14.35, 24.5, TEAL_1),
+        (38., 14.35, 21., PINK_7),
+        (25. + wave(time, 7.3) * 1.5, 16., 28.5, RED_7),
+        (31.5, 14., 42., GOLD_1),
+        (17.5, 5., 27.5, ORANGE_2),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if y >= f32::from(cut) {
+            continue;
+        }
+        let hair = [RED_1, WOOD_2, ORANGE_2, INDIGO_2, RED_1, WOOD_2, GOLD_1][n];
+        let face = WOOD_6;
+        let boot = STONE_2;
+        let step = wave(time + n as f32 * 0.5, 2.4) > 0.85;
+        if scale >= 2.8 {
+            let eye = WHITE_2;
+            let hand = if step { 0 } else { face };
+            r.billboard(
+                f,
+                [x, y, z],
+                &[
+                    [hair; 7],
+                    [hair, hair, hair, hair, hair, hair, hair],
+                    [hair, hair, face, face, face, face, hair],
+                    [hair, eye, boot, face, eye, boot, face],
+                    [face, face, face, face, face, face, face],
+                    [face, face, face, RED_2, face, face, face],
+                    [0, shirt, shirt, shirt, shirt, shirt, 0],
+                    [face, shirt, shirt, shirt, shirt, shirt, hand],
+                    [0, boot, boot, GOLD_2, boot, boot, 0],
+                    [0, 0, boot, 0, boot, 0, 0],
+                    [0, boot, boot, 0, boot, boot, 0],
+                ],
+            );
+            continue;
+        }
+        r.billboard(
+            f,
+            [x, y, z],
+            &[
+                [hair; 5],
+                [hair, hair, hair, hair, hair],
+                [hair, face, face, face, hair],
+                [face, boot, face, boot, face],
+                [face; 5],
+                [0, shirt, shirt, shirt, 0],
+                [face, shirt, shirt, shirt, if step { 0 } else { face }],
+                [0, shirt, GOLD_1, shirt, 0],
+                [0, boot, 0, boot, 0],
+            ],
+        );
+    }
+}
