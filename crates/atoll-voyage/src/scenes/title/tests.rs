@@ -92,7 +92,7 @@ fn cards_open_above_the_water_and_keep_the_beacon_in_frame() {
                     assert!(x >= radius && x + radius < w && y > radius);
                     assert!(v.gate.1 + 2 * v.block() < h);
                     let (x, y) = v.boat();
-                    let half = if v.small() { 21 } else { 33 };
+                    let half = if v.small_boat() { 21 } else { 33 };
                     assert!(x >= half && x + half < w && y + 2 < h);
                 }
             }
@@ -157,6 +157,7 @@ fn the_skyline_and_skiff_clear_the_page_overlays() {
                         let tree = if v.low_roof() { v.mast_height() } else { 72 };
                         assert!(v.yard.1 - tree.max(v.mast_height() + 1) >= top);
                         assert!(v.yard.1 + 16 <= h - 36);
+                        assert!(v.gate.0 + 56 < w / 2 - 60);
                         assert!(x - 37 > w / 2 + 60);
                         assert!((y + 2) * 100 < h * 86);
                     }

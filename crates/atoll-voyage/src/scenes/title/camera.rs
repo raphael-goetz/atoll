@@ -109,6 +109,16 @@ impl View {
             let sky = (h + 4) / 5;
             let deck = sky + if h < 170 { 65 } else { 81 };
             let horizon = h * 51 / 100 + dy / 4;
+            let headland = if phone {
+                w * 36 / 100
+            } else {
+                (w * 22 / 100).min(w / 2 - 122)
+            };
+            let sunset = if phone {
+                w / 10
+            } else {
+                (w * 7 / 100).min(headland - 54)
+            };
             return Self {
                 w,
                 h,
@@ -117,11 +127,8 @@ impl View {
                 layout,
                 open,
                 horizon,
-                sun: w * if phone { 10 } else { 7 } / 100 + dx / 6,
-                gate: (
-                    w * if phone { 36 } else { 22 } / 100 + dx / 2,
-                    deck + dy / 2,
-                ),
+                sun: sunset + dx / 6,
+                gate: (headland + dx / 2, deck + dy / 2),
                 castle: (
                     w * if phone { 76 } else { 44 } / 100 + dx / 6,
                     if phone { sky + 38 } else { horizon + 4 },

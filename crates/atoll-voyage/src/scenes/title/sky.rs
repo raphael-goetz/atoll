@@ -67,7 +67,7 @@ pub(super) fn draw(f: &mut Frame, v: &View) {
     let base = h * 4 / 5;
     let radius = if w < 176 || h < 60 {
         6
-    } else if w < 320 {
+    } else if w < 320 || (v.panorama() && w < 420) {
         8
     } else {
         11
