@@ -58,15 +58,21 @@ pub(super) fn stage(f: &mut Frame, v: &View, arena: &Arena) {
             if m.bots.iter().any(|b| b.pause > 23 && b.y == 32.) {
                 blocks::build(f, &["___"], v.x(-144.), v.y(16.), 16, &Look::default());
             }
-            for step in &super::stage::COURSE[1..4] {
+            for (i, step) in super::stage::COURSE[1..4].iter().enumerate() {
                 let x = v.x(step.left + 4.);
                 let y = v.y(step.height);
+                let landed = m.bots.iter().any(|b| b.checkpoint == i + 1 && b.squash > 0);
                 f.rect(x, y - 14, 1, 14, WOOD_3);
                 f.rect(x + 1, y - 14, 7, 5, GOLD_1 | GLOW);
                 f.rect(x + 1, y - 14, 5, 1, WHITE_2 | GLOW);
                 f.set(x + 7, y - 12, INDIGO_9);
+                if landed {
+                    f.rect(x - 4, y, (step.right - step.left) as i32, 1, GOLD_2 | GLOW);
+                    f.lamp(x, y - 8, 20, 176);
+                    super::stones::spark(f, x + 5, y - 17, 2);
+                }
             }
-            super::signage::bell(f, v.x(126.), v.y(64.) - 15, v.clock);
+            super::signage::bell(f, v.x(126.), v.y(64.), m);
         }
     }
 }
