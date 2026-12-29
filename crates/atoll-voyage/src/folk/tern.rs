@@ -246,11 +246,12 @@ fn cycle<T: Copy>(time: f32, hz: f32, poses: &[T]) -> T {
     poses[tick % poses.len()]
 }
 
-/// A card edge is the perch. Start in the held pose for the still export.
+/// The stills show two beats of the delivery. One bird has settled on the
+/// edge, the other is braking in mid-air with wings spread and feet forward.
 pub(super) fn card(frame: &mut Frame, land: bool, time: f32, look: Option<(i32, i32)>, tap: bool) {
     let x = frame.w() / 2;
     let y = frame.h();
-    let t = (time + 1.6).rem_euclid(8.9);
+    let t = (time + if land { 0.92 } else { 1.6 }).rem_euclid(8.9);
     if land && !(1.41..=7.72).contains(&t) {
         transit(frame, t, x, y, tap);
         return;
@@ -343,7 +344,7 @@ fn transit(frame: &mut Frame, t: f32, x: i32, y: i32, tap: bool) {
         sparkle(
             frame,
             u + 8,
-            if act == Bird::Land { y - 21 } else { v + 5 },
+            if act == Bird::Land { y - 37 } else { v + 5 },
             t,
         );
     }
@@ -445,6 +446,16 @@ mod tests {
             for &(dx, dy) in sockets(head) {
                 assert_eq!(frame.get(55 + dx + glint, 84 + dy + 1), ink::WHITE_1);
             }
+        }
+    }
+
+    #[test]
+    fn only_the_perched_poster_touches_the_edge() {
+        for (land, w, h) in [(false, 110, 84), (true, 150, 110)] {
+            let mut frame = Frame::new(w, h);
+            card(&mut frame, land, 0., None, false);
+            assert!(frame.row(h / 2).iter().any(|&v| v != 0));
+            assert_eq!(frame.row(h - 1).iter().all(|&v| v == 0), land);
         }
     }
 

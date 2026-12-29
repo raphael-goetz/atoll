@@ -2,6 +2,9 @@
 //! of the bottom row of the head, so hands can reach below a card edge.
 
 mod builder;
+mod friends;
+mod guard;
+mod helper;
 mod painter;
 mod race;
 
@@ -19,6 +22,9 @@ pub(in crate::folk) fn card(
         "builder" => (Person::nth(7), 32, 41, false),
         "runner-red" => (Person::team(0, true), 51, 57, false),
         "runner-blue" => (Person::team(1, false), 49, 57, true),
+        "friends" => return friends::group(frame, time, look, tap),
+        "helper" => (Person::nth(8), 41, 49, false),
+        "guard" => (Person::nth(10), 36, 54, false),
         "painter" => (Person::nth(5), 35, 53, false),
         _ => return,
     };
@@ -42,6 +48,8 @@ pub(in crate::folk) fn card(
     match name {
         "builder" => hero.builder(tap),
         "painter" => hero.painter(tap),
+        "helper" => hero.helper(tap),
+        "guard" => hero.guard(tap),
         _ => hero.race(flip, tap),
     }
 }
