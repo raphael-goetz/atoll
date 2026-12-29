@@ -76,7 +76,7 @@ Up and Down wrap, Home and End reach the boundaries, and typing searches by labe
 
 Pass permitted commands in display order. Search matches group, label and context without changing the displayed casing. The field retains focus while Up and Down update the active option. Enter emits a navigation or review intent. A pending query hides stale choices and permits typing. An error takes precedence, announces the problem and keeps the field focusable and read-only. An empty match offers Clear. A one-command catalog uses a compact hint strip.
 
-Keep one `ToastQueue` per owning view. Use a fresh ID for every result. The queue suppresses duplicate IDs and identical messages, exposes three in arrival order and promotes waiting entries on removal. Handle `ToastIntent::Dismiss(id)` with `queue.dismiss(id)`. Handle `ToastIntent::Act(id)` in the view and remove the notice when resolved.
+Keep one `ToastQueue` per owning view. Use a fresh ID for every result. The queue suppresses duplicate IDs and identical messages without actions. Notices with the same action label can lead to different records. The queue shows three notices in arrival order and promotes waiting entries on removal. Handle `ToastIntent::Dismiss(id)` with `queue.dismiss(id)`. Handle `ToastIntent::Act(id)` in the view and remove the notice when resolved.
 
 | Kind | Announcement | Lifetime |
 | --- | --- | --- |
