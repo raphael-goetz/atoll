@@ -131,22 +131,69 @@ fn position(page: &Value, at: usize) -> Option<usize> {
         .position(|row| row["index"].as_u64() == Some(at as u64))
 }
 
-fn lines(form: &Form, page: &Value, p: usize, count: usize) -> Vec<Line> {
+fn row_count(page: &Value) -> usize {
+    page["rows"].as_u64().unwrap_or(3).clamp(1, 6) as usize
+}
+
+#[derive(Default)]
+struct Arrows {
+    previous: Option<usize>,
+    next: Option<usize>,
+    extra_row: bool,
+    missing: bool,
+}
+
+/// Match the server's add_paging. The server owns these arrows, so they
+/// never occupy a slot in the author's document or move with an item.
+fn arrows(page: &Value, p: usize, total: usize) -> Arrows {
+    let count = row_count(page);
+    let back = p > 0;
+    let forward = p + 1 < total;
+    let needed = usize::from(back) + usize::from(forward);
+    if needed == 0 {
+        return Arrows::default();
+    }
+    let end = count * 9;
+    let mut free = (end - 9..end).filter(|at| position(page, *at).is_none());
+    let short = free.clone().count() < needed;
+    if short && count < 6 {
+        return Arrows {
+            extra_row: true,
+            ..Arrows::default()
+        };
+    }
+    Arrows {
+        previous: if back { free.next() } else { None },
+        next: if forward { free.next_back() } else { None },
+        missing: short,
+        extra_row: false,
+    }
+}
+
+fn lines(form: &Form, page: &Value, p: usize, turns: &Arrows) -> Vec<Line> {
+    let count = row_count(page);
     (0..count)
         .map(|row| Line {
             heading: "",
             cells: (9 * row..9 * row + 9)
                 .map(|at| {
                     let index = position(page, at);
+                    let (name, hint) = if turns.previous == Some(at) {
+                        (format!("{}, previous page arrow", cell_name(at)), "←")
+                    } else if turns.next == Some(at) {
+                        (format!("{}, next page arrow", cell_name(at)), "→")
+                    } else {
+                        (cell_name(at), "")
+                    };
                     Cell {
                         at,
-                        name: cell_name(at),
+                        name,
                         item: index
                             .and_then(|i| page["slots"][i]["item"].as_str().map(str::to_owned)),
                         label: index
                             .map(|i| words::shown(form, &format!("/pages/{p}/slots/{i}/label"))),
                         count: 1,
-                        hint: "",
+                        hint,
                     }
                 })
                 .collect(),
@@ -178,7 +225,9 @@ fn Menu(page: Page) -> Element {
     let path = format!("/pages/{p}");
     let title_path = format!("{path}/title");
     let title = words::shown(&form, &title_path);
-    let count = page["rows"].as_u64().unwrap_or(3).clamp(1, 6) as usize;
+    let count = row_count(page);
+    let turns = arrows(page, p, total);
+    let blocked = (0..total).find(|i| arrows(&payload["pages"][*i], *i, total).missing);
     let minimum = rows_needed(page);
     let selected = (cursor.selected)().filter(|at| *at < count * 9);
     let index = selected.and_then(|at| position(page, at));
@@ -232,10 +281,17 @@ fn Menu(page: Page) -> Element {
                             onclick:move |_| cursor.select(None),
                             {words::drawn(&title)}
                         }
-                        Grid { key:"{p}", form:form.clone(), lines:lines(&form,page,p,count), label:words::plain(&title),
+                        Grid { key:"{p}", form:form.clone(), lines:lines(&form,page,p,&turns), label:words::plain(&title),
                             writable, cursor, change }
                     }
                 }
+            }
+            if let Some(i)=blocked {
+                p {role:"alert","Page {i+1} has no room for all its arrows. Free a cell in the last row for each neighbouring page."}
+            } else if turns.extra_row {
+                p {class:"ui-field-help","Players see an extra row for the page arrows."}
+            } else if total>1 {
+                p {class:"ui-field-help","Page arrows move to free cells when you add items."}
             }
             if writable {
                 div { class:"ui-row",
@@ -422,6 +478,21 @@ mod tests {
         assert!(
             check(&Definition::default(), &doc).contains_key("/pages/0/slots/0/label/packaged")
         );
+    }
+
+    #[test]
+    fn navigation_uses_the_corners_then_an_extra_row_when_there_is_room() {
+        let mut page = json!({"rows":3,"slots":[{"index":18},{"index":26}]});
+        let turns = arrows(&page, 1, 3);
+        assert_eq!(turns.previous, Some(19));
+        assert_eq!(turns.next, Some(25));
+        page["slots"] = json!((18..26).map(|i| json!({"index":i})).collect::<Vec<_>>());
+        assert!(arrows(&page, 1, 3).extra_row);
+        page["rows"] = json!(6);
+        page["slots"] = json!((45..53).map(|i| json!({"index":i})).collect::<Vec<_>>());
+        assert!(arrows(&page, 1, 3).missing);
+        assert_eq!(arrows(&page, 0, 2).next, Some(53));
+        assert!(!arrows(&page, 0, 1).missing);
     }
 
     #[test]
