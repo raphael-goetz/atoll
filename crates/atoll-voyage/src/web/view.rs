@@ -44,6 +44,7 @@ pub(super) struct Pointer {
 
 pub(super) struct View {
     pub element: HtmlElement,
+    pub meter: super::meter::Meter,
     pub stage: bool,
     pub subject: Subject,
     pub ratio: f64,
@@ -116,6 +117,7 @@ impl View {
         element.append_child(&canvas)?;
         Ok(Some(Self {
             element,
+            meter: super::meter::Meter::default(),
             stage,
             subject,
             ratio: 0.0,

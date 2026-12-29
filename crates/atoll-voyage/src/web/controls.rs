@@ -332,7 +332,18 @@ fn stage(host: &Rc<Host>, root: &Element) -> Result<()> {
             .controls
             .buttons
             .push((i, el.clone()));
-        host.listen(&el, "click", move |p, _| show(p, i))
+        host.listen(&el, "click", move |p, event| {
+            if p.controls.debug {
+                for v in p
+                    .views
+                    .iter_mut()
+                    .filter(|v| v.stage && v.subject != Subject::Scene(i))
+                {
+                    v.meter.press(event.time_stamp());
+                }
+            }
+            show(p, i)
+        })
     })?;
     let mut checked = None;
     each(root, "[data-stage-group] input[name=picture]", |el| {

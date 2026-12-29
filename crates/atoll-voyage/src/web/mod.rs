@@ -4,6 +4,7 @@
 mod audio;
 mod bots;
 mod controls;
+mod meter;
 mod paint;
 mod preload;
 mod rule;
@@ -297,6 +298,9 @@ impl Player {
                     );
                     continue;
                 }
+            }
+            if self.controls.debug && v.stage && !self.paused {
+                v.meter.presented(host.clock.now(), v.subject.name());
             }
             if !self.world
                 && let Some(root) = host.doc.document_element()
