@@ -249,10 +249,21 @@ fn confirm(dom: &mut VirtualDom) {
     interact(dom, &id, None);
 }
 
+/// The button in the panel that takes a penalty back.
 fn undo(html: &str) -> Option<String> {
+    starting_with(html, "undo-san_")
+}
+
+/// The same button in the list of everybody who is stopped. The list stays
+/// beside the panel.
+fn undo_in_list(html: &str) -> Option<String> {
+    starting_with(html, "stopped-undo-san_")
+}
+
+fn starting_with(html: &str, start: &str) -> Option<String> {
     html.split("id=\"")
         .filter_map(|part| part.split_once('"').map(|(id, _)| id))
-        .find(|id| id.starts_with("undo-san_"))
+        .find(|id| id.starts_with(start))
         .map(str::to_owned)
 }
 
@@ -349,7 +360,7 @@ async fn an_owner_mutes_with_one_question_and_takes_it_back() {
         &format!("/players?network={}", job.network),
     );
     let list = settle(&mut players, "who is stopped now", |html| {
-        html.contains("1 person is muted") && undo(html).is_some()
+        html.contains("1 person is muted") && undo_in_list(html).is_some()
     })
     .await;
     assert!(list.contains("“Please stop spamming”"));
@@ -370,7 +381,9 @@ async fn an_owner_mutes_with_one_question_and_takes_it_back() {
     .await;
     interact(&mut dom, "undo-confirm", None);
     let free = settle(&mut dom, "a player who writes again", |html| {
-        undo(html).is_none() && html.contains("taken back by the same person")
+        undo(html).is_none()
+            && undo_in_list(html).is_none()
+            && html.contains("taken back by the same person")
     })
     .await;
     assert!(!free.contains("Muted until"));
@@ -405,7 +418,7 @@ async fn an_owner_shortens_a_ban_from_the_list_of_players() {
         html.contains("1 person is banned") && html.contains("Banned for ever")
     })
     .await;
-    interact(&mut dom, &undo(&list).unwrap(), None);
+    interact(&mut dom, &undo_in_list(&list).unwrap(), None);
     settle(&mut dom, "the question", |html| {
         html.contains("Unban Diver?")
     })
@@ -459,7 +472,7 @@ async fn a_moderator_gets_no_offer_that_the_host_refuses() {
                 .contains("You did this yourself, so somebody else from the team has to lift it.")
     })
     .await;
-    assert!(undo(&banned).is_none());
+    assert!(undo(&banned).is_none() && undo_in_list(&banned).is_none());
     assert_eq!(
         job.host.names(),
         [

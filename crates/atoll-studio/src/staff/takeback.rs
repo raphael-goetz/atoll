@@ -97,14 +97,21 @@ pub(crate) fn Active(
         for past in past {
             div { key: "{past.id}", class: "players-active",
                 p { strong { "{past.state(now)}" } " · “{past.reason}”" }
-                End { name: name.clone(), appealed: appealed.contains(&past.case), past, limits: limits.clone() }
+                End { id: "undo-{past.id}", name: name.clone(), appealed: appealed.contains(&past.case), past, limits: limits.clone() }
             }
         }
     }
 }
 
 #[component]
-fn End(name: String, past: Past, limits: Option<OwnLimits>, appealed: bool) -> Element {
+fn End(
+    /// The panel of a player opens beside the list, and both show this button.
+    id: String,
+    name: String,
+    past: Past,
+    limits: Option<OwnLimits>,
+    appealed: bool,
+) -> Element {
     let workspace = use_context::<Workspace>();
     let catalog = workspace.catalog.read();
     let mut asking = use_signal(|| false);
@@ -114,7 +121,7 @@ fn End(name: String, past: Past, limits: Option<OwnLimits>, appealed: bool) -> E
     }
     match undo(&past, limits.as_ref(), appealed) {
         Undo::Offered { own } => rsx! {
-            Button { id: "undo-{past.id}", label: past.what.undo(), variant: ButtonVariant::Secondary,
+            Button { id, label: past.what.undo(), variant: ButtonVariant::Secondary,
                 disabled: !workspace.connected(), on_press: move |_| asking.set(true) }
             if asking() {
                 TakeBack { name, past, own, shorten: can("sanction.reduce"), on_close: move |_| asking.set(false) }
@@ -501,7 +508,8 @@ pub(crate) fn StoppedPlayers() -> Element {
                                 td { role: "cell", "“{past.reason}”" }
                                 td { role: "cell", "{accounts::name(&accounts, &past.by[1].to_string())}" }
                                 td { role: "cell",
-                                    End { name: roster.name(past.subject).unwrap_or_else(|| "this player".into()),
+                                    End { id: "stopped-undo-{past.id}",
+                                        name: roster.name(past.subject).unwrap_or_else(|| "this player".into()),
                                         appealed: data.appealed.contains(&past.id), limits: data.limits.clone(), past }
                                 }
                             }
