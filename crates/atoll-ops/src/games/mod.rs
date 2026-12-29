@@ -174,7 +174,7 @@ struct Published {
 }
 
 /// What an author states about a pushed component.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Pushed {
     capabilities: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

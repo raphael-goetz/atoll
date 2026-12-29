@@ -605,6 +605,35 @@ async fn retention_keeps_the_publication_of_an_unopened_game() {
 }
 
 #[tokio::test]
+async fn a_new_suite_cannot_replace_the_proof_of_a_published_suite() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    let written = f.change("game.scaffold", capture(json!({}))).await;
+    let old = f.test("hill").await;
+    let published = f.change("game.publish", json!({"key":"hill"})).await;
+    let bytes = f.lab.component(Template::Capture).unwrap();
+    let mut scenario = written["manifest"]["scenario"].clone();
+    scenario["expect"]["name"] = Value::Null;
+    let push = json!({
+        "key":"hill", "digest":BlobId::digest(&bytes),
+        "upload":f.upload(&bytes).await, "scenario":scenario
+    });
+    let updated = f.change("game.build.push", push).await;
+    assert_eq!(updated["entries"], json!([]));
+    let before = &old["report"]["candidate"];
+    for _ in 0..5 {
+        let new = f.test("hill").await;
+        assert_eq!(new["passed"], true);
+        let after = &new["report"]["candidate"];
+        assert_eq!(after["definition"], before["definition"]);
+        assert_ne!(after["scenario"], before["scenario"]);
+    }
+    let opened = f.change(LAUNCH, json!({"key":"hill","replicas":0})).await;
+    assert_eq!(opened["release_id"], published["release_id"]);
+}
+
+#[tokio::test]
 async fn a_later_launch_and_rollback_reuse_the_route_and_do_not_need_old_timelines() {
     let f = Fixture::new().await;
     f.servers(false).await;
