@@ -1,5 +1,5 @@
 //! Checks for the pictures that travel without the browser program.
-use super::{BANNER, FOAM, NIGHT, PERIOD, Poster, Result, SUN, picture};
+use super::{BANNER, BLACK, Image, PERIOD, Poster, Result, WHITE, picture};
 use std::{collections::BTreeSet, fs, path::Path};
 
 #[test]
@@ -19,17 +19,36 @@ fn the_stills_match_the_opening_frame_at_each_public_size() -> Result<()> {
             image.pixels == poster.paint(0.).pixels,
             "{name} needs a fresh export"
         );
-        assert_eq!(image.pixels[image.width / 2], NIGHT);
-        if size == BANNER {
-            assert_eq!(image.pixels[0][3], 0);
-            assert_eq!(image.pixels[8 * image.width + 8], NIGHT);
-        } else {
-            assert!(image.pixels.iter().all(|pixel| pixel[3] == 255));
-        }
-        let line = &image.pixels[(image.height - 150) * image.width..];
-        assert!(line.contains(&FOAM) && line.contains(&SUN));
+        check_layout(&image);
     }
     Ok(())
+}
+
+// Measure the actual ink, independently of the placement math in the renderer.
+fn check_layout(image: &Image) {
+    let (w, h) = (image.width, image.height);
+    let mut bounds = [(w, 0, h, 0); 2];
+    for (n, &rgba) in image.pixels.iter().enumerate() {
+        assert_eq!(rgba[3], 255);
+        if rgba == BLACK {
+            continue;
+        }
+        let (x, y) = (n % w, n / w);
+        let caption = y >= h * 3 / 4;
+        if caption {
+            assert_eq!(rgba, WHITE);
+        }
+        let (left, right, top, bottom) = &mut bounds[usize::from(caption)];
+        *left = (*left).min(x);
+        *right = (*right).max(x + 1);
+        *top = (*top).min(y);
+        *bottom = (*bottom).max(y + 1);
+    }
+    let [(left, right, top, foot), (start, end, cap, bottom)] = bounds;
+    assert_eq!((left, right), (start, end));
+    assert_eq!(left, w - right);
+    assert_eq!(top, h - bottom);
+    assert!(top >= 48 && cap >= foot + 32);
 }
 
 #[test]
@@ -47,7 +66,7 @@ fn only_the_wordmark_moves_and_the_loop_repeats() -> Result<()> {
 #[test]
 fn all_lighting_phases_fit_one_gif_palette() {
     let word = super::letters::Word::new();
-    let mut palette = BTreeSet::from([NIGHT, FOAM, SUN, [0; 4]]);
+    let mut palette = BTreeSet::from([BLACK, WHITE, [0; 4]]);
     for frame in 0..64 {
         word.draw(frame as f32 * 0.1, |_, _, colour| {
             palette.insert(colour);
@@ -79,10 +98,12 @@ fn page_icons_have_their_public_sizes_and_no_transparent_gaps() -> Result<()> {
     ] {
         let image = picture::read(&site.join(name))?;
         assert_eq!((image.width, image.height), (side, side), "{name}");
+        assert_eq!(image.pixels[0], BLACK, "{name}");
         assert!(image.pixels.iter().all(|pixel| pixel[3] == 255), "{name}");
     }
     let svg = fs::read_to_string(site.join("icon.svg"))?;
     assert!(svg.contains("<title>Atoll</title>") && svg.contains("crispEdges"));
+    assert!(svg.contains("fill=\"#000000\""));
     Ok(())
 }
 

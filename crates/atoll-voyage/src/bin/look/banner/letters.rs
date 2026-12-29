@@ -3,10 +3,15 @@ use super::PERIOD;
 use atoll_tide::{Font, Frame, GLOW, Ink, ease::wave, ink::*};
 use atoll_voyage::world::blocks;
 
-pub(super) const WIDTH: usize = 260;
+pub(super) const WIDTH: usize = 256;
+const RASTER: i32 = 260;
 const TOP: i32 = 8;
 const HOOK: i32 = 102;
-pub(super) struct Word(Frame);
+pub(super) struct Word {
+    // Greys are direct intensities. Only turf and the lantern use the colour palette.
+    stone: Frame,
+    accents: Frame,
+}
 
 impl Word {
     pub(super) fn new() -> Self {
@@ -16,7 +21,8 @@ impl Word {
         for ch in ["A", "t", "o", "l", "l"] {
             pen += mask.text(Font::Big, pen, 0, ch, WHITE_1) + spacing;
         }
-        let mut word = Frame::new(WIDTH as i32, 96);
+        let mut stone = Frame::new(RASTER, 96);
+        let mut accents = Frame::new(RASTER, 96);
         // A stepped extrusion, one hard shadow down and to the right.
         // Work from the back so an inner corner never cuts its neighbour.
         for depth in (0..=6).rev() {
@@ -28,16 +34,16 @@ impl Word {
                     let px = x * 8 + 3 + depth;
                     let py = y * 8 + TOP + depth * 2 / 3;
                     if depth == 6 || depth == 0 {
-                        word.rect(px - 1, py - 1, 10, 10, INDIGO_1);
+                        stone.rect(px - 1, py - 1, 10, 10, 0x1c);
                     }
                     let side = match (y, depth) {
-                        (0..=3, 1..=4) => VIOLET_8,
-                        (0..=5, _) => VIOLET_3,
-                        (_, 1..=4) => INDIGO_7,
-                        _ => INDIGO_3,
+                        (0..=3, 1..=4) => 0x37,
+                        (0..=5, _) => 0x2b,
+                        (_, 1..=4) => 0x30,
+                        _ => 0x22,
                     };
-                    word.rect(px, py, 8, 7, side);
-                    word.rect(px, py + 7, 8, 1, INDIGO_1);
+                    stone.rect(px, py, 8, 7, side);
+                    stone.rect(px, py + 7, 8, 1, 0x1c);
                 }
             }
         }
@@ -66,38 +72,47 @@ impl Word {
                     continue;
                 }
                 let turf = map[(y / 8) as usize].as_bytes()[(x / 8) as usize] == b'g';
-                let colour = if turf {
-                    match ink {
+                if turf {
+                    let colour = match ink {
                         LEAF_7 if y % 8 == 0 => LEAF_8,
                         LEAF_4 if y % 8 <= 1 => LEAF_7,
                         WOOD_1 => WOOD_2,
                         WOOD_2 => WOOD_3,
                         _ => ink,
-                    }
+                    };
+                    accents.set(x + 3, y + TOP, colour);
                 } else {
-                    limestone(&face, x, y, ink)
-                };
-                word.set(x + 3, y + TOP, colour);
+                    stone.set(x + 3, y + TOP, limestone(&face, x, y, ink));
+                }
             }
         }
-        lantern(&mut word);
-        Self(word)
+        lantern(&mut accents);
+        Self { stone, accents }
     }
 
     pub(super) fn draw(&self, t: f32, mut put: impl FnMut(usize, usize, [u8; 4])) {
-        let mut f = self.0.clone();
-        breeze(&mut f, t);
+        let mut accents = self.accents.clone();
+        breeze(&mut accents, t);
         let flame = 0.6 * wave(t, PERIOD / 5.) + 0.4 * wave(t + 0.12, PERIOD / 11.);
         // At either end of the loop the highlight is well clear of the type.
         let sweep = (t - 1.) * 82. - 32.;
-        for y in 0..f.h() {
-            for x in 0..f.w() {
-                let ink = f.get(x, y);
-                if ink == 0 {
+        for y in 3..93 {
+            for x in 2..258 {
+                let colour = accents.get(x, y);
+                let grey = self.stone.get(x, y);
+                let [r, g, b] = if colour != 0 {
+                    let rgb = RGB[usize::from(colour & !GLOW)];
+                    if colour & GLOW != 0 {
+                        mix(rgb, [255, 149, 36], ((1. - flame) * 2.).round() as u8, 12)
+                    } else {
+                        rgb
+                    }
+                } else if grey != 0 {
+                    lit(grey, x, y, flame, sweep)
+                } else {
                     continue;
-                }
-                let [r, g, b] = lit(ink, x, y, flame, sweep);
-                put(x as usize, y as usize, [r, g, b, 255]);
+                };
+                put((x - 2) as usize, (y - 3) as usize, [r, g, b, 255]);
             }
         }
     }
@@ -146,29 +161,18 @@ fn lantern(f: &mut Frame) {
     f.rect(x - 2, y + 5, 5, 1, RED_1);
 }
 
-fn lit(ink: Ink, x: i32, y: i32, flame: f32, sweep: f32) -> [u8; 3] {
-    let rgb = RGB[usize::from(ink & !GLOW)];
-    if ink & GLOW != 0 {
-        return mix(rgb, [255, 149, 36], ((1. - flame) * 2.).round() as u8, 12);
-    }
+fn lit(grey: u8, x: i32, y: i32, flame: f32, sweep: f32) -> [u8; 3] {
     let dx = x - HOOK;
     let dy = y - TOP - 52;
     let radius = dx * dx + dy * dy;
-    // Only the masonry catches the warm light. Keep the fixture in silhouette.
-    if radius < 440 && (dx < -4 || !(-9..=5).contains(&dy)) {
+    if radius < 440 {
         let light = ((440 - radius) as f32 * (1. + 0.21 * flame) / 100.).round() as u8;
-        return mix(rgb, [255, 174, 66], light, 9);
+        return mix([grey; 3], [255, 174, 66], light, 10);
     }
     let offset = (x as f32 + y as f32 * 0.4 - sweep).abs();
-    if offset < 24. && ink != INDIGO_1 {
-        let depth = match ink {
-            INDIGO_3 | INDIGO_7 | VIOLET_3 | VIOLET_8 => 26,
-            LEAF_4 | LEAF_6 | LEAF_7 | LEAF_8 | WOOD_2 | WOOD_3 => 22,
-            _ => 12,
-        };
-        return mix(rgb, [255, 255, 249], (4. - offset / 6.).ceil() as u8, depth);
-    }
-    rgb
+    let glint = (4. - offset / 6.).ceil() as u8;
+    let strength = if grey <= 0x37 { 1 } else { 3 };
+    [grey.saturating_add(glint * strength).min(250); 3]
 }
 
 // A few light levels keep the whole loop within one lossless GIF palette.
@@ -179,37 +183,26 @@ fn mix(from: [u8; 3], to: [u8; 3], amount: u8, steps: u8) -> [u8; 3] {
     })
 }
 
-// Vary the seams in a row of stone. Lower courses pick up violet from the shadow.
-fn limestone(face: &Frame, x: i32, y: i32, ink: Ink) -> Ink {
+// Keep the shared stone texture, with a darker joint between courses.
+fn limestone(face: &Frame, x: i32, y: i32, ink: Ink) -> u8 {
     let col = x / 8;
     let row = y / 8;
-    let variation = (col * 5 + row * 3 + col * row) % 11;
     let fleck = matches!(
         (col, row),
         (4, 2) | (1, 5) | (4, 8) | (9, 6) | (15, 4) | (18, 9) | (24, 7) | (29, 3) | (28, 8)
     );
-    let height = y + if variation < 2 { 4 } else { 0 };
+    let tone: u8 = [250, 250, 246, 240, 233, 223, 212, 199, 184, 168][row as usize];
     if face.get(x - 1, y) == 0 {
-        return if height < 54 { GOLD_3 } else { WHITE_1 };
+        return (tone + 5).min(250);
     }
-    if face.get(x + 1, y) == 0 {
-        return if height < 50 { PINK_9 } else { VIOLET_14 };
+    if face.get(x + 1, y) == 0 || face.get(x, y + 1) == 0 {
+        return tone - 18;
     }
-    if face.get(x, y + 1) == 0 {
-        return VIOLET_11;
+    match ink {
+        INDIGO_2 | VIOLET_2 => tone - 16,
+        VIOLET_6 if x % 8 == 7 || y % 8 == 7 => tone - 9,
+        VIOLET_6 if fleck => tone - 12,
+        VIOLET_17 if fleck || x % 8 == 0 || y % 8 == 0 => (tone + 5).min(250),
+        _ => tone,
     }
-    let ramp = match height {
-        0..=29 => [PINK_9, WOOD_7, WOOD_8, WHITE_2, WHITE_2],
-        30..=41 => [PINK_10, WOOD_7, WHITE_2, WHITE_2, WHITE_2],
-        42..=55 => [VIOLET_17, PINK_10, WHITE_1, WHITE_2, WHITE_2],
-        56..=67 => [VIOLET_14, VIOLET_17, VIOLET_19, WHITE_1, WHITE_2],
-        _ => [VIOLET_8, VIOLET_14, VIOLET_17, VIOLET_19, WHITE_1],
-    };
-    ramp[match ink {
-        INDIGO_2 => 0,
-        VIOLET_2 => 1,
-        VIOLET_6 if fleck || x % 8 == 7 || y % 8 == 7 => 2,
-        VIOLET_17 if fleck || x % 8 == 0 || y % 8 == 0 => 4,
-        _ => 3,
-    }]
 }
