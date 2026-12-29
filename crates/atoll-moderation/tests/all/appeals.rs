@@ -409,6 +409,56 @@ fn only_the_sanctioned_player_appeals_within_the_limits() {
 }
 
 #[test]
+fn a_direct_lift_cannot_strand_an_appeal() {
+    let net = Net::new();
+    let p = PlayerRef::generate();
+    let id = CaseId::generate();
+    let s = net.sanction(p, SanctionKind::Ban, id);
+    let a = net.file(p, s, net.now).unwrap();
+    let r = net.reviewer;
+    let revoke = atoll_types::sanctions::Revoke {
+        subject: p,
+        id: s,
+        expected_revision: net.revision(p),
+        reason: "Reviewed".into(),
+    };
+    let parties = Confirmation {
+        requester: r,
+        reviewer: r,
+        permanent: false,
+    };
+    let preview = net.store.read(|tx| {
+        Ok(atoll_moderation::decisions::inspect(
+            tx,
+            net.network,
+            r,
+            Change::Revoke(&revoke),
+            net.now,
+        )?)
+    });
+    assert_eq!(
+        code(preview.map_err(ApiError::from)),
+        Some(ErrorCode::Conflict)
+    );
+    let result = net.store.write(|tx| {
+        Ok(commit(
+            tx,
+            net.network,
+            parties,
+            Change::Revoke(&revoke),
+            net.now,
+        )?)
+    });
+    assert_eq!(
+        code(result.map_err(ApiError::from)),
+        Some(ErrorCode::Conflict)
+    );
+    net.claim(id, r, net.now).unwrap();
+    net.decide(a, r, r, Outcome::Lift, net.now).unwrap();
+    assert!(net.allowed(p, Check::Login, net.now));
+}
+
+#[test]
 fn the_issuer_can_never_claim_or_decide_the_appeal() {
     let net = Net::new();
     let player = PlayerRef::generate();

@@ -438,6 +438,28 @@ pub fn inspect_by(
     change: Change<'_>,
     now: Timestamp,
 ) -> Result<Assessment, ApiError> {
+    let review = assess(tx, network, requester, change, now)?;
+    if review.appealed && matches!(change, Change::Revoke(_)) {
+        if review.excluded_reviewers.contains(&requester.account) {
+            return Err(independent());
+        }
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "To lift this sanction, decide the pending appeal",
+        ));
+    }
+    Ok(review)
+}
+
+// Appeals also check authority to revoke, including for an uphold. Only the
+// appeal writer can lift a contested sanction together with its verdict.
+pub(crate) fn assess(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    requester: Actor,
+    change: Change<'_>,
+    now: Timestamp,
+) -> Result<Assessment, ApiError> {
     let (subject, expected, reason) = change.fields();
     let policy = directory(tx, network)?;
     if reason.trim().is_empty() || reason.len() > 512 || reason.contains(char::is_control) {
@@ -559,11 +581,27 @@ pub fn commit_by(
     change: Change<'_>,
     now: Timestamp,
 ) -> Result<Receipt, ApiError> {
+    commit_inner(tx, network, confirmation, managers, change, now, false)
+}
+
+pub(crate) fn commit_inner(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    confirmation: Confirmation,
+    managers: Managers,
+    change: Change<'_>,
+    now: Timestamp,
+    via_appeal: bool,
+) -> Result<Receipt, ApiError> {
     let requester = Actor {
         account: confirmation.requester,
         manages: managers.requester,
     };
-    let review = inspect_by(tx, network, requester, change, now)?;
+    let review = if via_appeal {
+        assess(tx, network, requester, change, now)?
+    } else {
+        inspect_by(tx, network, requester, change, now)?
+    };
     if review.permanent && !confirmation.permanent {
         return Err(denied());
     }

@@ -600,7 +600,7 @@ pub fn inspect_by(
     }
     let subject_revision = feed::revision(tx, network, appeal.subject)?;
     let change = amendment(&appeal, input, subject_revision);
-    let assessment = decisions::inspect_by(tx, network, actor, change.change(), now)?;
+    let assessment = decisions::assess(tx, network, actor, change.change(), now)?;
     Ok(Review {
         permanent: assessment.permanent && input.outcome != Outcome::Uphold,
         appeal,
@@ -657,7 +657,7 @@ pub fn decide_by(
             account: confirmation.reviewer,
             manages: managers.reviewer,
         };
-        decisions::inspect_by(tx, network, reviewer, change.change(), now)?;
+        decisions::assess(tx, network, reviewer, change.change(), now)?;
         (None, None)
     } else {
         let parties = Confirmation {
@@ -671,7 +671,8 @@ pub fn decide_by(
             owner: false,
             ..managers
         };
-        let receipt = decisions::commit_by(tx, network, parties, managers, change.change(), now)?;
+        let receipt =
+            decisions::commit_inner(tx, network, parties, managers, change.change(), now, true)?;
         let revision = receipt.revision;
         (Some((change, receipt)), Some(revision))
     };
