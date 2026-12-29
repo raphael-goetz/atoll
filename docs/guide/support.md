@@ -53,9 +53,9 @@ To assign it as a **Moderator**, **Administrator** or **Owner**, follow
 these steps.
 
 1. Choose **More actions** → **Hand over**.
-2. Under **Staff member**, choose a colleague by name. Only people who can
-   reply in this network appear. New helpers need to choose their own
-   password first.
+2. Under **Staff member**, choose who should take over. If you can reply,
+   choose **You** to take over yourself. The current responder stays off
+   the list. New helpers need to choose their own password first.
 3. Choose **Review handover**.
 4. Check the name and choose **Hand over**.
 

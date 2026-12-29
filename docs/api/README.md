@@ -204,9 +204,10 @@ for an Owner who can confirm erasure. Studio hides **Erase** without that
 signal. The host still checks the plan and the approval before erasure.
 
 Two reads take `{}` in a staff session scoped to one network. Each returns
-only `id` and `display_name` for other active staff who have chosen their
-own password. Both reject API tokens and agents. A name containing `@` or
-matching the person's sign-in name appears as `Staff member`.
+only `id` and `display_name` for active staff who have chosen their own
+password. Both reject API tokens and agents. The responder list calls the
+caller `You` if they can reply. The limits list excludes the caller. A name
+containing `@` or matching `You` or the sign-in name appears as `Staff member`.
 
 | Read | Caller needs | Listed staff need in this network |
 | --- | --- | --- |
