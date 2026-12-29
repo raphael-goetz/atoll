@@ -410,15 +410,15 @@ impl RunningEngine {
             .map_err(|_| EngineError::InvalidConfig("empty block registry"))?;
         let items = ItemRegistry::compile(&set, &BTreeMap::new())
             .map_err(|_| EngineError::InvalidConfig("empty item registry"))?;
-        self.install_blocks(BlockContent {
+        let content = BlockContent {
             registry: Arc::new(registry),
             items: Arc::new(items),
             states: |_, _| None,
             release: None,
             direct_pack: false,
             locale: "en".into(),
-        })?;
-        Ok(true)
+        };
+        self.install_block_runtime(content, true)
     }
 
     /// Prepare a tick-boundary change of the viewer pack pin. The host must
@@ -440,6 +440,14 @@ impl RunningEngine {
     /// Requires writable storage. Loads the saved sidecar, installs the write
     /// guard and the placement, break and viewer hooks. One allocation per run.
     pub fn install_blocks(&self, content: BlockContent) -> Result<(), EngineError> {
+        self.install_block_runtime(content, false).map(|_| ())
+    }
+
+    fn install_block_runtime(
+        &self,
+        content: BlockContent,
+        saved_only: bool,
+    ) -> Result<bool, EngineError> {
         let worlds = self.server.worlds.load_full();
         let world = worlds
             .first()
@@ -461,6 +469,11 @@ impl RunningEngine {
             world,
             root.join(SIDECAR),
         )?);
+        // Removing the last cell leaves a valid, empty sidecar. Inspect the
+        // loaded records before installing the per-write guard and hooks.
+        if saved_only && runtime.chunks().is_empty() {
+            return Ok(false);
+        }
         if self.blocks.0.set(Arc::clone(&runtime)).is_err() {
             return Err(EngineError::InvalidConfig(
                 "custom blocks already installed",
@@ -472,7 +485,7 @@ impl RunningEngine {
         if !runtime.from_engine.is_empty() {
             view::register(&self.server, &runtime);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Committed custom cells in height, Z, X order, including inert ones.
