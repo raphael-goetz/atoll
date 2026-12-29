@@ -1,9 +1,13 @@
 //! Warm the largest first-pose sprites one small group per idle period.
-//! No second clock, scene, canvas or network request is needed.
+//! No second clock, canvas or network request is needed.
 use super::Host;
+use crate::Scene;
 use crate::art::{arena, deep, map, tern, workshop};
 use atoll_tide::Strip;
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 use wasm_bindgen::{JsCast, prelude::*};
 
 #[derive(Default)]
@@ -18,7 +22,23 @@ fn strip(strip: &Strip) {
     }
 }
 
+thread_local! {
+    // Meshing the island costs more than decoding its backdrop. Prepare
+    // one untouched model. No resize, simulation or drawing happens here.
+    static ISLAND: RefCell<Option<Box<dyn Scene>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn take(name: &str) -> Option<Box<dyn Scene>> {
+    if name == "map"
+        && let Some(map) = ISLAND.take()
+    {
+        return Some(map);
+    }
+    crate::scene(name)
+}
+
 const GROUPS: &[fn()] = &[
+    || ISLAND.set(crate::scene("map")),
     || {
         strip(&arena::STAND_BLUE);
         strip(&arena::STAND_RED);

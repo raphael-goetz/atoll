@@ -8,7 +8,7 @@ use super::{
     wipe,
 };
 use crate::folk;
-use crate::{Input, Out, SCENES, Scene, Side, scene};
+use crate::{Input, Out, SCENES, Scene, Side};
 use atoll_tide::{Font, Frame, Mood, Screen, ink};
 use js_sys::{Function, Reflect, Uint8ClampedArray};
 use std::{
@@ -196,7 +196,7 @@ impl Renderer {
             cut.start = job.now;
             cut.snapshot.copy_from_slice(&self.surface.pixels);
         }
-        let mut scene = scene(SCENES[index]).ok_or("unknown scene")?;
+        let mut scene = super::preload::take(SCENES[index]).ok_or("unknown scene")?;
         scene.resize(job.grid.w, job.grid.h, job.side);
         self.live = Some(Live {
             index,
