@@ -112,6 +112,8 @@ struct Record {
     staged: bool,
     changes: usize,
     read_only: Option<String>,
+    /// What the host flagged when planning the last successful draft write.
+    warnings: Vec<String>,
 }
 
 impl Record {
@@ -130,7 +132,7 @@ impl Record {
         }
     }
 
-    async fn persist(&self, cms: Cms, op: &str, input: Value) -> Result<Value, ApiError> {
+    async fn persist(&mut self, cms: Cms, op: &str, input: Value) -> Result<Value, ApiError> {
         if self.id.is_empty() {
             cms.dry_run(op, input.clone()).await?;
         }
@@ -152,7 +154,10 @@ impl Record {
                 "Someone changed the review. Check it before saving again.",
             ));
         }
-        cms.save(op, input, plan).await
+        let warnings = plan.impact.warnings.clone();
+        let receipt = cms.save(op, input, plan).await?;
+        self.warnings = warnings;
+        Ok(receipt)
     }
 }
 
@@ -268,6 +273,7 @@ async fn load(
             staged,
             changes: changes.len(),
             read_only,
+            warnings: Vec::new(),
         },
         definition: Rc::new(Definition {
             schema,
@@ -1041,7 +1047,7 @@ fn todo(schema: &str, errors: &BTreeMap<String, String>, payload: &Value) -> Opt
             "game" => "a game".into(),
             "event" => "what to tell the game".into(),
             "operation" => "a task".into(),
-            "network" | "route" => "where a click leads".into(),
+            "network" | "route" if schema != references::SETTINGS => "where a click leads".into(),
             "template" | "map" => "a place".into(),
             _ => {
                 let name = fields::place(schema, path, payload);
@@ -1165,8 +1171,9 @@ fn Editor(doc: Document, history: bool) -> Element {
                 None => {}
             }
         }
-        if let Some(stack) = handoff.write().take().and_then(|h| h.resume(&saved)) {
+        if let Some((stack, warnings)) = handoff.write().take().and_then(|h| h.resume(&saved)) {
             body.undo = stack;
+            record.write().warnings = warnings;
         }
         body
     });
@@ -1606,6 +1613,7 @@ mod tests {
             staged: false,
             changes: 0,
             read_only: None,
+            warnings: Vec::new(),
         };
         let payload = json!({"title":"Arrival","enabled":true, "cost":4});
         let (op, add) = record.request(&schema, &payload);
