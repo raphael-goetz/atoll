@@ -157,6 +157,27 @@ fn flowing_tiles_have_four_distinct_phases_and_a_seamless_loop() {
 }
 
 #[test]
+fn ground_shadows_never_brighten_a_material_or_dull_a_light() {
+    let mut f = Frame::new(257, 2);
+    for ink in 0..=u8::MAX {
+        f.set(i32::from(ink) + 1, 0, ink);
+    }
+    shadow(&mut f, 0, 0, 256, 8);
+    let luma = |ink: Ink| {
+        let [r, g, b] = RGB[usize::from(ink)].map(u32::from);
+        2126 * r + 7152 * g + 722 * b
+    };
+    for ink in 0..=u8::MAX {
+        let shade = f.get(i32::from(ink) + 1, 0);
+        if ink == 0 || ink & GLOW != 0 || usize::from(ink) >= RGB.len() {
+            assert_eq!(ink, shade);
+        } else {
+            assert!(luma(shade) <= luma(ink), "ink {ink} brightened to {shade}");
+        }
+    }
+}
+
+#[test]
 fn placement_overshoots_one_pixel_and_chips_use_the_original_ink() {
     let mut f = Frame::new(64, 64);
     for (time, top) in [(0.15, 23), (0.31, 24)] {
