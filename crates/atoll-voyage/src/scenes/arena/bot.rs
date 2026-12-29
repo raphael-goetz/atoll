@@ -2,7 +2,7 @@
 
 use atoll_tide::Rng;
 
-use super::stage::{COURSE, EDGE, Game, WATER};
+use super::stage::{COURSE, EDGE, Game, Surface, WATER};
 
 pub(super) const DT: f32 = 1.0 / 60.0;
 const GRAVITY: f32 = 450.0;
@@ -62,6 +62,8 @@ impl Bot {
         };
         if game == Game::Parkour {
             bot.queue(id);
+        } else if game == Game::Ring {
+            bot.x += forward(id) * 16.;
         }
         bot
     }
@@ -112,7 +114,7 @@ impl Bot {
 
     /// The upper ledges are one-way. A runner can choose the high route
     /// above the scrum or make a shorter leap straight over the water.
-    pub(super) fn run(&mut self, goal: f32, high: bool, game: Game) {
+    pub(super) fn run(&mut self, goal: f32, high: bool, game: Game, plank: Option<Surface>) {
         if self.motion != Motion::Ground || self.pause > 0 {
             return;
         }
@@ -130,8 +132,16 @@ impl Bot {
         let along = self.face * self.x;
         if high && ((-126.0..-105.0).contains(&along) || (33.0..48.0).contains(&along)) {
             self.jump(self.face * 67.0, 202.0);
-        } else if (-88.0..=-80.0).contains(&along) || (40.0..=48.0).contains(&along) {
-            self.jump(self.face * self.speed.max(71.0), 150.0);
+        } else {
+            let edge = if along < 0. { -80. } else { 48. };
+            let built = plank.is_some_and(|p| p.middle() * self.face == edge + 8.);
+            let lip = if built { edge + 16. } else { edge };
+            if (lip - 8.0..=lip).contains(&along) {
+                self.jump(
+                    self.face * self.speed.max(71.0),
+                    if built { 113.0 } else { 150.0 },
+                );
+            }
         }
     }
 
@@ -159,7 +169,7 @@ impl Bot {
         }
     }
 
-    pub(super) fn advance(&mut self, game: Game, radius: f32, id: usize) {
+    pub(super) fn advance(&mut self, game: Game, radius: f32, id: usize, plank: Option<Surface>) {
         self.point_wait = self.point_wait.saturating_sub(1);
         self.pause = self.pause.saturating_sub(1);
         self.squash = self.squash.saturating_sub(1);
@@ -180,7 +190,12 @@ impl Bot {
         }
 
         self.x += self.vx * DT;
-        if game != Game::Ring {
+        if game == Game::Ring && self.x.abs() > radius {
+            // Once knocked out, fall into the open channel, not through
+            // the island supporting the crowd on the other side.
+            self.x = self.x.clamp(-EDGE + 7., EDGE - 7.);
+            self.vx *= 0.88;
+        } else if game != Game::Ring {
             self.x = self.x.clamp(-EDGE, EDGE);
         }
         let before = self.y;
@@ -189,7 +204,7 @@ impl Bot {
         // Only land on a surface crossed from above. This also handles a
         // receding ring under stationary feet and being pushed off a ledge.
         if self.x.abs() <= radius && self.vy <= 0.0 {
-            for (index, surface) in game.platforms().iter().enumerate() {
+            for (index, surface) in game.platforms().iter().chain(plank.iter()).enumerate() {
                 if surface.contains(self.x) && (self.y..=before).contains(&surface.height) {
                     if self.motion == Motion::Air {
                         self.squash = 5;

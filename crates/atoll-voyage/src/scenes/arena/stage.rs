@@ -30,6 +30,7 @@ impl Game {
 
 pub(super) const TILES: usize = 18;
 pub(super) const EDGE: f32 = 144.0;
+pub(super) const RING_EDGE: f32 = EDGE - 16.;
 pub(super) const WATER: f32 = -51.0;
 pub(super) const HILL: f32 = 16.0;
 
@@ -42,6 +43,10 @@ pub(super) struct Surface {
 }
 
 impl Surface {
+    pub(super) fn plank(center: f32) -> Self {
+        Self::new(((center - 8.) / 16.) as i32, 0, "p")
+    }
+
     const fn new(col: i32, level: i32, blocks: &'static str) -> Self {
         Self {
             left: (col * 16) as f32,

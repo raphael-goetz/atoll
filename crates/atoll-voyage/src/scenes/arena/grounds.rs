@@ -23,6 +23,10 @@ const ROCK: [[&str; 4]; 2] = [
     ["mmmgggg", " cmddV ", " VscV  ", "  Vx   "],
 ];
 const KEEP: [&str; 4] = ["v v", "vov", "bEb", "vDv"];
+const RING_ROCK: [[&str; 4]; 2] = [
+    ["gggg   ", " Vdm   ", "  cV   ", "  x    "],
+    ["   gggg", "   mdV ", "   Vc  ", "    x  "],
+];
 
 pub(super) fn stage(f: &mut Frame, v: &View, arena: &Arena) {
     for side in 0..2 {
@@ -54,15 +58,21 @@ pub(super) fn stage(f: &mut Frame, v: &View, arena: &Arena) {
             if m.bots.iter().any(|b| b.pause > 23 && b.y == 32.) {
                 blocks::build(f, &["___"], v.x(-144.), v.y(16.), 16, &Look::default());
             }
-            for step in &super::stage::COURSE[1..4] {
+            for (i, step) in super::stage::COURSE[1..4].iter().enumerate() {
                 let x = v.x(step.left + 4.);
                 let y = v.y(step.height);
+                let landed = m.bots.iter().any(|b| b.checkpoint == i + 1 && b.squash > 0);
                 f.rect(x, y - 14, 1, 14, WOOD_3);
                 f.rect(x + 1, y - 14, 7, 5, GOLD_1 | GLOW);
                 f.rect(x + 1, y - 14, 5, 1, WHITE_2 | GLOW);
                 f.set(x + 7, y - 12, INDIGO_9);
+                if landed {
+                    f.rect(x - 4, y, (step.right - step.left) as i32, 1, GOLD_2 | GLOW);
+                    f.lamp(x, y - 8, 20, 176);
+                    super::stones::spark(f, x + 5, y - 17, 2);
+                }
             }
-            super::signage::bell(f, v.x(126.), v.y(64.) - 15, v.clock);
+            super::signage::bell(f, v.x(126.), v.y(64.), m);
         }
     }
 }
@@ -81,14 +91,24 @@ fn ring(f: &mut Frame, v: &View, radius: f32) {
         };
         for (inset, width, depth) in [(0, 4, 4), (4, 8, 8), (12, edge - 12, 12)] {
             let u = left(inset, width);
-            f.rect(u, v.floor - depth - 2, width, 2, SKY_9 | GLOW);
+            f.rect(u, v.floor - depth - 2, width, 2, BLUE_18 | GLOW);
             f.rect(u, v.floor + depth, width, 2, TEAL_3 | GLOW);
             f.rect(u, v.floor + depth, width, 1, WHITE_3 | GLOW);
             if inset > 0 {
                 let corner = left(inset, 2);
-                f.rect(corner, v.floor - depth, 2, 4, SKY_9 | GLOW);
+                f.rect(corner, v.floor - depth, 2, 4, BLUE_18 | GLOW);
                 f.rect(corner, v.floor + depth - 4, 2, 4, TEAL_3 | GLOW);
             }
+        }
+        // The current circulates round the perimeter, still visible when
+        // the two active edges lie just outside a narrow frame.
+        let span = edge - 12;
+        let step = (v.clock * 56.) as i32;
+        for i in (0..span).step_by(32) {
+            let dash = (step + i) % span;
+            let w = 5.min(span - dash);
+            f.rect(left(12 + dash, w), v.floor - 14, w, 1, SKY_10 | GLOW);
+            f.rect(left(edge - dash - w, w), v.floor + 12, w, 1, TEAL_3 | GLOW);
         }
         f.lamp(x, v.floor, 25, 235);
         f.rect(x - 1, v.floor - 6, 3, 13, SKY_10 | GLOW);
@@ -103,7 +123,7 @@ fn ring(f: &mut Frame, v: &View, radius: f32) {
 fn stand(f: &mut Frame, v: &View, arena: &Arena, side: usize) {
     let d = if side == 0 { -1 } else { 1 };
     let x = v.x(120. * d as f32);
-    if x + 88 < 0 || x - 88 >= f.w() {
+    if (side == 0 && x + 24 <= 4) || (side == 1 && x - 24 >= f.w() - 4) {
         return;
     }
     let y = v.floor;
@@ -113,12 +133,34 @@ fn stand(f: &mut Frame, v: &View, arena: &Arena, side: usize) {
         ..Look::default()
     };
     let left = if side == 0 { v.x(-208.) } else { v.x(96.) };
-    blocks::build(f, &ROCK[side], left, y + 64, 16, &look);
-    blocks::cast(f, &ROCK[side], left, y + 64, 16);
+    let base = if arena.play.game == Game::Ring {
+        &RING_ROCK[side]
+    } else {
+        &ROCK[side]
+    };
+    blocks::build(
+        f,
+        base,
+        left,
+        y + 64,
+        16,
+        &Look {
+            swap: Some(&super::stones::MOONLIT),
+            ..look
+        },
+    );
+    blocks::cast(f, base, left, y + 64, 16);
     let finishing = arena.play.game == Game::Parkour && side == 1;
     let tower = if finishing { &KEEP[1..] } else { &KEEP[..] };
     blocks::build(f, tower, x - 24, y, 16, &look);
     blocks::cast(f, tower, x - 24, y, 16);
+    // Warm light leaking through the open gate and across its stone sill.
+    f.rect(x - 5, y - 19, 10, 19, ORANGE_2);
+    f.rect(x - 4, y - 18, 8, 18, GOLD_1 | GLOW);
+    f.rect(x - 3, y - 17, 5, 17, GOLD_2 | GLOW);
+    f.rect(x - 3, y - 17, 1, 17, GOLD_3 | GLOW);
+    f.rect(x - 6, y - 1, 12, 1, WOOD_8 | GLOW);
+    f.lamp(x, y - 8, 20, 180);
     let carrier = arena
         .play
         .bots
