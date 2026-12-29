@@ -112,8 +112,9 @@ Find your reports under **Mine**.
 ## Decide an appeal
 
 A player with a mute can appeal in the game with `/appeal` and a reason, such as
-`/appeal I did not spam`. Appeals are in the **Inbox** too. A banned player
-cannot appeal through Atoll yet, so tell them another way to reach you.
+`/appeal I did not spam`. Appeals are in the **Inbox** too. To
+[let banned players appeal](ban-appeals.md), enable a separate web page.
+Keep another contact method available for anyone who cannot get a code.
 
 1. Open the appeal. Only someone outside the original decision can decide it.
 2. Under **Your answer**, choose **Keep the mute**, **Take back the mute**
@@ -123,7 +124,9 @@ cannot appeal through Atoll yet, so tell them another way to reach you.
 5. Write an **Answer to the player**.
 6. Review and confirm your choice.
 
-The player can check the answer with `/appeal status`.
+The player can check the answer with `/appeal status`. For an appeal
+sent with a code, anyone with the code can read the answer. Leave out
+names and team notes.
 
 ## Change what a moderator may do
 

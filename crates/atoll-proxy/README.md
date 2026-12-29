@@ -324,8 +324,13 @@ lists the player's sanctions with each appeal's outcome. The
 the player is muted or confined. The [authority](src/sanctions/authority/appeal.rs)
 resolves the player from the owning session epoch, never from the command,
 and commits the appeal with its audit row and private event in one
-transaction. A banned player would need a linked web session, which no route
-creates yet, so they cannot appeal. See
+transaction.
+
+With [web appeals](../../docs/guide/ban-appeals.md) enabled in `atoll up`,
+the [disconnect handler](src/sanctions/refusal.rs) can add an address and
+code for each direct ban. The authority checks the verified player against
+the current sanction. A cached identity during an outage, a match on
+someone else's address or a failed move by itself gives no code. See
 [appeals](../../docs/architecture/appeals.md).
 
 ### `/play` and `/lobby` in game
