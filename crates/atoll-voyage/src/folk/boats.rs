@@ -64,12 +64,13 @@ impl Boat<'_> {
     }
 
     fn crew(&mut self, n: u32, act: Act, x: i32, y: i32, back: bool) {
+        let screen_x = self.along(x);
         person_small(
             self.frame,
             &Person::nth(n),
             act,
             self.time + n as f32 * 0.38,
-            self.along(x),
+            screen_x,
             self.y + y,
             self.flip ^ back,
         );
@@ -100,25 +101,28 @@ impl Boat<'_> {
     }
 
     fn sail(&mut self, kind: u32) {
-        self.draw(art::BOAT_SAIL.at((kind - 1) as usize), 0, -6);
+        // Each colour has three cuts of cloth, from slack to full.
+        let wind = wave(self.time, 3.15) + 0.23 * wave(self.time, 1.53);
+        let shape = (1.0 + wind).round() as usize;
+        self.draw(art::BOAT_SAIL.at((kind - 1) as usize * 3 + shape), 0, -6);
         let tip = wave(self.time, 1.1).round() as i32;
         self.line(-1, -24, -4, -24, ink::RED_7);
         self.line(-3, -23, -6, -23 + tip, ink::RED_3);
-        self.crew(kind - 1, Act::Sit, -5, -4, false);
+        self.crew(kind - 1, Act::Sit, -5, -5, false);
         self.draw(&art::BOAT_YAWL, 0, -1);
         self.lantern(9, -9);
     }
 
     fn market(&mut self) {
         self.draw(&art::BOAT_AWNING, -1, -7);
-        self.crew(6, Act::Wave, -4, -5, false);
+        self.crew(6, Act::Wave, -3, -5, false);
         self.crew(2, Act::Sit, -14, -5, false);
         self.draw(&art::BOAT_MARKET, 0, -1);
         self.lantern(11, -14);
     }
 
     fn ferry(&mut self) {
-        self.draw(&art::BOAT_ROOF, 0, -11);
+        self.draw(&art::BOAT_ROOF, 0, -10);
         self.crew(4, Act::Stand, -9, -7, false);
         self.crew(3, Act::Stand, -4, -7, false);
         self.crew(0, Act::Stand, 4, -7, true);
@@ -149,5 +153,26 @@ impl Boat<'_> {
         self.line(lamp - 1, -21, lamp, -21, ink::GOLD_3 | GLOW);
         let strength = (184.0 + 14.0 * wave(t, 0.79) + 10.0 * wave(t, 0.43)) as u8;
         self.frame.lamp(self.along(lamp), self.y - 22, 15, strength);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lantern_and_keel_stay_with_the_hull_on_both_tacks() {
+        let mut frame = Frame::new(97, 96);
+        for kind in 0..=6 {
+            for flip in [false, true] {
+                for t in [0.0, 0.65, 1.8, 3.5, 5.25] {
+                    frame.clear(0);
+                    boat(&mut frame, kind, t, 48, 85, flip);
+                    assert!((83..=85).any(|y| frame.get(48, y) != 0));
+                    let mut bow = if flip { 0..48 } else { 49..97 };
+                    assert!(bow.any(|x| (0..85).any(|y| frame.get(x, y) & GLOW != 0)));
+                }
+            }
+        }
     }
 }
