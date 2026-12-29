@@ -52,7 +52,7 @@ fn the_three_distances_cover_the_same_alphabet() {
 #[test]
 fn three_patterns_per_material_follow_the_island_instead_of_the_camera() {
     for size in [4, 8, 16] {
-        for code in [b'g', b's', b'p', b'L'] {
+        for &code in b"gspL" {
             let Some(strip) = strip(size) else {
                 panic!("missing art");
             };
