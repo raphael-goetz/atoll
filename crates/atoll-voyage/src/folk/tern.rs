@@ -293,6 +293,18 @@ pub(super) fn card(frame: &mut Frame, land: bool, time: f32, look: Option<(i32, 
         ..How::default()
     };
     frame.draw_with(TERNBODY.at(lift as usize), x + 10, y - 1, &how);
+    if !land {
+        // The scene drawing puts the far foot two pixels upstage. The
+        // section edge is a single line, so both feet grip the same row.
+        frame.rect(x - 13, y - 6, 11, 4, 0);
+        frame.rect(x - 6, y - 6, 3, 3, ink::RED_1);
+        frame.rect(x - 6, y - 6, 2, 3, ink::RED_3);
+        frame.rect(x - 5, y - 6, 1, 3, ink::RED_7);
+        frame.rect(x - 8, y - 4, 4, 1, ink::RED_7);
+        frame.rect(x - 14, y - 3, 10, 3, ink::RED_1);
+        frame.rect(x - 14, y - 3, 10, 2, ink::RED_5);
+        frame.rect(x - 12, y - 3, 4, 1, ink::ORANGE_2);
+    }
     frame.draw_with(TERNHEAD.at(head as usize), x - 13, y - 25 - lift, &how);
     if tap {
         if land {
@@ -456,6 +468,10 @@ mod tests {
             card(&mut frame, land, 0., None, false);
             assert!(frame.row(h / 2).iter().any(|&v| v != 0));
             assert_eq!(frame.row(h - 1).iter().all(|&v| v == 0), land);
+            if !land {
+                assert_ne!(frame.get(w / 2 - 7, h - 1), 0);
+                assert_ne!(frame.get(w / 2 + 5, h - 1), 0);
+            }
         }
     }
 
