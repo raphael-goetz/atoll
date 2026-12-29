@@ -2,7 +2,7 @@
 use std::f32::consts::{PI, TAU};
 
 use atoll_tide::{
-    Frame, GLOW, How,
+    Frame, GLOW, How, Rect,
     ease::{out_back, span, wave},
     ink::*,
 };
@@ -93,6 +93,13 @@ impl Pose {
                 pose.lean = mix(0, -4, ramp(p, 0.34, 0.358) - ramp(p, 0.369, 0.385));
                 pose.duck = mix(0, 3, ramp(p, 0.353, 0.361) - ramp(p, 0.365, 0.372));
                 pose.blink |= (0.36..0.365).contains(&p);
+                // Offer the finished plan straight to the viewer, then wait.
+                if (0.423..0.46).contains(&p) {
+                    let pause = t.rem_euclid(7.6);
+                    pose.front = (5.45..6.52).contains(&pause);
+                    pose.duck = if pose.front { 2 } else { 0 };
+                    pose.tilt = usize::from((6.52..7.0).contains(&pause));
+                }
             }
             0.46..TAKEOFF => {
                 let nod = (PI * span(p, 0.461, 0.476)).sin();
@@ -185,7 +192,7 @@ impl Pose {
         if let Some(i @ 0..=2) = self.wing {
             f.draw(art::BRACE.at(i), x + 48, y + 28);
         }
-        let tuck = (x + 83 - f.w()).max(0);
+        let tuck = (x + 83 - f.w()).clamp(0, 9);
         f.draw(&art::STREAMERS, x + 67 - tuck, y + 45 + self.tail);
         let open = (0.351..0.378).contains(&v.story);
         f.draw(art::MANTLE.at(usize::from(open)), x + 40, y + 50);
@@ -196,6 +203,12 @@ impl Pose {
         let hy = y + 14 + self.duck;
         if self.front {
             f.draw(&art::PEER, hx, hy + 11);
+            if self.blink {
+                for xx in [hx - 9, hx + 5] {
+                    f.rect(xx, hy - 5, 5, 5, WHITE_2);
+                    f.rect(xx, hy - 2, 5, 1, BLUE_1);
+                }
+            }
         } else {
             let i = self.tilt + 8 * usize::from(self.blink);
             f.draw_with(
@@ -220,7 +233,7 @@ impl Pose {
                 (-24, -8),
             ][self.tilt];
             let beak = if self.front {
-                (hx, hy + 5)
+                (hx + 10, hy + 6)
             } else {
                 (hx + if self.flip { -dx } else { dx }, hy + dy)
             };
@@ -234,42 +247,22 @@ impl Pose {
 fn plan(f: &mut Frame, (x, y): (i32, i32), v: &View) {
     let opening = out_back(span(v.story, 0.39, 0.425)) * (1. - ramp(v.story, 0.46, 0.473));
     let h = mix(0, 24, opening);
-    let half = mix(4, 13, ramp(v.story, 0.364, 0.391));
-    let right = x + 3;
+    let half = mix(4, 13, ramp(v.story, 0.364, 0.39));
+    let right = x + 2;
     let left = right - 2 * half;
-    for j in 0..h {
-        f.rect(left, y + j, 2 * half, 1, WOOD_4);
-        f.rect(left + 1, y + j, 2 * half - 2, 1, GOLD_3);
-        f.set(left + 2, y + j, WHITE_2);
-        let route = match j {
-            5 | 18 => Some((7, 13)),
-            6..=17 => Some((5, 1)),
-            _ => None,
-        };
-        if let Some((at, len)) = route {
-            f.rect(left + at, y + j, len, 1, SKY_4);
-            f.set(left + 20, y + j, SKY_4);
-        }
-        if (8..=14).contains(&j) {
-            let width = if j < 10 { 3 } else { 7 };
-            f.rect(
-                left + 13 - width / 2,
-                y + j,
-                width,
-                1,
-                if j < 10 {
-                    LEAF_4
-                } else if j == 14 {
-                    WOOD_3
-                } else {
-                    LEAF_6
-                },
-            );
-        }
-        if [5, 6, 17, 18].contains(&j) {
-            f.rect(left + 4, y + j, 4, 1, SKY_3);
-            f.rect(left + 18, y + j, 4, 1, RED_5);
-        }
+    if h > 0 {
+        // Reveal only the part between the rollers. A small overshoot pulls
+        // the paper taut without stretching the little drawing on it.
+        f.rect(left, y, 26, h, WOOD_6);
+        f.draw_with(
+            &art::CHART,
+            left + 13,
+            y + 23,
+            &How {
+                clip: Some(Rect::new(left, y, 26, h)),
+                ..How::default()
+            },
+        );
     }
     for yy in [y + h, y] {
         f.rect(left - 2, yy - 1, 2 * half + 4, 4, WOOD_3);
