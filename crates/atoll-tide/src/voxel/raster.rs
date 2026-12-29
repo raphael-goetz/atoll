@@ -1,0 +1,507 @@
+use crate::{Frame, Ink, bayer};
+
+use super::{
+    Block, Model, Style,
+    mesh::{AXES, Face, NORMAL, TOP, adjacent, order},
+};
+
+/// Orthographic camera. All angles are radians.
+#[derive(Clone, Copy)]
+pub struct Camera {
+    /// World point at the centre of the composition.
+    pub target: [f32; 3],
+    /// Where that point falls on the screen.
+    pub centre: [f32; 2],
+    /// Pixels per block.
+    pub scale: f32,
+    /// Azimuth, measured from +Z towards +X.
+    pub yaw: f32,
+    /// Elevation above the horizon.
+    pub pitch: f32,
+}
+
+/// A position or step in screen space, with depth increasing towards the eye.
+#[derive(Clone, Copy, Default)]
+struct Point {
+    x: f32,
+    y: f32,
+    depth: f32,
+}
+
+impl Point {
+    fn offset(self, by: Self, amount: f32) -> Self {
+        Self {
+            x: self.x + by.x * amount,
+            y: self.y + by.y * amount,
+            depth: self.depth + by.depth * amount,
+        }
+    }
+
+    // Fix the projected lattice at 1/256 px. Every tile sharing a vertex
+    // then gets exactly the same x and y, even after turning or zooming.
+    fn snapped(self) -> Self {
+        Self {
+            x: (self.x * 256.).round() / 256.,
+            y: (self.y * 256.).round() / 256.,
+            ..self
+        }
+    }
+}
+
+#[derive(Default)]
+struct Projection {
+    origin: Point,
+    steps: [Point; 3],
+}
+
+impl Projection {
+    fn new(camera: Camera) -> Self {
+        let (s, c) = camera.yaw.sin_cos();
+        let (up, out) = camera
+            .pitch
+            .clamp(0.01, std::f32::consts::FRAC_PI_2)
+            .sin_cos();
+        let zoom = camera.scale.clamp(0.1, 512.);
+        let steps = [
+            Point {
+                x: c * zoom,
+                y: s * up * zoom,
+                depth: s * out,
+            },
+            Point {
+                x: 0.,
+                y: -out * zoom,
+                depth: up,
+            },
+            Point {
+                x: -s * zoom,
+                y: c * up * zoom,
+                depth: c * out,
+            },
+        ]
+        .map(Point::snapped);
+        let mut origin = Point {
+            x: camera.centre[0],
+            y: camera.centre[1],
+            depth: 0.,
+        };
+        for (axis, distance) in steps.iter().zip(camera.target) {
+            origin = origin.offset(*axis, -distance);
+        }
+        Self {
+            origin: origin.snapped(),
+            steps,
+        }
+    }
+
+    fn project(&self, [x, y, z]: [f32; 3]) -> Point {
+        self.origin
+            .offset(self.steps[0], x)
+            .offset(self.steps[1], y)
+            .offset(self.steps[2], z)
+    }
+}
+
+/// One of three visible face orientations. All blocks share its four
+/// edge slopes and the plane's depth gradient.
+struct Plane {
+    dir: usize,
+    start: Point,
+    left: Point,
+    right: Point,
+    slopes: [f32; 2],
+    // Screen dx/dy to distances along the left and right edges.
+    du: [f32; 2],
+    dv: [f32; 2],
+    dz: [f32; 2],
+    corners: [usize; 4],
+    sun: f32,
+}
+
+impl Plane {
+    fn new(view: &Projection, dir: usize, sun: f32) -> Option<Self> {
+        let [a, b] = AXES[dir];
+        let mut start = Point::default();
+        for (axis, sign) in NORMAL[dir].iter().enumerate() {
+            if *sign > 0 {
+                start = start.offset(view.steps[axis], 1.);
+            }
+        }
+        let mut left = view.steps[a];
+        let mut right = view.steps[b];
+        let mut flip = 0;
+        // Walk from the topmost corner to the bottommost. Reverse an
+        // edge's AO indices too when making it point down the screen.
+        if left.y < 0. {
+            start = start.offset(left, 1.);
+            left = Point::default().offset(left, -1.);
+            flip |= 1;
+        }
+        if right.y < 0. {
+            start = start.offset(right, 1.);
+            right = Point::default().offset(right, -1.);
+            flip |= 2;
+        }
+        let mut det = left.x * right.y - left.y * right.x;
+        if det.abs() < 0.0001 {
+            return None;
+        }
+        let mut corners = [0, 1, 2, 3].map(|i| i ^ flip);
+        if det > 0. {
+            std::mem::swap(&mut left, &mut right);
+            corners.swap(1, 2);
+            det = -det;
+        }
+        let du = [right.y / det, -right.x / det];
+        let dv = [-left.y / det, left.x / det];
+        let dz = std::array::from_fn(|i| du[i] * left.depth + dv[i] * right.depth);
+        let slopes = [left, right].map(|p| if p.y > 0. { p.x / p.y } else { 0. });
+        Some(Self {
+            dir,
+            start,
+            left,
+            right,
+            slopes,
+            du,
+            dv,
+            dz,
+            corners,
+            sun,
+        })
+    }
+
+    fn span(&self, y: f32) -> [f32; 2] {
+        let [l, r] = self.slopes;
+        let left = if y < self.left.y {
+            y * l
+        } else {
+            self.left.x + (y - self.left.y) * r
+        };
+        let right = if y < self.right.y {
+            y * r
+        } else {
+            self.right.x + (y - self.right.y) * l
+        };
+        [left, right]
+    }
+}
+
+/// Reusable depth buffer and current projection, shared by terrain and sprites.
+#[derive(Default)]
+pub struct Renderer {
+    width: i32,
+    depth: Vec<f32>,
+    projection: Projection,
+}
+
+impl Renderer {
+    /// Allocate once when the viewport changes.
+    pub fn resize(&mut self, w: i32, h: i32) {
+        self.width = w.max(0);
+        self.depth
+            .resize(self.width as usize * h.max(0) as usize, f32::NEG_INFINITY);
+    }
+
+    /// Convert a point to a pixel in the current view.
+    pub fn project(&self, at: [f32; 3]) -> [i32; 2] {
+        let p = self.projection.project(at);
+        [p.x.floor() as i32, p.y.floor() as i32]
+    }
+
+    /// Test a projected point against the last render, for glints or lights.
+    pub fn visible(&self, at: [f32; 3]) -> bool {
+        let p = self.projection.project(at);
+        let x = p.x.floor() as i32;
+        let y = p.y.floor() as i32;
+        (0..self.width).contains(&x)
+            && y >= 0
+            && self
+                .depth
+                .get(y as usize * self.width as usize + x as usize)
+                .is_some_and(|z| p.depth >= *z)
+    }
+
+    /// Paint a screen-facing pixel sprite with its feet at a world point.
+    /// Transparent texels leave the depth buffer untouched.
+    pub fn billboard<const W: usize>(
+        &mut self,
+        frame: &mut Frame,
+        at: [f32; 3],
+        rows: &[[Ink; W]],
+    ) {
+        let p = self.projection.project(at);
+        let x0 = p.x.floor() as i32 - W as i32 / 2;
+        let y0 = p.y.floor() as i32 - rows.len() as i32;
+        for (j, row) in rows.iter().enumerate() {
+            let y = y0 + j as i32;
+            if !(0..frame.h()).contains(&y) {
+                continue;
+            }
+            for (i, &ink) in row.iter().enumerate() {
+                let x = x0 + i as i32;
+                if ink == 0 || !(0..self.width).contains(&x) {
+                    continue;
+                }
+                if let Some(depth) = self
+                    .depth
+                    .get_mut(y as usize * self.width as usize + x as usize)
+                    && p.depth >= *depth
+                {
+                    *depth = p.depth;
+                    frame.set(x, y, ink);
+                }
+            }
+        }
+    }
+
+    /// Draw onto the existing frame, starting a fresh depth buffer.
+    pub fn draw(&mut self, frame: &mut Frame, model: &Model, camera: Camera, style: Style) {
+        self.resize(frame.w(), frame.h());
+        self.depth.fill(f32::NEG_INFINITY);
+        self.projection = Projection::new(camera);
+        let (s, c) = camera.yaw.sin_cos();
+        // Moon over the viewer's left shoulder. Its angle slides continuously
+        // around the tower instead of flipping brightness at cardinal views.
+        let planes = [
+            Plane::new(&self.projection, TOP, 4.),
+            Plane::new(
+                &self.projection,
+                if s >= 0. { 1 } else { 2 },
+                2. + s.signum() * (0.5 * s - 1.15 * c),
+            ),
+            Plane::new(
+                &self.projection,
+                if c >= 0. { 3 } else { 4 },
+                2. + c.signum() * (0.5 * c + 1.15 * s),
+            ),
+        ];
+        let layers = style
+            .built
+            .max(0.)
+            .min(f32::from(style.cut))
+            .min(model.layers.len() as f32);
+        let complete = layers as usize;
+        let fraction = layers.fract();
+        let surface = &model.grid;
+        for plane in planes.iter().flatten() {
+            for layer in &model.layers[..complete] {
+                for face in &layer.faces[plane.dir] {
+                    self.paint(frame, plane, face, style);
+                }
+            }
+            if plane.dir == TOP && complete > 0 {
+                for &[x, z] in &model.layers[complete - 1].caps {
+                    let p = [i32::from(x), complete as i32 - 1, i32::from(z)];
+                    if fraction <= order(p, surface.size()) {
+                        let face = Face {
+                            cell: p.map(|a| a as u8),
+                            block: style.section.unwrap_or_else(|| surface.get(p)),
+                            light: 0.,
+                            ao: [0; 4],
+                        };
+                        self.paint(frame, plane, &face, style);
+                    }
+                }
+            }
+            // Only an unfinished layer can expose sides buried in the baked mesh.
+            if fraction > 0. {
+                let [w, _, d] = surface.size();
+                for z in 0..d {
+                    for x in 0..w {
+                        let cell = [x, complete as u8, z];
+                        let p = cell.map(i32::from);
+                        let block = surface.get(p);
+                        if block == Block::AIR || order(p, surface.size()) >= fraction {
+                            continue;
+                        }
+                        let q = adjacent(p, plane.dir);
+                        if plane.dir == TOP
+                            || surface.get(q) == Block::AIR
+                            || order(q, surface.size()) >= fraction
+                        {
+                            self.paint(
+                                frame,
+                                plane,
+                                &Face {
+                                    cell,
+                                    block,
+                                    light: 0.,
+                                    ao: [0; 4],
+                                },
+                                style,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn paint(&mut self, frame: &mut Frame, plane: &Plane, face: &Face, style: Style) {
+        let cell = face.cell.map(f32::from);
+        let p = self.projection.project(cell).offset(plane.start, 1.);
+        // Sample pixel centres on half-open spans. Neighbours meet without
+        // outlines or cracks, even when a side is thinner than a pixel.
+        let y0 = ((p.y - 0.5).ceil() as i32).max(0);
+        let y1 = ((p.y + plane.left.y + plane.right.y - 0.5).ceil() as i32).min(frame.h());
+        if y0 >= y1
+            || p.x + plane.left.x.max(0.) + plane.right.x.max(0.) <= 0.
+            || p.x + plane.left.x.min(0.) + plane.right.x.min(0.) >= self.width as f32
+        {
+            return;
+        }
+
+        let mut ramp = face.block.ramp;
+        let mut light = plane.sun + face.light;
+        if let Some(reveal) = style.reveal {
+            let [x, y, z] = std::array::from_fn(|i| cell[i] + 0.5 - reveal.origin[i]);
+            let distance = x * x + y * y + z * z;
+            if reveal.radius < 0. || distance > reveal.radius * reveal.radius {
+                ramp = reveal.tint;
+                if reveal.radius > 0. && distance < (reveal.radius + 1.5).powi(2) {
+                    light += 2.5;
+                }
+            }
+        }
+        if face.block.water {
+            let [x, y, z] = face.cell.map(i32::from);
+            let phase = if plane.dir == TOP {
+                x / 3 + z * 3 - (style.time * 4.) as i32
+            } else {
+                x + z + y + (style.time * 12.) as i32
+            };
+            if phase.rem_euclid(7) < 2 {
+                light += 1.5;
+            }
+        }
+        let [a, b, c, d] = plane.corners.map(|i| f32::from(face.ao[i]) * 0.55);
+        let width = self.width as usize;
+        for y in y0..y1 {
+            let dy = y as f32 + 0.5 - p.y;
+            let [left, right] = plane.span(dy);
+            let lo = ((p.x + left - 0.5).ceil() as i32).max(0);
+            let hi = ((p.x + right - 0.5).ceil() as i32).min(self.width);
+            if lo >= hi {
+                continue;
+            }
+            let dx = lo as f32 + 0.5 - p.x;
+            let mut u = dx * plane.du[0] + dy * plane.du[1];
+            let mut v = dx * plane.dv[0] + dy * plane.dv[1];
+            let mut depth = p.depth + dx * plane.dz[0] + dy * plane.dz[1];
+            let row = frame.row(y);
+            let start = y as usize * width;
+            let z = &mut self.depth[start..start + width];
+            for x in lo..hi {
+                let i = x as usize;
+                if depth > z[i] {
+                    z[i] = depth;
+                    let top = a + u * (b - a);
+                    let bottom = c + u * (d - c);
+                    let shade = light - (top + v * (bottom - top));
+                    // Reserve the ordered pattern for transitions between
+                    // shades. Large lit faces should read as solid clusters.
+                    let threshold = (f32::from(bayer(x, y)) - 7.5) * 0.024;
+                    let level = (shade + 0.5 + threshold) as usize;
+                    row[i] = ramp[level.min(5)];
+                }
+                u += plane.du[0];
+                v += plane.dv[0];
+                depth += plane.dz[0];
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::voxel::Grid;
+    use std::f32::consts::TAU;
+
+    const CAMERA: Camera = Camera {
+        target: [2., 2., 2.],
+        centre: [32., 32.],
+        scale: 8.,
+        yaw: 0.,
+        pitch: 0.41,
+    };
+
+    fn cube() -> Model {
+        let mut grid = Grid::new([4; 3]);
+        for x in 0..4 {
+            for y in 0..4 {
+                for z in 0..4 {
+                    grid.set([x, y, z], Block::solid([y as u8 + 1; 6]));
+                }
+            }
+        }
+        grid.bake()
+    }
+
+    #[test]
+    fn solid_cube_has_no_cracks_at_any_heading() {
+        let model = cube();
+        let mut frame = Frame::new(64, 64);
+        let mut painter = Renderer::default();
+        for step in 0..64 {
+            let yaw = step as f32 * TAU / 64.;
+            frame.clear(0);
+            painter.draw(
+                &mut frame,
+                &model,
+                Camera { yaw, ..CAMERA },
+                Style::default(),
+            );
+            assert_ne!(frame.get(32, 32), 0);
+            for y in 0..64 {
+                let row = frame.row(y);
+                if let Some(first) = row.iter().position(|&i| i > 0) {
+                    let end = row.iter().rposition(|&i| i > 0).unwrap();
+                    assert!(!row[first..=end].contains(&0), "yaw {yaw}, row {y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cut_and_construction_reveal_the_same_lower_floor() {
+        let model = cube();
+        let mut frame = Frame::new(64, 64);
+        let mut painter = Renderer::default();
+        let overhead = Camera {
+            pitch: TAU / 4.,
+            ..CAMERA
+        };
+        for cut in 0..=4 {
+            for style in [
+                Style {
+                    cut,
+                    ..Style::default()
+                },
+                Style {
+                    built: f32::from(cut),
+                    ..Style::default()
+                },
+            ] {
+                frame.clear(0);
+                painter.draw(&mut frame, &model, overhead, style);
+                assert_eq!(frame.get(32, 32), cut);
+            }
+        }
+    }
+
+    #[test]
+    fn foreground_can_hide_a_sprite_and_another_sprite_can_cover_it() {
+        let model = cube();
+        let mut frame = Frame::new(64, 64);
+        let mut painter = Renderer::default();
+        painter.draw(&mut frame, &model, CAMERA, Style::default());
+        let positions = [[2., 2., 1.], [2., 2., 5.]];
+        for (i, p) in positions.into_iter().enumerate() {
+            let [x, y] = painter.project(p);
+            assert_eq!(painter.visible(p), i == 1);
+            painter.billboard(&mut frame, p, &[[0, 9, 0]]);
+            assert_eq!(frame.get(x, y - 1) == 9, i == 1);
+        }
+    }
+}
