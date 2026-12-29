@@ -96,14 +96,15 @@ fn hundreds(view: &View, i: usize) -> Point {
     };
     let surge = (view.t * 1.32 + n as f32 * 0.12 + digit * 1.9).sin();
     let u = rest + 1.26 * room * surge / count as f32;
-    let width = view.size.x * 0.241;
+    let across = view.size.x * (0.945 + 0.055 * smooth(span(view.at, 0.28, 0.5)));
+    let width = across * 0.241;
     let height = (width * 1.5).min(view.size.y * 0.73);
     let gap = (width * 0.055).clamp(1.65, 3.65);
     let p = stroke(digit < 0.0, u);
     let d = stroke(digit < 0.0, u + 0.011) - stroke(digit < 0.0, u - 0.011);
     let normal = Point::new(-d.y * height, d.x * width);
     let offset = normal * (gap * lane / normal.length().max(0.01));
-    view.center + Point::new(digit * view.size.x * 0.344 + p.x * width, p.y * height) + offset
+    view.center + Point::new(digit * across * 0.344 + p.x * width, p.y * height) + offset
 }
 
 fn single(view: &View, i: usize) -> Point {
