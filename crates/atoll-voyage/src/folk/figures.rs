@@ -29,12 +29,15 @@ gallery! {
     "runner-red" => (100,84),
     "runner-blue" => (100,84),
     "painter" => (100,80),
+    "helper" => (88,76),
+    "guard" => (88,80),
     "sprig" => (72,80),
     "cat" => (96,64),
     "lantern" => (60,80),
     "chest" => (80,76),
     "tree" => (96,104),
     "portal" => (96,100),
+    "friends" => (128,72),
 }
 
 /// Draw a figure on a transparent frame of its [native size](figure_size).
@@ -44,7 +47,7 @@ pub fn figure(frame: &mut Frame, name: &str, time: f32, look: Option<(i32, i32)>
     frame.clear(0);
     match name {
         "tern-perch" | "tern-land" => tern::card(frame, name == "tern-land", time, look, tap),
-        "builder" | "runner-red" | "runner-blue" | "painter" => {
+        "builder" | "runner-red" | "runner-blue" | "painter" | "helper" | "guard" | "friends" => {
             people::card(frame, name, time, look, tap)
         }
         "sprig" | "cat" => animals::card(frame, name == "cat", time, look, tap),
