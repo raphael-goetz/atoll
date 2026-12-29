@@ -34,6 +34,10 @@ live values such as `<online:int>` in **Content**, in the entry of the type
 `atoll.server_list`. If the lines have colours or languages, this page changes
 only the picture and links to the entry for the rest.
 
+If someone adds formatting or translations while you're typing, Studio
+shows your unsaved lines separately. Copy them into **Content** before
+discarding them or reloading the page.
+
 If your network has only an older entry of the type `atoll.motd`, the first
 change here makes a new one with the same lines. The old one stays published,
 but players do not see it any more.
