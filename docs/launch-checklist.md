@@ -1,0 +1,62 @@
+# Public launch checklist
+
+The owner approved publishing the pre-alpha source and accepted
+[ADR-0012](adr/0012-licensing.md) on 29 December 2026. A binary release
+has a separate checklist below.
+
+## In the source tree
+
+- [x] Record the platform license in [LICENSE](../LICENSE). Include MIT
+  and Apache-2.0 texts with each of the three [public libraries](architecture/crate-map.md).
+- [x] Check the workspace and the three dependency trees with
+  [cargo-deny](development/ci.md#fast-checks). Keep both options available
+  to users of the libraries.
+- [x] Explain the supported client, limits, build inputs and first login in the
+  [README](../README.md) and [quickstart](guide/quickstart.md).
+- [x] Add [contributing](../CONTRIBUTING.md), [conduct](../CODE_OF_CONDUCT.md),
+  [governance](../GOVERNANCE.md) and [security](../SECURITY.md) policies,
+  [issue forms](../.github/ISSUE_TEMPLATE/) and a [pull request template](../.github/pull_request_template.md).
+- [x] Review all four [workflows](../.github/workflows/) for fork access,
+  pinned actions and token permissions. Keep benchmarks manual and limit
+  publishing rights to the draft release job.
+
+## Repository owner
+
+- [ ] Review the final tree, including vendored code, [patches](../vendor/PATCHES.md),
+  [data notices](../vendor/pumpkin/assets/NOTICE.md), fonts, art, fixtures and
+  screenshots. Check redistribution rights and remove private material,
+  credentials, player data and local build output.
+- [ ] Publish only the reviewed snapshot as a single initial commit on
+  `main` at [the public repository](https://github.com/raphael-goetz/atoll).
+  Check the author metadata, branch and tag list, issue tracker and visible
+  project description. Do not tag a release for this step.
+- [ ] Enable [private vulnerability reporting](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository).
+  Verify that a non-maintainer can find **Report a vulnerability** under
+  **Security → Advisories** and that the maintainer receives notifications.
+  Check the public forms and their security instructions.
+- [ ] Set the default workflow token to read-only, review fork approval
+  settings and keep write tokens, secrets and self-hosted runners out of
+  fork builds. Protect `main` and release tags. Check a fork pull request
+  and confirm the intended jobs run with read-only permissions.
+- [ ] From a fresh public clone, follow the quickstart, open Studio and join
+  the lobby with Java Edition 26.4.1. Check the README picture and links.
+  Run [CI](development/ci.md) and `cargo xtask docs` on the public revision.
+- [ ] Update [status](STATUS.md) and [roadmap step 100](ROADMAP.md) with the
+  checks actually completed. Keep [bot measurements](architecture/benchmarks.md#thirty-minutes)
+  and [modeled costs](architecture/costs.md) distinct from community use.
+
+## Before publishing binaries
+
+- [ ] Review [known issues](STATUS.md#known-issues-and-follow-ups), including
+  the outstanding [AI-044 release checks](requirements/ai.md#providers-cost-and-evaluation).
+  Record unresolved risks and test results for the candidate.
+- [ ] Choose a version, update release notes and verify the tag matches
+  `Cargo.toml`. Run the [release workflow](development/ci.md#release-and-docs-workflows)
+  in dry-run mode for all four targets first.
+- [ ] Check the [inventory](../packaging/assets.toml), licenses, notices,
+  checksums, systemd units and container smoke tests. Rebuild from the
+  matching source archive using `SOURCE.md`. Test installation, an upgrade
+  and recovery from backup on clean hosts.
+- [ ] Inspect the draft and publish the source, platform archives and
+  checksums together. Update the download and version instructions in the
+  README, quickstart and [installation guide](guide/installation.md).

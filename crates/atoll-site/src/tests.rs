@@ -92,14 +92,32 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
             "title", "raise", "arena", "workshop", "map", "tern", "deep", "chart", "dawn"
         ]
     );
+    for (name, _, _, _) in crate::home::STAGE {
+        let target = if name == "title" { "raise" } else { name };
+        let caption = format!("caption-{name}");
+        assert_eq!(
+            home.matches(&format!("aria-describedby=\"{caption}\"")).count(),
+            2
+        );
+        let tag = home
+            .split("<a ")
+            .filter_map(|anchor| anchor.split_once('>'))
+            .map(|(tag, _)| tag)
+            .find(|tag| tag.contains(&format!("id=\"{caption}\"")))
+            .unwrap();
+        assert!(tag.contains(&format!("href=\"#{target}\"")));
+    }
     assert_eq!(home.matches("aria-live=\"polite\"").count(), 2);
-    assert_eq!(home.matches("data-copy=\"").count(), 2);
+    assert_eq!(home.matches("data-copy=\"").count(), 1);
     assert_eq!(home.matches("data-step=\"").count(), 6);
+    assert!(home.contains("data-bot-status") && home.contains("data-copy-status"));
+    assert_eq!(home.matches("name=\"colour\"").count(), 13);
+    assert_eq!(home.matches("type=\"radio\"").count(), 19);
     assert!(home.contains("data-search") && home.contains("data-paint"));
     assert!(home.contains("data-view=\"title\"") && !home.contains("<canvas"));
     assert_eq!(home.matches("data-variant=\"game\"").count(), 3);
     assert!(home.contains("<header") && home.contains("<nav") && home.contains("<footer"));
-    assert!(home.contains(READY) && home.contains("atoll up --friends"));
+    assert!(home.contains(READY) && home.contains("--friends"));
     for file in [
         "index.html",
         "preview.html",
@@ -161,7 +179,7 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
         .0;
     assert!(load.contains(&format!("{PLAYERS} bots")));
     assert!(press.contains(&format!("With {PLAYERS} bots")));
-    assert!(home.contains(&format!("The same {COMPARISON_BOTS} bots")));
+    assert!(home.contains(&format!("A separate test with {COMPARISON_BOTS} bots")));
     {
         let shots = attributes(&press, "src=\"")
             .filter(|file| file.ends_with(".webp"))
@@ -221,12 +239,12 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
             || [PUMPKIN, page::REPOSITORY].contains(&href))
     );
     assert_eq!(html.matches("data:image/svg+xml;base64,").count(), 1);
-    // Six hero choices, eight supporting scenes and eight transparent figures.
+    // Six hero choices, eight supporting scenes and six transparent figures.
     assert_eq!(
         attributes(&html, "src=\"")
             .filter(|src| src.starts_with("data:image/png;base64,"))
             .count(),
-        6 + 8 + 8
+        6 + 8 + 6
     );
     assert_eq!(html.matches("data:image/webp;base64,").count(), 1);
     assert!(attributes(&html, "src=\"").all(|src| src.starts_with("data:image/")));
@@ -258,7 +276,7 @@ fn press_kit_offers_the_current_network() -> Result<()> {
 #[test]
 fn chart_uses_the_same_scale_and_load_figures_include_their_units() {
     let html = page::render(Page::Home, None, None).unwrap();
-    assert!(html.contains("CPU time per bot per second, including the proxy."));
+    assert!(html.contains("CPU time per bot per second, including each proxy. Lower is better."));
     assert!(html.contains(&format!(
         "One round with bots in flat worlds on a desktop computer, {COMPARISON_DATE}. With {FEWER_BOTS} bots the gap was smaller."
     )));
@@ -349,15 +367,32 @@ fn site_text_meets_four_and_a_half_and_graphics_meet_three_in_both_themes() {
         for ink in ["art-foam", "art-sun", "art-cloud"] {
             check(ink, "art-depth", 4.5);
         }
-        let ocean = crate::style::CSS
-            .split_once("--ocean: ")
-            .unwrap()
-            .1
-            .split_once(';')
-            .unwrap()
-            .0;
-        assert!((token("art-foam") + 0.05) / (luminance(ocean) + 0.05) >= 4.5);
+        for ground in ["night", "sea", "band"] {
+            assert!((token("art-foam") + 0.05) / (site_ink(ground) + 0.05) >= 4.5);
+        }
     }
+}
+
+fn site_ink(name: &str) -> f64 {
+    let (_, value) = crate::style::CSS.split_once(&format!("--{name}:")).unwrap();
+    luminance(value.split_once(';').unwrap().0)
+}
+
+#[test]
+fn the_site_palette_keeps_text_controls_and_bars_distinct() {
+    let check = |light: &str, dark: &str, minimum: f64| {
+        let contrast = (site_ink(light) + 0.05) / (site_ink(dark) + 0.05);
+        assert!(contrast >= minimum, "{light} on {dark} has contrast {contrast}");
+    };
+    for surface in ["night", "band", "sea", "black", "face"] {
+        check("foam", surface, 4.5);
+        check("muted", surface, 4.5);
+        check("sun", surface, 4.5);
+    }
+    check("sun", "ink", 4.5);
+    check("rim", "face", 3.0);
+    check("border", "sea", 3.0);
+    check("paper", "sea", 3.0);
 }
 
 // Reserved test domains only. The address prefix exercises nested 404 paths.
@@ -388,6 +423,24 @@ fn configure(dir: &Path, content: &str) -> Result<config::Publish> {
 }
 
 #[test]
+fn the_copyable_build_is_the_readme_quickstart() -> Result<()> {
+    let html = page::render(Page::Home, None, None)?;
+    let build = html
+        .split_once("<code id=\"fetch-source\">")
+        .unwrap()
+        .1
+        .split_once("</code>")
+        .unwrap()
+        .0;
+    let readme = fs::read_to_string(root().join("README.md"))?;
+    assert_eq!(build.lines().count(), 5);
+    assert!(readme.contains(&format!("\n{build}\n")));
+    assert!(html.contains("at least 12 characters") && html.contains("http://127.0.0.1:8080/"));
+    assert!(html.contains("127.0.0.1:25565") && html.contains("<code>owner</code>"));
+    Ok(())
+}
+
+#[test]
 fn repository_customizes_both_buttons_footer_and_build_command_independently_of_the_invitation()
 -> Result<()> {
     let tmp = tempdir()?;
@@ -415,7 +468,7 @@ fn repository_customizes_both_buttons_footer_and_build_command_independently_of_
             };
             assert_eq!(home.matches(&format!("href=\"{address}\"")).count(), 3);
             assert!(!actions.contains(address));
-            assert!(home.contains("git clone") && home.contains("cargo xtask dist"));
+            assert!(home.contains("git clone") && home.contains("cargo run --locked -p atoll -- up"));
             assert_eq!(home.matches(address).count(), 4);
             assert!(home.contains("build from source"));
             let press = page::render(Page::Press, Some(&config), None)?;
@@ -493,8 +546,10 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
             "icon.svg",
             "apple-touch-icon.png",
             "favicon.png",
-            "og:image:alt",
-            "twitter:image:alt",
+            "favicon-16.png",
+            "icon-512.png",
+            "og:image:alt\" content=\"Atoll. Make Minecraft networks affordable again.\"",
+            "twitter:image:alt\" content=\"Atoll. Make Minecraft networks affordable again.\"",
             "summary_large_image",
             "https://isles.test/atoll/preview.png",
         ] {

@@ -1,8 +1,10 @@
 # Crate map
 
-Owned by the orchestrator. Agents implement against this map; propose changes in the step report instead of renaming or merging crates on their own.
+Discuss changes to crate boundaries before renaming, merging or adding crates.
 
-Licensing note: Pumpkin is GPL-3.0-only, so every crate that links Pumpkin, and the binaries, are GPL-3.0-only. Crates marked *permissive* must never depend on a GPL crate, so game authors and API clients can use them freely. The final license set is confirmed by the owner in step 100 (see ADR on licensing).
+[ADR-0012](../adr/0012-licensing.md) defines the license column. *GPL* means
+`GPL-3.0-only` and *permissive* means `MIT OR Apache-2.0`. Keep GPL dependencies
+out of the three permissive libraries, including transitive dependencies.
 
 | Crate | Kind | Responsibility | License | Links Pumpkin | Builds for WASM |
 |---|---|---|---|---|---|

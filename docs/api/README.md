@@ -55,13 +55,14 @@ The [host](../../crates/atoll/src/studio.rs) reads `target/studio` from its
 working directory at startup. Rebuild and restart after changes. Pass
 `--studio-dir <directory>` to load a different bundle. With no default bundle
 `atoll api serve` continues to serve the API alone.
-[`atoll up`](../../README.md#run-a-network-in-one-command) requires the Studio
+[`atoll up`](../../README.md#run-from-source) requires the Studio
 bundle and enables authenticated MCP on the same origin. For a self-contained
 executable, build in this order and distribute the resulting `atoll` binary.
 
 ```sh
 cargo xtask studio
-cargo build --locked --release -p atoll --features embed-studio
+cargo xtask games
+cargo build --locked --release -p atoll --features embed-studio,embed-games
 ```
 
 An embedded host serves its compiled assets from any working directory.

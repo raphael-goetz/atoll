@@ -42,7 +42,7 @@ flowchart TB
 3. **Games.** A match owns a roster, timers, a world view and a Wasmtime guest. Multiple matches can share one arena process with separate copy-on-write overlays. The game host checks guest effects and budgets. The node manages the process, while the host manages matches.
 4. **Browser.** `atoll-studio` runs as Dioxus 0.7 WASM with `atoll-ui` components. The browser shares model sampling with the server and renders streamed map tiles in `atoll-mapview` using wgpu on WebGPU or WebGL2.
 
-These boundaries follow [ADR-0001](../adr/0001-rust-workspace.md), [ADR-0002](../adr/0002-pumpkin-integration.md), [ADR-0007](../adr/0007-studio.md) and [ADR-0009](../adr/0009-game-authoring.md). The GPL and permissive dependency boundary applies now. The license proposal in [ADR-0012](../adr/0012-licensing.md) awaits owner confirmation.
+These boundaries follow [ADR-0001](../adr/0001-rust-workspace.md), [ADR-0002](../adr/0002-pumpkin-integration.md), [ADR-0007](../adr/0007-studio.md) and [ADR-0009](../adr/0009-game-authoring.md). [ADR-0012](../adr/0012-licensing.md) explains how the client libraries and guest SDK stay independent of GPL code.
 
 ## Data ownership
 

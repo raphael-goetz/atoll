@@ -78,7 +78,7 @@ pub(crate) fn build(
     mut issues: Vec<String>,
 ) -> Result<Files> {
     let mut files = assets::pictures(root, &mut issues);
-    files.extend(assets::icons()?);
+    files.extend(assets::icons());
     for picture in PICTURES {
         files.insert(picture.file().into(), picture.svg().into_bytes());
     }

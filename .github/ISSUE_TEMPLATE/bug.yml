@@ -1,0 +1,29 @@
+name: Bug report
+description: Something went wrong in Atoll or its documentation.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. For security issues use **Security → Report a vulnerability** on GitHub.
+        Remove player details, addresses, tokens and passwords. Share only the relevant lines of a log.
+  - type: input
+    id: environment
+    attributes:
+      label: What are you running?
+      description: Include the Atoll version or commit and operating system. Add the Minecraft or browser version if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Start with the command, page or guide step you used.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect, and what happened instead?
+      description: Include the exact error message if there was one.
+    validations:
+      required: true
