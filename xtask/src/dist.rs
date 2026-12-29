@@ -103,37 +103,59 @@ fn version_pair(text: &str) -> Result<(u32, u32)> {
 /// The commit the archive is built from.
 struct Source {
     revision: String,
-    dirty: bool,
     date: String,
     timestamp: u64,
 }
 
 impl Source {
     fn detect(root: &Path) -> Result<Self> {
+        // An extracted archive inside another repository must never package
+        // its parent's history or files as Atoll's corresponding source.
+        ensure!(
+            git(root, &["rev-parse", "--show-prefix"])
+                .context("dist needs a clean Git checkout of Atoll at the release revision")?
+                .is_empty(),
+            "dist must run from an Atoll checkout, not a subdirectory of another repository"
+        );
         let revision = git(root, &["rev-parse", "HEAD"])?;
-        let dirty = !git(root, &["status", "--porcelain"])?.is_empty();
-        let date = git(root, &["log", "-1", "--format=%cs", "HEAD"])?;
-        let timestamp = git(root, &["log", "-1", "--format=%ct", "HEAD"])?.parse()?;
+        check_checkout(root, &revision)?;
+        let date = git(root, &["log", "-1", "--format=%cs", &revision])?;
+        let timestamp = git(root, &["log", "-1", "--format=%ct", &revision])?.parse()?;
         ensure!(
             revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit()),
             "unexpected revision {revision}"
         );
         Ok(Self {
             revision,
-            dirty,
             date,
             timestamp,
         })
     }
+}
 
-    /// The value compiled into `atoll --version`.
-    fn label(&self) -> String {
-        if self.dirty {
-            format!("{}-dirty", self.revision)
-        } else {
-            self.revision.clone()
-        }
-    }
+fn check_checkout(root: &Path, revision: &str) -> Result<()> {
+    let status = git(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+    )?;
+    require_clean(revision, &git(root, &["rev-parse", "HEAD"])?, &status)
+}
+
+fn require_clean(revision: &str, head: &str, status: &str) -> Result<()> {
+    ensure!(
+        status.is_empty(),
+        "dist requires a clean Git checkout. Review staged, unstaged and untracked files with git status"
+    );
+    ensure!(
+        revision == head,
+        "the release revision changed during dist. Start again from a clean checkout"
+    );
+    Ok(())
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String> {
@@ -156,6 +178,7 @@ fn output(command: &mut Command) -> Result<String> {
 pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
     // Cargo reports canonical manifest paths. Compare against the same form.
     let root = &fs::canonicalize(root)?;
+    let source = Source::detect(root)?;
     let host = output(Command::new("rustc").arg("-vV").current_dir(root))?
         .lines()
         .find_map(|line| line.strip_prefix("host: "))
@@ -165,10 +188,6 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
     let cross = target != host;
     let rustc = output(Command::new("rustc").arg("-V").current_dir(root))?;
     let version = workspace_version(root)?;
-    let source = Source::detect(root)?;
-    if source.dirty {
-        eprintln!("warning: the working tree has uncommitted changes; the manifest records this");
-    }
     // Fail on inventory problems before the slow build.
     let inventory = Inventory::load(root)?;
 
@@ -265,7 +284,7 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
         "target": target,
         "source": {
             "revision": source.revision,
-            "dirty": source.dirty,
+            "dirty": false,
             "commit_date": source.date,
             "lockfile_sha256": sources.lockfile,
             "archive": format!("atoll-{version}-source.tar.gz"),
@@ -291,6 +310,9 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
         false,
     )?;
 
+    // The builds may have taken minutes. Check again after reading all inputs
+    // and before creating anything in the operator's output directory.
+    check_checkout(root, &source.revision)?;
     let out = options.out.unwrap_or_else(|| root.join("target/dist"));
     fs::create_dir_all(&out)?;
     let stage = tempfile::tempdir_in(&out)?;
@@ -299,7 +321,7 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
     if !cross {
         smoke(&staged, &version, &source)?;
     }
-    let archive = out.join(format!("{name}.tar.gz"));
+    let archive = stage.path().join(format!("{name}.tar.gz"));
     let entries = files.entries(&name);
     let mut bytes = Vec::new();
     tarball::write(&mut bytes, &entries, source.timestamp)?;
@@ -308,7 +330,7 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
     checksum(&archive)?;
 
     // Corresponding source for the GPL binaries: the committed tree.
-    let source_archive = out.join(format!("atoll-{version}-source.tar.gz"));
+    let source_archive = stage.path().join(format!("atoll-{version}-source.tar.gz"));
     let prefix = format!("--prefix=atoll-{version}-source/");
     git(
         root,
@@ -318,15 +340,20 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
             &prefix,
             "-o",
             &source_archive.to_string_lossy(),
-            "HEAD",
+            &source.revision,
         ],
     )?;
     checksum(&source_archive)?;
-    if source.dirty {
-        eprintln!("warning: the source archive holds HEAD without the uncommitted changes");
+    // Finish both archives and their checksums before publishing any file.
+    for path in [&source_archive, &archive] {
+        let dest = out.join(path.file_name().context("missing archive name")?);
+        fs::rename(path, &dest)?;
+        fs::rename(
+            path.with_added_extension("sha256"),
+            dest.with_added_extension("sha256"),
+        )?;
+        println!("Built {}", dest.display());
     }
-    println!("Built {}", archive.display());
-    println!("Built {}", source_archive.display());
     Ok(())
 }
 
@@ -385,7 +412,7 @@ fn build(
     let result = Command::new(env!("CARGO"))
         .args(&args)
         .arg("--message-format=json-render-diagnostics")
-        .env("ATOLL_BUILD_REVISION", source.label())
+        .env("ATOLL_BUILD_REVISION", &source.revision)
         .env("ATOLL_BUILD_DATE", &source.date)
         .current_dir(root)
         .stderr(Stdio::inherit())
@@ -495,7 +522,7 @@ fn smoke(dir: &Path, version: &str, source: &Source) -> Result<()> {
         );
         if binary == "atoll" {
             ensure!(
-                text.contains(&source.label()) && text.contains("studio    embedded"),
+                text.contains(&source.revision) && text.contains("studio    embedded"),
                 "atoll --version lacks the build metadata: {text}"
             );
         }
@@ -842,11 +869,6 @@ struct SourceDoc<'a> {
 
 impl SourceDoc<'_> {
     fn render(&self) -> String {
-        let state = if self.source.dirty {
-            "built from a working tree with uncommitted changes"
-        } else {
-            "clean checkout"
-        };
         format!(
             "# Corresponding source\n\n\
              The binaries in this archive are licensed under GPL-3.0-only. `COPYING` holds \
@@ -856,7 +878,7 @@ impl SourceDoc<'_> {
              | Field | Value |\n|---|---|\n\
              | Version | {version} |\n\
              | Target | {target} |\n\
-             | Revision | `{revision}` ({state}) |\n\
+             | Revision | `{revision}` (clean checkout) |\n\
              | Commit date | {date} |\n\
              | Source archive | `atoll-{version}-source.tar.gz`, published with this archive |\n\
              | Cargo.lock SHA-256 | `{lockfile}` |\n\
@@ -870,8 +892,9 @@ impl SourceDoc<'_> {
              cargo xtask games\n\
              ATOLL_BUILD_REVISION={revision} ATOLL_BUILD_DATE={date} {command}\n\
              ```\n\n\
-             To recreate the archives too, run `cargo xtask dist` in a clean Git checkout \
-             of the same revision. It uses Git to package the source.\n\n\
+             These steps work without Git. To recreate the archives too, run \
+             `cargo xtask dist` in a clean Git checkout of exactly `{revision}`. \
+             The extracted source archive has no Git history.\n\n\
              `Cargo.lock` pins every dependency. `manifest.json` lists each crate with its \
              version, registry checksum and license. `cargo vendor` fetches their sources. \
              Pumpkin's build reads the vanilla server data for the pinned Minecraft release. \
@@ -914,10 +937,18 @@ mod tests {
     }
 
     #[test]
+    fn release_requires_a_clean_unchanged_checkout() {
+        assert!(require_clean("a", "a", "").is_ok());
+        for status in [" M Cargo.toml", "M  Cargo.toml", "?? new.rs", "D  file"] {
+            assert!(require_clean("a", "a", status).is_err());
+        }
+        assert!(require_clean("a", "b", "").is_err());
+    }
+
+    #[test]
     fn pre_release_source_doc_names_the_licenses_and_rebuilds_without_git() {
         let source = Source {
             revision: "0".repeat(40),
-            dirty: false,
             date: "2026-01-01".to_owned(),
             timestamp: 0,
         };
@@ -934,6 +965,10 @@ mod tests {
         assert!(doc.contains("MIT OR Apache-2.0"));
         assert!(doc.contains("cargo xtask studio\ncargo xtask games\nATOLL_BUILD_REVISION="));
         assert!(doc.contains("ATOLL_BUILD_DATE=2026-01-01 cargo build"));
+        assert!(doc.contains(&format!(
+            "clean Git checkout of exactly `{}`",
+            source.revision
+        )));
         assert!(!doc.to_lowercase().contains("provisional"));
     }
 
