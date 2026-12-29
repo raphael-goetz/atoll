@@ -71,7 +71,7 @@ impl Arena {
                     continue;
                 }
                 "update" => {
-                    self.update = UPDATE;
+                    self.update = if input.calm { UPDATE / 2 } else { UPDATE };
                     if !input.calm {
                         out.sound(Sound::Chime);
                     }

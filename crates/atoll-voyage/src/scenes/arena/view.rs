@@ -50,8 +50,12 @@ impl View {
             0.0
         };
         let pan = ease::lerp(focus, (half + 71) as f32, exit).round() as i32;
-        let top = if narrow { h * 44 / 100 } else { h * 29 / 100 };
         let floor = if narrow { h * 68 / 100 } else { h * 62 / 100 };
+        let top = if narrow {
+            (h * 44 / 100).min(floor - 105)
+        } else {
+            (h * 29 / 100).min(floor - 82)
+        };
         let shift = (h as f32 * exit * 0.17 - entry * (floor + 17) as f32).round() as i32;
         Self {
             mid,
@@ -79,8 +83,8 @@ impl Arena {
         let v = View::new(f.w(), f.h(), input, self.follow);
         self.sky(f, &v);
         grounds::stage(f, &v, self);
-        players::draw(f, &v, self);
         signage::score(f, &v, self);
+        players::draw(f, &v, self);
         if v.exit > 0.0 {
             let y = v.floor - 58 - (v.exit * 80.0) as i32;
             let x = v.x(EDGE) + (v.exit * (if v.narrow { 133.0 } else { 191.0 })) as i32;

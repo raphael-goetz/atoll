@@ -120,6 +120,10 @@ impl Match {
         self.winner = winner;
         self.stop = CELEBRATE;
         if let Some(id) = winner {
+            if self.game == Game::Parkour {
+                self.bots[id].x = 126.;
+                self.bots[id].y = COURSE[COURSE.len() - 1].height;
+            }
             self.award(id, Prize::Round);
         }
     }
