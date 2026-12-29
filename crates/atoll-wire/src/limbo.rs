@@ -188,7 +188,7 @@ pub fn suggestion(text: &str, action: &str, command: &str) -> Result<Vec<u8>, Wi
     ))
 }
 
-/// A piece of a [`line`].
+/// A piece of a [`line()`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Piece {
     /// Plain text.
