@@ -97,6 +97,11 @@ pub(super) fn waiting(person: &Account, now: Timestamp) -> Option<(String, bool)
 }
 
 fn refusal(error: &ApiError, name: &str, back: bool) -> String {
+    if error.details["reason"] == "first_owner" {
+        return format!(
+            "{name} is the first owner, so nobody can give {name} a new password here. Stop Atoll on the computer that runs it, and run “atoll auth reset-password” there."
+        );
+    }
     match error.code {
         ErrorCode::Forbidden => format!(
             "You can’t do this, because {name} has rights that you don’t have yourself. Ask an owner."

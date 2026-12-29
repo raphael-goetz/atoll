@@ -14,7 +14,7 @@ use atoll_store::{
 use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, Timestamp};
 use serde_json::{Value, json};
 
-use super::{ACCOUNTS, HANDLES, PASSWORDS, PreparedPassword, account, may_delegate};
+use super::{ACCOUNTS, HANDLES, OWNER, PASSWORDS, PreparedPassword, account, may_delegate};
 use crate::{
     Account, AccountState, Authenticator, Role, Scope, Service, conflict, credentials, forbidden,
     global_staff, invalid, password, preview, record_exchange, roles,
@@ -264,6 +264,17 @@ fn may_replace(
         return Err(
             forbidden().with_guidance("Change your own password with account.password.change.")
         );
+    }
+    // As for disabling and erasing: nobody takes the network from its owner.
+    if state
+        .get(OWNER, &())?
+        .is_some_and(|id| id.value == target.id)
+    {
+        let mut refused = forbidden().with_guidance(
+            "The first owner chooses a new password on the computer that runs Atoll, with atoll auth reset-password.",
+        );
+        refused.details["reason"] = "first_owner".into();
+        return Err(refused);
     }
     for assignment in &target.assignments {
         let scope = assignment.scope.as_ref();

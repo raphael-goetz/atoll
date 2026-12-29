@@ -272,6 +272,21 @@ async fn nobody_hands_out_a_password_for_rights_they_do_not_hold() {
     f.change(&admin, name, input(viewer)).await.unwrap();
     f.change(&f.owner, name, input(admin_id)).await.unwrap();
 
+    // A second owner holds the same rights as the first one, who still can't
+    // lose the network to them. The other way round is fine.
+    let (partner_id, password) = f.account("partner").await;
+    assign(&f, partner_id, "owner").await;
+    let partner = staff(&f.auth, "partner", &password, None);
+    let error = f.change(&partner, name, input(owner)).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
+    assert!(
+        error
+            .guidance()
+            .unwrap()
+            .contains("atoll auth reset-password")
+    );
+    f.change(&f.owner, name, input(partner_id)).await.unwrap();
+
     // The person gets more rights while the review is open.
     let (rising, _) = f.account("rising").await;
     let (second, password) = f.account("second").await;
