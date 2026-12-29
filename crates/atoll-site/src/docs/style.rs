@@ -24,6 +24,17 @@ pub(crate) const EVENING_CSS: &str = r#"
 "#;
 
 pub(super) const CSS: &str = r#"
+/* The masthead, reading columns and footer share one outer edge. */
+.site { --guide-width:min(1280px,100% - 64px) }
+.site :is(.wide,.ui-section-container,.doc-layout) { inline-size:var(--guide-width) }
+@media (1024px <= width < 1280px) {
+  .site:has(.doc-layout) { --guide-width:min(1024px,100% - 64px) }
+}
+@media (width < 1024px) {
+  .site { --guide-width:calc(100% - 48px) }
+  .site:has(.doc-layout) { --guide-width:min(720px,100% - 48px) }
+}
+
 /* Guide front page */
 .site .brand img { width:152px; height:32px }
 @media (width <= 30rem) {
@@ -49,8 +60,8 @@ pub(super) const CSS: &str = r#"
 .dev-links a,.improve { gap:8px; min-height:44px }
 
 /* Navigation and outline */
-.doc-layout { display:grid; align-items:start; width:min(1320px,100% - 64px); margin-inline:auto;
-  grid-template-columns:264px minmax(0,720px) 208px; justify-content:center; gap:clamp(36px,4.5vw,64px);
+.doc-layout { display:grid; align-items:start; margin-inline:auto;
+  grid-template-columns:264px minmax(0,720px) 208px; gap:44px;
   padding-block:48px var(--section-space) }
 .doc-side,.doc-toc { position:sticky; top:96px; max-height:calc(100dvh - 120px); scrollbar-width:thin }
 .doc-side { display:flex; flex-direction:column; gap:24px; z-index:2 }
@@ -71,11 +82,11 @@ pub(super) const CSS: &str = r#"
   }
 }
 @media (width < 1280px) {
-  .doc-layout { grid-template-columns:264px minmax(0,720px); max-width:1040px; gap:40px }
+  .doc-layout { grid-template-columns:264px minmax(0,720px); gap:40px }
   .doc-toc { display:none }
 }
 @media (width < 1024px) {
-  .doc-layout { grid-template-columns:minmax(0,720px); padding-top:16px; gap:36px; width:calc(100% - 48px) }
+  .doc-layout { grid-template-columns:minmax(0,720px); padding-top:16px; gap:36px }
   .doc-side { position:static; gap:12px; max-height:none }
   .doc-menu { max-height:64dvh }
   .doc-menu summary { position:sticky; top:0; z-index:1 }
