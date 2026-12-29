@@ -53,7 +53,6 @@ pub(crate) enum Scope {
 }
 
 impl Inventory {
-    #[cfg(test)]
     pub(crate) fn load(root: &Path) -> Result<Self> {
         let path = root.join("packaging/assets.toml");
         let text = std::fs::read_to_string(&path).context("reading packaging/assets.toml")?;
@@ -61,16 +60,38 @@ impl Inventory {
     }
 
     pub(crate) fn parse(text: &str) -> Result<Self> {
-        let inventory: Self = toml::from_str(text).context("parsing packaging/assets.toml")?;
-        for notice in &inventory.notice {
-            if !notice.approved {
-                bail!(
-                    "notice {} is not approved; its material cannot be released",
-                    notice.id
-                );
-            }
+        toml::from_str(text).context("parsing packaging/assets.toml")
+    }
+
+    /// Keep all notices in both packages. Only publication needs clearance.
+    pub(crate) fn distribution_warning(&self, release: bool) -> Result<Option<String>> {
+        let open = self
+            .notice
+            .iter()
+            .filter(|notice| !notice.approved)
+            .map(|notice| notice.id.as_str())
+            .chain(
+                self.asset
+                    .iter()
+                    .filter(|asset| !asset.approved)
+                    .map(|asset| asset.id.as_str()),
+            )
+            .collect::<Vec<_>>()
+            .join(", ");
+        if release {
+            ensure!(
+                open.is_empty(),
+                "Cannot publish while rights reviews are open: {open}"
+            );
+            return Ok(None);
         }
-        Ok(inventory)
+        let mut line = String::from(
+            "This archive contains Minecraft data outside Atoll's license. Use it only on your own computer. Do not pass it on.",
+        );
+        if !open.is_empty() {
+            line.push_str(&format!(" Open reviews: {open}."));
+        }
+        Ok(Some(line))
     }
 
     /// Every publication rule, recorded in the manifest.
@@ -116,6 +137,13 @@ impl Inventory {
         Ok(count)
     }
 
+    pub(crate) fn entry(&self, scope: Scope, file: &str) -> Option<&Asset> {
+        self.asset
+            .iter()
+            .filter(|asset| asset.scope == scope)
+            .find(|asset| asset.patterns.iter().any(|p| matches(p, file)))
+    }
+
     /// Return the approved entry for each file, or a blocking diagnostic that
     /// names every unlisted or unapproved file.
     pub(crate) fn admit<'a>(
@@ -126,11 +154,7 @@ impl Inventory {
         let mut admitted = Vec::new();
         let mut blocked = Vec::new();
         for file in files {
-            let rule = self
-                .asset
-                .iter()
-                .filter(|asset| asset.scope == scope)
-                .find(|asset| asset.patterns.iter().any(|p| matches(p, file)));
+            let rule = self.entry(scope, file);
             match rule {
                 Some(asset) if asset.approved => admitted.push((file, asset)),
                 Some(asset) => blocked.push(format!("{file} (entry {} is not approved)", asset.id)),
@@ -264,7 +288,18 @@ mod tests {
             redistribution = "unknown"
             approved = false
         "#;
-        assert!(Inventory::parse(unapproved_notice).is_err());
+        let inventory = Inventory::parse(unapproved_notice)?;
+        let warning = inventory
+            .distribution_warning(false)?
+            .context("missing warning")?;
+        assert_eq!(warning.lines().count(), 1);
+        for required in ["Minecraft", "own computer", "Do not pass it on", "weights"] {
+            assert!(warning.contains(required));
+        }
+        assert!(inventory.distribution_warning(true).is_err());
+        let cleared = Inventory::parse(&unapproved_notice.replace("false", "true"))?;
+        assert!(cleared.distribution_warning(true)?.is_none());
+        assert!(cleared.distribution_warning(false)?.is_some());
         Ok(())
     }
 
