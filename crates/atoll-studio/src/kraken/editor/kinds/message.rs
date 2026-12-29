@@ -123,6 +123,10 @@ fn insert(
                 " "
             };
             *source = json!(format!("{before}{space}{tag}"));
+        } else {
+            // A declared value can be missing in several translations while
+            // the author rewrites them. Check the other lines at save time.
+            return Some(());
         }
         let template = Template::parse(source.as_str()?).ok()?;
         template
@@ -346,6 +350,22 @@ fn Message(page: Page) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_value_can_be_put_back_one_language_at_a_time() {
+        let mut start = super::super::start("atoll.message", "Hello").unwrap();
+        start["text"] = super::super::text("Hello ");
+        start["placeholders"] = json!({"player":"text"});
+        start["text"]["translations"]["de"] = json!("Hallo ");
+        let first = insert(&start, "de", None, "player", Binding::Text).unwrap();
+        assert_eq!(first["text"]["translations"]["de"], "Hallo <player>");
+        assert_eq!(first["text"]["translations"]["en"], "Hello ");
+        assert!(check(&Definition::default(), &first).contains_key("/text/translations/en"));
+        let fixed = insert(&first, "en", None, "player", Binding::Text).unwrap();
+        assert_eq!(fixed["text"]["packaged"], "Hello <player>");
+        assert!(check(&Definition::default(), &fixed).is_empty());
+    }
+
     #[test]
     fn one_insert_updates_the_signature_and_preserves_a_distinct_default() {
         let mut start = super::super::start("atoll.message", "Hello").unwrap();
