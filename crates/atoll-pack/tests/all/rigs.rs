@@ -313,6 +313,32 @@ fn reservations_survive_reordering_removal_replacement_and_restoration() {
 }
 
 #[test]
+fn registered_texture_matches_the_furniture_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = BlobStore::open(dir.path()).unwrap();
+    let pipeline = AssetPipeline::new(&store);
+    for link in ["textures/wood.png", "./textures/wood.png"] {
+        let mut source = project();
+        source["textures"][0]["name"] = json!("label.png");
+        source["textures"][0]["relative_path"] = json!(link);
+        source["textures"][0]["path"] = json!("other/label.png");
+        let bytes = serde_json::to_vec(&source).unwrap();
+        let asset = pipeline
+            .ingest(&bytes, DeclaredKind::Blockbench, &Limits::default())
+            .unwrap();
+        let atoll_pack::assets::AssetMetadata::Model(meta) = asset.metadata else {
+            panic!("expected model metadata");
+        };
+        assert_eq!(meta.textures, ["textures/wood.png"]);
+        let (mut set, blobs) = fixture(&source);
+        set.entries.remove(0);
+        let pack = compile(&set, &blobs, CompileOptions::new(TARGETS[0])).unwrap();
+        let key: Key = format!("demo:{}", meta.textures[0]).parse().unwrap();
+        assert!(pack.used.contains(&key));
+    }
+}
+
+#[test]
 fn missing_external_texture_fails_at_the_source_slot_unless_explicitly_bound() {
     let (mut set, blobs) = fixture(&project());
     set.assets
