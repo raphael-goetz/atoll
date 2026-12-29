@@ -6,6 +6,8 @@ use atoll_types::Scope;
 use super::{content::select, *};
 use crate::library::{Source, send};
 
+mod grid;
+
 /// The control for a place of the document.
 fn at(path: &str) -> String {
     use std::fmt::Write;

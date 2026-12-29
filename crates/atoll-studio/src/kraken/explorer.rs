@@ -32,24 +32,26 @@ pub(super) use create::Start;
 pub(super) use options::Types;
 
 #[component]
-pub(super) fn SoundSources(id: String) -> Element {
+pub(super) fn Sources(id: String, family: String, heading: Option<String>) -> Element {
     let cms = use_context::<Cms>();
-    let mut sources = use_resource(move || {
-        let id = id.clone();
-        async move { catalog::sound_sources(cms, &id).await }
-    });
+    let mut sources = use_resource(use_reactive!(|id, family| async move {
+        if id.is_empty() {
+            return Ok(Vec::new());
+        }
+        catalog::sources(cms, &id, &family).await
+    }));
     match sources.read().as_ref() {
         Some(Ok(rows)) if !rows.is_empty() => rsx! {
             section { class:"ce-section k-stack",
-                h3 { "Where it plays" }
+                if let Some(title) = heading { h3 { "{title}" } }
                 for (name,view) in rows {
                     Link { class:"k-type-line", to:view.route(Some(cms.network),cms.env), "{name}" }
                 }
             }
         },
-        Some(Err(error)) => rsx! {
-            p { role:"alert", "{error.message}" }
-            Button { label:"Try loading locations again", on_press:move |_|sources.restart() }
+        Some(Err(_)) => rsx! {
+            p { role:"alert", "Couldn’t load the links to this content." }
+            Button { label:"Try again", on_press:move |_|sources.restart() }
         },
         _ => rsx! {},
     }

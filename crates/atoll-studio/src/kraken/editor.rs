@@ -207,6 +207,10 @@ async fn load(
     if !history {
         let id = schema["id"].as_str().unwrap_or_default();
         families.extend(references::families(id).into_iter().map(str::to_owned));
+        if id == "atoll.menu" {
+            // These links point back to the menu. The figure owns the action.
+            families.extend(["atoll.npc".to_owned(), "atoll.hologram".to_owned()]);
+        }
     }
     let families = families.into_iter().collect::<Vec<_>>();
     let found = futures_util::future::try_join_all(
@@ -585,17 +589,24 @@ impl Editing {
             };
             made.fill(payload);
             self.body.write().settle(&made);
-            match &made {
+            let target = match &made {
                 settle::Made::Route {
                     group,
                     network,
                     route,
-                } => self.atlas.learn(network, route, group),
-                settle::Made::Entry { family, name, id } => {
-                    let mut definition = (**self.definition.peek()).clone();
-                    definition.learn(family, id, name);
-                    self.definition.set(Rc::new(definition));
+                } => {
+                    self.atlas.learn(network, route, group);
+                    // The first route may have created the network settings.
+                    // Validate the next edit against them without a reload.
+                    Some((references::SETTINGS, network, "Network settings"))
                 }
+                settle::Made::Entry { wish, id } => {
+                    settle::wished_entry(wish).map(|(family, name)| (family, id, name))
+                }
+            };
+            if let Some((family, id, name)) = target {
+                let mut definition = self.definition.write();
+                Rc::make_mut(&mut definition).learn(family, id, name);
             }
         }
     }
@@ -1482,7 +1493,7 @@ fn Editor(doc: Document, history: bool) -> Element {
                 } else {
                     div { class:"ce-editor",
                         if family == "atoll.sound" && !new {
-                            super::explorer::SoundSources { id:id.clone() }
+                            super::explorer::Sources { id:id.clone(), family:family.clone(), heading:"Where it plays" }
                         }
                         if family == "atoll.kit" && !new {
                             {kit_contents(cms,&form,&saved.draft)}

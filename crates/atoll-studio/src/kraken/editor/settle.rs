@@ -12,6 +12,21 @@ use crate::kraken::Cms;
 
 const SERVER: &str = "server:";
 const NEW: &str = "new:";
+// The control character keeps this internal marker out of player text.
+const ICON: &str = "\u{1f}icon:";
+
+pub(super) fn icon(material: &str, name: &str) -> String {
+    format!("{ICON}{material}:{name}")
+}
+
+fn icon_parts(value: &str) -> Option<(&str, &str)> {
+    let (material, name) = value.strip_prefix(ICON)?.split_once(':')?;
+    matches!(
+        material,
+        "compass" | "lantern" | "leather_boots" | "red_banner" | "slime_ball" | "paper"
+    )
+    .then_some((material, name))
+}
 
 /// The two fields of an action that lead to a server or a game.
 pub(super) fn server(group: &str) -> [(&'static str, Value); 2] {
@@ -29,6 +44,9 @@ pub(in crate::kraken) fn new_entry(family: &str, name: &str) -> String {
 }
 
 pub(super) fn wished_entry(value: &str) -> Option<(&str, &str)> {
+    if let Some((_, name)) = icon_parts(value) {
+        return Some(("atoll.item", name));
+    }
     let wish = value.strip_prefix(NEW)?.split_once(':')?;
     // Somebody can write "new: this" in a text.
     wish.0.starts_with("atoll.").then_some(wish)
@@ -37,16 +55,18 @@ pub(super) fn wished_entry(value: &str) -> Option<(&str, &str)> {
 #[derive(Clone, Debug, PartialEq)]
 enum Wish {
     Server(String),
-    Entry { family: String, name: String },
+    Entry(String),
 }
 
 fn find(value: &Value) -> Option<Wish> {
     match value {
-        Value::String(s) => wished_entry(s).map(|(family, name)| Wish::Entry {
-            family: family.into(),
-            name: name.into(),
-        }),
+        Value::String(s) => wished_entry(s).map(|_| Wish::Entry(s.clone())),
         Value::Array(rows) => rows.iter().find_map(find),
+        Value::Object(fields)
+            if fields.contains_key("packaged") && fields.contains_key("translations") =>
+        {
+            None
+        }
         Value::Object(fields) => wished_server(&value["network"])
             .filter(|_| fields.contains_key("route"))
             .map(|group| Wish::Server(group.into()))
@@ -69,8 +89,7 @@ pub(super) enum Made {
         route: String,
     },
     Entry {
-        family: String,
-        name: String,
+        wish: String,
         id: String,
     },
 }
@@ -80,14 +99,17 @@ impl Made {
     pub(super) fn fill(&self, value: &mut Value) {
         match value {
             Value::String(s) => {
-                if let Self::Entry { family, name, id } = self
-                    && wished_entry(s) == Some((family.as_str(), name.as_str()))
+                if let Self::Entry { wish, id } = self
+                    && s == wish
                 {
                     id.clone_into(s);
                 }
             }
             Value::Array(rows) => rows.iter_mut().for_each(|row| self.fill(row)),
             Value::Object(fields) => {
+                if fields.contains_key("packaged") && fields.contains_key("translations") {
+                    return;
+                }
                 if let Self::Route {
                     group,
                     network,
@@ -115,7 +137,7 @@ pub(super) async fn next(
     match find(payload) {
         None => Ok(None),
         Some(Wish::Server(group)) => route(cms, record, group).await.map(Some),
-        Some(Wish::Entry { family, name }) => entry(cms, record, family, name).await.map(Some),
+        Some(Wish::Entry(wish)) => entry(cms, record, wish).await.map(Some),
     }
 }
 
@@ -253,7 +275,7 @@ async fn route(cms: Cms, record: &mut Record, group: String) -> Result<Made, Api
         cms,
         record,
         SETTINGS,
-        "network",
+        Name::Plain("network"),
         json!({"routes":{(route.clone()):group}}),
     )
     .await?;
@@ -264,31 +286,106 @@ async fn route(cms: Cms, record: &mut Record, group: String) -> Result<Made, Api
     })
 }
 
-async fn entry(
-    cms: Cms,
-    record: &mut Record,
-    family: String,
-    name: String,
-) -> Result<Made, ApiError> {
-    let payload = kinds::start(&family, &name)
+async fn entry(cms: Cms, record: &mut Record, wish: String) -> Result<Made, ApiError> {
+    let (family, name) = wished_entry(&wish)
+        .ok_or_else(|| ApiError::new(ErrorCode::InvalidInput, "Choose an item again."))?;
+    let mut payload = kinds::start(family, name)
         .ok_or_else(|| ApiError::new(ErrorCode::InvalidInput, "Make this in Content first."))?;
-    let id = Box::pin(async {
-        // A new menu wishes for its first item.
-        let mut payload = payload;
+    let name = if let Some((material, _)) = icon_parts(&wish) {
+        payload["material"] = json!(format!("minecraft:{material}"));
+        Name::Icon(name)
+    } else {
+        Name::Plain(name)
+    };
+    // An item's display name is literal, even if it looks like a wish.
+    if family != "atoll.item" {
         while let Some(made) = Box::pin(next(cms, record, &payload)).await? {
             made.fill(&mut payload);
         }
-        add(cms, record, &family, &name, payload).await
+    }
+    let id = add(cms, record, family, name, payload).await?;
+    Ok(Made::Entry { wish, id })
+}
+
+#[derive(Clone, Copy)]
+enum Name<'a> {
+    Plain(&'a str),
+    Icon(&'a str),
+}
+
+impl Name<'_> {
+    fn key(self, parent: &str) -> String {
+        match self {
+            Self::Plain(name) => super::entry_key(name),
+            Self::Icon(name) => {
+                // A compass for a second menu must never open the first.
+                let key = super::entry_key(name);
+                let leaf = key.split_once(':').map_or(key.as_str(), |(_, leaf)| leaf);
+                let scoped = format!("{parent}/icons/{leaf}");
+                if scoped.len() <= 250 {
+                    scoped
+                } else {
+                    format!(
+                        "studio:icon_{}",
+                        &blake3::hash(scoped.as_bytes()).to_hex()[..24]
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn pending_icon<'a>(changes: &'a [Value], key: &str, version: u64) -> Option<&'a str> {
+    changes.iter().find_map(|row| {
+        let after = &row["after"];
+        if row["before"].is_null()
+            && after["key"] == key
+            && after["schema"] == "atoll.item"
+            && after["schema_version"] == version
+            && after["tombstone"] == false
+        {
+            row["id"].as_str()
+        } else {
+            None
+        }
     })
-    .await?;
-    Ok(Made::Entry { family, name, id })
+}
+
+fn same_icon(saved: &Value, key: &str, payload: &Value) -> bool {
+    saved["key"] == key && saved["parent"].is_null() && &saved["payload"] == payload
+}
+
+/// A lost response or a reload can leave a completed child in this draft.
+/// Only recover a new icon whose full payload still matches. Never reuse
+/// a published item or silently replace someone's edits.
+async fn recover_icon(
+    cms: Cms,
+    record: &mut Record,
+    key: &str,
+    version: u64,
+    payload: &Value,
+) -> Result<Option<String>, ApiError> {
+    let changes = cms
+        .pages("draft.diff", json!({"draft_id":record.draft}))
+        .await?;
+    let Some(id) = pending_icon(&changes, key, version) else {
+        return Ok(None);
+    };
+    let saved = cms
+        .read("draft.entry", json!({"draft_id":record.draft,"id":id}))
+        .await?;
+    if same_icon(&saved, key, payload) {
+        record.changes = changes.len();
+        return Ok(Some(id.to_owned()));
+    }
+    Ok(None)
 }
 
 async fn add(
     cms: Cms,
     record: &mut Record,
     family: &str,
-    name: &str,
+    name: Name<'_>,
     payload: Value,
 ) -> Result<String, ApiError> {
     let version = cms
@@ -299,9 +396,9 @@ async fn add(
         .filter_map(|row| row["version"].as_u64())
         .max()
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "This type is not installed."))?;
-    let base = super::entry_key(name);
-    let mut key = base.clone();
-    for number in 2..32 {
+    // The parent has not been added yet. Never let a first item with the
+    // same name claim the key the New dialog reserved for its menu or kit.
+    for key in candidate_keys(name, &record.key) {
         let result = cms
             .write(
                 "draft.add",
@@ -318,7 +415,11 @@ async fn add(
                 if error.code == ErrorCode::Conflict
                     && error.message.to_lowercase().contains("key") =>
             {
-                key = format!("{base}_{number}");
+                if matches!(name, Name::Icon(_))
+                    && let Some(id) = recover_icon(cms, record, &key, version, &payload).await?
+                {
+                    return Ok(id);
+                }
             }
             Err(error) => return Err(error),
         }
@@ -329,9 +430,59 @@ async fn add(
     ))
 }
 
+fn candidate_keys(name: Name<'_>, reserved: &str) -> impl Iterator<Item = String> + use<> {
+    let base = name.key(reserved);
+    let reserved = reserved.to_owned();
+    (1..=31)
+        .map(move |n| {
+            if n == 1 {
+                base.clone()
+            } else {
+                format!("{base}_{n}")
+            }
+        })
+        .filter(move |key| key != &reserved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_item_cannot_take_the_key_of_its_menu_or_kit() {
+        let keys = candidate_keys(Name::Plain("Games"), "studio:games")
+            .take(2)
+            .collect::<Vec<_>>();
+        assert_eq!(keys, ["studio:games_2", "studio:games_3"]);
+        let keys = candidate_keys(Name::Plain("Games"), "studio:games_2")
+            .take(2)
+            .collect::<Vec<_>>();
+        assert_eq!(keys, ["studio:games", "studio:games_3"]);
+    }
+
+    #[test]
+    fn retry_recognises_only_a_new_icon_of_this_menu_and_version() {
+        let compass = Name::Icon("Game compass");
+        let key = compass.key("studio:games");
+        assert_eq!(key, "studio:games/icons/game_compass");
+        assert_ne!(key, compass.key("studio:more_games"));
+        let mut changes = [json!({"id":"compass","before":null,"after":{
+            "key":key,"schema":"atoll.item","schema_version":1,"tombstone":false
+        }})];
+        assert_eq!(pending_icon(&changes, &key, 1), Some("compass"));
+        assert_eq!(pending_icon(&changes, &key, 2), None);
+        assert_eq!(
+            pending_icon(&changes, "studio:more_games/icons/game_compass", 1),
+            None
+        );
+        changes[0]["before"] = json!({"revision":1});
+        assert_eq!(pending_icon(&changes, &key, 1), None);
+        let payload = json!({"material":"minecraft:compass"});
+        let mut saved = json!({"key":key,"parent":null,"payload":payload});
+        assert!(same_icon(&saved, &key, &payload));
+        saved["payload"]["material"] = json!("minecraft:clock");
+        assert!(!same_icon(&saved, &key, &payload));
+    }
 
     #[test]
     fn a_wish_becomes_the_real_thing_everywhere_and_nothing_else_changes() {
@@ -360,20 +511,44 @@ mod tests {
             payload["destination"],
             json!({"network":"cnt_1","route":"lobby"})
         );
-        let wish = Wish::Entry {
-            family: "atoll.item".into(),
-            name: "Coin: gold".into(),
-        };
+        let wish = Wish::Entry(new_entry("atoll.item", "Coin: gold"));
         assert_eq!(find(&payload), Some(wish));
         Made::Entry {
-            family: "atoll.item".into(),
-            name: "Coin: gold".into(),
+            wish: new_entry("atoll.item", "Coin: gold"),
             id: "cnt_2".into(),
         }
         .fill(&mut payload);
         assert_eq!(payload["slots"][0]["item"], "cnt_2");
         assert_eq!(payload["lines"][0]["packaged"], "new: things");
         assert_eq!(find(&payload), None);
+    }
+
+    #[test]
+    fn a_game_name_that_looks_like_a_reference_stays_literal() {
+        let wish = new_entry("atoll.item", "Sky");
+        let mut label = kinds::text(&wish);
+        assert_eq!(find(&label), None);
+        Made::Entry {
+            wish: wish.clone(),
+            id: "made".into(),
+        }
+        .fill(&mut label);
+        assert_eq!(label, kinds::text(&wish));
+    }
+
+    #[test]
+    fn a_compass_and_a_game_with_the_same_name_keep_their_own_items() {
+        let compass = icon("compass", "Sky: high");
+        let game = icon("leather_boots", "Sky: high");
+        assert_eq!(wished_entry(&game), Some(("atoll.item", "Sky: high")));
+        let mut value = json!([compass, game, "icon:compass:Sky: high"]);
+        Made::Entry {
+            wish: compass,
+            id: "opener".into(),
+        }
+        .fill(&mut value);
+        assert_eq!(value, json!(["opener", game, "icon:compass:Sky: high"]));
+        assert_eq!(find(&value), Some(Wish::Entry(game)));
     }
 
     #[test]

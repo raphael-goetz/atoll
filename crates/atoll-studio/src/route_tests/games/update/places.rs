@@ -83,3 +83,139 @@ async fn the_rules_in_content_open_the_rules_of_the_game() {
     })
     .await;
 }
+
+/// Four presses to install the remaining types, seven and a name to publish.
+/// The game keys below are fixture inputs, never form inputs.
+#[tokio::test]
+async fn from_two_open_games_to_a_published_lobby_compass() {
+    let stage = Stage::open().await;
+    let owner = &stage.owner;
+    let read = async |operation: &str, input: Value| {
+        owner.read::<Value>(operation, &input).await.unwrap().output
+    };
+    let hill = json!({"key":"hill"});
+    change(
+        owner,
+        "game.scaffold",
+        json!({"template":"capture","key":"hill","name":"Hill"}),
+    )
+    .await;
+    change(owner, "game.test", hill.clone()).await;
+    timeout(Duration::from_secs(60), async {
+        while read("game.get", hill.clone()).await["releasable"] != true {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    change(owner, "game.publish", hill.clone()).await;
+    change(owner, "game.launch", json!({"key":"hill","replicas":0})).await;
+    let hill = read("game.get", hill).await;
+    let sky = stage.game().await;
+
+    // Games install their own types and pack types. Use the same path a
+    // person takes to add menus on this otherwise empty network.
+    let library = Route::kraken(Some(stage.network));
+    let path = library.to_string();
+    let mut setup = visit(&stage, &path, "the content tools", |html| {
+        html.contains("kr-tools-trigger")
+    })
+    .await;
+    interact(&mut setup, "kr-tools-trigger", None);
+    interact(&mut setup, "kr-tools-menu-item-2", None);
+    reach(&mut setup, "the missing built-in types", |html| {
+        html.contains("Own types") && ready(html, "kr-install")
+    })
+    .await;
+    interact(&mut setup, "kr-install", None);
+    let installed = reach(&mut setup, "menu type installed", |html| {
+        html.contains("Built-in types installed.") && !html.contains("kr-install")
+    })
+    .await;
+    assert!(installed.contains(&href(&library)));
+    drop(setup);
+    let mut dom = visit(&stage, &path, "Content", |html| html.contains("kr-new")).await;
+    interact(&mut dom, "kr-new", None);
+    interact(&mut dom, "kr-kind-menu", None);
+    interact(&mut dom, "kr-new-name", Some("Pick a game"));
+    reach(&mut dom, "the open games option", |html| {
+        html.contains("Your open games")
+    })
+    .await;
+    crate::route_tests::content::select(&mut dom, "kr-new-kind-option-games", "games");
+    assert!(!dioxus::ssr::render(&dom).contains("First item in it"));
+    interact(&mut dom, "kr-start", None);
+    reach(
+        &mut dom,
+        "the menu, items and routes saved together",
+        |html| {
+            html.contains("kr-cell-12")
+                && html.contains(">Saved<")
+                && html.contains("Publish 5 changes")
+        },
+    )
+    .await;
+    let drafts = crate::kraken::collect(owner, "kraken.draft.list", json!({"environment":"dev"}))
+        .await
+        .unwrap();
+    let changes = drafts
+        .iter()
+        .filter_map(|draft| draft["changes"].as_array())
+        .filter(|rows| rows.iter().any(|row| row["schema"] == "atoll.menu"))
+        .collect::<Vec<_>>();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].len(), 5);
+
+    interact(&mut dom, "kr-publish", None);
+    reach(&mut dom, "the review", |html| {
+        html.contains("Review and publish")
+            && !html.contains("Checking the changes")
+            && !html.contains("Waiting for the comparison")
+    })
+    .await;
+    interact(&mut dom, "kr-submit", None);
+    reach(&mut dom, "the plan", |html| {
+        html.contains("What will happen") && html.contains("Publish to Development")
+    })
+    .await;
+    crate::route_tests::settings::press(&mut dom, "Publish to Development");
+    reach(&mut dom, "the published version", |html| {
+        html.contains("Published version") && html.contains("to Development")
+    })
+    .await;
+
+    let env = read("kraken.environment.get", json!({"environment":"dev"})).await;
+    let release = read("kraken.release.get", json!({"release_id":env["active"]})).await;
+    let pins = release["content"].as_object().unwrap();
+    let payload = async |pin: &Value| {
+        read(
+            "kraken.entry.get",
+            json!({"id":pin["id"],"revision":pin["revision"]}),
+        )
+        .await["payload"]
+            .clone()
+    };
+    let menu = payload(
+        pins.values()
+            .find(|row| row["key"] == "studio:pick_a_game")
+            .unwrap(),
+    )
+    .await;
+    let compass = payload(&pins[menu["opened_by"][0].as_str().unwrap()]).await;
+    assert_eq!(compass["material"], "minecraft:compass");
+    let slots = menu["pages"][0]["slots"].as_array().unwrap();
+    assert_eq!(slots.len(), 2);
+    assert_eq!(slots[0]["action"]["network"], slots[1]["action"]["network"]);
+    let settings = payload(&pins[slots[0]["action"]["network"].as_str().unwrap()]).await;
+    for (slot, game, material) in [
+        (&slots[0], hill, "minecraft:red_banner"),
+        (&slots[1], sky, "minecraft:leather_boots"),
+    ] {
+        assert_eq!(slot["label"]["packaged"], game["name"]);
+        let item = payload(&pins[slot["item"].as_str().unwrap()]).await;
+        assert_eq!(item["material"], material);
+        assert_eq!(slot["action"]["kind"], "transfer");
+        let route = slot["action"]["route"].as_str().unwrap();
+        assert_eq!(settings["routes"][route], game["live"]["group_id"]);
+    }
+}

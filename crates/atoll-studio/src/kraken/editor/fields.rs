@@ -21,9 +21,9 @@ impl Definition {
 
     /// Offer an entry that a save just made.
     pub(super) fn learn(&mut self, family: &str, id: &str, name: &str) {
-        self.staged.insert(id.to_owned());
         let rows = self.targets.entry(family.to_owned()).or_default();
         if !rows.iter().any(|row| row.id == id) {
+            self.staged.insert(id.to_owned());
             rows.push(Choice::new(id, name));
         }
     }
@@ -221,7 +221,22 @@ fn resolve<'a>(
                 {
                     break;
                 }
-                schema = first;
+                // A kit slot is either an inventory number or the name of
+                // a piece of equipment. Follow the enumerated branch when
+                // it recognises the value, including through a local ref.
+                schema = choices
+                    .iter()
+                    .find(|branch| {
+                        let target = branch["$ref"]
+                            .as_str()
+                            .and_then(|path| path.strip_prefix('#'))
+                            .and_then(|path| root.pointer(path));
+                        branch["enum"]
+                            .as_array()
+                            .or_else(|| target.and_then(|schema| schema["enum"].as_array()))
+                            .is_some_and(|options| options.contains(value))
+                    })
+                    .unwrap_or(first);
             }
         } else {
             break;
@@ -1591,6 +1606,26 @@ pub(super) fn Node(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kit_slot_accepts_both_inventory_numbers_and_named_equipment() {
+        let def = Definition {
+            schema: json!({"json_schema":{
+                "$defs":{"gear":{"type":"string","enum":["head","off_hand"]}},
+                "type":"object","properties":{"slot":{"anyOf":[
+                    {"type":"integer","minimum":0,"maximum":35},
+                    {"$ref":"#/$defs/gear"}
+                ]}}
+            }}),
+            ..Definition::default()
+        };
+        for slot in [json!(0), json!(35), json!("head"), json!("off_hand")] {
+            assert!(validate(&def, &json!({"slot":slot})).is_empty());
+        }
+        for slot in [json!(36), json!("unknown")] {
+            assert!(validate(&def, &json!({"slot":slot})).contains_key("/slot"));
+        }
+    }
 
     #[test]
     fn empty_additions_wait_while_other_edits_save_and_undo() {

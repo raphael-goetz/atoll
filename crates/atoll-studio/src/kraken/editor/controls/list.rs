@@ -17,6 +17,19 @@ pub(in crate::kraken::editor) fn moved(rows: &[Value], from: usize, to: usize) -
     rows
 }
 
+/// Keep the same page or grant open when it or its neighbours move.
+fn follow_move(selected: usize, from: usize, to: usize) -> usize {
+    if selected == from {
+        to
+    } else if from < selected && selected <= to {
+        selected - 1
+    } else if to <= selected && selected < from {
+        selected + 1
+    } else {
+        selected
+    }
+}
+
 /// `path` leads to a list. `row` draws one thing, `names` say what they are.
 #[component]
 pub(in crate::kraken::editor) fn Rows(
@@ -34,6 +47,8 @@ pub(in crate::kraken::editor) fn Rows(
     #[props(default)] fresh: Value,
     /// Removes a thing when more has to go than its row.
     on_remove: Option<Callback<usize>>,
+    /// The position of the row whose details are shown beside the list.
+    selected: Option<Signal<usize>>,
 ) -> Element {
     let mut body = form.body;
     let mut lifted = use_signal(|| None::<usize>);
@@ -48,7 +63,15 @@ pub(in crate::kraken::editor) fn Rows(
     };
     let shift = {
         let rows = rows.clone();
-        use_callback(move |(from, to): (usize, usize)| change.call(moved(&rows, from, to)))
+        use_callback(move |(from, to): (usize, usize)| {
+            if from < rows.len() && to < rows.len() {
+                if let Some(mut selection) = selected {
+                    let next = follow_move(selection(), from, to);
+                    selection.set(next);
+                }
+                change.call(moved(&rows, from, to));
+            }
+        })
     };
     rsx! {
         div { id:"{id}", class:"k-stack ce-rows",
@@ -82,7 +105,15 @@ pub(in crate::kraken::editor) fn Rows(
                                 variant:ButtonVariant::Quiet, size:ControlSize::Small,
                                 on_press:{
                                     let mut rows = rows.clone();
-                                    move |_| if let Some(remove) = on_remove { remove.call(index); } else if index < rows.len() { rows.remove(index); change.call(rows.clone()); }
+                                    move |_| if let Some(remove) = on_remove { remove.call(index); } else if index < rows.len() {
+                                        rows.remove(index);
+                                        if let Some(mut selection) = selected {
+                                            let old = selection();
+                                            let next = if old>index { old-1 } else { old.min(rows.len().saturating_sub(1)) };
+                                            selection.set(next);
+                                        }
+                                        change.call(rows.clone());
+                                    }
                                 } }
                         }
                     }
@@ -103,6 +134,19 @@ pub(in crate::kraken::editor) fn Rows(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_open_row_follows_both_its_own_move_and_neighbours_passing_it() {
+        let rows = [json!("one"), json!("two"), json!("three")];
+        for from in 0..rows.len() {
+            for to in 0..rows.len() {
+                let after = moved(&rows, from, to);
+                for (i, row) in rows.iter().enumerate() {
+                    assert_eq!(&after[follow_move(i, from, to)], row);
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_moved_thing_lands_where_it_was_dropped() {

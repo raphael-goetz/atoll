@@ -4,9 +4,14 @@
 //!
 //! See `docs/development/content-editors.md` for what a new editor has to do.
 
+mod grid;
 pub(super) mod hologram;
 mod item;
+mod kit;
+pub(in crate::kraken) mod menu;
 pub(super) mod npc;
+mod reward;
+mod stack;
 
 use atoll_content::rich_text::Template;
 use dioxus::prelude::*;
@@ -47,15 +52,18 @@ pub(super) struct Kind {
     pub technical: &'static [&'static str],
 }
 
-pub(super) const KINDS: &[Kind] = &[item::KIND, npc::KIND, hologram::KIND];
+pub(super) const KINDS: &[Kind] = &[
+    item::KIND,
+    npc::KIND,
+    hologram::KIND,
+    menu::KIND,
+    kit::KIND,
+    reward::KIND,
+];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
 #[cfg(test)]
 const WAITING: &[&str] = &[
-    // The grids.
-    "atoll.menu",
-    "atoll.kit",
-    "atoll.reward",
     // The world.
     "atoll.block",
     "atoll.furniture",
@@ -232,6 +240,7 @@ pub(in crate::kraken) fn start(schema: &str, name: &str) -> Option<Value> {
             "id":fresh_id("kitentry"),"slot":0,
             "item":settle::new_entry("atoll.item",name),"quantity":1,"places":null
         }]}),
+        "atoll.reward" => json!({"grants":[reward::coins()]}),
         "atoll.npc" => json!({
             "locales":locales,"name":words,"skin":null,"slim":false,"follow_viewer":true,
             "view_range":48,"placements":[],"hidden":false,"on_click":null,
@@ -399,8 +408,7 @@ mod tests {
                 // The save fills in what is still to be made.
                 let item = atoll_types::ContentId::generate();
                 super::super::settle::Made::Entry {
-                    family: "atoll.item".into(),
-                    name: name.into(),
+                    wish: settle::new_entry("atoll.item", name),
                     id: item.to_string(),
                 }
                 .fill(&mut payload);
