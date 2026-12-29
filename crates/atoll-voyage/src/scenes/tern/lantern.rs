@@ -318,26 +318,31 @@ fn glass(f: &mut Frame, v: &View, lens: &Lens) {
         }
     }
     // Keep the brilliant centre clear between the mullions.
-    let spacing = match side {
-        96 => 32,
-        112 | 128 => 48,
-        _ => side,
+    let inset = side / 48 * 16;
+    let bars = |end: i32| {
+        (0..end).step_by(16).filter(|&at| {
+            at == 0 || at == inset || at == side - inset || (at >= side && (at - side) % 32 == 0)
+        })
     };
-    for i in (0..span).step_by(spacing as usize) {
-        f.rect(x + i, y, 5, side, BLUE_1);
-        f.rect(x + i + 1, y, 3, side, INDIGO_6);
+    let bar = if side <= 64 { 3 } else { 5 };
+    for i in bars(span) {
+        f.rect(x + i, y, bar, side, BLUE_1);
+        f.rect(x + i + 1, y, bar - 2, side, INDIGO_6);
         f.rect(x + i, y, 1, side, ORANGE_3);
-        f.rect(x + i + 5, y, 1, side, GOLD_1);
+        f.rect(x + i + bar, y, 1, side, GOLD_1);
     }
-    for j in (0..=side).step_by(spacing as usize) {
-        f.rect(x, y + j - 2, span, 5, BLUE_2);
-        f.rect(x, y + j - 2, span, 2, INDIGO_9);
-        for i in (0..span).step_by(spacing as usize) {
-            f.rect(x + i - 1, y + j - 4, 8, 9, BLUE_2);
-            f.rect(x + i, y + j - 4, 6, 6, INDIGO_9);
-            f.rect(x + i, y + j - 4, 2, 1, PINK_10);
+    for j in bars(side + 1) {
+        f.rect(x, y + j - bar / 2, span, bar, BLUE_2);
+        f.rect(x, y + j - bar / 2, span, bar / 2, INDIGO_9);
+        for i in bars(span) {
+            f.rect(x + i - 1, y + j - bar / 2 - 2, bar + 3, bar + 4, BLUE_2);
+            f.rect(x + i, y + j - bar / 2 - 2, bar + 1, bar + 1, INDIGO_9);
+            f.rect(x + i, y + j - bar / 2 - 2, 2, 1, PINK_10);
         }
     }
     f.rect(x, y + side - 3, span, 3, BLUE_1);
+    f.rect(x - 4, y + side, span + 4, 3, INDIGO_8);
+    f.rect(x - 4, y + side, span + 4, 1, WOOD_5);
+    f.rect(x - 4, y + side + 3, span + 4, 2, BLUE_2);
     f.lamp(aperture, cy, side + 20, 169);
 }
