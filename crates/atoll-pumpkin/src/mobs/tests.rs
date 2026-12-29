@@ -605,6 +605,45 @@ async fn failed_furniture_save_still_closes_and_saves_mobs() -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn between_scans_only_activation_and_target_need_geometry() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = start(dir.path(), Distro::Build).await?;
+    let change = json!({"goals": [{"kind": "look_at_player", "range": 16.0}]});
+    let mobs = install(&engine, vec![kind(1, change)])?;
+    let one = join(&engine, "One").await?;
+    let two = join(&engine, "Two").await?;
+    let at = one.player().get_entity().pos.load();
+    keep_loaded(&engine, at).await?;
+    mobs.spawn(id(1), [at.x + 3., at.y, at.z], 0.)?;
+    {
+        let world = Arc::clone(&engine.server.worlds.load()[0]);
+        let roster = players(&world);
+        let mut state = lock(&mobs.inner.state);
+        let live = state.mobs.values_mut().next().unwrap();
+        live.target = Some(roster[1].player.gameprofile.id);
+        let actor = live.actor.0;
+        if (state.tick + actor).is_multiple_of(SIGHT_INTERVAL) {
+            state.tick += 1;
+        }
+        DISTANCE_CHECKS.set(0);
+        mobs.inner
+            .live(&mut state, &world, &roster, &mut Vec::new());
+        assert_eq!(DISTANCE_CHECKS.get(), 2);
+        let tick = state.tick;
+        let live = state.mobs.values_mut().next().unwrap();
+        let mut looks = 0;
+        let seen = sight(live, &roster, tick, &mut looks).ok_or("lost target")?;
+        assert_eq!(seen.id, roster[1].player.gameprofile.id);
+        assert!(sight(live, &roster[..1], tick, &mut looks).is_none());
+        assert_eq!(looks, 0);
+    }
+    one.disconnect().await?;
+    two.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn clearing_takes_saved_mobs_of_missing_kinds_too() -> Result {
     let dir = tempfile::tempdir()?;
     let engine = start(dir.path(), Distro::Build).await?;

@@ -60,8 +60,7 @@ pub use spawning::{MAX_NATURAL, SpawnRefusal, SpawnRuleReport};
 
 /// Live mobs per engine, spawned by operators or by rules.
 pub const MAX_MOBS: usize = 512;
-/// A mob without a player within this many blocks stands still and costs
-/// nothing.
+/// A mob outside this range still checks for players but skips its AI.
 pub const ACTIVE_RANGE: f64 = 64.;
 /// Attacks that wait for the next tick. More than this many are dropped.
 const MAX_HITS: usize = 1024;
@@ -614,7 +613,14 @@ fn strength(player: &Player) -> f32 {
     (damage * (0.2 + charge * charge * 0.8)) as f32
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static DISTANCE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    #[cfg(test)]
+    DISTANCE_CHECKS.set(DISTANCE_CHECKS.get() + 1);
     (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
 }
 
@@ -846,10 +852,15 @@ impl Inner {
                 gone.push((id, "fell out of the world"));
                 continue;
             }
-            let nearest = players
-                .iter()
-                .map(|near| distance(near.position, position))
-                .fold(f64::INFINITY, f64::min);
+            // Inside the active range both activation and despawn are decided.
+            const { assert!(ACTIVE_RANGE <= spawning::DESPAWN) }
+            let mut nearest = f64::INFINITY;
+            for near in players {
+                nearest = nearest.min(distance(near.position, position));
+                if nearest <= ACTIVE_RANGE {
+                    break;
+                }
+            }
             if live.natural && nearest.is_finite() && nearest > spawning::DESPAWN {
                 gone.push((id, "no player near"));
                 continue;
@@ -1078,35 +1089,41 @@ fn in_border(world: &World, x: f64, z: f64) -> bool {
 /// expensive part: they go to the nearest player first, end at the first one in
 /// view, and are cast only every few ticks, at other ticks for other mobs.
 fn sight(live: &mut Live, players: &[Near], tick: u64, looks: &mut u64) -> Option<Seen> {
+    let scan = (tick + live.actor.0).is_multiple_of(SIGHT_INTERVAL);
+    let target = live.target;
+    if !scan && target.is_none() {
+        return None;
+    }
     let own = live.body.entity();
     let bounds = own.bounding_box.load();
-    let mut near: Vec<_> = players
+    let mut candidates = players
         .iter()
-        .filter(|near| near.fightable)
+        .filter(|p| p.fightable && (scan || Some(p.player.gameprofile.id) == target))
         .map(|near| {
+            #[cfg(test)]
+            DISTANCE_CHECKS.set(DISTANCE_CHECKS.get() + 1);
             let other = near.player.get_entity().bounding_box.load();
             (body::gap(&bounds, &other), near)
         })
-        .filter(|(gap, _)| *gap <= live.kind.notice)
-        .collect();
-    if (tick + live.actor.0).is_multiple_of(SIGHT_INTERVAL) {
+        .filter(|(gap, _)| *gap <= live.kind.notice);
+    let (gap, near) = if scan {
+        let mut near: Vec<_> = candidates.collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        live.target = near
-            .iter()
-            .find(|(_, near)| {
-                *looks += 1;
-                own.has_line_of_sight(near.player.get_entity())
-            })
-            .map(|(_, near)| near.player.gameprofile.id);
-    }
-    near.into_iter()
-        .find(|(_, near)| Some(near.player.gameprofile.id) == live.target)
-        .map(|(gap, near)| Seen {
-            id: near.player.gameprofile.id,
-            position: near.position,
-            gap,
-            visible: true,
-        })
+        let seen = near.into_iter().find(|(_, near)| {
+            *looks += 1;
+            own.has_line_of_sight(near.player.get_entity())
+        });
+        live.target = seen.map(|(_, near)| near.player.gameprofile.id);
+        seen?
+    } else {
+        candidates.next()?
+    };
+    Some(Seen {
+        id: near.player.gameprofile.id,
+        position: near.position,
+        gap,
+        visible: true,
+    })
 }
 
 /// Feet position on the first ground below the height of a player, or a
