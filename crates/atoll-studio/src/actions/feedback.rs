@@ -156,6 +156,25 @@ pub(crate) fn Receipts() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identical_receipts_keep_both_destinations() {
+        let mut messages = Messages::default();
+        for path in ["one", "two"] {
+            messages.show(
+                ToastKind::Success,
+                "Staff note saved.".into(),
+                None,
+                FollowUp::Open(path.into()),
+            );
+        }
+        for path in ["one", "two"] {
+            let id = messages.queue.visible().next().unwrap().id;
+            assert!(matches!(messages.take(id), Some(FollowUp::Open(p)) if p == path));
+        }
+        assert!(messages.targets.is_empty());
+    }
+
     #[test]
     fn only_the_last_theme_change_can_be_undone_and_only_once() {
         let mut messages = Messages::default();
