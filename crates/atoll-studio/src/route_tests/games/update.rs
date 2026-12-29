@@ -1122,6 +1122,21 @@ async fn a_new_name_needs_no_visit_to_the_rules() {
 }
 
 #[tokio::test]
+async fn cancelling_sign_out_keeps_unsaved_rules() {
+    let stage = Stage::open().await;
+    let mut dom = stage.page(&stage.session, "rules");
+    reach(&mut dom, "the rules", |html| ready(html, RUNS)).await;
+    interact(&mut dom, RUNS, Some("3"));
+    interact(&mut dom, "studio-account-trigger", None);
+    press(&mut dom, "Sign out");
+    assert!(dioxus::ssr::render(&dom).contains("Sign out anyway"));
+    press(&mut dom, "Cancel");
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("Sign out anyway"));
+    assert!(tag(&html, RUNS).unwrap().contains("value=\"3\""));
+}
+
+#[tokio::test]
 async fn unsaved_rules_ask_before_they_are_left_behind() {
     let stage = Stage::open().await;
     let mut dom = stage.page(&stage.session, "rules");
