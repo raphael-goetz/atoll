@@ -113,7 +113,11 @@ pub(super) fn front(f: &mut Frame, v: &View) {
     }
     for (i, pair) in nodes.windows(2).enumerate().skip(3).take(4) {
         let (a, b) = (pair[0].0, pair[1].0);
-        let n = if v.dawn { 3 } else { usize::from(i % 2 == 0) };
+        let n = if v.dawn {
+            3
+        } else {
+            usize::from(i.is_multiple_of(2))
+        };
         for j in 0..n {
             let t = v.t + 6.7 * i as f32;
             let p = (t / 17.4 + j as f32 / n as f32).fract();

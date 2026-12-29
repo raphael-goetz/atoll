@@ -110,6 +110,11 @@ impl Scene for Harbour {
         // The channel catches the sun, not the entire bright face of each cloud.
         // Lay its facets on an empty surface, then add the narrow paths of light.
         f.clear(0);
+        let water = surf::level(&v, input.at);
+        if !v.dawn && !input.calm && water <= -18 {
+            surf::draw(f, &v, water);
+            return;
+        }
         self.sea.draw(
             f,
             v.horizon,
@@ -161,7 +166,7 @@ impl Scene for Harbour {
             boat::draw(f, v.t, bx, by);
             tern(f, &v, input.calm);
             if !input.calm {
-                surf::draw(f, &v, input.at);
+                surf::draw(f, &v, water);
             }
         }
     }
