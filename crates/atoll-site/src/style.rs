@@ -352,6 +352,9 @@ pub(crate) const CSS: &str = r#"
   .topbar .links { gap:16px }
   .site h1 { font-size:4.375rem }
 }
+/* The skiff sails beside the belt on small laptops and above it on the
+   narrower crops. Reserve room below the water without shrinking the art. */
+@media (48rem < width < 72rem) { .site .belt { width:320px } }
 @media (width <= 48rem) {
   .site h1 { font-size:3.125rem; line-height:.96 }
   .site h2 { font-size:2.5rem }
@@ -359,6 +362,8 @@ pub(crate) const CSS: &str = r#"
   .topbar .links,.site .figure { display:none }
   .topbar .wide { grid-template-columns:1fr auto; gap:8px }
   .stage { --sky:300px; margin-top:-20px; flex-basis:204px }
+  .stage { --clearance:136px; margin-bottom:var(--clearance) }
+  .selector { bottom:calc(6px - var(--clearance)) }
   .intro { margin-block:auto }
   @media (height >= 800px) { .stage { --sky:360px; flex:0 0 var(--sky) } }
   @media (height >= 960px) { .stage { --sky:480px } }
@@ -383,6 +388,7 @@ pub(crate) const CSS: &str = r#"
 }
 @media (width < 40rem) {
   .selector { width:calc(100% - 16px); grid-template-columns:52px minmax(0,1fr) 52px }
+  .stage { --clearance:60px }
   .playback { display:contents }
   .pause { grid-area:2/1; justify-self:start }
   .sound { grid-area:2/3; justify-self:end }
