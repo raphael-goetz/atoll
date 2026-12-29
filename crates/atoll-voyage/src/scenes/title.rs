@@ -323,6 +323,55 @@ mod tests {
     }
 
     #[test]
+    fn cards_open_above_the_water_and_keep_the_beacon_in_frame() {
+        for (w, h) in [
+            (110, 80),
+            (130, 110),
+            (175, 124),
+            (176, 125),
+            (200, 150),
+            (339, 153),
+            (340, 154),
+            (400, 190),
+            (480, 80),
+            (480, 270),
+        ] {
+            for dawn in [false, true] {
+                for at in [0., 0.3, 0.5, 0.7, 1.] {
+                    let input = Input {
+                        side: Side::Middle,
+                        at,
+                        ..Input::default()
+                    };
+                    for drift in [(-6, -6), (6, 6)] {
+                        let v = View::from_input(w, h, &input, dawn, drift);
+                        let (x, y) = v.beacon();
+                        let radius = v.block() * 5 / 2;
+                        assert!(x >= radius && x + radius < w && y > radius);
+                        assert!(v.gate.1 + 2 * v.block() < h);
+                        let (x, y) = v.boat();
+                        let half = if v.small { 21 } else { 33 };
+                        assert!(x >= half && x + half < w && y + 2 < h);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tap_at_either_edge_sends_the_fish_into_the_frame() {
+        for x in [1, 128] {
+            let mut f = Frame::new(130, 110);
+            jump(&mut f, (x, 95), 0.41);
+            let mut included = 0;
+            for y in 55..90 {
+                included += f.row(y).iter().filter(|&&c| c != 0).count();
+            }
+            assert!(included > 4);
+        }
+    }
+
+    #[test]
     fn the_beacon_and_sea_answer_different_taps() {
         let mut scene = Harbour::default();
         scene.resize(480, 270, Side::Left);
