@@ -1,4 +1,4 @@
-# Release notes
+# Check the release notes
 
 Check which settings and player accounts need attention when you update.
 These notes cover the pre-alpha builds labelled `0.0.0`.

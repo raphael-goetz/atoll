@@ -1,4 +1,4 @@
-# Troubleshooting
+# Fix common problems
 
 Use the message in the terminal or in Minecraft to find the next check.
 Start with the section that matches where you got stuck.

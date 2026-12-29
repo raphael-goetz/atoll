@@ -55,8 +55,8 @@
 - [Update Atoll](guide/upgrades.md)
 - [Restart a server](guide/restart.md)
 - [Use Atoll in a terminal](guide/terminal.md)
-- [Troubleshooting](guide/troubleshooting.md)
-- [Release notes](guide/release-notes.md)
+- [Fix common problems](guide/troubleshooting.md)
+- [Check the release notes](guide/release-notes.md)
 
 # Project
 
@@ -129,7 +129,7 @@
 
 # API and development
 
-- [Example game walkthrough](guide/ghost-house.md)
+- [Try the Ghost House example](guide/ghost-house.md)
 - [Management API](api/README.md)
 - [Continuous integration](development/ci.md)
 - [Static site](development/site.md)
