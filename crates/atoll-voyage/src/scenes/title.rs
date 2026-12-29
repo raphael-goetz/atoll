@@ -173,14 +173,19 @@ impl Scene for Harbour {
                 jump(f, point, input.time - start);
             }
             let cycle = (v.t + 2.6).rem_euclid(14.7);
-            jump(f, (v.w * 4 / 10, v.h * 85 / 100), cycle);
+            let splash = if v.panorama() || v.phone() {
+                (v.w / 8, v.h * 81 / 100)
+            } else {
+                (v.w * 4 / 10, v.h * 85 / 100)
+            };
+            jump(f, splash, cycle);
         }
         if v.dawn {
             dawn::fleet(f, &v, true);
             dawn::foreground(f, &v, if input.calm { 0.5 } else { input.at });
         } else {
             let (bx, by) = v.boat();
-            boat::draw(f, v.t, bx, by, v.small());
+            boat::draw(f, v.t, bx, by, v.small_boat());
             tern(f, &v, input.calm);
             if !input.calm && input.side != Side::Middle {
                 surf::draw(f, &v, water);
@@ -217,7 +222,14 @@ fn tern(f: &mut Frame, v: &View, calm: bool) {
     let x = mix(-25, v.w + 25, if returning { p } else { 1.0 - p });
     let air = wave(v.t, 5.9) * 0.035 + wave(v.t, 12.4) * 0.046;
     let y = ((if v.wide() { 0.20 } else { 0.29 } + air) * v.horizon as f32).round() as i32;
-    let y = y.max(if v.wide() { 16 } else { 8 });
+    let y = if v.panorama() || v.phone() {
+        let flight = v.h * 28 / 100 + (air * v.horizon as f32).round() as i32;
+        // Crest above the pennants rather than skimming their tips.
+        let clearance = ((x - v.castle.0).abs() - 36).max(0) / 3;
+        flight.min(v.castle.1 - 45 + clearance)
+    } else {
+        y.max(if v.wide() { 16 } else { 8 })
+    };
     let act = if calm || v.t.rem_euclid(3.9) < 2.7 {
         Bird::Glide
     } else {
@@ -257,7 +269,7 @@ fn whale(f: &mut Frame, v: &View) {
     let phase = v.t.rem_euclid(63.0);
     if phase > 38. && phase < 45. {
         let p = (phase - 38.) / 7.;
-        let x = v.w / 2 + mix(-34, 29, p);
+        let x = if v.panorama() { v.w / 3 } else { v.w / 2 } + mix(-34, 29, p);
         let y = v.horizon + 31;
         let depth = (smooth((p - 0.5).abs() * 2.) * 12.) as i32;
         let how = How {

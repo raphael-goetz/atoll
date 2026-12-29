@@ -19,8 +19,16 @@ fn crops(name: &str) -> impl Iterator<Item = (String, i32, i32, bool)> {
     let ordinary = SIZES.map(|(shape, w, h)| (shape.to_owned(), w, h, true));
     let panorama = [342, 427, 480, 640, 854]
         .into_iter()
-        .flat_map(|w| [140, 150, 190].map(|h| (w, h)))
-        .chain([(160, 150), (195, 150), (384, 150), (640, 143)])
+        .flat_map(|w| [100, 120, 140, 150, 160, 190].map(|h| (w, h)))
+        .chain([
+            (160, 150),
+            (195, 150),
+            (195, 180),
+            (384, 150),
+            (384, 240),
+            (640, 143),
+            (960, 143),
+        ])
         .filter(move |_| name == "title")
         .map(|(w, h)| (format!("{w}x{h}"), w, h, false));
     ordinary.into_iter().chain(panorama)
