@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 
 use super::{ACCOUNTS, HANDLES, PASSWORDS, PreparedPassword, account, may_delegate};
 use crate::{
-    Account, AccountState, Authenticator, Service, conflict, credentials, forbidden, global_staff,
-    invalid, password, preview, record_exchange, roles,
+    Account, AccountState, Authenticator, Role, Scope, Service, conflict, credentials, forbidden,
+    global_staff, invalid, password, preview, record_exchange, roles,
 };
 
 const DAYS: u64 = 7;
@@ -25,8 +25,9 @@ const WORKS_FOR: Duration = Duration::from_secs(DAYS * 24 * 60 * 60);
 /// A clock may be set back by this much before a temporary password stops.
 const CLOCK_SLACK: Duration = Duration::from_secs(60 * 60);
 
-/// An older program reads an account without its expiry, and its next write
-/// would make the temporary password permanent. Keep it out of this store.
+/// An older program reads an account without its expiry and its maker, and its
+/// next write would make the temporary password permanent. Keep it out of this
+/// store.
 pub(crate) const FENCE: StoreMigration = StoreMigration {
     id: "auth.temporary-passwords-v1",
     summary: "Remember which passwords are temporary",
@@ -34,9 +35,26 @@ pub(crate) const FENCE: StoreMigration = StoreMigration {
     batch: |_, _| Ok(None),
 };
 
-pub(super) fn works_until(now: Timestamp) -> Result<Timestamp, ApiError> {
+fn works_until(now: Timestamp) -> Result<Timestamp, ApiError> {
     now.checked_add(WORKS_FOR)
         .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Invalid password lifetime"))
+}
+
+/// A password that somebody else made, and so knows.
+#[derive(Clone, Copy)]
+pub(super) struct Temporary {
+    pub(super) until: Timestamp,
+    pub(super) maker: AccountId,
+}
+
+impl Temporary {
+    /// One that the caller hands out now.
+    pub(super) fn new(ctx: &Context) -> Result<Self, ApiError> {
+        Ok(Self {
+            until: works_until(Timestamp::now())?,
+            maker: global_staff(ctx)?,
+        })
+    }
 }
 
 /// Whether the current password still signs this account in. A clock that was
@@ -56,9 +74,10 @@ fn store(
     tx: &mut WriteTx,
     mut row: Record<Account>,
     hash: &str,
-    until: Option<Timestamp>,
+    temporary: Option<Temporary>,
 ) -> Result<(), ApiError> {
-    row.value.password_expires_at = until;
+    row.value.password_expires_at = temporary.map(|password| password.until);
+    row.value.password_made_by = temporary.map(|password| password.maker);
     let id = row.value.id;
     tx.put(PASSWORDS, &id, &hash.to_owned(), None)?;
     tx.put(ACCOUNTS, &id, &row.value, Some(row.version))?;
@@ -206,6 +225,31 @@ impl Change<ChangePassword> for Service {
     }
 }
 
+/// Until its owner has replaced a temporary password, whoever made it can sign
+/// in with it. So its maker needs every right that the account receives until
+/// then, just like somebody who makes one for a person with these rights.
+pub(super) fn check_maker(
+    state: &impl ReadTransaction,
+    target: &Account,
+    role: &Role,
+    scope: Option<&Scope>,
+) -> Result<(), ApiError> {
+    if target.password_expires_at.is_none() {
+        return Ok(());
+    }
+    if let Some(maker) = target.password_made_by
+        && let Some(row) = state.get(ACCOUNTS, &maker)?
+        && row.value.state == AccountState::Active
+        && may_delegate(state, maker, role, scope).is_ok()
+    {
+        return Ok(());
+    }
+    let mut refused = conflict("Somebody without this role still knows the password")
+        .with_guidance("Give this person a new password yourself first, then the role.");
+    refused.details["reason"] = "password_known".into();
+    Err(refused)
+}
+
 /// Whoever hands out a password can sign in with it. So they need every right
 /// of that person already, as if they had assigned each of the roles.
 fn may_replace(
@@ -301,8 +345,8 @@ impl Change<ResetPassword> for Service {
     ) -> Result<AccountId, ApiError> {
         let id = input.account_id;
         let row = account(tx, id)?;
-        let until = works_until(Timestamp::now())?;
-        store(tx, row, &ctx.service::<PreparedPassword>()?.0, Some(until))?;
+        let hash = &ctx.service::<PreparedPassword>()?.0;
+        store(tx, row, hash, Some(Temporary::new(ctx)?))?;
         credentials::end_sessions(tx, |owner, _| owner == id)?;
         Ok(id)
     }
@@ -354,8 +398,8 @@ impl Change<EnableAccount> for Service {
         let id = input.account_id;
         let mut row = account(tx, id)?;
         row.value.state = AccountState::Active;
-        let until = works_until(Timestamp::now())?;
-        store(tx, row, &ctx.service::<PreparedPassword>()?.0, Some(until))?;
+        let hash = &ctx.service::<PreparedPassword>()?.0;
+        store(tx, row, hash, Some(Temporary::new(ctx)?))?;
         // Disabling only blocked them. Without this, a session or a token that
         // somebody kept would come back to life together with the account.
         credentials::end_sessions(tx, |owner, _| owner == id)?;
@@ -385,6 +429,7 @@ mod tests {
             last_login: None,
             assignments: vec![],
             password_expires_at: Some(works_until(now).unwrap()),
+            password_made_by: Some(AccountId::generate()),
         };
         let week = WORKS_FOR.as_secs();
         assert!(usable(&account, now));
@@ -410,7 +455,7 @@ mod tests {
             "assignments": [],
         });
         let account: Account = serde_json::from_value(old.clone()).unwrap();
-        assert!(account.password_expires_at.is_none());
+        assert!(account.password_expires_at.is_none() && account.password_made_by.is_none());
         assert_eq!(json!(account), old);
     }
 }

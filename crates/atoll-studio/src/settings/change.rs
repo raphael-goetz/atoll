@@ -97,7 +97,12 @@ pub(crate) fn Save(
             return rsx! {
                 Modal { id: "settings-planning", title: "Checking the change", on_dismiss: dismiss,
                     if let Some(Err(error)) = other {
-                        p { role: "alert", if change.op == "backup.configure" { {refusal(error)} } else { {failure(error)} } }
+                        p { role: "alert",
+                            if change.op == "backup.configure" { {refusal(error)} }
+                            else if error.details["reason"] == "password_known" {
+                                "Somebody who doesn’t have this role still knows the password of this person, and could use it. Give the person a new password yourself first, then the role."
+                            } else { {failure(error)} }
+                        }
                         Button { label: "Try again", on_press: move |_| planning.restart() }
                     } else {
                         p { role: "status", "Waiting for Atoll…" }

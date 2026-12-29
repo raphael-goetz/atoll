@@ -708,6 +708,7 @@ fn a_demoted_owner_predating_the_player_is_erased_but_the_bootstrap_owner_is_pro
             scope: None,
         }],
         password_expires_at: None,
+        password_made_by: None,
     };
     source
         .write(|tx| {

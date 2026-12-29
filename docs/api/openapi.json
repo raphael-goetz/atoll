@@ -1073,6 +1073,17 @@
                 ],
                 "description": "Set while somebody else has given this person their password. It signs\nthem in until this time, and only to choose a password of their own."
               },
+              "password_made_by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/account.list.Output/$defs/AccountId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who gave them this password and can sign in with it as well."
+              },
               "state": {
                 "$ref": "#/components/schemas/account.list.Output/$defs/AccountState",
                 "description": "Whether credentials are usable."

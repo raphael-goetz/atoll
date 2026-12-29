@@ -67,6 +67,9 @@ pub struct Account {
     /// them in until this time, and only to choose a password of their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password_expires_at: Option<Timestamp>,
+    /// Who gave them this password and can sign in with it as well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_made_by: Option<AccountId>,
 }
 
 /// Password exchange. The source is always supplied by the transport.

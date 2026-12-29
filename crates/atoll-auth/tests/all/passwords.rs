@@ -287,6 +287,67 @@ async fn nobody_hands_out_a_password_for_rights_they_do_not_hold() {
     }
 }
 
+/// Whoever made a temporary password can sign in with it. A role that comes
+/// before the person has chosen their own would be theirs as well.
+#[tokio::test]
+async fn a_role_waits_until_its_giver_made_the_password() {
+    let f = Fixture::new();
+    let (admin_id, password) = f.account("admin").await;
+    assign(&f, admin_id, "admin").await;
+    let admin = staff(&f.auth, "admin", &password, None);
+    let first = secret();
+    let input = json!({"handle":"lena", "display_name":"Lena", "password":first});
+    let id = f.change(&admin, "account.create", input).await.unwrap();
+    let id: AccountId = serde_json::from_value(id).unwrap();
+    assert_eq!(listed(&f, id).await.password_made_by, Some(admin_id));
+
+    // What the admin may give, everybody else who may can give as well.
+    assign(&f, id, "viewer").await;
+    let moderator = json!({"account_id":id, "role":"moderator"});
+    for role in ["moderator", "owner"] {
+        let input = json!({"account_id":id, "role":role});
+        let refused = f.change(&f.owner, "role.assign", input).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Conflict, "{role}");
+        assert_eq!(refused.details["reason"], "password_known");
+        assert!(
+            refused
+                .guidance()
+                .unwrap()
+                .contains("new password yourself")
+        );
+    }
+    // Taking a role away stays possible.
+    let viewer = json!({"account_id":id, "role":"viewer", "remove":true});
+    f.change(&f.owner, "role.assign", viewer).await.unwrap();
+    // Somebody who lost the rights since then could still use the password.
+    let admin_role = |remove: bool| json!({"account_id":admin_id, "role":"admin", "remove":remove});
+    f.change(&f.owner, "role.assign", admin_role(true))
+        .await
+        .unwrap();
+    let viewer = json!({"account_id":id, "role":"viewer"});
+    let refused = f.change(&f.owner, "role.assign", viewer.clone()).await;
+    assert_eq!(code(refused), ErrorCode::Conflict);
+    f.change(&f.owner, "role.assign", admin_role(false))
+        .await
+        .unwrap();
+    f.change(&f.owner, "role.assign", viewer).await.unwrap();
+
+    let second = secret();
+    let input = json!({"account_id":id, "password":second});
+    f.change(&f.owner, "account.password.reset", input)
+        .await
+        .unwrap();
+    f.change(&f.owner, "role.assign", moderator).await.unwrap();
+    assert!(f.auth.login("lena", &first, "test").is_err());
+    let session = f.auth.login("lena", &second, "test").unwrap();
+    let ctx = context(&f, &session).unwrap();
+    f.change(&ctx, "account.password.change", choose(&second, &secret()))
+        .await
+        .unwrap();
+    // From now on nobody else knows the password.
+    assign(&f, id, "owner").await;
+}
+
 #[tokio::test]
 async fn of_two_new_passwords_at_once_only_the_first_counts() {
     let f = Fixture::new();

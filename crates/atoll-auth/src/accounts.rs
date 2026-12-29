@@ -64,7 +64,7 @@ fn create(
     display_name: &str,
     hash: &str,
     assignments: Vec<Assignment>,
-    password_expires_at: Option<Timestamp>,
+    temporary: Option<passwords::Temporary>,
 ) -> Result<AccountId, ApiError> {
     let id = AccountId::generate();
     let account = Account {
@@ -75,7 +75,8 @@ fn create(
         created_at: Timestamp::now(),
         last_login: None,
         assignments,
-        password_expires_at,
+        password_expires_at: temporary.map(|password| password.until),
+        password_made_by: temporary.map(|password| password.maker),
     };
     tx.put(HANDLES, &account.handle, &id, Some(0))?;
     tx.put(ACCOUNTS, &id, &account, Some(0))?;
@@ -197,8 +198,7 @@ impl Change<CreateAccount> for Service {
             &input.display_name,
             &ctx.service::<PreparedPassword>()?.0,
             Vec::new(),
-            // Whoever creates the account knows this password.
-            Some(passwords::works_until(Timestamp::now())?),
+            Some(passwords::Temporary::new(ctx)?),
         )
     }
 
@@ -393,6 +393,9 @@ impl Change<AssignRole> for Service {
         let grant = assignment(input);
         if target.value.assignments.contains(&grant) != input.remove {
             return Err(conflict("Assignment already in requested state"));
+        }
+        if !input.remove {
+            passwords::check_maker(state, &target.value, &role, input.scope.as_ref())?;
         }
         let mut result = preview(
             input.account_id,
