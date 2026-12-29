@@ -48,27 +48,6 @@ pub(super) fn draw(f: &mut Frame, l: Layout, t: f32) {
     for x in [0, (columns as i32 - 1) * 16] {
         blocks::build(f, &upright, x, ground, 16, &look);
     }
-    for y in (ground..f.h()).step_by(16) {
-        blocks::build(f, &[&PLANK[..columns]], 0, y + 16, 16, &look);
-    }
-    f.rect(0, ground, w, 1, ORANGE_3);
-    for foot in [l.artist, l.customer, l.grid.x + 12, l.grid.right() - 12] {
-        let half = if foot == l.artist || foot == l.customer {
-            l.head / 2
-        } else {
-            7
-        };
-        for j in 0..(f.h() - ground).min(16) {
-            let drift = (foot - w / 2) * j / 130;
-            f.rect(
-                foot + drift - half,
-                ground + j,
-                half * 2,
-                1,
-                if j % 5 == 0 { VIOLET_1 } else { PINK_1 },
-            );
-        }
-    }
     if l.wide {
         let start = (l.frames.x / 16) * 16;
         blocks::build(f, SHELVES, start, ground, 16, &look);
@@ -108,9 +87,61 @@ pub(super) fn draw(f: &mut Frame, l: Layout, t: f32) {
     if lamp_y >= 14 {
         lamp(f, lamp_x, lamp_y, drift, t, large_lamp);
     }
+    floor(f, l, &look, drift);
     f.lamp(w / 2 + drift, ground, 96, 125);
     f.lamp(l.artist, ground - l.head, 2 * l.head, 148);
     f.lamp(l.customer, ground - l.head, 2 * l.head, 155);
+}
+
+fn floor(f: &mut Frame, l: Layout, look: &Look, sway: i32) {
+    let w = f.w();
+    let ground = l.feet + 1;
+    let columns = ((w + 15) / 16).min(PLANK.len() as i32) as usize;
+    for y in (ground..f.h()).step_by(16) {
+        blocks::build(f, &[&PLANK[..columns]], 0, y + 16, 16, look);
+    }
+    // The light falls in bands. Keep the plank grain and seams visible
+    // inside the pool instead of covering them with a solid highlight.
+    let center = l.grid.x + l.grid.w / 2 + sway * 2;
+    let reach = l.grid.w / 2 + l.head;
+    for y in ground..(ground + 24).min(f.h()) {
+        let edge = reach + 2 * ((y - ground) / 4);
+        let row = f.row(y);
+        for x in (center - edge * 2).max(0)..(center + edge * 2).min(w) {
+            let hot = (x - center).abs() < edge;
+            let c = &mut row[x as usize];
+            *c = match (*c, hot) {
+                (PINK_1, true) => RED_2,
+                (RED_1, true) => ORANGE_1,
+                (RED_2, true) => ORANGE_2,
+                (ORANGE_2, true) => GOLD_1,
+                (PINK_1, false) => RED_1,
+                (RED_1, false) => RED_2,
+                (RED_2, false) => RED_3,
+                (ORANGE_2, false) => ORANGE_3,
+                (ink, _) => ink,
+            };
+        }
+    }
+    f.rect(0, ground, w, 1, ORANGE_3);
+    f.rect(center - reach, ground, reach * 2, 1, GOLD_2);
+    for foot in [l.grid.x + 12, l.grid.right() - 12] {
+        shadow(f, foot, l.feet, 14);
+    }
+}
+
+pub(super) fn shadow(f: &mut Frame, x: i32, feet: i32, width: i32) {
+    let ground = feet + 1;
+    for j in 0..(f.h() - ground).min(16) {
+        let drift = (x - f.w() / 2) * j / 130;
+        f.rect(
+            x + drift - width / 2,
+            ground + j,
+            width,
+            1,
+            if j % 5 == 0 { PINK_1 } else { RED_1 },
+        );
+    }
 }
 
 fn lamp(f: &mut Frame, x: i32, y: i32, sway: i32, t: f32, big: bool) {
