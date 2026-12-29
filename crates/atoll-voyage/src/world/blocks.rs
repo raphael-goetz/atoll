@@ -1,0 +1,293 @@
+//! Island buildings made from small text maps. The map is written top down,
+//! but built from the ground up. All coordinates refer to whole canvas pixels.
+
+use crate::art::blocks::{CLOSE, FAR, MIDDLE};
+use atoll_tide::{Frame, How, Ink, Sprite, Strip, ink::*};
+
+/// Tile codes in the order of the three hand-drawn strips.
+pub const CODES: &str = "gdscmbwuvrRUpl_fhDEontLMV*CBkSGqPWyxaKi";
+
+/// Appearance and construction progress of a block map.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    /// Animation time in seconds.
+    pub time: f32,
+    /// Number of occupied cells to reveal, bottom row first, from the left.
+    pub shown: usize,
+    /// Turn on windows, lanterns and torches.
+    pub lit: bool,
+    /// Optional replacement colours for the whole map.
+    pub swap: Option<&'static [Ink; 256]>,
+}
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            time: 0.0,
+            shown: usize::MAX,
+            lit: true,
+            swap: None,
+        }
+    }
+}
+
+fn strip(size: i32) -> Option<&'static Strip> {
+    match size {
+        16 => Some(&CLOSE),
+        8 => Some(&MIDDLE),
+        4 => Some(&FAR),
+        _ => None,
+    }
+}
+
+const INDEX: [u8; 256] = {
+    let mut table = [u8::MAX; 256];
+    let mut i = 0;
+    while i < CODES.len() {
+        table[CODES.as_bytes()[i] as usize] = i as u8;
+        i += 1;
+    }
+    table
+};
+
+/// Get a single tile with its usual bottom-centre anchor. Air, unknown codes
+/// and unsupported sizes return None. The three sizes are 16, 8 and 4.
+pub fn tile(which: char, size: i32) -> Option<&'static Sprite> {
+    let id = INDEX[usize::from(u8::try_from(which).ok()?)];
+    if id == u8::MAX {
+        return None;
+    }
+    Some(strip(size)?.at(usize::from(id)))
+}
+
+// Slots 39..47 hold two variations of each terrain material, 47..53 the
+// remaining portal and waterfall phases, and 53..56 extinguished fixtures.
+fn picture(code: u8, col: usize, row: usize, look: &Look) -> usize {
+    let variant = match code {
+        b'g' => Some(39),
+        b's' => Some(41),
+        b'p' => Some(43),
+        b'L' => Some(45),
+        _ => None,
+    };
+    if let Some(first) = variant {
+        // Use map coordinates so a moving island never changes its grain.
+        let hash = (col as u32).wrapping_mul(0x9e37_79b9) ^ (row as u32).wrapping_mul(0x85eb_ca6b);
+        let variant = ((hash ^ (hash >> 16)) % 3) as usize;
+        if variant != 0 {
+            return first + variant - 1;
+        }
+    }
+    if !look.lit {
+        match code {
+            b'o' => return 53,
+            b'n' => return 54,
+            b't' => return 55,
+            _ => {}
+        }
+    }
+    if matches!(code, b'W' | b'P') {
+        let (start, rate, offset) = if code == b'P' {
+            (47, 6., col + row)
+        } else {
+            (50, 9., col)
+        };
+        let phase = ((look.time * rate).floor().rem_euclid(4.) as usize + offset) % 4;
+        if phase > 0 {
+            return start + phase - 1;
+        }
+    }
+    usize::from(INDEX[code as usize])
+}
+
+fn solid(code: u8) -> bool {
+    matches!(
+        code,
+        b'g' | b'd'
+            | b's'
+            | b'c'
+            | b'm'
+            | b'b'
+            | b'w'
+            | b'u'
+            | b'v'
+            | b'r'
+            | b'p'
+            | b'l'
+            | b'D'
+            | b'E'
+            | b'o'
+            | b'L'
+            | b'M'
+            | b'k'
+            | b'S'
+            | b'q'
+            | b'y'
+            | b'i'
+    )
+}
+fn leaf(code: u8) -> bool {
+    matches!(code, b'L' | b'M')
+}
+fn prefix(row: &[u8], count: usize) -> &[u8] {
+    if count >= row.len() {
+        return row;
+    }
+    let mut left = count;
+    for (i, &c) in row.iter().enumerate() {
+        if INDEX[c as usize] == u8::MAX {
+            continue;
+        }
+        if left == 0 {
+            return &row[..i];
+        }
+        left -= 1;
+    }
+    row
+}
+
+struct Cell {
+    code: u8,
+    x: i32,
+    y: i32,
+    col: usize,
+    row: usize,
+    above: u8,
+    left: u8,
+    right: u8,
+}
+fn visit(rows: &[&str], x: i32, y: i32, size: i32, shown: usize, mut paint: impl FnMut(Cell)) {
+    let mut left = shown;
+    for (row, line) in rows.iter().rev().enumerate() {
+        if left == 0 {
+            break;
+        }
+        let top = y.saturating_sub((row as i32 + 1).saturating_mul(size));
+        if top <= -size {
+            break;
+        }
+        let cells = prefix(line.as_bytes(), left);
+        let above = rows
+            .len()
+            .checked_sub(row + 2)
+            .map_or(&[][..], |index| rows[index].as_bytes());
+        let above = if shown == usize::MAX {
+            above
+        } else {
+            let used = cells
+                .iter()
+                .filter(|&&c| INDEX[c as usize] != u8::MAX)
+                .count();
+            prefix(above, left.saturating_sub(used))
+        };
+        for (col, &code) in cells.iter().enumerate() {
+            if INDEX[code as usize] == u8::MAX {
+                continue;
+            }
+            left -= 1;
+            let x = x.saturating_add((col as i32).saturating_mul(size));
+            paint(Cell {
+                code,
+                x,
+                y: top,
+                col,
+                row,
+                above: above.get(col).copied().unwrap_or_default(),
+                left: cells.get(col.wrapping_sub(1)).copied().unwrap_or_default(),
+                right: cells.get(col + 1).copied().unwrap_or_default(),
+            });
+        }
+    }
+}
+
+/// Build from the bottom up. The left edge is x, and y is the first pixel
+/// below the last row. Spaces and unknown codes leave the picture untouched.
+pub fn build(frame: &mut Frame, rows: &[&str], x: i32, y: i32, size: i32, look: &Look) {
+    let Some(tiles) = strip(size) else {
+        return;
+    };
+    let how = How {
+        swap: look.swap,
+        ..How::default()
+    };
+    let colour = |ink: Ink| look.swap.map_or(ink, |swap| swap[ink as usize]);
+    visit(rows, x, y, size, look.shown, |cell| {
+        let Cell {
+            mut code,
+            x,
+            y,
+            col,
+            row,
+            above,
+            left,
+            right,
+        } = cell;
+        if x <= -size || x >= frame.w() || y >= frame.h() {
+            return;
+        }
+        if code == b'g' && solid(above) {
+            code = b'd';
+        }
+        let sprite = tiles.at(picture(code, col, row, look));
+        frame.draw_with(sprite, x + size / 2, y + size - 1, &how);
+        if leaf(code) {
+            if leaf(above) {
+                frame.rect(
+                    x,
+                    y,
+                    size,
+                    1,
+                    colour(if code == b'L' { LEAF_4 } else { LEAF_3 }),
+                );
+            }
+            if leaf(left) {
+                frame.rect(x, y + 1, 1, size - 2, colour(LEAF_3));
+            }
+            if !leaf(right) {
+                frame.rect(x + size - 1, y + 1, 1, size - 1, colour(LEAF_1));
+            }
+            if !leaf(above) {
+                frame.rect(x, y, size - 1, 1, colour(LEAF_7));
+            }
+        } else if matches!(
+            code,
+            b'd' | b's' | b'c' | b'b' | b'w' | b'p' | b'u' | b'v' | b'l' | b'S'
+        ) && matches!(above, b'r' | b'_' | b'L' | b'M' | b'g')
+        {
+            let shade = match code {
+                b'd' | b'p' | b'l' => WOOD_1,
+                b'w' => VIOLET_11,
+                b'S' => WOOD_3,
+                _ => VIOLET_2,
+            };
+            frame.rect(x, y, size, (size / 8).max(1), colour(shade));
+        }
+    });
+}
+
+/// Add the light of a completed, lit map. Call after painting the surroundings.
+pub fn cast(frame: &mut Frame, rows: &[&str], x: i32, y: i32, size: i32) {
+    cast_with(frame, rows, x, y, size, &Look::default());
+}
+
+/// Cast only the lights in the visible part of a building.
+pub fn cast_with(frame: &mut Frame, rows: &[&str], x: i32, y: i32, size: i32, look: &Look) {
+    if strip(size).is_none() {
+        return;
+    }
+    visit(rows, x, y, size, look.shown, |cell| {
+        let (radius, strength, dy) = match cell.code {
+            b'n' if look.lit => (size * 2, 226, size * 9 / 16),
+            b't' if look.lit => (size * 2, 210, size / 4),
+            b'o' if look.lit => (size * 3 / 2, 147, size / 2),
+            b'P' => (size * 3 / 2, 88, size / 2),
+            b'x' => (size, 103, size / 2),
+            _ => return,
+        };
+        frame.lamp(
+            cell.x.saturating_add(size / 2),
+            cell.y.saturating_add(dy),
+            radius,
+            strength,
+        );
+    });
+}
