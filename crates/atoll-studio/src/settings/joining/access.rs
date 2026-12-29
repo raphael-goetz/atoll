@@ -565,9 +565,9 @@ mod tests {
 
     #[test]
     fn pasted_names_are_split_at_spaces_commas_and_lines() {
-        let (good, wrong) = split("Steve, alex\n\nNot-a-name  Jeb_;müller");
-        assert_eq!(good, ["Steve", "alex", "Jeb_"]);
-        assert_eq!(wrong, ["Not-a-name", "müller"]);
+        let (good, wrong) = split("TestBot_1, testbot_2\n\nNot-a-name  TestBot_3;tëstbot");
+        assert_eq!(good, ["TestBot_1", "testbot_2", "TestBot_3"]);
+        assert_eq!(wrong, ["Not-a-name", "tëstbot"]);
     }
 
     #[test]
