@@ -82,7 +82,8 @@ Add words to `paste` to change the copy. They apply in the order you type them.
 | `/build confirm` | Starts a large edit that waits for your answer. |
 | `/build cancel` | Stops a running edit and takes back what it wrote. |
 
-An undo leaves blocks alone that somebody changed since. It says how many.
+Undo leaves other builders' changes in place and tells you how many places
+it skipped. Redo repeats only what undo took back.
 
 ## Place items such as furniture
 

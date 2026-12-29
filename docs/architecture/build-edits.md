@@ -56,7 +56,8 @@ The recorded contents can still hold personal data, see [Undo](#undo).
 5. Write that batch to the world, over as many ticks as the budget needs.
    The batch file reserves one byte per change. Each tick marks the changes
    it wrote or skipped before a checkpoint can copy the world. The worker
-   flushes those marks after the batch.
+   flushes those marks after the batch. Before closing the edit it records
+   skipped positions in the index so recovery can finish the history entry.
 6. After the last batch, in one tick, save the world, record the result of
    an in-game command and rename the folder out of the world.
    **This rename completes the edit.**
@@ -185,7 +186,10 @@ These are still to be written, against a running engine:
 
 A builder can undo their own finished edits. A block goes back only if it still
 is what the edit left there. The others stay and are listed as conflicts.
-What the edit itself skipped is never touched.
+If the edit, an undo or a redo skipped a block or display, later steps for
+that edit leave it alone. These exclusions follow the saved world. Losing
+an unpublished session also discards the exclusions it added. Old history
+cannot identify conflicts that an earlier version did not record.
 
 A block entity that ticks changes by itself. Its counters, such as a hopper's
 cooldown or a furnace's burn time, are recorded and restored but do not count
