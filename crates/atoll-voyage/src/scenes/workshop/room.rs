@@ -7,7 +7,7 @@ use atoll_tide::{Frame, GLOW, Ink, Rng, ease::wave, ink::*};
 const BRICK: &str = "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv";
 const PLANK: &str = "pppppppppppppppppppppppppppppppppppppppp";
 const SHELVES: &[&str] = &[
-    "MLLL  ", "V__l_ ", "V   l ", "    l ", "    l ", "_____ ", "k  kl ", "l___l ", "lCkBl ",
+    "V  l ", "_____", "l   l", "l   l", "l   l", "_____", "l  kl", "l___l", "lCkBl",
 ];
 const BENCH: &[&str] = &["   *", "  kB", "____", "l  l"];
 
@@ -52,15 +52,34 @@ pub(super) fn draw(f: &mut Frame, l: Layout, t: f32, keepsake: &Picture) {
         blocks::build(f, &[&PLANK[..columns]], 0, y + 16, 16, &look);
     }
     f.rect(0, ground, w, 1, ORANGE_3);
+    for foot in [l.artist, l.customer, l.grid.x + 12, l.grid.right() - 12] {
+        let half = if foot == l.artist || foot == l.customer {
+            l.head / 2
+        } else {
+            7
+        };
+        for j in 0..(f.h() - ground).min(16) {
+            let drift = (foot - w / 2) * j / 130;
+            f.rect(
+                foot + drift - half,
+                ground + j,
+                half * 2,
+                1,
+                if j % 5 == 0 { VIOLET_1 } else { PINK_1 },
+            );
+        }
+    }
     if l.wide {
         let start = (l.frames.x / 16) * 16;
         blocks::build(f, SHELVES, start, ground, 16, &look);
-        blocks::build(f, &["MMLL", "V  V", "V   "], start, beam + 48, 16, &look);
+        blocks::build(f, &["ML ", "V  ", "V  "], start, beam + 48, 16, &look);
         blocks::build(f, BENCH, (w / 16 - 4) * 16, ground, 16, &look);
         dragon(f, start + 31, ground - 32, t);
+        cat(f, l.frames.right() - 21, l.frames.y, t);
         sparkle(f, start + 24, ground - 10, t);
         sparkle(f, start + 52, ground - 14, t + 2.);
-        f.lamp(start + 42, ground - 65, 85, 91);
+        f.lamp(start + 42, ground - 65, 85, 115);
+        f.lamp(w - 32, ground - 36, 53, 92);
     } else if !l.stacked {
         let base = if w >= 180 { ground - 48 } else { ground - 32 };
         blocks::build(f, &["ML", "V "], 0, beam + 32, 16, &look);
@@ -103,6 +122,43 @@ pub(super) fn draw(f: &mut Frame, l: Layout, t: f32, keepsake: &Picture) {
 fn lamp(f: &mut Frame, x: i32, y: i32, sway: i32, t: f32, big: bool) {
     let tx = x + sway;
     let r = if big { 9 } else { 6 };
+    // Each face of the masonry has a warm counterpart. Light reaching the
+    // wall reads even on the deep blue and purple bricks.
+    let width = f.w();
+    for row in (y - 3 * r).max(0)..(y + 7 * r).min(f.h()) {
+        let reach = (3 * r + (row - y) / 4).max(1);
+        let line = f.row(row);
+        let center = tx + sway * (row - y) / 32;
+        for i in (center - reach).max(0)..(center + reach).min(width) {
+            let distance = (i - center).abs() + (row - y).abs() / 3;
+            let pixel = &mut line[i as usize];
+            *pixel = match *pixel {
+                INDIGO_1 => VIOLET_1,
+                VIOLET_1 => {
+                    if distance < r * 3 {
+                        PINK_1
+                    } else {
+                        VIOLET_1
+                    }
+                }
+                INDIGO_3 => {
+                    if distance < r * 3 {
+                        PINK_2
+                    } else {
+                        VIOLET_2
+                    }
+                }
+                VIOLET_2 => {
+                    if distance < r * 3 {
+                        PINK_3
+                    } else {
+                        VIOLET_4
+                    }
+                }
+                c => c,
+            };
+        }
+    }
     for j in (0..y - r).step_by(4) {
         let k = x + sway * j / (y - r);
         f.rect(k - 1, j, 3, 5, PINK_1);
@@ -116,6 +172,13 @@ fn lamp(f: &mut Frame, x: i32, y: i32, sway: i32, t: f32, big: bool) {
     f.rect(tx - r + 2, y - r + 2, 2 * r - 4, 2 * r - 4, ORANGE_3);
     f.rect(tx - r + 3, y - r + 3, 2 * r - 6, 2 * r - 6, GOLD_2 | GLOW);
     f.rect(tx - r / 2, y - r / 2, r, r, WHITE_2 | GLOW);
+    if big {
+        for u in [tx - r + 4, tx + r - 5] {
+            f.rect(u, y - r + 2, 1, 2 * r - 4, ORANGE_2);
+        }
+        f.rect(tx - 2, y + r, 4, 3, GOLD_2 | GLOW);
+        f.rect(tx - 2, y + r + 3, 4, 1, RED_2);
+    }
     for j in [y - r, y + r - 2] {
         f.rect(tx - r - 1, j, 2 * r + 2, 3, RED_1);
         f.rect(tx - r, j, 2 * r, 1, ORANGE_2);
@@ -168,8 +231,13 @@ fn dragon(f: &mut Frame, x: i32, y: i32, t: f32) {
     for (dx, dy, w, h, c) in [
         (-11, -8, 17, 8, RED_1),
         (-10, -8, 14, 6, ORANGE_2),
-        (-13, -12, 9, 7, ORANGE_1),
-        (-13, -12, 8, 2, GOLD_1),
+        (-13, -13, 9, 8, ORANGE_1),
+        (-13, -13, 8, 2, GOLD_1),
+        (-11, -11, 6, 3, ORANGE_2),
+        (-7, -10, 4, 5, ORANGE_3),
+        (-12, -9, 2, 4, ORANGE_3),
+        (-15, -4, 5, 3, ORANGE_1),
+        (-16, -6, 2, 5, ORANGE_2),
         (-4, -10, 8, 5, ORANGE_3),
         (1, -14, 5, 12, ORANGE_2),
         (0, -17 - gap, 13, 7, ORANGE_1),
@@ -188,6 +256,37 @@ fn dragon(f: &mut Frame, x: i32, y: i32, t: f32) {
     if gap > 1 {
         f.rect(x + 7, y - 15 - gap, 2, 1, ORANGE_3);
         f.rect(x + 7, y - 11, 4, 1, RED_8);
+    }
+}
+
+// The cat sleeps on the top rail. One ear flicks before the tail follows.
+fn cat(f: &mut Frame, x: i32, y: i32, t: f32) {
+    let flick = i32::from(wave(t, 6.3) > 0.88);
+    let breath = i32::from(wave(t, 3.8) > 0.3);
+    let tip = (wave(t + 0.9, 5.3) * 2.).round() as i32;
+    for (dx, dy, w, h, c) in [
+        (-12, -9 - breath, 19, 9 + breath, RED_1),
+        (-12, -9 - breath, 18, 8 + breath, ORANGE_2),
+        (-10, -9 - breath, 12, 2, ORANGE_3),
+        (-8, -9 - breath, 2, 4, RED_3),
+        (-4, -9 - breath, 2, 3, RED_3),
+        (-15, -5, 9, 4, ORANGE_3),
+        (-17, -8 + tip, 4, 7 - tip, ORANGE_2),
+        (-17, -10 + tip, 4, 3, WOOD_6),
+        (0, -11, 13, 11, RED_1),
+        (0, -11, 12, 10, ORANGE_3),
+        (0, -14 + flick, 4, 4, ORANGE_3),
+        (9, -14, 4, 4, ORANGE_3),
+        (1, -13 + flick, 2, 2, RED_6),
+        (10, -13, 2, 2, RED_6),
+        (4, -6, 6, 5, GOLD_3),
+        (2, -6, 3, 1, MAGENTA_1),
+        (9, -6, 3, 1, MAGENTA_1),
+        (6, -5, 2, 1, RED_2),
+        (1, -2, 4, 2, WOOD_6),
+        (10, -2, 4, 2, WOOD_6),
+    ] {
+        f.rect(x + dx, y + dy, w, h, c);
     }
 }
 

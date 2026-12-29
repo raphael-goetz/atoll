@@ -229,6 +229,7 @@ fn seedling(f: &mut Frame, l: Layout, p: &Picture, t: f32, pause: f32) {
     let a = x - n / 2;
     let b = y - n - 2;
     shadow(f, x, l.feet, n);
+    f.lamp(x, y - n / 2, n + 9, 171);
     f.rect(a + 1, y - 2, n / 4, 2, ORANGE_2);
     f.rect(x + 1, y - 2, n / 4, 2, ORANGE_2);
     f.rect(a, b, n, n, LEAF_1);
@@ -237,6 +238,10 @@ fn seedling(f: &mut Frame, l: Layout, p: &Picture, t: f32, pause: f32) {
     f.rect(a + 1, b + 1, n - 3, n - 4, GOLD_3);
     for dx in [n / 3, n * 2 / 3] {
         f.rect(a + dx, b + n / 3, 1, (n / 6).max(1), INDIGO_1);
+    }
+    if n >= 10 {
+        f.rect(a + 1, b + n / 2 + 1, 2, 1, RED_8);
+        f.rect(a + n - 4, b + n / 2 + 1, 2, 1, RED_8);
     }
     if sniff > 0.3 {
         f.rect(x, b + n / 2, 2, 1, PINK_3);
@@ -253,10 +258,10 @@ fn seedling(f: &mut Frame, l: Layout, p: &Picture, t: f32, pause: f32) {
         .draw(f, p);
     } else {
         let stem = x + (wave(t, 2.1) * 1.1) as i32;
-        f.rect(stem, b - 4, 1, 5, LEAF_3);
+        f.rect(stem, b - 4, 1, 5, LEAF_4);
         for (u, v) in [(stem - n / 3, b - 5), (stem + 1, b - 4)] {
             f.rect(u, v, n / 3, 3, LEAF_4);
-            f.rect(u, v, n / 3 - 1, 2, LEAF_7);
+            f.rect(u, v, n / 3 - 1, 2, LEAF_7 | GLOW);
             f.set(u, v, LEAF_8);
         }
     }
