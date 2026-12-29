@@ -57,7 +57,6 @@ pub(crate) const CSS: &str = r#"
 .site .figure .still { object-fit:contain; object-position:bottom }
 [data-figure=runner-red] { --w:100; --h:84 }
 [data-figure=painter] { --w:100; --h:80 }
-[data-figure=tern-perch] { --w:110; --h:84 }
 [data-figure=helper] { --w:88; --h:76 }
 [data-figure=chest] { --w:80; --h:76 }
 #dawn .figure { --w:96; --h:64; left:auto; right:max(24px,50% - 536px); bottom:-48px }
@@ -136,8 +135,11 @@ pub(crate) const CSS: &str = r#"
 .site .ui-feature-grid .ui-icon { margin:0 }
 .desk { margin-top:120px }
 .site .ui-bento-card:not(article) { padding:24px; gap:16px }
-.site .terminal .bar { display:flex; gap:8px; align-items:center; color:var(--muted) }
-.terminal code { display:inline-block; font-weight:700 }
+.site .ui-bento-card.terminal { padding:0; gap:0 }
+.site .terminal .ui-pane-bar { padding:8px 16px; min-height:56px; color:var(--muted) }
+.terminal pre { padding:16px; font:var(--type-code) }
+.terminal code { display:inline-block; max-width:100% }
+.terminal [data-copy-status] { margin-left:auto; font-size:.875rem }
 .terminal samp { color:var(--muted) }
 .site .choices { flex-wrap:wrap; align-items:stretch }
 .template { flex:1 1 4.5rem; position:relative; isolation:isolate; display:grid; justify-items:center; gap:8px;
@@ -249,23 +251,24 @@ pub(crate) const CSS: &str = r#"
 /* Build instructions and closing band */
 .source { max-width:760px; width:100%; margin:auto }
 .source>p,.site .thanks { justify-self:center; text-align:center }
-.site .command { flex-direction:row; flex-wrap:wrap; align-items:start; gap:12px; margin-top:148px }
-.command pre { flex:1 1 32ch; user-select:all }
-.command [data-copy-status]:not(:empty) { flex-basis:100% }
+.site .command { margin-top:88px }
+.command .figure { width:80px; height:76px }
+.command pre { user-select:all }
 #questions { align-items:start; margin-top:96px }
 #questions details { border-bottom:1px solid var(--border) }
 #questions summary { padding-block:16px; font-size:1.0625rem }
 #questions p { margin-bottom:20px }
 .site .thanks { margin-top:32px }
 .site #dawn { min-height:390px; padding:80px 24px }
-#dawn .scene { position:absolute; inset:0; z-index:-1; filter:brightness(.5) }
+#dawn .scene { position:absolute; inset:0 0 0 -16%; z-index:-1; filter:brightness(.38) }
+#dawn .scene::after { content:""; position:absolute; inset:0; background:radial-gradient(ellipse at 57% 50%,var(--scrim),transparent 64%) }
 #dawn .hero { border:0; height:100%; width:100%; aspect-ratio:auto }
 .farewell { display:grid; justify-items:center; text-align:center; gap:20px }
 .site .farewell p { color:var(--text); text-wrap:balance }
-.shore { position:relative; isolation:isolate; background:var(--canvas) }
+.shore { position:relative; overflow:hidden; isolation:isolate; background:var(--canvas) }
 .site .ui-footer { background:none; padding-block:80px 48px }
-.site .sea-still { position:absolute; inset:auto 0 0; object-fit:cover; object-position:bottom; height:100%; z-index:-1; image-rendering:pixelated;
-  filter:brightness(.15); mask-image:linear-gradient(transparent,var(--canvas)) }
+.site .sea-still { position:absolute; inset:auto 0 0; object-fit:cover; object-position:bottom; height:240%; z-index:-1; image-rendering:pixelated;
+  filter:brightness(.15); mask-image:linear-gradient(transparent 86%,var(--canvas)) }
 .legal-links { display:grid }
 .ui-footer-legal,.legal-links a { color:var(--muted) }
 .site .notice h2 { margin-bottom:20px }

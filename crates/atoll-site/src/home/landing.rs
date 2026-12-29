@@ -3,7 +3,7 @@
 use atoll_ui::{Glyph, Icon, Section, SectionHeader, SectionStat, StatsBand, TagTone};
 use dioxus::prelude::*;
 
-use super::{CodeLink, PUMPKIN, figure, view};
+use super::{CodeLink, PUMPKIN, figure, terminal_header, view};
 use crate::facts::*;
 
 pub(super) fn measurements(single: bool) -> Element {
@@ -139,13 +139,10 @@ pub(super) fn dawn(repo: &str) -> Element {
 
 fn command(id: &str, text: &str) -> Element {
     rsx! {
-        div { class: "command ui-bento-card",
+        div { class: "command terminal ui-bento-card",
             {figure("chest")}
+            {terminal_header(Some(id))}
             pre { code { id, "{text}" } }
-            button { class: "tool ui-btn", "data-variant": "secondary", "data-copy": id, aria_describedby: id,
-                Icon { glyph: Glyph::Copy, size: 20 } "Copy"
-            }
-            span { "data-copy-status": "", role: "status", aria_atomic: "true" }
         }
     }
 }
