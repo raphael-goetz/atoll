@@ -159,14 +159,30 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
 fn a_broken_guide_link_or_remote_picture_blocks_installation() -> Result<()> {
     let mut files = export::build(root(), None, Vec::new())?;
     let guide = files.get_mut("docs/restart.html").unwrap();
-    guide.extend_from_slice(br##"<a href="missing.html">Missing</a><a href="quickstart.html#absent">Absent</a><img src="https://media.test/image" alt="Off site">"##);
+    guide.extend_from_slice(br##"<a href="missing.html">Missing</a><a href="quickstart.html#absent">Absent</a><img src="https://media.test/image" alt="Off site"><input data-find="" data-index="https://media.test/index">"##);
     let mut issues = Vec::new();
     audit::inspect(&files, None, &mut issues);
-    assert_eq!(issues.len(), 3, "{issues:?}");
+    assert_eq!(issues.len(), 4, "{issues:?}");
     assert!(
         issues
             .iter()
             .all(|issue| issue.contains("docs/restart.html"))
     );
     Ok(())
+}
+
+#[test]
+fn the_guide_budget_applies_before_installation() {
+    let files = export::Files::from([
+        ("index.html".into(), Vec::new()),
+        ("site.css".into(), Vec::new()),
+        ("docs/docs.css".into(), vec![b' '; 24_000]),
+        ("docs/long.html".into(), vec![b' '; 60_000]),
+        ("docs/short.html".into(), vec![b' '; 59_999]),
+    ]);
+    let mut issues = Vec::new();
+    audit::inspect(&files, None, &mut issues);
+    assert_eq!(issues.len(), 2);
+    assert!(issues.iter().any(|issue| issue.contains("docs/long.html")));
+    assert!(issues.iter().any(|issue| issue.contains("docs/docs.css")));
 }

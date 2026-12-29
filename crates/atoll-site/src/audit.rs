@@ -80,6 +80,8 @@ fn inspect_html(
             ("href", attr(tag, "href"))
         } else if tag.starts_with("source ") {
             ("srcset", attr(tag, "srcset"))
+        } else if tag.starts_with("input ") && attr(tag, "data-find").is_some() {
+            ("data-index", attr(tag, "data-index"))
         } else if tag.starts_with("img ") {
             if !matches!(attr(tag, "alt"), Some("") if attr(tag, "aria-hidden") == Some("true"))
                 && attr(tag, "alt").is_none_or(|alt| alt.trim().is_empty())
@@ -234,7 +236,13 @@ pub(crate) fn inspect(files: &Files, publish: Option<&Publish>, issues: &mut Vec
             }
         }
         if name.ends_with(".html") {
+            if name.starts_with("docs/") && bytes.len() >= 60_000 {
+                issues.push(format!("{name} must be smaller than 60 KB."));
+            }
             inspect_html(files, publish, name, body, issues);
+        }
+        if name == "docs/docs.css" && bytes.len() >= 24_000 {
+            issues.push("docs/docs.css must be smaller than 24 KB.".into());
         }
     }
     if !files.contains_key("index.html") {
