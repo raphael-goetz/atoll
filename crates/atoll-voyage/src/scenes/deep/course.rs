@@ -198,11 +198,14 @@ pub(super) fn goal(view: &View, i: usize) -> Target {
     let id = i as f32;
     let phase = id * 2.39996;
     let t = view.t;
-    let stagger = 0.016 * (0.5 + 0.5 * phase.sin());
+    let stagger = 0.005 * (0.5 + 0.5 * phase.sin());
+    // Consecutive swimmers land in stroke order. The first hook is already
+    // legible while the last zero is still coming around the far bend.
+    let pen = id / 200.0;
     let at = view.at;
-    let write = smooth(span(at, 0.093 + stagger, 0.162 + stagger));
-    let gather = smooth(span(at, 0.30 + stagger, 0.40 + stagger));
-    let release = smooth(span(at, 0.54 + stagger, 0.59 + stagger));
+    let write = smooth(span(at - stagger - 0.045 * pen, 0.091, 0.128));
+    let gather = smooth(span(at - stagger - 0.044 * pen, 0.30, 0.365));
+    let release = smooth(span(at - stagger - 0.011 * (1.0 - pen), 0.54, 0.584));
     let jitter = Point::new((phase + t * 1.7).cos(), (phase * 1.3 + t * 2.0).sin());
     let mut aim = if release >= 1.0 {
         spiral(view, i)
@@ -215,7 +218,10 @@ pub(super) fn goal(view: &View, i: usize) -> Target {
             p: single(view, i),
             depth: 0.68 + 0.23 * (phase * 1.31).sin(),
         };
-        let digits = shape.mix(one, gather);
+        let mut digits = shape.mix(one, gather);
+        let turn = gather * (1.0 - gather);
+        digits.p.x += view.size.x * 0.35 * turn * (TAU * pen).sin();
+        digits.p.y -= view.size.y * 0.39 * turn * (TAU * pen).cos();
         current(view, i)
             .mix(digits, write)
             .mix(spiral(view, i), release)
