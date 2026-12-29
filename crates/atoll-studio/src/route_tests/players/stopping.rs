@@ -625,18 +625,24 @@ async fn answer_appeal(another_pending: bool) {
     let issued = change(&moderator, "sanction.issue", issue).await;
     file(&issued, "It was my brother");
     job.host.applied();
+    if !another_pending {
+        // The case can load even when the first workspace refresh is busy.
+        job.host.refuse(&["network.join"]);
+    }
     let mut dom = job.show(
         &job.host.owner,
         &format!("/support?network={}&case={case}", job.network),
     );
-    // Two people share this work, so one can say that they are on it.
+    // The menu is visible even while disconnected. Its trigger becomes
+    // available when the workspace can accept changes.
     settle(&mut dom, "the appeal and its answers", |html| {
-        html.contains("report-actions")
+        ready(html, "report-actions-trigger")
             && html.contains("It was my brother")
             && html.contains(">Keep the ban<")
             && html.contains(">Take back the ban<")
     })
     .await;
+    assert!(job.host.busy.lock().unwrap().is_empty());
     interact(&mut dom, "appeal-outcome", Some("lift"));
     interact(&mut dom, "appeal-reason", Some("Believable"));
     interact(&mut dom, "appeal-response", Some("Welcome back"));
