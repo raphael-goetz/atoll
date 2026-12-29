@@ -73,7 +73,7 @@ fn Playtest(candidate: Key) -> Element {
 #[component]
 fn Publication(selection: Selection, release: String, number: usize) -> Element {
     let session = use_context::<Session>();
-    let nav = use_navigator();
+    let navigate = use_context::<atoll_ui::ShellNavigation>();
     let mut pending = use_signal(|| false);
     let mut error = use_signal(String::new);
     #[derive(Deserialize)]
@@ -97,7 +97,7 @@ fn Publication(selection: Selection, release: String, number: usize) -> Element 
                         && digest(&r.output.candidate.revision) =>
                 {
                     next.revision = r.output.candidate.revision;
-                    nav.push(next.route(session.network, None));
+                    navigate.0.call(next.route(session.network, None).to_string());
                 }
                 Ok(_) => error.set("This version belongs to a different map.".into()),
                 Err(e) => error.set(failure(session, e)),
@@ -153,7 +153,7 @@ pub(super) fn Versions(selection: Selection, record: Record, editable: bool) -> 
                             if record.branches.len() > 1 { "Current version of {branch}" } else { "Current version" }
                         }
                     } else {
-                        Link { to:Selection { map:selection.map.clone(), branch:branch.clone(), revision:revision.clone() }.route(session.network, None),
+                        atoll_ui::page::PageLink { href:Selection { map:selection.map.clone(), branch:branch.clone(), revision:revision.clone() }.route(session.network, None).to_string(),
                             "Open {branch}" }
                     }
                 }

@@ -86,13 +86,14 @@ fn literal_control(nodes: &[dioxus::dioxus_core::TemplateNode], id: &str) -> Opt
     })
 }
 
-// Find mounted elements by their public control IDs. Render order and
+// Find mounted elements by their public control IDs or link paths. Render order and
 // the numeric IDs assigned during a particular render are incidental.
 fn control(dom: &VirtualDom, node: &VNode, id: &str) -> Option<ElementId> {
+    let name = if id.starts_with('/') { "href" } else { "id" };
     for (index, attrs) in node.dynamic_attrs.iter().enumerate() {
         if attrs
             .iter()
-            .any(|a| a.name == "id" && matches!(&a.value, AttributeValue::Text(v) if v == id))
+            .any(|a| a.name == name && matches!(&a.value, AttributeValue::Text(v) if v == id))
         {
             return node.mounted_dynamic_attribute(index, dom);
         }
