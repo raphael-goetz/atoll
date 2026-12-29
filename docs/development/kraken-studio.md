@@ -60,6 +60,8 @@ such as **The player’s name**. A new value goes into every language. In a
 different translation, move it to the right place in the sentence. **More
 options** lets you add a value supplied by your game or remove a value from
 all languages. The game must supply the same names and kinds of values.
+If you delete a value while rewriting several lines, choose it again in
+each language. Studio saves once every translation has all its values.
 
 **Where this text is used** links to matching published content and pending
 changes in this environment. Game rules and maintenance can refer to a text.
