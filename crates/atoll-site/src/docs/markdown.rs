@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use atoll_ui::{Glyph, Icon};
 use dioxus::prelude::*;
 use pulldown_cmark::{CodeBlockKind, Event as Md, HeadingLevel, Options, Parser, Tag};
@@ -61,6 +61,10 @@ fn plain(events: &[Md<'_>]) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+// The page shell owns these names, including the skip target and the
+// search results region. Reserve them before allocating chapter addresses.
+const RESERVED: [&str; 5] = ["main", "matches", "search", "menu", "status"];
+
 fn anchor(heading: &str, ids: &mut BTreeSet<String>) -> String {
     let base: String = heading
         .to_lowercase()
@@ -90,15 +94,27 @@ pub(super) fn render(
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH,
     )
     .collect();
+    // Headings have priority over legacy aliases, including an alias that
+    // appears earlier in the chapter. Use the same parsed events both times.
+    let mut ids = BTreeSet::from(RESERVED.map(str::to_owned));
+    let headings: Vec<_> = siblings(&events)
+        .filter(|(event, _)| matches!(event, Md::Start(Tag::Heading { .. })))
+        .map(|(_, children)| {
+            let label = plain(children);
+            let id = anchor(&label, &mut ids);
+            (label, id)
+        })
+        .collect();
+    let mut headings = headings.into_iter();
     let mut renderer = Renderer {
         parts,
         repo,
         samples: 0,
+        ids,
     };
     let mut title = String::new();
     let mut description = String::new();
     let mut sections = Vec::new();
-    let mut ids = BTreeSet::new();
     let mut nodes = Vec::new();
     let mut heading = String::new();
     let mut address = String::new();
@@ -106,8 +122,7 @@ pub(super) fn render(
     let mut blocks = siblings(&events).peekable();
     while let Some((event, children)) = blocks.next() {
         if let Md::Start(Tag::Heading { level, .. }) = event {
-            let label = plain(children);
-            let id = anchor(&label, &mut ids);
+            let (label, id) = headings.next().context("Missing chapter heading.")?;
             if !address.is_empty() {
                 index.push(
                     json!({"u": address, "t": title, "h": heading, "g": group, "x": text.trim()}),
@@ -177,6 +192,7 @@ struct Renderer<'a> {
     parts: &'a [Part<'a>],
     repo: &'a str,
     samples: usize,
+    ids: BTreeSet<String>,
 }
 
 impl Renderer<'_> {
@@ -245,7 +261,9 @@ impl Renderer<'_> {
                     .filter(|id| super::slug(id))
             {
                 items.next();
-                nodes.push(rsx! { span { class: "old-anchor", id } });
+                if self.ids.insert(id.to_owned()) {
+                    nodes.push(rsx! { span { class: "old-anchor", id } });
+                }
             } else {
                 nodes.push(self.node(event, children, depth));
             }
@@ -372,7 +390,8 @@ fn sample(kind: &CodeBlockKind<'_>, children: &[Md<'_>], number: usize) -> Eleme
         "text" | "" => "Output",
         other => other,
     };
-    let id = format!("sample-{number}");
+    // Neither heading anchors nor validated aliases can contain a colon.
+    let id = format!("sample:{number}");
     let code: String = children
         .iter()
         .filter_map(|e| match e {
@@ -395,5 +414,90 @@ fn sample(kind: &CodeBlockKind<'_>, children: &[Md<'_>], number: usize) -> Eleme
             }
             pre { code { id, "{code}" } }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{docs, export::Files, page};
+
+    #[test]
+    fn headings_keep_their_addresses_when_examples_and_bookmarks_share_names() -> Result<()> {
+        let parts = docs::contents("# Start\n- [Try it](guide/try.md)\n# Project")?;
+        let part = &parts[0];
+        let chapter = &part.pages[0];
+        let mut source = String::from(
+            r#"# Try it
+
+Run a command.
+
+<a id="sample-1"></a><a id="bookmark"></a>
+
+## Sample 1
+
+```sh
+atoll up
+```
+
+```toml
+enabled = true
+```
+
+## Sample 2
+
+<a id="bookmark"></a><a id="main"></a><a id="matches"></a>
+
+## Sample 1
+
+## Reader hit 0
+"#,
+        );
+        for id in RESERVED {
+            source.push_str(&format!("\n## {id}\n"));
+        }
+        let mut index = Vec::new();
+        let article = render(
+            &source,
+            &parts,
+            page::REPOSITORY,
+            part.name,
+            chapter.slug,
+            &mut index,
+        )?;
+        let main = docs::layout::chapter(&parts, part, chapter, &article, rsx! {});
+        let mut files = Files::new();
+        docs::write_page(
+            &mut files,
+            None,
+            chapter.slug,
+            &article.title,
+            &article.description,
+            main,
+        );
+        let html = std::str::from_utf8(&files["docs/try.html"])?;
+        let mut ids = BTreeSet::new();
+        for field in html.split(" id=\"").skip(1) {
+            let (id, _) = field.split_once('"').unwrap();
+            assert!(ids.insert(id), "duplicate id {id}");
+        }
+        assert!(html.contains(r#"class="old-anchor" id="bookmark""#));
+        for id in ["sample-1", "sample-2", "sample-1-1", "reader-hit-0"] {
+            assert!(html.contains(&format!(r#"<h2 id="{id}">"#)));
+        }
+        for id in RESERVED {
+            assert!(html.contains(&format!(r#"<h2 id="{id}-1">"#)));
+            assert!(html.contains(&format!(r##"href="#{id}-1""##)));
+            assert!(
+                index
+                    .iter()
+                    .any(|row| row["u"] == format!("try.html#{id}-1"))
+            );
+        }
+        for (number, code) in [(1, "atoll up"), (2, "enabled = true")] {
+            assert!(html.contains(&format!(r#"data-copy="sample:{number}""#)));
+            assert!(html.contains(&format!(r#"<code id="sample:{number}">{code}</code>"#)));
+        }
+        Ok(())
     }
 }
