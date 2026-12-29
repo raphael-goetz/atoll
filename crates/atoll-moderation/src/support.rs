@@ -276,7 +276,7 @@ pub struct Ticket {
     pub player_delivered: u64,
     /// Everything up to here was read by the player.
     pub player_read: u64,
-    /// Everything up to here was fetched by staff.
+    /// Player messages up to this sequence count as delivered to staff.
     pub staff_delivered: u64,
     /// The newest changes, oldest first.
     pub history: Vec<Change>,
@@ -319,7 +319,7 @@ struct Message {
 pub enum Delivery {
     /// Stored, not shown to the recipient yet.
     Queued,
-    /// Shown to the player, or fetched by staff.
+    /// Shown to the player or covered by the staff delivery marker.
     Delivered,
     /// The player opened the conversation or answered.
     Read,
@@ -1295,7 +1295,7 @@ pub fn thread(
     })
 }
 
-/// Record that staff fetched everything up to `seq`.
+/// Advance staff delivery through the newest sequence on the fetched page.
 pub fn fetched(
     tx: &mut impl WriteTransaction,
     network: NetworkId,
