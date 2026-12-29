@@ -1,76 +1,67 @@
-//! Hand keyed elbow, wrist, knee and heel positions in the ground plane.
-//! Each half stride exchanges front and back limbs. The extremities cross
-//! behind the body on the passing frame, then clear it again on takeoff.
+//! Key the ends of straight cuboid limbs in the ground plane. Each half
+//! stride exchanges the near and far limbs. A scarf follows one beat later.
 
-use super::{Act, Actor, Point, cycle, offset};
-
-#[derive(Clone, Copy)]
-pub(super) struct Limb(pub Point, pub Point);
-
-impl Limb {
-    fn shift(self, dy: i32) -> Self {
-        Self(offset(self.0, (0, dy)), offset(self.1, (0, dy)))
-    }
-}
+use super::{Act, Actor, Point, cycle};
 
 pub(super) struct Pose {
     pub shoulder: Point,
     pub head: Point,
-    pub arms: [Limb; 2],
-    pub legs: [Limb; 2],
+    pub arms: [Point; 2],
+    pub legs: [Point; 2],
     pub drag: i32,
 }
 
 struct Stride {
     height: i32,
-    arms: [Limb; 2],
-    legs: [Limb; 2],
+    arms: [Point; 2],
+    legs: [Point; 2],
 }
 
-// The far heel goes from reaching for the ground to passing under the hip.
-// Only the two middle poses touch the ground. Hands oppose the knees.
+// Reach, plant, pass and push. The far heel travels from ahead of the
+// body to behind it, while the near hand moves in the opposite direction
+// to the near heel. The planted foot stays level during the weight shift.
 const RUN: [Stride; 4] = [
     Stride {
         height: -1,
-        arms: [Limb((-4, -8), (-6, -6)), Limb((4, -8), (7, -10))],
-        legs: [Limb((3, -6), (5, -3)), Limb((-3, -4), (-6, -3))],
+        arms: [(-6, -6), (7, -8)],
+        legs: [(5, -3), (-6, -3)],
     },
     Stride {
         height: 0,
-        arms: [Limb((-4, -7), (-5, -5)), Limb((3, -6), (5, -8))],
-        legs: [Limb((3, -4), (3, -2)), Limb((-2, -4), (-5, -4))],
+        arms: [(-5, -5), (5, -6)],
+        legs: [(3, -2), (-5, -4)],
     },
     Stride {
         height: 0,
-        arms: [Limb((-2, -6), (0, -5)), Limb((1, -6), (3, -6))],
-        legs: [Limb((0, -4), (-1, -2)), Limb((2, -5), (-1, -4))],
+        arms: [(-2, -4), (2, -4)],
+        legs: [(-1, -2), (0, -4)],
     },
     Stride {
         height: -1,
-        arms: [Limb((4, -7), (6, -9)), Limb((-3, -7), (-4, -5))],
-        legs: [Limb((-2, -4), (-4, -2)), Limb((3, -6), (2, -4))],
+        arms: [(5, -6), (-4, -5)],
+        legs: [(-4, -2), (2, -4)],
     },
 ];
 const WALK: [Stride; 4] = [
     Stride {
         height: 0,
-        arms: [Limb((-2, -6), (-3, -5)), Limb((2, -6), (3, -5))],
-        legs: [Limb((2, -4), (3, -2)), Limb((-2, -4), (-3, -2))],
+        arms: [(-4, -5), (4, -5)],
+        legs: [(3, -2), (-3, -2)],
     },
     Stride {
         height: 0,
-        arms: [Limb((-2, -6), (-2, -5)), Limb((1, -6), (2, -5))],
-        legs: [Limb((1, -4), (1, -2)), Limb((-1, -4), (-2, -3))],
+        arms: [(-3, -4), (3, -4)],
+        legs: [(1, -2), (-2, -3)],
     },
     Stride {
         height: -1,
-        arms: [Limb((0, -7), (1, -5)), Limb((-1, -7), (0, -5))],
-        legs: [Limb((0, -4), (0, -2)), Limb((2, -5), (1, -3))],
+        arms: [(0, -5), (-1, -5)],
+        legs: [(0, -2), (1, -3)],
     },
     Stride {
         height: -1,
-        arms: [Limb((1, -7), (2, -5)), Limb((-2, -7), (-2, -5))],
-        legs: [Limb((-1, -4), (-2, -2)), Limb((2, -4), (3, -3))],
+        arms: [(3, -5), (-3, -5)],
+        legs: [(-2, -2), (3, -3)],
     },
 ];
 
@@ -80,7 +71,7 @@ impl Actor<'_> {
         let t = self.t;
         let running = self.act == Run;
         if running || self.act == Walk {
-            let frame = cycle(t, if running { 16.0 } else { 10.0 }, 8);
+            let frame = cycle(t, if running { 16. } else { 10. }, 8);
             let strides = if running { &RUN } else { &WALK };
             let key = &strides[frame % 4];
             let mut arms = key.arms;
@@ -98,7 +89,7 @@ impl Actor<'_> {
             };
         }
         let breathe = cycle(t + f32::from(self.who.phase) * 0.004, 1.56, 4) == 3;
-        let beat = cycle(t, 8.0, 8);
+        let beat = cycle(t, 8., 8);
         let rise = match self.act {
             a if a.seated() => 3,
             Land => 1,
@@ -112,86 +103,72 @@ impl Actor<'_> {
             Hammer if beat == 5 || beat == 6 => 1,
             _ => 0,
         };
+        let lift = i32::from(
+            breathe && matches!(self.act, Stand | StandBack | Look | Talk | Sit | SitBack),
+        );
         let mut p = Pose {
             shoulder: (lean, -9 + rise),
-            head: (
-                lean,
-                -9 + rise
-                    - i32::from(
-                        breathe
-                            && matches!(self.act, Stand | StandBack | Look | Talk | Sit | SitBack),
-                    ),
-            ),
-            arms: [
-                Limb((2, -7), (3, -5)).shift(rise),
-                Limb((-3, -7), (-3, -5)).shift(rise),
-            ],
-            legs: [Limb((1, -4), (1, -2)), Limb((-2, -4), (-2, -2))],
+            head: (lean, -9 + rise - lift),
+            arms: [(3, -5 + rise), (-5, -5 + rise)],
+            legs: [(1, -2), (-2, -2)],
             drag: -i32::from(cycle(t, 3.8, 5) < 2),
         };
         if self.act.seated() {
             p.legs = if self.act.back() {
-                [Limb((2, -3), (3, -2)), Limb((-2, -3), (-4, -2))]
+                [(3, -2), (-4, -2)]
             } else {
-                [Limb((3, -3), (4, -2)), Limb((0, -3), (1, -2))]
+                [(4, -2), (1, -2)]
             };
         }
         match self.act {
             Jump => {
                 p.legs = RUN[3].legs;
-                p.arms = [Limb((4, -11), (6, -13)), Limb((-3, -8), (-4, -7))];
+                p.arms = [(8, -12), (-6, -6)];
                 p.drag = 1;
             }
             Fall => {
-                p.legs = [Limb((2, -4), (3, -2)), Limb((-1, -4), (-3, -3))];
-                p.arms = [Limb((4, -9), (5, -11)), Limb((-4, -9), (-5, -11))];
+                p.legs = [(3, -2), (-3, -3)];
+                p.arms = [(7, -9), (-8, -9)];
                 p.drag = -2;
             }
             Land => {
-                p.legs = [Limb((3, -3), (2, -2)), Limb((-1, -3), (-3, -2))];
-                p.arms = [Limb((3, -5), (4, -3)), Limb((-3, -6), (-4, -5))];
+                p.legs = [(2, -2), (-3, -2)];
+                p.arms = [(5, -3), (-5, -4)];
             }
             Wave | WaveBack | SitWaveBack => {
-                let swing = [5, 6, 7, 7, 6, 5, 5, 5][beat];
-                p.arms[0] = Limb((5, -9), (swing, -12)).shift(rise);
+                let swing = [6, 7, 8, 8, 7, 6, 6, 6][beat];
+                p.arms[0] = (swing, -12 + rise + i32::from(swing == 8));
             }
             Cheer => {
-                p.arms = [
-                    Limb((5, -9), (6, -12)).shift(rise),
-                    Limb((-5, -9), (-6, -12)).shift(rise),
-                ];
+                p.arms = [(7, -11 + rise), (-8, -11 + rise)];
                 if rise < 0 {
-                    p.legs = [Limb((2, -5), (2, -3)), Limb((-2, -5), (-3, -3))];
+                    p.legs = [(2, -3), (-3, -3)];
                 }
             }
-            Carry => p.arms = [Limb((4, -6), (7, -6)), Limb((-1, -6), (3, -6))],
-            Point | PointBack => p.arms[0] = Limb((4, -9), (6, -10)),
+            Carry => p.arms = [(8, -6), (4, -6)],
+            Point | PointBack => p.arms[0] = (7, -7),
             Fish => {
-                let tug = cycle(t, 6., 31);
-                let pull = match tug {
+                let pull = match cycle(t, 6., 31) {
                     21 | 24 => -1,
                     22 | 23 => -2,
                     _ => 0,
                 };
-                p.arms = [
-                    Limb((3, -6), (5, -7 + pull)),
-                    Limb((-1, -6), (2, -6 + pull)),
-                ];
+                p.arms = [(6, -6 + pull), (3, -5 + pull)];
                 p.head = (i32::from(pull == 0), -9 + pull / 2);
             }
             Hammer => {
                 p.arms[0] = [
-                    Limb((4, -7), (5, -8)),
-                    Limb((4, -8), (5, -10)),
-                    Limb((4, -10), (5, -12)),
-                    Limb((4, -10), (5, -12)),
-                    Limb((4, -8), (6, -9)),
-                    Limb((4, -6), (6, -5)),
-                    Limb((4, -6), (6, -5)),
-                    Limb((3, -6), (5, -6)),
-                ][beat];
+                    (7, -8),
+                    (7, -10),
+                    (6, -12),
+                    (6, -12),
+                    (8, -9),
+                    (8, -5),
+                    (8, -5),
+                    (7, -6),
+                ][beat]
             }
-            Paint => p.arms[0] = Limb((3, -7), (5, -8 + p.drag)),
+            Paint => p.arms[0] = (7, -8 + [0, -1, -2, -1, 0, 1, 2, 1][beat]),
             Sleep => p.head = (1, -5 - i32::from(breathe)),
             Look => p.head = (-1, -10),
             _ => {}
