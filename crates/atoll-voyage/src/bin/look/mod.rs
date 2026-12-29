@@ -1,6 +1,7 @@
 //! Command dispatch and image output.
 
 mod args;
+pub(super) mod banner;
 mod blocks;
 mod contact;
 mod convert;
@@ -26,6 +27,8 @@ const HELP: &str =
   --say game=1,rule=2  --pointer x,y  --tap x,y  --calm   Set scene inputs
   --raw   Actual pixels, no labels    --grey   Inspect brightness only
   --scale 3 --cols 4   Override contact sheet enlargement and column count
+look banner [--out FILE.png] [--time 0] [--film 64 --every 0.1 --raw]
+look social [--out FILE.png] [--size 1280x640 or 1200x630]
 look sheet DIR [--out FILE.png] [--scale 3]   Label the PNG files in a folder
 look ink IN.png OUT.png [--size 96x64] [--key ff00ff] [--crop x,y,w,h] [--trim]
   --box   Average covered area instead of nearest pixels   --keep-dots   Skip cleanup
