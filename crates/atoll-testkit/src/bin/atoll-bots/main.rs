@@ -802,7 +802,7 @@ async fn main() -> Result<ExitCode> {
         result = interrupted() => result.map(|()| true).context("cannot wait for signals"),
     };
     house.leave_all().await;
-    Ok(if result? {
+    Ok(if result? && house.connections != 0 {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

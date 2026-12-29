@@ -272,6 +272,29 @@ async fn go_climbs_stairs_opens_a_door_and_recovers_from_a_blocked_route() -> Re
 }
 
 #[tokio::test]
+async fn a_stay_deadline_before_the_first_join_is_a_failure() -> Result {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    let host = listener.local_addr()?.to_string();
+    let dir = tempfile::tempdir()?;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_atoll-bots"));
+    command
+        .args([
+            "--host",
+            &host,
+            "--names",
+            "P1",
+            "--stay",
+            "0.1",
+            "--commands",
+        ])
+        .arg(dir.path().join("commands"))
+        .kill_on_drop(true);
+    let status = timeout(WAIT, command.status()).await??;
+    assert_eq!(status.code(), Some(1));
+    Ok(())
+}
+
+#[tokio::test]
 async fn nobody_joined_is_a_failure() -> Result {
     let free = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?;
     let output = Command::new(env!("CARGO_BIN_EXE_atoll-bots"))
