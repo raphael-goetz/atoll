@@ -8,7 +8,10 @@ use std::{
 };
 
 use atoll_client::Client;
-use atoll_ops::Call;
+use atoll_ops::{
+    Call,
+    jobs::{Job, State},
+};
 use atoll_types::{ApiError, CallRequest, Cursor, ErrorCode, Mode, Plan};
 use clap::{Arg, ArgMatches, Command, arg};
 use serde_json::Value;
@@ -511,14 +514,20 @@ impl Remote {
         }
         let job = self.change("map.import", &input).await?;
         // The host's job worker verifies and publishes the world.
-        for _ in 0..1200 {
-            let state = self.client.read::<Value>("job.get", &job).await?.output;
-            if !matches!(state["state"].as_str(), Some("queued" | "running")) {
-                return Ok(state);
+        let mut polls = 1200;
+        loop {
+            let state = self
+                .client
+                .read::<Job>("job.get", &job)
+                .await
+                .map_err(|error| import_error(error, &job))?
+                .output;
+            polls -= 1;
+            if polls == 0 || !matches!(state.state, State::Queued | State::Running) {
+                return import_result(state);
             }
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
         }
-        Ok(job)
     }
 
     /// Stream a file to the host in parts of at most [`PART_BYTES`], read
@@ -633,6 +642,33 @@ impl Remote {
 
 const SCRIPTED_REVIEW: &str = "In a script, run the same command with --plan first and check the printed plan. Then run it with --apply <plan_id> --approve-plan <digest>.";
 
+fn import_error(mut error: ApiError, job: &Value) -> ApiError {
+    let id = job["job_id"].as_str().unwrap_or("unknown");
+    error.message = format!("Map import {id} — {}", error.message);
+    if !error.details.is_object() {
+        error.details = serde_json::json!({"cause": error.details});
+    }
+    error.details["job_id"] = job["job_id"].clone();
+    error
+}
+
+fn import_result(job: Job) -> Result<Value, ApiError> {
+    let state = serde_json::to_value(&job)
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot encode the import result"))?;
+    let error = match job.state {
+        State::Committed => return Ok(state),
+        State::Failed => job
+            .diagnostic
+            .unwrap_or_else(|| ApiError::new(ErrorCode::Conflict, "Import failed")),
+        State::Cancelled => ApiError::new(ErrorCode::Conflict, "Import cancelled"),
+        State::Queued | State::Running => {
+            ApiError::new(ErrorCode::Unavailable, "Still waiting for publication")
+                .with_guidance("Check job.get before submitting another import.")
+        }
+    };
+    Err(import_error(error, &state))
+}
+
 fn confirm(name: &str, plan: &Plan) -> Result<(), ApiError> {
     let failed = |_| invalid("Unable to read or display the confirmation");
     let mut terminal = io::stderr().lock();
@@ -693,6 +729,45 @@ impl<'a, R: Read> Parts<'a, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_committed_import_succeeds() {
+        let now = atoll_types::Timestamp::now();
+        let id = atoll_ops::jobs::JobId::generate();
+        let job = |state| Job {
+            job_id: id,
+            operation: "map.import".into(),
+            state,
+            progress: 0,
+            submitted_at: now,
+            updated_at: now,
+            cancellation_after_commit: false,
+            result_ref: None,
+            diagnostic: None,
+        };
+        assert_eq!(
+            import_result(job(State::Committed)).unwrap()["state"],
+            "committed"
+        );
+        for (state, code) in [
+            (State::Failed, ErrorCode::Conflict),
+            (State::Cancelled, ErrorCode::Conflict),
+            (State::Running, ErrorCode::Unavailable),
+            (State::Queued, ErrorCode::Unavailable),
+        ] {
+            let error = import_result(job(state)).unwrap_err();
+            assert_eq!(error.code, code);
+            assert_eq!(error.details["job_id"], id.to_string());
+        }
+        let trace = atoll_types::OperationId::generate();
+        let mut failed = job(State::Failed);
+        failed.diagnostic =
+            Some(ApiError::new(ErrorCode::InvalidInput, "Invalid map").with_trace(trace));
+        let error = import_result(failed).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert_eq!(error.trace_id(), Some(trace));
+        assert!(error.message.contains("Invalid map"));
+    }
 
     /// A reader that fails the test if anyone asks it for more than one part.
     struct Strict {
