@@ -130,6 +130,11 @@ replaces the embedded one with that variable, and a texture that the project
 only links to is searched next to the model and under `textures/`. It loads at
 most 64 of them. A local file is drawn with its embedded textures only.
 
+For linked textures without a resource folder, the library records the
+first nonempty `relative_path`, `path` or `source`, ignoring a leading `./`.
+If an older library entry still lists the display name instead of the link,
+register the project again with `replace` to refresh its metadata.
+
 One Java model can have at most 2048 elements and 64 different textures in the
 preview. A larger one is refused with the limit.
 
