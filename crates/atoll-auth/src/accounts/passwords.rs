@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use super::{ACCOUNTS, HANDLES, OWNER, PASSWORDS, PreparedPassword, account, may_delegate};
 use crate::{
     Account, AccountState, Authenticator, Role, Scope, Service, conflict, credentials, forbidden,
-    global_staff, invalid, password, preview, record_exchange, roles,
+    global_staff, invalid, password, players, preview, record_exchange, roles,
 };
 
 const DAYS: u64 = 7;
@@ -100,6 +100,7 @@ impl Authenticator {
                 let id = row.value.id;
                 store(tx, row, &hash, None)?;
                 credentials::end_sessions(tx, |owner, _| owner == id)?;
+                players::unlink_staff(tx, id)?;
                 record_exchange(
                     tx,
                     "auth.reset_password",
@@ -201,6 +202,11 @@ impl Change<ChangePassword> for Service {
                 "{} You can end them in Studio under Settings, Team.",
                 still_work(&tokens, "of yours")
             ));
+        }
+        if players::has_character(state, id)? {
+            plan.impact.warnings.push(
+                "The Minecraft account that is linked to yours can still act for you in the game. If it is not your own, ask for a new password. That ends the link.".into(),
+            );
         }
         Ok(plan)
     }
@@ -337,6 +343,20 @@ fn replacement(
     Ok((target, observed))
 }
 
+/// Whoever got into the account may have linked a character of their own.
+fn warn_unlink(
+    state: &impl ReadTransaction,
+    id: AccountId,
+    plan: &mut Preview,
+) -> Result<(), ApiError> {
+    if players::has_character(state, id)? {
+        plan.impact.warnings.push(
+            "The Minecraft account of this person is unlinked. Until they link it again, they count as a stranger in the game.".into(),
+        );
+    }
+    Ok(())
+}
+
 impl Change<ResetPassword> for Service {
     fn prepare(&self, ctx: &Context, input: &ResetPassword) -> Result<Context, ApiError> {
         global_staff(ctx)?;
@@ -366,6 +386,7 @@ impl Change<ResetPassword> for Service {
                 still_work(&tokens, "of this person")
             ));
         }
+        warn_unlink(state, id, &mut plan)?;
         Ok(plan)
     }
 
@@ -380,6 +401,7 @@ impl Change<ResetPassword> for Service {
         let hash = &ctx.service::<PreparedPassword>()?.0;
         store(tx, row, hash, Some(Temporary::new(ctx)?))?;
         credentials::end_sessions(tx, |owner, _| owner == id)?;
+        players::unlink_staff(tx, id)?;
         Ok(id)
     }
 
@@ -418,6 +440,7 @@ impl Change<EnableAccount> for Service {
             "Tokens this person made before they were disabled stay ended. Programs need new ones."
                 .into(),
         );
+        warn_unlink(state, id, &mut plan)?;
         Ok(plan)
     }
 
@@ -432,10 +455,12 @@ impl Change<EnableAccount> for Service {
         row.value.state = AccountState::Active;
         let hash = &ctx.service::<PreparedPassword>()?.0;
         store(tx, row, hash, Some(Temporary::new(ctx)?))?;
-        // Disabling only blocked them. Without this, a session or a token that
-        // somebody kept would come back to life together with the account.
+        // Disabling only blocked them. Without this, a session, a token or a
+        // character that somebody else plays would come back to life together
+        // with the account.
         credentials::end_sessions(tx, |owner, _| owner == id)?;
         credentials::end_tokens(tx, id)?;
+        players::unlink_staff(tx, id)?;
         Ok(id)
     }
 

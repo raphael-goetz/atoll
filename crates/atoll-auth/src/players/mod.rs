@@ -73,6 +73,7 @@ use crate::{Authenticator, audit, conflict, invalid};
 
 use links::Pending;
 pub use links::{ExternalVerifier, LinkDecision, LinkedSession, VerifiedExternal};
+pub(crate) use links::{has_character, unlink_staff};
 pub(super) fn register(
     registry: &mut atoll_ops::Registry,
 ) -> Result<(), atoll_ops::RegistrationError> {
