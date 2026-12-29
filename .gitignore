@@ -9,6 +9,8 @@
 !/.env.example
 /packaging/container/.env
 /packaging/container/.env.*
+/packaging/container/compose.env
+/packaging/container/*.pem
 /packaging/container/tls/
 /packaging/container/node.toml
 /packaging/container/proxy.toml
