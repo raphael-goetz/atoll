@@ -189,7 +189,7 @@ mod tests {
             .schemas()
             .into_iter()
             .find(|schema| schema.id == id)
-            .unwrap()
+            .unwrap_or_else(|| panic!("no built-in kind {id}"))
     }
 
     #[test]

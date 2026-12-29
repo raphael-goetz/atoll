@@ -2,7 +2,7 @@
 
 use atoll_types::{OperationDescriptor, Timestamp};
 use atoll_ui::{
-    Reading, format_number,
+    format_number,
     page::{Ago, Details, Trouble, Waiting},
 };
 use dioxus::prelude::*;
@@ -91,15 +91,6 @@ fn listing(catalog: &[OperationDescriptor]) -> Option<String> {
         [one] => format!("{listed}, plus {one}"),
         [rest @ .., last] => format!("{listed}, plus {} and {last}", rest.join(", ")),
     })
-}
-
-fn reading(value: String, comparison: &str) -> Reading {
-    Reading::Available {
-        value,
-        unit: String::new(),
-        comparison: comparison.into(),
-        samples: vec![],
-    }
 }
 
 /// A build that was never released has no version anybody can compare.

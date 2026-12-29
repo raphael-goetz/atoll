@@ -1085,7 +1085,7 @@ enum Found {
     /// Edits of the version that is open.
     Same(kept::Kept),
     /// Somebody changed the entry since. Put both together.
-    Older(Comparison),
+    Older(Box<Comparison>),
     /// The edits belong to other changes.
     Elsewhere(String),
 }
@@ -1106,14 +1106,14 @@ fn find_kept(shelf: &kept::Shelf, saved: &Record, schema: &str, version: u64) ->
     if !kept.draft.is_empty() && kept.draft != saved.draft {
         return Some(Found::Elsewhere(kept.draft));
     }
-    Some(Found::Older(Comparison {
+    Some(Found::Older(Box::new(Comparison {
         base: kept.base,
         current: Some(saved.base.clone()),
         proposed: kept.payload,
         saved: saved.clone(),
         choices: BTreeMap::new(),
         new_draft: false,
-    }))
+    })))
 }
 
 #[component]
@@ -1159,7 +1159,7 @@ fn Editor(doc: Document, history: bool) -> Element {
                 }
                 Some(Found::Older(comparison)) => {
                     held.set(Some(name));
-                    older.set(Some(comparison));
+                    older.set(Some(*comparison));
                 }
                 Some(Found::Elsewhere(draft)) => elsewhere.set(Some(draft)),
                 None => {}
@@ -1420,7 +1420,7 @@ fn Editor(doc: Document, history: bool) -> Element {
                     let base = record.peek().base.clone();
                     restored.set(false);
                     if record.peek().id.is_empty() {
-                        shelf.peek().forget(&kept::name("",&opened.peek().schema["id"].as_str().unwrap_or_default()));
+                        shelf.peek().forget(&kept::name("",opened.peek().schema["id"].as_str().unwrap_or_default()));
                         held.set(None);
                         record.write().key.clear();
                     }

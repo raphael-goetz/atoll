@@ -31,10 +31,12 @@ fn answers(step: &Value) -> &[Value] {
     step["choices"].as_array().map_or(&[], Vec::as_slice)
 }
 
-/// Every step in the order in which players can reach it, with its depth and
-/// the answer that leads there. A damaged entry can have loose steps; they
-/// come last, so that nothing is hidden.
-fn order(steps: &[Value]) -> Vec<(usize, usize, Option<(usize, usize)>)> {
+/// A step, its depth, and the step and answer that lead there.
+type Reached = (usize, usize, Option<(usize, usize)>);
+
+/// Every step in the order in which players can reach it. A damaged entry can
+/// have loose steps; they come last, so that nothing is hidden.
+fn order(steps: &[Value]) -> Vec<Reached> {
     let mut seen = BTreeSet::new();
     let mut order = Vec::new();
     let mut open = vec![(0, 0, None)];
