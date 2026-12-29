@@ -125,6 +125,10 @@ allocation. The smallest compatible maximum player count wins, with stable
 map and release IDs as tie breakers. Process generation and concrete world
 pin commit together. Polls and artifact requests use only that pin.
 
+Managed delivery checks the published snapshot and its pinned assets.
+Earlier editing revisions are needed for publication, full verification
+and export. Damage confined to those revisions does not block delivery.
+
 `MapStore::prepare_instance` verifies the pinned graph and invokes the
 [engine seam](../../crates/atoll-world/src/allocation.rs). The adapter must
 restore a fresh private world and finish loading every spawn. A stale
