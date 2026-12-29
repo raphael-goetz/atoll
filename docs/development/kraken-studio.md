@@ -111,6 +111,19 @@ each surface is approximate. An incomplete group can be absent while you
 choose its pictures. The preview draws at most 512 pieces. Publication
 checks the complete display and its font references.
 
+### Fonts
+
+Choose a picture for the first sign. **Add a picture** finds an unused
+name from the file name. Choose an existing sign to replace its picture
+while keeping references to it. **More options** sets its height and how
+far it extends above the line. A space can move the next sign left or right.
+
+The sheet shows up to 24 signs at a time. Use their names in displays.
+When the current release has a readable pack, the sheet also shows its
+assigned character codes. The pack compiler assigns characters to new
+names when it builds the pack. It keeps old reservations and measures
+picture width from the PNG. The old width hint remains in technical details.
+
 ## Define an own type
 
 1. Open **More actions**, **Own types**, then **New type**. Enter an ID such as
