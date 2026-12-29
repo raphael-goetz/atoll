@@ -9,6 +9,7 @@ mod game;
 pub(super) mod hologram;
 mod hud;
 mod item;
+mod joining;
 mod message;
 mod network;
 pub(super) mod npc;
@@ -66,6 +67,8 @@ pub(super) const KINDS: &[Kind] = &[
     hud::KIND,
     font::KIND,
     game::KIND,
+    joining::LISTING,
+    joining::GREETING,
 ];
 
 /// Built-in kinds whose editor is still to be made. They open as the form.
@@ -84,8 +87,6 @@ const WAITING: &[&str] = &[
     "atoll.sound_emitter",
     "atoll.scene",
     // Edited where they live, not here.
-    "atoll.motd",
-    "atoll.server_list",
     "atoll.map",
 ];
 

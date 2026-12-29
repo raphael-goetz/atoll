@@ -63,6 +63,11 @@ pub(super) fn available(catalog: &[OperationDescriptor]) -> bool {
         .all(|name| catalog.iter().any(|op| op.name == *name))
 }
 
+/// Where a link from Content leads, if this account can see the listing.
+pub(crate) fn target(catalog: &[OperationDescriptor]) -> Option<&'static str> {
+    available(catalog).then_some(ENVIRONMENT)
+}
+
 /// Everything the page read at one time.
 #[derive(Clone, Debug, PartialEq)]
 struct State {

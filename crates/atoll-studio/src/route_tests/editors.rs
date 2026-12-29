@@ -8,6 +8,7 @@ use crate::library::{Source, send};
 
 mod font;
 mod hud;
+mod joining;
 mod message;
 mod network;
 mod players;
