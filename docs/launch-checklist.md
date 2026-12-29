@@ -30,8 +30,9 @@ has a separate checklist below.
   `main` at [the public repository](https://github.com/raphael-goetz/atoll).
   Check the author metadata, branch and tag list, issue tracker and visible
   project description. Do not tag a release for this step.
-- [ ] Enable [private vulnerability reporting](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/report-privately).
-  Verify that a non-maintainer can find **Security → Report a vulnerability**.
+- [ ] Enable [private vulnerability reporting](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository).
+  Verify that a non-maintainer can find **Report a vulnerability** under
+  **Security → Advisories** and that the maintainer receives notifications.
   Check the public forms and their security instructions.
 - [ ] Set the default workflow token to read-only, review fork approval
   settings and keep write tokens, secrets and self-hosted runners out of

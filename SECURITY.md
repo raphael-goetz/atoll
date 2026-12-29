@@ -1,11 +1,12 @@
 # Reporting a security issue
 
-Open [Atoll on GitHub](https://github.com/raphael-goetz/atoll), select
-**Security**, then **Report a vulnerability**. Keep details out of public issues,
-pull requests and discussions. If the private form is unavailable, open a
-question under **Issues** asking
-only for the private reporting channel. Leave out the affected feature and
-all details until the channel is available.
+Open [Atoll on GitHub](https://github.com/raphael-goetz/atoll) and choose
+**Security → Advisories → Report a vulnerability**. Keep details out of
+public issues, pull requests and discussions.
+
+If the private form is unavailable, open a question under **Issues** asking
+only “How can I reach the maintainer privately about a security issue?”
+Leave out the affected feature and all other details.
 
 ## What to report
 
