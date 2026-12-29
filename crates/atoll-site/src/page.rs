@@ -5,13 +5,19 @@ use atoll_ui::{AtollWordmark, Glyph, Icon, IslandMark};
 use dioxus::prelude::*;
 
 use crate::{
-    art::{Picture, STOPS},
     config::Publish,
     facts::{ATOLL_MS, PAPER_MS},
     home, notices, numbers, press,
 };
 
-pub(crate) const INTRO: &str = "Atoll is a free game maker and server platform for Minecraft Java Edition, all in one program.";
+pub(crate) const REPOSITORY: &str = "https://github.com/raphael-goetz/atoll";
+pub(crate) const INTRO: &str = "Atoll is a free server platform. One program runs your proxy, lobby, games and Studio, the web app that ties them together.";
+
+pub(crate) fn repository(publish: Option<&Publish>) -> &str {
+    publish
+        .and_then(|config| config.repository.as_deref())
+        .unwrap_or(REPOSITORY)
+}
 pub(crate) const LEGAL: &str =
     "Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.";
 pub(crate) const HEADLINE_FONT: &str = "fonts/jersey10/jersey10.woff2";
@@ -25,6 +31,7 @@ pub(crate) enum Page {
     Imprint,
     Privacy,
     Missing,
+    Licenses,
 }
 
 impl Page {
@@ -37,6 +44,7 @@ impl Page {
             Self::Imprint => "imprint.html",
             Self::Privacy => "privacy.html",
             Self::Missing => "404.html",
+            Self::Licenses => "licenses.html",
         }
     }
 
@@ -54,6 +62,7 @@ impl Page {
             Self::Imprint => "Atoll · Imprint · Impressum",
             Self::Privacy => "Atoll · Privacy · Datenschutz",
             Self::Missing => "Atoll · Page not found",
+            Self::Licenses => "Atoll · Licenses",
         }
     }
 
@@ -64,6 +73,14 @@ impl Page {
             }
             Self::Numbers => {
                 "How we tested Atoll with bots, how it compared with Paper and Velocity in one round, and what the tests leave out."
+            }
+            Self::Missing => "This page could not be found. Return to the Atoll home page.",
+            Self::Licenses => {
+                "Licenses for Atoll, its public libraries and the fonts on this site."
+            }
+            Self::Imprint => "Who runs this site and how to get in touch.",
+            Self::Privacy => {
+                "How this site handles your information and how to reach its operator."
             }
             _ => INTRO,
         }
@@ -92,24 +109,21 @@ pub(crate) fn render(
     let content = match (page, publish) {
         (Page::Preview, _) => rsx! {
             main { class: "preview",
-                div { Brand {} Headline {} p { "{INTRO}" } }
-                Sea {}
+                img { src: "network.svg", alt: "", aria_hidden: "true" }
+                div { Brand {} Headline {} }
             }
         },
-        (Page::Press, _) => press::press(publish),
         (Page::Home, _) => home::home(publish, single),
-        (Page::Missing, _) => rsx! {
-            header { class: "mast wide", Brand { home: "{prefix}index.html" } }
-            main { class: "wrap notice", id: "main",
-                h1 { "Page not found" }
-                p { "We couldn’t find this page." }
-                p { class: "back",
-                    a { href: "{prefix}index.html", Icon { glyph: Glyph::ArrowLeft } "Back to Atoll" }
-                }
-            }
-        },
         _ => {
             let main = match (page, publish) {
+                (Page::Press, _) => press::press(publish),
+                (Page::Licenses, _) => notices::licenses(repository(publish)),
+                (Page::Missing, _) => rsx! {
+                    main { class: "wrap notice", id: "main", tabindex: "-1",
+                        h1 { "Page not found" }
+                        p { "We couldn’t find this page." }
+                    }
+                },
                 (Page::Numbers, _) => numbers::numbers(),
                 (Page::Privacy, Some(config)) => notices::privacy(config),
                 (
@@ -123,11 +137,21 @@ pub(crate) fn render(
                 ) => notices::imprint(operator, address, email),
                 _ => bail!("{} needs publication details.", page.file()),
             };
+            let scene = match page {
+                Page::Numbers => "deep",
+                Page::Privacy | Page::Imprint => "tern",
+                Page::Missing => "map",
+                Page::Licenses => "dawn",
+                _ => "title",
+            };
             rsx! {
                 a { class: "ui-skip", href: "#main", "Skip to content" }
-                header { class: "mast wide",
-                    Brand { home: "index.html" }
-                    a { href: "index.html", Icon { glyph: Glyph::ArrowLeft } "Back to Atoll" }
+                header { class: "mast",
+                    img { src: "{prefix}voyage/{scene}-wide.png", alt: "", aria_hidden: "true" }
+                    div { class: "wide",
+                        Brand { home: "{prefix}index.html" }
+                        a { class: "key", href: "{prefix}index.html", Icon { glyph: Glyph::ArrowLeft } "Back to Atoll" }
+                    }
                 }
                 {main}
             }
@@ -139,11 +163,6 @@ pub(crate) fn render(
             {footer(publish, single || page == Page::Missing)}
         }
     });
-    let theme = if page == Page::Preview {
-        "dark"
-    } else {
-        "system"
-    };
     let heading = escape(page.title());
     let description = escape(page.description());
     let links = metadata(page, publish);
@@ -154,10 +173,10 @@ pub(crate) fn render(
     };
     Ok(format!(
         r#"<!doctype html>
-<html lang="en" data-theme="{theme}"><head>
+<html lang="en" data-theme="dark"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark light">
+<meta name="color-scheme" content="dark">
 <title>{heading}</title>
 <meta name="description" content="{description}">
 <meta property="og:type" content="website">
@@ -189,7 +208,7 @@ fn metadata(page: Page, publish: Option<&Publish>) -> String {
     };
     let canonical = escape(&page.canonical(config));
     let image = escape(&format!("{}/preview.png", config.address));
-    let alt = escape(Picture::Map.alt());
+    let alt = "Atoll. Make Minecraft networks affordable again. A small boat sails towards four connected islands.";
     let robots = if page.personal() {
         "<meta name=\"robots\" content=\"noindex\">\n"
     } else {
@@ -210,6 +229,7 @@ fn metadata(page: Page, publish: Option<&Publish>) -> String {
 }
 
 fn footer(publish: Option<&Publish>, compact: bool) -> Element {
+    let repo = repository(publish);
     rsx! {
         footer { class: "ui-footer",
             div { class: "wrap",
@@ -218,10 +238,9 @@ fn footer(publish: Option<&Publish>, compact: bool) -> Element {
                     if !compact {
                         a { href: "numbers.html", "How we measured" }
                         a { href: "press.html", "Press kit" }
+                        a { href: "{repo}", "Repository" }
+                        a { href: "licenses.html", "Licenses" }
                         if let Some(config) = publish {
-                            if let Some(repo) = &config.repository {
-                                a { href: "{repo}", "Repository" }
-                            }
                             a { href: "mailto:{config.email}", "Contact" }
                             if config.imprint.is_some() {
                                 a { href: "imprint.html",
@@ -267,37 +286,23 @@ pub(crate) fn Brand(home: Option<String>) -> Element {
 #[component]
 pub(crate) fn Headline() -> Element {
     rsx! {
-        h1 {
-            "Make Minecraft "
-            span { "networks " }
+        h1 { id: "title-heading",
+            span { "Make Minecraft" } " "
+            span { "networks" } " "
             span { class: "promise", "affordable again" }
         }
     }
 }
 
-#[component]
-pub(crate) fn Sea() -> Element {
-    rsx! {
-        figure { class: "sea",
-            img { src: Picture::Map.file(), alt: Picture::Map.alt(), width: "320", height: "224" }
-            figcaption {
-                for (i, (_, label, _, _)) in STOPS.into_iter().enumerate() {
-                    span { key: "{label}", class: "stop-{i}", "{label}" }
-                }
-            }
-        }
-    }
-}
-
-/// Keep label positions and the common bar scale tied to their source data.
-/// Published documents need no inline styles.
+/// Render the scene lengths and the measured bars into the external stylesheet.
+/// No inline styles are needed, even for an installation below a project path.
 pub(crate) fn positions() -> String {
     let mut css = String::new();
-    for (i, (_, _, x, y)) in STOPS.into_iter().enumerate() {
-        let left = f64::from(x) / 3.2;
-        let top = f64::from(y) / 2.24;
+    for (name, _, _, screens) in home::STOPS {
         css.push_str(&format!(
-            ".sea .stop-{i} {{left:{left:.4}%;top:{top:.4}%}}\n"
+            "#{name} {{--screens:{screens};--take:--{name};view-timeline-name:--{name}}}\n\
+             .gauge a[href='#{name}'] {{ --stop:--{name} }}\n\
+             [data-now={name}] .gauge a[href='#{name}'] {{ --lit:var(--sun) }}\n"
         ));
     }
     for (name, value) in [("atoll", ATOLL_MS), ("paper", PAPER_MS)] {

@@ -31,19 +31,27 @@ pub(super) fn join(dest: &mut [u8], other: &[u8], width: i32, kind: usize, progr
     let mut surface = [0; 640];
     let mut slope = [0; 460];
     let (wf, hf) = (w as f32, h as f32);
-    let (cx, cy) = ((wf * 0.52) as i32, (hf * 0.49) as i32);
-    let radius = (t
-        * ((cx * cx + (h as i32 - cy).pow(2)) as f32)
-            .sqrt()
-            .mul_add(1.0, 48.0)
-        - 22.0) as i32;
+    // The lens starts in the round window, then tracks towards the model.
+    let pan = ((t - 0.17) / 0.76).clamp(0.0, 1.0);
+    let window = if w > h { (0.90, 0.36) } else { (0.83, 0.31) };
+    let cx = (wf * (window.0 + (0.50 - window.0) * pan)) as i32;
+    let cy = (hf * (window.1 + (0.50 - window.1) * pan)) as i32;
+    let radius = (t * (wf.hypot(hf) * 0.5 + 48.0) - 16.0) as i32;
+    if kind == 4 {
+        tiles(pixels, next, w, h, t);
+        return;
+    }
+    if kind == 7 {
+        fog_banks(pixels, next, w, t);
+        return;
+    }
     for (x, line) in surface[..w].iter_mut().enumerate() {
         let x = x as f32;
         let swell = (x * 0.041 + t * 6.0).sin() * 7.0
             + (x * 0.092 - t * 9.0).sin() * 3.5
             + (x * 0.24 + t * 15.0).sin() * 1.4;
         *line = match kind {
-            1 | 7 => (hf + 60.0 - t * (hf + 120.0) + swell + cloud(x, t)) as i32,
+            1 => (hf + 60.0 - t * (hf + 120.0) + swell + cloud(x, t)) as i32,
             5 => (t * (hf + 84.0) - 42.0 + swell) as i32,
             6 => {
                 (t * (hf + wf * 0.36 + 96.0) - 48.0 - x * 0.36 + swell + cloud(x, 0.0) * 0.55)
@@ -57,10 +65,6 @@ pub(super) fn join(dest: &mut [u8], other: &[u8], width: i32, kind: usize, progr
         *line = (t * (wf + hf * 0.32 + 154.0) - 32.0 - y * 0.32
             + 12.0 * (y * 0.038 + t * TAU).sin()) as i32;
     }
-    if kind == 4 {
-        tiles(pixels, next, w, h, t);
-        return;
-    }
     for (y, (row, to)) in pixels
         .chunks_exact_mut(w)
         .zip(next.chunks_exact(w))
@@ -73,11 +77,10 @@ pub(super) fn join(dest: &mut [u8], other: &[u8], width: i32, kind: usize, progr
             let dy = iy - surface[x];
             let (reveal, ink) = match kind {
                 1 => foam(dy, dither),
-                2 => flag(slope[y] - ix, iy, dither),
+                2 => flag(slope[y] - ix, iy - h as i32 / 2, dither),
                 3 => iris(ix - cx, iy - cy, radius, dither),
                 5 => water(-dy, dither, ix),
-                6 => paper(-dy, dither, ix, iy),
-                7 => mist(dy, dither),
+                6 => paper(-dy, dither, ix, iy, *a, *b),
                 _ => water(dy, dither, ix),
             };
             if ink != 0 {
@@ -93,11 +96,17 @@ pub(super) fn join(dest: &mut [u8], other: &[u8], width: i32, kind: usize, progr
 }
 
 fn cloud(x: f32, t: f32) -> f32 {
-    let billow = |period: f32, offset: f32| {
-        let a = (x / period + offset).rem_euclid(1.0) * 2.0 - 1.0;
-        (1.0 - a * a).sqrt() - 0.5
-    };
-    -30.0 * billow(78.0, t * 0.6) - 12.0 * billow(31.0, -t)
+    // Silhouette of overlapping cloud puffs. The neighbouring centres
+    // occlude the bottom of each arc, avoiding evenly spaced sharp points.
+    let x = x + t * 46.0;
+    let centre = (x / 24.0).round() as i32;
+    let mut top = 0.0_f32;
+    for cell in centre - 1..=centre + 1 {
+        let r = 17 + (cell * 31 + cell * cell * 7).rem_euclid(15);
+        let distance = x - (cell * 24 + (cell * 7).rem_euclid(9)) as f32;
+        top = top.max(((r * r) as f32 - distance * distance).max(0.0).sqrt());
+    }
+    21.0 - top
 }
 
 fn water(d: i32, k: i32, x: i32) -> (bool, Ink) {
@@ -144,15 +153,28 @@ fn foam(d: i32, k: i32) -> (bool, Ink) {
 }
 
 fn flag(d: i32, y: i32, k: i32) -> (bool, Ink) {
+    if !(0..=103).contains(&d) {
+        return (d > 51, 0);
+    }
     let fold = (d + y / 3).rem_euclid(39);
     let hem = d.min(103 - d);
+    let dark = (19..=31).contains(&fold);
+    let gold = if dark { ORANGE_3 } else { GOLD_2 };
+    let x = 51 - d;
+    let radius = x * x + y * y;
     let ink = match hem {
         0 => PINK_1,
         1..=2 => GOLD_3,
         3 => ORANGE_3,
         4..=6 => RED_2,
         7 => GOLD_2,
-        8.. if (d - 51).abs() + ((y + 8).rem_euclid(48) - 24).abs() / 2 < 7 => GOLD_2,
+        8.. if (34 * 34..=36 * 36).contains(&radius) => gold,
+        8.. if (30 * 30..=31 * 31).contains(&radius) && k < 12 => GOLD_3,
+        8.. if radius < 30 * 30 => pennant(x, y, dark),
+        8.. if y.abs() > 42 && x.abs() * 2 + ((y.abs() - 42).rem_euclid(48) - 24).abs() < 15 => {
+            gold
+        }
+        8.. if y.abs() > 42 && x.abs() < 2 && (y.abs() - 42).rem_euclid(48) < 3 => GOLD_3,
         8.. => match fold {
             0..=3 => RED_8,
             4..=11 => RED_7,
@@ -165,6 +187,42 @@ fn flag(d: i32, y: i32, k: i32) -> (bool, Ink) {
         _ => 0,
     };
     (d > 51, ink)
+}
+
+// Stitched into the centre of the moving folds: a forked tail, crescent
+// wings, a single dark eye and the orange bill of our travelling companion.
+fn pennant(x: i32, y: i32, dark: bool) -> Ink {
+    const TERN: [&[u8]; 18] = [
+        b"                       ww",
+        b"                   wwwww",
+        b"                wwwwwww",
+        b"              wwwwwwws",
+        b"            wwwwwwwss",
+        b"           wwwwwwss",
+        b"          wwwwwss",
+        b"    kkkk  wwwsss          www",
+        b"   kkkwwwwwwwsss    wwwwwss",
+        b"oooowkwwwwwwwwwwwwwwwss",
+        b"    swwwwwwwwwwwwwwww",
+        b"      sssswwwwwssss  ssww",
+        b"           swwwww       sww",
+        b"             sswwww        w",
+        b"               sswwww",
+        b"                 sswwww",
+        b"                    swww",
+        b"                        ww",
+    ];
+    let row = ((y + 16) / 2) as usize;
+    let col = ((x + 28) / 2) as usize;
+    match TERN.get(row).and_then(|line| line.get(col)) {
+        Some(b'w') if dark => WHITE_1,
+        Some(b'w') => WHITE_2,
+        Some(b's') => VIOLET_19,
+        Some(b'k') => BLUE_1,
+        Some(b'o') => GOLD_1,
+        _ if dark => RED_2,
+        _ => RED_3,
+    }
 }
 
 fn iris(x: i32, y: i32, r: i32, k: i32) -> (bool, Ink) {
@@ -206,83 +264,134 @@ fn iris(x: i32, y: i32, r: i32, k: i32) -> (bool, Ink) {
     (rim <= 0, ink)
 }
 
-fn paper(d: i32, k: i32, x: i32, y: i32) -> (bool, Ink) {
+fn paper(d: i32, k: i32, x: i32, y: i32, sea: Pixel, map: Pixel) -> (bool, Ink) {
+    if !(-20..=38).contains(&d) {
+        return (d > 0, 0);
+    }
+    // As the nib passes, paint the actual shoal, reefs and coastline in
+    // sepia. Dark silhouettes leave a narrow pool of ink against the page.
+    let [r, g, b, _] = if d < 4 { sea } else { map };
+    let value = (i32::from(r) * 2 + i32::from(g) * 3 + i32::from(b)) / 6;
     let grain = (x * 41 + y * 19 + x / 7 * 31).rem_euclid(47);
+    let print = match value + k {
+        ..=30 => WOOD_2,
+        31..=50 => WOOD_3,
+        51..=76 => WOOD_4,
+        77..=128 if grain < 5 => WOOD_5,
+        77..=128 => WOOD_6,
+        _ => WHITE_2,
+    };
     let ink = match d {
-        -9..=-3 if k < d + 10 => SKY_1,
-        -2..=2 => BLUE_1,
-        3..=4 => WOOD_2,
-        5..=8 => WOOD_4,
-        9..=17 => {
-            if grain < 4 {
-                WOOD_5
-            } else {
-                WOOD_6
-            }
-        }
-        18..=34 if k > d - 19 => WOOD_6,
+        -20..=-7 if k < d + 20 => print,
+        -6..=-3 => print,
+        -2..=0 => BLUE_1,
+        1..=2 => WOOD_2,
+        3..=17 => print,
+        18..=38 if k > (d - 19) * 3 / 4 => print,
         _ => 0,
     };
     (d > 0, ink)
 }
 
-fn mist(d: i32, k: i32) -> (bool, Ink) {
-    let ink = match d {
-        -37..=-18 if k < (d + 37) * 3 / 4 => VIOLET_19,
-        -17..=-5 => {
-            if k < d + 18 {
-                WHITE_1
-            } else {
-                VIOLET_19
-            }
+fn fog_banks(pixels: &mut [Pixel], next: &[Pixel], w: usize, t: f32) {
+    let half = w as f32 * 0.5;
+    let spread = (half + 156.0) * t - 78.0;
+    for (y, (row, to)) in pixels
+        .chunks_exact_mut(w)
+        .zip(next.chunks_exact(w))
+        .enumerate()
+    {
+        let v = y as f32;
+        let banks = [
+            cloud(v, t) + 12.0 * (v * 0.042 + t * 4.0).sin(),
+            cloud(v + 178.0, -t) + 9.0 * (v * 0.057 - t * 3.0).sin(),
+        ];
+        for (x, (a, b)) in row.iter_mut().zip(to).enumerate() {
+            let dx = x as f32 - half;
+            let d = (spread - dx.abs() + banks[usize::from(dx > 0.0)]) as i32;
+            let k = i32::from(bayer(x as i32, y as i32));
+            let ink = match d {
+                ..=-49 => continue,
+                -48..=-29 if k > (d + 48) * 3 / 4 => continue,
+                -48..=-29 => VIOLET_17,
+                -28..=-17 if k > d + 29 => VIOLET_18,
+                -28..=-12 => VIOLET_19,
+                -11..=-2 if k > d + 14 => PINK_11,
+                -11..=4 => WOOD_7,
+                5..=9 => GOLD_3,
+                10..=18 => WHITE_2,
+                19..=41 if k > (d - 20) * 3 / 4 => WHITE_1,
+                _ => {
+                    *a = *b;
+                    continue;
+                }
+            };
+            *a = colour(ink);
         }
-        -4..=5 => WHITE_2,
-        6..=19 => {
-            if k < d - 5 {
-                SKY_10
-            } else {
-                WHITE_3
-            }
-        }
-        20..=40 if k > (d - 20) * 3 / 4 => SKY_10,
-        _ => 0,
-    };
-    (d > 0, ink)
+    }
 }
 
 fn tiles(pixels: &mut [Pixel], next: &[Pixel], w: usize, h: usize, t: f32) {
-    const TILE: usize = 18;
-    let mut source = [[0; 4]; TILE];
-    for y in 0..h {
+    // Each square turns a quarter turn. Its departing and arriving faces
+    // share a moving vertical arris. Crop the top and bottom at the back
+    // corners, using one small scratch tile to avoid overwriting the source.
+    const TILE: usize = 22;
+    let mut source = [[0; 4]; TILE * TILE];
+    for y in (0..h).step_by(TILE) {
         for x in (0..w).step_by(TILE) {
-            let n = TILE.min(w - x);
-            let delay = (x as f32 / w as f32 * 0.45 + (y / TILE * TILE) as f32 / h as f32 * 0.35)
-                + (((x / TILE) * 31 + y / TILE * 17) % 9) as f32 * 0.006;
-            let phase = ((t * 1.12 - delay) / 0.26).clamp(0.0, 1.0);
-            let start = y * w + x;
-            let row = &mut pixels[start..start + n];
-            if phase <= 0.0 {
+            let (n, m) = (TILE.min(w - x), TILE.min(h - y));
+            let delay = x as f32 / w as f32 * 0.44
+                + y as f32 / h as f32 * 0.35
+                + (((x / TILE) * 31 + y / TILE * 17) % 9) as f32 * 0.007;
+            let p = ((t * 1.16 - delay) / 0.30).clamp(0.0, 1.0);
+            if p <= 0.0 {
                 continue;
             }
-            if phase >= 1.0 {
-                row.copy_from_slice(&next[start..start + n]);
-                continue;
-            }
-            source[..n].copy_from_slice(if phase < 0.5 {
-                row
-            } else {
-                &next[start..start + n]
-            });
-            let width = ((1.0 - 2.0 * phase).abs() * n as f32).round() as usize;
-            let left = (n - width) / 2;
-            for (i, pixel) in row.iter_mut().enumerate() {
-                *pixel = if i < left || i >= left + width {
-                    colour(INDIGO_1)
-                } else if (i == left || i + 1 == left + width) && width < n {
-                    colour(if phase < 0.5 { BLUE_17 } else { GOLD_3 })
+            for j in 0..m {
+                let start = (y + j) * w + x;
+                let row = &mut pixels[start..start + n];
+                if p >= 1.0 {
+                    row.copy_from_slice(&next[start..start + n]);
                 } else {
-                    source[(i - left) * n / width]
+                    source[j * TILE..j * TILE + n].copy_from_slice(row);
+                }
+            }
+            if p >= 1.0 {
+                continue;
+            }
+            let edge = (n as f32 * (1.0 - p)).round() as usize;
+            let tilt = (4.0 * p * (1.0 - p) * 4.0).round() as usize;
+            for i in 0..n {
+                let arriving = i >= edge;
+                let (u, span) = if arriving {
+                    (i - edge, n - edge)
+                } else {
+                    (i, edge)
                 };
+                let sx = u * n / span;
+                let inset = (i.abs_diff(edge) * tilt / n).min(m / 3);
+                for j in 0..m {
+                    let dst = &mut pixels[(y + j) * w + x + i];
+                    let k = bayer((x + i) as i32, (y + j) as i32);
+                    *dst = if j < inset || j >= m - inset {
+                        colour(BLUE_1)
+                    } else if tilt >= 2 && i == edge {
+                        colour(if j < m / 2 { GOLD_3 } else { VIOLET_17 })
+                    } else if tilt >= 2 && j == inset {
+                        colour(if arriving { VIOLET_17 } else { INDIGO_13 })
+                    } else if tilt >= 2 && j == m - inset - 1 {
+                        colour(INDIGO_1)
+                    } else if k < tilt as u8 && !arriving {
+                        colour(INDIGO_3)
+                    } else {
+                        let sy = (j - inset) * m / (m - 2 * inset);
+                        if arriving {
+                            next[(y + sy) * w + x + sx]
+                        } else {
+                            source[sy * TILE + sx]
+                        }
+                    };
+                }
             }
         }
     }

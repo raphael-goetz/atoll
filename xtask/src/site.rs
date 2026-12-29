@@ -61,6 +61,8 @@ fn compile(root: &Path) -> Result<PathBuf> {
             "studio-wasm",
             "--config",
             "profile.studio-wasm.opt-level=\"s\"",
+            "--config",
+            "profile.studio-wasm.package.atoll-tide.opt-level=3",
             "--target",
             "wasm32-unknown-unknown",
             "-p",

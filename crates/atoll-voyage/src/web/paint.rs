@@ -1,320 +1,322 @@
-//! One logical canvas and one reusable browser ImageData. A second RGBA
-//! surface is needed only for a transfer between neighbouring chapters.
+//! A renderer is created on demand, once per visible canvas. The JS call
+//! boundary isolates a WebAssembly trap to the scene that triggered it.
 
 use super::{
-    Host, Result,
-    audio::Audio,
-    controls::Controls,
-    element,
-    scroll::{Grid, Section, View},
+    Result,
+    scroll::Grid,
+    view::{Pointer, Subject, Tick, View},
     wipe,
 };
+use crate::folk;
 use crate::{Input, Out, SCENES, Scene, Side, scene};
-use atoll_tide::{Font, Frame, Screen, ink};
-use js_sys::{Reflect, Uint8ClampedArray};
-use wasm_bindgen::JsCast;
-use web_sys::{
-    CanvasRenderingContext2d, Document, HtmlCanvasElement, HtmlImageElement, ImageData, Window,
+use atoll_tide::{Font, Frame, Mood, Screen, ink};
+use js_sys::{Function, Reflect, Uint8ClampedArray};
+use std::{
+    cell::{Ref, RefCell},
+    rc::Rc,
 };
+use wasm_bindgen::{JsCast, prelude::*};
+use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, HtmlImageElement, ImageData};
+
+pub(super) struct Artist {
+    job: Rc<RefCell<Job>>,
+    paint: Function,
+}
+
+#[derive(Default)]
+struct Job {
+    subject: Option<Subject>,
+    grid: Grid,
+    side: Side,
+    time: f32,
+    dt: f32,
+    at: f32,
+    paused: bool,
+    cost: Option<f64>,
+    pointer: Pointer,
+    commands: Vec<(String, i32)>,
+    out: Out,
+}
+
+impl Artist {
+    pub(super) fn new(canvas: HtmlCanvasElement, still: Option<HtmlImageElement>) -> Self {
+        let job = Rc::new(RefCell::new(Job::default()));
+        let shared = job.clone();
+        let mut renderer: Option<Renderer> = None;
+        let mut still = still;
+        // wasm32-unknown-unknown cannot unwind a Rust panic. Each view has
+        // its own catchable entry point, including construction and resize.
+        let paint = Closure::<dyn FnMut() -> Result<()>>::new(move || {
+            let mut job = shared.borrow_mut();
+            if renderer.is_none() {
+                renderer = Some(Renderer::new(&canvas, job.grid, still.take())?);
+            }
+            renderer.as_mut().ok_or("renderer")?.draw(&canvas, &mut job)
+        })
+        .into_js_value()
+        .unchecked_into();
+        Self { job, paint }
+    }
+
+    pub(super) fn draw(&self, view: &View, tick: &Tick<'_>) -> Result<()> {
+        {
+            let mut job = self.job.borrow_mut();
+            job.subject = Some(view.subject);
+            job.grid = view.grid;
+            job.side = view.side;
+            job.at = view.at;
+            job.time = view.time;
+            job.dt = tick.dt;
+            job.paused = tick.paused;
+            job.cost = tick.debug.then_some(tick.cost);
+            job.pointer = view.pointer;
+            job.commands.clone_from(&view.commands);
+            job.out.clear();
+        }
+        self.paint.call0(&JsValue::UNDEFINED)?;
+        Ok(())
+    }
+
+    pub(super) fn output(&self) -> Ref<'_, Out> {
+        Ref::map(self.job.borrow(), |job| &job.out)
+    }
+}
+
+struct Surface {
+    frame: Frame,
+    image: ImageData,
+    data: Uint8ClampedArray,
+    pixels: Vec<u8>,
+}
+
+impl Surface {
+    fn new(canvas: &HtmlCanvasElement, ctx: &CanvasRenderingContext2d, grid: Grid) -> Result<Self> {
+        let Grid { w, h, .. } = grid;
+        canvas.set_width(w as u32);
+        canvas.set_height(h as u32);
+        let image = ctx.create_image_data_with_sw_and_sh(f64::from(w), f64::from(h))?;
+        // ImageData::data returns a copy. Keep the actual JS typed array and
+        // reuse the ImageData so each frame takes a single bulk transfer.
+        let data = Reflect::get(&image, &"data".into())?.dyn_into()?;
+        Ok(Self {
+            frame: Frame::new(w, h),
+            image,
+            data,
+            pixels: vec![0; (w * h * 4) as usize],
+        })
+    }
+}
 
 struct Live {
+    index: usize,
     scene: Box<dyn Scene>,
     screen: Screen,
     time: f32,
+    at: f32,
 }
 
-pub(super) struct Canvas {
-    pub node: HtmlCanvasElement,
-    context: CanvasRenderingContext2d,
-    pub grid: Grid,
-    pub height: f64,
-    image: ImageData,
-    data: Uint8ClampedArray,
-    frame: Frame,
-    pixels: Vec<u8>,
-    other: Vec<u8>,
-    chapters: [Option<Live>; 9],
-    sides: [Side; 9],
-    out: Out,
-    debug: bool,
-    visible: bool,
-    opening: Option<f32>,
+struct Cut {
+    effect: usize,
+    reverse: bool,
+    age: f32,
+    previous: Option<Live>,
+    snapshot: Vec<u8>,
+    scratch: Vec<u8>,
 }
 
-fn surface(
-    context: &CanvasRenderingContext2d,
-    w: i32,
-    h: i32,
-) -> Result<(ImageData, Uint8ClampedArray)> {
-    let image = context.create_image_data_with_sw_and_sh(f64::from(w), f64::from(h))?;
-    // ImageData::data returns a copy. Hold the underlying JS view so that
-    // every frame needs just one bulk transfer and no new JS buffer.
-    let data = Reflect::get(&image, &"data".into())?.dyn_into()?;
-    Ok((image, data))
-}
-
-impl Canvas {
-    pub(super) fn new(doc: &Document, window: &Window) -> Result<Self> {
-        let node: HtmlCanvasElement = element(doc, "world")?.dyn_into()?;
-        let context: CanvasRenderingContext2d =
-            node.get_context("2d")?.ok_or("canvas 2d")?.dyn_into()?;
-        let (image, data) = surface(&context, 1, 1)?;
-        let debug = window
-            .location()
-            .search()?
-            .trim_start_matches('?')
-            .split('&')
-            .any(|p| p == "tide=1");
-        Ok(Self {
-            node,
-            context,
-            grid: Grid::fit(480.0, 270.0, 1.0),
-            height: 270.0,
-            image,
-            data,
-            frame: Frame::new(1, 1),
-            pixels: Vec::new(),
-            other: Vec::new(),
-            chapters: Default::default(),
-            sides: [Side::Left; 9],
-            out: Out::default(),
-            debug,
-            visible: false,
-            opening: None,
-        })
-    }
-
-    pub(super) fn layout(
-        &mut self,
-        host: &Host,
-        sections: &mut [Section; 9],
-        y: f64,
-    ) -> Result<()> {
-        // The stylesheet measures 100lvh, independent of the phone toolbar.
-        // Remove the physical-pixel correction while measuring the viewport.
-        let style = self.node.style();
-        for prop in ["width", "height", "left", "top"] {
-            style.remove_property(prop)?;
-        }
-        let bounds = self.node.get_bounding_client_rect();
-        let root = host.doc.document_element().ok_or("root")?;
-        let width = f64::from(root.client_width()).max(1.0);
-        self.height = bounds
-            .height()
-            .max(f64::from(root.client_height()))
-            .max(1.0);
-        let grid = Grid::fit(width, self.height, host.window.device_pixel_ratio());
-        let tall = self.height > width;
-        for (i, name) in SCENES.iter().enumerate() {
-            let el = element(&host.doc, name)?;
-            let rect = el.get_bounding_client_rect();
-            let screen = el
-                .query_selector(".words")?
-                .map(|e| e.get_bounding_client_rect().height())
-                .filter(|&n| n > 0.0)
-                .unwrap_or(self.height);
-            sections[i] = Section {
-                top: y + rect.top(),
-                travel: (rect.height() - screen).max(0.0),
+impl Cut {
+    fn composite(&mut self, surface: &mut Surface, job: &Job) {
+        let w = job.grid.w;
+        let t = (self.age / 0.9).clamp(0.0, 1.0);
+        if let Some(old) = &mut self.previous {
+            let input = Input {
+                time: old.time,
+                dt: job.dt,
+                at: old.at,
+                side: job.side,
+                ..Input::default()
             };
-            let side = if tall { "data-side-tall" } else { "data-side" };
-            self.sides[i] = match el.get_attribute(side).as_deref() {
-                Some("left") => Side::Left,
-                Some("right") => Side::Right,
-                Some("bottom") => Side::Bottom,
-                Some("middle") => Side::Middle,
-                _ => Side::Top,
-            };
+            surface.frame.clear(ink::BLUE_1);
+            old.scene.draw(&mut surface.frame, &input);
+            old.screen
+                .show(&surface.frame, &old.scene.mood(&input), &mut self.scratch);
+            old.time += job.dt;
+        } else {
+            // A second selection mid-cut starts from the exact visible mix.
+            self.scratch.copy_from_slice(&self.snapshot);
         }
-        let Grid {
-            w,
-            h,
-            scale,
-            left,
-            top,
-        } = grid;
-        for (name, value) in [
-            ("width", f64::from(w) * scale),
-            ("height", f64::from(h) * scale),
-            ("left", left),
-            ("top", top),
-        ] {
-            style.set_property(name, &format!("{value}px"))?;
+        if self.reverse {
+            wipe::join(&mut surface.pixels, &self.scratch, w, self.effect, 1.0 - t);
+        } else if self.effect == wipe::OPEN {
+            wipe::join(&mut surface.pixels, &self.scratch, w, wipe::OPEN, t);
+        } else {
+            wipe::join(&mut self.scratch, &surface.pixels, w, self.effect, t);
+            std::mem::swap(&mut self.scratch, &mut surface.pixels);
         }
-        if self.frame.w() != w || self.frame.h() != h {
-            self.node.set_width(w as u32);
-            self.node.set_height(h as u32);
-            (self.image, self.data) = surface(&self.context, w, h)?;
-            self.frame = Frame::new(w, h);
-            self.pixels.resize((w * h * 4) as usize, 0);
-            self.other.resize(self.pixels.len(), 0);
-            self.opening = None;
-        }
-        if grid != self.grid {
-            for (i, live) in self.chapters.iter_mut().enumerate() {
-                if let Some(live) = live {
-                    live.scene.resize(w, h, self.sides[i]);
-                }
-            }
-        }
-        self.grid = grid;
-        Ok(())
+        self.age += job.dt;
     }
+}
 
-    pub(super) fn hide(&mut self, doc: &Document) -> Result<()> {
-        if self.visible {
-            doc.document_element()
-                .ok_or("root")?
-                .remove_attribute("data-world")?;
-            self.visible = false;
-        }
-        Ok(())
-    }
+struct Renderer {
+    ctx: CanvasRenderingContext2d,
+    surface: Surface,
+    live: Option<Live>,
+    cut: Option<Cut>,
+    figure_screen: Option<Screen>,
+    react: f32,
+}
 
-    pub(super) fn reveal(&mut self, doc: &Document) -> Result<()> {
-        if !self.visible {
-            doc.document_element()
-                .ok_or("root")?
-                .set_attribute("data-world", "on")?;
-            self.visible = true;
-        }
-        Ok(())
-    }
-
-    pub(super) fn open(&mut self, doc: &Document, view: View, paused: bool) -> Result<bool> {
-        if view.index != 0 || view.at > 0.02 || paused {
-            self.opening = None;
-            return Ok(true);
-        }
-        if self.visible {
-            return Ok(true);
-        }
-        let Some(el) = doc.query_selector("#title .still img")? else {
-            return Ok(true);
-        };
-        let img: HtmlImageElement = el.dyn_into()?;
-        if !img.complete() {
-            return Ok(false);
-        }
-        if img.natural_width() == 0 {
-            return Ok(true);
-        }
-        // Match object-fit:cover and the same centre crop as the still. Keep
-        // those exact pixels on the near side of the opening waterline.
-        let (w, h) = (f64::from(self.grid.w), f64::from(self.grid.h));
-        let (iw, ih) = (
-            f64::from(img.natural_width()),
-            f64::from(img.natural_height()),
-        );
-        let zoom = (w / iw).max(h / ih);
-        self.context.set_image_smoothing_enabled(false);
-        self.context
-            .draw_image_with_html_image_element_and_dw_and_dh(
+impl Renderer {
+    fn new(
+        canvas: &HtmlCanvasElement,
+        grid: Grid,
+        still: Option<HtmlImageElement>,
+    ) -> Result<Self> {
+        let ctx: CanvasRenderingContext2d =
+            canvas.get_context("2d")?.ok_or("canvas 2d")?.dyn_into()?;
+        let surface = Surface::new(canvas, &ctx, grid)?;
+        let mut cut = None;
+        if let Some(img) = still
+            && img.complete()
+            && img.natural_width() > 0
+        {
+            let (w, h) = (f64::from(grid.w), f64::from(grid.h));
+            let (iw, ih) = (
+                f64::from(img.natural_width()),
+                f64::from(img.natural_height()),
+            );
+            let zoom = (w / iw).max(h / ih);
+            ctx.set_image_smoothing_enabled(false);
+            ctx.draw_image_with_html_image_element_and_dw_and_dh(
                 &img,
                 (w - iw * zoom) / 2.0,
                 (h - ih * zoom) / 2.0,
                 iw * zoom,
                 ih * zoom,
             )?;
-        self.other = self.context.get_image_data(0., 0., w, h)?.data().0;
-        self.opening = Some(0.0);
-        Ok(true)
-    }
-
-    fn warm(&mut self, index: usize) -> Result<()> {
-        if index < SCENES.len() && self.chapters[index].is_none() {
-            let mut scene = scene(SCENES[index]).ok_or("scene")?;
-            scene.resize(self.grid.w, self.grid.h, self.sides[index]);
-            self.chapters[index] = Some(Live {
-                scene,
-                screen: Screen::new(),
-                time: 0.0,
+            let snapshot = ctx.get_image_data(0., 0., w, h)?.data().0;
+            cut = Some(Cut {
+                effect: wipe::OPEN,
+                reverse: false,
+                age: 0.0,
+                previous: None,
+                scratch: vec![0; snapshot.len()],
+                snapshot,
             });
         }
+        Ok(Self {
+            ctx,
+            surface,
+            live: None,
+            cut,
+            figure_screen: None,
+            react: 0.0,
+        })
+    }
+
+    fn switch(&mut self, index: usize, job: &Job) -> Result<()> {
+        if self.live.as_ref().is_some_and(|live| live.index == index) {
+            return Ok(());
+        }
+        if let Some(old) = self.live.take()
+            && !job.paused
+        {
+            let reverse = index < old.index;
+            let effect = old.index.max(index) - 1;
+            let (previous, snapshot) = if self.cut.is_none() {
+                (Some(old), Vec::new())
+            } else {
+                (None, self.surface.pixels.clone())
+            };
+            self.cut = Some(Cut {
+                effect,
+                reverse,
+                age: 0.,
+                previous,
+                snapshot,
+                scratch: vec![0; self.surface.pixels.len()],
+            });
+        }
+        let mut scene = scene(SCENES[index]).ok_or("unknown scene")?;
+        scene.resize(job.grid.w, job.grid.h, job.side);
+        self.live = Some(Live {
+            index,
+            scene,
+            screen: Screen::new(),
+            time: 0.,
+            at: job.at,
+        });
         Ok(())
     }
 
-    pub(super) fn render(
-        &mut self,
-        view: View,
-        dt: f32,
-        cost: f64,
-        controls: &mut Controls,
-        audio: &mut Audio,
-    ) -> Result<()> {
-        for (i, slot) in self.chapters.iter_mut().enumerate() {
-            if i.abs_diff(view.active()) > 1 {
-                *slot = None;
+    fn draw(&mut self, canvas: &HtmlCanvasElement, job: &mut Job) -> Result<()> {
+        let Grid { w, h, .. } = job.grid;
+        if (w, h) != (self.surface.frame.w(), self.surface.frame.h()) {
+            self.surface = Surface::new(canvas, &self.ctx, job.grid)?;
+            self.cut = None;
+            if let Some(live) = &mut self.live {
+                live.scene.resize(w, h, job.side);
             }
         }
-        self.warm(view.index)?;
-        if view.at >= 0.82 {
-            self.warm(view.index + 1)?;
+        if job.paused {
+            self.cut = None;
         }
-        if view.at <= 0.18 && view.index > 0 {
-            self.warm(view.index - 1)?;
-        }
-        let pair = view.blend > 0.0;
-        for i in view.index..=view.index + usize::from(pair) {
-            let live = self.chapters[i].as_mut().ok_or("scene missing")?;
-            let active = i == view.active();
-            let at = if i == view.index { view.at } else { 0.0 };
-            let side = self.sides[i];
-            let said = controls.events(i, active);
-            let step = if active { dt } else { 0.0 };
+        let subject = job.subject.ok_or("subject")?;
+        let name = subject.name();
+        if let Subject::Scene(index) = subject {
+            self.switch(index, job)?;
+            let live = self.live.as_mut().ok_or("scene")?;
+            let said: Vec<_> = job
+                .commands
+                .iter()
+                .map(|(key, n)| (key.as_str(), *n))
+                .collect();
             let input = Input {
-                at,
-                side,
-                dt: step,
-                time: live.time,
+                time: job.time,
+                dt: job.dt,
+                at: job.at,
+                side: job.side,
                 calm: false,
                 said: &said,
-                pointer: if active { controls.pointer } else { None },
-                down: active && controls.down,
-                tap: active && controls.tap,
+                pointer: job.pointer.point,
+                down: job.pointer.down,
+                tap: job.pointer.tap,
             };
-            self.out.clear();
-            if active {
-                live.scene.step(&input, &mut self.out);
-                live.time += step;
+            live.scene.step(&input, &mut job.out);
+            live.time = job.time;
+            live.at = job.at;
+            let frame = &mut self.surface.frame;
+            frame.clear(ink::BLUE_1);
+            live.scene.draw(frame, &input);
+            if let Some(ms) = job.cost {
+                let text = format!("{name} {:.2}  {ms:.1}MS", job.at);
+                frame.rect(2, h - 11, Font::Small.width(&text) + 6, 9, ink::STONE_1);
+                frame.text(Font::Small, 5, h - 9, &text, ink::WHITE_3);
             }
-            self.frame.clear(ink::BLUE_1);
-            live.scene.draw(&mut self.frame, &input);
-            if self.debug {
-                let text = format!("{} {:.2}  {:.1}MS", SCENES[i], at, cost);
-                let top = self.grid.h - 11;
-                self.frame
-                    .rect(2, top, Font::Small.width(&text) + 6, 9, ink::STONE_1);
-                self.frame
-                    .text(Font::Small, 5, top + 2, &text, ink::WHITE_3);
-            }
-            let target = if i == view.index {
-                &mut self.pixels
-            } else {
-                &mut self.other
-            };
             live.screen
-                .show(&self.frame, &live.scene.mood(&input), target);
-            if active {
-                controls.finish(i, &self.out)?;
-                for &sound in &self.out.sounds {
-                    audio.play(sound);
-                }
+                .show(frame, &live.scene.mood(&input), &mut self.surface.pixels);
+        } else {
+            self.react = if job.pointer.tap {
+                0.6
+            } else {
+                (self.react - job.dt).max(0.0)
+            };
+            let frame = &mut self.surface.frame;
+            frame.clear(0);
+            folk::figure(frame, name, job.time, job.pointer.point, self.react > 0.0);
+            self.figure_screen.get_or_insert_with(Screen::new).show(
+                frame,
+                &Mood::PLAIN,
+                &mut self.surface.pixels,
+            );
+        }
+        if let Some(cut) = &mut self.cut {
+            cut.composite(&mut self.surface, job);
+            if cut.age >= 0.9 {
+                self.cut = None;
             }
         }
-        if pair {
-            wipe::join(
-                &mut self.pixels,
-                &self.other,
-                self.grid.w,
-                view.index,
-                view.blend,
-            );
-        } else if let Some(t) = self.opening {
-            wipe::join(&mut self.pixels, &self.other, self.grid.w, wipe::OPEN, t);
-            self.opening = (t < 1.0).then_some((t + dt / 0.85).min(1.0));
-        }
-        self.data.copy_from(&self.pixels);
-        self.context.put_image_data(&self.image, 0., 0.)
+        self.surface.data.copy_from(&self.surface.pixels);
+        self.ctx.put_image_data(&self.surface.image, 0., 0.)
     }
 }

@@ -4,23 +4,22 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
-use atoll_tide::{Frame, Screen};
+use atoll_tide::{Frame, GLOW, RGB, Screen};
+use atoll_voyage::folk;
 use atoll_voyage::{Input, Out, SCENES, Side, scene};
 
 use crate::export::Files;
 
 const LIMIT: usize = 60_000;
+const SIZES: [(&str, i32, i32); 3] = [("hero", 400, 190), ("half", 200, 150), ("small", 130, 110)];
 
 pub(super) fn render() -> Result<Files> {
     let mut files = Files::new();
     let mut screen = Screen::new();
     for name in SCENES {
-        for (shape, w, h) in [("wide", 480, 270), ("tall", 195, 422)] {
+        for (shape, w, h) in SIZES {
             let path = format!("voyage/{name}-{shape}.png");
-            let side = match name {
-                "title" | "raise" | "tern" | "deep" | "chart" if w > h => Side::Left,
-                _ => Side::Top,
-            };
+            let side = Side::Middle;
             let mut scene = scene(name).context("unknown voyage scene")?;
             scene.resize(w, h, side);
             let input = Input {
@@ -38,8 +37,45 @@ pub(super) fn render() -> Result<Files> {
                 indexed(w as u32, h as u32, &rgba).with_context(|| format!("rendering {path}"))?;
             files.insert(path, bytes);
         }
+        for (suffix, shape) in [("wide", "hero"), ("tall", "half")] {
+            files.insert(
+                format!("voyage/{name}-{suffix}.png"),
+                files[&format!("voyage/{name}-{shape}.png")].clone(),
+            );
+        }
+    }
+    for &name in folk::FIGURES {
+        let path = format!("voyage/figures/{name}.png");
+        let (w, h) = folk::figure_size(name).context("unknown figure")?;
+        let mut frame = Frame::new(w, h);
+        folk::figure(&mut frame, name, 0., None, false);
+        let bytes = figure_png(&mut frame)?;
+        anyhow::ensure!(bytes.len() < LIMIT, "{path} exceeds 60 KB");
+        files.insert(path, bytes);
     }
     Ok(files)
+}
+
+/// Figures are painted directly on a transparent ground. Preserve ink zero
+/// as the sole transparent palette entry, without a matte or colour reduction.
+fn figure_png(frame: &mut Frame) -> Result<Vec<u8>> {
+    let (w, h) = (frame.w(), frame.h());
+    let mut indices = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        indices.extend(frame.row(y).iter().map(|ink| ink & !GLOW));
+    }
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, w as u32, h as u32);
+    encoder.set_color(png::ColorType::Indexed);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_palette(RGB.as_flattened());
+    encoder.set_trns([0].as_slice());
+    encoder.set_compression(png::Compression::High);
+    encoder.set_filter(png::Filter::NoFilter);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&indices)?;
+    writer.finish()?;
+    Ok(bytes)
 }
 
 type Colour = [u8; 3];
@@ -132,11 +168,11 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
-    fn both_crops_of_each_scene_decode_as_small_indexed_images() -> Result<()> {
+    fn every_framed_scene_decodes_as_a_small_indexed_image() -> Result<()> {
         let mut files = Files::new();
         super::super::add(&mut files)?;
         for name in SCENES {
-            for (shape, w, h) in [("wide", 480, 270), ("tall", 195, 422)] {
+            for (shape, w, h) in SIZES {
                 let png = &files[&format!("voyage/{name}-{shape}.png")];
                 assert!(png.len() < LIMIT);
                 let mut reader = png::Decoder::new(Cursor::new(png)).read_info()?;
@@ -144,10 +180,30 @@ mod tests {
                 let info = reader.next_frame(&mut pixels)?;
                 assert_eq!(
                     (info.width, info.height, info.color_type),
-                    (w, h, png::ColorType::Indexed)
+                    (w as u32, h as u32, png::ColorType::Indexed)
                 );
                 assert!(pixels.iter().any(|&v| v != pixels[0]));
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn figures_keep_their_dimensions_and_transparent_ground() -> Result<()> {
+        let mut files = Files::new();
+        super::super::add(&mut files)?;
+        for &name in folk::FIGURES {
+            let (w, h) = folk::figure_size(name).context("figure size")?;
+            let png = &files[&format!("voyage/figures/{name}.png")];
+            let mut reader = png::Decoder::new(Cursor::new(png)).read_info()?;
+            assert_eq!(reader.info().trns.as_deref(), Some([0].as_slice()));
+            let mut pixels = vec![0; (w * h) as usize];
+            let info = reader.next_frame(&mut pixels)?;
+            assert_eq!((info.width, info.height), (w as u32, h as u32));
+            assert!(
+                pixels.contains(&0) && pixels.iter().any(|&v| v > 0),
+                "{name}"
+            );
         }
         Ok(())
     }

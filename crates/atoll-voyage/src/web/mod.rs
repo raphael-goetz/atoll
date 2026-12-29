@@ -1,46 +1,39 @@
-//! Browser entry point. The page and all of its still pictures stand alone.
+//! One clock for the framed scenes and the little figures around the page.
+//! Every view starts as an ordinary image and can fall back independently.
 
+mod audio;
 mod controls;
 mod paint;
 mod scroll;
+mod tools;
+mod view;
 mod wipe;
 
+use crate::SCENES;
+use js_sys::{Array, Function};
+use scroll::{Cadence, select};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     rc::Rc,
 };
-
-use crate::SCENES;
-use js_sys::Function;
-use paint::Canvas;
-use scroll::{Cadence, Section, Spring, View};
+use view::{Subject, Tick, View};
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{
-    Document, Element, Event, EventTarget, IntersectionObserver, IntersectionObserverEntry,
-    MediaQueryList, Performance, Window,
+    Document, Event, EventTarget, IntersectionObserver, IntersectionObserverEntry,
+    IntersectionObserverInit, MediaQueryList, Performance, ResizeObserver, Window,
 };
 
 type Result<T> = std::result::Result<T, JsValue>;
 
-mod audio;
-
-/// Start the decorative layer after the deferred module has loaded.
+/// Start the optional module after the static document has been parsed.
 #[wasm_bindgen(start)]
 pub fn start() {
     if let Some(window) = web_sys::window()
         && let Some(doc) = window.document()
-        && doc.get_element_by_id("world").is_some()
-        && Host::install(window, doc.clone()).is_err()
+        && Host::install(window, doc).is_err()
     {
-        fallback(&doc);
+        web_sys::console::warn_1(&"The views could not start. Showing still pictures.".into());
     }
-}
-
-fn fallback(doc: &Document) {
-    if let Some(root) = doc.document_element() {
-        let _ = root.remove_attribute("data-world");
-    }
-    web_sys::console::warn_1(&"The voyage stopped. Showing still pictures.".into());
 }
 
 struct Host {
@@ -48,219 +41,271 @@ struct Host {
     doc: Document,
     clock: Performance,
     calm: MediaQueryList,
+    phone: MediaQueryList,
     player: RefCell<Player>,
     callback: OnceCell<Function>,
-    observer: OnceCell<IntersectionObserver>,
+    observers: OnceCell<(IntersectionObserver, ResizeObserver)>,
     pending: Cell<bool>,
-    failed: Cell<bool>,
-    visible: Cell<bool>,
 }
 
 impl Host {
     fn install(window: Window, doc: Document) -> Result<()> {
-        let canvas = Canvas::new(&doc, &window)?;
+        let mut player = Player::default();
+        let list = doc.query_selector_all("[data-view],[data-figure]")?;
+        for i in 0..list.length() {
+            if let Some(node) = list.item(i)
+                && let Some(view) = View::new(node.dyn_into()?)?
+            {
+                player.views.push(view);
+            }
+        }
         let host = Rc::new(Self {
             clock: window.performance().ok_or("clock")?,
             calm: window
                 .match_media("(prefers-reduced-motion: reduce)")?
                 .ok_or("media")?,
+            phone: window.match_media("(max-width: 48rem)")?.ok_or("media")?,
             window,
             doc,
-            player: RefCell::new(Player::new(canvas)),
+            player: RefCell::new(player),
             callback: OnceCell::new(),
-            observer: OnceCell::new(),
+            observers: OnceCell::new(),
             pending: Cell::new(false),
-            failed: Cell::new(false),
-            visible: Cell::new(true),
         });
-        // A wasm32 abort is a JS exception. Cross a catchable JS call boundary
-        // before entering any scene code, including constructors and resize.
-        let h = host.clone();
-        let draw = Closure::<dyn FnMut(f64) -> Result<bool>>::new(move |now| {
-            h.player.borrow_mut().frame(&h, now)
-        })
-        .into_js_value()
-        .unchecked_into::<Function>();
         let h = host.clone();
         let callback = Closure::<dyn FnMut(f64)>::new(move |now: f64| {
             h.pending.set(false);
-            if !h.awake() {
-                return;
-            }
-            match draw.call1(&JsValue::UNDEFINED, &now.into()) {
-                Ok(more) if more.is_truthy() => h.wake(),
-                Ok(_) => {}
-                Err(_) => h.fail(),
+            if !h.doc.hidden() && h.player.borrow_mut().frame(&h, now) {
+                h.wake();
             }
         });
         host.callback
             .set(callback.into_js_value().unchecked_into())
             .map_err(|_| "callback")?;
-        host.listen(&host.window, "resize", |p, _| {
-            p.resize = true;
-            Ok(())
-        })?;
-        host.listen(&host.window, "scroll", |_, _| Ok(()))?;
-        host.listen(&host.window, "pageshow", |p, _| {
-            p.resize = true;
-            Ok(())
-        })?;
-        host.listen(&host.calm, "change", |p, _| {
-            p.resize = true;
-            Ok(())
-        })?;
         let h = host.clone();
         host.listen(&host.doc, "visibilitychange", move |p, _| {
             p.last = None;
-            p.audio.set_visible(h.awake());
+            p.audio.set_visible(!h.doc.hidden() && !h.calm.matches());
             Ok(())
         })?;
+        for (target, event) in [
+            (host.window.as_ref() as &EventTarget, "resize"),
+            (host.window.as_ref(), "pageshow"),
+            (host.phone.as_ref(), "change"),
+            (host.calm.as_ref(), "change"),
+        ] {
+            host.listen(target, event, |p, _| {
+                p.resize();
+                Ok(())
+            })?;
+        }
+        host.listen(&host.window, "scroll", |_, _| Ok(()))?;
         controls::install(&host)?;
-        let h = host.clone();
-        let change = Closure::<dyn FnMut(js_sys::Array)>::new(move |entries: js_sys::Array| {
-            if let Ok(entry) = entries.get(0).dyn_into::<IntersectionObserverEntry>() {
-                h.visible.set(entry.is_intersecting());
-                if let Ok(mut p) = h.player.try_borrow_mut() {
-                    p.last = None;
-                    p.audio.set_visible(h.awake());
-                }
-                h.wake();
-            }
-        });
-        let observer = IntersectionObserver::new(change.into_js_value().unchecked_ref())?;
-        observer.observe(&host.player.borrow().canvas.node);
-        host.observer.set(observer).map_err(|_| "observer")?;
+        tools::install(&host)?;
+        host.observe()?;
+        host.doc
+            .document_element()
+            .ok_or("root")?
+            .set_attribute("data-tools", "on")?;
         host.wake();
+        Ok(())
+    }
+
+    fn observe(self: &Rc<Self>) -> Result<()> {
+        let h = self.clone();
+        let change = Closure::<dyn FnMut(Array)>::new(move |entries: Array| {
+            let mut p = h.player.borrow_mut();
+            for entry in entries
+                .iter()
+                .filter_map(|e| e.dyn_into::<IntersectionObserverEntry>().ok())
+            {
+                let target = entry.target();
+                if let Some(v) = p
+                    .views
+                    .iter_mut()
+                    .find(|v| v.element.is_same_node(Some(&target)))
+                {
+                    v.ratio = entry.intersection_ratio();
+                    if v.ratio < 1.0 / 3.0 {
+                        v.pointer = Default::default();
+                    }
+                }
+            }
+            h.wake();
+        });
+        let options = IntersectionObserverInit::new();
+        let levels = Array::new();
+        for n in [0.0, 1.0 / 3.0, 0.5, 0.75, 1.0] {
+            levels.push(&JsValue::from_f64(n));
+        }
+        options.set_threshold(&levels);
+        let visible = IntersectionObserver::new_with_options(
+            change.into_js_value().unchecked_ref(),
+            &options,
+        )?;
+        let h = self.clone();
+        let resized = Closure::<dyn FnMut()>::new(move || {
+            h.player.borrow_mut().resize();
+            h.wake();
+        });
+        let size = ResizeObserver::new(resized.into_js_value().unchecked_ref())?;
+        for view in &self.player.borrow().views {
+            visible.observe(&view.element);
+            size.observe(&view.element);
+        }
+        self.observers
+            .set((visible, size))
+            .map_err(|_| "observers")?;
         Ok(())
     }
 
     fn listen(
         self: &Rc<Self>,
         target: &EventTarget,
-        kind: &str,
-        mut handle: impl FnMut(&mut Player, Event) -> Result<()> + 'static,
+        event: &str,
+        mut action: impl FnMut(&mut Player, Event) -> Result<()> + 'static,
     ) -> Result<()> {
         let h = self.clone();
-        let f = Closure::<dyn FnMut(Event)>::new(move |event| {
-            if h.failed.get() {
-                return;
-            }
+        let closure = Closure::<dyn FnMut(Event)>::new(move |event| {
             if let Ok(mut p) = h.player.try_borrow_mut()
-                && handle(&mut p, event).is_err()
+                && action(&mut p, event).is_err()
             {
-                h.fail();
-                return;
+                web_sys::console::warn_1(&"This control is unavailable.".into());
             }
             h.wake();
         });
-        target.add_event_listener_with_callback(kind, f.into_js_value().unchecked_ref())
-    }
-
-    fn awake(&self) -> bool {
-        !self.failed.get() && !self.doc.hidden() && (self.visible.get() || self.calm.matches())
+        target.add_event_listener_with_callback(event, closure.into_js_value().unchecked_ref())
     }
 
     fn wake(&self) {
-        if self.awake()
+        if !self.doc.hidden()
             && !self.pending.replace(true)
             && let Some(callback) = self.callback.get()
             && self.window.request_animation_frame(callback).is_err()
         {
-            self.fail();
-        }
-    }
-
-    fn fail(&self) {
-        if !self.failed.replace(true) {
-            fallback(&self.doc);
-            if let Ok(mut p) = self.player.try_borrow_mut() {
-                p.audio.set_visible(false);
-            }
+            self.pending.set(false);
         }
     }
 }
 
+#[derive(Default)]
 struct Player {
-    canvas: Canvas,
-    audio: audio::Audio,
+    views: Vec<View>,
     controls: controls::Controls,
-    sections: [Section; 9],
+    audio: audio::Audio,
     current: Option<usize>,
-    resize: bool,
+    world: bool,
     paused: bool,
-    spring: Spring,
-    cadence: Cadence,
     last: Option<f64>,
+    cadence: Cadence,
     cost: f64,
 }
 
 impl Player {
-    fn new(canvas: Canvas) -> Self {
-        Self {
-            canvas,
-            audio: audio::Audio::default(),
-            controls: controls::Controls::default(),
-            sections: [Section::default(); 9],
-            current: None,
-            resize: true,
-            paused: false,
-            spring: Spring::default(),
-            cadence: Cadence::default(),
-            last: None,
-            cost: 0.0,
+    fn resize(&mut self) {
+        self.last = None;
+        for v in &mut self.views {
+            v.resize = true;
         }
     }
 
-    fn frame(&mut self, host: &Host, now: f64) -> Result<bool> {
-        let calm = host.calm.matches();
-        let animate = !calm && !self.paused;
-        if animate && !self.resize && !self.cadence.due(now) {
-            return Ok(true);
+    fn frame(&mut self, host: &Host, now: f64) -> bool {
+        if host.calm.matches() {
+            if self.world {
+                for v in &mut self.views {
+                    let _ = v.still();
+                }
+                if let Some(root) = host.doc.document_element() {
+                    let _ = root.remove_attribute("data-world");
+                }
+                self.world = false;
+                self.audio.set_visible(false);
+            }
+            self.last = None;
+            return false;
+        }
+        let chosen = select(
+            self.views
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| !v.failed)
+                .map(|(i, v)| (i, v.ratio, v.priority())),
+        );
+        if chosen[0].is_none() {
+            self.last = None;
+            return false;
+        }
+        if !self.paused && self.last.is_some() && !self.cadence.due(now) {
+            return true;
         }
         let start = host.clock.now();
         let delta = self
             .last
             .replace(now)
-            .map_or(0.0, |t| ((now - t) / 1000.0).max(0.0));
-        let dt = if animate { delta.min(0.05) as f32 } else { 0.0 };
-        let y = host.window.scroll_y()?;
-        let resize = std::mem::take(&mut self.resize);
-        if resize {
-            self.canvas.layout(host, &mut self.sections, y)?;
-            self.controls.layout(&host.doc, self.canvas.grid)?;
+            .map_or(0.0, |t| ((now - t) / 1000.0).clamp(0.0, 0.05));
+        let tick = Tick {
+            dt: if self.paused { 0.0 } else { delta as f32 },
+            paused: self.paused,
+            phone: host.phone.matches(),
+            debug: self.controls.debug,
+            cost: self.cost,
+            window: &host.window,
+            height: host
+                .window
+                .inner_height()
+                .ok()
+                .and_then(|h| h.as_f64())
+                .unwrap_or(1.0),
+        };
+        let mut dominant = None;
+        for i in chosen.into_iter().flatten() {
+            let v = &mut self.views[i];
+            match v.draw(&tick) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(_) => {
+                    v.failed = true;
+                    let _ = v.still();
+                    web_sys::console::warn_1(
+                        &format!("{} stopped. Showing its still picture.", v.subject.name()).into(),
+                    );
+                    continue;
+                }
+            }
+            if !self.world
+                && let Some(root) = host.doc.document_element()
+            {
+                self.world = root.set_attribute("data-world", "on").is_ok();
+                self.audio.set_visible(true);
+            }
+            if let Subject::Scene(index) = v.subject
+                && let Some(out) = v.output()
+            {
+                if dominant.is_none() {
+                    dominant = Some(index);
+                    if dominant != self.current {
+                        self.current = dominant;
+                        self.audio.scene(SCENES[index]);
+                    }
+                }
+                for &sound in &out.sounds {
+                    self.audio.play(sound);
+                }
+                if self.controls.deliver(v, index, &out).is_err() {
+                    web_sys::console::warn_1(&"A caption could not be updated.".into());
+                }
+            }
         }
-        let position = self
-            .spring
-            .follow(y, delta, self.canvas.height, resize || !animate);
-        let view = View::locate(&self.sections, position);
-        let active = view.active();
-        if self.current != Some(active) {
-            host.doc
-                .body()
-                .ok_or("body")?
-                .set_attribute("data-now", SCENES[active])?;
-            self.current = Some(active);
-            self.audio.scene(SCENES[active]);
-            self.controls.release();
-        }
-        if calm {
-            self.canvas.hide(&host.doc)?;
-            return Ok(false);
-        }
-        self.controls.focus_area(view)?;
-        if !self.canvas.open(&host.doc, view, self.paused)? {
-            return Ok(true);
-        }
-        self.canvas
-            .render(view, dt, self.cost, &mut self.controls, &mut self.audio)?;
-        self.canvas.reveal(&host.doc)?;
         self.cost = host.clock.now() - start;
         self.cadence.record(self.cost);
-        Ok(animate || self.spring.moving())
+        !self.paused
     }
-}
 
-fn element(doc: &Document, id: &str) -> Result<Element> {
-    doc.get_element_by_id(id)
-        .ok_or_else(|| JsValue::from_str(id))
+    fn say(&mut self, scene: usize, key: &str, value: i32) {
+        for view in &mut self.views {
+            if view.subject == Subject::Scene(scene) && view.commands.len() < 128 {
+                view.commands.push((key.to_owned(), value));
+            }
+        }
+    }
 }
