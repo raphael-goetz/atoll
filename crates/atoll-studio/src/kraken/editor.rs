@@ -1096,15 +1096,17 @@ fn find_kept(shelf: &kept::Shelf, saved: &Record, schema: &str, version: u64) ->
     if u64::from(kept.version) != version || saved.read_only.is_some() {
         return None;
     }
+    // Two drafts can start from, or arrive at, exactly the same document.
+    // A copy made before opening a draft belongs to the published entry.
+    if kept.draft != saved.draft {
+        return Some(Found::Elsewhere(kept.draft));
+    }
     if !saved.id.is_empty() && kept.payload == saved.base {
         shelf.forget(&name);
         return None;
     }
     if saved.id.is_empty() || kept.base == saved.base {
         return Some(Found::Same(kept));
-    }
-    if !kept.draft.is_empty() && kept.draft != saved.draft {
-        return Some(Found::Elsewhere(kept.draft));
     }
     Some(Found::Older(Box::new(Comparison {
         base: kept.base,
@@ -1186,6 +1188,7 @@ fn Editor(doc: Document, history: bool) -> Element {
         document != saved.base || require_save()
     };
     let writable = saved.read_only.is_none()
+        && elsewhere.read().is_none()
         && cms.can(if new { "draft.add" } else { "draft.patch" })
         && (!saved.draft.is_empty() || cms.can("draft.create"));
     let picker = picture::use_picker(
@@ -1446,7 +1449,7 @@ fn Editor(doc: Document, history: bool) -> Element {
         if saved.candidate.is_some() && writable && dirty {
             p { class:"ui-field-help", "Saving opens this review again. Whoever approved it has to look once more." }
         }
-        if !writable && !history {
+        if !writable && !history && elsewhere.read().is_none() {
             p { {saved.read_only.as_deref().unwrap_or("You can look at this, but not change it. Ask an Owner for the right to edit content.")} }
         }
         if let Some(mut pending_merge) = comparison() {
