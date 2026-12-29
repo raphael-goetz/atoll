@@ -116,8 +116,11 @@ can differ from `live.release_id`. To go back, run `game.launch` with
 release by naming it, even to go back. If all the recorded publications were
 withdrawn, test and publish again. The same group and lobby route stay in
 use. Atoll remembers the last 20 published game definitions.
-For versions published before this feature, the matching test report must
-still be available.
+
+If an older installation already removed the release, restore it from a
+backup. If only the test evidence is missing, run `game.test` with the
+same entries, component, permissions and test scenario. A failed test of
+that exact version blocks launch until it passes again.
 
 ## Try a development build
 
