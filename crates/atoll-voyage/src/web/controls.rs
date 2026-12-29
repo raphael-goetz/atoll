@@ -344,6 +344,21 @@ fn keyboard(host: &Rc<Host>, area: &Element) -> Result<()> {
 }
 
 fn pointer(host: &Rc<Host>, element: &HtmlElement, index: usize) -> Result<()> {
+    if element.has_attribute("data-figure") {
+        host.listen(element, "click", move |p, event| {
+            // Assistive activation can send a click without a preceding
+            // pointer sequence. Ordinary clicks already acted on contact.
+            if event
+                .dyn_ref::<web_sys::MouseEvent>()
+                .is_none_or(|e| e.detail() == 0)
+            {
+                let v = &mut p.views[index];
+                v.pointer.tap = true;
+                v.dirty = true;
+            }
+            Ok(())
+        })?;
+    }
     for event in [
         "pointerdown",
         "pointermove",
