@@ -11,8 +11,15 @@ fn every_scene_resizes_and_draws_the_full_scroll_range() {
         let Some(mut chapter) = scene(id) else {
             panic!("missing constructor for {id}");
         };
-        for (w, h) in [(170, 230), (195, 422), (480, 270), (640, 460)] {
-            let side = if w < h { Side::Top } else { Side::Left };
+        for (w, h, side) in [
+            (170, 230, Side::Top),
+            (195, 422, Side::Top),
+            (480, 270, Side::Left),
+            (640, 460, Side::Left),
+            (400, 190, Side::Middle),
+            (200, 150, Side::Middle),
+            (130, 110, Side::Middle),
+        ] {
             chapter.resize(w, h, side);
             let mut frame = Frame::new(w, h);
             let mut rgba = vec![0; 4 * w as usize * h as usize];

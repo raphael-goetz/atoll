@@ -1,5 +1,7 @@
 //! A contact sheet over a miniature village, using the same builder as the page.
 
+mod framed;
+
 use atoll_tide::{Font, Frame, GLOW, Mood, bayer, ink::*};
 use atoll_voyage::{
     Input, Out, Scene, Side,
@@ -18,6 +20,10 @@ impl Scene for Village {
             ..Look::default()
         };
         f.clear(STONE_1);
+        if f.w() < 468 || f.h() < 270 {
+            framed::draw(f, &look);
+            return;
+        }
         let x = (f.w() - 480) / 2;
         let y = f.h() - 176;
         sky(f, x, y);
