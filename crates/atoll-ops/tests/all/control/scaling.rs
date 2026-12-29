@@ -433,6 +433,33 @@ async fn calling_a_production_environment_dev_does_not_enable_development() {
 }
 
 #[tokio::test]
+async fn a_full_roster_must_fit_the_participant_limit() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let capacity = json!({"players":4,"matches":1,"custom":{"participants":1}});
+    let f = Fixture::with_distro(&host, capacity, "arena").await;
+    let op = host.operator();
+    let mut input = json!({
+        "network_id":f.network, "expected_revision":0,
+        "policy":{"rooms":[{
+            "group":f.group["group_id"], "host":"play.example",
+            "minimum":2, "capacity":2, "shorten_at":2,
+            "countdown_seconds":0, "short_seconds":0,
+            "matchmaking":{"revision":1, "teams":2, "team_size":1,
+                           "prepare_seconds":10, "round_seconds":120}
+        }]}
+    });
+    let err = op
+        .preview("queue.settings.set", input.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.field_paths(), ["policy"]);
+    input["policy"]["rooms"][0]["matchmaking"]["teams"] = json!(1);
+    input["policy"]["rooms"][0]["minimum"] = json!(1);
+    op.preview("queue.settings.set", input).await.unwrap();
+}
+
+#[tokio::test]
 async fn an_admission_queue_keeps_its_player_counter() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::open(&dir);

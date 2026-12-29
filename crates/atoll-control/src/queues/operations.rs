@@ -284,6 +284,12 @@ impl SetQueueSettings {
                 .iter()
                 .find(|r| r.group == id)
                 .and_then(|r| r.matchmaking.as_ref());
+            if mode.is_some_and(|r| r.seats() > group.capacity.participant_seats()) {
+                return Err(invalid(
+                    "policy",
+                    "The full roster must fit the group's connection and participant limits",
+                ));
+            }
             if (lobby && group.kind != GroupKind::Lobby)
                 || (!lobby
                     && !matches!(
@@ -291,11 +297,9 @@ impl SetQueueSettings {
                         GroupKind::Game | GroupKind::Arena | GroupKind::Dev
                     ))
                 || !self.policy.accepts_counter(group)
-                || mode.is_some_and(|r| {
-                    r.seats() > group.capacity.players
-                        || (matches!(group.kind, GroupKind::Arena | GroupKind::Dev)
-                            && group.capacity.matches == 0)
-                })
+                || (mode.is_some()
+                    && matches!(group.kind, GroupKind::Arena | GroupKind::Dev)
+                    && group.capacity.matches == 0)
                 || group.capacity.players == 0
             {
                 return Err(invalid(
