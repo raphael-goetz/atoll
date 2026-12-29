@@ -84,8 +84,8 @@ async fn the_rules_in_content_open_the_rules_of_the_game() {
     .await;
 }
 
-/// Once the content types are installed, authoring needs seven presses and
-/// a name. The game keys below are fixture inputs, never form inputs.
+/// Four presses to install the remaining types, seven and a name to publish.
+/// The game keys below are fixture inputs, never form inputs.
 #[tokio::test]
 async fn from_two_open_games_to_a_published_lobby_compass() {
     let stage = Stage::open().await;
@@ -110,11 +110,30 @@ async fn from_two_open_games_to_a_published_lobby_compass() {
     .unwrap();
     change(owner, "game.publish", hill.clone()).await;
     change(owner, "game.launch", json!({"key":"hill","replicas":0})).await;
-    change(owner, "kraken.schema.install_builtins", json!({})).await;
     let hill = read("game.get", hill).await;
     let sky = stage.game().await;
 
-    let path = Route::kraken(Some(stage.network)).to_string();
+    // Games install their own types and pack types. Use the same path a
+    // person takes to add menus on this otherwise empty network.
+    let library = Route::kraken(Some(stage.network));
+    let path = library.to_string();
+    let mut setup = visit(&stage, &path, "the content tools", |html| {
+        html.contains("kr-tools-trigger")
+    })
+    .await;
+    interact(&mut setup, "kr-tools-trigger", None);
+    interact(&mut setup, "kr-tools-menu-item-2", None);
+    reach(&mut setup, "the missing built-in types", |html| {
+        html.contains("Own types") && ready(html, "kr-install")
+    })
+    .await;
+    interact(&mut setup, "kr-install", None);
+    let installed = reach(&mut setup, "menu type installed", |html| {
+        html.contains("Built-in types installed.") && !html.contains("kr-install")
+    })
+    .await;
+    assert!(installed.contains(&href(&library)));
+    drop(setup);
     let mut dom = visit(&stage, &path, "Content", |html| html.contains("kr-new")).await;
     interact(&mut dom, "kr-new", None);
     interact(&mut dom, "kr-kind-menu", None);
