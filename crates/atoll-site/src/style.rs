@@ -109,7 +109,6 @@ pub(crate) const CSS: &str = r#"
   z-index:1; outline:4px solid var(--text); outline-offset:-2px; background:var(--raised)
 }
 .belt .ui-item-slot:focus-within { outline:2px solid var(--focus)!important; outline-offset:4px!important; z-index:2 }
-.tip { display:none }
 .captions strong { position:absolute; inset:auto 0 calc(100% + 8px); font:400 1.875rem/1 var(--font-display); color:var(--text); text-shadow:3px 3px var(--canvas) }
 .site .captions a { display:flex; gap:8px; align-items:center; min-height:44px; padding:0 12px; background:var(--scrim); color:var(--text); font-size:.875rem; text-decoration:none }
 .captions a:hover { text-decoration:underline }
