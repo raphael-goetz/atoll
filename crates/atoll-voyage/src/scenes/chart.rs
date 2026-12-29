@@ -86,7 +86,13 @@ impl Map {
     }
 
     fn island(&self, i: usize) -> Point {
-        self.project(WIDE[i], TALL[i])
+        let (x, y) = self.project(WIDE[i], TALL[i]);
+        let inset = if self.mini && !self.tall && matches!(i, 0 | 2) {
+            2
+        } else {
+            0
+        };
+        (x + inset, y)
     }
 
     fn pan_to(&self, look: usize) -> Point {
@@ -95,8 +101,8 @@ impl Map {
         }
         let (x, y) = self.island(look - 1);
         let dx = self.area.x + self.area.w / 2 - x;
-        let dy = self.area.y + self.area.h / 2 + 5 - y;
-        (dx, dy - 5)
+        let dy = self.area.y + self.area.h / 2 - y;
+        (dx, dy)
     }
 }
 
