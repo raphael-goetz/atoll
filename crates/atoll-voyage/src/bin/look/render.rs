@@ -58,6 +58,11 @@ pub(crate) fn preview(args: &[String]) -> Result<()> {
             for &at in &options.at {
                 let mut scene = scene(name)
                     .or_else(|| (name == "folk").then(atoll_voyage::folk::cast))
+                    .or_else(|| {
+                        (name == "blocks").then(|| {
+                            Box::new(super::blocks::Village) as Box<dyn atoll_voyage::Scene>
+                        })
+                    })
                     .ok_or_else(|| format!("unknown scene {name:?} (see look --help)"))?;
                 scene.resize(w, h, side);
                 let mut out = Out::new();
@@ -137,7 +142,9 @@ pub(crate) fn preview(args: &[String]) -> Result<()> {
     sheet.save(&options, false)
 }
 fn side_for(name: &str, w: i32, h: i32) -> Side {
-    if h > w || matches!(name, "arena" | "workshop" | "map" | "dawn") {
+    if name == "blocks" || super::args::FRAMES.iter().any(|&(_, size)| size == (w, h)) {
+        Side::Middle
+    } else if h > w || matches!(name, "arena" | "workshop" | "map" | "dawn") {
         Side::Top
     } else {
         Side::Left

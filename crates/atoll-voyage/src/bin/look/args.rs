@@ -104,9 +104,18 @@ pub(super) fn number<T: FromStr + PartialOrd + std::fmt::Display>(
         .ok_or_else(|| format!("{s:?} must be a number in {min}..={max}").into())
 }
 pub(super) fn size(s: &str) -> Result<(i32, i32)> {
+    if let Some((_, dimensions)) = FRAMES.iter().find(|(name, _)| *name == s) {
+        return Ok(*dimensions);
+    }
     let (w, h) = s.split_once('x').ok_or("expected WIDTHxHEIGHT")?;
     Ok((number(w, 1, 8192)?, number(h, 1, 8192)?))
 }
+/// Three framed illustrations in logical canvas pixels.
+pub(super) const FRAMES: [(&str, (i32, i32)); 3] = [
+    ("hero", (400, 190)),
+    ("half", (200, 150)),
+    ("small", (130, 110)),
+];
 fn point(s: &str) -> Result<(i32, i32)> {
     let (x, y) = s.split_once(',').ok_or("expected x,y")?;
     Ok((x.parse()?, y.parse()?))
