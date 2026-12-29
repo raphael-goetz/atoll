@@ -27,6 +27,10 @@ again when it opens.
 - **Check it and open the review** takes you to the final confirmation for a
   live destination. Follow **Open the review** to finish publishing.
 
+If publication stops after Studio saves a draft, the draft can stay open.
+Choose **Look at it** beside the unfinished change to check what was saved
+before you try again.
+
 ## What else you can change
 
 You can set colours, more languages, the text while the network is closed and
