@@ -184,7 +184,8 @@ fn ScopedWorkspace(
     let readings = crate::overview::Readings::provide();
     crate::games::provide_start();
     let mut switcher = use_signal(|| false);
-    let mut assistant = use_signal(|| false);
+    // Load Tern on first use, then keep the conversation in this workspace.
+    let mut assistant = use_signal(|| None::<bool>);
     let mut signing_out = use_signal(WriteState::default);
     let mut attempts = use_signal(|| 0u64);
     let mut generation = use_signal(|| 0u64);
@@ -400,7 +401,10 @@ fn ScopedWorkspace(
             tools: rsx! {
                 if assistant_available(network, &catalog.read()) {
                     Button { id: "studio-assistant-open", label: ASSISTANT_NAME, variant: ButtonVariant::Quiet,
-                        icon: Glyph::Assistant, on_press: move |_| assistant.toggle() }
+                        icon: Glyph::Assistant, on_press: move |_| {
+                            let open = assistant() != Some(true);
+                            assistant.set(Some(open));
+                        } }
                 }
                 Popover { id: "studio-account", label: "Account", title: "Account",
                     icon: initial.is_empty().then_some(Glyph::Person), compact_label: initial,
@@ -464,8 +468,8 @@ fn ScopedWorkspace(
                 }
             }
         }
-        if assistant() && network.is_some() {
-            crate::assistant::AssistantDrawer { client, on_dismiss: move |_| assistant.set(false) }
+        if let Some(open) = assistant().filter(|_| assistant_available(network, &catalog.read())) {
+            crate::assistant::AssistantDrawer { client, open, on_dismiss: move |_| assistant.set(Some(false)) }
         }
         if switcher() && !networks::multiple(&networks.read()) {
             networks::Picker { network, on_dismiss: move |_| switcher.set(false), on_select: move |id| {

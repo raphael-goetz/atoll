@@ -810,6 +810,13 @@ async fn the_drawer_applies_an_operate_plan_and_finishes_an_item_draft() {
         html.contains("Proposed change · Stage entry") || html.contains("could not finish")
     })
     .await;
+    interact(&mut dom, "studio-assistant-open", None);
+    assert!(!dioxus::ssr::render(&dom).contains("tern-review"));
+    interact(&mut dom, "studio-assistant-open", None);
+    settle(&mut dom, "the same proposal after reopening", |html| {
+        html.contains("Proposed change · Stage entry") && html.contains("tern-review")
+    })
+    .await;
     approve_tern(&mut dom);
     let html = settle(&mut dom, "the staged item", |html| {
         html.contains("Open the staged item in the item editor")
