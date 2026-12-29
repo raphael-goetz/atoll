@@ -272,7 +272,6 @@ pub(super) fn router(
                 "/settings/joining",
                 "/settings/team",
                 "/settings/networks",
-                "/settings/joining",
                 "/settings/tern",
                 "/settings/integrations",
                 "/settings/retention",
