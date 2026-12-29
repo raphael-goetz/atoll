@@ -4,7 +4,7 @@ use atoll_tide::{
     Frame, GLOW,
     ease::{lerp, smooth, span, wave},
     ink::*,
-    voxel::{Block, Camera, Model, Renderer, Reveal, Style},
+    voxel::{Camera, Model, Renderer, Reveal, Style},
 };
 
 use super::{
@@ -37,18 +37,18 @@ pub(super) fn island(
     let style = Style {
         built,
         cut,
-        section: (15..=19)
-            .contains(&cut)
-            .then_some(Block::solid([WOOD_2; 6])),
+        section: None,
         reveal,
         time: l.time,
     };
     let inspect = smooth(span(slice, 0.28, 0.72));
     let room = (l.table - 7).max(1) as f32;
-    let scale = (room / 46.5 * (1. + 0.13 * inspect)).min((w - 6.) / 48.);
+    let underground = smooth(span(slice, 0.80, 0.97));
+    let scale = (room / 46.5 * (1. + 0.13 * inspect + 0.15 * underground))
+        .min((w - 6.) / (48. - 6. * underground));
     let yaw = 0.47 + (build - 1.) * 0.57 + phase * TAU + orbit.angle;
     let mut camera = Camera {
-        target: [24.5, lerp(18.5, 10., inspect), 24.5],
+        target: [24.5, lerp(18.5, 10., inspect) - 3. * underground, 24.5],
         centre: [l.x as f32, 4. + room * 0.535],
         scale,
         yaw: (yaw * 128.).round() / 128.,
@@ -67,8 +67,8 @@ pub(super) fn island(
         let [x, y] = renderer.project(PORTAL);
         f.lamp(x, y, 16, (100. + 35. * wave(l.time, 2.1)) as u8);
     }
-    if l.colour > 0.3 && cut >= 15 {
-        people(f, renderer, l.time);
+    if l.colour > 0.3 {
+        people(f, renderer, l.time, cut, camera.scale);
     }
     if !l.compact {
         let t = l.time;
@@ -114,31 +114,57 @@ fn beacon(f: &mut Frame, camera: Camera, l: &Layout) {
     f.lamp(x, y, (camera.scale * 6.) as i32, pulse as u8);
 }
 
-fn people(f: &mut Frame, r: &mut Renderer, time: f32) {
+fn people(f: &mut Frame, r: &mut Renderer, time: f32, cut: u8, scale: f32) {
     for (n, (x, y, z, shirt)) in [
-        (16.5, 14.35, 36., RED_7),
+        (16.5, 14.35, 35., RED_7),
         (36., 14.35, 34., BLUE_15),
         (11., 14.35, 24.5, TEAL_1),
         (38., 14.35, 21., PINK_7),
         (25. + wave(time, 7.3) * 1.5, 16., 28.5, RED_7),
         (31.5, 14., 42., GOLD_1),
+        (17.5, 5., 27.5, ORANGE_2),
     ]
     .into_iter()
     .enumerate()
     {
-        let hair = [RED_1, WHITE_2, ORANGE_2, INDIGO_2, RED_1, WOOD_2][n];
+        if y >= f32::from(cut) {
+            continue;
+        }
+        let hair = [RED_1, WOOD_2, ORANGE_2, INDIGO_2, RED_1, WOOD_2, GOLD_1][n];
         let face = WOOD_6;
         let boot = STONE_2;
         let step = wave(time + n as f32 * 0.5, 2.4) > 0.85;
+        if scale >= 2.8 {
+            let eye = WHITE_2;
+            let hand = if step { 0 } else { face };
+            r.billboard(
+                f,
+                [x, y, z],
+                &[
+                    [hair; 7],
+                    [hair, hair, hair, hair, hair, hair, hair],
+                    [hair, hair, face, face, face, face, hair],
+                    [hair, eye, boot, face, eye, boot, face],
+                    [face, face, face, face, face, face, face],
+                    [face, face, face, RED_2, face, face, face],
+                    [0, shirt, shirt, shirt, shirt, shirt, 0],
+                    [face, shirt, shirt, shirt, shirt, shirt, hand],
+                    [0, boot, boot, GOLD_2, boot, boot, 0],
+                    [0, 0, boot, 0, boot, 0, 0],
+                    [0, boot, boot, 0, boot, boot, 0],
+                ],
+            );
+            continue;
+        }
         r.billboard(
             f,
             [x, y, z],
             &[
-                [0, hair, hair, hair, 0],
+                [hair; 5],
                 [hair, hair, hair, hair, hair],
                 [hair, face, face, face, hair],
                 [face, boot, face, boot, face],
-                [0, face, face, face, 0],
+                [face; 5],
                 [0, shirt, shirt, shirt, 0],
                 [face, shirt, shirt, shirt, if step { 0 } else { face }],
                 [0, shirt, GOLD_1, shirt, 0],

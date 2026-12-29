@@ -29,7 +29,7 @@ pub(super) fn coast(g: &mut Grid) {
                     12 => TIMBER,
                     10..=11 if seam > 3 => SLATE,
                     _ if y == bottom && seam == 2 => SLATE,
-                    _ => ROCK,
+                    _ => cave::strata(x, y, z, seam),
                 };
                 g.set([x, y, z], stone);
             }
@@ -42,48 +42,6 @@ pub(super) fn coast(g: &mut Grid) {
                 );
             }
         }
-    }
-}
-
-pub(super) fn cavern(g: &mut Grid) {
-    // A natural tunnel leading from the cliff mouth to the geode,
-    // with an underground pool visible from above on a deep cut.
-    for z in 10..44 {
-        for x in 9..36 {
-            let distance = ((x - 22_i32).pow(2) + (z - 24_i32).pow(2)) as f32;
-            let tunnel = (x - 17_i32).abs();
-            if distance > 108. && !(z > 25 && tunnel <= 4) {
-                continue;
-            }
-            let roof = if z > 31 { 11 - tunnel / 2 } else { 10 };
-            let floor = if z > 31 { 6 } else { 5 };
-            for y in floor..=roof {
-                let p = [x, y, z];
-                if y == floor && g.get([x, 13, z]) != AIR {
-                    g.set(p, if distance < 52. { WATER } else { ROCK });
-                } else {
-                    g.set(p, AIR);
-                }
-            }
-        }
-    }
-    for (x, z, h) in [
-        (14, 36, 3),
-        (16, 35, 4),
-        (20, 37, 3),
-        (19, 36, 2),
-        (18, 24, 4),
-        (24, 17, 3),
-        (26, 29, 4),
-        (29, 22, 3),
-        (15, 19, 3),
-    ] {
-        let y = if z > 31 { 7 } else { 6 };
-        for i in 0..h {
-            g.set([x, y + i, z], if (x + z) % 2 == 0 { ICE } else { AMETHYST });
-        }
-        g.set([x + 1, y, z], AMETHYST);
-        g.lamp([x as f32 + 0.5, (y + h) as f32, z as f32 + 0.5], 5.);
     }
 }
 

@@ -1,6 +1,7 @@
 //! Miniature harbour. A common street level lets one horizontal slice
 //! open all four houses, even on opposite sides of the canal.
 
+mod cave;
 mod houses;
 mod shore;
 mod tiles;
@@ -80,7 +81,7 @@ const AMETHYST: Block = Block::solid([
 pub(super) fn village() -> Model {
     let mut g = Grid::new([50, 40, 50]);
     shore::coast(&mut g);
-    shore::cavern(&mut g);
+    cave::carve(&mut g);
     shore::river(&mut g);
     shore::pier(&mut g);
     lighthouse(&mut g);
