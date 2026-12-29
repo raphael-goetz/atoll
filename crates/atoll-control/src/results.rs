@@ -185,7 +185,7 @@ impl GameRecord {
 
     /// Instance and generation that sealed the record, if the key names them
     /// and agrees with the record's other fields.
-    fn origin(&self) -> Option<(InstanceId, u64)> {
+    pub fn origin(&self) -> Option<(InstanceId, u64)> {
         let mut parts = self.key.split('/');
         let instance = parts.next()?.parse().ok()?;
         let generation = parts.next()?.parse().ok()?;
