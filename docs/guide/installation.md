@@ -2,7 +2,7 @@
 
 These steps install Atoll as a service that starts with your Linux server.
 You need systemd and permission to become `root`. Atoll is pre-alpha and
-there is no binary release yet. [Build an archive](#build-an-archive-from-source)
+there is no binary release yet. [Build a personal archive](#build-an-archive-from-source)
 first. Read the [known issues](../STATUS.md#known-issues-and-follow-ups)
 before opening the game to the internet.
 
@@ -62,7 +62,7 @@ cargo xtask dist
 ```
 
 **Use this archive only on your own machines.** It contains Minecraft data
-outside Atoll's license. The build names any open reviews. Keep your local
+outside Atoll's license. The build names the open [rights reviews](../launch-checklist.md#before-publishing-binaries). Keep your local
 changes if you need to rebuild. The archive's `SOURCE.md` records when the
 checkout had changes.
 

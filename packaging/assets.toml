@@ -59,7 +59,7 @@ license = "Separate terms in the notice. Minecraft data is outside the GPL grant
 redistribution = "The pins record the source snapshot only. Resolve the associated game data notices before distribution. Keep attribution and exclude the downloaded JAR and extracted data pack"
 approved = true
 [asset.objects]
-"vendor/pumpkin/assets" = "3d85957b363b4e9dc5ad643c5d9f705c72f55a22"
+"vendor/pumpkin/assets" = "ac1ba94a1d7ea384162806e7ec1a5c26ec855019"
 "vendor/pumpkin/crates/pumpkin-data/src/generated" = "fcb2c2604d79b3753e397f92840e5321c84c8ba3"
 "vendor/pumpkin/crates/pumpkin-core/src/entity/player.rs" = "447b467aeacdba7e4f262fc008bd4e154f868af9"
 "vendor/pumpkin/crates/pumpkin-util/assets" = "425c5ad88be5a5d7e7e1558e0c8f336fdfdffbe9"
@@ -144,7 +144,7 @@ id = "platform-source"
 scope = "source"
 patterns = [
     "crates/**/*.rs", "xtask/**/*.rs", "crates/**/*.md", "docs/**/*.md", "*.md",
-    "vendor/PATCHES.md", "pitch/README.md", "packaging/*.md", "LICENSE", ".gitignore",
+    "vendor/PATCHES.md", "vendor/README.md", "pitch/README.md", "packaging/*.md", "LICENSE", ".gitignore",
     ".cargo/config.toml", ".github/**/*.yml", ".github/**/*.md", "Cargo.lock", "Cargo.toml",
     "clippy.toml", "deny.toml", "deny-permissive.toml", "rust-toolchain.toml", "rustfmt.toml",
     "xtask/Cargo.toml", "crates/*/Cargo.toml", "crates/*/*.example.toml", "docs/book.toml",
@@ -220,18 +220,26 @@ approved = true
 [[notice]]
 id = "pumpkin-game-data"
 source = "vendor/pumpkin/assets/NOTICE.md"
-provenance = "Pumpkin's generated game data, derived from Minecraft releases and compiled into the binaries"
-license = "Mojang Studios terms as described in the notice; not GPL"
-redistribution = "For compatibility under the terms cited in Pumpkin's notice. Keep that notice with the distribution."
-approved = true
+provenance = "As published by Pumpkin-MC/Pumpkin at d93303e89fb90750181d11867d7492383399a1c2. Includes converted Minecraft structures, Java and Bedrock English text, generated game tables and conventional tags."
+license = "Minecraft material belongs to Mojang Studios / Microsoft Corporation, outside the GPL grant. Source and terms of individual conventional tags unresolved."
+redistribution = "As published by upstream. Rights review open for source and binaries."
+approved = false
+
+[[notice]]
+id = "bedrock-data"
+source = "vendor/pumpkin/assets/bedrock/README.md"
+provenance = "Bedrock Dedicated Server data and conversions via CloudburstMC/Data (26.70 dump) and altayofficial/BedrockData. See pumpkin-game-data for file revisions and modifications."
+license = "Apache-2.0 at the cited Cloudburst revision and CC0-1.0 at the cited BedrockData revision, subject to third-party rights"
+redistribution = "As published by upstream. Rights review open for game data and unpinned inputs."
+approved = false
 
 [[notice]]
 id = "geyser-mappings"
 source = "vendor/pumpkin/assets/bedrock/LICENSE-GEYSER"
-provenance = "Bedrock mappings from GeyserMC in Pumpkin's assets"
-license = "MIT"
-redistribution = "MIT attribution"
-approved = true
+provenance = "GeyserMC/mappings block, biome and item mappings, Geyser player geometry and skin opacity masks in Pumpkin"
+license = "MIT for GeyserMC contributions only"
+redistribution = "Keep the MIT notice. Rights review open for underlying game data and unpinned inputs."
+approved = false
 
 [[notice]]
 id = "studio-font-licenses"

@@ -268,6 +268,8 @@ atoll game push . --key hill --scope '{"network":"<id>"}'
 
 - `new` writes the template's source to `src/lib.rs`, the SDK with its bindings
   to `sdk/`, and `game.json` with the settings of a local test and the suite.
+  You can use the starter code, SDK and WIT bindings under MIT or Apache-2.0.
+  The project includes `sdk/LICENSE-MIT` and `sdk/LICENSE-APACHE`.
 - `build` prints the digest of the component. The first build downloads
   `wit-bindgen`.
 - `check` plays the suite on your machine, with the limits of `game.test`.

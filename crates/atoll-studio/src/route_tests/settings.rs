@@ -1112,8 +1112,7 @@ async fn a_turn_and_an_apply_never_overlap() {
     server.abort();
 }
 
-/// The model's reply in the Draft flow below; the manual browser check uses
-/// the same object (see the step report).
+/// A scripted model reply for the Draft flow.
 fn draft_reply() -> Value {
     json!({
         "key":"demo:ember_blade","name":"Ember blade",
@@ -1505,7 +1504,11 @@ async fn a_network_is_closed_for_strangers_and_friends_are_invited_on_one_page()
     .await;
     interact(&mut dom, "joining-change", None);
     interact(&mut dom, "joining-who-option-invited", Some("invited"));
-    interact(&mut dom, "joining-names", Some("Steve, two-words\nAlex"));
+    interact(
+        &mut dom,
+        "joining-names",
+        Some("TestBot_1, two-words\nTestBot_2"),
+    );
     interact(&mut dom, "joining-save", None);
     // The good names are added. The wrong one stays and is named.
     settle(&mut dom, "the wrong name", |html| {
@@ -1523,22 +1526,22 @@ async fn a_network_is_closed_for_strangers_and_friends_are_invited_on_one_page()
     assert!(!html.contains("Send them home now"), "nobody is online");
     interact(&mut dom, "joining-confirm", None);
     let html = settle(&mut dom, "the invited people", |html| {
-        html.contains("Only the 2 people you invited") && html.contains("Steve")
+        html.contains("Only the 2 people you invited") && html.contains("TestBot_1")
     })
     .await;
-    assert!(html.contains("Alex") && html.contains("Not here yet"));
+    assert!(html.contains("TestBot_2") && html.contains("Not here yet"));
     assert!(!html.contains("joining-find"));
 
-    interact(&mut dom, "joining-remove-Alex", None);
+    interact(&mut dom, "joining-remove-TestBot_2", None);
     let html = settle(&mut dom, "one person less", |html| {
-        html.contains("Only the 1 person you invited") && !html.contains("Alex")
+        html.contains("Only the 1 person you invited") && !html.contains("TestBot_2")
     })
     .await;
-    assert!(html.contains("Steve"));
-    interact(&mut dom, "joining-names", Some("Jeb_"));
+    assert!(html.contains("TestBot_1"));
+    interact(&mut dom, "joining-names", Some("TestBot_3"));
     interact(&mut dom, "joining-invite", None);
     settle(&mut dom, "one person more", |html| {
-        html.contains("Only the 2 people you invited") && html.contains("Jeb_")
+        html.contains("Only the 2 people you invited") && html.contains("TestBot_3")
     })
     .await;
     open(

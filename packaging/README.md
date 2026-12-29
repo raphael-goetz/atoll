@@ -2,7 +2,9 @@
 
 Run `cargo xtask dist` for your own host. It writes the archive and checksum
 to `target/dist`. Keep them private. Only `cargo xtask dist --release` checks
-publication rights and creates the matching source archive.
+publication approval and creates the matching source archive. The
+[game data review](../docs/launch-checklist.md#before-publishing-binaries)
+currently blocks publication.
 The [installation guide](../docs/guide/installation.md)
 explains how operators use each piece.
 

@@ -209,13 +209,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_repository_inventory_admits_the_release_layout() -> Result<()> {
+    fn open_game_data_reviews_block_only_publication() -> Result<()> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let inventory = Inventory::load(&root)?;
+        let warning = inventory
+            .distribution_warning(false)?
+            .context("missing warning")?;
+        assert_eq!(warning.lines().count(), 1);
+        let error = inventory
+            .distribution_warning(true)
+            .unwrap_err()
+            .to_string();
+        for id in ["pumpkin-game-data", "bedrock-data", "geyser-mappings"] {
+            assert!(warning.contains(id), "{warning}");
+            assert!(error.contains(id), "{error}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_repository_inventory_covers_the_layout_and_lists_open_reviews() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let inventory = Inventory::load(&root)?;
+        let open: std::collections::BTreeSet<_> = inventory
+            .notice
+            .iter()
+            .filter(|notice| !notice.approved)
+            .map(|notice| notice.id.as_str())
+            .collect();
+        assert_eq!(
+            open,
+            ["pumpkin-game-data", "bedrock-data", "geyser-mappings"].into()
+        );
         let files = [
             "atoll",
             "atoll-proxy",
             "COPYING",
+            "PATCHES.md",
             "systemd/atoll.service",
             "licenses/crates/serde-1.0.0/LICENSE-MIT",
         ];

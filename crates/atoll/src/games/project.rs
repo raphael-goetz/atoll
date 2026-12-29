@@ -110,6 +110,7 @@ const MANIFEST: &str = r#"[package]
 name = "{name}"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 publish = false
 
 [lib]
@@ -163,6 +164,12 @@ atoll game push . --key <key>  # make it the development build of a game
 The key belongs to a game on your network, made from the same template in
 Studio or with `game.scaffold`. On the network the settings come from that
 game, not from this file.
+
+## License
+
+The starter code in `src/`, the SDK and its WIT bindings are available under
+[MIT](sdk/LICENSE-MIT) or [Apache-2.0](sdk/LICENSE-APACHE), at your choice.
+Copyright (c) 2026 Atoll contributors.
 ";
 
 #[derive(Serialize, Deserialize)]
@@ -313,7 +320,16 @@ fn create(dir: &Path, template: Template) -> Result<Value, ApiError> {
         text.replace("{name}", name)
             .replace("{template}", template.name())
     };
+    // Write both notices before any of the sources that they cover.
     let written = [
+        (
+            "sdk/LICENSE-MIT",
+            include_str!("../../../atoll-game-sdk/LICENSE-MIT").to_owned(),
+        ),
+        (
+            "sdk/LICENSE-APACHE",
+            include_str!("../../../atoll-game-sdk/LICENSE-APACHE").to_owned(),
+        ),
         ("Cargo.toml", fill(MANIFEST)),
         ("rust-toolchain.toml", TOOLCHAIN.to_owned()),
         (".gitignore", "/target\n".to_owned()),
@@ -491,7 +507,22 @@ mod tests {
         assert!(workspace.contains(BINDGEN));
         for template in Template::ALL {
             let dir = root.path().join(template.name());
-            create(&dir, template).unwrap();
+            let created = create(&dir, template).unwrap();
+            let files = created["files"].as_array().unwrap();
+            let readme = fs::read_to_string(dir.join("README.md")).unwrap();
+            assert!(readme.contains("starter code"));
+            for name in ["LICENSE-MIT", "LICENSE-APACHE"] {
+                let path = format!("sdk/{name}");
+                assert!(files.contains(&json!(path)));
+                assert!(readme.contains(&format!("({path})")));
+                let original = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../atoll-game-sdk")
+                    .join(name);
+                assert_eq!(
+                    fs::read(dir.join(path)).unwrap(),
+                    fs::read(original).unwrap()
+                );
+            }
             let project = read_project(&dir).unwrap();
             assert!(project.scenario.check(&project.settings).is_ok());
             assert!(json!(project).get("secrets").is_none());
@@ -511,6 +542,10 @@ mod tests {
             let manifest: toml::Table =
                 toml::from_str(&fs::read_to_string(dir.join("Cargo.toml")).unwrap()).unwrap();
             assert_eq!(manifest["package"]["name"].as_str(), Some(template.name()));
+            assert_eq!(
+                manifest["package"]["license"].as_str(),
+                Some("MIT OR Apache-2.0")
+            );
             #[cfg(unix)]
             {
                 let built = component(&dir);

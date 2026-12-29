@@ -161,7 +161,8 @@ only the platform archive and its checksum. Keep it private, as it includes
 Minecraft data outside Atoll's license. `SOURCE.md` records local changes.
 Use `cargo xtask dist --dry-run` to check the inputs without building archives.
 
-For publication, run this from the repository root.
+The [game data review](../launch-checklist.md#before-publishing-binaries)
+currently blocks publication. Once it is complete, run this from the repository root.
 
 ```sh
 cargo xtask dist --release

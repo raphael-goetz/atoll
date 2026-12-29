@@ -14,7 +14,9 @@ it may do and how Atoll works out the limits of the machine.
 | `atoll-node.service` | Node agent | `atoll node run` | `/etc/atoll/node.env` with the control URL and node tokens, and `/var/lib/atoll/node/node.toml` as in [Provision a host](../../crates/atoll-node/README.md#provision-a-host) |
 | `atoll-proxy.service` | Standalone proxy | `atoll-proxy` | `/etc/atoll/proxy.toml` as in the [proxy guide](../../crates/atoll-proxy/README.md#configuration) |
 
-Run either `atoll.service` or the split units on a host. The units conflict
+Use `atoll.service` for games. The split units are experimental. A remote
+node can register, but no operation publishes the executable and configuration
+needed to start a game there. The units conflict
 with each other where they would share a data directory. They start
 `/usr/local/bin/atoll`. Edit `ExecStart` if the binaries are elsewhere.
 

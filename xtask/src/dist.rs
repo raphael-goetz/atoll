@@ -1019,10 +1019,12 @@ impl SourceDoc<'_> {
              These steps work without Git. {packaging}\n\n\
              `Cargo.lock` pins every dependency. `manifest.json` lists each crate with its \
              version, registry checksum and license. `cargo vendor` fetches their sources. \
-             Pumpkin's build reads the vanilla server data for the pinned Minecraft release. \
-             It downloads that data from Mojang unless `PUMPKIN_MINECRAFT_SERVER_JAR` points \
-             to a local server JAR. That data is not part of the source archive and is not \
-             covered by the GPL. See `licenses/notices/pumpkin-game-data`.\n\n\
+             The source includes converted Minecraft structures, Java and Bedrock text, \
+             mappings and generated game tables. The server JAR is separate. To extract \
+             the missing Java data pack, Pumpkin downloads the JAR from Mojang or reads \
+             a local copy set with `PUMPKIN_MINECRAFT_SERVER_JAR`. Minecraft material is \
+             outside the GPL grant. See `licenses/notices/pumpkin-game-data` and \
+             `licenses/notices/bedrock-data`.\n\n\
              ## Patch history\n\n\
              `PATCHES.md` lists every change made to the vendored Pumpkin tree, with the \
              files, upstream status and reason.\n",
@@ -1113,6 +1115,8 @@ mod tests {
         .render();
         assert!(doc.contains("GPL-3.0-only"));
         assert!(doc.contains("MIT OR Apache-2.0"));
+        assert!(doc.contains("converted Minecraft structures, Java and Bedrock text"));
+        assert!(doc.contains("licenses/notices/pumpkin-game-data"));
         assert!(doc.contains("cargo xtask studio\ncargo xtask games\nATOLL_BUILD_REVISION="));
         assert!(doc.contains("ATOLL_BUILD_DATE=2026-01-01 cargo build"));
         assert!(doc.contains(&format!(

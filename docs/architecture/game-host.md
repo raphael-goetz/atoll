@@ -569,7 +569,9 @@ refused a command.
 for a game made from a template. See
 [Make a game](../guide/make-a-game.md) and [Trials](#trials).
 
-To run a game from a queue by hand:
+The following steps describe the queue and template contracts. They assume
+the server files are already available. Remote node enrollment is experimental.
+No operation publishes a remote server's executable and configuration.
 
 1. Put the component, its `GameManifest` JSON and the arena's server
    configuration (TOML) into the control blob store. Only the `game.*`

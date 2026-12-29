@@ -25,7 +25,7 @@ async fn apply(client: &Client, name: &str, input: &Value) -> Result<Value, atol
         .output)
 }
 
-const PLAYER: &str = "5f1c8a4e-2b3d-4c6e-8f9a-0b1c2d3e4f5a";
+const PLAYER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 /// Round `round` of match 1 as the arena of `assignment` seals it.
 fn record(assignment: &Value, digest: &str, round: u32, ticks: i64) -> Value {

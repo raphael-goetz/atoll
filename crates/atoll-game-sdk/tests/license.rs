@@ -28,60 +28,50 @@ const PERMISSIVE: [&str; 10] = [
     "Zlib",
 ];
 
-type Tokens<'a> = std::iter::Peekable<std::str::SplitWhitespace<'a>>;
-
-/// Parse SPDX choices with WITH binding tighter than AND, then OR. Consume
-/// both operands even when the first one decides the result, so malformed
-/// alternatives and unmatched parentheses cannot silently pass.
+/// Check the SPDX subset used by the SDK. AND binds more tightly than OR.
+/// Consume both operands even when the first one decides the result.
 fn permissive(expression: &str) -> bool {
     let normalized = expression
-        .replace('/', " OR ") // Cargo's legacy alternative separator
+        .replace('/', " OR ")
         .replace('(', " ( ")
         .replace(')', " ) ");
     let mut tokens = normalized.split_whitespace().peekable();
-    choice(&mut tokens, 0) == Some(true) && tokens.next().is_none()
+    alternatives(&mut tokens) == Some(true) && tokens.next().is_none()
 }
 
-fn choice(tokens: &mut Tokens<'_>, depth: u8) -> Option<bool> {
-    let mut allowed = conjunction(tokens, depth)?;
+type Tokens<'a> = std::iter::Peekable<std::str::SplitWhitespace<'a>>;
+
+fn alternatives(tokens: &mut Tokens<'_>) -> Option<bool> {
+    let mut allowed = conjunction(tokens)?;
     while tokens.next_if_eq(&"OR").is_some() {
-        allowed |= conjunction(tokens, depth)?;
+        allowed |= conjunction(tokens)?;
     }
     Some(allowed)
 }
 
-fn conjunction(tokens: &mut Tokens<'_>, depth: u8) -> Option<bool> {
-    let mut allowed = term(tokens, depth)?;
+fn conjunction(tokens: &mut Tokens<'_>) -> Option<bool> {
+    let mut allowed = term(tokens)?;
     while tokens.next_if_eq(&"AND").is_some() {
-        allowed &= term(tokens, depth)?;
+        allowed &= term(tokens)?;
     }
     Some(allowed)
 }
 
-fn term(tokens: &mut Tokens<'_>, depth: u8) -> Option<bool> {
-    if tokens.next_if_eq(&"(").is_some() {
-        if depth >= 64 {
-            return None;
+fn term(tokens: &mut Tokens<'_>) -> Option<bool> {
+    match tokens.next()? {
+        "(" => {
+            let allowed = alternatives(tokens)?;
+            tokens.next_if_eq(&")")?;
+            Some(allowed)
         }
-        let allowed = choice(tokens, depth + 1)?;
-        tokens.next_if_eq(&")")?;
-        return Some(allowed);
+        ")" | "AND" | "OR" | "WITH" => None,
+        license if tokens.next_if_eq(&"WITH").is_some() => {
+            let exception =
+                tokens.next_if(|word| !matches!(*word, "(" | ")" | "AND" | "OR" | "WITH"))?;
+            Some(PERMISSIVE.contains(&format!("{license} WITH {exception}").as_str()))
+        }
+        license => Some(PERMISSIVE.contains(&license)),
     }
-    let license = identifier(tokens)?;
-    if tokens.next_if_eq(&"WITH").is_some() {
-        let exception = identifier(tokens)?;
-        return Some(PERMISSIVE.contains(&format!("{license} WITH {exception}").as_str()));
-    }
-    Some(PERMISSIVE.contains(&license))
-}
-
-fn identifier<'a>(tokens: &mut Tokens<'a>) -> Option<&'a str> {
-    tokens.next().filter(|id| {
-        !matches!(*id, "WITH" | "AND" | "OR")
-            && id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b".-+:".contains(&c))
-    })
 }
 
 #[test]
@@ -93,10 +83,14 @@ fn the_expression_check_rejects_copyleft() {
     assert!(permissive("(MIT OR Apache-2.0) AND Unicode-3.0"));
     assert!(permissive("MIT/Apache-2.0"));
     assert!(permissive("MIT OR GPL-3.0-only AND LGPL-2.1-only"));
+    assert!(permissive("MIT AND (GPL-3.0-only OR (ISC AND Zlib))"));
     assert!(permissive("(GPL-3.0-only OR MIT) AND (ISC OR Zlib)"));
-    assert!(!permissive("(MIT OR Apache-2.0) AND GPL-3.0-only"));
     assert!(!permissive("MIT AND (GPL-3.0-only OR AGPL-3.0-only)"));
-    assert!(!permissive("Apache-2.0 WITH unknown-exception"));
+    assert!(!permissive("(MIT OR Apache-2.0) AND GPL-3.0-only"));
+    assert!(!permissive("GPL-3.0-only AND (BSD-2-Clause OR MIT)"));
+    assert!(!permissive("MIT OR (Apache-2.0 AND ISC"));
+    assert!(!permissive("MIT OR GPL-3.0-only WITH )"));
+    assert!(!permissive("MIT WITH unknown-exception"));
     assert!(permissive("GPL-3.0-only OR MIT"));
     assert!(!permissive("GPL-3.0-only"));
     assert!(!permissive("MIT AND LGPL-2.1-or-later"));
