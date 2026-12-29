@@ -36,7 +36,7 @@ One checkout contains the exact engine source. Imports add bulk to the repositor
 ## Alternatives considered
 
 - **Cargo Git dependency with plugins only** avoids local engine patches but leaves startup storage policy and tick scheduling outside Atoll's control.
-- **Fork plus submodule** isolates upstream history and patch review at the cost of a separate checkout and synchronization workflow. Revisit this option when Atoll becomes public.
+- **Fork plus submodule** isolates upstream history and patch review at the cost of a separate checkout and synchronization workflow.
 - **Unsquashed subtree** retains upstream history in the monorepo. The pinned upstream commit and patch log give us the provenance we need without importing that history.
 
 ## Verification
