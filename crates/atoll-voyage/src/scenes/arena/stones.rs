@@ -19,6 +19,9 @@ pub(super) fn draw(f: &mut Frame, v: &View, arena: &Arena) {
         if w <= 0 || x + 12 < 0 || x - 12 >= f.w() {
             continue;
         }
+        if tile.height > 0. && (x + 8 <= 1 || x - 8 >= f.w() - 1) {
+            continue;
+        }
         if let Some(change) = &arena.change
             && tile.turn > 0.
             && tile.turn < 1.

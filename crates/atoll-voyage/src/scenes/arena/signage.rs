@@ -17,7 +17,8 @@ pub(super) fn score(f: &mut Frame, v: &View, arena: &Arena) {
     let m = &arena.play;
     let x = v.mid;
     let large = f.w() >= 264 && f.h() >= 145;
-    let bottom = m.game == Game::Parkour && !large;
+    let bottom = (m.game == Game::Parkour && !large)
+        || (m.game == Game::Capture && (100..134).contains(&f.h()));
     let top = if bottom {
         f.h() - 21
     } else if large {
@@ -30,7 +31,13 @@ pub(super) fn score(f: &mut Frame, v: &View, arena: &Arena) {
     } else {
         teams(f, x, top, large, m);
     }
-    let y = if bottom { top - 15 } else { top + 18 };
+    let y = if bottom && m.game == Game::Capture {
+        5
+    } else if bottom {
+        top - 15
+    } else {
+        top + 18
+    };
     if arena.update > 0 {
         let t = f32::from(UPDATE - arena.update);
         let width =

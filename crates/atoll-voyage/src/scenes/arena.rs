@@ -243,19 +243,7 @@ impl Arena {
         {
             out.sound(Sound::Splash);
         }
-        let target = match self.play.game {
-            Game::Capture => self.play.bots.iter().find(|b| b.flag).map_or(0., |b| b.x),
-            Game::Ring => 0.,
-            Game::Parkour if self.play.stop > 0 => 126.,
-            Game::Parkour => self
-                .play
-                .bots
-                .iter()
-                .filter(|b| b.runs < self.play.rule && b.live())
-                .map(|b| b.x)
-                .reduce(f32::max)
-                .unwrap_or(0.),
-        };
+        let target = self.play.focus(self.follow);
         self.follow += ((target - self.follow) * 0.045).clamp(-1.3, 1.3);
     }
 

@@ -103,7 +103,7 @@ fn ring(f: &mut Frame, v: &View, radius: f32) {
 fn stand(f: &mut Frame, v: &View, arena: &Arena, side: usize) {
     let d = if side == 0 { -1 } else { 1 };
     let x = v.x(120. * d as f32);
-    if x + 88 < 0 || x - 88 >= f.w() {
+    if (side == 0 && x + 24 <= 4) || (side == 1 && x - 24 >= f.w() - 4) {
         return;
     }
     let y = v.floor;
