@@ -61,7 +61,7 @@ them, as `fill` does.
 | Command | What it does |
 | --- | --- |
 | `/build copy` | Copies the area. It remembers where you stood. |
-| `/build cut` | Copies the area and removes it. |
+| `/build cut` | Copies the area and removes only blocks and displays that still match the copy. |
 | `/build load mynetwork:schematics/tower.schem` | Takes a schematic from the asset library as the copy. |
 | `/build paste` | Writes the copy where you stand. |
 
