@@ -11,7 +11,17 @@ use serde_json::Value;
 
 use crate::studio;
 
+fn workspace<'a>(cwd: &'a Path, compiled: &'a Path) -> &'a Path {
+    // A cached xtask can have been built in a different checkout. Resolve
+    // the lockfile and WASM from the same tree as the native cargo run.
+    cwd.ancestors()
+        .find(|dir| dir.join("crates/atoll-site/Cargo.toml").is_file())
+        .unwrap_or(compiled)
+}
+
 pub(super) fn build(root: &Path, args: &[&str]) -> Result<()> {
+    let cwd = std::env::current_dir().context("locating the site workspace")?;
+    let root = workspace(&cwd, root);
     // A handout needs neither wasm32 nor the binding generator. Keep the
     // renderer a separate process, so xtask itself doesn't depend on Dioxus.
     let mut render = Command::new(env!("CARGO"));
@@ -161,6 +171,20 @@ fn package(bindings: &Path, bundle: &Path, prefix: &str) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cached_xtask_uses_the_callers_site_checkout() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let compiled = temp.path().join("previous");
+        let project = temp.path().join("current");
+        let site = project.join("crates/atoll-site");
+        fs::create_dir_all(&site)?;
+        fs::write(site.join("Cargo.toml"), "")?;
+        assert_eq!(workspace(&site, &compiled), project);
+        assert_eq!(workspace(&project, &compiled), project);
+        assert_eq!(workspace(temp.path(), &compiled), compiled);
+        Ok(())
+    }
 
     #[test]
     fn loader_resolves_hashed_sibling_and_compression_round_trips() -> Result<()> {
