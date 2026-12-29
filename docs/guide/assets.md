@@ -50,8 +50,22 @@ uses. A Blockbench file with embedded textures already carries its pictures.
 
 Under **More options**, add recordings or link another sound. Give a
 recording a weight of 2 to play it twice as often as one with 1. Open a
-linked sound to preview its own recordings. To play a sound at a location,
-add a **Sound placement** too. See [Sounds](../development/sounds.md).
+linked sound to preview its own recordings.
+
+## Play a sound in a place
+
+1. In **Content**, choose **New** → **More kinds** → **Sound in a place**.
+   Name it, choose a sound or add a recording, then choose a server or map.
+2. Press **Create sound in a place**. Use **Choose on the map** or enter X,
+   Y and Z in blocks. Check the starting point before publishing. The
+   overhead picture, when available, shows the map. The circle below it
+   shows the hearing range separately.
+3. Set **Radius** between 1 and 256 blocks. Use mono for a sound that fades
+   with distance. **World** limits it to one dimension. **Who hears it** can
+   also select a box, a biome or the whole place.
+4. Open **More options** to choose how often it plays, the volume control
+   players use and the time between starts. See [Sounds](../development/sounds.md)
+   for how servers and maps share these settings.
 
 ## Replace a file
 

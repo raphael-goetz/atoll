@@ -93,8 +93,8 @@ To check the rules, open **Content** → **More actions** → **Versions** →
   furniture. Players can place it only where the world can be changed, not in
   the lobby. Before you remove a kind, remove the placed pieces, or they stay as
   invisible blocks. See [Placed furniture](../architecture/furniture.md).
-- **Sounds** need a sound and a sound placement. See
-  [Sounds](../development/sounds.md).
+- **Sound in a place** can use a recording or a game sound. See
+  [Play a sound in a place](assets.md#play-a-sound-in-a-place).
 - **Menus** have [a page of their own](menu-actions.md).
 
 ## More content tasks
