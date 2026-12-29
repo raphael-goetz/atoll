@@ -30,7 +30,9 @@ const CRANE: &[&str] = &[
 ];
 const STONE: &[&str] = &["wwwb", "wwwb"];
 const COURSE: &[&str] = &["wwwb"];
-const TOWER: &[&str] = &["w wb", "wwwb", "wowb", "wwwb", "wowb", "wEwb", "bDbb"];
+const TOWER: &[&str] = &[
+    "w ww b", "wwwwbb", " wowb", " wwwb", " wowb", " wEwb", " bDbb",
+];
 const S: i32 = 8;
 
 /// The centre of the lawn is (x,y). Leave two courses down to the sea.
@@ -58,8 +60,10 @@ pub(crate) fn draw(f: &mut Frame, t: f32, x: i32, y: i32, dawn: bool, evening: f
     blocks::build(f, &["*"], x + 52, y, S, &look);
     windows(f, t, x, y, evening);
     if dawn {
-        blocks::build(f, TOWER, x - 44, y, S, &look);
-        blocks::cast(f, TOWER, x - 44, y, S);
+        blocks::build(f, TOWER, x - 52, y, S, &look);
+        blocks::cast(f, TOWER, x - 52, y, S);
+        f.rect(x - 52, y - 41, 48, 2, VIOLET_6);
+        f.rect(x - 52, y - 42, 34, 1, WOOD_7);
         banner(f, t, x - 28, y - 70);
         stall(f, x - 60, y, false, &look);
         stall(f, x - 20, y, true, &look);
@@ -108,7 +112,7 @@ fn orchard(f: &mut Frame, t: f32, x: i32, y: i32, look: &Look) {
     f.lamp(x + 16, y + 9, 18, 87);
 }
 
-fn crane(f: &mut Frame, t: f32, x: i32, y: i32, look: &Look) {
+fn mast(f: &mut Frame, x: i32, y: i32, look: &Look) {
     blocks::build(
         f,
         CRANE,
@@ -134,9 +138,12 @@ fn crane(f: &mut Frame, t: f32, x: i32, y: i32, look: &Look) {
         f.rect(x - 13, y + dy, 8, 2, RED_3);
         f.rect(x - 12, y + dy, 2, 2, WOOD_5);
     }
+}
+
+fn crane(f: &mut Frame, t: f32, x: i32, y: i32, look: &Look) {
+    mast(f, x, y, look);
     blocks::build(f, STONE, x - 44, y, S, look);
     blocks::build(f, &["h", "h", "h"], x - 12, y, S, look);
-    blocks::build(f, &["fffff", "l   l"], x - 52, y, S, look);
     // The hoist shuttles between the supply lift and the next open cell.
     // After four placements the whole course beds into the scaffold together.
     let course = (t / 11.6 + 2.2).rem_euclid(4.0);
@@ -159,6 +166,7 @@ fn crane(f: &mut Frame, t: f32, x: i32, y: i32, look: &Look) {
             ..Look::default()
         },
     );
+    blocks::build(f, &["fffff", "l   l"], x - 52, y, S, look);
     let target = x - 40 + index as i32 * S;
     let pallet = x - 56;
     let slide = smooth(span(p, 0.19, 0.54)) - smooth(span(p, 0.77, 0.95));
@@ -174,7 +182,7 @@ fn crane(f: &mut Frame, t: f32, x: i32, y: i32, look: &Look) {
     f.rect(pulley - 4, y - 61, 8, 7, VIOLET_1);
     f.rect(pulley - 3, y - 60, 6, 5, RED_3);
     f.rect(pulley - 2, y - 60, 4, 4, ORANGE_3);
-    let tooth = ((pulley + bottom) / 3).rem_euclid(2);
+    let tooth = ((pulley - pallet + bottom - y) / 3).rem_euclid(2);
     f.rect(pulley - 2 + tooth, y - 60, 2, 2, GOLD_3);
     f.rect(load - 1, bottom - 12, 2, 4, WOOD_1);
     f.rect(load - 4, bottom - 10, S, 2, RED_2);
@@ -183,9 +191,13 @@ fn crane(f: &mut Frame, t: f32, x: i32, y: i32, look: &Look) {
         let kind = if index == 3 { 'b' } else { 'w' };
         if let Some(tile) = blocks::tile(kind, S) {
             f.draw(tile, load, bottom - 1);
-            for dx in [-4, 2] {
-                f.rect(load + dx, bottom - 8, 2, 4, RED_1);
-                f.set(load + dx, bottom - 8, ORANGE_3);
+            let grip = span(p, 0., 0.02) - span(p, 0.66, 0.68);
+            let reach = (4. * grip).round() as i32;
+            if reach > 0 {
+                for dx in [-4, 2] {
+                    f.rect(load + dx, bottom - 8, 2, reach, RED_1);
+                    f.set(load + dx, bottom - 9 + reach, ORANGE_3);
+                }
             }
         }
     } else {
@@ -263,10 +275,33 @@ fn chimney(f: &mut Frame, t: f32, x: i32, y: i32, dawn: bool) {
 
 fn stall(f: &mut Frame, left: i32, y: i32, blue: bool, look: &Look) {
     let awning = if blue { "UUU" } else { "RRR" };
-    blocks::build(f, &[awning, "pnp"], left, y, S, look);
+    blocks::build(f, &[awning, " n "], left, y, S, look);
+    let (fruit, glint) = if blue {
+        (LEAF_4, LEAF_8)
+    } else {
+        (RED_3, ORANGE_3)
+    };
+    for dx in [0, 16] {
+        let u = left + dx;
+        f.rect(u + if dx == 0 { 1 } else { 5 }, y - 9, 2, 8, RED_1);
+        // Orchard crates, stacked just below the scalloped valance.
+        f.rect(u, y - 3, 8, 3, WOOD_1);
+        f.rect(u, y - 3, 7, 1, WOOD_5);
+        for (i, h) in [(1, 5), (3, 7), (5, 5)] {
+            f.rect(u + i, y - h, 2, 2, fruit);
+            f.set(u + i, y - h, glint);
+        }
+    }
     for dx in [4, 12, 20] {
         f.rect(left + dx, y - 16, 4, 6, WHITE_2);
         f.rect(left + dx, y - 10, 4, 2, WOOD_7);
+        f.rect(
+            left + dx - 4,
+            y - 10,
+            4,
+            3,
+            if blue { BLUE_11 } else { RED_3 },
+        );
     }
     f.lamp(left + 12, y - 4, 9, 142);
 }
@@ -275,22 +310,51 @@ fn banner(f: &mut Frame, t: f32, x: i32, y: i32) {
     f.rect(x - 1, y, 2, 23, RED_1);
     f.rect(x - 1, y, 1, 23, WOOD_3);
     f.rect(x - 2, y - 2, 4, 4, GOLD_2 | GLOW);
-    for i in 0..12 {
+    for i in 0..11 {
         let phase = t - i as f32 * 0.17;
         let fold = wave(phase, 2.55);
         let dy = (fold * i as f32 * 0.24).round() as i32;
         let top = y + 2 + dy;
         let u = x + 1 + i * 4;
         let cloth = if fold > 0.4 { RED_4 } else { RED_6 };
-        if i < 9 {
+        if i < 8 {
             f.rect(u, top, 4, 8, cloth);
             f.rect(u, top, 4, 1, RED_8);
             f.rect(u, top + 7, 4, 1, RED_3);
+            if i == 1 {
+                f.rect(u, top + 2, 4, 4, GOLD_3);
+                f.rect(u + 1, top + 3, 2, 2, cloth);
+            }
         } else {
             f.rect(u, top, 4, 3, cloth);
-            if i < 11 {
+            if i < 10 {
                 f.rect(u, top + 5, 4, 2, RED_4);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn four_stones_then_a_seamless_return_to_the_pallet() {
+        let render = |phase: f32| {
+            let mut f = Frame::new(64, 72);
+            crane(&mut f, (phase - 2.2) * 11.6, 60, 68, &Look::default());
+            f
+        };
+        for count in 0..4 {
+            let f = render(count as f32 + 4.1);
+            for i in 0..4 {
+                assert_eq!(f.get(20 + i * S, 48) != 0, i < count);
+            }
+        }
+        let mut before = render(3.999);
+        let mut after = render(4.001);
+        for y in 0..before.h() {
+            assert_eq!(before.row(y), after.row(y));
         }
     }
 }
