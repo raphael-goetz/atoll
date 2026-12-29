@@ -7,7 +7,7 @@ if you want one.
 1. In Studio, open **Settings**, then **Joining**. Under **In the server list**
    you see your network as the game shows it now.
 2. Choose **Add a name and a picture**. If there is an entry already, the button
-   says **Change**.
+   says **Change name and picture**.
 3. Type a name and a second line. **Choose a picture** takes a PNG of less than
    16 MiB. Studio cuts it to a square and makes it 64 by 64 pixels.
 4. Choose **Show it to players**. Studio checks the entry, publishes it to `dev`
