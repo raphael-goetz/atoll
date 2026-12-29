@@ -51,7 +51,7 @@ struct Layout {
 }
 
 fn course(at: f32) -> f32 {
-    40. * span(at, 0.07, 0.34)
+    40. * span(at, 0.07, 0.331)
 }
 
 impl Layout {
@@ -98,7 +98,7 @@ impl Scene for Map {
             if let Some(old) = self.last_at
                 && input.at > old
                 && input.at - old < 0.1
-                && self.orbit.cut.is_none()
+                && !self.orbit.manual
             {
                 if old < 0.49 && input.at >= 0.49 {
                     out.sound(Sound::Chime);
@@ -115,7 +115,7 @@ impl Scene for Map {
     }
 
     fn draw(&self, frame: &mut Frame, input: &Input<'_>) {
-        let layout = Layout::new(frame, input, self.orbit.cut.is_some());
+        let layout = Layout::new(frame, input, self.orbit.manual);
         harbour::night(frame, &self.sea, &layout);
         balcony::stage(frame, &layout);
         projection::island(
@@ -140,6 +140,40 @@ impl Scene for Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn arrivals_share_clicks_and_light_once_in_forward_order() {
+        let mut scene = new();
+        let mut out = Out::new();
+        for at in [0.20, 0.21, 0.22, 0.23, 0.30, 0.36, 0.42, 0.49, 0.48] {
+            scene.step(
+                &Input {
+                    at,
+                    dt: 0.016,
+                    ..Input::default()
+                },
+                &mut out,
+            );
+        }
+        assert_eq!(out.sounds, [Sound::Block, Sound::Lamp, Sound::Chime]);
+    }
+
+    #[test]
+    fn a_manual_turn_during_construction_shows_the_complete_model() {
+        let frame = Frame::new(200, 150);
+        let input = Input {
+            at: 0.20,
+            said: &[("turn", 15)],
+            ..Input::default()
+        };
+        let mut orbit = Orbit::default();
+        let before = Layout::new(&frame, &input, orbit.manual);
+        assert!(course(before.at) < 40.);
+        orbit.step(&input);
+        let after = Layout::new(&frame, &input, orbit.manual);
+        assert_eq!(after.colour, 1.);
+        assert_eq!(course(after.at), 40.);
+    }
+
     #[test]
     fn balcony_covers_every_viewport_and_scroll_extreme() {
         let mut scene = new();
