@@ -64,7 +64,7 @@ pub(super) fn distance(f: &mut Frame, v: &View) {
         f.rect(x, y, 18 + i * 9 % 42, 1, PINK_11);
     }
     for i in 0..if v.wide { 2 } else { 1 } {
-        let x = v.w - if v.wide { 40 - i * 23 } else { 22 };
+        let x = v.w - if v.wide { 40 - i * 23 } else { 28 };
         let y = if v.wide {
             (v.horizon - 57).max(12) + i * 13
         } else {
@@ -172,20 +172,25 @@ pub(super) fn foreground(f: &mut Frame, v: &View, at: f32) {
             v.w * 41 / 100 + (wave(v.t, 12.) * v.w as f32 * 0.05) as i32,
             v.h / 6 + (wave(v.t, 5.4) * v.h as f32 * 0.035) as i32,
         );
-        let cx = mix(start.0, x, approach) + (wave(approach, 2.) * v.w as f32 * 0.064) as i32;
+        // Come down the strip of water between the keep and market before
+        // banking into the wind. The final breast height matches Bird::Land.
+        let distance = approach * (0.36 + 0.64 * approach);
+        let turn = span(approach, 0.58, 1.);
+        let bank = wave(turn, 2.) * if v.wide { 29. } else { 9. };
+        let cx = mix(start.0, x, distance) + bank.round() as i32;
         let cy = mix(
             start.1,
-            y - if v.wide { 14 } else { 6 },
-            approach * approach,
+            y - if v.wide { 14 } else { 8 },
+            smooth(span(approach, 0.15, 1.)),
         );
         let mode = if v.t.rem_euclid(5.2) > 3.6 || at > 0.56 {
             Bird::Flap
         } else {
             Bird::Glide
         };
-        bird(f, mode, v.t, cx, cy, approach > 0.87);
+        bird(f, mode, v.t, cx, cy, turn > 0.76);
     } else if at < 0.69 {
-        bird(f, Bird::Land, span(at, 0.64, 0.69) * 0.39, x, y, true);
+        bird(f, Bird::Land, span(at, 0.64, 0.69) * 0.49, x, y, true);
     } else {
         bird(f, Bird::Think, v.t, x, y, true);
     }
