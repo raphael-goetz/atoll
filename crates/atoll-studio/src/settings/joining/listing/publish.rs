@@ -334,8 +334,9 @@ pub(super) async fn proposed(
             Err(error) => return Err(error),
         },
     };
-    let pin = json!({"id":staged["id"],"revision":staged["revision"]});
-    let full: Value = read(client, "kraken.entry.get", pin).await?;
+    // Before publication only the draft itself knows what it holds.
+    let input = json!({"draft_id":row["draft_id"],"id":staged["id"]});
+    let full: Value = read(client, "kraken.draft.entry", input).await?;
     let after = Published {
         list: Some(Entry {
             id: text(&staged["id"]),

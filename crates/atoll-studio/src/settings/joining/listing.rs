@@ -37,11 +37,12 @@ const READS: [&str; 3] = [
     "kraken.release.get",
     "kraken.entry.get",
 ];
-const WRITES: [&str; 8] = [
+const WRITES: [&str; 9] = [
     "kraken.schema.list",
     "kraken.draft.list",
     "kraken.draft.create",
     "kraken.draft.get",
+    "kraken.draft.entry",
     "kraken.draft.add",
     "kraken.draft.patch",
     "kraken.draft.discard",
