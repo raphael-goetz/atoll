@@ -1803,6 +1803,35 @@ async fn refusals_name_their_reason_in_a_text_of_their_own() -> Result {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn overlapping_pieces_are_refused_before_rewriting() -> Result {
+    let dir = tempfile::tempdir()?;
+    let f = Fixture::start(dir.path()).await?;
+    give(&f.engine, &f.owner, 1)?;
+    let piece = f.place().await??;
+    let path = runtime(&f.engine)?.path.clone();
+    f.owner.disconnect().await?;
+    f.engine.shutdown().await?;
+
+    let mut saved = store::load(&path)?;
+    let mut duplicate = saved.pieces[&piece].clone();
+    duplicate.id = Uuid::new_v4();
+    saved.pieces.insert(duplicate.id, duplicate);
+    store::save(&path, &saved.pieces, saved.freed)?;
+    let before = fs::read(&path)?;
+    let engine = Engine::start(config(dir.path())).await?;
+    assert!(matches!(
+        engine.install_furniture(content()?, Arc::new(|_| {})),
+        Err(EngineError::InvalidConfig(
+            "two pieces of furniture occupy the same block"
+        ))
+    ));
+    assert!(engine.placed_furniture().is_empty());
+    engine.shutdown().await?;
+    assert_eq!(fs::read(path)?, before);
+    Ok(())
+}
+
 #[test]
 fn an_unreadable_record_file_is_never_replaced() -> Result {
     let dir = tempfile::tempdir()?;

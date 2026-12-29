@@ -1427,7 +1427,11 @@ impl FurnitureRuntime {
             state.cells.clear();
             for piece in pieces.values() {
                 for &cell in &piece.cells {
-                    state.cells.insert(cell, piece.id);
+                    if state.cells.insert(cell, piece.id).is_some() {
+                        return Err(EngineError::InvalidConfig(
+                            "two pieces of furniture occupy the same block",
+                        ));
+                    }
                     state.waiting.insert(chunk_of(cell));
                 }
                 unknown += usize::from(!self.content().kinds.contains_key(&piece.definition));
