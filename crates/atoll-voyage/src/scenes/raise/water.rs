@@ -217,6 +217,15 @@ fn jets(f: &mut Frame, island: Island, t: f32, burst: f32) {
 pub(super) fn depths(f: &mut Frame, cut: i32, t: f32) {
     let h = f.h() - cut;
     f.rect(0, cut, f.w(), h, BLUE_5);
+    // The thin lit layer at the top echoes the moving face of the water.
+    f.rect(0, cut, f.w(), (h / 7).min(7), BLUE_8);
+    for i in 0..f.w() / 16 {
+        let p = wave(t + i as f32 * 1.77, 4.1);
+        let x = i * 16 + (4. * p) as i32;
+        let w = 5 + (p * 5.) as i32;
+        f.rect(x, cut + 1, w, 1, BLUE_14);
+        f.rect(x + 4, cut + (h / 7).min(7), 12 - w, 1, BLUE_8);
+    }
     for v in 0..h {
         let y = cut + v;
         let amount = 1. - v as f32 / h as f32;

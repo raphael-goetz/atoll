@@ -134,7 +134,7 @@ pub(super) fn root(f: &mut Frame, island: Island, cut: i32, t: f32) {
     let s = island.size;
     let w = island.width();
     let h = island.plan.root.len() as i32 * s;
-    let rows = (smooth(span(p, 0., 0.19)) * island.plan.root.len() as f32).ceil() as usize;
+    let rows = (smooth(span(p, 0.01, 0.18)) * island.plan.root.len() as f32).round() as usize;
     let shape = &island.plan.root[..rows];
     let look = Look {
         time: t,
@@ -144,12 +144,17 @@ pub(super) fn root(f: &mut Frame, island: Island, cut: i32, t: f32) {
     let bottom = cut + rows as i32 * s;
     blocks::build(f, shape, island.left(), bottom, s, &look);
     blocks::cast_with(f, shape, island.left(), bottom, s, &look);
-    let pulse = (t * 0.44 + island.x as f32 * 0.08).fract();
+    let pulse = (t * 0.32 + island.x as f32 * 0.08).fract();
+    let mut last = None;
     for (row, line) in shape.iter().enumerate() {
         if let Some(col) = line.find('x') {
             let x = island.left() + col as i32 * s + s / 2;
             let y = cut + row as i32 * s + s / 2;
             let power = (1. - (pulse - (bottom - y) as f32 / h as f32).abs() * 3.).max(0.);
+            if let Some((u, v)) = last {
+                vein(f, (u, v), (x, y), power);
+            }
+            last = Some((x, y));
             f.lamp(x, y, s * 2, (power * 210.) as u8);
         }
     }
@@ -170,4 +175,22 @@ pub(super) fn root(f: &mut Frame, island: Island, cut: i32, t: f32) {
             fx::bubble(f, xx, yy + 3, radius, SKY_9);
         }
     }
+}
+
+// The ore follows the seams between stepped blocks. A pulse climbs the
+// joint, leaving a dim blue line visible in the shadow of each crystal.
+fn vein(f: &mut Frame, (ax, ay): (i32, i32), (bx, by): (i32, i32), power: f32) {
+    let seam = (ay + by) / 2;
+    let color = match (power * 4.) as i32 {
+        0 => SKY_6,
+        1 => SKY_9,
+        2 => TEAL_3 | GLOW,
+        _ => SKY_10 | GLOW,
+    };
+    f.line(ax + 1, ay + 1, ax + 1, seam, BLUE_18);
+    f.line(ax, seam + 1, bx, seam + 1, BLUE_18);
+    f.line(bx + 1, seam + 1, bx + 1, by - 1, BLUE_18);
+    f.line(ax, ay + 1, ax, seam, color);
+    f.line(ax, seam, bx, seam, color);
+    f.line(bx, seam, bx, by - 1, color);
 }
