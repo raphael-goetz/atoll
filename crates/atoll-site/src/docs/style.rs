@@ -200,10 +200,17 @@ pub(super) const CSS: &str = r#"
 }
 @media print {
   .site :is(.doc-side,.doc-toc,.doc-search,.doc-pager,.improve,.shore,.reader-friend,.prose [data-copy]) { display:none!important }
+  .site :is(.doc-start,.doc-layout) { inline-size:100% }
   .doc-layout,.doc-table { display:block; width:100%; padding:0; overflow:visible }
+  .prose .terminal pre { overflow:visible; white-space:pre-wrap }
+  .prose .callout { border-color:currentColor }
+  .needs svg { display:none }
   .doc-table :is(th,td) { min-width:0 }
   .doc-table table { table-layout:fixed }
   .prose :is(h1,h2,h3,h4) { break-after:avoid }
-  .prose :is(tr,.callout) { break-inside:avoid }
+  .prose :is(tr,.callout),.topic,.evening li { break-inside:avoid }
+  .site .prose :target { outline:none }
+  .doc-start :is(.topics,.evening) { grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px }
+  .doc-start .topics .topic { grid-column:auto }
 }
 "#;
