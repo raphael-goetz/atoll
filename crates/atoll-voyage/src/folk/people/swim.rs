@@ -36,12 +36,14 @@ impl Actor<'_> {
         self.dot(reach[far], 0, w.skin[2]);
         self.rect(-3, -1, 4, 3, c[2]);
         self.rect(-3, -1, 4, 1, c[3]);
-        self.rect(0, -2, 4, 4, h[2]);
-        self.rect(0, -2, 4, 1, h[3]);
-        self.rect(1, 0, 3, 2, w.skin[3]);
+        self.rect(-1, -2, 5, 4, h[2]);
+        self.rect(-1, -2, 5, 1, h[3]);
+        self.rect(0, 0, 4, 2, w.skin[3]);
         if !self.blink() {
-            self.dot(1, 0, WHITE_2);
-            self.dot(2, 0, INDIGO_2);
+            for x in [0, 2] {
+                self.dot(x, 0, WHITE_2);
+                self.dot(x + 1, 0, INDIGO_2);
+            }
         }
         self.line((-1, 1), (reach[near], 2), c[3]);
         self.dot(reach[near], 2, w.skin[3]);
@@ -148,7 +150,7 @@ impl Actor<'_> {
             self.rect(-7, -10 + kick / 2, 7, 6, h[1]);
             self.rect(-7, -10 + kick / 2, 7, 3, h[2]);
             self.rect(-7, -10 + kick / 2, 5, 1, h[3]);
-            self.rect(-2, -11 + kick / 2, 3, 7, c[3]);
+            self.rect(-2, -10 + kick / 2, 3, 6, c[3]);
         }
         self.rect(0, -5, 18, 3, c[0]);
         self.rect(0, -5, 5, 1, c[3]);
@@ -165,5 +167,45 @@ impl Actor<'_> {
         }
         self.rect(10, 2, 4, 1, RED_3);
         self.dot(14, 1, RED_3);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_directions_fit_the_spacing_of_a_swimming_school() {
+        let mut frame = Frame::new(72, 40);
+        let draws = [person_small, person, person_big];
+        let ranges = [(-5..=4, -2..=2), (-9..=9, -5..=4), (-22..=22, -11..=10)];
+        for (draw, (xs, ys)) in draws.into_iter().zip(ranges) {
+            for flip in [false, true] {
+                for i in 0..8 {
+                    frame.clear(0);
+                    draw(
+                        &mut frame,
+                        &Person::nth(6),
+                        Act::Swim,
+                        i as f32 / 12.,
+                        36,
+                        20,
+                        flip,
+                    );
+                    for y in 0..frame.h() {
+                        for x in 0..frame.w() {
+                            if frame.get(x, y) != 0 {
+                                let dx = if flip { 36 - x } else { x - 36 };
+                                assert!(
+                                    xs.contains(&dx) && ys.contains(&(y - 20)),
+                                    "stroke {i} at {dx}, {}",
+                                    y - 20
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
