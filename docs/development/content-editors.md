@@ -29,8 +29,9 @@ To add an editor:
 5. `name` gives a place the name that it has on the page. The line at the head
    uses it: "Still missing: line 1."
 6. `start` in `kinds.rs` returns a complete first version from a name. If the
-   kind cannot exist without a file, another entry or a place, add that to
-   `needs`; the New dialog then asks for it.
+   kind needs a file, another entry or a place, add the question to `needs`.
+   Set the remaining defaults in `start_for`. The New dialog fills the
+   answers before opening the editor.
 
 The controls read and write one place of the document, by its JSON Pointer:
 
@@ -48,6 +49,16 @@ The controls read and write one place of the document, by its JSON Pointer:
 value and `Body::set` writes one as one step of undo. To change several places
 in one step, build the new document and call `set("", document)`.
 
+**Units.** Set `Amount.scale` to the number of stored units per displayed
+unit. Use 20 for seconds stored as whole ticks and 2 for hearts stored as
+hit points. Give `usual` and `steps` in stored units. Set `whole` to false for
+fractional stored values and write `range_error` in the units people see.
+
+**Selection.** When a list has a separate preview, pass `Rows.follow` the
+selected index and a callback. Moving a row sends the new index of the
+selection. Removing the selected row sends `None`. This lets the scene
+timeline keep the same moment even when another track moves past it.
+
 **References.** `references.rs` lists every place of the built-in types that
 holds the ID of another entry. A test compares it with the types. Read IDs
 through this table and never show one.
@@ -56,6 +67,8 @@ through this table and never show one.
 needs a route in the network settings. Write `settle::server(group)` into the
 two fields; the save finds or adds the route in the same draft.
 `settle::new_entry(family, name)` stands for an entry that does not exist yet.
+For a model or sound made from a library file, `settle::from_file` keeps
+the chosen path and hash together until the draft has an ID for that entry.
 The document holds these wishes only in the browser. A save that stops halfway
 finds what it already made.
 
@@ -112,8 +125,10 @@ The preview and the pack take these model files:
 | Block | Preview only | Preview and pack |
 | Furniture | Preview and pack | Preview and pack |
 
-The pack compiler refuses a `.bbmodel` as the model of a block, and the editor
-warns about it. Export the Java block model from Blockbench and bind that.
+For a block, choose a Java model or a square PNG. Studio registers a
+`cube_all` model for a PNG and pins the picture in `textures.all`. A
+`.bbmodel` works for local preview only. Export the Java block model from
+Blockbench before publishing.
 
 A Java model names its textures instead of containing them. The preview takes
 them from the entry's **Textures** field first and then from the asset library,
@@ -191,6 +206,12 @@ readable and can be released, but nobody can place them, and they cannot be
 edited: rename the old entry, then create a new one with an item.
 
 ## Models and mobs
+
+Open a model or mob entry to work on its draft beside the posed model.
+The model entry lists texture slots from the project. The mob entry shows
+the hitboxes and lets you change stats, ordered goals, clips and spawn
+rules. **Spawn it in the game** uses the server's loaded release. Publish
+the draft and check the server's release before trying the new behaviour.
 
 **Content**, **More actions**, **Model editor**
 (`/operations/kraken?screen=models`) is the workbench for rigs and the mobs that
