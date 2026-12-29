@@ -139,21 +139,30 @@ mod tests {
 
     #[test]
     fn four_stones_then_a_seamless_return_to_the_pallet() {
-        let render = |phase: f32| {
-            let mut f = Frame::new(64, 72);
-            draw(&mut f, (phase - 2.2) * 11.6, 60, 68, 64, &Look::default());
-            f
-        };
-        for count in 0..4 {
-            let f = render(count as f32 + 4.1);
-            for i in 0..4 {
-                assert_eq!(f.get(20 + i * S, 48) != 0, i < count);
+        for height in [48, 56, 64] {
+            let render = |phase: f32| {
+                let mut f = Frame::new(64, 72);
+                draw(
+                    &mut f,
+                    (phase - 2.2) * 11.6,
+                    60,
+                    68,
+                    height,
+                    &Look::default(),
+                );
+                f
+            };
+            for count in 0..4 {
+                let f = render(count as f32 + 4.1);
+                for i in 0..4 {
+                    assert_eq!(f.get(20 + i * S, 48) != 0, i < count);
+                }
             }
-        }
-        let mut before = render(3.999);
-        let mut after = render(4.001);
-        for y in 0..before.h() {
-            assert_eq!(before.row(y), after.row(y));
+            let mut before = render(3.999);
+            let mut after = render(4.001);
+            for y in 0..before.h() {
+                assert_eq!(before.row(y), after.row(y));
+            }
         }
     }
 }
