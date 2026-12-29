@@ -65,7 +65,7 @@ impl Ring {
             if small {
                 (h * 81 / 100).max(75)
             } else {
-                h * 83 / 100
+                (h * 83 / 100).min(h - (h / 9).max(14) - 5)
             },
             h * 67 / 100,
             pan,
@@ -207,7 +207,7 @@ fn lanes(f: &mut Frame, v: &View) {
                     1 => t < join,
                     _ => true,
                 };
-                if py >= v.horizon && connected {
+                if py > v.horizon && connected {
                     let pulse = (walked as f32 - v.time * 15.).rem_euclid(38.);
                     let ink = if pulse < 7. { SKY_9 } else { SKY_8 };
                     f.set(px + dy.abs(), py + dx.abs(), BLUE_13);
@@ -216,7 +216,10 @@ fn lanes(f: &mut Frame, v: &View) {
                         f.rect(px - 1, py - 1, 3, 3, BLUE_18);
                         f.set(px, py, SKY_10 | GLOW);
                     }
-                    if walked == mix(0, length, traffic) && (0.12..0.88).contains(&traffic) {
+                    if py >= v.horizon + 4
+                        && walked == mix(0, length, traffic)
+                        && (0.12..0.88).contains(&traffic)
+                    {
                         f.rect(px - 3, py - 2, 7, 2, TEAL_3 | GLOW);
                         f.rect(px - 1, py - 4, 3, 3, WHITE_3 | GLOW);
                         f.lamp(px, py, 10, 165);
@@ -319,4 +322,52 @@ fn rescue(f: &mut Frame, v: &View) {
         },
     );
     f.lamp(lamp, by - lantern_y, 15, 215);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Input, scenes::tern::Gallery};
+
+    #[test]
+    fn the_circuit_closes_at_right_angles_and_stays_in_the_water() {
+        for (w, h) in [
+            (110, 80),
+            (130, 110),
+            (200, 150),
+            (400, 190),
+            (480, 80),
+            (480, 270),
+        ] {
+            let mut frame = Frame::new(w, h);
+            for at in [0.5, 0.64, 0.7, 0.74, 0.76, 0.92, 1.] {
+                let v = Gallery::default().view(
+                    &Input {
+                        at,
+                        time: 4.,
+                        ..Input::default()
+                    },
+                    w,
+                    h,
+                );
+                let r = v.ring;
+                for i in 0..r.count() {
+                    let points = r.trace(i);
+                    assert_eq!(points[0], r.node(i));
+                    assert_eq!(points[3], r.node((i + 1) % r.count()));
+                    for [(x, y), (xx, yy)] in points.array_windows() {
+                        assert!(x == xx || y == yy);
+                    }
+                }
+                frame.clear(0);
+                lanes(&mut frame, &v);
+                for y in 0..v.horizon {
+                    assert!(
+                        frame.row(y).iter().all(|&p| p == 0),
+                        "{w}x{h} at {at}, row {y}"
+                    );
+                }
+            }
+        }
+    }
 }
