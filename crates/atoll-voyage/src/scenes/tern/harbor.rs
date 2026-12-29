@@ -186,6 +186,7 @@ fn island(f: &mut Frame, v: &View, water: &sea::Sea, i: usize) {
         );
     }
 }
+
 fn lanes(f: &mut Frame, v: &View) {
     let r = v.ring;
     let join = ramp(v.story, IGNITION, IGNITION + 0.014);
@@ -194,6 +195,7 @@ fn lanes(f: &mut Frame, v: &View) {
         let length = (d.0 - a.0).abs() + (d.1 - a.1).abs();
         let mut walked = 0;
         let traffic = (v.time * 0.23 + i as f32 * 0.38).rem_euclid(1.7);
+        let boat = mix(0, length, traffic);
         for ((x, y), (xx, yy)) in [(a, b), (b, c), (c, d)] {
             let dx = (xx - x).signum();
             let dy = (yy - y).signum();
@@ -216,20 +218,31 @@ fn lanes(f: &mut Frame, v: &View) {
                         f.rect(px - 1, py - 1, 3, 3, BLUE_18);
                         f.set(px, py, SKY_10 | GLOW);
                     }
-                    if py >= v.horizon + 4
-                        && walked == mix(0, length, traffic)
-                        && (0.12..0.88).contains(&traffic)
-                    {
-                        f.rect(px - 3, py - 2, 7, 2, TEAL_3 | GLOW);
-                        f.rect(px - 1, py - 4, 3, 3, WHITE_3 | GLOW);
-                        f.lamp(px, py, 10, 165);
-                        sea::shine(f, px, py + 1, 1, 8, SKY_9, v.time);
+                    if py >= v.horizon + 6 && walked == boat && (0.12..0.88).contains(&traffic) {
+                        ferry(f, v, px, py);
                     }
                 }
                 walked += 1;
             }
         }
     }
+}
+
+fn ferry(f: &mut Frame, v: &View, x: i32, y: i32) {
+    // At a distance each cabin is a tiny bar of light over a dark keel.
+    let wide = v.ring.size == 8;
+    let half = if wide { 5 } else { 3 };
+    f.rect(x - half, y - 2, 2 * half + 1, 2, BLUE_14);
+    f.rect(x - half, y - 2, 2 * half + 1, 1, TEAL_3 | GLOW);
+    f.rect(x - half + 1, y - 1, 2 * half - 1, 1, SKY_5);
+    f.rect(x - 1, y - 4, 3, 2, WHITE_3 | GLOW);
+    if wide {
+        f.rect(x - 2, y - 5, 5, 3, SKY_10 | GLOW);
+        f.rect(x - 3, y - 6, 7, 1, BLUE_15);
+        f.set(x, y - 4, BLUE_17);
+    }
+    f.lamp(x, y, 10, 165);
+    sea::shine(f, x, y + 1, 1, 8, SKY_9, v.time);
 }
 
 fn ignite(f: &mut Frame, v: &View) {
@@ -256,7 +269,9 @@ fn ignite(f: &mut Frame, v: &View) {
 fn rescue(f: &mut Frame, v: &View) {
     let r = v.ring;
     let (x, y) = r.node(if r.small { 1 } else { 2 });
-    let phase = (v.time / 13.7).fract();
+    // The last part of the automatic fourteen-second visit catches
+    // the approach and the answering heart. A held wide view repeats.
+    let phase = (v.time / 8.4).fract();
     let cross = ramp(phase, 0.14, 0.59) - ramp(phase, 0.78, 1.);
     let dest = (x - if r.small { 17 } else { 4 * r.size + 4 }, y + 3);
     // Keep the boat outside the fort, then turn into the waiting quay.
@@ -272,7 +287,7 @@ fn rescue(f: &mut Frame, v: &View) {
     };
     let by = mix(lane, dest.1, span(cross, 0.81, 1.));
     let signal_y = y - if r.small { 27 } else { 6 * r.size + 7 };
-    if phase < 0.58 && wave(v.time, 0.82) > -0.2 {
+    if phase < 0.58 && wave(v.time + 0.2, 0.84) > -0.5 {
         f.rect(x - 3, signal_y - 3, 7, 7, RED_7 | GLOW);
         f.rect(x, signal_y - 2, 1, 3, WHITE_2);
         f.set(x, signal_y + 2, WHITE_2);
@@ -288,7 +303,7 @@ fn rescue(f: &mut Frame, v: &View) {
         f.lamp(x, top, 11, 145);
     }
     let by = by + wave(v.time, 1.9).round() as i32;
-    let back = phase > 0.8;
+    let back = phase > 0.78;
     let (launch, lantern_x, lantern_y) = if r.size == 8 {
         (&art::LAUNCH, 8, 12)
     } else {
