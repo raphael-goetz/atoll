@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
+    games,
     inventory::{Inventory, Scope},
     studio, tarball, tokens,
 };
@@ -598,19 +599,26 @@ fn licenses(
     inventory: &Inventory,
     files: &mut Files,
 ) -> Result<Vec<Value>> {
-    let mut used: BTreeMap<(String, String), BTreeSet<&str>> = BTreeMap::new();
-    for (binary, features) in BINARIES {
+    let mut used: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    // Cargo cannot see through the include_bytes! boundary. Query each build
+    // for its own platform. Examples can also use the SDK's dev dependencies.
+    let native = BINARIES.map(|(package, features)| (package, features, target));
+    for (package, features, platform) in native.into_iter().chain([
+        ("atoll-studio", &[][..], studio::TARGET),
+        ("atoll-game-sdk", &[][..], games::TARGET),
+    ]) {
+        let (edges, consumers) = if package == "atoll-game-sdk" {
+            (
+                "normal,build,dev",
+                games::TEMPLATES.map(|name| format!("{name}.wasm")).to_vec(),
+            )
+        } else {
+            ("normal,build", vec![package.to_owned()])
+        };
         let mut command = Command::new(env!("CARGO"));
         command
             .args([
-                "tree",
-                "--locked",
-                "-p",
-                binary,
-                "-e",
-                "normal,build",
-                "--target",
-                target,
+                "tree", "--locked", "-p", package, "-e", edges, "--target", platform,
             ])
             .args(["--prefix", "none", "--format", "{p}"])
             .current_dir(root);
@@ -619,7 +627,9 @@ fn licenses(
             command.args(["--features", joined.as_str()]);
         }
         for (name, version) in tree(&output(&mut command)?)? {
-            used.entry((name, version)).or_default().insert(binary);
+            used.entry((name, version))
+                .or_default()
+                .extend(consumers.iter().cloned());
         }
     }
     let metadata: Value = serde_json::from_str(&output(
@@ -631,6 +641,10 @@ fn licenses(
                 "1",
                 "--filter-platform",
                 target,
+                "--filter-platform",
+                studio::TARGET,
+                "--filter-platform",
+                games::TARGET,
             ])
             .current_dir(root),
     )?)?;
@@ -675,14 +689,15 @@ fn licenses(
 
     let mut index = String::from(
         "# Crate licenses and notices\n\n\
-         Every crate compiled into the binaries, from the resolved dependency tree. \
+         Resolved dependencies for the native binaries, embedded Studio and game components. \
+         Game components share the SDK example dependency tree. \
          Paths are relative to this directory. `COPYING` is the GPL-3.0 text at the \
          archive root. Notices for embedded data and fonts are under `notices/`.\n\n",
     );
     index.push_str("| Crate | Version | License | Texts | Used by |\n|---|---|---|---|---|\n");
     let mut dependencies = Vec::new();
     let mut uncovered = Vec::new();
-    for ((name, version), binaries) in &used {
+    for ((name, version), users) in &used {
         let package = packages
             .get(&(name.clone(), version.clone()))
             .with_context(|| format!("{name} {version} is missing from cargo metadata"))?;
@@ -706,7 +721,7 @@ fn licenses(
         if (expression.is_empty() && package.license_file.is_none()) || texts.is_empty() {
             uncovered.push(format!("{name} {version} ({expression})"));
         }
-        let users: Vec<&str> = binaries.iter().copied().collect();
+        let users: Vec<&str> = users.iter().map(String::as_str).collect();
         index.push_str(&format!(
             "| {name} | {version} | {} | {} | {} |\n",
             if expression.is_empty() {
@@ -970,6 +985,52 @@ mod tests {
             source.revision
         )));
         assert!(!doc.to_lowercase().contains("provisional"));
+    }
+
+    #[test]
+    fn release_notices_cover_embedded_browser_and_guest_dependencies() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .canonicalize()?;
+        let mut files = Files::default();
+        let dependencies = licenses(
+            &root,
+            "x86_64-unknown-linux-gnu",
+            &Inventory::load(&root)?,
+            &mut files,
+        )?;
+        let index = std::str::from_utf8(files.get("licenses/README.md")?)?;
+        for (name, users) in [
+            ("wgpu", vec!["atoll-studio".to_owned()]),
+            (
+                "wit-bindgen",
+                games::TEMPLATES.map(|name| format!("{name}.wasm")).to_vec(),
+            ),
+        ] {
+            let dependency = dependencies
+                .iter()
+                .find(|row| row["name"] == name)
+                .with_context(|| format!("missing {name}"))?;
+            assert!(index.contains(&format!("| {name} |")));
+            let consumers = dependency["used_by"]
+                .as_array()
+                .context("missing consumers")?;
+            for user in users {
+                assert!(consumers.contains(&json!(user)), "{name} missing {user}");
+            }
+            let paths = dependency["license_texts"]
+                .as_array()
+                .context("missing texts")?;
+            assert!(!paths.is_empty());
+            for path in paths {
+                assert!(
+                    !files
+                        .get(path.as_str().context("license path")?)?
+                        .is_empty()
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]
