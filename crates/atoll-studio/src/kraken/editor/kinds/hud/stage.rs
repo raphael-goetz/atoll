@@ -13,7 +13,7 @@ use dioxus::prelude::*;
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 
-use super::{Form, at, items, words};
+use super::{Form, at, items, references, words};
 use crate::{
     content::{Shared, model::decode_png, raster::Frame},
     kraken::{
@@ -26,21 +26,6 @@ use crate::{
 
 type Fonts = BTreeMap<String, Face>;
 type Images = BTreeMap<String, Shared<Frame>>;
-
-fn references(item: &Value) -> Vec<&Value> {
-    let mut refs = Vec::new();
-    if let Some(glyph) = item.get("glyph") {
-        refs.push(glyph);
-    }
-    for part in item["parts"].as_array().into_iter().flatten() {
-        for name in ["glyph", "filled", "empty"] {
-            if let Some(glyph) = part.get(name) {
-                refs.push(glyph);
-            }
-        }
-    }
-    refs
-}
 
 fn glyph<'a>(faces: &'a Fonts, reference: &Value) -> Option<&'a Value> {
     faces.get(reference["font"].as_str()?)?.payload["glyphs"].get(reference["glyph"].as_str()?)
@@ -98,7 +83,7 @@ fn advance(glyph: &Glyph, images: &Images) -> Option<i32> {
 /// Neither the draft nor the release allocator receives them.
 fn fonts_for(item: &Value, faces: &Fonts, images: &Images) -> Option<Vec<RegisteredFont>> {
     let mut fonts = BTreeMap::new();
-    for reference in references(item) {
+    for (_, reference) in references(item) {
         let id = reference["font"].as_str()?.parse().ok()?;
         let name = reference["glyph"].as_str()?;
         let index = fonts.len();
@@ -420,6 +405,7 @@ pub(super) fn Screen(
         .iter()
         .filter_map(|c| doc.pointer(&c.id))
         .flat_map(references)
+        .map(|(_, reference)| reference)
         .collect::<Vec<_>>();
     let ids = refs
         .iter()

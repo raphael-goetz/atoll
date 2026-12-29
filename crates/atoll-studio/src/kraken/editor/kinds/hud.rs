@@ -31,10 +31,44 @@ pub(super) const KIND: Kind = Kind {
     technical: &[],
 };
 
+/// Both the preview and the save check need every sign in a group or layer.
+fn references(item: &Value) -> Vec<(String, &Value)> {
+    let mut refs = Vec::new();
+    if let Some(glyph) = item.get("glyph") {
+        refs.push(("/glyph".to_owned(), glyph));
+    }
+    for (i, part) in item["parts"].as_array().into_iter().flatten().enumerate() {
+        for field in ["glyph", "filled", "empty"] {
+            if let Some(glyph) = part.get(field) {
+                refs.push((format!("/parts/{i}/{field}"), glyph));
+            }
+        }
+    }
+    refs
+}
+
 fn check(_: &Definition, value: &Value) -> Errors {
+    let mut errors = Errors::new();
+    // The host resolves signs at publication. Keep the choice local until
+    // the new font has a sign, even when the font itself already exists.
+    for list in ["layers", "elements"] {
+        for (i, item) in value[list].as_array().into_iter().flatten().enumerate() {
+            for (suffix, reference) in references(item) {
+                if reference["font"].as_str().is_some_and(|s| !s.is_empty())
+                    && reference["glyph"]
+                        .as_str()
+                        .is_none_or(|s| s.trim().is_empty())
+                {
+                    errors.insert(
+                        format!("/{list}/{i}{suffix}/glyph"),
+                        "Choose a sign from this font.".to_owned(),
+                    );
+                }
+            }
+        }
+    }
     let Ok(hud) = serde_json::from_value::<Hud>(value.clone()) else {
         // A cleared fixed number is neither a binding nor the number zero.
-        let mut errors = Errors::new();
         for (i, element) in value["elements"]
             .as_array()
             .into_iter()
@@ -59,12 +93,14 @@ fn check(_: &Definition, value: &Value) -> Errors {
         }
         return errors;
     };
-    hud.analyze()
-        .1
-        .into_iter()
-        .filter(|d| d.severity == Severity::Error)
-        .map(|d| (d.path, d.message))
-        .collect()
+    errors.extend(
+        hud.analyze()
+            .1
+            .into_iter()
+            .filter(|d| d.severity == Severity::Error)
+            .map(|d| (d.path, d.message)),
+    );
+    errors
 }
 
 fn label(part: &Value) -> String {
@@ -176,6 +212,7 @@ fn Symbol(form: Form, path: String, label: String, #[props(default)] bitmap: boo
     let faces = use_context::<Faces>().0;
     let value = at(&form, &path);
     let font = value["font"].as_str().unwrap_or_default();
+    let before = font.to_owned();
     let glyph = value["glyph"].as_str().unwrap_or_default();
     let field = format!("{path}/glyph");
     let mut options = vec![Choice::new("", "Choose a sign")];
@@ -188,10 +225,16 @@ fn Symbol(form: Form, path: String, label: String, #[props(default)] bitmap: boo
             }
         }
     }
-    let missing = found.is_some() && !options.iter().skip(1).any(|c| c.id == glyph);
+    let missing =
+        !glyph.is_empty() && found.is_some() && !options.iter().skip(1).any(|c| c.id == glyph);
     rsx! {
         div {class:"kr-stack",
-            EntryPicker {form:form.clone(),path:format!("{path}/font"),family:"atoll.font",label:format!("{label} font")}
+            EntryPicker {form:form.clone(),path:format!("{path}/font"),family:"atoll.font",label:format!("{label} font"),
+                on_select:move |next:String| {
+                    if before!=next{
+                        body.write().set(&path,json!({"font":next,"glyph":""}));
+                    }
+                }}
             if !font.is_empty() {
                 Select {id:form.id(&field),label,value:if missing {String::new()}else{glyph.to_owned()},options,
                     error:if missing {Some("Choose a sign in this font.".to_owned())}else{problem(&form,&field)},
