@@ -78,7 +78,17 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert!(home.contains(page::REPOSITORY) && home.contains("Get the code"));
     assert!(home.contains("href=\"#chart\"") && home.contains("Works today"));
     assert_eq!(home.matches("<section").count(), 13);
-    assert_eq!(home.matches("<details").count(), 11);
+    assert_eq!(home.matches("<details").count(), 12);
+    assert!(home.contains("Coming next") && home.contains("Can I use Paper plugins?"));
+    for (number, title) in [
+        (8, "Ready-made downloads"),
+        (7, "The Nether and the End"),
+        (9, "Ban appeals on the web"),
+    ] {
+        let marker = format!("data-say=\"chart:look={number}\"");
+        let (_, button) = home.split_once(&marker).unwrap();
+        assert!(button.split_once("</button>").unwrap().0.contains(title));
+    }
     assert!(home.contains("Start another game") && home.contains("Stop Ring"));
     assert!(home.contains("Back up now") && home.contains("Backup complete."));
     assert!(home.contains(PUMPKIN) && home.contains("Nether") && home.contains("End"));

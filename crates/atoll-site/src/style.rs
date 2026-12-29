@@ -249,6 +249,7 @@ pub(crate) const CSS: &str = r#"
 .legend button { align-items:center; white-space:normal; overflow-wrap:anywhere; text-align:left }
 .legend button:is(:hover,:focus-visible) { text-decoration:underline; color:var(--text) }
 .legend li { padding-block:4px }
+.legend .later li { padding-block:12px }
 .legend .view { height:100%; aspect-ratio:13/11; width:100% }
 
 /* Build instructions and closing band */

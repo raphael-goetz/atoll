@@ -10,7 +10,7 @@ const LONG: [&str; 4] = [
     "Atoll is a free game maker and server platform for Minecraft Java Edition. One program for Linux and macOS runs the lobby, game servers, a proxy and Studio, the web app.",
     "Start with a template and set the rules. Even a change to a kit needs a new bot test before the game can go live. Game makers can write new rules in Rust. Atoll turns custom items, mobs and sounds into a resource pack players can accept without installing a mod.",
     "When an arena fills up, Atoll can start another. Players can ask staff for help in the game and take the conversation with them when they switch servers. Teams can read reports in Studio and issue bans.",
-    "Atoll builds on Pumpkin, an open-source Minecraft server written in Rust. Survival is missing the Nether and the End. The project is in pre-alpha. No community has run on it yet.",
+    "Atoll builds on Pumpkin, an open-source Minecraft server written in Rust. Survival is missing the Nether and the End. The project is in pre-alpha. For now, build Atoll from its source.",
 ];
 
 pub(crate) const LOGOS: [(&str, &str, &str); 2] = [
@@ -60,7 +60,7 @@ pub(crate) fn press(publish: Option<&Publish>) -> Element {
                 dl {
                     dt { "Stage" }
                     dd {
-                        "Pre-alpha. No community has run on Atoll yet. Build it from source until a release is ready."
+                        "The project is in pre-alpha. Build it from source until a release is ready."
                     }
                     dt { "Player client" }
                     dd { "Minecraft Java Edition {JAVA}" }
