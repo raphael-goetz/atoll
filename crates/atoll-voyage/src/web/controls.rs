@@ -99,8 +99,13 @@ impl Controls {
             .query_selector("[data-paint]")?
             .and_then(|el| el.dyn_into().ok());
         self.grid = Some(grid);
-        let size = (grid.w / 20).min(grid.h / 30).max(4) * 16;
-        self.place((grid.w - size) / 2, (grid.h - size) / 2, size, size)
+        if let Some(paint) = &self.paint
+            && !self.paint_active
+        {
+            paint.style().set_property("visibility", "hidden")?;
+            paint.set_tab_index(-1);
+        }
+        Ok(())
     }
 
     fn place(&self, x: i32, y: i32, w: i32, h: i32) -> Result<()> {

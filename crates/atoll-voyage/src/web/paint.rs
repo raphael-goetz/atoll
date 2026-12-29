@@ -248,7 +248,7 @@ impl Canvas {
             }
         }
         self.warm(view.index)?;
-        if view.at >= 0.82 {
+        if view.at >= 0.82 || view.blend > 0.0 {
             self.warm(view.index + 1)?;
         }
         if view.at <= 0.18 && view.index > 0 {
