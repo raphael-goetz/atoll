@@ -48,7 +48,7 @@ r#"
 .ce-choice[aria-pressed=true] { box-shadow:inset 3px 0 var(--series-1) }
 .ce-kind > span { display:grid; min-inline-size:0 }
 .ce-choice > span:nth-child(2) { flex:1; min-inline-size:0; overflow-wrap:anywhere }
-.ce-choices { display:grid; gap:var(--space-1); max-block-size:24rem; overflow:auto }
+.ce-choices { position:relative; display:grid; gap:var(--space-1); max-block-size:24rem; overflow:auto }
 .ce-look { display:grid; place-items:center; flex:none; inline-size:2rem; block-size:2rem; overflow:hidden }
 .ce-look .k-picture canvas { inline-size:2rem; block-size:2rem }
 .ce-between { justify-content:space-between }
