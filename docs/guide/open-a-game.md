@@ -168,29 +168,85 @@ add a range with `atoll up --game-ports 25600-25631`. See
 
 ## On the command line
 
-Use this sequence for a new game instead of the Studio steps. REST and MCP
-clients use the same operation names. Run one command at a time. Review
-each plan before typing `apply`. The `game.deploy` step is optional and
-starts a separate development copy.
+Use these steps for a new game. REST and MCP clients use the same operation
+names. [Sign in at the terminal](terminal.md#sign-in-and-run-an-operation).
+Replace `<id>` with your network ID from `atoll ops call network.list`.
+Run one command at a time. Review each plan before typing `apply`.
 
-A game belongs to one network, so each command names it with `--scope`.
-`atoll ops call network.list` shows the ID.
+1. List the templates.
 
-```sh
-atoll ops call game.template.list --scope '{"network":"<id>"}'
-atoll ops call game.scaffold --review --scope '{"network":"<id>"}' --input \
-  '{"template":"capture","key":"hill","name":"Hill","values":{"numbers":{"target":5}}}'
-atoll ops call game.test --review --input '{"key":"hill"}' \
-  --scope '{"network":"<id>"}'
-atoll ops call game.report --input '{"key":"hill"}' \
-  --scope '{"network":"<id>"}'
-atoll ops call game.deploy --review --input '{"key":"hill"}' \
-  --scope '{"network":"<id>"}'
-atoll ops call game.publish --review --input '{"key":"hill"}' \
-  --scope '{"network":"<id>"}'
-atoll ops call game.launch --review --input '{"key":"hill"}' \
-  --scope '{"network":"<id>"}'
-```
+   ```sh
+   atoll ops call game.template.list --scope '{"network":"<id>"}'
+   ```
+
+2. Create a Capture game called Hill.
+
+   ```sh
+   atoll ops call game.scaffold --review --scope '{"network":"<id>"}' --input \
+     '{"template":"capture","key":"hill","name":"Hill","values":{"numbers":{"target":5}}}'
+   ```
+
+3. Start the test. In the plan, look for `candidate`. It describes the
+   version you want to test, including the code, map and bot instructions.
+
+   ```sh
+   atoll ops call game.test --review --input '{"key":"hill"}' \
+     --scope '{"network":"<id>"}'
+   ```
+
+4. Replace `<job>` with the `job_id` from the reply. Check on that job.
+
+   ```sh
+   atoll ops call job.get --input '{"job_id":"<job>"}' \
+     --scope '{"network":"<id>"}'
+   ```
+
+   If `state` is `queued` or `running`, wait and repeat `job.get`.
+   Stop if it's `cancelled` or `failed`. For a failure, read `diagnostic`.
+   Continue only when `state` is `committed`. Atoll has saved a report,
+   even if the game failed a check.
+
+5. Read the latest report. Before the job finishes, this command can
+   show an older report or none at all.
+
+   ```sh
+   atoll ops call game.report --input '{"key":"hill"}' \
+     --scope '{"network":"<id>"}'
+   ```
+
+6. Check the game as it is now.
+
+   ```sh
+   atoll ops call game.get --input '{"key":"hill"}' \
+     --scope '{"network":"<id>"}'
+   ```
+
+   Compare `report.candidate` from `game.report` with `candidate` in
+   both the test plan and `game.get`. All three must match. Look for
+   `"passed": true` in `game.report` and `"releasable": true` in `game.get`.
+   If either check fails or the version changed, read `report.levels`
+   and `blocked_by`, fix the problem and start again at step 3.
+
+7. Optional. Start a separate copy for development.
+
+   ```sh
+   atoll ops call game.deploy --review --input '{"key":"hill"}' \
+     --scope '{"network":"<id>"}'
+   ```
+
+8. Publish the tested version.
+
+   ```sh
+   atoll ops call game.publish --review --input '{"key":"hill"}' \
+     --scope '{"network":"<id>"}'
+   ```
+
+9. Check the release ID in the plan before opening it to players.
+
+   ```sh
+   atoll ops call game.launch --review --input '{"key":"hill"}' \
+     --scope '{"network":"<id>"}'
+   ```
 
 Values you leave out are the template's own, also when you scaffold the same
 key again. `game.get` shows the values, problems, reports, builds and servers.
