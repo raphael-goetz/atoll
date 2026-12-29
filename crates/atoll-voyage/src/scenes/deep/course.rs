@@ -265,3 +265,24 @@ pub(super) fn goal(view: &View, i: usize) -> Target {
     aim.p.y = aim.p.y.min(view.pearl.y - 4.0);
     aim
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_destinations_still_include_every_swimmer() {
+        for slots in [STEM, SPIRAL] {
+            let mut used = [false; COUNT];
+            for slot in slots {
+                assert!(!used[slot]);
+                used[slot] = true;
+            }
+            assert!(used.into_iter().all(|taken| taken));
+        }
+        // Every swimmer stays with their own half during the comparison.
+        for (i, slot) in SPIRAL.into_iter().enumerate() {
+            assert_eq!(i / 100, slot / 100);
+        }
+    }
+}
