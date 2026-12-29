@@ -23,7 +23,7 @@ pub(super) fn draw(f: &mut Frame, v: &View, arena: &Arena) {
             (x, width)
         };
         if front > 0 {
-            if tile.turf {
+            if tile.face == 'g' {
                 grass(f, left, y, front, i);
             } else {
                 flagstone(f, left, y, front, i);
@@ -87,7 +87,7 @@ fn turn(f: &mut Frame, tile: Tile, x: i32, y: i32, w: i32, i: usize) -> (i32, i3
     let side = (sine * 7.).round() as i32;
     let left = x + (w - front - side) / 2;
     let edge = if cosine > 0. { left + front } else { left };
-    let depth = if tile.turf { 7 } else { 10 };
+    let depth = if tile.face == 'g' { 7 } else { 10 };
     f.rect(edge, y, side, depth + 1, INDIGO_3);
     f.rect(edge, y + 1, side, depth - 2, VIOLET_5);
     f.rect(edge, y, side, 1, VIOLET_18);

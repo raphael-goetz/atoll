@@ -13,7 +13,11 @@ use atoll_tide::{Font, Frame, GLOW, Ink, ease, ink::*};
 
 pub(super) fn score(f: &mut Frame, v: &View, arena: &Arena) {
     let m = &arena.play;
-    let x = v.mid - (v.exit * (v.mid + 60) as f32) as i32;
+    let x = v.mid;
+    if f.w() < 256 || f.h() < 145 {
+        compact(f, v, arena);
+        return;
+    }
     let y = v.top + 6;
     for (side, colors) in TEAM.iter().enumerate() {
         let d = if side == 0 { -1 } else { 1 };
@@ -79,6 +83,54 @@ pub(super) fn score(f: &mut Frame, v: &View, arena: &Arena) {
         };
         let open = ease::out_back(f32::from(super::play::CELEBRATE - m.stop) / 15.);
         scroll(f, x, y + 15, (open * 27.) as i32, text);
+    }
+}
+
+fn compact(f: &mut Frame, v: &View, arena: &Arena) {
+    let m = &arena.play;
+    let x = v.mid;
+    let y = if m.game == Game::Parkour {
+        f.h() - 21
+    } else {
+        (v.top / 2).max(3)
+    };
+    for (i, c) in [RED_5, INDIGO_3, INDIGO_3, BLUE_15].into_iter().enumerate() {
+        let left = x - 32 + i as i32 * 16;
+        f.rect(left, y, 16, 16, INDIGO_1);
+        f.rect(left, y, 15, 14, c);
+        f.rect(left, y, 15, 1, GOLD_2 | GLOW);
+        f.rect(left, y + 13, 15, 1, VIOLET_4);
+    }
+    if m.game == Game::Parkour {
+        letter(f, x - 17, y + 5, "RUNS", WHITE_2 | GLOW);
+        digits(f, x + 4, y + 5, m.rule, Font::Small);
+        digits(
+            f,
+            x + 23,
+            y + 5,
+            m.bots.iter().map(|b| b.runs).max().unwrap_or(0),
+            Font::Small,
+        );
+    } else {
+        let label = if m.game == Game::Capture { "TO" } else { "OF" };
+        letter(f, x - 8, y + 5, label, GOLD_2 | GLOW);
+        digits(f, x + 6, y + 5, m.rule, Font::Small);
+        for (i, score) in m.score.iter().enumerate() {
+            digits(f, x - 24 + i as i32 * 48, y + 5, *score, Font::Small);
+        }
+    }
+    if arena.update > 0 {
+        scroll(
+            f,
+            x,
+            if m.game == Game::Parkour {
+                y - 15
+            } else {
+                y + 17
+            },
+            24,
+            "Updated",
+        );
     }
 }
 

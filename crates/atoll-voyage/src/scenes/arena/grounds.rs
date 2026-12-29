@@ -42,7 +42,10 @@ pub(super) fn stage(f: &mut Frame, v: &View, arena: &Arena) {
         }
         Game::Ring => ring(f, v, m.radius),
         Game::Parkour => {
-            for step in &super::stage::COURSE[1..5] {
+            if m.bots.iter().any(|b| b.pause > 23 && b.y == 32.) {
+                f.rect(v.x(-144.), v.y(32.), 48, 5, WOOD_3);
+            }
+            for step in &super::stage::COURSE[1..4] {
                 let x = v.x(step.left + 4.);
                 let y = v.y(step.height);
                 f.rect(x, y - 14, 1, 14, WOOD_3);
@@ -50,13 +53,13 @@ pub(super) fn stage(f: &mut Frame, v: &View, arena: &Arena) {
                 f.rect(x + 1, y - 14, 5, 1, WHITE_2 | GLOW);
                 f.set(x + 7, y - 12, INDIGO_9);
             }
-            super::signage::bell(f, v.x(126.), v.y(60.) - 15, v.clock);
+            super::signage::bell(f, v.x(126.), v.y(64.) - 15, v.clock);
         }
     }
 }
 
 fn ring(f: &mut Frame, v: &View, radius: f32) {
-    let edge = (v.scale * radius).round().max(1.) as i32;
+    let edge = radius.round().max(1.) as i32;
     let center = v.x(0.);
     for dx in -edge..=edge {
         let arc = ((1.0 - (dx as f32 / edge as f32).powi(2)).max(0.).sqrt() * 12.) as i32;
@@ -98,12 +101,12 @@ fn stand(f: &mut Frame, v: &View, arena: &Arena, side: usize) {
     f.rect(pole, y - 85, 1, 48, WOOD_3);
     f.rect(pole - 2, y - 86, 5, 5, GOLD_1 | GLOW);
     f.rect(pole - 2, y - 86, 3, 3, GOLD_3 | GLOW);
-    if side == 0 || v.exit == 0. {
+    if !carrier {
         banner(f, pole, y - 77, -d, side, clock);
     }
     // The small horizontal pennant is the stealable one. Keep the hanging
     // house colours on the tower so the bases stay readable during a raid.
-    if !carrier && arena.play.game == Game::Capture && (side == 0 || v.exit == 0.) {
+    if !carrier && arena.play.game == Game::Capture {
         for i in 1..16 {
             let rise = (ease::wave(clock - i as f32 * 0.04, 1.3) * 1.5).round() as i32;
             f.rect(

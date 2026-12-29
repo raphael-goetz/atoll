@@ -90,10 +90,19 @@ fn rules_are_bounded_and_remembered_per_game() {
 
 #[test]
 fn supports_every_layout_and_motion_preference() {
-    for (w, h) in [(170, 230), (195, 422), (480, 270), (640, 460)] {
+    for (w, h) in [
+        (110, 80),
+        (130, 110),
+        (200, 150),
+        (400, 190),
+        (170, 230),
+        (195, 422),
+        (480, 270),
+        (640, 460),
+    ] {
         let mut frame = Frame::new(w, h);
         let mut scene = new();
-        for side in [Side::Left, Side::Top] {
+        for side in [Side::Left, Side::Top, Side::Middle] {
             scene.resize(w, h, side);
             for game in 0..3 {
                 for calm in [false, true] {
