@@ -1,7 +1,11 @@
 //! Which addresses other computers reach, and how a person opens and closes
 //! them. Only the command line decides that, never Studio.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::{
+    env,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::Path,
+};
 
 use atoll_types::ApiError;
 use clap::ArgMatches;
@@ -10,6 +14,25 @@ use super::{bootstrap, invalid};
 
 const JAVA: u16 = 25565;
 const PACKS: u16 = 8081;
+
+/// Only emit fixed, copyable commands. Never paste argv[0] or a build path
+/// into Studio. Cargo may put the debug executable outside the workspace.
+fn restart_command(program: &Path, cwd: Option<&Path>, manifest: Option<&Path>) -> &'static str {
+    if program == Path::new("./atoll") {
+        return "./atoll up";
+    }
+    if let Some(root) = cwd
+        && program.ends_with("debug/atoll")
+        && (program == Path::new("target/debug/atoll")
+            || program == root.join("target/debug/atoll")
+            || manifest.is_some_and(|dir| dir == root.join("crates/atoll")))
+        && root.join("crates/atoll/Cargo.toml").is_file()
+        && root.join("Cargo.lock").is_file()
+    {
+        return "cargo run --locked -p atoll -- up";
+    }
+    "atoll up"
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Doors {
@@ -75,7 +98,20 @@ impl Doors {
         args: &ArgMatches,
         java: SocketAddr,
     ) -> Result<(String, String), ApiError> {
-        let mut common = String::from("atoll up");
+        let start = restart_command(
+            Path::new(&env::args_os().next().unwrap_or_default()),
+            env::current_dir().ok().as_deref(),
+            env::var_os("CARGO_MANIFEST_DIR").as_deref().map(Path::new),
+        );
+        Self::commands_for(start, args, java)
+    }
+
+    fn commands_for(
+        start: &str,
+        args: &ArgMatches,
+        java: SocketAddr,
+    ) -> Result<(String, String), ApiError> {
+        let mut common = String::from(start);
         if args.contains_id("data-dir") {
             let folder = bootstrap::absolute(args)?;
             common += &format!(
@@ -303,6 +339,44 @@ mod tests {
         ] {
             assert!(doors(line).unwrap_err().contains(hint), "{line:?}");
         }
+    }
+
+    #[test]
+    fn copyable_commands_follow_the_launch_method_without_exposing_paths() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let manifest = root.join("crates/atoll");
+        let cargo = "cargo run --locked -p atoll -- up";
+        for (program, package, expected) in [
+            ("target/debug/atoll", None, cargo),
+            ("custom/debug/atoll", Some(manifest.as_path()), cargo),
+            ("custom/debug/atoll", None, "atoll up"),
+            ("./atoll", None, "./atoll up"),
+            ("atoll", None, "atoll up"),
+            ("/usr/local/bin/atoll", None, "atoll up"),
+            ("other directory/atoll", None, "atoll up"),
+        ] {
+            let start = restart_command(Path::new(program), Some(root), package);
+            let (open, close) = Doors::commands_for(
+                start,
+                &args(&["--data-dir", "/my games"]),
+                "127.0.0.1:25565".parse().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(open, format!("{expected} --data-dir '/my games' --friends"));
+            assert_eq!(close, format!("{expected} --data-dir '/my games'"));
+        }
+        assert_eq!(
+            restart_command(&root.join("target/debug/atoll"), Some(root), None),
+            cargo
+        );
+        assert_eq!(
+            restart_command(Path::new("target/debug/atoll"), None, None),
+            "atoll up"
+        );
     }
 
     #[test]
