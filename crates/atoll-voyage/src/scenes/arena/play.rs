@@ -5,7 +5,8 @@ use atoll_tide::Rng;
 
 use super::{
     bot::{Bot, Motion, forward, team},
-    stage::{COURSE, EDGE, Game, HILL},
+    roles::{Plank, raid, take_a_bow, wrestle},
+    stage::{COURSE, EDGE, Game, HILL, RING_EDGE},
 };
 
 pub(super) const PLAYERS: usize = 8;
@@ -34,11 +35,13 @@ pub(super) struct Match {
     pub bots: [Bot; PLAYERS],
     pub tick: u32,
     pub radius: f32,
+    pub retreat_age: u16,
     pub score: [i32; 2],
     pub round: i32,
     pub cheer: Option<Cheer>,
     pub stop: u16,
     pub winner: Option<usize>,
+    pub plank: Option<Plank>,
     rng: Rng,
 }
 
@@ -52,12 +55,14 @@ impl Match {
             bots,
             rng,
             tick: 0,
-            radius: EDGE,
+            radius: if game == Game::Ring { RING_EDGE } else { EDGE },
+            retreat_age: u16::MAX,
             score: [0; 2],
             round: 1,
             cheer: None,
             stop: 0,
             winner: None,
+            plank: None,
         }
     }
 
@@ -136,6 +141,12 @@ impl Match {
     }
 
     pub(super) fn step(&mut self) {
+        self.retreat_age = self.retreat_age.saturating_add(1);
+        if let Some(plank) = self.plank {
+            self.plank = plank.step(&self.bots);
+        } else if self.game == Game::Capture && self.stop == 0 {
+            self.plank = Plank::place(&self.bots);
+        }
         if let Some(cheer) = &mut self.cheer {
             cheer.age = cheer.age.saturating_add(1);
         }
@@ -147,17 +158,22 @@ impl Match {
         if self.game == Game::Ring {
             // Compress a round into a few seconds. The lit boundary retreats
             // as a visual clock, taking the outer blocks out of play.
-            self.radius = (EDGE - (self.tick.saturating_sub(90) / 66) as f32 * 16.).max(16.0);
+            let safe = (RING_EDGE - (self.tick.saturating_sub(90) / 66) as f32 * 16.).max(16.0);
+            if safe < self.radius {
+                self.retreat_age = 0;
+                self.radius = safe;
+            }
         }
 
         let before = self.bots;
+        let floor = self.plank.filter(|p| !p.broken).map(|p| p.surface);
         for (id, bot) in self.bots.iter_mut().enumerate() {
             if !bot.live() {
-                bot.advance(self.game, self.radius, id);
+                bot.advance(self.game, self.radius, id, floor);
                 continue;
             }
             match self.game {
-                Game::Capture => raid(id, bot, &before, self.tick),
+                Game::Capture => raid(id, bot, &before, self.tick, floor),
                 Game::Ring => wrestle(id, bot, &before, self.radius, self.tick),
                 Game::Parkour => {
                     if bot.runs >= self.rule {
@@ -166,7 +182,7 @@ impl Match {
                     bot.race(&mut self.rng);
                 }
             }
-            bot.advance(self.game, self.radius, id);
+            bot.advance(self.game, self.radius, id, floor);
         }
 
         match self.game {
@@ -302,11 +318,16 @@ impl Match {
 
     fn intermission(&mut self) {
         self.stop -= 1;
+        let floor = self.plank.filter(|p| !p.broken).map(|p| p.surface);
+        let before = self.bots;
         for (id, b) in self.bots.iter_mut().enumerate() {
             if b.motion == Motion::Ground {
                 b.vx = 0.0;
+                if self.game != Game::Parkour {
+                    b.vx = take_a_bow(id, &before, self.game, self.radius);
+                }
             }
-            b.advance(self.game, self.radius, id);
+            b.advance(self.game, self.radius, id, floor);
         }
         if self.stop == 0 {
             let mut next = Self::new(self.game, self.rule, self.rng.next());
@@ -328,56 +349,4 @@ fn leader(count: [i32; 2]) -> Option<usize> {
         std::cmp::Ordering::Less => Some(4),
         std::cmp::Ordering::Equal => None,
     }
-}
-
-fn raid(id: usize, bot: &mut Bot, bots: &[Bot; PLAYERS], tick: u32) {
-    let dir = forward(id);
-    let enemy = bots[4 - team(id) * 4];
-    let (goal, high) = match id % 4 {
-        0 => {
-            bot.speed = bot.speed.max(74.);
-            (if bot.flag { -134.0 } else { 134.0 }, false)
-        }
-        // The wing holds the upper approach while the courier makes a raid.
-        // Once the first rush is over it comes down to contest the hill.
-        1 => (
-            if tick % 420 > 332 {
-                -10.0
-            } else if tick % 217 < 110 {
-                -40.0
-            } else {
-                -127.0
-            },
-            true,
-        ),
-        2 => (if tick % 145 < 75 { -97.0 } else { -132.0 }, false),
-        _ => (
-            if enemy.live() && enemy.x * dir < -20.0 {
-                (enemy.x * dir).clamp(-118., -25.)
-            } else if tick % 156 < 85 {
-                -33.
-            } else {
-                -105.
-            },
-            false,
-        ),
-    };
-    bot.run(goal * dir, high, Game::Capture);
-}
-
-fn wrestle(id: usize, bot: &mut Bot, bots: &[Bot; PLAYERS], radius: f32, tick: u32) {
-    let dir = forward(id);
-    let enemy = bots
-        .iter()
-        .enumerate()
-        .filter(|(other, b)| team(*other) != team(id) && b.live() && b.y >= 0.0)
-        .min_by(|(_, a), (_, b)| (a.x - bot.x).abs().total_cmp(&(b.x - bot.x).abs()))
-        .map_or(0.0, |(_, b)| b.x);
-    let guard = (id % 4) as f32 * 16.0;
-    let goal = if (tick + id as u32 * 37) % 156 < 55 {
-        -dir * guard.min(radius * 0.6)
-    } else {
-        enemy
-    };
-    bot.run(goal, false, Game::Ring);
 }

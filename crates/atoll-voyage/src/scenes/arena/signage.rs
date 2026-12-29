@@ -17,7 +17,8 @@ pub(super) fn score(f: &mut Frame, v: &View, arena: &Arena) {
     let m = &arena.play;
     let x = v.mid;
     let large = f.w() >= 264 && f.h() >= 145;
-    let bottom = m.game == Game::Parkour && !large;
+    let bottom = (m.game == Game::Parkour && !large)
+        || (m.game == Game::Capture && (100..134).contains(&f.h()));
     let top = if bottom {
         f.h() - 21
     } else if large {
@@ -30,13 +31,33 @@ pub(super) fn score(f: &mut Frame, v: &View, arena: &Arena) {
     } else {
         teams(f, x, top, large, m);
     }
-    let y = if bottom { top - 15 } else { top + 18 };
+    let y = if bottom && (m.game == Game::Capture || f.h() < 134) {
+        5
+    } else if bottom {
+        top - 15
+    } else {
+        top + 18
+    };
     if arena.update > 0 {
         let t = f32::from(UPDATE - arena.update);
+        // In a small race card the banner opens inside the time panel.
+        // This leaves the entire jump arc between the gate and the bell.
+        let inset = bottom && m.game == Game::Parkour && f.h() < 134;
+        let span = if inset { 20. } else { 28. };
         let width =
-            (ease::out_back(t / 18.) * ease::smooth(f32::from(arena.update) / 16.) * 28.) as i32;
-        scroll(f, x, y, width, "Updated");
-    } else if m.stop > 0 && m.game != Game::Parkour {
+            (ease::out_back(t / 18.) * ease::smooth(f32::from(arena.update) / 16.) * span) as i32;
+        scroll(
+            f,
+            if inset { x + 16 } else { x },
+            if inset { top + 2 } else { y },
+            width,
+            if arena.trial.is_some() {
+                "Updating"
+            } else {
+                "Updated"
+            },
+        );
+    } else if m.stop > 0 && m.game != Game::Parkour && f.h() >= 100 {
         let text = match m.winner.map(team) {
             Some(0) => "Red wins",
             Some(_) => "Blue wins",
@@ -67,8 +88,17 @@ fn teams(f: &mut Frame, x: i32, y: i32, large: bool, m: &Match) {
     } else {
         3
     };
-    letter(f, x - (rule_width + 4) / 2, y + 5, label, GOLD_2 | GLOW);
-    digits(f, x + (label_width + 4) / 2, y + 5, m.rule, Font::Small);
+    if m.stop > 0 && f.h() < 100 {
+        let winner = match m.winner.map(team) {
+            Some(0) => "RED",
+            Some(_) => "BLUE",
+            None => "DRAW",
+        };
+        letter(f, x, y + 5, winner, GOLD_2 | GLOW);
+    } else {
+        letter(f, x - (rule_width + 4) / 2, y + 5, label, GOLD_2 | GLOW);
+        digits(f, x + (label_width + 4) / 2, y + 5, m.rule, Font::Small);
+    }
     for (side, colors) in TEAM.iter().enumerate() {
         let d = if side == 0 { -1 } else { 1 };
         let age = m
@@ -91,6 +121,11 @@ fn teams(f: &mut Frame, x: i32, y: i32, large: bool, m: &Match) {
             }
         }
         if flap <= 2 {
+            if large {
+                // Preserve both block edges but keep the mortar from
+                // showing through the open counter of a score digit.
+                f.rect(left + 3, top + 2, width - 6, h - 5, colors[2]);
+            }
             let font = if large { Font::Big } else { Font::Small };
             digits(f, cx, y + (15 - font.height()) / 2, m.score[side], font);
         }
@@ -123,7 +158,7 @@ fn plate(f: &mut Frame, left: i32, y: i32, w: i32) {
 fn race(f: &mut Frame, x: i32, y: i32, large: bool, m: &Match) {
     let half = if large { 56 } else { 40 };
     plate(f, x - half, y, 32);
-    digits(f, x - half + 7, y + 5, m.rule, Font::Small);
+    digits(f, x - half + 6, y + 5, m.rule, Font::Small);
     letter(
         f,
         x - half + 20,
@@ -207,8 +242,21 @@ fn digits(f: &mut Frame, x: i32, y: i32, value: i32, font: Font) {
     }
 }
 
-pub(super) fn bell(f: &mut Frame, x: i32, y: i32, t: f32) {
-    let bob = (ease::wave(t, 1.6) * 2.) as i32;
+pub(super) fn bell(f: &mut Frame, x: i32, floor: i32, m: &Match) {
+    let age = m.cheer.map_or(60, |c| i32::from(c.age));
+    let y = floor - 16;
+    f.rect(x + 10, floor - 31, 5, 31, PINK_1);
+    f.rect(x + 11, floor - 30, 3, 30, WOOD_2);
+    f.rect(x + 11, floor - 30, 1, 27, WOOD_4);
+    f.rect(x + 9, floor - 4, 7, 4, WOOD_1);
+    f.rect(x + 9, floor - 4, 7, 1, WOOD_4);
+    f.rect(x - 6, floor - 32, 23, 5, WOOD_1);
+    f.rect(x - 5, floor - 32, 20, 3, WOOD_3);
+    f.rect(x - 6, floor - 32, 23, 1, WOOD_5);
+    f.rect(x + 11, floor - 31, 2, 2, GOLD_2 | GLOW);
+    let strike = (1. - age as f32 / 30.).max(0.);
+    let bob = (ease::wave(age as f32, 9.) * strike * 4.).round() as i32;
+    let x = x - bob / 2;
     f.rect(x - 1, y - 12, 3, 4, WOOD_3);
     f.rect(x - 3, y - 9, 7, 9, ORANGE_2);
     f.rect(x - 4, y - 7, 9, 8, GOLD_1 | GLOW);
@@ -217,5 +265,15 @@ pub(super) fn bell(f: &mut Frame, x: i32, y: i32, t: f32) {
     f.rect(x - 6, y, 13, 3, ORANGE_2);
     f.rect(x - 6, y, 13, 1, GOLD_3 | GLOW);
     f.rect(x + bob - 1, y + 3, 3, 3, GOLD_2 | GLOW);
-    f.lamp(x, y, 21, 195);
+    if strike > 0. {
+        let reach = 7 + age / 4;
+        for side in [-1, 1] {
+            let u = x + side * reach;
+            f.rect(u, y - 6, 2, 4, GOLD_3 | GLOW);
+            if age < 13 {
+                f.rect(u + side * 3, y - 8, 2, 8, GOLD_1 | GLOW);
+            }
+        }
+    }
+    f.lamp(x, y, 21, 165 + (strike * 90.) as u8);
 }

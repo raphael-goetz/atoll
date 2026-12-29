@@ -23,12 +23,16 @@ pub(super) fn surface(f: &mut Frame, island: Island, cut: i32, time: f32) {
     let surge = peak * (1. - smooth(span(p, 0.24, 0.4)));
     let radius = (w as f32 * (0.25 + 0.23 * peak) * smooth(span(p, 0., 0.12))) as i32;
     if surge > 0. && radius > 0 {
-        let h = ((w as f32 * 0.34).max(2. * island.size as f32) * surge).round() as i32;
-        dome(f, island, radius, h, t);
+        dome(f, island, radius, surge, t);
     }
+    let reflection = if island.far() {
+        (cut - y) / 2
+    } else {
+        cut - y - 1
+    };
     let pour = smooth(span(p, 0.24, 0.36)) * (1. - smooth(span(p, 0.56, 0.9)));
     if pour > 0. {
-        falls(f, island, cut, t, pour);
+        falls(f, island, reflection, t);
     }
     let burst = smooth(span(p, 0.10, 0.25)) * (1. - smooth(span(p, 0.32, 0.59)));
     if burst > 0. {
@@ -43,7 +47,7 @@ pub(super) fn surface(f: &mut Frame, island: Island, cut: i32, time: f32) {
             x,
             y + 1,
             (width as f32 * 0.34 * churn) as i32,
-            cut - y - 1,
+            reflection,
             SKY_9,
             t,
         );
@@ -59,11 +63,14 @@ pub(super) fn surface(f: &mut Frame, island: Island, cut: i32, time: f32) {
     }
 }
 
-fn dome(f: &mut Frame, island: Island, radius: i32, height: i32, t: f32) {
+fn dome(f: &mut Frame, island: Island, radius: i32, surge: f32, t: f32) {
     let s = island.size;
     let cols = island.plan.columns();
     let y = island.water;
-    let rows = ((height + s / 2) / s).max(1);
+    // Let the entire staircase move through the surface as one piece.
+    // Only the bottom row is ever clipped by the waves.
+    let rows = ((cols + 1) / 3).max(2);
+    let height = ((rows * s) as f32 * surge).round() as i32;
     let gleam = ((wave(t, 3.2) + 1.) * 1.5).round() as i32;
     for col in 0..cols {
         let x = island.left() + col * s;
@@ -71,8 +78,9 @@ fn dome(f: &mut Frame, island: Island, radius: i32, height: i32, t: f32) {
             continue;
         }
         let edge = (col + 1).min(cols - col);
-        let roof = y - rows.min(edge) * s;
+        let roof = y - height + (rows - edge).max(0) * s;
         for yy in (roof..y).step_by(s as usize) {
+            let visible = (y - yy).min(s);
             let surface = yy == roof;
             // A slant of light refracts through successive square steps.
             let depth = (yy - roof) / s;
@@ -83,36 +91,38 @@ fn dome(f: &mut Frame, island: Island, radius: i32, height: i32, t: f32) {
                 (_, true) | (1, false) => BLUE_15,
                 _ => BLUE_12,
             };
-            f.rect(x, yy, s, s, c);
+            f.rect(x, yy, s, visible, c);
             f.rect(
                 x + s - 1,
                 yy + 1,
                 1,
-                s - 1,
+                visible - 1,
                 if surface { BLUE_17 } else { BLUE_11 },
             );
             f.rect(
                 x,
-                yy + s - 1,
+                yy + visible - 1,
                 s - 1,
                 1,
                 if surface { BLUE_15 } else { BLUE_10 },
             );
             if surface {
-                f.rect(x, yy, s, 2, TEAL_3 | GLOW);
+                f.rect(x, yy, s, 2.min(visible), TEAL_3 | GLOW);
                 f.rect(x, yy, s, 1, SKY_10 | GLOW);
-                if col == cols / 3 {
+                if col == cols / 3 && visible > s / 2 + 1 {
                     f.rect(x, yy + 1, s - 1, s / 2 + 1, SKY_10 | GLOW);
                     f.rect(x + gleam / 2, yy + 1, s / 2, s / 2, WHITE_3 | GLOW);
-                    f.rect(x + s, yy + 1, s / 2, 2, SKY_10 | GLOW);
                     f.lamp(x + s / 2, yy, s * 2, 170);
+                } else if col == cols / 3 + 1 && visible > 2 {
+                    f.rect(x, yy + 1, s / 2, 2, SKY_10 | GLOW);
                 }
                 if edge <= rows {
                     let u = if col < cols / 2 { x } else { x + s - 2 };
-                    f.rect(u, yy, 2, s, SKY_9 | GLOW);
+                    f.rect(u, yy, 2, visible, SKY_9 | GLOW);
                 }
-            } else {
+            } else if visible >= 4 {
                 let v = ((wave(t + col as f32, 2.4) + 1.) * 1.5) as i32;
+                let v = v.min(visible - 3);
                 let fleck = if col + depth == cols / 3 + 1 {
                     SKY_9
                 } else {
@@ -127,7 +137,7 @@ fn dome(f: &mut Frame, island: Island, radius: i32, height: i32, t: f32) {
     }
 }
 
-fn falls(f: &mut Frame, island: Island, cut: i32, t: f32, amount: f32) {
+fn falls(f: &mut Frame, island: Island, reflection: i32, t: f32) {
     let s = island.size;
     let y = island.water;
     let crest = island.grass();
@@ -142,42 +152,86 @@ fn falls(f: &mut Frame, island: Island, cut: i32, t: f32, amount: f32) {
         2
     };
     for (n, &col) in lips[..count].iter().enumerate() {
-        let flow = (amount * 1.4 - n as f32 * 0.15).clamp(0., 1.);
+        let stop = [0.90, 0.76, 0.68, 0.72][n];
+        let delay = n as f32 * 0.013;
+        let flow = smooth(span(island.phase, 0.24 + delay, 0.36 + delay))
+            * (1. - smooth(span(island.phase, stop - 0.22, stop)));
         if flow <= 0. {
             continue;
         }
         let x = island.left() + s * col;
-        let start = crest + ((1. - flow) * (y - crest) as f32).round() as i32;
-        let depth = (y - start).max(0);
-        f.rect(x, start, s, depth, SKY_8);
-        f.rect(x, start, s / 2, depth, SKY_9 | GLOW);
-        f.rect(x, start, 1, depth, SKY_10 | GLOW);
-        f.rect(x + s - 1, start, 1, depth, BLUE_18);
-        for lane in 0..3 {
-            let speed = 26. + 7. * lane as f32 + 3. * n as f32;
-            let shift = n as f32 * 3. + lane as f32 * 5.;
-            let offset = (t * speed + shift).rem_euclid(17.) as i32;
-            for dy in (offset..depth).step_by(17) {
-                f.rect(
-                    x + lane * s / 3,
-                    start + dy,
-                    if lane == 1 && s == 8 { 2 } else { 1 },
-                    (depth - dy).min(2 + dy / 8),
-                    SKY_10 | GLOW,
-                );
-            }
+        let depth = (y - crest).max(0);
+        if depth == 0 || flow < 0.04 {
+            continue;
         }
-        f.rect(x - 1, start, s + 2, 2, SKY_9 | GLOW);
-        f.rect(x - 1, start, s, 1, WHITE_3 | GLOW);
-        f.lamp(x + s / 2, start, s + 2, (150. * flow) as u8);
+        // A curtain thins into separate strands at its own lip. Let the
+        // last beads accelerate all the way from the grass to the foam.
+        if flow < 0.72 {
+            drops(f, x, crest, s, depth, flow, t + n as f32);
+        } else {
+            column(f, x, crest, s, depth, t + n as f32);
+        }
+        f.lamp(x + s / 2, crest, s + 2, (150. * flow) as u8);
         froth(f, x + s / 2, y, s / 2 + 2, flow, t + n as f32);
-        sea::shine(f, x + s / 2, y + 1, s / 2 + 1, cut - y - 1, SKY_9, t);
+        sea::shine(
+            f,
+            x + s / 2,
+            y + 1,
+            (flow * (s / 2 + 1) as f32).round() as i32,
+            reflection,
+            SKY_9,
+            t,
+        );
     }
+}
+
+fn drops(f: &mut Frame, x: i32, crest: i32, s: i32, depth: i32, flow: f32, t: f32) {
+    let strands = (flow * s as f32).ceil() as i32;
+    for i in 0..strands {
+        let u = (s / 2 + i * 3) % (s - 1);
+        let length = (flow * (1. + wave(t + i as f32, 1.4)) * depth as f32 * 0.55) as i32;
+        f.rect(
+            x + u,
+            crest,
+            1,
+            length,
+            if i % 2 == 0 { SKY_9 } else { SKY_8 },
+        );
+        for j in 0..2 {
+            let p = (t * (1.23 + i as f32 * 0.036) + i as f32 * 0.37 + j as f32 * 0.5).fract();
+            let y = crest + length + (p * p * (depth - length) as f32) as i32;
+            let edge = if i % 2 == 0 && p > 0.38 { 2 } else { 1 };
+            f.rect(x + u, y, edge, edge, SKY_10 | GLOW);
+        }
+    }
+}
+
+fn column(f: &mut Frame, x: i32, start: i32, s: i32, depth: i32, t: f32) {
+    f.rect(x, start, s, depth, SKY_8);
+    f.rect(x, start, s / 2, depth, SKY_9 | GLOW);
+    f.rect(x, start, 1, depth, SKY_10 | GLOW);
+    f.rect(x + s - 1, start, 1, depth, BLUE_18);
+    for lane in 0..3 {
+        let speed = 26. + 7. * lane as f32;
+        let shift = lane as f32 * 5.;
+        let offset = (t * speed + shift).rem_euclid(17.) as i32;
+        for dy in (offset..depth).step_by(17) {
+            f.rect(
+                x + lane * s / 3,
+                start + dy,
+                if lane == 1 && s == 8 { 2 } else { 1 },
+                (depth - dy).min(2 + dy / 8),
+                SKY_10 | GLOW,
+            );
+        }
+    }
+    f.rect(x - 1, start, s + 2, 2, SKY_9 | GLOW);
+    f.rect(x - 1, start, s, 1, WHITE_3 | GLOW);
 }
 
 fn froth(f: &mut Frame, x: i32, y: i32, width: i32, amount: f32, t: f32) {
     let mut rng = Rng::new(x as u32 + 938);
-    for _ in 0..width * 2 {
+    for _ in 0..(width as f32 * 2. * amount).round() as i32 {
         let dx = rng.range(-width - 4, width + 5);
         let rise = (rng.unit() + t * 1.83).fract();
         let h = (rng.unit() * 7. * amount * (4. * rise * (1. - rise))) as i32;
@@ -217,6 +271,15 @@ fn jets(f: &mut Frame, island: Island, t: f32, burst: f32) {
 pub(super) fn depths(f: &mut Frame, cut: i32, t: f32) {
     let h = f.h() - cut;
     f.rect(0, cut, f.w(), h, BLUE_5);
+    // The thin lit layer at the top echoes the moving face of the water.
+    f.rect(0, cut, f.w(), (h / 7).min(7), BLUE_8);
+    for i in 0..f.w() / 16 {
+        let p = wave(t + i as f32 * 1.77, 4.1);
+        let x = i * 16 + (4. * p) as i32;
+        let w = 5 + (p * 5.) as i32;
+        f.rect(x, cut + 1, w, 1, BLUE_14);
+        f.rect(x + 4, cut + (h / 7).min(7), 12 - w, 1, BLUE_8);
+    }
     for v in 0..h {
         let y = cut + v;
         let amount = 1. - v as f32 / h as f32;

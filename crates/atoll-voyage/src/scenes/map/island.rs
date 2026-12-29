@@ -1,6 +1,7 @@
 //! Miniature harbour. A common street level lets one horizontal slice
 //! open all four houses, even on opposite sides of the canal.
 
+mod cave;
 mod houses;
 mod shore;
 mod tiles;
@@ -13,6 +14,16 @@ use atoll_tide::{
 
 pub(super) const LANTERN: [f32; 3] = [17.5, 33.5, 13.5];
 pub(super) const PORTAL: [f32; 3] = [30.5, 18.5, 11.5];
+pub(super) const POSTS: [(i32, i32); 8] = [
+    (12, 29),
+    (21, 31),
+    (30, 28),
+    (32, 14),
+    (26, 19),
+    (36, 27),
+    (30, 37),
+    (18, 21),
+];
 
 const AIR: Block = Block::AIR;
 const ROCK: Block = Block::solid([BLUE_1, INDIGO_1, INDIGO_5, INDIGO_7, VIOLET_8, VIOLET_14])
@@ -42,6 +53,8 @@ const FIR: Block =
     Block::solid([BLUE_5, SKY_1, STONE_3, LEAF_1, TEAL_1, LEAF_7]).painted(&tiles::LEAVES);
 const LEAVES: Block =
     Block::solid([SKY_1, STONE_3, LEAF_1, LEAF_3, LEAF_4, LEAF_7]).painted(&tiles::LEAVES);
+const BLOSSOM: Block =
+    Block::solid([PINK_1, PINK_3, RED_6, RED_8, RED_10, PINK_11]).painted(&tiles::LEAVES);
 const WATER: Block = Block::water([BLUE_10, BLUE_14, SKY_4, SKY_6, SKY_9, SKY_10]);
 const FIRE: Block = Block::solid([
     ORANGE_2 | GLOW,
@@ -80,7 +93,7 @@ const AMETHYST: Block = Block::solid([
 pub(super) fn village() -> Model {
     let mut g = Grid::new([50, 40, 50]);
     shore::coast(&mut g);
-    shore::cavern(&mut g);
+    cave::carve(&mut g);
     shore::river(&mut g);
     shore::pier(&mut g);
     lighthouse(&mut g);
@@ -203,41 +216,48 @@ fn gardens(g: &mut Grid) {
         (27, 7, 5, false),
         (39, 13, 6, true),
         (43, 26, 6, false),
-        (30, 39, 5, true),
-        (38, 38, 5, false),
-        (9, 31, 5, false),
+        (40, 35, 5, false),
+        (8, 31, 5, true),
         (19, 23, 5, true),
-        (32, 21, 4, false),
+        (32, 21, 5, false),
         (6, 28, 5, false),
     ] {
         if g.get([x, 13, z]) == AIR {
             continue;
         }
-        fill(g, [x, 14, z], [1, rise, 1], TIMBER);
+        let blossom = (x, z) == (8, 31) || (x, z) == (39, 13);
         for y in -2_i32..=3 {
             let r = if oak {
-                if y < 2 { 2 } else { 1 }
+                if (-1..=1).contains(&y) { 2 } else { 1 }
+            } else if y == -2 {
+                1
             } else {
                 (3 - y) / 2
             };
-            let leaf = if oak { LEAVES } else { FIR };
+            let leaf = if blossom {
+                BLOSSOM
+            } else if oak {
+                LEAVES
+            } else {
+                FIR
+            };
             fill(
                 g,
                 [x - r, 14 + rise + y, z - r],
                 [2 * r + 1, 1, 2 * r + 1],
                 leaf,
             );
+            if r > 0 {
+                // Small clusters break up the layer exposed by a cut.
+                let tips = if oak { FIR } else { LEAVES };
+                for (dx, dz) in [(-r, 0), (r, r), (0, -r)] {
+                    g.set([x + dx, 14 + rise + y, z + dz], tips);
+                }
+            }
         }
+        fill(g, [x, 14, z], [1, rise + 1, 1], TIMBER);
     }
-    for (x, z) in [
-        (12, 29),
-        (21, 31),
-        (30, 28),
-        (32, 14),
-        (26, 19),
-        (36, 27),
-        (18, 21),
-    ] {
+    for (x, z) in POSTS {
         fill(g, [x, 14, z], [1, 3, 1], TIMBER);
         g.set([x, 17, z], WINDOW);
         g.set([x, 18, z], BRASS);

@@ -10,6 +10,7 @@ fn main() -> std::process::ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("ink") => native::ink(&args[1..]),
         Some("sheet") => native::sheet(&args[1..]),
+        Some("banner" | "social") => native::banner::preview(&args),
         Some("sound") => match &args[1..] {
             [name, path] => atoll_voyage::sound::write_wav(name, path.as_ref()).map_err(Into::into),
             _ => Err("usage: look sound <cue|scene|all> OUT.wav".into()),

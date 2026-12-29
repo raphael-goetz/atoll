@@ -43,7 +43,7 @@ struct Progress {
 impl Progress {
     fn advance(&mut self, input: &Input<'_>) {
         let at = input.at;
-        if input.calm || !(0.18..0.86).contains(&at) {
+        if input.calm || at < 0.18 {
             self.remaining = 0.0;
         } else if self.shown.is_some_and(|last| last < 0.18) || (self.shown.is_none() && at <= 0.50)
         {
@@ -53,6 +53,11 @@ impl Progress {
         }
         let visible = if self.remaining > 0.0 {
             at.min(0.50)
+        } else if let Some(last) = self.shown.filter(|_| !input.calm && input.dt > 0.0) {
+            // Let the school swim out of a held pose. A jump straight to
+            // the new scroll position would skip both the 1 and the split.
+            let rate = if last < 0.70 { 0.32 } else { 1.2 };
+            at.min(last.max(0.50) + rate * input.dt)
         } else {
             at
         };
@@ -187,9 +192,12 @@ mod tests {
             progress.advance(&input);
             assert_eq!(progress.shown, Some(0.5));
         }
-        for _ in 0..3 {
+        let mut saw_one = false;
+        for _ in 0..18 {
             progress.advance(&input);
+            saw_one |= progress.shown.is_some_and(|at| (0.56..0.61).contains(&at));
         }
+        assert!(saw_one);
         assert_eq!(progress.shown, Some(input.at));
         let mut seek = Progress::default();
         seek.advance(&input);
@@ -197,10 +205,50 @@ mod tests {
     }
 
     #[test]
+    fn jumping_over_the_entire_scene_still_reveals_both_numbers() {
+        let mut progress = Progress::default();
+        let mut school = School::default();
+        let mut input = Input {
+            dt: 1.0 / 60.0,
+            ..Input::default()
+        };
+        progress.advance(&input);
+        input.at = 1.0;
+        let mut held = 0;
+        let mut gathered = false;
+        for _ in 0..90 {
+            input.time += input.dt;
+            progress.advance(&input);
+            let view = progress.view((400, 190), &input);
+            school.step(&view, &input);
+            let mut left = view.w;
+            let mut right = 0.0_f32;
+            for swimmer in &school.swimmers {
+                left = left.min(swimmer.p.x);
+                right = right.max(swimmer.p.x);
+            }
+            if view.at == 0.5 {
+                held += 1;
+                assert!(right - left > 290.0);
+            }
+            if (0.59..0.61).contains(&view.at) && right - left < 120.0 {
+                gathered = true;
+            }
+        }
+        assert!(held >= 28);
+        assert!(gathered);
+        assert_eq!(progress.shown, Some(1.0));
+    }
+
+    #[test]
     fn full_dive_at_each_canvas_size() {
         let mut scene = new();
         for (w, h) in [
             (110, 80),
+            (110, 270),
+            (480, 80),
+            (179, 129),
+            (180, 130),
             (130, 110),
             (200, 150),
             (400, 190),
@@ -210,10 +258,12 @@ mod tests {
             (640, 460),
         ] {
             let side = Side::Middle;
-            scene.resize(w, h, side);
             let mut frame = Frame::new(w, h);
             for calm in [false, true] {
                 for at in [0.0, 0.10, 0.24, 0.5, 0.57, 0.63, 0.74, 0.88, 1.0] {
+                    // Seek each pose independently. Holding on a flick
+                    // would otherwise keep testing the same number.
+                    scene.resize(w, h, side);
                     let input = Input {
                         side,
                         at,
@@ -228,6 +278,35 @@ mod tests {
                         assert!(!frame.row(y).contains(&0));
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn calm_is_the_same_still_through_a_tap_and_a_seek() {
+        let mut scene = new();
+        scene.resize(200, 150, Side::Middle);
+        let mut before = Frame::new(200, 150);
+        let mut after = Frame::new(200, 150);
+        let mut out = Out::new();
+        let mut input = Input {
+            calm: true,
+            side: Side::Middle,
+            ..Input::default()
+        };
+        scene.step(&input, &mut out);
+        scene.draw(&mut before, &input);
+        input.time = 7.6;
+        input.at = 0.75;
+        input.pointer = Some((45, 92));
+        input.tap = true;
+        scene.step(&input, &mut out);
+        scene.draw(&mut after, &input);
+        assert!(out.sounds.is_empty());
+        for y in 0..150 {
+            assert_eq!(before.row(y), after.row(y));
+            for x in 0..200 {
+                assert_eq!(before.light_at(x, y), after.light_at(x, y));
             }
         }
     }

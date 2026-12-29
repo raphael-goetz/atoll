@@ -64,11 +64,11 @@ pub(super) fn distance(f: &mut Frame, v: &View) {
         f.rect(x, y, 18 + i * 9 % 42, 1, PINK_11);
     }
     for i in 0..if v.wide { 2 } else { 1 } {
-        let x = v.w - if v.wide { 40 - i * 23 } else { 22 };
+        let x = v.w - if v.wide { 40 - i * 23 } else { 28 };
         let y = if v.wide {
-            v.horizon - 57 + i * 13
+            (v.horizon - 57).max(12) + i * 13
         } else {
-            v.horizon / 3
+            (v.horizon / 5).max(11)
         };
         kite(f, v.t + i as f32 * 0.4, x, y, i != 0);
     }
@@ -90,6 +90,9 @@ fn kite(f: &mut Frame, t: f32, x: i32, y: i32, lilac: bool) {
     f.rect(cx - 4, cy - 4, 4, 4, bright);
     f.rect(cx, cy, 4, 4, bright);
     f.rect(cx - 4, cy + 3, 8, 1, tail);
+    f.rect(cx + 3, cy - 4, 1, 8, tail);
+    f.rect(cx - 4, cy - 4, 4, 1, GOLD_3);
+    f.rect(cx - 1, cy - 1, 2, 2, WHITE_2 | GLOW);
     for j in 0..6 {
         f.rect(
             cx + j * 2 + (wave(t - j as f32 * 0.17, 1.9) * 1.8) as i32,
@@ -106,7 +109,7 @@ pub(super) fn fleet(f: &mut Frame, v: &View, near: bool) {
     // under the bridge rail in depth, the larger ones on the seaward side.
     let boats: &[(i32, i32, u32)] = match (v.wide, v.small, near) {
         (true, _, true) => &[(8, 84, 2), (74, 73, 1), (92, 83, 3)],
-        (true, _, false) => &[(42, 56, 1), (56, 54, 0)],
+        (true, _, false) if v.h >= 220 => &[(42, 57, 1), (56, 55, 0)],
         (_, true, true) => &[(75, 64, 2)],
         (_, false, true) => &[(83, 69, 2)],
         _ => &[],
@@ -167,25 +170,36 @@ pub(super) fn foreground(f: &mut Frame, v: &View, at: f32) {
     let (x, y) = friends::draw(f, v.t, at, v.drift.0, v.drift.1);
     let approach = smooth(span(at, 0.44, 0.64));
     let bird = if v.wide { folk::tern } else { folk::tern_small };
+    if at > 0.63 {
+        let size = if v.wide { 10 } else { 4 };
+        let reach = (span(at, 0.63, 0.67) * size as f32) as i32;
+        f.rect(x - reach / 2, y, reach, 1, LEAF_1);
+        f.rect(x - reach / 2 + 2, y + 1, reach, 1, LEAF_3);
+    }
     if at < 0.64 {
         let start = (
             v.w * 41 / 100 + (wave(v.t, 12.) * v.w as f32 * 0.05) as i32,
             v.h / 6 + (wave(v.t, 5.4) * v.h as f32 * 0.035) as i32,
         );
-        let cx = mix(start.0, x, approach) + (wave(approach, 2.) * v.w as f32 * 0.064) as i32;
+        // Come down the strip of water between the keep and market before
+        // banking into the wind. The final breast height matches Bird::Land.
+        let distance = approach * (0.36 + 0.64 * approach);
+        let turn = span(approach, 0.58, 1.);
+        let bank = wave(turn, 2.) * if v.wide { 29. } else { 9. };
+        let cx = mix(start.0, x, distance) + bank.round() as i32;
         let cy = mix(
             start.1,
-            y - if v.wide { 14 } else { 6 },
-            approach * approach,
+            y - if v.wide { 14 } else { 8 },
+            smooth(span(approach, 0.15, 1.)),
         );
         let mode = if v.t.rem_euclid(5.2) > 3.6 || at > 0.56 {
             Bird::Flap
         } else {
             Bird::Glide
         };
-        bird(f, mode, v.t, cx, cy, approach > 0.87);
+        bird(f, mode, v.t, cx, cy, turn > 0.76);
     } else if at < 0.69 {
-        bird(f, Bird::Land, span(at, 0.64, 0.69) * 0.39, x, y, true);
+        bird(f, Bird::Land, span(at, 0.64, 0.69) * 0.49, x, y, true);
     } else {
         bird(f, Bird::Think, v.t, x, y, true);
     }

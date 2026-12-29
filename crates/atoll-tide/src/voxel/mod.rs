@@ -32,6 +32,7 @@ pub struct Texture {
 pub struct Block {
     ramp: [Ink; 6],
     water: bool,
+    anchor: u8,
     texture: Option<&'static Texture>,
 }
 
@@ -44,6 +45,7 @@ impl Block {
         Self {
             ramp,
             water: false,
+            anchor: 0,
             texture: None,
         }
     }
@@ -53,6 +55,7 @@ impl Block {
         Self {
             ramp,
             water: true,
+            anchor: 0,
             texture: None,
         }
     }
@@ -61,6 +64,14 @@ impl Block {
     /// across all instances. Subpixel faces revert to the base colour.
     pub const fn painted(mut self, texture: &'static Texture) -> Self {
         self.texture = Some(texture);
+        self
+    }
+
+    /// Hang from the specified course, measured from the bottom. A vine
+    /// or waterfall disappears with its support when sectioned, and
+    /// grows down from that level as colour reaches it during a reveal.
+    pub const fn hanging(mut self, course: u8) -> Self {
+        self.anchor = course;
         self
     }
 }
@@ -74,6 +85,19 @@ pub struct Reveal {
     pub radius: f32,
     /// Replacement ramp outside the sphere.
     pub tint: [Ink; 6],
+}
+
+impl Reveal {
+    fn distance_squared(self, at: [f32; 3]) -> f32 {
+        let [x, y, z] = std::array::from_fn(|i| at[i] - self.origin[i]);
+        x * x + y * y + z * z
+    }
+
+    /// Check whether an attached sprite has crossed the same colour
+    /// boundary as the blocks at its feet.
+    pub fn contains(self, at: [f32; 3]) -> bool {
+        self.radius >= 0. && self.distance_squared(at) <= self.radius * self.radius
+    }
 }
 
 /// Dynamic drawing controls. All heights count from the bottom of the grid.

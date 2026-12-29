@@ -4,10 +4,10 @@ use super::{
     lagoon,
 };
 use crate::{
-    folk::{Act, Person, person_small},
+    folk::{Act, Person, person, person_small},
     world::blocks::{self, Look},
 };
-use atoll_tide::{Frame, Ink, ink::*, ramp_swap};
+use atoll_tide::{Frame, Ink, ease::span, ink::*, ramp_swap};
 use std::sync::LazyLock;
 
 // The undersides reflect violet water. Only the handrail catches direct sun.
@@ -52,7 +52,7 @@ pub(super) fn far(f: &mut Frame, v: &View) {
 }
 
 fn crossing(f: &mut Frame, (x, y): Point, (u, v): Point, s: i32) {
-    let count = ((u - x) / s).max(1);
+    let count = ((u - x + s - 1) / s).max(1);
     let look = Look {
         swap: Some(&OAK),
         ..Look::default()
@@ -64,8 +64,15 @@ fn crossing(f: &mut Frame, (x, y): Point, (u, v): Point, s: i32) {
     for i in 0..count {
         let px = x + i * s;
         let py = y + mix(0, (v - y) / s, i as f32 / count as f32) * s;
+        // Fill the vertical riser on the high side of each change in level.
+        // Overlap the last step with the next landing even on a short span.
+        let next = y + mix(0, (v - y) / s, (i + 1) as f32 / count as f32) * s;
+        if next != py {
+            let riser = if next > py { px } else { px + s };
+            blocks::build(f, &["p"], riser, py.max(next) + s / 2, s, &look);
+        }
         // A short rail at each end frames the open gangway.
-        if i % 4 == 0 || i == count - 1 {
+        if i < 2 || i >= count - 2 {
             blocks::build(f, &["f"], px, py, s, &look);
         }
         if i % 4 == 0 {
@@ -96,20 +103,44 @@ fn walk(f: &mut Frame, v: &View, left: i32, right: i32, y: i32, index: u32) {
     person_small(f, &Person::nth(index), Act::Walk, t, x, y, p > 0.5);
 }
 
-fn light(f: &mut Frame, v: &View, x: i32, y: i32) {
+// The keeper notices the red scarf pointing and answers across the water.
+// Keep a clear run between the two hanging lamps for the return walk.
+fn keeper(f: &mut Frame, v: &View, left: i32, y: i32) {
+    let beat = v.t.rem_euclid(13.2);
+    let going = beat < 3.6;
+    let back = (6.1..9.7).contains(&beat);
+    let p = span(beat, 0., 3.6) - span(beat, 6.1, 9.7);
+    let x = mix(left + 86, left + 127, p);
+    let act = if going || back {
+        Act::Walk
+    } else if beat < 6.1 {
+        Act::Wave
+    } else {
+        Act::Stand
+    };
+    f.rect(x - 4, y, 9, 1, PINK_1);
+    person(f, &Person::nth(7), act, v.t * 0.68, x, y, back);
+}
+
+fn light(f: &mut Frame, v: &View, x: i32, y: i32, left: bool) {
     let look = Look {
         lit: v.open > 0.72,
         swap: Some(&OAK),
         ..Look::default()
     };
-    let rows = &["__", "ln"];
+    let (post, hook, lower) = if left {
+        (x + 8, x, "nl")
+    } else {
+        (x, x + 8, "ln")
+    };
+    let rows = &["__", lower];
     blocks::build(f, rows, x, y, 8, &look);
-    f.rect(x + 2, y - 13, 4, 5, PINK_1);
-    f.rect(x + 2, y - 13, 1, 5, WOOD_3);
-    f.rect(x + 11, y - 13, 2, 6, PINK_1);
+    f.rect(post + 2, y - 13, 4, 5, PINK_1);
+    f.rect(post + 2, y - 13, 1, 5, WOOD_3);
+    f.rect(hook + 3, y - 13, 2, 6, PINK_1);
     blocks::cast_with(f, rows, x, y, 8, &look);
     if look.lit {
-        lagoon::shine(f, v, (x + 12, y + 5), 3, 18, lagoon::Light::Lamp);
+        lagoon::shine(f, v, (hook + 4, y + 5), 3, 18, lagoon::Light::Lamp);
     }
 }
 
@@ -124,7 +155,7 @@ pub(super) fn front(f: &mut Frame, v: &View) {
         let y = gy + 8;
         let left = gx - 60;
         crossing(f, (left, y), (gx - 28, y), 8);
-        walk(f, v, left + 3, left + 28, y, 1);
+        walk(f, v, left + 3, left + 28, y, 7);
         return;
     }
     // A wide, low centre span lets the gate's reflection through. Both
@@ -147,12 +178,12 @@ pub(super) fn front(f: &mut Frame, v: &View) {
     if inlet.0 > last.0 + 25 {
         patch(f, v, inlet, true);
     }
-    light(f, v, left + 64, y);
-    light(f, v, left + 136, y);
-    walk(f, v, left + 82, left + 130, y, 1);
+    light(f, v, left + 64, y, false);
+    light(f, v, left + 136, y, true);
+    keeper(f, v, left, y);
     if v.dawn {
         walk(f, v, left + 24, left + 39, y - 8, 3);
-        walk(f, v, left + 82, left + 130, y, 4);
+        walk(f, v, last.0 + 12, inlet.0 - 8, y - 8, 8);
     }
     if wx + 76 < v.w {
         crossing(f, (wx + 48, wy + 8), (wx + 72, wy + 16), 8);

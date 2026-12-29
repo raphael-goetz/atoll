@@ -52,7 +52,7 @@ fn the_three_distances_cover_the_same_alphabet() {
 #[test]
 fn three_patterns_per_material_follow_the_island_instead_of_the_camera() {
     for size in [4, 8, 16] {
-        for code in [b'g', b's', b'p', b'L'] {
+        for &code in b"gspL" {
             let Some(strip) = strip(size) else {
                 panic!("missing art");
             };
@@ -157,6 +157,46 @@ fn flowing_tiles_have_four_distinct_phases_and_a_seamless_loop() {
 }
 
 #[test]
+fn ground_shadows_never_brighten_a_material_or_dull_a_light() {
+    let mut f = Frame::new(257, 2);
+    for ink in 0..=u8::MAX {
+        f.set(i32::from(ink) + 1, 0, ink);
+    }
+    shadow(&mut f, 0, 0, 256, 8);
+    let luma = |ink: Ink| {
+        let [r, g, b] = RGB[usize::from(ink)].map(u32::from);
+        2126 * r + 7152 * g + 722 * b
+    };
+    for ink in 0..=u8::MAX {
+        let shade = f.get(i32::from(ink) + 1, 0);
+        if ink == 0 || ink & GLOW != 0 || usize::from(ink) >= RGB.len() {
+            assert_eq!(ink, shade);
+        } else {
+            assert!(luma(shade) <= luma(ink), "ink {ink} brightened to {shade}");
+        }
+    }
+}
+
+#[test]
+fn fragments_fit_the_original_tile_exactly_at_impact() {
+    for size in [4, 8, 16] {
+        let mut f = Frame::new(size, size);
+        for code in CODES.chars() {
+            let Some(sprite) = tile(code, size) else {
+                panic!("missing tile")
+            };
+            f.clear(0);
+            break_block(&mut f, code, 0, size, size, 0.);
+            for y in 0..size {
+                for x in 0..size {
+                    assert_eq!(f.get(x, y), sprite.get(x, y), "{code} at {size}px");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn placement_overshoots_one_pixel_and_chips_use_the_original_ink() {
     let mut f = Frame::new(64, 64);
     for (time, top) in [(0.15, 23), (0.31, 24)] {
@@ -180,4 +220,72 @@ fn placement_overshoots_one_pixel_and_chips_use_the_original_ink() {
     assert_eq!(f.get(6, 9), GOLD_2 | GLOW);
     assert_eq!(f.get(10, 9), LEAF_4);
     assert_eq!(f.get(22, 9), 0);
+}
+
+#[test]
+fn the_current_stays_inside_the_glass_when_scrolled_or_partly_built() {
+    let rows = [" qqq ", "qqPqq", "qPPPq", "qPPPq", "qPPPq"];
+    let mut full = Frame::new(80, 80);
+    let mut crop = Frame::new(30, 26);
+    for shown in [1, 8, 12, 16, 19, usize::MAX] {
+        let look = Look {
+            shown,
+            time: 1.75,
+            ..Look::default()
+        };
+        full.clear(0);
+        crop.clear(0);
+        build(&mut full, &rows, 0, 80, 16, &look);
+        build(&mut crop, &rows, -29, 36, 16, &look);
+        for y in 0..crop.h() {
+            for x in 0..crop.w() {
+                assert_eq!(
+                    crop.get(x, y),
+                    full.get(x + 29, y + 44),
+                    "crop at {x},{y}, shown={shown}"
+                );
+            }
+        }
+        if shown == 8 {
+            assert_eq!(full.get(51, 48), 0);
+        }
+    }
+}
+
+#[test]
+fn distant_gates_keep_their_border_and_a_moving_highlight() {
+    for (rows, width) in [(&["PP", "PP"][..], 8), (&["PPP", "PPP", "PPP"][..], 12)] {
+        let mut f = Frame::new(width + 2, width + 2);
+        let mut highlights = BTreeSet::new();
+        for time in [0., 0.2, 0.4] {
+            f.clear(0);
+            build(
+                &mut f,
+                rows,
+                1,
+                width + 1,
+                4,
+                &Look {
+                    time,
+                    ..Look::default()
+                },
+            );
+            let mut glints = Vec::new();
+            for y in 1..=width {
+                assert_eq!(f.get(0, y), 0);
+                assert_eq!(f.get(width + 1, y), 0);
+                assert_eq!(f.get(y, 0), 0);
+                assert_eq!(f.get(y, width + 1), 0);
+                assert!(f.get(1, y) & GLOW != 0 && f.get(width, y) & GLOW != 0);
+                for x in 2..width {
+                    if f.get(x, y) == SKY_10 | GLOW {
+                        glints.push((x, y));
+                    }
+                }
+            }
+            assert!(colours(&f).contains(&BLUE_11));
+            highlights.insert(glints);
+        }
+        assert_eq!(highlights.len(), 3);
+    }
 }

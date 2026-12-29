@@ -69,6 +69,8 @@ fn draw_bot(f: &mut Frame, v: &View, arena: &Arena, id: usize, bot: Bot) {
     } else if m.won(id) && bot.motion == Motion::Ground {
         y -= (ease::wave(time, 0.52).abs() * 10.) as i32;
         11
+    } else if m.plank.is_some_and(|p| p.actor == id && p.age < 8) {
+        8
     } else if bot.bump > 15 {
         13
     } else if bot.motion == Motion::Air {
@@ -109,12 +111,13 @@ fn draw_bot(f: &mut Frame, v: &View, arena: &Arena, id: usize, bot: Bot) {
         },
     );
     if bot.flag && arena.change.is_none() {
-        let top = x + d * 10;
-        f.line(x + d * 5, y - 4, top, y - 37, PINK_1);
-        f.line(x + d * 6, y - 4, top + 1, y - 37, WOOD_3);
-        grounds::pennant(f, top, y - 36, -d, 1 - team(id), v.clock);
-        f.rect(top - 1, y - 39, 4, 3, GOLD_1 | GLOW);
-        f.rect(top - 1, y - 39, 2, 2, GOLD_3 | GLOW);
+        let top = x + d * 7;
+        let pole = if f.h() < 100 { 30 } else { 37 };
+        f.rect(top, y - pole, 2, pole - 3, PINK_1);
+        f.rect(top + 1, y - pole, 1, pole - 4, WOOD_3);
+        grounds::pennant(f, top, y - pole + 1, -d, 1 - team(id), v.clock);
+        f.rect(top - 1, y - pole - 2, 4, 3, GOLD_1 | GLOW);
+        f.rect(top - 1, y - pole - 2, 2, 2, GOLD_3 | GLOW);
     }
     if bot.bump > 30 {
         let reach = 39 - i32::from(bot.bump);

@@ -12,24 +12,34 @@ impl Actor<'_> {
         let y = top + 2;
         let w = self.who;
         let c = w.shirt;
+        let striding = matches!(self.act, Act::Run | Act::Walk);
         let moving = matches!(self.act, Act::Run | Act::Jump | Act::Fall);
-        for (i, Limb(_, heel)) in p.legs.into_iter().enumerate() {
-            let from = (if i == 0 { 1 } else { -3 }, (y + 3).min(-2));
+        for (i, heel) in p.legs.into_iter().enumerate() {
+            let from = (
+                if striding {
+                    -1
+                } else if i == 0 {
+                    1
+                } else {
+                    -3
+                },
+                (y + 3).min(-2),
+            );
             self.bar(from, heel, w.pants[2 - i]);
             self.rect(heel.0, heel.1, 2, 2, w.pants[1 - i]);
             self.rect(heel.0, heel.1 + 1, 2, 1, MAGENTA_1);
         }
         if moving || w.extra == Extra::Cape {
             let length = if w.extra == Extra::Cape { 6 } else { 3 };
-            self.rect(x - 6, y, 5, 2, c[2]);
-            self.rect(x - 3 - length, y + p.drag, length, 2, c[3]);
+            self.rect(x - 6, y - 1, 5, 2, c[2]);
+            self.rect(x - 3 - length, y - 1 + p.drag, length, 2, c[3]);
             if w.extra == Extra::Cape {
                 self.rect(x - 7, y + 1, 6, 2, c[1]);
                 self.rect(x - 5, y + 3, 4, 1, c[0]);
             }
         }
-        let hand = p.arms[0].1;
-        self.block_arm((x + 3, y), hand, false);
+        let hand = p.arms[0];
+        self.block_arm((if striding { x } else { x + 3 }, y), hand, false);
         self.rect(x - 3, y, 6, 4, c[2]);
         self.rect(x - 3, y, 2, 4, c[1]);
         self.rect(x - 3, y, 6, 1, c[3]);
@@ -41,7 +51,7 @@ impl Actor<'_> {
             self.rect(x - 4, y + 2, 3, 2, WOOD_2);
             self.dot(x - 3, y + 2, GOLD_2);
         }
-        self.block_arm((x - 5, y), p.arms[1].1, true);
+        self.block_arm((if striding { x - 2 } else { x - 5 }, y), p.arms[1], true);
         self.head((p.head.0, p.head.1 + 1), p.drag);
         self.tool(hand);
     }

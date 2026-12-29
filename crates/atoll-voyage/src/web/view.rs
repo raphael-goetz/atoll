@@ -130,6 +130,10 @@ impl View {
         }))
     }
 
+    pub(super) fn visible(&self) -> bool {
+        self.ratio >= 1.0 / 3.0
+    }
+
     pub(super) fn priority(&self) -> u8 {
         if self.pointer.down || self.pointer.tap || !self.commands.is_empty() {
             4
@@ -217,7 +221,9 @@ impl View {
         }
         let artist = self.artist.as_ref().ok_or("artist")?;
         artist.draw(self, tick)?;
-        self.time += tick.dt;
+        if self.visible() {
+            self.time += tick.dt;
+        }
         self.pointer.tap = false;
         self.commands.clear();
         if !self.live {

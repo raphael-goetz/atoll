@@ -1,4 +1,5 @@
 //! The first and last views share their geography and differ in weather and life.
+mod beacon;
 mod boat;
 pub(super) mod camera;
 mod lagoon;
@@ -6,6 +7,8 @@ mod landmarks;
 mod ring;
 mod sky;
 mod surf;
+#[cfg(test)]
+mod tests;
 mod yard;
 
 use super::dawn;
@@ -82,7 +85,8 @@ impl Scene for Harbour {
         {
             let v = self.view(input);
             let (lx, ly) = v.beacon();
-            if (x - lx).abs() < 15 && y > ly - 18 && y < v.gate.1 {
+            let extent = 5 * v.block() / 2;
+            if (x - lx).abs() <= extent && y >= ly - extent && y < v.gate.1 {
                 self.reply = 1.23;
                 out.sound(Sound::Lamp);
             } else if y >= v.horizon {
@@ -144,6 +148,7 @@ impl Scene for Harbour {
             v.h - v.horizon,
             lagoon::Light::Sun,
         );
+        lagoon::glitter(f, &v);
         if v.dawn {
             dawn::distance(f, &v);
             dawn::fleet(f, &v, false);
@@ -152,12 +157,14 @@ impl Scene for Harbour {
         }
         ring::far(f, &v);
         landmarks::arena(f, &v);
-        let answer = if input.calm {
-            0.0
+        let answer = if input.calm || self.reply <= 0. {
+            0.
         } else {
-            wave(self.reply, 0.61).max(0.0)
+            // Two short answers. The first is visible on the tap itself.
+            let elapsed = 1.23 - self.reply;
+            wave(elapsed + 0.1525, 0.61).max(0.) * span(self.reply, 0.05, 0.38)
         };
-        landmarks::lighthouse(f, &v, answer);
+        beacon::draw(f, &v, answer);
         landmarks::workshop(f, &v);
         ring::front(f, &v);
         if !input.calm {
@@ -175,7 +182,7 @@ impl Scene for Harbour {
             let (bx, by) = v.boat();
             boat::draw(f, v.t, bx, by);
             tern(f, &v, input.calm);
-            if !input.calm {
+            if !input.calm && input.side != Side::Middle {
                 surf::draw(f, &v, water);
             }
         }
@@ -200,20 +207,17 @@ impl Scene for Harbour {
 }
 
 fn tern(f: &mut Frame, v: &View, calm: bool) {
-    let flight = if calm {
-        4.6
-    } else {
-        (v.t + 0.6).rem_euclid(23.0)
-    };
+    let flight = if calm { 4.0 } else { v.t.rem_euclid(23.0) };
     let returning = flight > 10.0;
     let p = if returning {
         span(flight, 11.0, 22.0)
     } else {
-        span(flight, 0.0, 8.5)
+        span(flight, 0.0, 7.5)
     };
     let x = mix(-25, v.w + 25, if returning { p } else { 1.0 - p });
-    let base = v.horizon * if v.wide { 23 } else { 30 } / 100;
-    let y = base + ((wave(v.t, 5.9) * 0.08 + wave(v.t, 12.4) * 0.11) * v.horizon as f32) as i32;
+    let air = wave(v.t, 5.9) * 0.035 + wave(v.t, 12.4) * 0.046;
+    let y = ((if v.wide { 0.20 } else { 0.29 } + air) * v.horizon as f32).round() as i32;
+    let y = y.max(if v.wide { 16 } else { 8 });
     let act = if calm || v.t.rem_euclid(3.9) < 2.7 {
         Bird::Glide
     } else {
@@ -231,16 +235,21 @@ fn jump(f: &mut Frame, (x, y): Point, t: f32) {
         return;
     }
     fx::ring(f, x, y, 23, t * 0.76, SKY_10);
+    let direction = if x + 30 >= f.w() { -1 } else { 1 };
     if t < 0.82 {
         let u = t / 0.82;
         let h = (u * (1. - u) * 63.) as i32;
-        f.draw(
+        f.draw_with(
             folk::ANIMAL_FISH.at((4.0 * u) as usize),
-            x + (u * 23.) as i32,
+            x + direction * (u * 23.) as i32,
             y - h,
+            &How {
+                flip: direction < 0,
+                ..How::default()
+            },
         );
     } else {
-        fx::ring(f, x + 23, y, 16, (t - 0.82) * 1.3, SKY_10);
+        fx::ring(f, x + direction * 23, y, 16, (t - 0.82) * 1.3, SKY_10);
     }
 }
 
@@ -257,81 +266,5 @@ fn whale(f: &mut Frame, v: &View) {
         };
         f.draw_with(folk::ANIMAL_WHALE.at(0), x, y + 8 + depth, &how);
         fx::ring(f, x, y, 23, p, VIOLET_17);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use atoll_tide::GLOW;
-
-    #[test]
-    fn both_shores_cover_every_viewport_and_calm_freezes_the_camera() {
-        for dawn in [false, true] {
-            let mut scene = harbour(dawn);
-            for (w, h) in [
-                (110, 80),
-                (130, 110),
-                (200, 150),
-                (400, 190),
-                (170, 230),
-                (195, 422),
-                (480, 270),
-                (640, 460),
-            ] {
-                let mut f = Frame::new(w, h);
-                let mut out = Out::new();
-                let side = if h <= 190 {
-                    Side::Middle
-                } else if dawn || h > w {
-                    Side::Top
-                } else {
-                    Side::Left
-                };
-                scene.resize(w, h, side);
-                let mut still = None;
-                for calm in [false, true] {
-                    for at in [0., 0.5, 1.] {
-                        let input = Input {
-                            time: 4.7 + at * 7.0,
-                            dt: 0.03,
-                            at,
-                            calm,
-                            side,
-                            pointer: Some((w - 2, h - 5)),
-                            tap: true,
-                            ..Input::default()
-                        };
-                        f.clear(0);
-                        scene.step(&input, &mut out);
-                        scene.draw(&mut f, &input);
-                        assert!((0..h).all(|y| f.row(y).iter().all(|ink| ink & !GLOW != 0)));
-                        if calm {
-                            let pixels = (0..h).flat_map(|y| f.row(y).to_vec()).collect::<Vec<_>>();
-                            assert_eq!(still.get_or_insert_with(|| pixels.clone()), &pixels);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_beacon_and_sea_answer_different_taps() {
-        let mut scene = Harbour::default();
-        scene.resize(480, 270, Side::Left);
-        let mut input = Input {
-            time: 4.0,
-            tap: true,
-            ..Input::default()
-        };
-        let mut out = Out::new();
-        input.pointer = Some(scene.view(&input).beacon());
-        scene.step(&input, &mut out);
-        assert!(scene.reply > 0.0 && scene.fish.is_none());
-        input.pointer = Some((220, 230));
-        scene.step(&input, &mut out);
-        assert_eq!(scene.fish, Some(((220, 230), 4.0)));
-        assert_eq!(out.sounds, [Sound::Lamp, Sound::Splash]);
     }
 }

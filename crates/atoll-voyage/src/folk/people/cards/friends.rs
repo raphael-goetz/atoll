@@ -29,18 +29,19 @@ impl Actor<'_> {
         let c = self.who.shirt;
         let h = self.who.hair;
         for side in [-1, 1] {
-            let d: i32 = side * swing;
-            let lift = d.abs() + if tap { 3 } else { 0 };
-            self.boot_to(side, (side * 6 + d, 29 - lift));
+            self.dangle(side, n, tap);
         }
-        let rise = i32::from(wave(t, 3.8) > 0.68);
-        self.cube(-11, -1, 22, 15, [c[1], c[2], c[3]]);
+        let rise = i32::from(wave(t, 3.8) > 0.68) + [0, 3, -1][i];
+        self.cube(-11, -1 - rise, 22, 15 + rise, [c[1], c[2], c[3]]);
         self.rect(-10, 11, 21, 3, c[0]);
         for side in [-1, 1] {
             if tap && ((i == 0 && side < 0) || (i == 2 && side > 0)) {
-                self.arm(side, (side * 19, -8 + swing));
+                self.arm(side, (side * 19, -10 + swing));
             } else {
                 self.arm(side, (side * 15, 12));
+                // Weight goes through the palms onto the same ledge.
+                self.rect(side * 15 - 4, 13, 9, 2, self.who.skin[2]);
+                self.rect(side * 15 - 3, 13, 6, 1, self.who.skin[3]);
             }
         }
         self.y -= rise;
@@ -61,8 +62,8 @@ impl Actor<'_> {
         }
         if tap && i == 1 {
             self.face(true);
-            self.spark(-10, -35, GOLD_2);
-            self.spark(13, -32 + swing, SKY_9);
+            self.spark(-10, -33, GOLD_2);
+            self.spark(13, -31 + swing, SKY_9);
             return;
         }
         let look = self.look.map_or(0, |(x, _)| (x / 18).clamp(-1, 1));
@@ -92,6 +93,26 @@ impl Actor<'_> {
             self.rect(11, -24, 5, 3, h[4]);
             self.rect(12, -5, 4, 5, GOLD_2);
             self.rect(13, -5, 2, 2, GOLD_3);
+        }
+    }
+
+    fn dangle(&mut self, side: i32, n: usize, tap: bool) {
+        let p = self.who.pants;
+        // The approaching heel shows its sole and foreshortens the shin.
+        let beat = if side > 0 { (n + 4) % 8 } else { n };
+        let kick = [0, 2, 5, 7, 5, 3, 1, 0][beat] + i32::from(tap) * 2;
+        let x = side * (7 + kick / 3);
+        let y = 26 - kick;
+        self.band((side * 6, 13), (x, y), 8, p[0], p[2]);
+        self.rect(side * 6 - 4, 13, 8, 2, p[1]);
+        self.rect(x - 4, y - 2, 8, 3, INDIGO_11);
+        self.rect(x - 3, y - 2, 7, 1, INDIGO_14);
+        self.cube(x - 5, y, 10, 6, [MAGENTA_1, WOOD_2, WOOD_4]);
+        self.rect(x - 5, y + 4, 10, 2, STONE_2);
+        if kick >= 4 {
+            self.rect(x - 4, y + 1, 8, 4, WOOD_1);
+            self.rect(x - 3, y + 1, 6, 1, WOOD_3);
+            self.rect(x - 3, y + 3, 6, 1, WOOD_3);
         }
     }
 }

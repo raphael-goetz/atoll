@@ -3,11 +3,13 @@ mod actor;
 mod harbor;
 mod lantern;
 
-use crate::{Input, Out, Scene, Side, Sound};
+use crate::{Input, Out, Scene, Side, Sound, world::sea::Sea};
 use atoll_tide::{
     Frame, Mood,
-    ease::{lerp, smooth, span},
+    ease::{lerp, smooth, span, wave},
 };
+
+const APPROVAL_SECONDS: f32 = 4.7;
 
 /// Create a fresh lighthouse scene.
 pub fn new() -> Box<dyn Scene> {
@@ -17,7 +19,8 @@ pub fn new() -> Box<dyn Scene> {
 #[derive(Default)]
 struct Gallery {
     size: (i32, i32),
-    sea: crate::world::sea::Sea,
+    sea: Sea,
+    waterline: i32,
     // A real page event holds the current line until the next one.
     line: Option<(i32, f32)>,
     reaction: Option<(u8, f32)>,
@@ -30,15 +33,19 @@ struct View {
     story: f32,
     pan: f32,
     width: i32,
-
+    home: i32,
     perch: (i32, i32),
     horizon: i32,
     ring: harbor::Ring,
 }
 
 impl View {
+    fn beam_strength(&self) -> f32 {
+        (1. - self.pan) * (0.72 + 0.28 * wave(self.time - 0.7, 12.7))
+    }
+
     fn return_offset(&self) -> i32 {
-        (self.width - self.perch.0 - 54).clamp(0, 17)
+        (self.width - self.home - 66).clamp(0, 17)
     }
 }
 fn ramp(p: f32, from: f32, to: f32) -> f32 {
@@ -67,16 +74,24 @@ impl Gallery {
             1 => 0.1 + 0.10 * span(age, 0., 1.4),
             2 => 0.22 + 0.10 * span(age, 0., 1.8),
             3 => 0.34 + 0.10 * span(age, 0., 1.75),
-            4 => 0.46 + 0.14 * span(age, 0., 4.7),
+            4 => 0.46 + 0.14 * span(age, 0., APPROVAL_SECONDS),
             _ => 0.6,
         }
     }
 
     fn view(&self, input: &Input<'_>, w: i32, h: i32) -> View {
         let at = if input.calm { 0. } else { input.at };
-        let time = if input.calm { 0. } else { input.time };
+        let time = if input.calm { 4. } else { input.time };
         let story = self.story(input);
-        let pan = ramp(at, 0.70, 0.81);
+        // Move the foreground rail out of the way while the bird circles.
+        // On wide cards the other settlements are already in view.
+        let survey = if self.line.is_some_and(|(n, _)| n < 5) {
+            0.
+        } else {
+            ramp(at, 0.70, 0.81)
+        };
+        let follow = ramp(story, 0.496, 0.521) - ramp(story, 0.556, 0.577);
+        let pan = survey.max(if w < 320 { follow } else { follow * 0.37 });
         let x = if w >= 280 {
             w * 57 / 100
         } else {
@@ -84,13 +99,15 @@ impl Gallery {
         };
         let y = (h * 67 / 100).max(65);
         let perch = (mix(x, w + 64, pan), y);
-        let horizon = mix(y + 3, h * 32 / 100, pan);
+        let close_horizon = (y + 3).min(h - if w >= 320 { 43 } else { 24 });
+        let horizon = mix(close_horizon, h * 32 / 100, pan);
         let ring = harbor::Ring::layout(w, h, pan);
         View {
             time,
             story,
             pan,
             width: w,
+            home: x,
             perch,
             horizon,
             ring,
@@ -100,7 +117,10 @@ impl Gallery {
 
 impl Scene for Gallery {
     fn resize(&mut self, w: i32, h: i32, _side: Side) {
-        self.size = (w, h);
+        if self.size != (w, h) {
+            self.sea = Sea::default();
+            self.size = (w, h);
+        }
     }
 
     fn step(&mut self, input: &Input<'_>, out: &mut Out) {
@@ -108,12 +128,19 @@ impl Scene for Gallery {
             return;
         }
         for &(name, line) in input.said {
-            if name == "talk" && (0..=5).contains(&line) && self.line.map(|(n, _)| n) != Some(line)
-            {
+            let repeat = self.line.is_some_and(|(previous, start)| {
+                line == previous && (line != 4 || input.time - start < APPROVAL_SECONDS)
+            });
+            if name == "talk" && (0..=5).contains(&line) && !repeat {
                 self.line = Some((line, input.time));
             }
         }
         let view = self.view(input, self.size.0, self.size.1);
+        // Ripples are in screen space. A pan must never strand one in the sky.
+        if self.waterline != view.horizon {
+            self.sea = Sea::default();
+            self.waterline = view.horizon;
+        }
         self.sea.step(input.dt);
         let (x, y) = view.perch;
         if input.tap
@@ -129,7 +156,7 @@ impl Scene for Gallery {
             && let Some((px, py)) = input.pointer
             && py > view.horizon
         {
-            self.sea.touch(px, py, 0.65);
+            self.sea.touch(px, py.max(view.horizon + 6), 0.65);
         }
         if let Some(last) = self.previous.replace(view.story) {
             for (mark, cue) in [
@@ -147,9 +174,15 @@ impl Scene for Gallery {
     fn draw(&self, frame: &mut Frame, input: &Input<'_>) {
         let view = self.view(input, frame.w(), frame.h());
         lantern::sky(frame, &view);
-        harbor::draw(frame, &view, &self.sea);
+        if input.calm {
+            harbor::draw(frame, &view, &Sea::default());
+        } else {
+            harbor::draw(frame, &view, &self.sea);
+        }
         if view.pan < 1. {
             lantern::gallery(frame, &view);
+        }
+        if view.pan < 1. || actor::airborne(view.story) {
             actor::draw(frame, &view, self.reaction.filter(|_| !input.calm));
         }
     }
@@ -173,6 +206,7 @@ mod tests {
         let mut out = Out::new();
         for (w, h) in [
             (110, 80),
+            (480, 80),
             (130, 110),
             (200, 150),
             (400, 190),
@@ -185,7 +219,9 @@ mod tests {
             scene.resize(w, h, side);
             let mut frame = Frame::new(w, h);
             for calm in [false, true] {
-                for at in [0., 0.22, 0.36, 0.42, 0.5, 0.545, 0.58, 0.7, 0.84, 0.97, 1.] {
+                for at in [
+                    0., 0.22, 0.36, 0.42, 0.5, 0.545, 0.58, 0.61, 0.64, 0.67, 0.7, 0.75, 0.92, 1.,
+                ] {
                     frame.clear(0);
                     let input = Input {
                         side,
@@ -221,9 +257,86 @@ mod tests {
         input.said = &[("talk", 4)];
         scene.step(&input, &mut out);
         input.time += 2.;
+        scene.step(&input, &mut out);
         assert!(actor::airborne(scene.story(&input)));
         input.time += 3.;
         assert!(scene.story(&input) > actor::IGNITION);
         assert!(!actor::airborne(scene.story(&input)));
+    }
+
+    #[test]
+    fn approval_runs_once_and_can_be_replayed_after_landing() {
+        let mut scene = Gallery::default();
+        scene.resize(200, 150, Side::Middle);
+        let mut out = Out::new();
+        let mut input = Input {
+            at: 0.5,
+            dt: 0.05,
+            said: &[("talk", 4)],
+            ..Input::default()
+        };
+        for i in 0..=100 {
+            input.time = i as f32 * input.dt;
+            scene.step(&input, &mut out);
+            input.said = &[];
+        }
+        assert_eq!(out.sounds, [Sound::Whoosh, Sound::Chime]);
+        input.said = &[("talk", 4)];
+        scene.step(&input, &mut out);
+        assert!(scene.story(&input) < actor::TAKEOFF);
+    }
+
+    #[test]
+    fn calm_freezes_the_plan_even_after_tapping_the_water() {
+        let mut scene = Gallery::default();
+        scene.resize(130, 110, Side::Middle);
+        let mut out = Out::new();
+        let mut input = Input {
+            at: 0.5,
+            pointer: Some((12, 96)),
+            tap: true,
+            ..Input::default()
+        };
+        scene.step(&input, &mut out);
+        input.tap = false;
+        input.dt = 0.05;
+        for _ in 0..5 {
+            scene.step(&input, &mut out);
+        }
+        input.calm = true;
+        input.time = 12.;
+        input.at = 0.92;
+        let mut quiet = Frame::new(130, 110);
+        let mut fresh = Frame::new(130, 110);
+        scene.draw(&mut quiet, &input);
+        Gallery::default().draw(
+            &mut fresh,
+            &Input {
+                calm: true,
+                ..Input::default()
+            },
+        );
+        for y in 0..110 {
+            assert_eq!(fresh.row(y), quiet.row(y));
+        }
+    }
+
+    #[test]
+    fn taps_cycle_through_four_gestures_without_approving() {
+        let mut scene = Gallery::default();
+        scene.resize(200, 150, Side::Middle);
+        let mut out = Out::new();
+        for kind in [0, 1, 2, 3, 0] {
+            let input = Input {
+                at: 0.5,
+                tap: true,
+                pointer: Some((94, 64)),
+                ..Input::default()
+            };
+            scene.step(&input, &mut out);
+            assert_eq!(scene.reaction, Some((kind, 0.)));
+            assert!(scene.story(&input) < 0.46);
+        }
+        assert_eq!(out.sounds, [Sound::Bird; 5]);
     }
 }

@@ -67,6 +67,11 @@ fn stroke(two: bool, u: f32) -> Point {
         (1.0, 0.0, -0.50),
     ];
     let path = if two { TWO } else { ZERO };
+    let u = if two {
+        u.clamp(0.0, 1.0)
+    } else {
+        u.rem_euclid(1.0)
+    };
     let i = path.partition_point(|k| k.0 < u).clamp(1, path.len() - 1);
     let (a, x, y) = path[i - 1];
     let (b, xx, yy) = path[i];
@@ -80,17 +85,26 @@ fn hundreds(view: &View, i: usize) -> Point {
         68..134 => (0.0, i - 68, 66),
         _ => (1.0, i - 134, 66),
     };
-    let lane = if n % 2 == 0 { -1.0 } else { 1.0 };
-    let drift = 0.36 * (view.t * 1.6 + n as f32 * 0.08 + digit).sin();
-    let u = (n as f32 + 0.5 + drift) / count as f32;
-    let width = view.size.x * 0.241;
+    let lane = if n.is_multiple_of(2) { -1.0 } else { 1.0 };
+    // A stroke breathes as the same divers advance and tread water in
+    // succession. Ease off at the two open ends, wrap through both zeros.
+    let rest = (n as f32 + 0.5) / count as f32;
+    let room = if digit < 0.0 {
+        (rest.min(1.0 - rest) * 12.0).min(1.0)
+    } else {
+        1.0
+    };
+    let surge = (view.t * 1.32 + n as f32 * 0.12 + digit * 1.9).sin();
+    let u = rest + 1.26 * room * surge / count as f32;
+    let across = view.size.x * (0.945 + 0.055 * smooth(span(view.at, 0.28, 0.5)));
+    let width = across * 0.241;
     let height = (width * 1.5).min(view.size.y * 0.73);
     let gap = (width * 0.055).clamp(1.65, 3.65);
     let p = stroke(digit < 0.0, u);
     let d = stroke(digit < 0.0, u + 0.011) - stroke(digit < 0.0, u - 0.011);
     let normal = Point::new(-d.y * height, d.x * width);
     let offset = normal * (gap * lane / normal.length().max(0.01));
-    view.center + Point::new(digit * view.size.x * 0.344 + p.x * width, p.y * height) + offset
+    view.center + Point::new(digit * across * 0.344 + p.x * width, p.y * height) + offset
 }
 
 fn single(view: &View, i: usize) -> Point {
@@ -113,8 +127,8 @@ fn single(view: &View, i: usize) -> Point {
             ((n / 5) as f32 * 0.097 - 0.40, 0.35 + (n % 5) as f32 * 0.035)
         }
     };
-    let h = (view.size.y * 0.78).min(view.size.x * 0.82).min(176.0);
-    view.center + Point::new(x * h * 0.78, y * h)
+    let h = (view.size.y * 0.81).min(view.size.x * 0.82).min(176.0);
+    view.center + Point::new(x * h * 0.94, y * h)
 }
 
 // The near side of a folded loop sweeps diagonally up through the light.
@@ -198,18 +212,30 @@ fn spiral(view: &View, i: usize) -> Target {
         (-0.16, 0.86, 0.37),
     ];
     let split = view.compare;
-    let group = if i < 100 { -1.0 } else { 1.0 };
+    let right = i >= COUNT / 2;
     let lane = (i % 3) as f32 - 1.0;
-    let phase = (i as f32 / 100.0 + view.t * 0.042 + group * 0.0025).fract();
-    let (x, y, depth) = follow(&COILS, phase);
-    let width = view.size.x * (1.0 - 0.545 * split);
-    let offset = group * (view.center.x - view.pearl.x);
-    let top = view.center.y - view.size.y * 0.38;
-    let bottom = view.pearl.y - lerp(2.0, view.block as f32 * 2.35 + 4.0, split);
+    let lead = if right { 0.005 + 0.083 * split } else { 0.0 };
+    let phase = (i as f32 / 100.0 + view.t * 0.042 + lead).fract();
+    let (mut x, y, depth) = follow(&COILS, phase);
+    let b = view.block as f32;
+    let spacing = view.furnace.x - view.pearl.x;
+    let width = lerp(view.size.x, (view.size.x * 0.47).min(spacing * 0.92), split);
+    // The second current turns inwards. Rotate through depth instead
+    // of squashing the loop flat halfway through the turn.
+    let center = if right {
+        let turn = split * std::f32::consts::PI;
+        x = x * turn.cos() + (depth - 0.5) * 0.65 * turn.sin();
+        view.pearl.x + split * spacing
+    } else {
+        view.pearl.x
+    };
+    let top = view.center.y - view.size.y * 0.36;
+    let height = if right { 2.0 * b } else { b };
+    let bottom = view.pearl.y - lerp(0.65 * b + 1.0, height + (b * 0.9).min(11.0), split);
     let spread = lane * (2.5 + depth * 3.0) * (view.size.y / 140.0).clamp(0.45, 1.0);
     Target {
         p: Point::new(
-            view.center.x + offset + width * x + spread * 0.8,
+            center + width * x + spread * 0.8,
             lerp(top, bottom, y) + spread,
         ),
         depth,
@@ -229,26 +255,59 @@ pub(super) fn goal(view: &View, i: usize) -> Target {
     let gather = smooth(span(at - stagger - 0.01 * pen, 0.505, 0.546));
     let release = smooth(span(at - stagger - 0.011 * (1.0 - pen), 0.61, 0.649));
     let jitter = Point::new((phase + t * 1.7).cos(), (phase * 1.3 + t * 2.0).sin());
-    let mut aim = if release >= 1.0 {
-        spiral(view, SPIRAL[i])
-    } else {
-        let shape = Target {
-            p: hundreds(view, i),
-            depth: 0.72 + 0.15 * (phase * 1.31).sin(),
-        };
-        let one = Target {
-            p: single(view, STEM[i]),
-            depth: 0.68 + 0.23 * (phase * 1.31).sin(),
-        };
-        let mut digits = shape.mix(one, gather);
-        let turn = gather * (1.0 - gather);
-        digits.p.x += view.size.x * 0.35 * turn * (TAU * pen).sin();
-        digits.p.y -= view.size.y * 0.39 * turn * (TAU * pen).cos();
+    // Only the transition itself needs two paths. In particular a still
+    // number doesn't need either of the two splines for the currents.
+    let number = || Target {
+        p: hundreds(view, i),
+        depth: 0.72 + 0.15 * (phase * 1.31).sin(),
+    };
+    let stem = || Target {
+        p: single(view, STEM[i]),
+        depth: 0.53 + 0.18 * (phase * 1.31).sin(),
+    };
+    let mut aim = if write <= 0.0 {
         current(view, i)
-            .mix(digits, write)
-            .mix(spiral(view, SPIRAL[i]), release)
+    } else if write < 1.0 {
+        current(view, i).mix(number(), write)
+    } else if gather <= 0.0 {
+        number()
+    } else if gather < 1.0 {
+        let mut digits = number().mix(stem(), gather);
+        let turn = gather * (1.0 - gather);
+        let (sin, cos) = (TAU * pen).sin_cos();
+        digits.p.x += view.size.x * 0.35 * turn * sin;
+        digits.p.y -= view.size.y * 0.39 * turn * cos;
+        digits
+    } else if release <= 0.0 {
+        stem()
+    } else if release < 1.0 {
+        stem().mix(spiral(view, SPIRAL[i]), release)
+    } else {
+        spiral(view, SPIRAL[i])
     };
     aim.p = aim.p
         + jitter * (0.85 + 2.0 * (1.0 - write + release)) * (view.size.x / 230.0).clamp(0.45, 1.0);
+    aim.p.y = aim.p.y.min(view.pearl.y - 4.0);
     aim
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_destinations_still_include_every_swimmer() {
+        for slots in [STEM, SPIRAL] {
+            let mut used = [false; COUNT];
+            for slot in slots {
+                assert!(!used[slot]);
+                used[slot] = true;
+            }
+            assert!(used.into_iter().all(|taken| taken));
+        }
+        // Every swimmer stays with their own half during the comparison.
+        for (i, slot) in SPIRAL.into_iter().enumerate() {
+            assert_eq!(i / 100, slot / 100);
+        }
+    }
 }

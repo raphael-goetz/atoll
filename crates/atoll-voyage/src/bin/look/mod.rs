@@ -1,6 +1,7 @@
 //! Command dispatch and image output.
 
 mod args;
+pub(super) mod banner;
 mod blocks;
 mod contact;
 mod convert;
@@ -21,11 +22,14 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const HELP: &str =
     "look SCENE | all | blocks  [--at 0,0.5,1] [--size 480x270,195x422] [--out FILE.png]
+  --size hero,half,small    Page frames at 400x190, 200x150 and 130x110
   --time 3 --film 12 --every 0.12   Start at 3s, then sample 12 frames 0.12s apart
   --side left|right|top|bottom|middle  --words   Outline the space for the heading
   --say game=1,rule=2  --pointer x,y  --tap x,y  --calm   Set scene inputs
   --raw   Actual pixels, no labels    --grey   Inspect brightness only
   --scale 3 --cols 4   Override contact sheet enlargement and column count
+look banner [--out FILE.png] [--time 0] [--film 64 --every 0.1 --raw]
+look social [--out FILE.png] [--size 1280x640 or 1200x630]
 look sheet DIR [--out FILE.png] [--scale 3]   Label the PNG files in a folder
 look ink IN.png OUT.png [--size 96x64] [--key ff00ff] [--crop x,y,w,h] [--trim]
   --box   Average covered area instead of nearest pixels   --keep-dots   Skip cleanup

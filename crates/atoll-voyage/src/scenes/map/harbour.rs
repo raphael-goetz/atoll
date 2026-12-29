@@ -13,12 +13,13 @@ use crate::{
 use atoll_tide::{Frame, GLOW, Rng, ease::wave, ink::*};
 
 const BEACON: &[&str] = &[
-    "     u   ",
-    "     o   ",
-    " L   w   ",
-    "LLLr u L ",
-    " gpolwgL ",
-    "ggggggggg",
+    "     rr    ",
+    "    lool   ",
+    "    _uu_   ",
+    "     ww  L ",
+    " Lrr uu LL ",
+    " Lpo ww  l ",
+    "ggggggggggg",
 ];
 const HAMLET: &[&str] = &["   r   L  ", "  rrr LLL ", " Lpop  l  ", "gggggggggg"];
 
@@ -67,19 +68,26 @@ pub(super) fn night(f: &mut Frame, sea: &Sea, l: &Layout) {
     };
     let moon_x = w - radius * 3;
     sky::moon(f, moon_x, radius * 3, radius);
+    let (bank, offset) = if l.compact || h < 125 {
+        (0, 14)
+    } else if l.wide && h >= 185 {
+        (2, 36)
+    } else {
+        (1, 21)
+    };
     sky::cloud(
         f,
-        w - 12 + (wave(t, 23.) * 4.) as i32,
-        horizon - 6,
-        usize::from(l.wide) + 1,
+        w + offset + (wave(t, 23.) * 4.) as i32,
+        horizon - if bank == 0 { 2 } else { 6 },
+        bank,
         sky::NIGHT,
         false,
     );
     if l.wide {
         sky::cloud(
             f,
-            25 + (wave(t, 18.) * 3.) as i32,
-            horizon - 12,
+            15 + (wave(t, 18.) * 3.) as i32,
+            horizon - 7,
             1,
             sky::NIGHT,
             true,
@@ -88,13 +96,15 @@ pub(super) fn night(f: &mut Frame, sea: &Sea, l: &Layout) {
             time: t,
             ..Look::default()
         };
-        blocks::build(f, BEACON, w / 8 - 20, horizon, 4, &look);
+        blocks::build(f, BEACON, w / 8 - 22, horizon, 4, &look);
         blocks::build(f, HAMLET, moon_x - 20, horizon, 4, &look);
+        blocks::cast(f, BEACON, w / 8 - 22, horizon, 4);
+        blocks::cast(f, HAMLET, moon_x - 20, horizon, 4);
     }
     sea.draw(f, horizon, sky::NIGHT, t);
     if l.wide {
-        sea::shine(f, w / 8 + 2, horizon, 4, 34, GOLD_2, t);
-        sea::shine(f, moon_x - 6, horizon, 4, 38, GOLD_2, t);
+        sea::shine(f, w / 8 + 2, horizon, 3, 32, GOLD_2, t);
+        sea::shine(f, moon_x - 6, horizon, 3, 36, GOLD_2, t);
     } else {
         sea::shine(f, moon_x, horizon, 2, h / 5, WHITE_1, t);
     }

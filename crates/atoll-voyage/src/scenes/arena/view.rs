@@ -8,7 +8,11 @@ use crate::{
 use atoll_tide::{Frame, Rng, ease, ink::*};
 
 use super::{
-    Arena, grounds, players, signage,
+    Arena,
+    bot::Bot,
+    grounds,
+    play::Match,
+    players, signage,
     stage::{Game, WATER},
 };
 
@@ -22,15 +26,13 @@ pub(super) struct View {
 }
 
 impl View {
-    pub(super) fn new(w: i32, h: i32, input: &Input<'_>, game: Game, follow: f32) -> Self {
+    fn new(w: i32, h: i32, input: &Input<'_>, arena: &Arena) -> Self {
+        let follow = arena.follow;
         let travel = (200 - w / 2).clamp(0, 125) as f32;
-        let pan = follow.clamp(-travel, travel).round() as i32;
+        let pan = (follow.abs() - 5.).max(0.).min(travel).round() as i32 * follow.signum() as i32;
         let mut floor = (h * 63 / 100).max(54);
-        if game == Game::Parkour {
-            // Track the leading runner up the stairway in shallow frames.
-            let climb = ease::smooth((pan as f32 + 115.) / 200.);
-            floor += ((156 - h).max(0) as f32 * climb * 0.75) as i32;
-        }
+        // Leave room for the timber beam above the finish bell.
+        floor += ((104 - floor).max(0) as f32 * arena.climb()).round() as i32;
         let water = floor + (h / 5).clamp(18, 43);
         Self {
             mid: w / 2,
@@ -56,20 +58,43 @@ impl View {
 }
 
 impl Arena {
+    /// Blend from the camera height we actually reached, even if a rule
+    /// change interrupts a switch while the course is still in the air.
+    pub(super) fn climb(&self) -> f32 {
+        let goal = if self.play.game == Game::Parkour {
+            ease::smooth((self.follow + 115.) / 200.)
+        } else {
+            0.
+        };
+        self.change.as_ref().map_or(goal, |c| {
+            let t = f32::from(c.age) / f32::from(c.duration);
+            let base = ease::lerp(c.start_climb, goal, ease::smooth(t));
+            // Track the airborne group between the two playable heights.
+            let lift = if c.duration == super::BUILD {
+                0.64
+            } else {
+                0.25
+            };
+            ease::lerp(base, 1., lift * 4. * t * (1. - t))
+        })
+    }
+
     pub(super) fn paint(&self, f: &mut Frame, input: &Input<'_>) {
-        let v = View::new(f.w(), f.h(), input, self.play.game, self.follow);
+        let v = View::new(f.w(), f.h(), input, self);
         self.sky(f, &v);
         grounds::stage(f, &v, self);
-        signage::score(f, &v, self);
         players::draw(f, &v, self);
+        signage::score(f, &v, self);
     }
 
     fn sky(&self, f: &mut Frame, v: &View) {
         f.clear(BLUE_3);
         sky::gradient(f, v.water, sky::NIGHT);
         sky::stars(f, v.water, sky::NIGHT, v.clock);
-        let moon_x = if f.w() < 220 {
-            f.w() - 19
+        let moon_x = if f.w() < 264 && self.play.game == Game::Parkour {
+            f.w() / 5
+        } else if f.w() < 264 {
+            f.w() - (f.w() / 7).max(17)
         } else {
             f.w() * 7 / 10
         } - v.pan / 24;
@@ -86,6 +111,13 @@ impl Arena {
             let x = center + i * stride + drift;
             let size = usize::from(large && i != 0 && i != 1);
             sky::cloud(f, x, bank + 1, size, sky::NIGHT, i % 2 == 0);
+        }
+        let line = v.floor + 7;
+        f.rect(0, line, f.w(), v.water - line, INDIGO_12);
+        for y in line - 3..line + 2 {
+            for x in ((y & 1)..f.w()).step_by(2) {
+                f.set(x, y, if y < line { INDIGO_12 } else { INDIGO_9 });
+            }
         }
         headlands(f, v);
         self.sea.draw(f, v.water, sky::NIGHT, v.clock);
@@ -104,5 +136,52 @@ fn headlands(f: &mut Frame, v: &View) {
             let h = ridge - (dx.abs() * ridge / w) / 4 * 4;
             f.rect(x + dx, v.water - h, 4, h, INDIGO_8);
         }
+    }
+}
+
+impl Match {
+    /// Keep a face and its destination together on a small card. A winner
+    /// takes precedence over a raid, then the closest approach to the hill.
+    pub(super) fn focus(&self, previous: f32) -> f32 {
+        if let Some(id) = self.winner {
+            let x = self.bots[id].x;
+            return if self.game == Game::Capture && x.abs() <= 48. {
+                0.
+            } else {
+                x
+            };
+        }
+        if self.game == Game::Parkour {
+            return self
+                .bots
+                .iter()
+                .filter(|b| b.runs < self.rule && b.live())
+                .map(|b| b.x + 14.)
+                .reduce(f32::max)
+                .unwrap_or(previous);
+        }
+        if let Some(b) = self.bots.iter().find(|b| b.flag) {
+            return b.x + b.face * 8.;
+        }
+        // A small preference for the current side keeps the camera from
+        // hunting between two runners who are racing in from opposite ends.
+        let weight = |b: &Bot| b.x.abs() + 0.18 * (previous - b.x).abs();
+        let nearest = self
+            .bots
+            .iter()
+            .filter(|b| b.live() && b.y >= 0.)
+            .min_by(|a, b| weight(a).total_cmp(&weight(b)));
+        nearest.map_or(previous, |b| {
+            let lead = if b.x.abs() < 33. {
+                0.
+            } else {
+                b.x - b.x.signum() * 19.
+            };
+            if self.game == Game::Ring {
+                lead * 0.78
+            } else {
+                lead
+            }
+        })
     }
 }

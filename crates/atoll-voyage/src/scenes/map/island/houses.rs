@@ -158,8 +158,13 @@ impl House {
                 }
             }
         }
+        if matches!(self.shop, Shop::Inn) {
+            put(g, 0, 19, 5, TIMBER);
+            put(g, 0, 18, 5, FIRE);
+            put(g, 0, 17, 5, BRASS);
+        }
         g.lamp(self.world(-3, 16, -1).map(|v| v as f32 + 0.5), 5.);
-        g.lamp(self.world(0, 16, 4).map(|v| v as f32 + 0.5), 4.5);
+        g.lamp(self.world(0, 16, 5).map(|v| v as f32 + 0.5), 4.5);
         self.furnish(g);
     }
 
@@ -186,25 +191,26 @@ impl House {
         // Stairs against the side wall to the loft.
         for z in 0..=3 {
             for y in 14..=14 + z {
-                put(g, 3, y, 2 - z, if y == 14 + z { PLANK } else { WALNUT });
+                let tread = if z % 2 == 0 { PLANK } else { COPPER };
+                put(g, 3, y, 2 - z, if y == 14 + z { tread } else { WALNUT });
             }
         }
         match self.shop {
             Shop::Inn => {
                 for x in -3..=-2 {
                     for z in 1..=3 {
-                        put(g, x, 14, z, if z == 3 { CHALK } else { VELVET });
+                        put(g, x, 14, z, if z == 3 { CHALK } else { TILE });
                     }
                 }
                 // A brass-bound chest. Leave a dark line beneath the lid
                 // and a second block of clearance for the lock to read.
-                for x in 0..=2 {
-                    for z in -3..=-2 {
+                for x in -1..=2 {
+                    for z in 2..=3 {
                         put(g, x, 14, z, IRON);
-                        put(g, x, 15, z, if x == 1 { COPPER } else { BRASS });
+                        put(g, x, 15, z, if x == -1 || x == 2 { BRASS } else { COPPER });
                     }
                 }
-                put(g, 1, 14, -1, FIRE);
+                put(g, 1, 15, 1, FIRE);
             }
             Shop::Bakery => {
                 for z in -3..=-2 {
