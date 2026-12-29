@@ -8,36 +8,31 @@ project (`.bbmodel`) with its textures inside. Use a test server for cleanup.
 
 ## Make the model and the mob
 
-1. [Upload the project](assets.md#upload-a-model-on-its-own).
-2. Open **Content** → **New** → **More kinds** → **Model**.
-3. Give the model a name and choose your uploaded file in **Model**.
-4. Choose **Create model**.
-5. [Publish the model](publish-content.md#publish-it).
-6. Choose **New** → **Mob**.
-7. Enter `Wolf` in **Name** and choose the published model in **Model**.
-8. Choose **Create mob**.
-9. Set the mob's behaviour using the fields below.
-10. Wait for **Saved** and publish the mob.
+1. Open **Content** → **New** → **Mob** and enter `Wolf`.
+2. Choose a model, or open **Upload a model**. Choose a project from the
+   library or open **Upload a new file** and upload your `.bbmodel`.
+3. Choose **Create mob**. A new model saves with the mob in the same draft.
+4. Set **Damage per hit** to 0 hearts for a harmless test. Under **Behaviour**,
+   choose **Wanders around its home** and set the distance to 2 blocks.
+   The mob tries the first behaviour first.
+5. In **More options**, choose the standing and walking animations and adjust
+   the body size. Open **Target 1** to fit the pink box to the model. The box
+   determines where players can hit the mob. The body determines whether it
+   fits through a gap.
+6. To drop an item, choose **Add a drop**, pick the item and set the chance
+   as a percentage. Leave **Where it appears** empty for manual spawning.
+7. Wait for **Saved** and [publish the changes](publish-content.md#publish-it).
 
-| Field | What to set |
-|---|---|
-| **Stats** | Set **Max health** above zero. **Movement speed** is in blocks per tick. Use 0 for **Attack damage** for a harmless test. |
-| **Body** | Set the width and height the mob takes up in the world. |
-| **Hitboxes** | Cover the parts that players should be able to hit. |
-| **Goals** | Add a **Wander** goal with a positive radius, such as 2, to make the mob walk. |
-| **Animations** | Match the names of the idle and walk clips in the model. |
-| **Drops** | Choose items to leave behind. |
-
-If a check names a missing bone or animation, copy its exact name from
-your model or leave that optional reference out. You can also ask
+If a check names a missing bone or animation, choose one from the model
+or leave it out. You can also ask
 [Tern](tern.md) for a draft using your published model and chosen drop items.
 
 ## Try it in the game
 
 1. Join your test server in Minecraft and accept the resource pack.
-2. In **Content**, open **More actions** → **Model editor**.
-3. Under **Published mob**, choose Wolf. Check the hitboxes in the preview.
-4. Under **Preview in game**, choose **Server**.
+2. In **Content**, open the published Wolf and check its pink targets.
+3. Choose **Spawn it in the game**. The server uses its published version.
+4. Choose **Server**.
 5. Enter **Position (x, y, z)** on solid ground. Try `0.5, 64, 0.5` on
    the original lobby's 9 × 9 platform.
 6. Choose **Spawn Wolf**.
