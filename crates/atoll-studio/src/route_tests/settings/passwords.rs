@@ -80,6 +80,43 @@ async fn an_invited_person_chooses_a_password_before_anything_else_opens() {
 }
 
 #[tokio::test]
+async fn an_invitation_for_one_network_opens_it_and_asks_for_no_id() {
+    let (_tmp, store, owner, server, base, _, network) = team().await;
+    let first = secret();
+    let input = json!({"handle":"lena","display_name":"Lena","password":first});
+    let id = change(&owner, "account.create", input).await;
+    let role = json!({"account_id":id,"role":"viewer","scope":{"network":network}});
+    change(&owner, "role.assign", role).await;
+
+    // Another browser, which never signed in here before.
+    let visitor = Client::new(&base).unwrap().cookie("none");
+    let mut dom = mount(&visitor, &format!("/overview?network={network}"));
+    settle(&mut dom, "the sign-in", |html| {
+        html.contains("id=\"handle\"")
+    })
+    .await;
+    interact(&mut dom, "handle", Some("lena"));
+    interact(&mut dom, "password", Some(&first));
+    submit_form(&mut dom, "sign-in-form");
+    let html = settle(&mut dom, "the choice", |html| {
+        html.contains("Choose your own password")
+    })
+    .await;
+    // Typed a moment ago, so nobody types it twice.
+    assert!(!html.contains("password-old"));
+    let own = secret();
+    interact(&mut dom, "password-new", Some(&own));
+    submit(&mut dom);
+    let html = settle(&mut dom, "the network", |html| {
+        html.contains("studio-account-trigger") && html.contains("lagoon")
+    })
+    .await;
+    assert!(!html.contains("Choose a network") && !html.contains("Enter a network ID"));
+    session(&store, &base, "lena", &own);
+    server.abort();
+}
+
+#[tokio::test]
 async fn after_a_lost_answer_the_new_password_opens_the_page_again() {
     let (_tmp, store, owner, server, base, wire, network) = team().await;
     let (lena, first) = invited(&owner, &store, &base, "lena").await;

@@ -2,7 +2,11 @@
 //! invitation has ended, or because they may come back. The text to hand over
 //! is the one of the invitation.
 use super::super::private;
-use super::{Account, Assignment, invite::Handover, owner, rights, scope_name};
+use super::{
+    Account, Assignment,
+    invite::{Handover, address_for},
+    owner, rights, scope_name,
+};
 use crate::{
     instances::{failure, read},
     workspace::Session,
@@ -260,7 +264,7 @@ pub(super) fn NewPassword(
                     p { role: "status",
                         if back { "{name} can sign in again." } else { "{name} has a new password." }
                     }
-                    Handover { handle: person.handle.clone(), password, copied, until }
+                    Handover { address: address_for(assignments.iter().map(|a| &a.scope)), handle: person.handle.clone(), password, copied, until }
                 } else if password.read().is_empty() {
                     p { role: "alert", "This browser couldn’t make a safe password. Try another browser." }
                 } else {

@@ -169,6 +169,23 @@ fn check(
     Ok(())
 }
 
+/// The address of Studio for somebody whose roles apply here. Without a role
+/// for all networks they can't see the list of them, and Studio would ask for
+/// the ID of a network. So the address names one of theirs.
+pub(super) fn address_for<'a>(scopes: impl Iterator<Item = &'a Option<Scope>> + Clone) -> String {
+    let address = private::address();
+    let network = scopes.clone().find_map(|scope| match scope {
+        Some(Scope::Network(id)) => Some(*id),
+        _ => None,
+    });
+    match network {
+        Some(id) if scopes.clone().all(Option::is_some) => {
+            format!("{address}{}", crate::Route::overview(Some(id)))
+        }
+        _ => address,
+    }
+}
+
 fn invitation(address: &str, handle: &str, password: &str, until: &str) -> Zeroizing<String> {
     let mut text = Zeroizing::new(String::with_capacity(
         address.len() + handle.len() + password.len() + until.len() + 160,
@@ -601,7 +618,7 @@ pub(super) fn Invite(
                         Stage::Done => rsx! { p { role:"status", "{person.name} is on the team." } },
                         _ => rsx! {},
                     }
-                    Handover { handle:person.handle.clone(), password, copied, until }
+                    Handover { address:address_for(std::iter::once(&person.scope)), handle:person.handle.clone(), password, copied, until }
                 }
             } }
         }
@@ -729,20 +746,22 @@ fn Cards(
 /// The only place that shows the password.
 #[component]
 pub(super) fn Handover(
+    /// From `address_for`.
+    address: String,
     handle: String,
     password: Signal<Zeroizing<String>>,
     mut copied: Signal<Option<bool>>,
     until: Signal<Timestamp>,
 ) -> Element {
-    let address = private::address();
     let text = invitation(&address, &handle, &password.read(), &handed::day(until()));
+    let only_here = private::only_here(&address);
     rsx! {
         // Page translation may send the text to a service.
         pre { id:"invitation", class:"settings-credential", "translate":"no", {text.as_str()} }
         Button { id:"invite-copy", label:"Copy the invitation",
             variant:if copied()==Some(true) {ButtonVariant::Secondary} else {ButtonVariant::Game},
             on_press:move |_| {
-                let text = invitation(&private::address(), &handle, &password.peek(), &handed::day(*until.peek()));
+                let text = invitation(&address, &handle, &password.peek(), &handed::day(*until.peek()));
                 spawn(async move { copied.set(Some(private::copy(text).await)); });
             } }
         p { role:"status",
@@ -750,7 +769,7 @@ pub(super) fn Handover(
             else if copied()==Some(false) { "This browser didn’t allow copying. Select the text and copy it yourself. " }
             "The password is shown only now, so send it privately."
         }
-        if private::only_here(&address) { p { "This address works only on the computer that runs Atoll, or through a tunnel to it." } }
+        if only_here { p { "This address works only on the computer that runs Atoll, or through a tunnel to it." } }
     }
 }
 
@@ -793,6 +812,21 @@ mod tests {
             assert!(found == field && text.contains(word), "{text}");
         }
         assert!(check("Lena", "mika", Some("long enough for it"), &taken).is_ok());
+    }
+
+    #[test]
+    fn the_address_names_the_network_of_somebody_who_cannot_choose_one() {
+        let network = atoll_types::NetworkId::generate();
+        let (here, everywhere) = (Some(Scope::Network(network)), None);
+        let content = Some(Scope::Namespace("base".into()));
+        let address = |scopes: &[&Option<Scope>]| address_for(scopes.iter().copied());
+        let plain = private::address();
+        let place = format!("{plain}/overview?network={network}");
+        assert_eq!(address(&[&here]), place);
+        assert_eq!(address(&[&content, &here]), address(&[&here]));
+        assert_eq!(address(&[&here, &everywhere]), plain);
+        assert_eq!(address(&[]), plain);
+        assert!(private::only_here(&address(&[&here])));
     }
 
     #[test]

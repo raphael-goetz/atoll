@@ -145,7 +145,12 @@ async fn an_invitation_creates_the_sign_in_with_its_role_and_shows_the_password_
     })
     .await;
     let (text, password) = copied();
-    assert!(text.contains("Studio: http") && text.contains("Sign-in name: lena.weiss"));
+    // The role is for one network, so the address opens that one.
+    let place = format!("/overview?network={network}\nSign-in name: lena.weiss");
+    assert!(
+        text.contains("Studio: http") && text.contains(&place),
+        "{place}"
+    );
     assert!(html.contains(&password));
     assert!(
         text.contains(
