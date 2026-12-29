@@ -158,6 +158,7 @@ struct Renderer {
     ctx: CanvasRenderingContext2d,
     surface: Surface,
     live: Option<Live>,
+    island: Option<Live>,
     cut: Option<Cut>,
     figure_screen: Option<Screen>,
     react: f32,
@@ -172,6 +173,7 @@ impl Renderer {
             ctx,
             surface,
             live: None,
+            island: None,
             cut: None,
             figure_screen: None,
             react: 0.0,
@@ -182,7 +184,8 @@ impl Renderer {
         if self.live.as_ref().is_some_and(|live| live.index == index) {
             return Ok(());
         }
-        if let Some(old) = self.live.take()
+        let previous = self.live.take();
+        if let Some(old) = &previous
             && !job.paused
         {
             let count = self.surface.pixels.len();
@@ -195,6 +198,21 @@ impl Renderer {
             cut.reverse = index < old.index;
             cut.start = job.now;
             cut.snapshot.copy_from_slice(&self.surface.pixels);
+        }
+        // A return to Maps should be as quick as a first visit. Retain the
+        // stage's meshed model, including its orbit, without ticking it.
+        if previous
+            .as_ref()
+            .is_some_and(|old| SCENES[old.index] == "map")
+        {
+            self.island = previous;
+        }
+        if SCENES[index] == "map"
+            && let Some(mut map) = self.island.take()
+        {
+            map.scene.resize(job.grid.w, job.grid.h, job.side);
+            self.live = Some(map);
+            return Ok(());
         }
         let mut scene = super::preload::take(SCENES[index]).ok_or("unknown scene")?;
         scene.resize(job.grid.w, job.grid.h, job.side);
