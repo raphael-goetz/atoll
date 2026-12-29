@@ -12,6 +12,7 @@ use flate2::{Compression, GzBuilder};
 const BLOCK: usize = 512;
 
 /// One archive member. Directories carry no data.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Entry<'a> {
     pub(crate) path: String,
     pub(crate) data: Option<&'a [u8]>,
@@ -104,9 +105,8 @@ fn octal(field: &mut [u8], value: u64) -> Result<()> {
     Ok(())
 }
 
-/// Parse the member names, sizes and modes of a tar stream. Used by tests and
-/// by the archive check after writing.
-pub(crate) fn list(tar: &[u8]) -> Result<Vec<(String, u64, u32)>> {
+/// Read back our ustar format, borrowing payloads from the decompressed archive.
+pub(crate) fn list(tar: &[u8]) -> Result<Vec<Entry<'_>>> {
     let mut members = Vec::new();
     let mut offset = 0;
     while offset + BLOCK <= tar.len() {
@@ -134,12 +134,33 @@ pub(crate) fn list(tar: &[u8]) -> Result<Vec<(String, u64, u32)>> {
         } else {
             format!("{prefix}/{name}")
         };
-        let size = number(124..136)?;
-        let mode = u32::try_from(number(100..108)?)?;
-        members.push((path, size, mode));
-        let data = usize::try_from(size)?.div_ceil(BLOCK) * BLOCK;
-        offset += BLOCK + data;
+        let size = usize::try_from(number(124..136)?)?;
+        let mode = number(100..108)?;
+        offset += BLOCK;
+        let payload = tar[offset..].get(..size).context("truncated tar member")?;
+        let member = match block[156] {
+            b'5' if size == 0 && mode == 0o755 => Entry {
+                path: path
+                    .strip_suffix('/')
+                    .context("invalid directory name")?
+                    .to_owned(),
+                executable: false,
+                data: None,
+            },
+            b'0' if matches!(mode, 0o644 | 0o755) => Entry {
+                path,
+                executable: mode == 0o755,
+                data: Some(payload),
+            },
+            _ => bail!("invalid tar member type or mode for {path}"),
+        };
+        members.push(member);
+        offset += size.next_multiple_of(BLOCK);
     }
+    ensure!(
+        tar.get(offset..) == Some(&[0; 2 * BLOCK][..]),
+        "invalid tar ending"
+    );
     Ok(members)
 }
 
@@ -179,15 +200,9 @@ mod tests {
         let mut tar = Vec::new();
         flate2::read::GzDecoder::new(first.as_slice()).read_to_end(&mut tar)?;
         assert_eq!(tar.len() % BLOCK, 0);
-        let members = list(&tar)?;
-        assert_eq!(
-            members,
-            vec![
-                ("top/".to_owned(), 0, 0o755),
-                ("top/atoll".to_owned(), 4, 0o755),
-                (long, 700, 0o644),
-            ]
-        );
+        assert_eq!(list(&tar)?, entries);
+        tar.truncate(tar.len() - BLOCK);
+        assert!(list(&tar).is_err());
         Ok(())
     }
 
