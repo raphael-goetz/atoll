@@ -826,9 +826,28 @@ impl EntityBase for ItemEntity {
                 .item_stack
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if stack.is_empty() || !(player.is_creative() || player.inventory.can_hold_any(&stack))
-            {
+            if stack.is_empty() {
                 return;
+            }
+            if !player.is_creative() && !player.inventory.can_hold_any(&stack) {
+                let Some(server) = player.world().server.upgrade() else {
+                    return;
+                };
+                let Some(hook) = server.item_hook.get() else {
+                    return;
+                };
+                // A retired host stack may now match a current stack. Probe
+                // a copy so cancellation leaves the ground item untouched.
+                if !hook.reserved(&stack) {
+                    return;
+                }
+                let mut candidate = stack.clone();
+                if !hook.refresh_owned(player, &mut candidate)
+                    || !hook.allow_move(&candidate)
+                    || !player.inventory.can_hold_any(&candidate)
+                {
+                    return;
+                }
             }
             (stack.item.registry_key.to_string(), stack.item_count)
         };

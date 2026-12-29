@@ -151,6 +151,54 @@ pub(crate) async fn until(
     Err(format!("{label}: {seen:?}").into())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn old_ground_stack_merges_without_an_empty_slot() -> Result {
+    use pumpkin_core::entity::{Entity, EntityBase, item::ItemEntity};
+    use pumpkin_data::entity::EntityType;
+    let dir = tempfile::tempdir()?;
+    let engine = Engine::start(EngineConfig {
+        data_dir: dir.path().into(),
+        online_mode: false,
+        port: 0,
+        ..Default::default()
+    })
+    .await?;
+    engine.install_items(registry()?, "en").await?;
+    let current = engine.items.current().ok_or("missing")?.stack(id(), 1)?;
+    let old = super::fallback(
+        &current,
+        super::ItemIdentity {
+            id: id(),
+            schema_version: 1,
+        },
+    );
+    let world = Arc::clone(&engine.server.worlds.load()[0]);
+    let at = Vector3::new(0.5, 80., 0.5);
+    let bot = engine
+        .server
+        .spawn_simulated_player(&world, "Picker", at, GameMode::Survival)
+        .await?;
+    let p = bot.player();
+    for i in 1..36 {
+        p.inventory.set_slot(i, ItemStack::new(64, &Item::DIRT));
+    }
+    p.inventory.set_slot(0, current);
+    assert!(!p.inventory.can_hold_any(&old));
+    let drop = ItemEntity::new(Entity::new(world, at, &EntityType::ITEM), old);
+    drop.set_pickup_delay(0);
+    drop.on_player_collision(p);
+    assert_eq!(p.inventory.get_slot(0).item_count, 2);
+    assert!(
+        drop.get_item_stack()
+            .lock()
+            .map_err(|_| "stack")?
+            .is_empty()
+    );
+    bot.disconnect().await?;
+    engine.shutdown().await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn containers_move_custom_stacks_and_dispensers_refuse_their_behavior() -> Result {
     let dir = tempfile::tempdir()?;
