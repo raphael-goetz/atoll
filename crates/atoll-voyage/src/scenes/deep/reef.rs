@@ -166,23 +166,6 @@ fn corners(frame: &mut Frame, v: &View) {
     }
 }
 
-fn bubble(frame: &mut Frame, x: i32, y: i32, r: i32, warm: bool) {
-    let (dark, rim, glint) = if warm {
-        (PINK_5, RED_8, WOOD_8)
-    } else {
-        (BLUE_15, SKY_8, SKY_10)
-    };
-    if r == 0 {
-        frame.set(x, y, glint);
-        return;
-    }
-    frame.rect(x - r, y - r, 2 * r + 1, 1, rim);
-    frame.rect(x - r, y - r, 1, 2 * r, rim);
-    frame.rect(x - r, y + r, 2 * r + 1, 1, dark);
-    frame.rect(x + r, y - r, 1, 2 * r, dark);
-    frame.rect(x - r, y - r, r, 1, glint | GLOW);
-}
-
 fn fish(frame: &mut Frame, v: &View) {
     let bed = v.pearl.y as i32;
     let b = v.block;
@@ -221,59 +204,4 @@ pub(super) fn background(frame: &mut Frame, v: &View) {
     }
     turtle(frame, v);
     corners(frame, v);
-}
-
-fn exhaust(frame: &mut Frame, v: &View, warm: bool) {
-    // The effort comparison is 5:12, with 100 swimmers on either side.
-    // Keep bubble sizes, lifetimes and lamp falloff identical.
-    let b = v.block;
-    let (x, y) = if warm { v.furnace } else { v.pearl }.pixel();
-    let (sprite, height, count, strength) = if warm {
-        (
-            if b == 16 { &FURNACE } else { &FURNACE_SMALL },
-            2 * b,
-            12,
-            192.0,
-        )
-    } else {
-        (if b == 16 { &PEARL } else { &PEARL_SMALL }, b, 5, 80.0)
-    };
-    frame.rect(x - sprite.w() / 2, y, sprite.w() + 2, 2, PINK_9);
-    frame.draw(sprite, x, y - 1);
-    let glow = 0.92 + 0.08 * wave(v.t, 2.3);
-    frame.lamp(x, y - height / 2, b + 6, (strength * glow) as u8);
-    let mut rng = Rng::new(49);
-    for i in 0..count {
-        let age = (v.t * 0.36 + i as f32 / count as f32).fract();
-        let phase = v.t + rng.unit() * 10.0;
-        let vent = if warm {
-            if i % 2 == 0 { -b / 2 } else { b / 2 }
-        } else {
-            0
-        };
-        let u = x + vent + rng.range(-3, 4) + (wave(phase, 2.9) * age * 5.0) as i32;
-        let r = if age > 0.87 {
-            0
-        } else {
-            rng.range(0, b / 8 + 1)
-        };
-        bubble(
-            frame,
-            u,
-            y - height - (age * b as f32 * 2.1) as i32,
-            r,
-            warm,
-        );
-    }
-}
-
-pub(super) fn machines(frame: &mut Frame, v: &View, pulse: f32) {
-    if v.compare > 0.0 {
-        exhaust(frame, v, true);
-    }
-    exhaust(frame, v, false);
-    let (x, y) = v.pearl.pixel();
-    if pulse < 0.7 {
-        frame.lamp(x, y - v.block, 32, (245.0 * (1.0 - pulse / 0.7)) as u8);
-    }
 }

@@ -2,6 +2,7 @@
 
 mod course;
 mod light;
+mod machines;
 mod reef;
 mod school;
 mod swimmers;
@@ -9,7 +10,7 @@ mod swimmers;
 use crate::{Input, Out, Scene, Side, Sound};
 use atoll_tide::{
     Frame, Mood,
-    ease::{lerp, smooth, span},
+    ease::{smooth, span},
 };
 use light::Pulse;
 use school::{Point, School};
@@ -93,7 +94,7 @@ impl Scene for Deep {
     fn draw(&self, frame: &mut Frame, input: &Input<'_>) {
         let view = self.progress.view(self.size, input);
         reef::background(frame, &view);
-        reef::machines(frame, &view, self.pulse.age);
+        machines::draw(frame, &view, self.pulse.age);
         light::connect(frame, &view, &self.school, &self.pulse);
         swimmers::draw(frame, &view, &self.school, &self.pulse);
     }
@@ -143,9 +144,15 @@ impl View {
         let sh = (bottom - top).max(38.0);
         let sw = (w * if width >= 300 { 0.83 } else { 0.9 }).min(sh * 3.0);
         let center = Point::new(cx, (top + bottom) * 0.5 - compare * b * 0.37);
-        let half_gap = (w * 0.22 / b).round() * b;
+        let half_gap = (w * 0.215 / b).floor().max(2.0) * b;
         let pearl = Point::new(cx - compare * half_gap, bed);
-        let furnace = Point::new(lerp(w + 2.0 * b, cx + half_gap + b * 0.5, compare), bed);
+        // Both are fixed on the sand grid. As the view shifts right the
+        // furnace lifts clear of the sand behind its first bubbles.
+        let rise = smooth(span(compare, 0.35, 0.95));
+        let furnace = Point::new(
+            pearl.x + 2.0 * half_gap + b * 0.5,
+            bed + (1.0 - rise) * b * 2.0,
+        );
         Self {
             w,
             h,
