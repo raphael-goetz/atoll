@@ -403,6 +403,9 @@ the SDK tries other assignments for up to 16 incoming players and 16 teams.
 Above either limit it can report overflow even when a different arrangement
 would fit everyone. An unsuccessful search keeps the first pass's assignments.
 
+Keep team totals within the `i32` range at every addition. `Objective::team_total`
+clamps each sum, so large scores can cause a false tie or distort later penalties.
+
 ## Hot reload
 
 `GameHost::activate` with a new build of the same game takes effect at the
