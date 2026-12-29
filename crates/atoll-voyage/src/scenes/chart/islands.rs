@@ -1,7 +1,10 @@
 //! Landmarks and their miniature inhabitants.
 
 use super::{Map, Point};
-use crate::art::chart::*;
+use crate::{
+    art::chart::*,
+    folk::{self, Act, Person},
+};
 use atoll_tide::{
     Frame, GLOW, How, Ink, Sprite,
     ease::{out_back, smooth, wave},
@@ -82,6 +85,9 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, focus: &[f32; 9]) {
             }
             1 => {
                 for (dx, color) in [(-22, RED_7), (22, SKY_8)] {
+                    if dx < 0 && !map.small {
+                        continue;
+                    }
                     let (u, v) = local(dx, -22);
                     f.rect(u, v - 5, 1, 6, WOOD_1);
                     flag(f, (u, v - 5), color, t + dx as f32 * 0.13, map.small);
@@ -89,14 +95,28 @@ pub(super) fn draw(f: &mut Frame, map: Map, t: f32, focus: &[f32; 9]) {
                 if map.mini {
                     continue;
                 }
-                let stride = (wave(t, 5.2) * 6.0) as i32;
-                person(f, local(stride - 6, 3), RED_7, t, 1);
-                person(f, local(stride + 6, 3), BLUE_18, t + 0.3, -1);
-                let (bx, by) = local(stride + (wave(t, 1.9) * 3.0) as i32, 3);
-                f.disc(
-                    bx,
-                    by - (wave(t, 0.95).abs() * 4.0) as i32,
-                    1,
+                let stride = (wave(t, 4.7) * 4.0) as i32;
+                for dir in [-1, 1] {
+                    let visitor = Person::team(u32::from(dir > 0), dir < 0);
+                    let (px, py) = local(stride + dir * 10, 4);
+                    f.rect(px - 3, py, 6, 1, LEAF_3);
+                    folk::person_small(
+                        f,
+                        &visitor,
+                        Act::Run,
+                        t + dir as f32 * 0.29,
+                        px,
+                        py,
+                        dir > 0,
+                    );
+                }
+                let p = ((t / 0.92).rem_euclid(2.0) - 1.0).abs();
+                let (bx, by) = local(stride + (12.0 * p).round() as i32 - 6, 3);
+                f.rect(
+                    bx - 1,
+                    by - 2 - (19.0 * p * (1.0 - p)).round() as i32,
+                    2,
+                    2,
                     GOLD_3 | GLOW,
                 );
             }
@@ -236,17 +256,6 @@ pub(super) fn smoke(f: &mut Frame, (x, y): Point, t: f32) {
             );
         }
     }
-}
-
-fn person(f: &mut Frame, (x, y): Point, color: Ink, t: f32, dir: i32) {
-    let hop = i32::from(wave(t, 0.52) > 0.44);
-    f.rect(x - 2, y, 5, 1, VIOLET_6);
-    let y = y - hop;
-    f.rect(x - 1, y - 2, 3, 2, color);
-    f.rect(x - 1, y - 5, 3, 3, WOOD_6);
-    f.rect(x - 2, y - 6, 4, 2, PINK_1);
-    f.set(x + dir, y - 4, BLUE_1);
-    f.set(x + dir * 2, y - 2 - hop, WOOD_8);
 }
 
 /// A pictogram on the cloth identifies each landmark without a text label.
