@@ -1,7 +1,7 @@
 //! The actors share the same ground line. Only the visitor's paper is
 //! projected, in whole quarter turns with a one-pixel enamel edge.
 
-use super::{Layout, Picture, Workshop, editor::PAINT, item, people::Person};
+use super::{Layout, Picture, Workshop, item, people::Person};
 use atoll_tide::{
     Frame, GLOW,
     ease::{smooth, span, wave},
@@ -91,11 +91,7 @@ fn artist(f: &mut Frame, scene: &Workshop, t: f32, pause: f32) {
     f.rect(px, py, n + 1, 7 * n, RED_1);
     f.rect(px, py, n, 6 * n, ORANGE_2);
     f.rect(px - 1, py, 2 * n, 2 * n, GOLD_1);
-    let colour = if scene.edit.tip.is_some() {
-        TEAL_3
-    } else {
-        PAINT[scene.edit.colour]
-    };
+    let colour = scene.edit.brush_ink();
     f.rect(
         px - 1,
         py - 2 * n,
@@ -120,7 +116,7 @@ fn artist(f: &mut Frame, scene: &Workshop, t: f32, pause: f32) {
                     v - d,
                     1 + d,
                     1 + d,
-                    if i < 2 { WHITE_2 | GLOW } else { TEAL_3 | GLOW },
+                    if i < 2 { WHITE_2 | GLOW } else { colour | GLOW },
                 );
             }
         }

@@ -225,26 +225,27 @@ impl Editor {
     }
 
     fn demonstrate(&mut self, t: f32) {
-        let sword = Picture::item(0);
-        let mut dots = (t * 10.) as usize;
-        self.paper = Picture::EMPTY;
-        self.tip = None;
-        for y in (0..16).rev() {
-            for x in 0..16 {
-                let ink = sword.get(x, y);
-                if ink == 0 {
-                    continue;
-                }
-                if y < 6 && x > 5 {
-                    if dots == 0 {
-                        self.tip = Some((x, y));
-                        return;
-                    }
-                    dots -= 1;
-                }
-                self.paper.0[(16 * y + x) as usize] = ink;
-            }
+        // Trace the upper contour, work back along the blue edge and lay
+        // down the white highlight last. The ink itself lives in the sample.
+        #[rustfmt::skip]
+        const BLADE: &[Cell] = &[
+            (8,5), (9,4), (10,3), (11,2), (12,1), (13,1), (14,0),
+            (15,0), (15,1), (15,2), (15,3), (14,4), (13,5), (12,5),
+            (11,5), (12,4), (13,4), (14,3), (13,3), (14,2), (14,1),
+            (13,2), (12,2), (12,3), (11,3), (11,4), (10,4), (10,5), (9,5),
+        ];
+        let count = ((t * 10.) as usize).min(BLADE.len());
+        let unfinished = &BLADE[count..];
+        self.paper = Picture::item(0);
+        self.tip = unfinished.first().copied();
+        for &(x, y) in unfinished {
+            self.paper.0[(16 * y + x) as usize] = 0;
         }
+    }
+
+    pub(super) fn brush_ink(&self) -> Ink {
+        self.tip
+            .map_or(PAINT[self.colour], |(x, y)| Picture::item(0).get(x, y))
     }
 
     pub(super) fn step(&mut self, layout: Layout, input: &Input<'_>, out: &mut Out) {
