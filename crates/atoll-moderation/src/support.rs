@@ -250,7 +250,7 @@ pub struct Ticket {
     pub id: TicketId,
     /// Whose conversation this is.
     pub player: PlayerRef,
-    /// Increases when the state or the owner changes. Supply it with a change.
+    /// Increases on each message, reply, state change or reassignment. Supply it with a change.
     pub revision: u64,
     /// Where it stands.
     pub state: State,
@@ -727,12 +727,18 @@ fn advance(
         to => to,
     };
     ticket.updated_at = now;
-    if (from, ticket.assignee) == (to, assignee) {
+    let changed = (from, ticket.assignee) != (to, assignee);
+    if changed || matches!(action, Action::Message | Action::Reply) {
+        ticket.revision = ticket
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Conversation revision exhausted"))?;
+    }
+    if !changed {
         return Ok(());
     }
     ticket.state = to;
     ticket.assignee = assignee;
-    ticket.revision += 1;
     if to.ended() {
         ticket.ended_at = ticket.ended_at.or(Some(now));
     } else if from.ended() {

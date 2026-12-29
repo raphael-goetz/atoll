@@ -274,6 +274,28 @@ fn every_transition_is_in_the_table_and_an_illegal_one_changes_nothing() {
 }
 
 #[test]
+fn another_waiting_message_invalidates_resolution() {
+    let net = Net::new();
+    let owner = staff();
+    let id = net.send(key(), "Question", 0).unwrap().ticket;
+    net.step(id, owner, Step::Claim, 1).unwrap();
+    net.send(key(), "Detail", 3).unwrap();
+    let before = net.ticket(id);
+    let rev = before.revision;
+    let update = key();
+    net.send(update, "Update", 6).unwrap();
+    net.send(update, "Update", 6).unwrap();
+    let after = net.ticket(id);
+    assert_eq!(after.revision, rev + 1);
+    assert_eq!(after.history, before.history);
+    assert_eq!(
+        code(net.step_at(id, rev, owner, Step::Resolve, 7)),
+        ErrorCode::Conflict
+    );
+    assert_eq!(net.ticket(id).state, State::WaitingStaff);
+}
+
+#[test]
 fn one_of_two_claims_wins_and_the_other_learns_who() {
     let net = Net::new();
     let id = net.send(key(), "Help", 0).unwrap().ticket;
