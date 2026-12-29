@@ -84,7 +84,9 @@ CMS can change them without a new build.
   in match ticks; checkpoint zones count in order; dropping below the fall
   height returns the player to the last checkpoint; the finish ends the run.
   At most 21 players run at once; more wait for a free place. The round result
-  ranks players by their best time. Each new best is recorded when the run
+  ranks players by their best time. A player who returns under the same name
+  in the same round keeps completed runs and starts any interrupted run over.
+  Each new best is recorded when the run
   finishes, as the statistic `best_ticks`, which `game.results.best` reads across rounds and
   restarts. Both games are played by bots on a managed arena in
   `crates/atoll-server/tests/managed_games.rs` (scenarios `ring` and
@@ -92,6 +94,8 @@ CMS can change them without a new build.
 - `examples/skirmish.rs`: two balanced teams with kits, a warm-up timer, hits
   under a cooldown, a team target or a time limit, statistics and a committed
   result. `crates/atoll-game-host/tests/stdlib.rs` plays it through the host.
+  If a round ends during warm-up, its pending timer can start the next
+  fight early in the same match.
 - `examples/test_game.rs` and `examples/test_game_next.rs`: the host's raw
   fixtures (`RawGame`, `export_raw_game!`). They share
   `examples/fixture/game.rs` and differ only in their build marker, so hot
