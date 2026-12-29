@@ -32,11 +32,19 @@ pub struct PageTab {
     pub waiting: u32,
 }
 
+/// A real link that asks the workspace before leaving an editor.
 #[component]
-fn PageLink(href: String, #[props(default)] current: bool, children: Element) -> Element {
+pub fn PageLink(
+    href: String,
+    #[props(default)] current: bool,
+    #[props(default = "ui-page-link".into())] class: String,
+    title: Option<String>,
+    children: Element,
+) -> Element {
     let navigate = try_consume_context::<ShellNavigation>();
     rsx! {
-        a { class: "ui-page-link", href: href.clone(), aria_current: current.then_some("page"),
+        a { class, href: href.clone(), aria_current: current.then_some("page"),
+            aria_label: title.clone(), title,
             onclick: move |event| { follow(event, &href, navigate); },
             {children}
         }

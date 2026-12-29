@@ -1122,6 +1122,22 @@ async fn a_new_name_needs_no_visit_to_the_rules() {
 }
 
 #[tokio::test]
+async fn the_map_link_respects_edits_kept_across_game_tabs() {
+    let stage = Stage::open().await;
+    let mut dom = stage.page(&stage.session, "rules");
+    reach(&mut dom, "the rules", |html| ready(html, RUNS)).await;
+    interact(&mut dom, RUNS, Some("3"));
+    let overview = Route::game_tab(stage.network, KEY, "overview").to_string();
+    press(&mut dom, &overview);
+    reach(&mut dom, "the map", |html| {
+        html.contains("games-map-link") && html.contains("You have unsaved rules")
+    })
+    .await;
+    press(&mut dom, "Open map");
+    assert!(dioxus::ssr::render(&dom).contains("Leave without saving?"));
+}
+
+#[tokio::test]
 async fn cancelling_sign_out_keeps_unsaved_rules() {
     let stage = Stage::open().await;
     let mut dom = stage.page(&stage.session, "rules");
