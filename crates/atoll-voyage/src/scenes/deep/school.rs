@@ -118,7 +118,10 @@ impl School {
 
     pub(super) fn step(&mut self, view: &View, input: &Input<'_>) {
         let dt = input.dt.clamp(0.0, 0.05);
-        let reset = input.calm || self.last.is_none_or(|last| (view.at - last).abs() > 0.14);
+        let reset = input.calm
+            || self.last.is_none_or(|last| {
+                (view.at - last).abs() > 0.14 || (last < 0.18 && (0.18..=0.50).contains(&view.at))
+            });
         self.last = Some(view.at);
         let forces = if reset {
             [Point::default(); COUNT]

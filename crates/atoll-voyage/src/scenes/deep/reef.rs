@@ -49,7 +49,20 @@ fn water(frame: &mut Frame, v: &View) {
         if source >= LAYER_SUN.h() {
             break;
         }
-        band(frame.row(y), &LAYER_SUN, sun + drift.round() as i32, source);
+        let row = frame.row(y);
+        band(row, &LAYER_SUN, sun + drift.round() as i32, source);
+        // Keep the sunlit ceiling bright and grade the broad lower steps
+        // down toward marine blue behind the top stroke of the figures.
+        if source >= 52 {
+            for ink in row {
+                *ink = match *ink {
+                    SKY_9 | SKY_7 | TEAL_3 => SKY_4,
+                    SKY_6 | SKY_4 if source >= 60 => BLUE_16,
+                    BLUE_16 if source >= 76 => BLUE_14,
+                    other => other,
+                };
+            }
+        }
     }
     let mut rng = Rng::new(6751);
     for i in 0..(v.w * v.h / 1550.0) as usize {
@@ -94,55 +107,62 @@ fn sand(frame: &mut Frame, v: &View) {
 }
 
 fn kelp(frame: &mut Frame, x: i32, y: i32, b: i32, tiles: i32, t: f32) {
-    // Each tile bends by one or two pixels at the joint. The roots stay
-    // anchored and the tips reverse after the current changes.
+    // The stems keep a square joint as successive leaves catch the current.
     for i in 0..tiles {
         let phase = t + 0.07 * x as f32 + i as f32 * 0.34;
-        let dx = (wave(phase, 4.7) * i as f32).round() as i32;
+        let dx = (wave(phase, 4.7) * i as f32 * 1.6).round() as i32;
         let u = x + b / 2 + dx;
         let v = y - (i + 1) * b;
         let r = b / 4;
-        frame.rect(u - r, v, 2 * r, b, SKY_3);
-        frame.rect(u - r, v, r, b, SKY_5);
-        let side = if i % 2 == 0 { -1 } else { 1 };
-        frame.rect(u - r + side * r, v + r, 2 * r, r, TEAL_1);
-        frame.rect(u - r + side * r, v + 2 * r, 2 * r, 1, SKY_5);
-        frame.rect(u - r, v, 1, r, TEAL_2);
+        frame.rect(u - r / 2, v, r, b + 1, SKY_3);
+        frame.rect(u - r / 2, v, r / 2, b, SKY_5);
+        for j in 0..2 {
+            let side = if j == 0 { 1 } else { -1 };
+            let px = u - r / 2 + side * r;
+            let py = v + j * 2 * r;
+            frame.rect(px, py, r, r + 1, SKY_5);
+            frame.rect(px, py, r, 1, TEAL_2);
+            frame.rect(px, py + 1, r / 2, r, TEAL_1);
+            frame.rect(px.min(u - r / 2), py + r, r * 2, r / 2, SKY_5);
+        }
+        frame.rect(u - r / 2, v, 1, r, TEAL_2);
     }
 }
 
 fn corners(frame: &mut Frame, v: &View) {
     let b = v.block;
-    let (cx, y) = v.pearl.pixel();
-    let origin = (cx - b / 2).rem_euclid(b) - b;
-    let right = origin + (frame.w() - origin + b - 1) / b * b;
+    let (_, y) = v.pearl.pixel();
+    let left = (frame.w() / 2 - b / 2).rem_euclid(b) - b;
+    let right = frame.w() - left;
     let wide = frame.w() >= b * 18;
-    let left = if wide { origin } else { origin - b };
-    let right = if wide { right } else { right + b };
     let (fan, garden, anchor) = if b == 16 {
         (&FAN, &GARDEN, &ANCHOR)
     } else {
         (&FAN_SMALL, &GARDEN_SMALL, &ANCHOR_SMALL)
     };
     let look = Look::default();
-    blocks::build(frame, &["ss", "ccs", "vsvcS"], left, y + b, b, &look);
-    blocks::build(
-        frame,
-        &["    c", "   ss", "  csv", "Ssvcc"],
-        right - 5 * b,
-        y + b,
-        b,
-        &look,
-    );
     let plant = |f: &mut Frame, s: &Sprite, x: i32, base: i32| f.draw(s, x + b / 2, base - 1);
-    plant(frame, fan, left + b, y - 2 * b);
-    plant(frame, garden, left + 2 * b, y - b);
-    plant(frame, anchor, right - 3 * b, y - b);
-    plant(frame, fan, right - 2 * b, y - 2 * b);
     if wide {
+        blocks::build(frame, &["ss", "ccs", "vsvc"], left, y + b, b, &look);
+        blocks::build(
+            frame,
+            &["    c", "   ss", "  csv", " svcc"],
+            right - 5 * b,
+            y + b,
+            b,
+            &look,
+        );
+        plant(frame, fan, left + b, y - 2 * b);
+        plant(frame, garden, left + 2 * b, y - b);
         kelp(frame, left + 3 * b, y, b, 2, v.t);
-        kelp(frame, right - b, y - 3 * b, b, 2, v.t + 1.4);
-        plant(frame, garden, right - 4 * b, y);
+        kelp(frame, right - 2 * b, y - 2 * b, b, 2, v.t + 1.4);
+        plant(frame, anchor, right - 3 * b, y - b);
+        plant(frame, fan, right - 4 * b, y);
+    } else {
+        blocks::build(frame, &["ss", "cvv"], left, y + b, b, &look);
+        blocks::build(frame, &[" ss", "vsc"], right - 3 * b, y + b, b, &look);
+        plant(frame, fan, left + b, y - b);
+        plant(frame, anchor, right - 2 * b, y - b);
     }
 }
 
@@ -169,8 +189,8 @@ fn fish(frame: &mut Frame, v: &View) {
     for i in 0..3 {
         let phase = v.t + i as f32 * 0.44;
         let swim = wave(phase, 9.3);
-        let x = b * 2 + ((swim + 1.0) * b as f32 * 1.1) as i32 + i * 4;
-        let y = bed - b * (2 + i / 2) + (wave(phase, 2.7) * 2.0) as i32;
+        let x = b + ((swim + 1.0) * b as f32 * 1.5) as i32 + i * 7;
+        let y = bed - b - i * 6 + (wave(phase, 2.7) * 2.0) as i32;
         let dir = if wave(phase + 2.325, 9.3) > 0.0 {
             1
         } else {
@@ -178,12 +198,12 @@ fn fish(frame: &mut Frame, v: &View) {
         };
         frame.rect(x - 3, y - 2, 6, 4, ORANGE_3);
         frame.rect(x - 3, y - 2, 6, 2, GOLD_2);
-        frame.rect(x - 4 * dir - 1, y - 1, 2, 3, GOLD_1);
+        frame.rect(x - 4 * dir - 1, y - 2, 2, 4, GOLD_1);
         frame.set(x + dir, y - 1, INDIGO_1);
     }
 }
 
-pub(super) fn turtle(frame: &mut Frame, v: &View) {
+fn turtle(frame: &mut Frame, v: &View) {
     if v.w < 240.0 || v.compare > 0.0 {
         return;
     }
@@ -199,6 +219,7 @@ pub(super) fn background(frame: &mut Frame, v: &View) {
     if v.w >= 280.0 {
         fish(frame, v);
     }
+    turtle(frame, v);
     corners(frame, v);
 }
 

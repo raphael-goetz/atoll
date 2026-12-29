@@ -20,6 +20,7 @@ pub fn new() -> Box<dyn Scene> {
         size: (480, 270),
         school: School::default(),
         pulse: Pulse::default(),
+        progress: Progress::default(),
     })
 }
 
@@ -27,16 +28,57 @@ struct Deep {
     size: (i32, i32),
     school: School,
     pulse: Pulse,
+    progress: Progress,
+}
+
+// A short flick can pass the whole number in two frames. Hold just the
+// picture, never the page scroll. A direct seek starts at its requested view.
+#[derive(Default)]
+struct Progress {
+    shown: Option<f32>,
+    remaining: f32,
+}
+
+impl Progress {
+    fn advance(&mut self, input: &Input<'_>) {
+        let at = input.at;
+        if input.calm || !(0.18..0.86).contains(&at) {
+            self.remaining = 0.0;
+        } else if self.shown.is_some_and(|last| last < 0.18) || (self.shown.is_none() && at <= 0.50)
+        {
+            self.remaining = 0.48;
+        } else {
+            self.remaining = (self.remaining - input.dt).max(0.0);
+        }
+        let visible = if self.remaining > 0.0 {
+            at.min(0.50)
+        } else {
+            at
+        };
+        self.shown = Some(visible);
+    }
+
+    fn view(&self, size: (i32, i32), input: &Input<'_>) -> View {
+        View::new(
+            size,
+            &Input {
+                at: self.shown.unwrap_or(input.at),
+                ..*input
+            },
+        )
+    }
 }
 
 impl Scene for Deep {
     fn resize(&mut self, w: i32, h: i32, _side: Side) {
         self.size = (w, h);
         self.school.reset();
+        self.progress = Progress::default();
     }
 
     fn step(&mut self, input: &Input<'_>, out: &mut Out) {
-        let view = View::new(self.size, input);
+        self.progress.advance(input);
+        let view = self.progress.view(self.size, input);
         self.school.step(&view, input);
         if input.calm {
             self.pulse.age = 2.0;
@@ -49,11 +91,10 @@ impl Scene for Deep {
     }
 
     fn draw(&self, frame: &mut Frame, input: &Input<'_>) {
-        let view = View::new(self.size, input);
+        let view = self.progress.view(self.size, input);
         reef::background(frame, &view);
         reef::machines(frame, &view, self.pulse.age);
         light::connect(frame, &view, &self.school, &self.pulse);
-        reef::turtle(frame, &view);
         swimmers::draw(frame, &view, &self.school, &self.pulse);
     }
 
@@ -66,14 +107,13 @@ impl Scene for Deep {
     }
 }
 
-/// Positions in screen pixels. Camera travel is slower in the far layers.
+/// Positions in screen pixels, with the grid centered under the number.
 struct View {
     w: f32,
     h: f32,
     block: i32,
     t: f32,
     at: f32,
-
     compare: f32,
     center: Point,
     size: Point,
@@ -125,6 +165,29 @@ impl View {
 mod tests {
     use super::school::COUNT;
     use super::*;
+
+    #[test]
+    fn fast_scroll_preserves_the_main_pose_but_direct_seeks_are_immediate() {
+        let mut progress = Progress::default();
+        let mut input = Input {
+            dt: 0.05,
+            at: 0.1,
+            ..Input::default()
+        };
+        progress.advance(&input);
+        input.at = 0.71;
+        for _ in 0..9 {
+            progress.advance(&input);
+            assert_eq!(progress.shown, Some(0.5));
+        }
+        for _ in 0..3 {
+            progress.advance(&input);
+        }
+        assert_eq!(progress.shown, Some(input.at));
+        let mut seek = Progress::default();
+        seek.advance(&input);
+        assert_eq!(seek.shown, Some(input.at));
+    }
 
     #[test]
     fn full_dive_at_each_canvas_size() {
