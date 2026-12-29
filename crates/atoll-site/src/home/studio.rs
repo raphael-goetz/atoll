@@ -95,7 +95,7 @@ fn players() -> Element {
                     span { "{place}" }
                 }
             }
-            p { class: "tool note", role: "status", aria_atomic: "true", "data-search-status": "" }
+            p { class: "tool note", role: "status", aria_atomic: "true", "data-search-status": "", "3 players found." }
             }
         }
     }
