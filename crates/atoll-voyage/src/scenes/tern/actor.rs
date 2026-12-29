@@ -12,6 +12,7 @@ use crate::art::tern as art;
 
 pub(super) const TAKEOFF: f32 = 0.49;
 pub(super) const IGNITION: f32 = 0.543;
+const FLARE: f32 = 0.579;
 const LAND: f32 = 0.586;
 
 pub(super) fn airborne(story: f32) -> bool {
@@ -19,7 +20,7 @@ pub(super) fn airborne(story: f32) -> bool {
 }
 
 pub(super) fn draw(f: &mut Frame, v: &View, reaction: Option<(u8, f32)>) {
-    if airborne(v.story) {
+    if (TAKEOFF..FLARE).contains(&v.story) {
         flight(f, v);
         return;
     }
@@ -42,6 +43,8 @@ struct Pose {
     tap: i32,
     tail: i32,
     hop: i32,
+    wing: Option<usize>,
+    drift: i32,
 }
 
 impl Pose {
@@ -87,7 +90,7 @@ impl Pose {
                     _ => 0,
                 };
                 pose.flip = (0.352..0.374).contains(&p);
-                pose.lean = mix(0, 6, ramp(p, 0.34, 0.358) - ramp(p, 0.369, 0.385));
+                pose.lean = mix(0, -4, ramp(p, 0.34, 0.358) - ramp(p, 0.369, 0.385));
                 pose.duck = mix(0, 3, ramp(p, 0.353, 0.361) - ramp(p, 0.365, 0.372));
                 pose.blink |= (0.36..0.365).contains(&p);
             }
@@ -100,13 +103,34 @@ impl Pose {
                 pose.lift -= mix(0, 5, crouch);
                 pose.lean -= mix(0, 5, crouch);
                 pose.tail -= mix(0, 3, crouch);
+                if p > 0.481 {
+                    pose.wing = Some(mix(5, 0, span(p, 0.481, 0.488)) as usize);
+                    pose.hop = mix(0, 9, ramp(p, 0.487, TAKEOFF));
+                }
             }
             _ => {
-                let settle = span(p, LAND, 0.6);
-                pose.lift -= mix(0, 5, (1. - settle).powi(3));
-                pose.lean = mix(0, 3, wave(settle, 0.28) * (1. - settle));
+                // The feet reach for the rail before the chest takes the weight.
+                let arrest = ramp(p, FLARE, LAND);
+                pose.hop = mix((v.perch.1 - 64).clamp(0, 42), 0, arrest);
+                pose.drift = mix(v.return_offset(), 0, arrest);
+                pose.lift += mix(3, 0, arrest);
+                let compression =
+                    ramp(p, LAND - 0.001, LAND + 0.002) - ramp(p, LAND + 0.002, LAND + 0.006);
+                pose.lift -= mix(0, 6, compression);
+                pose.duck = mix(0, 3, compression);
+                if p < LAND + 0.007 {
+                    pose.wing = Some(match p {
+                        ..0.581 => 2,
+                        0.581..0.583 => 1,
+                        0.583..0.587 => 0,
+                        _ => mix(1, 5, span(p, 0.587, 0.593)) as usize,
+                    });
+                }
+                let settle = span(p, LAND + 0.005, 0.6);
+                pose.lean = mix(0, 3, wave(settle, 0.33) * (1. - settle));
                 pose.tail += pose.lean;
-                pose.tilt = 5;
+                pose.blink |= compression > 0.6 || (0.18..0.68).contains(&settle);
+                pose.tilt = if p >= 0.595 { 5 } else { 0 };
             }
         }
         pose
@@ -127,6 +151,9 @@ impl Pose {
                 self.hop = mix(0, 11, bounce);
                 self.tilt = 5;
                 self.tail += 3;
+                if bounce > 0.1 {
+                    self.wing = Some(mix(5, 1, bounce) as usize);
+                }
             }
             2 => {
                 self.blink = true;
@@ -144,32 +171,37 @@ impl Pose {
 
     fn paint(&self, f: &mut Frame, v: &View) {
         let (px, py) = v.perch;
-        let x = px - 34;
-        let y = py - 55 - self.lift - self.hop;
-        // The leg bends above a fixed grip, even while the body breathes.
-        for (i, offset) in [30, 37].into_iter().enumerate() {
-            let foot_y = py - self.hop - if i == 0 { self.tap } else { 0 };
-            let foot_x = x + offset;
-            f.line(foot_x + 2, y + 42, foot_x, foot_y, RED_2);
-            f.line(foot_x + 1, y + 43, foot_x - 1, foot_y, RED_7);
-            f.line(foot_x - 5, foot_y, foot_x + 2, foot_y, RED_5);
-            f.line(foot_x - 3, foot_y, foot_x - 5, foot_y + 1, RED_4);
-            f.set(foot_x + 1, foot_y - 1, ORANGE_3);
+        let x = px - 33 + self.drift;
+        let y = py - 56 - self.lift - self.hop;
+        for (i, offset) in [26, 39].into_iter().enumerate() {
+            let foot = py - self.hop - if i == 0 { self.tap } else { 0 };
+            let xx = x + offset;
+            f.rect(xx, y + 43, 3, foot - y - 43, RED_5);
+            f.rect(xx + 2, y + 43, 1, foot - y - 43, ORANGE_2);
+            f.rect(xx - 5, foot - 2, 10, 3, RED_2);
+            f.rect(xx - 5, foot - 2, 9, 2, RED_7);
+            f.rect(xx - 5, foot - 2, 6, 1, ORANGE_3);
         }
-        f.draw(&art::STREAMERS, x + 70, y + 48 + self.tail);
-        f.draw(&art::MANTLE, x + 42, y + 45);
-        let hx = x + 27 + self.lean;
-        let hy = y + 7 + self.duck;
-        f.disc(hx, y + 12, 7, WHITE_2);
-        f.disc(x + 28, y + 14, 7, WHITE_2);
+        if let Some(i @ 0..=2) = self.wing {
+            f.draw(art::BRACE.at(i), x + 48, y + 28);
+        }
+        let tuck = (x + 83 - f.w()).max(0);
+        f.draw(&art::STREAMERS, x + 67 - tuck, y + 45 + self.tail);
+        let open = (0.351..0.378).contains(&v.story);
+        f.draw(art::MANTLE.at(usize::from(open)), x + 40, y + 50);
+        if let Some(i) = self.wing {
+            f.draw(art::BRAKE.at(i), x + 64, y + 40);
+        }
+        let hx = x + 28 + self.lean;
+        let hy = y + 14 + self.duck;
         if self.front {
-            f.draw(&art::PEER, hx, hy + 9);
+            f.draw(&art::PEER, hx, hy + 11);
         } else {
-            let frame = self.tilt + 8 * usize::from(self.blink);
+            let i = self.tilt + 8 * usize::from(self.blink);
             f.draw_with(
-                art::TILT.at(frame),
-                hx,
-                hy + 31,
+                art::TILT.at(i),
+                hx + if self.flip { 5 } else { -5 },
+                hy + 30,
                 &How {
                     flip: self.flip,
                     ..How::default()
@@ -179,81 +211,96 @@ impl Pose {
         if (0.36..0.473).contains(&v.story) {
             let (dx, dy) = [
                 (-27, 2),
+                (-27, 5),
                 (-26, 9),
-                (-23, 15),
-                (-16, 21),
-                (-10, 25),
-                (-27, -3),
-                (-26, -9),
-                (-23, -15),
+                (-24, 15),
+                (-22, 19),
+                (-27, -4),
+                (-26, -6),
+                (-24, -8),
             ][self.tilt];
             let beak = if self.front {
-                (hx, hy + 8)
+                (hx, hy + 5)
             } else {
                 (hx + if self.flip { -dx } else { dx }, hy + dy)
             };
             plan(f, beak, v);
         }
-        f.lamp(px + 6, py - 35, 56, 89);
+        f.lamp(x + 42, y + 20, 50, 82);
     }
 }
 
+// The chart on the paper predicts the island which will light up below.
 fn plan(f: &mut Frame, (x, y): (i32, i32), v: &View) {
     let opening = out_back(span(v.story, 0.39, 0.425)) * (1. - ramp(v.story, 0.46, 0.473));
     let h = mix(0, 24, opening);
-    let left = x - 23;
+    let half = mix(4, 13, ramp(v.story, 0.364, 0.391));
     let right = x + 3;
+    let left = right - 2 * half;
     for j in 0..h {
-        let bend = mix(0, 2, wave(v.time + j as f32 * 0.06, 2.4));
-        let xx = left + bend;
-        f.rect(xx, y + j, 25, 1, WOOD_6);
-        f.rect(xx + 2, y + j, 23, 1, GOLD_3);
-        f.set(xx + 24, y + j, WHITE_2);
-        if j == 4 {
-            f.rect(xx + 4, y + j, 13, 1, ORANGE_1);
+        f.rect(left, y + j, 2 * half, 1, WOOD_4);
+        f.rect(left + 1, y + j, 2 * half - 2, 1, GOLD_3);
+        f.set(left + 2, y + j, WHITE_2);
+        let route = match j {
+            5 | 18 => Some((7, 13)),
+            6..=17 => Some((5, 1)),
+            _ => None,
+        };
+        if let Some((at, len)) = route {
+            f.rect(left + at, y + j, len, 1, SKY_4);
+            f.set(left + 20, y + j, SKY_4);
         }
-        if j > 6 && j < 20 {
-            let width = if j % 5 == 2 { 15 } else { 11 };
-            if j % 5 == 2 {
-                f.rect(xx + 8, y + j, width, 1, WOOD_4);
-            }
-            if j % 5 == 2 || j % 5 == 3 {
-                f.rect(xx + 4, y + j, 2, 1, SKY_5);
-            }
+        if (8..=14).contains(&j) {
+            let width = if j < 10 { 3 } else { 7 };
+            f.rect(
+                left + 13 - width / 2,
+                y + j,
+                width,
+                1,
+                if j < 10 {
+                    LEAF_4
+                } else if j == 14 {
+                    WOOD_3
+                } else {
+                    LEAF_6
+                },
+            );
+        }
+        if [5, 6, 17, 18].contains(&j) {
+            f.rect(left + 4, y + j, 4, 1, SKY_3);
+            f.rect(left + 18, y + j, 4, 1, RED_5);
         }
     }
-    for (yy, dx) in [(y + h, 0), (y, 1)] {
-        f.rect(left - 2, yy - 1, 30, 4, WOOD_3);
-        f.rect(left - 1, yy - 1, 29, 3, WOOD_8);
+    for yy in [y + h, y] {
+        f.rect(left - 2, yy - 1, 2 * half + 4, 4, WOOD_3);
+        f.rect(left - 1, yy - 1, 2 * half + 2, 3, WOOD_8);
         f.line(left, yy - 1, right, yy - 1, WHITE_2);
-        f.disc(left - 1, yy, 2, ORANGE_2);
-        f.disc(left - 1, yy, 1, GOLD_2);
-        f.set(left - 1, yy, RED_1);
-        f.set(right + dx, yy, WHITE_2);
+        f.rect(left - 2, yy - 1, 3, 3, ORANGE_2);
+        f.set(left - 1, yy, GOLD_2);
     }
     if h > 19 {
-        f.disc(right - 5, y + h - 5, 3, RED_3);
-        f.disc(right - 5, y + h - 6, 2, RED_7);
-        f.set(right - 4, y + h - 7, GOLD_2 | GLOW);
+        f.rect(right - 7, y + h - 5, 6, 6, RED_2);
+        f.rect(right - 7, y + h - 5, 5, 5, RED_7);
+        f.rect(right - 6, y + h - 4, 2, 1, GOLD_2 | GLOW);
     }
 }
-
 fn flight(f: &mut Frame, v: &View) {
-    let t = span(v.story, TAKEOFF, LAND);
+    let t = span(v.story, TAKEOFF, FLARE);
     let (px, py) = v.perch;
     let (ix, iy) = v.ring.target();
     let rx = (v.ring.rx / 3).clamp(16, 44);
     let ry = (v.ring.ry / 3).clamp(7, 18);
     let wave_y = py - 36;
-    let high = wave_y - 43;
+    let high = wave_y - (py - 64).clamp(0, 42);
     let end = (ix + rx, iy - 17);
     let (x, y, s, flip) = if t < 0.31 {
         let u = span(t, 0., 0.31);
         let x = mix(px, end.0, u) - mix(0, 23, (PI * u).sin());
-        let y = mix(wave_y, end.1, u * u) - mix(0, 45, (PI * u).sin());
+        let y = mix(wave_y, end.1, u * u) - mix(0, (py - 74).clamp(0, 45), (PI * u).sin());
         if t >= 0.105 {
             let i = (span(t, 0.105, 0.31) * 10.) as usize;
-            f.draw(art::DIVE.at(i.min(9)), x, y + 32);
+            f.draw(art::DIVE.at(i.min(9)), x, y + 21);
+            f.lamp(x, y, 15, 113);
             return;
         }
         (x, y, if t < 0.057 { &art::FLY } else { &art::NEAR }, false)
@@ -267,8 +314,16 @@ fn flight(f: &mut Frame, v: &View) {
         )
     } else {
         let u = span(t, 0.7, 1.);
-        let x = mix(end.0, px, u);
-        let y = mix(end.1, high, ramp(u, 0., 0.7)) + mix(0, wave_y - high, ramp(u, 0.7, 1.));
+        let x = mix(end.0, px + v.return_offset() + 6, ramp(u, 0., 0.82))
+            - mix(0, 6, ramp(u, 0.82, 1.));
+        let y = mix(end.1, high, ramp(u, 0., 0.77));
+        if (0.54..0.94).contains(&u) {
+            let bank = span(u, 0.54, 0.94);
+            let frame = art::BANK.at((bank * 5.) as usize);
+            f.draw(frame, x, y + 28 - mix(0, 3, (bank * PI).sin()));
+            f.lamp(x, y, 37, 106);
+            return;
+        }
         let tiers = [
             &art::FAR,
             &art::DISTANT,
@@ -278,9 +333,15 @@ fn flight(f: &mut Frame, v: &View) {
             &art::NEAR,
             &art::FLY,
         ];
-        (x, y, tiers[(u * 6.99) as usize], u < 0.84)
+        (x, y, tiers[(u * 8.).min(6.) as usize], u < 0.54)
     };
-    let sprite = s.looped(v.time + 2.7 * t, 18.);
+    let sprite = if t < 0.057 {
+        s.at(mix(0, 4, t / 0.057) as usize)
+    } else if t > 0.98 {
+        s.at(1)
+    } else {
+        s.looped(v.time + 2.7 * t, 18.)
+    };
     let dx = mix(0, sprite.w(), 0.08);
     f.draw_with(
         sprite,

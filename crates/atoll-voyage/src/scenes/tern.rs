@@ -29,13 +29,18 @@ struct View {
     time: f32,
     story: f32,
     pan: f32,
-    dive: f32,
-    tall: bool,
+    width: i32,
+
     perch: (i32, i32),
     horizon: i32,
     ring: harbor::Ring,
 }
 
+impl View {
+    fn return_offset(&self) -> i32 {
+        (self.width - self.perch.0 - 54).clamp(0, 17)
+    }
+}
 fn ramp(p: f32, from: f32, to: f32) -> f32 {
     smooth(span(p, from, to))
 }
@@ -47,10 +52,14 @@ fn mix(x: i32, y: i32, t: f32) -> i32 {
 impl Gallery {
     fn story(&self, input: &Input<'_>) -> f32 {
         if input.calm {
-            return 0.;
+            return 0.44;
         }
         let Some((line, start)) = self.line else {
-            return input.at;
+            return match input.at {
+                p if p < 0.34 => p,
+                p if p < 0.55 => 0.34 + 0.12 * span(p, 0.34, 0.55),
+                p => 0.46 + 0.14 * span(p, 0.55, 0.70),
+            };
         };
         let age = (input.time - start).max(0.);
         match line {
@@ -67,31 +76,21 @@ impl Gallery {
         let at = if input.calm { 0. } else { input.at };
         let time = if input.calm { 0. } else { input.time };
         let story = self.story(input);
-        let tall = h > w || input.side == Side::Top;
-        let pan = ramp(at, 0.6, 0.76);
-        let dive = ramp(at, 0.918, 1.);
-        let tx = if tall {
-            (w * 53 / 100 - 45).max(w - 202)
+        let pan = ramp(at, 0.70, 0.81);
+        let x = if w >= 280 {
+            w * 57 / 100
         } else {
-            (w * 60 / 100).max(w - 202)
+            (w / 2).max(61)
         };
-        let x = mix(tx, w + 20, pan) + 45;
-        let y = if tall {
-            (h * 59 / 100).min(h - 105)
-        } else {
-            h * 67 / 100
-        };
-        let perch = (x, y - mix(0, h / 6, pan));
-        let high = if tall { h * 65 / 100 } else { h * 70 / 100 };
-        let low = if tall { h * 52 / 100 } else { h * 36 / 100 };
-        let horizon = mix(mix(high, low, pan), -h / 3, dive);
-        let ring = harbor::Ring::layout(w, h, tall, pan, dive);
+        let y = (h * 67 / 100).max(65);
+        let perch = (mix(x, w + 64, pan), y);
+        let horizon = mix(y + 3, h * 32 / 100, pan);
+        let ring = harbor::Ring::layout(w, h, pan);
         View {
             time,
             story,
             pan,
-            dive,
-            tall,
+            width: w,
             perch,
             horizon,
             ring,
@@ -172,8 +171,17 @@ mod tests {
     fn every_cut_covers_the_canvas() {
         let mut scene = new();
         let mut out = Out::new();
-        for (w, h) in [(170, 230), (195, 422), (480, 270), (640, 460)] {
-            let side = if w < h { Side::Top } else { Side::Left };
+        for (w, h) in [
+            (110, 80),
+            (130, 110),
+            (200, 150),
+            (400, 190),
+            (170, 230),
+            (195, 422),
+            (480, 270),
+            (640, 460),
+        ] {
+            let side = Side::Middle;
             scene.resize(w, h, side);
             let mut frame = Frame::new(w, h);
             for calm in [false, true] {
