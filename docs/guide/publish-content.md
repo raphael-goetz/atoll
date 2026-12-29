@@ -80,6 +80,15 @@ To check the rules, open **Content** → **More actions** → **Versions** →
 
 ## Other kinds of content
 
+- Choose **New** → **Block**, give it a name and choose a square PNG or a
+  Java model. A picture covers all six sides. Studio makes the item that
+  places the block and sets the block to drop that item when broken.
+  Choose **Another item** or **Nothing** to change the drop. **More options**
+  holds the placing item and sounds. Set **Players walk through it** before
+  publishing. It changes the underlying game block, which has to stay the
+  same after publication. The server saves **Breaks like** and **Light** but
+  still uses the game block's mining speed and light. See the
+  [block runtime limits](../architecture/block-runtime.md#known-limits).
 - **Furniture** needs an item that places it: make both and name the item in the
   furniture. Players can place it only where the world can be changed, not in
   the lobby. Before you remove a kind, remove the placed pieces, or they stay as
