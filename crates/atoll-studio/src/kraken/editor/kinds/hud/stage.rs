@@ -68,7 +68,9 @@ fn advance(glyph: &Glyph, images: &Images) -> Option<i32> {
             let frame = &images.get(&source.hash.to_string())?.0;
             let ink = frame
                 .rgba
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .enumerate()
                 .filter(|(_, pixel)| pixel[3] != 0)
                 .map(|(i, _)| (i % frame.width + 1) as u32)

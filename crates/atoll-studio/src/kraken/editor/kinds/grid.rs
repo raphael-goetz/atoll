@@ -276,7 +276,7 @@ pub(super) fn Grid(
     ids.dedup();
     picker::use_names(&form, ids);
     let mut stop = use_signal(|| (cursor.selected)().unwrap_or_default());
-    let active = (cursor.selected)().unwrap_or_else(|| stop());
+    let active = (cursor.selected)().unwrap_or_else(&*stop);
     let mut cells = lines.iter().flat_map(|line| &line.cells);
     let active = if cells.any(|cell| cell.at == active) {
         active
