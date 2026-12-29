@@ -63,6 +63,14 @@ fn three_patterns_per_material_follow_the_island_instead_of_the_camera() {
                 })
                 .collect();
             assert_eq!(variants.len(), 3, "{} at {size}px", char::from(code));
+            let look = Look::default();
+            for row in 0..24 {
+                for col in 0..24 {
+                    let id = picture(code, col, row, &look);
+                    assert_ne!(id, picture(code, col + 1, row, &look));
+                    assert_ne!(id, picture(code, col, row + 1, &look));
+                }
+            }
         }
     }
     let mut a = Frame::new(32, 16);

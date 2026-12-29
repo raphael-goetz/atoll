@@ -74,9 +74,12 @@ fn picture(code: u8, col: usize, row: usize, look: &Look) -> usize {
         _ => None,
     };
     if let Some(first) = variant {
-        // Use map coordinates so a moving island never changes its grain.
-        let hash = (col as u32).wrapping_mul(0x9e37_79b9) ^ (row as u32).wrapping_mul(0x85eb_ca6b);
-        let variant = ((hash ^ (hash >> 16)) % 3) as usize;
+        // Stagger the grain along both axes. Unequal cycles avoid regular
+        // diagonals, and neighbouring cells never use the same drawing.
+        // The indices travel with the map as an island moves.
+        const ACROSS: [usize; 19] = [0, 1, 2, 1, 0, 2, 0, 1, 2, 0, 2, 1, 0, 1, 2, 1, 2, 0, 1];
+        const UP: [usize; 13] = [0, 2, 1, 2, 0, 1, 2, 0, 2, 0, 1, 0, 2];
+        let variant = (ACROSS[col % ACROSS.len()] + UP[row % UP.len()]) % 3;
         if variant != 0 {
             return first + variant - 1;
         }
