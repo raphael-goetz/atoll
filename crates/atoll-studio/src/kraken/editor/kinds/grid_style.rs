@@ -51,7 +51,7 @@ r#"
     .ce-cell { border-width:2px }
 }
 @container kraken (max-width:17.5rem) {
-    .ce-inventory { overflow-x:auto }
+    .ce-inventory { position:relative; overflow-x:auto }
 }
 @media (forced-colors:active) {
     .ce-cell[aria-pressed=true] { border-color:Highlight }
