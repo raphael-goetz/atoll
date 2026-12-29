@@ -37,6 +37,8 @@ static EAST: LazyLock<[Ink; 256]> = LazyLock::new(|| {
         ],
     )
 });
+static GLASS: LazyLock<[Ink; 256]> =
+    LazyLock::new(|| ramp_swap(&[BLUE_11, BLUE_16, SKY_9], &[BLUE_14, SKY_6, TEAL_3]));
 static DISTANT: LazyLock<[Ink; 256]> = LazyLock::new(|| {
     ramp_swap(
         &[
@@ -173,6 +175,7 @@ pub(super) fn lighthouse(f: &mut Frame, v: &View, answer: f32) {
     let look = Look {
         time: v.t,
         lit: lamp > 0.5,
+        swap: Some(&GLASS),
         ..Look::default()
     };
     let left = x - 7 * s;
@@ -336,44 +339,34 @@ fn magic(f: &mut Frame, v: &View, energy: f32) {
     let s = v.block();
     let half = 3 * s / 2;
     let pulse = wave(v.t, 3.8);
-    // One vortex winds through all six cells. Use square radii so the
-    // corners of the portal, including the lowest row, carry the current.
-    for dy in -half..half {
-        let ny = (dy as f32 + 0.5) / half as f32;
-        for dx in -s..s {
-            let nx = (dx as f32 + 0.5) / s as f32;
-            let distance = nx.abs().max(ny.abs());
-            let phase = ny.atan2(nx) + distance * 12.0 + v.t * 2.7;
-            let light = phase.sin() + 0.22 * pulse;
-            let ink = if distance > energy * 1.1 {
-                INDIGO_4
-            } else if distance > energy * 1.1 - 0.09 || distance < 0.13 {
-                SKY_10
-            } else if light < -0.57 {
-                SKY_6
-            } else if light < 0.18 {
-                SKY_9
-            } else {
-                TEAL_3
-            };
-            f.set(x + dx, y + dy, ink | GLOW);
+    // Open a rectangular iris over the shared moving glass, from the
+    // middle out. Once it is lit, only the sparks and sill need drawing.
+    if energy < 1. {
+        let w = (energy * s as f32).round() as i32;
+        let h = (energy * half as f32).round() as i32;
+        for u in [x - s, x + w] {
+            f.rect(u, y - half, s - w, half * 2, INDIGO_4);
+        }
+        for row in [y - half, y + h] {
+            f.rect(x - w, row, w * 2, half - h, INDIGO_4);
+        }
+        for u in [x - w, x + w - 1] {
+            f.rect(u, y - h, 1, h * 2, SKY_10 | GLOW);
         }
     }
-    if energy > 0.0 {
-        f.lamp(x, y, s * 3, (energy * (179. + 38. * pulse)) as u8);
-        for i in 0..8 {
-            let p = (v.t * 0.37 + i as f32 / 8.).fract();
-            let u = (wave(v.t + i as f32 * 3.7, 5.1) * (s + 4) as f32) as i32;
-            if p < energy * 0.85 {
-                f.set(
-                    x + u,
-                    y + half - (p * (half * 3) as f32) as i32,
-                    SKY_10 | GLOW,
-                );
-            }
+    f.lamp(x, y, s * 3, (energy * (179. + 38. * pulse)) as u8);
+    for i in 0..8 {
+        let p = (v.t * 0.37 + i as f32 / 8.).fract();
+        let u = (wave(v.t + i as f32 * 3.7, 5.1) * (s + 4) as f32) as i32;
+        if p < energy * 0.85 {
+            f.set(
+                x + u,
+                y + half - (p * (half * 3) as f32) as i32,
+                SKY_10 | GLOW,
+            );
         }
-        let edge = s + (pulse * 2.) as i32;
-        f.rect(x - edge, y + half, edge * 2, 1, SKY_9 | GLOW);
-        f.rect(x - edge / 2, y + half + 1, edge, 1, TEAL_3 | GLOW);
     }
+    let edge = s + (pulse * 2.) as i32;
+    f.rect(x - edge, y + half, edge * 2, 1, SKY_9 | GLOW);
+    f.rect(x - edge / 2, y + half + 1, edge, 1, TEAL_3 | GLOW);
 }
