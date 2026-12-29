@@ -9,9 +9,9 @@ use atoll_tide::{Frame, Rng, ease, ink::*};
 
 use super::{
     Arena,
-    bot::Bot,
+    bot::{Bot, forward},
     grounds,
-    play::Match,
+    play::{CELEBRATE, Match},
     players, signage,
     stage::{Game, WATER},
 };
@@ -29,7 +29,18 @@ impl View {
     fn new(w: i32, h: i32, input: &Input<'_>, arena: &Arena) -> Self {
         let follow = arena.follow;
         let travel = (200 - w / 2).clamp(0, 125) as f32;
-        let pan = (follow.abs() - 5.).max(0.).min(travel).round() as i32 * follow.signum() as i32;
+        let mut pan = (follow.abs() - 5.).max(0.).min(travel) * follow.signum();
+        // A half-width card can frame the winner's whole keep beside the
+        // podium. Ease back to the hill before the next team runs on.
+        let m = &arena.play;
+        if m.game == Game::Capture
+            && w >= 196
+            && let Some(id) = m.winner
+        {
+            let hold = f32::from(m.stop.min(CELEBRATE - m.stop));
+            let target = (148 - w / 2).max(0) as f32 * -forward(id);
+            pan = ease::lerp(pan, target, ease::smooth(hold / 22.));
+        }
         let mut floor = (h * 63 / 100).max(54);
         // Leave room for the timber beam above the finish bell.
         floor += ((104 - floor).max(0) as f32 * arena.climb()).round() as i32;
@@ -37,7 +48,7 @@ impl View {
         Self {
             mid: w / 2,
             floor,
-            pan,
+            pan: pan.round() as i32,
             water,
             clock: if input.calm { 0.0 } else { input.time },
             top: (h / 8).clamp(7, 38),
@@ -91,13 +102,18 @@ impl Arena {
         f.clear(BLUE_3);
         sky::gradient(f, v.water, sky::NIGHT);
         sky::stars(f, v.water, sky::NIGHT, v.clock);
+        let parallax = if (196..264).contains(&f.w()) && self.play.game == Game::Capture {
+            (v.pan / 3).clamp(-7, 17)
+        } else {
+            v.pan / 24
+        };
         let moon_x = if f.w() < 264 && self.play.game == Game::Parkour {
             f.w() / 5
         } else if f.w() < 264 {
             f.w() - (f.w() / 7).max(17)
         } else {
             f.w() * 7 / 10
-        } - v.pan / 24;
+        } - parallax;
         let moon_y = (f.h() / 6).clamp(13, 50);
         let r = (f.h() / 14).clamp(6, 16);
         sky::moon(f, moon_x, moon_y, r);
