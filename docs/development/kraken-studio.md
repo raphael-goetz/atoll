@@ -105,6 +105,9 @@ length. A number or either amount of a bar can be a fixed integer or a
 value supplied by the game. Choose both cell pictures for a bar. A notice
 also needs a lifetime. Line width and languages are in **More options**.
 
+When you change a font, choose a sign from the new font. Studio keeps the
+change on this device until you choose the sign and saves both together.
+
 The picture uses example values and a 320 × 180 game screen. The game
 measures the runs, but the browser draws the letters and the position of
 each surface is approximate. An incomplete group can be absent while you
