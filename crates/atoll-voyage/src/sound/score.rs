@@ -201,9 +201,13 @@ pub(super) fn play(bar: usize, tick: u8, mut note: impl FnMut(Part, u8, u8, f32,
     }
     match tick {
         0 | 27 => note(Kick, D2, 6, if tick == 0 { 1.0 } else { 0.7 }, 0.0),
-        12 | 36 if !home => note(Rim, D4, 4, 0.8, -0.25),
+        12 if !home => note(Rim, D4, 4, 0.69, -0.25),
+        36 if !home => note(Rim, D4, 4, 0.8, -0.25),
         6 | 30 if !home => note(Brush, D4, 3, 0.69, 0.48),
-        18 | 42 if !home => note(Brush, D4, 3, 0.45, 0.33),
+        // Lay back on the second and fourth upbeats. A short pickup
+        // leads into the answer, then the brushes rest at the cadence.
+        19 | 43 if !home => note(Brush, D4, 3, 0.45, 0.33),
+        46 if bar % 4 == 2 => note(Brush, D4, 2, 0.32, 0.12),
         _ => {}
     }
 }

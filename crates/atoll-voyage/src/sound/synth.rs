@@ -104,7 +104,7 @@ pub(super) fn frequency(pitch: u8) -> f32 {
 }
 
 impl Voice {
-    pub(super) fn new(part: Part, pitch: u8, ticks: u8, weight: f32, pan: f32) -> Self {
+    pub(super) fn new(part: Part, pitch: u8, ticks: u8, weight: f32, pan: f32, frame: u32) -> Self {
         use Part::*;
         // Level, attack in seconds, release in seconds, exponential decay rate.
         let (level, attack, release, decay): (f32, f32, f32, f32) = match part {
@@ -137,7 +137,8 @@ impl Voice {
             phase: 0.0,
             second: 0.0,
             delta: frequency(pitch) / HZ,
-            seed: 793_481 + u32::from(pitch) * 7231 + u32::from(ticks),
+            // Different grains on repeated strokes, identical on replay.
+            seed: 793_481 + u32::from(pitch) * 7231 + frame,
             filter: 0.0,
         }
     }
@@ -167,6 +168,8 @@ impl Voice {
                 d *= glide + 0.007 * sine(t * 2.3);
             }
             Kick => d *= 0.82 + 1.45 * (1.0 - smooth(t * 15.0)),
+            // The string is briefly sharp just as it slips off the finger.
+            Strings => d *= 1.0 + 0.005 * (1.0 - smooth(t * 19.0)),
             _ => {}
         }
         let p = step(&mut self.phase, d);
@@ -175,8 +178,9 @@ impl Voice {
             Bass => 0.8 * sine(p) + 0.2 * sine(2.0 * p),
             Strings => {
                 let pick = (1.0 - smooth(t * 6.0)) * 0.12;
+                let octave = 0.11 + 0.19 * (1.0 - smooth(t * 2.7));
                 0.79 * sine(p)
-                    + 0.24 * sine(p * 2.0)
+                    + octave * sine(p * 2.0)
                     + pick
                         * (sine(step(&mut self.second, 3.004 * d)) + 0.12 * noise(&mut self.seed))
             }

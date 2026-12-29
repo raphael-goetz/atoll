@@ -23,22 +23,22 @@ const HZ: f32 = RATE as f32;
 const BAR: u32 = RATE * 5 / 2;
 const TOTAL: u32 = BAR * 40;
 
-type Mix = [f32; 16];
+type Mix = [f32; 17];
 
 // One fader per instrument family, then surf, wind, insects, wood, depth
-// and distant voices. The order of the rows is the page's SCENES order.
+// distant voices and gulls. The order of the rows is the page's SCENES order.
 #[rustfmt::skip]
-const MIX: [Mix; 9] = [
-    // pad   pick bass glass pipe box flute whale reed kit    sea wind chirr wood deep crowd
-    [1.12, 1.00, 0.0, 0.00, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,  1.2, 0.6, 0.0, 0.0, 0.0, 0.0],
-    [0.94, 0.84, 0.8, 0.78, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,  1.4, 0.8, 0.0, 0.0, 0.0, 0.0],
-    [0.74, 0.37, 0.8, 0.00, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,  0.5, 0.5, 1.0, 0.0, 0.0, 1.0],
-    [0.96, 0.48, 0.3, 0.00, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0,  0.1, 0.1, 0.2, 1.0, 0.0, 0.0],
-    [1.06, 0.28, 0.0, 1.27, 0.0, 0.3, 0.0, 0.0, 0.0, 0.0,  0.5, 1.0, 0.5, 0.0, 0.0, 0.0],
-    [0.95, 0.00, 0.0, 0.00, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,  0.4, 1.1, 0.0, 0.0, 0.0, 0.0],
-    [0.91, 0.30, 0.5, 0.37, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-    [0.79, 0.00, 0.0, 0.00, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,  0.5, 0.8, 0.0, 0.0, 0.0, 0.0],
-    [0.83, 0.68, 0.7, 0.48, 0.2, 0.2, 1.0, 0.0, 0.0, 0.5,  1.0, 0.5, 0.0, 0.0, 0.0, 0.0],
+const MIX: [Mix; SCENES.len()] = [
+    // pad   pick bass glass pipe box flute whale reed kit    sea wind chirr wood deep crowd gulls
+    [1.12, 1.00, 0.0, 0.00, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,  1.2, 0.6, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.94, 0.84, 0.8, 0.78, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,  1.4, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.74, 0.37, 0.8, 0.00, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,  0.5, 0.5, 1.0, 0.0, 0.0, 1.0, 0.0],
+    [0.96, 0.48, 0.3, 0.00, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0,  0.1, 0.1, 0.2, 1.0, 0.0, 0.0, 0.0],
+    [1.06, 0.28, 0.0, 1.27, 0.0, 0.3, 0.0, 0.0, 0.0, 0.0,  0.5, 1.0, 0.5, 0.0, 0.0, 0.0, 0.0],
+    [0.95, 0.00, 0.0, 0.00, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,  0.4, 1.1, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.91, 0.30, 0.5, 0.37, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    [0.79, 0.00, 0.0, 0.00, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,  0.5, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.83, 0.68, 0.7, 0.48, 0.2, 0.2, 1.0, 0.0, 0.0, 0.5,  1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0],
 ];
 
 fn channel(part: Part) -> usize {
@@ -178,22 +178,25 @@ impl Player {
                 || (self.faders.current[i] > 0.0 && !matches!(part, Part::Whale | Part::WhaleReply))
             {
                 self.voices
-                    .push(Voice::new(part, pitch, length, weight, pan));
+                    .push(Voice::new(part, pitch, length, weight, pan, self.frame));
             }
         });
 
-        let mix = self.faders.current;
-        match (bar % 4, tick) {
-            (1, 17) | (3, 32) => self.distant(Sound::Cheer, 0.022 * mix[15], -0.5),
-            (1, 20) | (3, 34) => self.distant(Sound::Cheer, 0.017 * mix[15], 0.63),
+        let [.., depth, crowd, gulls] = self.faders.current;
+        // The accents recur every four bars, but the shore takes seven
+        // bars to go through its offsets. Calls stay off the drum grid.
+        let call = tick.saturating_sub((bar * 5 % 7) as u8);
+        match (bar % 4, call) {
+            (1, 17) | (3, 32) => self.distant(Sound::Cheer, 0.022 * crowd, -0.5),
+            (1, 20) | (3, 34) => self.distant(Sound::Cheer, 0.017 * crowd, 0.63),
             (0, 35) | (2, 7) | (2, 13) | (3, 41) => {
-                let pan = if tick == 13 || tick == 35 { -0.5 } else { 0.45 };
-                self.distant(Sound::Bubble, 0.046 * mix[14], pan);
+                let pan = if call == 13 || call == 35 { -0.5 } else { 0.45 };
+                self.distant(Sound::Bubble, 0.046 * depth, pan);
             }
-            (1, 6) | (1, 26) | (3, 11) if self.faders.scene == 8 => self.distant(
+            (1, 6) | (1, 26) | (3, 11) => self.distant(
                 Sound::Bird,
-                0.022 * mix[6],
-                if tick == 26 { 0.3 } else { -0.6 },
+                0.022 * gulls,
+                if call == 26 { 0.3 } else { -0.6 },
             ),
             _ => {}
         }
