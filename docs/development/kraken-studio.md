@@ -130,6 +130,18 @@ Open a game’s rules in **Games** to change and try them. A link from its
 content entry checks that the game is still available. If only the content
 remains, turn on **Show technical details** to inspect the full entry.
 
+### Server listings and greetings
+
+From either entry, follow **Settings → Joining** to change the name,
+second line and picture shown in the server list. Joining starts from
+the published version in Development. Opening it leaves your draft alone.
+A listing takes precedence over a greeting. If you have only a greeting,
+Joining creates a listing and keeps the original greeting.
+
+For a specific draft, another environment or fields such as the displayed
+player limit, use **Show technical details** in Content. The saved
+language preview remains available on draft entries.
+
 ## Define an own type
 
 1. Open **More actions**, **Own types**, then **New type**. Enter an ID such as
