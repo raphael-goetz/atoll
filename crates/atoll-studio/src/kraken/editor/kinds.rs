@@ -7,7 +7,7 @@
 mod grid;
 pub(super) mod hologram;
 mod item;
-mod menu;
+pub(in crate::kraken) mod menu;
 pub(super) mod npc;
 
 use atoll_content::rich_text::Template;
@@ -400,8 +400,7 @@ mod tests {
                 // The save fills in what is still to be made.
                 let item = atoll_types::ContentId::generate();
                 super::super::settle::Made::Entry {
-                    family: "atoll.item".into(),
-                    name: name.into(),
+                    wish: settle::new_entry("atoll.item", name),
                     id: item.to_string(),
                 }
                 .fill(&mut payload);

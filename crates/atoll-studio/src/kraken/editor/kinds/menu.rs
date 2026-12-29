@@ -1,5 +1,6 @@
 //! A menu opens on the chest. The array position of a stack is independent
 //! of the cell it occupies, and is never used as a visible number.
+pub(in crate::kraken) mod games;
 mod openers;
 
 use atoll_ui::{Button, ButtonVariant, Choice, Glyph, Select, Tabs};

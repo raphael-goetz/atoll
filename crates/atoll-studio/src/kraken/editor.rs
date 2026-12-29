@@ -595,10 +595,12 @@ impl Editing {
                     network,
                     route,
                 } => self.atlas.learn(network, route, group),
-                settle::Made::Entry { family, name, id } => {
-                    let mut definition = (**self.definition.peek()).clone();
-                    definition.learn(family, id, name);
-                    self.definition.set(Rc::new(definition));
+                settle::Made::Entry { wish, id } => {
+                    if let Some((family, name)) = settle::wished_entry(wish) {
+                        let mut definition = (**self.definition.peek()).clone();
+                        definition.learn(family, id, name);
+                        self.definition.set(Rc::new(definition));
+                    }
                 }
             }
         }

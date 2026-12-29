@@ -177,15 +177,56 @@ pub(super) fn IconFor(item: String) -> Element {
     let material = face
         .and_then(|face| face.payload["material"].as_str())
         .unwrap_or_default();
+    if let Some(art) = game_icon(material) {
+        return art;
+    }
     // Original silhouettes for simple items without pictures of their own.
     let symbol = match material {
         "minecraft:paper" => Glyph::Files,
-        "minecraft:compass" => Glyph::Map,
         "minecraft:shield" => Glyph::Shield,
         "minecraft:clock" => Glyph::Clock,
         _ => Glyph::Box,
     };
     rsx! { Icon { glyph:symbol, size:24 } }
+}
+
+/// Small, original signs for the game templates and their opener. A model
+/// chosen by the author always takes precedence.
+fn game_icon(material: &str) -> Option<Element> {
+    let drawing = match material {
+        "minecraft:red_banner" => rsx! {
+            path {fill:"#56351d",d:"M3 1h2v14H3z"}
+            path {fill:"#9f1f30",d:"M5 2h5v1h4v7h-4V9H5z"}
+            path {fill:"#ff635a",d:"M5 2h5v5H5zM10 3h4v2h-4z"}
+        },
+        "minecraft:leather_boots" => rsx! {
+            path {fill:"#482b22",d:"M3 2h4v12H1v-4h2zM9 2h4v8h2v4H9z"}
+            path {fill:"#b36533",d:"M4 3h2v9H2v-1h2zM10 3h2v8h2v1h-4z"}
+            path {fill:"#ffd788",d:"M3 4h4v2H3zM9 4h4v2H9z"}
+        },
+        "minecraft:lantern" => rsx! {
+            path {fill:"#323343",d:"M6 1h4v3h2v2h1v7h-1v2H4v-2H3V6h1V4h2z"}
+            path {fill:"#ff9437",d:"M4 7h8v6H4z"}
+            path {fill:"#fff090",d:"M6 8h4v4H6zM7 2h2v2H7z"}
+        },
+        "minecraft:slime_ball" => rsx! {
+            path {fill:"#205744",d:"M5 2h6v1h2v2h1v6h-1v2h-2v1H5v-1H3v-2H2V5h1V3h2z"}
+            path {fill:"#81db5b",d:"M5 3h6v2h2v5h-2v2H5v-2H3V5h2z"}
+            path {fill:"#e5ffe1",d:"M5 5h4v1H6v2H5z"}
+        },
+        "minecraft:compass" => rsx! {
+            path {fill:"#373243",d:"M5 1h6v2h2v2h2v6h-2v2h-2v2H5v-2H3v-2H1V5h2V3h2z"}
+            path {fill:"#ebedda",d:"M6 3h4v1h2v2h1v4h-1v2h-2v1H6v-1H4v-2H3V6h1V4h2z"}
+            path {fill:"#234773",d:"M5 11l2-4 2 2z"}
+            path {fill:"#bc1d2c",d:"M11 5L9 9 7 7z"}
+        },
+        _ => return None,
+    };
+    Some(rsx! {
+        svg { view_box:"0 0 16 16",width:"100%",height:"100%",shape_rendering:"crispEdges",aria_hidden:"true",
+            {drawing}
+        }
+    })
 }
 
 #[component]

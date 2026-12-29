@@ -6,7 +6,7 @@ use super::*;
 use crate::kraken::editor::{
     controls::place,
     entry_key, kept,
-    kinds::{self, Need},
+    kinds::{self, Need, menu::games},
 };
 use atoll_ui::{Icon, Modal, ModalKind, RadioGroup, TextField};
 
@@ -361,6 +361,15 @@ pub(super) fn New(
     let mut answers = use_signal(BTreeMap::<usize, Value>::new);
     let many = !replace && kinds.len() > 1;
     let mut listing = use_signal(|| many && !direct);
+    let can_read_games =
+        crate::content::use_allowed(cms.session.catalog, &["game.list", "game.get"]);
+    let destinations = use_resource(move || async move {
+        if !listing() && starter().schema == "atoll.menu" && can_read_games() {
+            games::load(cms).await
+        } else {
+            Ok(Vec::new())
+        }
+    });
     let shelf = use_hook(|| {
         let account = try_consume_context::<Signal<crate::auth::SignedIn>>()
             .and_then(|account| account.peek().0.clone());
@@ -394,7 +403,24 @@ pub(super) fn New(
     let can_choose = crate::content::use_allowed(cms.session.catalog, &["asset.list"]);
     let field = asset_field(&schema)
         .filter(|_| can_choose() && !needs.iter().any(|need| matches!(need, Need::File { .. })));
-    let mut methods = vec![Choice::new("empty", format!("A plain {label}"))];
+    let menu = schema == "atoll.menu";
+    let games = destinations.read();
+    let open_games = games
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .cloned()
+        .unwrap_or_default();
+    let mut methods = vec![Choice::new(
+        "empty",
+        if menu {
+            "Empty".to_owned()
+        } else {
+            format!("A plain {label}")
+        },
+    )];
+    if menu && games::available(&open_games) {
+        methods.push(Choice::new("games", "Your open games"));
+    }
     match sources.as_slice() {
         [] => {}
         [only] => methods.push(Choice::new(
@@ -439,6 +465,7 @@ pub(super) fn New(
     });
     let missing_source = chosen == "copy" && original.is_none();
     let missing_need = chosen != "copy"
+        && chosen != "games"
         && needs.iter().enumerate().any(|(index, need)| {
             !matches!(need, Need::Entry { new: true, .. })
                 && answers.read().get(&index).is_none_or(Value::is_null)
@@ -465,7 +492,13 @@ pub(super) fn New(
                 .filter(|_| original.is_none())
                 .and_then(|index| answers.peek().get(&index).cloned())
                 .or_else(|| (method() == "asset").then(|| asset.read().clone()));
-            let given = if original.is_some() {
+            let given = if method() == "games" {
+                if !menu || !games::available(&open_games) {
+                    error.set(Some("Choose how to start the menu again.".into()));
+                    return;
+                }
+                games::seed(&name, &open_games)
+            } else if original.is_some() {
                 Vec::new()
             } else {
                 needs
@@ -592,7 +625,15 @@ pub(super) fn New(
                         error:(tried() && missing_file).then(|| "Choose a file.".to_owned()),
                         on_select: move |v| asset.set(v) }
                 }
-                if chosen != "copy" {
+                if menu && chosen == "games" {
+                    p { class:"ui-field-help","Each game gets a button. Players can open the menu with a new compass once you give it to them." }
+                } else if menu && chosen == "empty" {
+                    p { class:"ui-field-help","Every page needs one item. It starts without an action." }
+                    if matches!(games.as_ref(),Some(Err(_))) {
+                        p { class:"ui-field-help","Couldn’t load your open games. You can still add buttons yourself." }
+                    }
+                }
+                if chosen != "copy" && chosen != "games" {
                     for (index,need) in needs.iter().enumerate() {
                         Asked { key:"{schema}-{index}", need:*need, index, data:data.clone(), faces, draft:open.clone(), answers, tried:tried() }
                     }
