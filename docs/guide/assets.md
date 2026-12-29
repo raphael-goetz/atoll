@@ -33,6 +33,18 @@ uses. A Blockbench file with embedded textures already carries its pictures.
 
 ## Upload a model on its own
 
+To create a model for a mob, open **Content** → **New** → **More kinds** →
+**Model**. Give it a name, choose or upload a Blockbench project and press
+**Create model**. Select a clip on the timeline to see it move.
+
+Choose a texture by name and pick a PNG to replace it on this model.
+**Use the project’s picture** removes that replacement. If you change
+projects, check for saved pictures the new file no longer uses. Remove
+those before publishing so the pack can be built.
+
+To inspect a file and add it to the library without creating a model yet,
+use the model editor.
+
 1. Open **Content** → **More actions** → **Model editor**.
 2. Select your `.bbmodel` under **Blockbench project**.
 3. Check how the model looks and which parts Studio found.
