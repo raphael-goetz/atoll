@@ -84,7 +84,7 @@ fn close(mut description: serde_json::Value, authored: bool) -> serde_json::Valu
     description
 }
 
-/// The last evaluation. A failed one keeps the packet of the one before.
+/// A failed evaluation can reuse an answer only for the same presentation.
 #[derive(Default)]
 struct Answer {
     shown: Option<Arc<Presentation>>,
@@ -272,11 +272,8 @@ impl LiveContent {
                     .transpose()
                     .map_err(|_| "encode")
             });
-        if packet.is_err()
-            && !same
-            && let Some(first) = shown.first(online, max)
-        {
-            last.packet = Some(first);
+        if packet.is_err() && !same {
+            last.packet = shown.first(online, max);
         }
         match packet {
             Ok(packet) => last.packet = packet,
@@ -285,7 +282,8 @@ impl LiveContent {
                 tracing::warn!(
                     release,
                     problem,
-                    "Server list entry not rendered, the last working answer stays"
+                    configured_fallback = last.packet.is_none(),
+                    "Could not render the current server list entry"
                 );
                 last.warned = true;
             }
@@ -740,6 +738,28 @@ mod tests {
             let text = live.text(0, 0)?;
             assert!(text.contains("Hafen") && !text.contains("Harbor"), "{text}");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn oversized_closed_text_drops_the_open_answer() -> anyhow::Result<()> {
+        let mut payload = motd("Open");
+        let text = format!("{}<server>", "i".repeat(62));
+        payload["maintenance"] = json!([
+            {"translations": {}, "packaged": text},
+            {"translations": {}, "packaged": "Closed"}
+        ]);
+        let live = Bench::new()?.show(MOTD, payload).await?;
+        assert!(live.text(1, 0)?.contains("Open"));
+        for at in [0, 2] {
+            let time = live.start + Duration::from_secs(at);
+            assert!(
+                live.content
+                    .answer(true, 1, 20, time, Timestamp::now())
+                    .is_none()
+            );
+        }
+        assert!(live.text(1, 2)?.contains("Open"));
         Ok(())
     }
 

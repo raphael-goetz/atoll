@@ -24,7 +24,9 @@ and [the release decision](../adr/0008-content-releases.md).
 3. `give_item` checks the permanent ID and stack limit. It copies a template
    in the configured locale and checks the same registry and locale again
    on the tick that inserts it. It requires a connected recipient and one
-   empty main or hotbar slot. A full inventory stays unchanged, even if a
+   empty main or hotbar slot. A player who is dead or respawning cannot
+   receive a grant, even with inventory retention enabled.
+   A full inventory stays unchanged, even if a
    partial stack has room. The operation never spills items into the world.
 4. The client receives the retained selector in `minecraft:item_model`,
    styled text in `minecraft:custom_name`, ordered `minecraft:lore` and

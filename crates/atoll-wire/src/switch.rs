@@ -221,7 +221,10 @@ pub fn backend(packet: &[u8], in_play: bool) -> Result<BackendPacket, WireError>
             decode_config(packet)?;
             Ok(BackendPacket::KnownPacks)
         }
-        (false, cb::config::REGISTRY_DATA) => Ok(BackendPacket::Registry),
+        (false, cb::config::REGISTRY_DATA) => {
+            decode_config(packet)?;
+            Ok(BackendPacket::Registry)
+        }
         (false, cb::config::FINISH_CONFIGURATION) => Ok(BackendPacket::Finish),
         _ => Ok(BackendPacket::Other),
     }
@@ -465,10 +468,18 @@ impl ClientState {
                 exhausted(fields)?;
                 return Ok(ClientPacket::PlayerLoaded);
             }
-            (
-                true,
-                sb::play::ACCEPT_TELEPORTATION | sb::play::CHUNK_BATCH_RECEIVED | sb::play::PONG,
-            ) => return Ok(ClientPacket::LoadReply),
+            (true, sb::play::ACCEPT_TELEPORTATION) => {
+                decode::<play::SConfirmTeleport>(packet)?;
+                return Ok(ClientPacket::LoadReply);
+            }
+            (true, sb::play::CHUNK_BATCH_RECEIVED) => {
+                decode::<play::SChunkBatch>(packet)?;
+                return Ok(ClientPacket::LoadReply);
+            }
+            (true, sb::play::PONG) => {
+                decode::<play::SPlayPong>(packet)?;
+                return Ok(ClientPacket::LoadReply);
+            }
             (true, sb::play::CLIENT_COMMAND) if respawns(packet) => {
                 return Ok(ClientPacket::Respawn);
             }
@@ -592,6 +603,17 @@ mod tests {
     }
 
     #[test]
+    fn registry_bodies_are_checked_after_the_opener() -> Result<(), WireError> {
+        let packet = &crate::limbo::configuration()?[1];
+        assert_eq!(backend(packet, false)?, BackendPacket::Registry);
+        assert!(backend(&packet[..packet.len() - 1], false).is_err());
+        let mut trailing = packet.clone();
+        trailing.push(0);
+        assert!(backend(&trailing, false).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn only_a_complete_configuration_opener_allows_cutover() -> Result<(), WireError> {
         for packet in [
             encode(&CPluginMessage::new("minecraft:brand", b"\x05Atoll"))?,
@@ -635,6 +657,22 @@ mod tests {
             serverbound::input(0)?,
         ] {
             assert_eq!(ClientState::hold(&packet), Hold::Keep);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn loading_replies_require_exact_bodies() -> Result<(), WireError> {
+        let mut state = ClientState::default();
+        for mut frame in [
+            serverbound::confirm_teleport(1, [0.0; 3], 0.0, 0.0)?,
+            serverbound::chunk_batch_received()?,
+            serverbound::pong(1)?,
+        ] {
+            assert_eq!(state.observe(&frame, true)?, ClientPacket::LoadReply);
+            assert!(state.observe(&frame[..frame.len() - 1], true).is_err());
+            frame.push(0);
+            assert!(state.observe(&frame, true).is_err());
         }
         Ok(())
     }

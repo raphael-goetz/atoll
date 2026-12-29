@@ -804,6 +804,44 @@ async fn a_piece_without_a_model_an_item_or_an_actor_can_still_be_removed() -> R
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn death_screen_refuses_rewards_and_keeps_the_piece() -> Result {
+    use crate::items::{GivenStack, ItemError};
+    let dir = tempfile::tempdir()?;
+    let f = Fixture::start(dir.path()).await?;
+    give(&f.engine, &f.owner, 1)?;
+    let piece = f.place().await??;
+    let player = f.owner.player();
+    let who = player.gameprofile.id;
+    player.kill();
+    assert!(player.living_entity.is_dead_or_dying());
+    let item = id(1)?;
+    let kit = [GivenStack {
+        item,
+        count: 1,
+        slot: None,
+        worn: None,
+    }];
+    assert!(matches!(
+        f.engine.give_item(who, item, 1).await,
+        Err(ItemError::Unavailable)
+    ));
+    assert_eq!(
+        f.engine.item_giver().give_all(who, &kit).await,
+        Err(ItemError::Unavailable)
+    );
+    let removal = f
+        .engine
+        .remove_furniture(FurnitureTarget::Piece(piece))
+        .ok_or("no furniture")?
+        .await?;
+    assert_eq!((removal.kept, removal.returned, f.benches()), (1, 0, 0));
+    assert_eq!(f.solid().await?, [SPOT, EAST]);
+    f.owner.disconnect().await?;
+    f.engine.shutdown().await?;
+    Ok(())
+}
+
 /// Staff remove by ID or by kind. The owner has the item back if they are here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn staff_remove_pieces_without_a_click() -> Result {
@@ -846,6 +884,33 @@ async fn staff_remove_pieces_without_a_click() -> Result {
     let owner = join(engine, "Owner").await?;
     assert_eq!(count(&owner), 1, "nobody was here to take the item");
     world.engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn failed_discard_keeps_records_and_collision() -> Result {
+    let dir = tempfile::tempdir()?;
+    let f = Fixture::start(dir.path()).await?;
+    give(&f.engine, &f.owner, 1)?;
+    let piece = f.place().await??;
+    f.owner.disconnect().await?;
+    let path = runtime(&f.engine)?.path.clone();
+    let backup = path.with_extension("bak");
+    fs::rename(&path, &backup)?;
+    fs::create_dir(&path)?;
+    let result = f
+        .engine
+        .remove_furniture(FurnitureTarget::Piece(piece))
+        .ok_or("no furniture")?
+        .await?;
+    fs::remove_dir(&path)?;
+    fs::rename(backup, &path)?;
+    assert_eq!((result.kept, result.removed), (1, 0));
+    assert_eq!(f.engine.placed_furniture().len(), 1);
+    assert_eq!(f.engine.actors().list().len(), 1);
+    assert_eq!(f.solid().await?, [SPOT, EAST]);
+    f.engine.shutdown().await?;
+    assert!(store::load(&path)?.pieces.contains_key(&piece));
     Ok(())
 }
 
@@ -1000,6 +1065,30 @@ async fn refused_turn(rotation: Rotation) -> Result {
     assert_eq!(turned, Err(Refusal::Build));
     assert_eq!(engine.placed_furniture(), [piece]);
     world.engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn distant_furniture_does_not_delay_or_expand_the_loaded_chunk_pass() -> Result {
+    let dir = tempfile::tempdir()?;
+    let f = Fixture::start(dir.path()).await?;
+    let runtime = runtime(&f.engine)?;
+    {
+        let _changes = runtime.begin()?;
+        let (world, _) = runtime.place_of_change()?;
+        let mut state = lock(&runtime.state);
+        state.waiting.extend((10_000..12_000).map(|x| (x, 0)));
+        state.waiting.insert((0, 0));
+        drop(state);
+        assert_eq!(runtime.comparison_candidates(&world), [(0, 0)]);
+    }
+    let active = Arc::clone(&runtime);
+    until(&f.engine, "loaded chunk compared", &[], move |_| {
+        !lock(&active.state).waiting.contains(&(0, 0))
+    })
+    .await?;
+    assert_eq!(lock(&runtime.state).waiting.len(), 2_000);
+    f.engine.shutdown().await?;
     Ok(())
 }
 
@@ -1699,7 +1788,7 @@ async fn refusals_name_their_reason_in_a_text_of_their_own() -> Result {
     let player = Arc::clone(player);
     let taken = tokio::task::spawn_blocking(move || {
         let server = player.world().server.upgrade().ok_or(Refusal::Stopping)?;
-        FurnitureRuntime::pay(&server, &player, placed(id), Refusal::Hand, || false)
+        FurnitureRuntime::pay(&server, &player, placed(id), || Err(Refusal::Hand))
     });
     assert_eq!(taken.await?, Err(Refusal::Hand));
 
@@ -1715,6 +1804,7 @@ async fn refusals_name_their_reason_in_a_text_of_their_own() -> Result {
         Refusal::Owned,
         Refusal::Owner,
         Refusal::Inventory,
+        Refusal::Unavailable,
         Refusal::Item,
         Refusal::Hand,
         Refusal::Kind,
@@ -1734,6 +1824,35 @@ async fn refusals_name_their_reason_in_a_text_of_their_own() -> Result {
         assert!(texts.insert(text), "{refusal:?}");
     }
     world.engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn overlapping_pieces_are_refused_before_rewriting() -> Result {
+    let dir = tempfile::tempdir()?;
+    let f = Fixture::start(dir.path()).await?;
+    give(&f.engine, &f.owner, 1)?;
+    let piece = f.place().await??;
+    let path = runtime(&f.engine)?.path.clone();
+    f.owner.disconnect().await?;
+    f.engine.shutdown().await?;
+
+    let mut saved = store::load(&path)?;
+    let mut duplicate = saved.pieces[&piece].clone();
+    duplicate.id = Uuid::new_v4();
+    saved.pieces.insert(duplicate.id, duplicate);
+    store::save(&path, &saved.pieces, saved.freed)?;
+    let before = fs::read(&path)?;
+    let engine = Engine::start(config(dir.path())).await?;
+    assert!(matches!(
+        engine.install_furniture(content()?, Arc::new(|_| {})),
+        Err(EngineError::InvalidConfig(
+            "two pieces of furniture occupy the same block"
+        ))
+    ));
+    assert!(engine.placed_furniture().is_empty());
+    engine.shutdown().await?;
+    assert_eq!(fs::read(path)?, before);
     Ok(())
 }
 

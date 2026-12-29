@@ -186,6 +186,38 @@ async fn down_closes_the_container_and_revive_corrects_the_predicted_hotbar_slot
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_screen_cannot_restore_old_kit_or_death_items() -> Result {
+    use pumpkin_inventory::screen_handler::ScreenHandler;
+    let f = Fixture::new().await?;
+    for death in [false, true] {
+        let bot = f.bot(4.)?;
+        let p = &bot.player;
+        {
+            let screen = lock(&p.player_screen_handler);
+            *lock(&screen.get_behaviour().cursor_stack) = ItemStack::new(1, &Item::APPLE);
+            screen.get_slot(1).set_stack(ItemStack::new(1, &Item::DIRT));
+        }
+        if death {
+            p.kill();
+            assert!(p.living_entity.is_dead_or_dying());
+        } else {
+            assert!(f.game.equip(&f.world, bot.id(), Vec::new()));
+        }
+        p.on_window_closed(0);
+        assert!(p.inventory.is_empty());
+        let drops = f
+            .world
+            .entities
+            .load()
+            .iter()
+            .filter(|entity| entity.get_item_entity().is_some())
+            .count();
+        assert_eq!(drops, if death { 2 } else { 0 });
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn locked_hotbar_and_equipment_survive_the_death_and_respawn_passes() -> Result {
     let f = Fixture::new().await?;
     let mut bot = f.bot(4.)?;

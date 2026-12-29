@@ -79,6 +79,7 @@ impl<T> Pending<T> {
 
 fn equip_now(player: &Player, kit: Kit) {
     use pumpkin_inventory::inventory::{Clearable, Inventory as _};
+    drop(player.take_screen_items());
     player.inventory.clear();
     for (slot, stack) in kit {
         player.inventory.set_stack(slot, stack);

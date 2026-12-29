@@ -707,6 +707,49 @@ fn a_menu_enrolls_only_the_new_limbo_epoch_even_if_the_lobby_retires_late() {
 }
 
 #[test]
+fn one_departure_does_not_suspend_other_tickets() {
+    use atoll_control::queues::{Position, QueuePulse};
+    let dir = tempfile::tempdir().unwrap();
+    let edge = InstanceId::generate();
+    let handle = startup(
+        Store::open(dir.path()).unwrap(),
+        NetworkId::generate(),
+        [edge],
+        Authority::standalone(),
+        Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 2),
+    );
+    let host = &handle.0;
+    let enroll = |id| {
+        let player = PlayerId(Uuid::from_u128(id));
+        login(host, edge, player).unwrap();
+        let member = member(host, player);
+        let op = Operation::Enqueue {
+            member,
+            entrance: Entrance::Address("local".into()),
+            permissions: Vec::new(),
+            facts: Facts::default(),
+        };
+        let (key, _): (Attachment, Position) =
+            serde_json::from_value(run(host, edge, op).unwrap()).unwrap();
+        (member, key)
+    };
+    let (gone, first) = enroll(1);
+    let (_, second) = enroll(2);
+    let close = Request::Disconnect {
+        player: gone.player,
+        epoch: gone.epoch,
+    };
+    host.respond(Principal::new("fixture", [READ]), edge, close, None)
+        .unwrap();
+    let op = Operation::Positions(vec![(first, true), (second, true)]);
+    let pulse: QueuePulse = serde_json::from_value(run(host, edge, op).unwrap()).unwrap();
+    assert!(matches!(
+        pulse.positions.as_slice(),
+        [Err(SeatError::Stale), Ok(_)]
+    ));
+}
+
+#[test]
 fn a_queue_lease_cannot_be_cancelled_or_renewed_by_another_listener() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

@@ -309,8 +309,9 @@ The [socket monitor](src/sanctions/gate.rs) runs through backend switches
 and fallback. It responds to journal changes and rechecks timers every
 250 ms. Only the matching epoch can receive a kick. A blocked message is
 never forwarded. During a switch the proxy keeps the most recent pending
-mute notice until play resumes. Login refusals use the last known locale
-for that account on this listener, falling back to the recorded network
+mute notice until play resumes. Login refusals use the locale cached at login
+or arrival. A language change during play takes effect here only on the next
+arrival. Without a cached locale the listener uses the recorded network
 default before client settings arrive. The recent identity cache is
 memory-only, holds at most 4,096 entries and clears on snapshot repair.
 

@@ -103,8 +103,19 @@ impl SwitchHandle {
             return 0;
         }
         let mut submitted = 0;
-        let sessions = self.sessions();
-        for entry in sessions.active.values().filter(|e| e.confirmed) {
+        let mut sessions = self.sessions();
+        let size = sessions.active.len();
+        // A quick refusal can empty an inbox before the next pass. Resume
+        // after the last submission so later sessions get a turn too.
+        let start = sessions.drain_start.min(size);
+        let mut next = 0;
+        let entries = sessions.active.values().enumerate();
+        for (index, entry) in entries
+            .cycle()
+            .skip(start)
+            .take(size)
+            .filter(|(_, e)| e.confirmed)
+        {
             let Some(source) = entry.destination.as_ref().filter(|c| c.placement.is_none()) else {
                 continue;
             };
@@ -135,9 +146,11 @@ impl SwitchHandle {
             });
             submitted += 1;
             if submitted == 32 {
+                next = (index + 1) % size;
                 break;
             }
         }
+        sessions.drain_start = next;
         drop(sessions);
         if submitted > 0 {
             tracing::debug!(moves = submitted, "Moving players off draining replicas");
@@ -201,6 +214,36 @@ mod tests {
             let mut exit = Exit::new(&source, &Snapshot::new(1, all)?);
             assert!(exit.avoid().is_empty());
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn refused_moves_do_not_starve_the_next_batch() -> anyhow::Result<()> {
+        let handle = SwitchHandle::default();
+        let old = backend("old", true, true);
+        let view = Snapshot::new(1, vec![old.clone()])?;
+        let mut sessions = Vec::new();
+        for i in 0..33 {
+            let mut session = handle.register(&Profile::offline(&format!("P{i}")))?;
+            let claim = Claim {
+                placement: None,
+                reservation: ReservationId::generate(),
+                target: old.candidate().target(),
+                member: session.member()?,
+                role: Role::Participant,
+                expires_at: atoll_types::Timestamp::now(),
+            };
+            session.confirm(Some(&claim));
+            sessions.push(session);
+        }
+        let mut seen = [false; 33];
+        for _ in 0..2 {
+            assert_eq!(handle.evacuate(&view), 32);
+            for (hit, session) in seen.iter_mut().zip(&mut sessions) {
+                *hit |= session.requests.try_recv().is_ok();
+            }
+        }
+        assert!(seen.into_iter().all(|hit| hit));
         Ok(())
     }
 

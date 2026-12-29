@@ -231,8 +231,8 @@ pub struct FurnitureRemoval {
     pub removed: usize,
     /// How many of them went back to their owner as an item.
     pub returned: usize,
-    /// Pieces that stay, because their owner has no room for the item or a
-    /// change of theirs is not complete.
+    /// Pieces that stay because their owner cannot receive the item or a
+    /// change could not be completed.
     pub kept: usize,
 }
 
@@ -261,6 +261,8 @@ enum Refusal {
     Owner,
     #[error("Your inventory is full.")]
     Inventory,
+    #[error("You cannot receive an item right now.")]
+    Unavailable,
     #[error("The item of this piece no longer exists. Ask the staff to remove it.")]
     Item,
     #[error("You no longer hold this item.")]
@@ -361,9 +363,14 @@ impl Held<'_> {
     }
 
     /// Refuse every later change. The final save must have the last word.
-    pub(crate) fn close(mut self) -> Result<(), EngineError> {
+    pub(crate) fn close(mut self, terrain_saved: bool) -> Result<(), EngineError> {
         *self.changes = true;
-        self.save()
+        if terrain_saved {
+            self.save()
+        } else {
+            // A restart may still need to clear barriers from older terrain.
+            self.runtime.persist()
+        }
     }
 }
 
@@ -562,13 +569,18 @@ impl FurnitureRuntime {
         true
     }
 
+    fn snapshot(&self) -> store::Saved {
+        let state = lock(&self.state);
+        store::Saved {
+            pieces: state.pieces.clone(),
+            freed: state.freed.keys().copied().collect(),
+        }
+    }
+
     fn persist(&self) -> Result<(), EngineError> {
-        let (pieces, freed) = {
-            let state = lock(&self.state);
-            (state.pieces.clone(), state.freed.keys().copied().collect())
-        };
+        let saved = self.snapshot();
         self.writes.fetch_add(1, Ordering::Release);
-        store::save(&self.path, &pieces, freed)
+        store::save(&self.path, &saved.pieces, saved.freed)
     }
 
     /// Set one cell to a barrier or to air. Only a comparison with the records
@@ -712,15 +724,14 @@ impl FurnitureRuntime {
     }
 
     /// Change an inventory and save the player with the ID of the change, as
-    /// one step for every other save. Refused if the player has left, and as
-    /// `otherwise` if `inventory` could not change anything. False if the player could not be
+    /// one step for every other save. Refused if the player has left or the
+    /// inventory cannot be changed. False if the player could not be
     /// saved: the record then keeps its stage until [`Self::settle`] decides.
     fn pay(
         server: &Server,
         player: &Arc<Player>,
         change: String,
-        otherwise: Refusal,
-        inventory: impl FnOnce() -> bool,
+        inventory: impl FnOnce() -> Result<(), Refusal>,
     ) -> Result<bool, Refusal> {
         let storage = &server.player_data_storage;
         let _writes = storage.writes.blocking_lock();
@@ -729,9 +740,7 @@ impl FurnitureRuntime {
         if !is_online(server, player) {
             return Err(Refusal::Gone);
         }
-        if !inventory() {
-            return Err(otherwise);
-        }
+        inventory()?;
         player
             .get_entity()
             .set_custom_data(PAID.0, PAID.1, NbtTag::String(change.into()));
@@ -1075,8 +1084,10 @@ impl FurnitureRuntime {
         self.stops(Step::World)?;
 
         // The player may have dropped or moved the item in the meantime.
-        let paid = match Self::pay(&server, player, placed(id), Refusal::Hand, || {
+        let paid = match Self::pay(&server, player, placed(id), || {
             take_item(player, order.hand, order.item)
+                .then_some(())
+                .ok_or(Refusal::Hand)
         }) {
             Ok(paid) => paid,
             Err(refusal) => {
@@ -1195,14 +1206,12 @@ impl FurnitureRuntime {
         self.stops(Step::World)?;
 
         // Another click may have filled the last slot in between.
-        let paid = match Self::pay(server, player, removed(id), Refusal::Inventory, || {
-            stack.is_none_or(|mut stack| {
-                player.inventory().insert_stack_anywhere(&mut stack) && stack.is_empty()
-            })
+        let paid = match Self::pay(server, player, removed(id), || {
+            stack.map_or(Ok(()), |item| refund(player, item))
         }) {
             Ok(paid) => paid,
             Err(refusal) => {
-                // The player has left or has no room. The piece never gave up
+                // The player cannot receive the item. The piece never gave up
                 // its cells.
                 record.stage = FurnitureStage::Ready;
                 self.put(&record);
@@ -1260,17 +1269,34 @@ impl FurnitureRuntime {
 
     /// Remove pieces for good, with one write of the records.
     fn discard(&self, ids: &[Uuid]) -> Result<usize, Refusal> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
         let _changes = self.begin()?;
         let (world, _) = self.place_of_change()?;
-        let mut removed = 0;
-        for piece in ids.iter().filter_map(|id| self.settled(*id).ok()) {
-            self.erase(&world, &piece);
-            removed += 1;
+        let mut next = self.snapshot();
+        let mut removed = Vec::new();
+        for &id in ids {
+            if let std::collections::btree_map::Entry::Occupied(entry) = next.pieces.entry(id)
+                && entry.get().stage == FurnitureStage::Ready
+            {
+                let piece = entry.remove();
+                next.freed.extend(&piece.cells);
+                removed.push(piece);
+            }
         }
-        if removed > 0 {
-            self.persist()?;
+        if removed.is_empty() {
+            return Ok(0);
         }
-        Ok(removed)
+        // Keep the live pieces intact on write failure. A restart after the
+        // write can finish clearing any barriers left in the terrain.
+        next.freed.sort_unstable();
+        store::save(&self.path, &next.pieces, next.freed)?;
+        for piece in &removed {
+            self.erase(&world, piece);
+        }
+        self.writes.fetch_add(1, Ordering::Release);
+        Ok(removed.len())
     }
 
     /// Remove pieces without a click. An owner who is on this server gets the
@@ -1401,7 +1427,11 @@ impl FurnitureRuntime {
             state.cells.clear();
             for piece in pieces.values() {
                 for &cell in &piece.cells {
-                    state.cells.insert(cell, piece.id);
+                    if state.cells.insert(cell, piece.id).is_some() {
+                        return Err(EngineError::InvalidConfig(
+                            "two pieces of furniture occupy the same block",
+                        ));
+                    }
                     state.waiting.insert(chunk_of(cell));
                 }
                 unknown += usize::from(!self.content().kinds.contains_key(&piece.definition));
@@ -1510,6 +1540,28 @@ impl FurnitureRuntime {
         }
     }
 
+    /// Scan the smaller set in a world with many distant pieces. Never hold
+    /// state while looking up chunks because a world write takes the chunk
+    /// lock first. Keep the usual comparison order.
+    fn comparison_candidates(&self, world: &World) -> Vec<(i32, i32)> {
+        let pending = lock(&self.state).waiting.len();
+        let loaded = &world.level.loaded_chunks;
+        // Counting loaded chunks alone takes a lock on every map shard.
+        if pending <= 64 || pending <= loaded.len() {
+            return lock(&self.state).waiting.iter().copied().collect();
+        }
+        let mut candidates: Vec<_> = loaded
+            .iter()
+            .map(|entry| (entry.key().x, entry.key().y))
+            .collect();
+        {
+            let state = lock(&self.state);
+            candidates.retain(|chunk| state.waiting.contains(chunk));
+        }
+        candidates.sort_unstable();
+        candidates
+    }
+
     /// Bring chunks that were loaded since the last tick in line with the
     /// records. Costs nothing once every such chunk was seen.
     fn compare(&self) {
@@ -1520,8 +1572,7 @@ impl FurnitureRuntime {
         let Some(world) = self.world.upgrade() else {
             return;
         };
-        let waiting: Vec<_> = lock(&self.state).waiting.iter().copied().collect();
-        for (x, z) in waiting {
+        for (x, z) in self.comparison_candidates(&world) {
             let probe = BlockPos::new(x * 16, world.dimension.min_y, z * 16);
             if world.get_block_state_id_if_loaded(&probe).is_none() {
                 continue;
@@ -1735,16 +1786,44 @@ fn take_item(player: &Player, hand: Hand, item: ContentId) -> bool {
     true
 }
 
+fn can_add(slot: &ItemStack, stack: &ItemStack) -> bool {
+    slot.are_items_and_components_equal(stack) && slot.item_count < slot.get_max_stack_size()
+}
+
+/// Return one item in the usual order while holding the same inventory
+/// lock as the death drop pass.
+fn refund(player: &Player, stack: ItemStack) -> Result<(), Refusal> {
+    let inventory = player.inventory();
+    let mut slots = crate::items::delivery_slots(player).map_err(|_| Refusal::Unavailable)?;
+    let selected = &mut slots[usize::from(inventory.get_selected_slot())];
+    if can_add(selected, &stack) {
+        selected.increment(1);
+    } else if let Some(slot) = inventory
+        .equipment_slots
+        .get(&PlayerInventory::OFF_HAND_SLOT)
+        && let Some(held) = lock(&inventory.entity_equipment).equipment.get_mut(slot)
+        && can_add(held, &stack)
+    {
+        held.increment(1);
+    } else if let Some(slot) = slots.iter_mut().find(|slot| can_add(slot, &stack)) {
+        slot.increment(1);
+    } else {
+        *slots
+            .iter_mut()
+            .find(|slot| slot.is_empty())
+            .ok_or(Refusal::Inventory)? = stack;
+    }
+    Ok(())
+}
+
 fn has_room(player: &Player, stack: &ItemStack) -> bool {
     let inventory = player.inventory();
     let Ok(slots) = inventory.main_inventory.read() else {
         return false;
     };
-    slots.iter().any(|slot| {
-        slot.is_empty()
-            || (slot.are_items_and_components_equal(stack)
-                && slot.item_count < slot.get_max_stack_size())
-    })
+    slots
+        .iter()
+        .any(|slot| slot.is_empty() || can_add(slot, stack))
 }
 
 /// Cells relative to the one a piece was placed in, as world blocks.
@@ -1927,7 +2006,8 @@ impl RunningEngine {
 
     /// Remove pieces of the overworld without a click, off the tick. An owner
     /// who is on this server and not in creative mode gets the item back, and
-    /// keeps the piece while their inventory is full. `None` without furniture.
+    /// keeps the piece during respawn or while their inventory is full.
+    /// `None` without furniture.
     pub fn remove_furniture(
         &self,
         target: FurnitureTarget,

@@ -25,6 +25,8 @@ pub struct Status {
     pub version: String,
     /// Message of the day rendered as plain text.
     pub motd: String,
+    /// If true, both numeric fields below are placeholders set to zero.
+    pub players_hidden: bool,
     /// Maximum player count advertised in the server list.
     pub max_players: u32,
     /// Currently connected players.
@@ -61,7 +63,7 @@ pub fn decode_status_response(packet: &[u8]) -> Result<Status, WireError> {
     struct Response {
         version: Version,
         description: TextComponent,
-        players: Players,
+        players: Option<Players>,
     }
     #[derive(Deserialize)]
     struct Version {
@@ -81,8 +83,9 @@ pub fn decode_status_response(packet: &[u8]) -> Result<Status, WireError> {
         protocol: status.version.protocol,
         version: status.version.name,
         motd: status.description.get_text(),
-        max_players: status.players.max,
-        online_players: status.players.online,
+        players_hidden: status.players.is_none(),
+        max_players: status.players.as_ref().map_or(0, |p| p.max),
+        online_players: status.players.as_ref().map_or(0, |p| p.online),
     })
 }
 
@@ -122,6 +125,21 @@ mod tests {
     }
 
     #[test]
+    fn hidden_counts_round_trip() -> Result<(), WireError> {
+        let packet = crate::edge::status_packet(&crate::edge::ServerStatus {
+            description: serde_json::json!({"text": "Hidden"}),
+            players: None,
+            version: None,
+            favicon: None,
+        })?;
+        let status = decode_status_response(&packet)?;
+        assert!(status.players_hidden);
+        assert_eq!(status.motd, "Hidden");
+        assert_eq!((status.online_players, status.max_players), (0, 0));
+        Ok(())
+    }
+
+    #[test]
     fn status_response_round_trips_rich_text_and_rejects_trailing_data() -> Result<(), WireError> {
         let json = serde_json::json!({
             "version": { "name": GAME_VERSION, "protocol": PROTOCOL_VERSION },
@@ -135,6 +153,7 @@ mod tests {
                 protocol: PROTOCOL_VERSION,
                 version: GAME_VERSION.into(),
                 motd: "Atoll 🌊".into(),
+                players_hidden: false,
                 max_players: 8,
                 online_players: 0,
             }

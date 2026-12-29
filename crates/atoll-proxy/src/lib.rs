@@ -145,9 +145,10 @@ pub trait AdmissionPolicy: Send + Sync {
 /// those of its build worlds. They never reach a backend.
 pub trait LocalCommands: Send + Sync + 'static {
     /// Answer a command, given without its slash. `None` leaves it to the
-    /// other handlers. Answer quickly: the player's connection waits. Send
-    /// later news with [`SwitchHandle::tell`], and never await a move of the
-    /// same player here.
+    /// other handlers. The listener drops the future after one quarter of
+    /// the login timeout or three seconds, whichever comes first. The command
+    /// stays local on timeout. Send later news with [`SwitchHandle::tell`],
+    /// and never await a move of the same player here.
     fn run<'a>(
         &'a self,
         player: Uuid,
@@ -176,7 +177,7 @@ pub struct Proxy {
     metrics: Metrics,
     online: AtomicU32,
     switches: SwitchHandle,
-    waiting: AtomicU32,
+    waiting: std::sync::Mutex<u32>,
     waiters: waiting::Waiters,
     seats: Seats,
     /// Seats on engines inside this process, apart from the network's.
@@ -227,7 +228,7 @@ impl Proxy {
             metrics,
             online: AtomicU32::new(0),
             switches: SwitchHandle::default(),
-            waiting: AtomicU32::default(),
+            waiting: std::sync::Mutex::default(),
             waiters: waiting::Waiters::default(),
             seats,
             hosted: Seats::hosted(),

@@ -340,7 +340,8 @@ impl Proxy {
         if first.len() > 1 << 20 {
             return Err(ProxyError::Backend);
         }
-        if let BackendPacket::Disconnect { recoverable } = switch::backend(&first, false)? {
+        let opener = switch::backend(&first, false).map_err(|_| ProxyError::Backend)?;
+        if let BackendPacket::Disconnect { recoverable } = opener {
             if !recoverable {
                 let reason = match decode_config(&first) {
                     Ok(ConfigPacket::Disconnect(reason)) => reason,

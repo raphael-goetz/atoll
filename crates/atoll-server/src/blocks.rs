@@ -15,17 +15,17 @@ use tracing::warn;
 /// registry of a Java build that the node placed next to a release without
 /// that artifact. Viewers see carriers only
 /// once the proxy reports the same release applied. Returns whether blocks
-/// were installed. A release without blocks installs nothing.
+/// were installed. Retired blocks still need protection without a release.
 pub(crate) fn install(
     engine: &RunningEngine,
     active: Option<&(View, ReleaseId)>,
     staged: Option<&[u8]>,
 ) -> Result<bool> {
     let Some((view, release)) = active else {
-        return Ok(false);
+        return Ok(engine.guard_saved_blocks()?);
     };
     let Some(bytes) = view.artifact(REGISTRY_ARTIFACT).or(staged) else {
-        return Ok(false);
+        return Ok(engine.guard_saved_blocks()?);
     };
     let (target, items, blocks) =
         release_registries(bytes).map_err(|d| anyhow::anyhow!("{}", d.message))?;
@@ -34,7 +34,7 @@ pub(crate) fn install(
         "unexpected block target"
     );
     if blocks.iter().next().is_none() {
-        return Ok(false);
+        return Ok(engine.guard_saved_blocks()?);
     }
     let content = BlockContent {
         registry: Arc::new(blocks),
@@ -116,15 +116,15 @@ mod tests {
         .context("no verified release")?;
         let pinned = (active.view.clone(), active.release);
 
-        let engine = Engine::start(EngineConfig {
+        let config = EngineConfig {
             data_dir: root.path().join("engine"),
             port: 0,
             online_mode: false,
             view_distance: 2,
             world: WorldKind::Flat,
             ..Default::default()
-        })
-        .await?;
+        };
+        let engine = Engine::start(config.clone()).await?;
         assert!(!install(&engine, None, None)?);
         assert!(install(&engine, Some(&pinned), None)?);
         // One release per run.
@@ -165,6 +165,25 @@ mod tests {
         let column = ChunkColumn::decode(&packet[1..])?;
         assert_eq!(column.get(3, -60, 0, -64), Some(1));
         bot.disconnect().await?;
+        engine.shutdown().await?;
+
+        if config.storage.mode == atoll_pumpkin::StorageMode::ReadOnly {
+            return Ok(());
+        }
+        let engine = Engine::start(config.clone()).await?;
+        assert!(install(&engine, None, None)?);
+        let cells = engine.placed_blocks();
+        assert_eq!(cells.len(), 1);
+        assert_eq!(cells[0].position, at);
+        assert!(!cells[0].active);
+        engine.shutdown().await?;
+
+        let engine = Engine::start(config).await?;
+        assert!(install(&engine, Some(&pinned), None)?);
+        let restored = engine.placed_blocks();
+        assert_eq!(restored.len(), 1);
+        assert!(restored[0].active);
+        assert_eq!(restored[0].logical, cells[0].logical);
         engine.shutdown().await?;
         Ok(())
     }

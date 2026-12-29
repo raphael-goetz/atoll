@@ -190,6 +190,28 @@ async fn a_last_save_that_fails_is_tried_again() -> Result {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn failed_logout_does_not_reopen_the_previous_inventory() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = saving_engine(dir.path()).await?;
+    let first = join_saved(&engine).await?;
+    let id = first.player().gameprofile.id;
+    first.set_held_item(Hand::Right, ItemStack::new(1, &Item::DIAMOND))?;
+    first.disconnect().await?;
+    let next = join_saved(&engine).await?;
+    next.set_held_item(Hand::Right, ItemStack::EMPTY.clone())?;
+    let temp = dir.path().join(format!("world/players/data/{id}.dat.new"));
+    std::fs::create_dir(&temp)?;
+    assert!(next.disconnect().await.is_err());
+    std::fs::remove_dir(temp)?;
+    assert!(join_saved(&engine).await.is_err());
+    let storage = &engine.server.player_data_storage;
+    assert!(storage.load_data(&id).is_err());
+    assert!(storage.load_data(&uuid::Uuid::new_v4())?.is_none());
+    assert!(engine.shutdown().await.is_err());
+    Ok(())
+}
+
 #[test]
 fn a_player_file_that_ends_early_or_has_a_wrong_shape_is_not_read() -> Result {
     use pumpkin_core::data::player_server::ServerPlayerData;
@@ -232,6 +254,7 @@ fn a_player_file_that_ends_early_or_has_a_wrong_shape_is_not_read() -> Result {
         for bad in [
             NbtTag::Int(1),
             NbtTag::List(vec![NbtTag::Int(1)]),
+            NbtTag::List(vec![NbtTag::Compound(item(1)), NbtTag::Compound(item(2))]),
             list(item(-1)),
             list(no_slot),
             list(elsewhere),
@@ -239,6 +262,18 @@ fn a_player_file_that_ends_early_or_has_a_wrong_shape_is_not_read() -> Result {
             save(Some((field, bad)))?;
             assert!(storage.load_data(&id).is_err(), "{field}");
         }
+    }
+    // Each legacy slot works on its own, but cannot overwrite its alias.
+    for (current, legacy) in [(36, 100), (37, 101), (38, 102), (39, 103), (40, -106)] {
+        let mut a = item(1);
+        a.put_byte("Slot", legacy);
+        save(Some(("Inventory", list(a.clone()))))?;
+        assert!(storage.load_data(&id)?.is_some());
+        let mut b = item(2);
+        b.put_byte("Slot", current);
+        let both = NbtTag::List(vec![NbtTag::Compound(a), NbtTag::Compound(b)]);
+        save(Some(("Inventory", both)))?;
+        assert!(storage.load_data(&id).is_err());
     }
     let mut equipment = NbtCompound::new();
     equipment.put_compound("head", item(-1));

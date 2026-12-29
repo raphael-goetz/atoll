@@ -283,7 +283,8 @@ impl BlockRuntime {
         };
         let (revision, physical) = {
             let mut chunks = self.chunks();
-            let entry = chunks.entry(chunk).or_default();
+            let mut empty = BlockChunk::default();
+            let entry = chunks.get_mut(&chunk).unwrap_or(&mut empty);
             let revision = entry.revision();
             let prepared = entry.prepare(revision, [edit.clone()], self.registry())?;
             let after = prepared.changes()[0].after.as_ref().map(|s| s.carrier);
@@ -385,6 +386,41 @@ impl Slot {
 const SIDECAR: &str = "atoll-blocks.json";
 
 impl RunningEngine {
+    /// Protect retired cells in a writable world with no active block definitions.
+    /// Returns false if there are no saved records to guard.
+    pub fn guard_saved_blocks(&self) -> Result<bool, EngineError> {
+        let worlds = self.server.worlds.load();
+        let world = worlds
+            .first()
+            .ok_or(EngineError::InvalidConfig("no overworld"))?;
+        if world.level.static_world.is_some() {
+            return Ok(false);
+        }
+        let path = self
+            .storage
+            .upgrade()
+            .ok_or(EngineError::InvalidConfig("engine stopped"))?
+            .root
+            .join(SIDECAR);
+        if !path.try_exists()? {
+            return Ok(false);
+        }
+        let set = atoll_content::ContentSet::default();
+        let registry = BlockRegistry::compile(&set, &Default::default(), &Default::default())
+            .map_err(|_| EngineError::InvalidConfig("empty block registry"))?;
+        let items = ItemRegistry::compile(&set, &BTreeMap::new())
+            .map_err(|_| EngineError::InvalidConfig("empty item registry"))?;
+        self.install_blocks(BlockContent {
+            registry: Arc::new(registry),
+            items: Arc::new(items),
+            states: |_, _| None,
+            release: None,
+            direct_pack: false,
+            locale: "en".into(),
+        })?;
+        Ok(true)
+    }
+
     /// Prepare a tick-boundary change of the viewer pack pin. The host must
     /// first check that all block definitions and allocations are unchanged.
     pub fn repin_blocks(&self, release: ReleaseId) -> impl FnOnce() + Send + 'static {
@@ -432,7 +468,10 @@ impl RunningEngine {
         }
         self.guard_blocks(world);
         events::register(&self.server, &runtime);
-        view::register(&self.server, &runtime);
+        // With only retired cells there is no substitution to make.
+        if !runtime.from_engine.is_empty() {
+            view::register(&self.server, &runtime);
+        }
         Ok(())
     }
 
@@ -446,8 +485,8 @@ impl RunningEngine {
     /// commits its sidecar cell and physical carrier together like a player
     /// edit and reaches viewers in the same tick. Edits play no sounds and
     /// drop nothing. A placement overwrites the vanilla block in the cell.
-    /// Edits apply in order and stop at the first rejected one, which is
-    /// returned with its index. Chunks must be loaded.
+    /// Edits before the first rejection stay committed. The error gives
+    /// only the reason for rejection. Chunks must be loaded.
     pub async fn set_custom_blocks(
         &self,
         edits: Vec<([i32; 3], Option<LogicalBlockState>)>,
