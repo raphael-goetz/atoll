@@ -16,7 +16,7 @@ mod transport;
 use std::{borrow::Cow, time::Duration};
 
 use atoll_types::{
-    ApiError, CallRequest, CallResponse, CsrfToken, Cursor, ErrorCode, Impact, Mode,
+    ApiError, CallRequest, CallResponse, CsrfToken, Cursor, ErrorCode, Impact, Mode, NetworkId,
     OperationDescriptor, OperationId, Page, Plan, PlanId, Scope,
 };
 use reqwest::{RequestBuilder, header::HeaderValue};
@@ -44,6 +44,8 @@ pub struct DiscoveredSession {
     /// The session began with a temporary password. The host refuses
     /// everything except choosing another one and signing out.
     pub choose_password: bool,
+    /// Networks that this session may read through a role for just them.
+    pub networks: Vec<NetworkId>,
 }
 
 /// A connection pool with one authentication method and optional target scope.
@@ -188,6 +190,7 @@ impl Client {
                 operations: self.discover().await?,
                 handle: None,
                 choose_password: false,
+                networks: Vec::new(),
             });
         }
         self.wait_for_reads().await;
@@ -202,12 +205,19 @@ impl Client {
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
         let choose_password = response.headers().contains_key("x-atoll-choose-password");
+        let networks = response
+            .headers()
+            .get("x-atoll-networks")
+            .and_then(|value| value.to_str().ok())
+            .map(|ids| ids.split(',').filter_map(|id| id.parse().ok()).collect())
+            .unwrap_or_default();
         let bytes = response.bytes().await.map_err(|_| unavailable())?;
         let page = serde_json::from_slice(&bytes).map_err(|_| protocol())?;
         Ok(DiscoveredSession {
             operations: self.finish_discovery(page).await?,
             handle,
             choose_password,
+            networks,
         })
     }
 

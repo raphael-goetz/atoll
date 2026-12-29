@@ -89,13 +89,22 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
     )
     .await;
 
-    // A grant for just one network is invisible to installation discovery.
-    // An operator can still enter the ID and see its authorized name.
+    // Without a role in any network, only somebody who knows an ID gets on.
     let password = OperationId::generate().to_string();
     let account = change(
         &client,
         "account.create",
         json!({"handle":"scoped","display_name":"Scoped","password":password}),
+    )
+    .await;
+    let auth = Authenticator::new(store.clone());
+    auth.reset_password("scoped", &password).unwrap();
+    let session = auth.login("scoped", &password, "fixture").unwrap();
+    let restricted = client.clone().cookie(session.token);
+    open(
+        &restricted,
+        "/operations/player.lookup",
+        &["Choose a network", "Enter network ID"],
     )
     .await;
     change(
@@ -104,22 +113,14 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
         json!({"account_id":account,"role":"owner","scope":Scope::Network(id)}),
     )
     .await;
-    let auth = Authenticator::new(store.clone());
-    auth.reset_password("scoped", &password).unwrap();
-    let session = auth.login("scoped", &password, "fixture").unwrap();
-    let restricted = client.cookie(session.token);
-    open(
-        &restricted,
-        "/operations/player.lookup",
-        &["Choose a network", "Enter network ID"],
-    )
-    .await;
-    open(
-        &restricted,
-        &format!("/operations/player.lookup?network={id}"),
-        &["lagoon", "players.read", "Run query"],
-    )
-    .await;
+    for query in [String::new(), format!("?network={id}")] {
+        open(
+            &restricted,
+            &format!("/operations/player.lookup{query}"),
+            &["lagoon", "players.read", "Run query"],
+        )
+        .await;
+    }
     server.abort();
 }
 

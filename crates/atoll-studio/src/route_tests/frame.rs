@@ -199,6 +199,59 @@ async fn the_header_offers_tern_only_to_sessions_that_may_use_it() {
 }
 
 #[tokio::test]
+async fn a_role_in_one_network_opens_it_and_two_are_offered_by_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, base, _) = serve_raw(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let mut others = Vec::new();
+    for name in ["reef", "trench"] {
+        let input = json!({"name":name,"budget":{"cpu_millis":1000,"memory_mib":1024}});
+        others.push(change(&owner, "network.create", input).await["id"].clone());
+    }
+    let viewer = member(&owner, &store, &base, network, "viewer").await;
+    let mount = || {
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path("/"));
+        let mut dom = VirtualDom::new(App)
+            .with_root_context(history.clone())
+            .with_root_context(viewer.clone());
+        dom.rebuild_in_place();
+        (dom, history)
+    };
+    let (mut dom, history) = mount();
+    let html = settle(&mut dom, "the only network of this person", |html| {
+        html.contains("lagoon") && html.contains(">Servers<")
+    })
+    .await;
+    assert_eq!(
+        history.current_route(),
+        format!("/overview?network={network}")
+    );
+    assert!(!html.contains("Choose a network"));
+    // Nobody learns that there are others.
+    assert!(!html.contains("reef") && !html.contains("trench"));
+    drop(dom);
+
+    let accounts = owner.read::<Vec<Value>>("account.list", &json!({})).await;
+    let accounts = accounts.unwrap().output;
+    let id = &accounts.iter().find(|a| a["handle"] == "viewer").unwrap()["id"];
+    let second = json!({"account_id":id,"scope":{"network":others[0]},"role":"viewer"});
+    change(&owner, "role.assign", second).await;
+    let (mut dom, _) = mount();
+    settle(&mut dom, "a choice of networks", |html| {
+        html.contains("studio-networks-trigger") && html.contains("Choose a network")
+    })
+    .await;
+    interact(&mut dom, "studio-networks-trigger", None);
+    let html = dioxus::ssr::render(&dom);
+    for (id, name) in [(json!(network), "lagoon"), (others[0].clone(), "reef")] {
+        assert!(html.contains(name) && html.contains(id.as_str().unwrap()));
+    }
+    assert!(!html.contains("trench"));
+    server.abort();
+}
+
+#[tokio::test]
 async fn the_frame_keeps_account_controls_in_one_menu_and_names_the_current_place() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();

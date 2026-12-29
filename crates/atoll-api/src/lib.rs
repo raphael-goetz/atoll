@@ -300,6 +300,12 @@ async fn list(
             let mut value = HeaderValue::from_str(&handle).map_err(|_| internal())?;
             value.set_sensitive(true);
             response.headers_mut().insert("x-atoll-handle", value);
+            let networks = api.auth.session_networks(&ctx.principal)?;
+            if !networks.is_empty() {
+                let ids: Vec<_> = networks.iter().map(ToString::to_string).collect();
+                let ids = HeaderValue::from_str(&ids.join(",")).map_err(|_| internal())?;
+                response.headers_mut().insert("x-atoll-networks", ids);
+            }
             if api.auth.must_choose_password(&ctx.principal) {
                 response
                     .headers_mut()

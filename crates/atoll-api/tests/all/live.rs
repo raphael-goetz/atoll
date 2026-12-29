@@ -1166,6 +1166,41 @@ async fn only_a_signed_in_browser_that_asks_learns_its_own_handle() {
 }
 
 #[tokio::test]
+async fn a_session_learns_the_networks_of_its_own_roles_and_no_other() {
+    let host = Host::new(Limits::default()).await;
+    let password = OperationId::generate().to_string();
+    let account = host
+        .approved(
+            "account.create",
+            json!({"handle":"helper", "display_name":"Helper", "password":password}),
+        )
+        .await;
+    let blind = json!({"name":"blind", "capabilities":["system.read"]});
+    host.approved("role.create", blind).await;
+    let network = NetworkId::generate();
+    for (role, network) in [("viewer", network), ("blind", NetworkId::generate())] {
+        let input = json!({"account_id":account, "role":role, "scope":{"network":network}});
+        host.approved("role.assign", input).await;
+    }
+    let networks = async || {
+        let token = host
+            .auth
+            .login("helper", &password, "fixture")
+            .unwrap()
+            .token;
+        let session = Client::new(&host.url).unwrap().cookie(token);
+        session.discover_session().await.unwrap().networks
+    };
+    // Whoever has to choose a password first reaches nothing yet.
+    assert!(networks().await.is_empty());
+    host.auth.reset_password("helper", &password).unwrap();
+    assert_eq!(networks().await, [network]);
+    // A role for the whole installation asks network.list.
+    let owner = Client::new(&host.url).unwrap().cookie(&host.session);
+    assert!(owner.discover_session().await.unwrap().networks.is_empty());
+}
+
+#[tokio::test]
 async fn an_ended_session_is_unauthorized_before_its_browser_proof_is_checked() {
     let host = Host::new(Limits::default()).await;
     let post = async || {

@@ -185,6 +185,10 @@ as the change is applied. Every `account.password.change` gives the session a
 new secret, in the cookie of the answer. The command line does not keep it, so
 run `atoll auth login` again.
 
+The same discovery tells somebody whose role is for single networks which ones
+the session may read: `X-Atoll-Networks` holds their IDs, separated by commas.
+Studio opens the only one by itself and offers several by name.
+
 For cookie-authenticated POSTs, send the configured Origin and the `csrf`
 value from `GET /v1/session/csrf` in `X-Atoll-CSRF`. This proof changes with
 the session secret. The client handles it automatically. Responses use

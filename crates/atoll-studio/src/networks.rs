@@ -2,7 +2,7 @@
 //! workspace has an exact network scope. All other reads use the scoped client.
 
 use atoll_client::Client;
-use atoll_types::{ErrorCode, NetworkId, OperationDescriptor};
+use atoll_types::{ErrorCode, NetworkId, OperationDescriptor, Scope};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, EmptyKind, EmptyState, Glyph, Modal, ModalKind,
     ReadState, Skeleton, TextField,
@@ -40,10 +40,26 @@ async fn visible_networks(client: Client) -> Result<Vec<Network>, ErrorCode> {
         .map_err(|error| error.code)
 }
 
+/// A role for single networks may not list them all. Each of its own tells
+/// only its name, so nobody learns that there are others.
+async fn own_networks(all: &Client, reach: Vec<NetworkId>) -> Result<Vec<Network>, ErrorCode> {
+    let mut found = Vec::new();
+    for id in reach {
+        match visible_networks(all.clone().with_scope(Scope::Network(id))).await {
+            // The role may have ended a moment ago.
+            Err(ErrorCode::Forbidden) => {}
+            answer => found.extend(answer?),
+        }
+    }
+    (!found.is_empty())
+        .then_some(found)
+        .ok_or(ErrorCode::Forbidden)
+}
+
 pub(super) fn use_directory(
     installation: Signal<Client>,
     catalog: Signal<Vec<OperationDescriptor>>,
-    scoped: Option<Signal<Client>>,
+    reach: Signal<Vec<NetworkId>>,
     expired: EventHandler<()>,
 ) -> (Signal<Directory>, UseFuture) {
     let mut networks = use_signal(Directory::default);
@@ -51,15 +67,14 @@ pub(super) fn use_directory(
     let mut load = use_future(move || async move {
         loop {
             let can_list = catalog.peek().iter().any(|op| op.name == "network.list");
-            let result = if can_list {
-                match (visible_networks(installation()).await, scoped) {
-                    // A staff member may have network.read only inside this
-                    // network. The scoped directory returns just that entry.
-                    (Err(ErrorCode::Forbidden), Some(client)) => visible_networks(client()).await,
-                    (result, _) => result,
-                }
+            let all = if can_list {
+                visible_networks(installation()).await
             } else {
                 Err(ErrorCode::Forbidden)
+            };
+            let result = match all {
+                Err(ErrorCode::Forbidden) => own_networks(&installation(), reach()).await,
+                all => all,
             };
             let state = match result {
                 Ok(items) if items.is_empty() => Directory::Empty,
