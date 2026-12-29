@@ -50,6 +50,8 @@ pub struct Style {
     pub built: f32,
     /// Hide all blocks at and above this height.
     pub cut: u8,
+    /// Optional material for newly exposed cross sections only.
+    pub section: Option<Block>,
     /// Optional colour transition.
     pub reveal: Option<Reveal>,
     /// Seconds since the start of the animation.
@@ -61,6 +63,7 @@ impl Default for Style {
         Self {
             built: 255.,
             cut: 255,
+            section: None,
             reveal: None,
             time: 0.,
         }
