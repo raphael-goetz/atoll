@@ -62,6 +62,10 @@ terrain (sections of the world), choose **Make a picture**.
 
 **Cut** hides blocks above a chosen height in the preview. **Fit** brings the map back into view.
 
+Hiding the inspector keeps your marker edits on the page. Save them before
+leaving the map, reloading or signing out. A browser crash or an expired
+session can lose changes that are still in memory.
+
 ## From the command line
 
 From source, run commands in the `atoll` folder. Replace the first `atoll`
