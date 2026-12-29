@@ -4,6 +4,7 @@ mod big;
 mod costume;
 mod motion;
 mod small;
+mod swim;
 mod town;
 
 use crate::art::folk as art;

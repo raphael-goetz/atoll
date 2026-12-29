@@ -139,7 +139,7 @@ impl Actor<'_> {
         self.dot(x + 4, y + 4, MAGENTA_1);
     }
 
-    fn band(&mut self, from: Point, to: Point, width: i32, dark: Ink, light: Ink) {
+    pub(super) fn band(&mut self, from: Point, to: Point, width: i32, dark: Ink, light: Ink) {
         let lateral = (to.0 - from.0).abs() > (to.1 - from.1).abs();
         for i in 0..width {
             let d = i - width / 2;
@@ -156,7 +156,7 @@ impl Actor<'_> {
         }
     }
 
-    fn sleeve(&mut self, from: Point, elbow: Point, hand: Point, near: bool) {
+    pub(super) fn sleeve(&mut self, from: Point, elbow: Point, hand: Point, near: bool) {
         let c = self.who.shirt;
         let f = self.who.skin;
         let linen = matches!(
@@ -204,7 +204,7 @@ impl Actor<'_> {
         }
     }
 
-    fn portrait(&mut self, (x, y): Point, drag: i32, map: &[Ink; 256]) {
+    pub(super) fn portrait(&mut self, (x, y): Point, drag: i32, map: &[Ink; 256]) {
         let w = self.who;
         let c = w.shirt;
         let back = self.act.back();
@@ -273,29 +273,6 @@ impl Actor<'_> {
             }
             _ => {}
         }
-    }
-
-    fn big_swim(&mut self, map: &[Ink; 256]) {
-        let tick = cycle(self.t, 12., 8);
-        let kick = [0, 3, 4, 2, 0, -3, -4, -2][tick];
-        let c = self.who.shirt;
-        let p = self.who.pants;
-        for side in [-1, 1] {
-            self.band((-4, 3), (-17, 3 + kick * side), 5, p[0], p[1]);
-            self.band(
-                (-17, 3 + kick * side),
-                (-21, side * kick),
-                3,
-                self.who.skin[1],
-                self.who.skin[2],
-            );
-        }
-        self.rect(-9, -2, 17, 9, c[1]);
-        self.rect(-8, -3, 15, 7, c[2]);
-        self.rect(-5, -4, 11, 2, c[3]);
-        self.portrait((9, 4), kick / 3, map);
-        let reach = [20, 19, 17, 12, 6, 0, -6, 9][tick];
-        self.sleeve((0, 3), (reach / 2, 7), (reach, 8), true);
     }
 
     fn big_tool(&mut self, (x, y): Point, (a, b): Point) {

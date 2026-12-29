@@ -11,17 +11,7 @@ impl Actor<'_> {
         let f = w.skin;
         let t = self.t;
         if self.act == Swim {
-            let kick = [1, 0, -1, 0][cycle(t, 7., 4)];
-            self.line((-1, 0), (-4, kick), w.pants[1]);
-            self.dot(-4, -kick, f[2]);
-            self.rect(-2, -1, 4, 2, c[2]);
-            self.rect(1, -2, 4, 3, f[3]);
-            self.rect(0, -2, 4, 1, h[3]);
-            self.rect(0, -1, 2, 1, h[1]);
-            self.dot(3, -1, STONE_1);
-            self.line((0, 0), (3 + kick, 1), c[3]);
-            self.dot(4 + kick, 1, f[2]);
-            return;
+            return self.small_swim();
         }
         let tick = cycle(t, if self.act == Run { 16. } else { 10. }, 8);
         let gait = matches!(self.act, Walk | Run);

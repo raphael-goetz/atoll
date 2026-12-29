@@ -139,7 +139,7 @@ impl Actor<'_> {
         }
     }
 
-    fn head(&mut self, (x, y): Point, drag: i32) {
+    pub(super) fn head(&mut self, (x, y): Point, drag: i32) {
         let w = self.who;
         let c = w.shirt;
         let h = w.hair;
@@ -193,22 +193,4 @@ impl Actor<'_> {
         }
     }
 
-    fn swim(&mut self) {
-        let tick = cycle(self.t, 11., 8);
-        let c = self.who.shirt;
-        let f = self.who.skin;
-        let kick = [0, 1, 2, 1, 0, -1, -2, -1][tick];
-        for side in [-1, 1] {
-            self.line((-3, 1), (-7, 1 + side * kick), self.who.pants[1]);
-            self.line((-6, 1 + side * kick), (-8, side * kick), f[2]);
-        }
-        self.rect(-4, -1, 8, 4, c[1]);
-        self.rect(-3, -1, 7, 3, c[2]);
-        self.rect(-2, -2, 5, 1, c[3]);
-        self.head((4, 1), kick / 2);
-        let reach = [8, 8, 7, 5, 2, -1, -3, 3][tick];
-        self.line((0, 1), (reach, 3), c[3]);
-        self.line((0, 2), (reach, 4), c[2]);
-        self.rect(reach, 3, 2, 2, f[3]);
-    }
 }
