@@ -3,7 +3,9 @@
 
 use atoll_tide::{Frame, How, Strip};
 
-use crate::art::folk::{TERNBODY, TERNDART, TERNFLY, TERNHEAD, TERNPERCH, TERNSOAR, TERNTINY};
+use crate::art::folk::{
+    TERNBODY, TERNDART, TERNFLY, TERNHEAD, TERNPERCH, TERNREST, TERNSOAR, TERNSTOP, TERNTINY,
+};
 
 /// Flight and perch gestures for the messenger.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -105,6 +107,27 @@ fn draw(frame: &mut Frame, scale: Scale, act: Bird, time: f32, x: i32, y: i32, f
         return;
     }
 
+    // The feet plant before the body compresses. On the recovery the tail
+    // drops and the wrist folds back, keeping the toes on the same pixel.
+    if act == Bird::Land && landing < 0.49 {
+        let fold = if landing < 0.31 {
+            0
+        } else if landing < 0.41 {
+            1
+        } else {
+            2
+        };
+        let sprite = match scale {
+            Scale::Big => TERNREST.at(fold),
+            Scale::Normal => TERNSTOP.at(fold),
+            Scale::Small => {
+                TERNTINY.at(if fold == 1 { Head::Down } else { Head::Forward } as usize)
+            }
+        };
+        frame.draw_with(sprite, x, y - 1, &how);
+        return;
+    }
+
     let hop = if act == Bird::Hop {
         time.rem_euclid(1.7)
     } else {
@@ -118,8 +141,7 @@ fn draw(frame: &mut Frame, scale: Scale, act: Bird, time: f32, x: i32, y: i32, f
         Scale::Small => frame.draw_with(TERNTINY.at(head), x, y - 1, &how),
         Scale::Normal => frame.draw_with(TERNPERCH.at(head), x, y - 1, &how),
         Scale::Big => {
-            let crouch = (act == Bird::Land && landing < 0.39)
-                || (act == Bird::Hop && (hop < 0.11 || (0.46..0.58).contains(&hop)));
+            let crouch = act == Bird::Hop && (hop < 0.11 || (0.46..0.58).contains(&hop));
             let (body, lift) = if crouch {
                 (2, -1)
             } else if time.rem_euclid(2.3) > 1.33 || height > 0. {
@@ -169,7 +191,9 @@ fn expression(act: Bird, time: f32) -> Head {
             13.,
             &[
                 Speak, Sing, Speak, Forward, Speak, Sing, Sing, Speak, Forward, Forward, Speak,
-                Forward, Forward,
+                Forward, Forward, Down, Down, Forward, Speak, Sing, Speak, Speak, Forward, Speak,
+                Sing, Forward, Forward, Up, Up, Forward, Forward, Forward, Speak, Speak, Sing,
+                Speak, Forward, Speak, Forward, Forward, Forward,
             ],
         ),
         Bird::Think => cycle(
@@ -220,4 +244,23 @@ fn expression(act: Bird, time: f32) -> Head {
 fn cycle<T: Copy>(time: f32, hz: f32, poses: &[T]) -> T {
     let tick = (time * hz).floor().rem_euclid(poses.len() as f32) as usize;
     poses[tick % poses.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn toes_stay_planted_while_the_wing_folds() {
+        let mut frame = Frame::new(120, 100);
+        for draw in [tern_small, tern, tern_big] {
+            for flip in [false, true] {
+                for t in [0.26, 0.35, 0.44, 0.52, 1.9] {
+                    frame.clear(0);
+                    draw(&mut frame, Bird::Land, t, 60, 90, flip);
+                    assert!(frame.row(89).iter().any(|&v| v != 0));
+                    assert!(frame.row(90).iter().all(|&v| v == 0));
+                }
+            }
+        }
+    }
 }
