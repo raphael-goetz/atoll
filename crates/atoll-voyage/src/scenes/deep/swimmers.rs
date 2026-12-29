@@ -7,6 +7,7 @@ use atoll_tide::{Frame, GLOW, Ink, ink::*};
 struct Colours {
     hair: Ink,
     skin: Ink,
+    shade: Ink,
     suit: Ink,
     trim: Ink,
 }
@@ -14,6 +15,7 @@ struct Colours {
 fn colours(id: usize) -> Colours {
     const HAIR: [Ink; 5] = [GOLD_2, RED_3, ORANGE_2, INDIGO_1, WOOD_2];
     const SKIN: [Ink; 5] = [WOOD_5, WOOD_6, WOOD_3, WOOD_7, WOOD_4];
+    const SHADE: [Ink; 5] = [ORANGE_2, WOOD_5, WOOD_2, PINK_8, WOOD_3];
     const SUIT: [(Ink, Ink); 8] = [
         (PINK_7, PINK_11),
         (GOLD_1, GOLD_3),
@@ -31,6 +33,7 @@ fn colours(id: usize) -> Colours {
     Colours {
         hair: HAIR[key % 5],
         skin: SKIN[key / 5 % 5],
+        shade: SHADE[key / 5 % 5],
         suit,
         trim,
     }
@@ -46,6 +49,7 @@ fn diver(frame: &mut Frame, s: &Swimmer, i: usize, view: &View, flash: bool) {
     let Colours {
         hair,
         skin,
+        shade,
         suit,
         trim,
     } = colours(i);
@@ -81,17 +85,23 @@ fn diver(frame: &mut Frame, s: &Swimmer, i: usize, view: &View, flash: bool) {
         7..=9 => {
             let b = tilt.signum();
             block(-3, kick - b, 2, 1, trim);
-            block(-3, 1 - kick - b, 2, 1, WOOD_3);
+            block(-3, 1 - kick - b, 2, 1, shade);
             block(-2, -b, 3, 3, suit);
             block(-1, -1, 2, 1, trim);
             block(0, b - 2, 4, 4, skin);
             block(0, b - 2, 4, 1, hair);
             block(0, b - 1, 1, 2, hair);
-            block(1, b - 1, 1, 1, hair);
+            if i.is_multiple_of(3) {
+                block(0, b - 1, 2, 1, trim);
+            } else {
+                block(1, b - 1, 1 + (i % 2) as i32, 1, hair);
+            }
+            block(0, b + 1, 2, 1, shade);
             block(2, b, 1, 1, WHITE_2);
             block(3, b, 1, 1, INDIGO_1);
             if size >= 8 {
-                block(1, b + 2, 4, 1, skin);
+                block(0, b + 2, 3, 1, trim);
+                block(3, b + 2, 2, 1, skin);
             }
             if size >= 9 {
                 block(-4, kick - b, 1, 1, trim);
@@ -100,22 +110,26 @@ fn diver(frame: &mut Frame, s: &Swimmer, i: usize, view: &View, flash: bool) {
         _ => {
             let b = tilt.signum();
             block(-5, kick - b, 3, 1, trim);
-            block(-5, 2 - kick - b, 3, 1, WOOD_3);
+            block(-5, 2 - kick - b, 3, 1, shade);
             block(-3, -1 - b, 4, 4, suit);
             block(-3, -1 - b, 3, 1, trim);
             block(-3, 2 - b, 4, 1, RED_3);
             block(0, tilt - 3, 5, 5, skin);
             block(0, tilt - 3, 5, 2, hair);
             block(0, tilt - 2, 1, 3, hair);
-            block(1, tilt - 1, 1, 1, hair);
+            block(1, tilt - 1, 1 + (i % 2) as i32, 1, hair);
+            if i.is_multiple_of(4) {
+                block(0, tilt - 1, 3, 1, suit);
+                block(3, tilt - 1, 2, 1, trim);
+            }
             if i.is_multiple_of(3) {
                 block(0, tilt - 3, 5, 1, trim);
             }
             block(3, tilt, 1, 1, WHITE_2);
             block(4, tilt, 1, 1, INDIGO_1);
-            block(1, tilt + 1, 3, 1, skin);
+            block(0, tilt + 1, 3, 1, shade);
             block(0, tilt + 2, 3, 1, trim);
-            block(3, tilt + 2, if size == 12 { 4 } else { 3 }, 1, skin);
+            block(3, tilt + 2, size - 8, 1, skin);
             if kick > 0 {
                 block(-2, 1 - b, 3, 1, skin);
             }
