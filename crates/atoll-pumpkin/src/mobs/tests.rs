@@ -564,6 +564,29 @@ async fn a_world_keeps_a_limited_number_of_mobs_without_a_kind() -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closed_handle_cannot_claim_a_saved_mob_was_removed() -> Result {
+    let dir = tempfile::tempdir()?;
+    let engine = start(dir.path(), Distro::Build).await?;
+    let mobs = install(&engine, vec![kind(1, json!({}))])?;
+    let placed = mobs.spawn(id(1), [0., 80., 0.], 0.)?;
+    engine.shutdown().await?;
+    drop(mobs);
+
+    let engine = start(dir.path(), Distro::Build).await?;
+    let held = install(&engine, Vec::new())?;
+    assert_eq!(held.counts()[&id(1)].saved, 1);
+    engine.shutdown().await?;
+    assert_eq!(held.clear(None), MobCount::default());
+    drop(held);
+
+    let engine = start(dir.path(), Distro::Build).await?;
+    let restored = install(&engine, vec![kind(1, json!({}))])?;
+    assert_eq!(restored.list()[0].id, placed);
+    engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_furniture_save_still_closes_and_saves_mobs() -> Result {
     let dir = tempfile::tempdir()?;
     let engine = start(dir.path(), Distro::Build).await?;

@@ -319,10 +319,11 @@ impl Slot {
         let Some(mobs) = self.0.get() else {
             return Ok(());
         };
-        let saved = mobs.inner.save();
         let mut state = lock(&mobs.inner.state);
+        let saved = mobs.inner.save_locked(&state);
         state.closed = true;
         state.mobs.clear();
+        state.absent.clear();
         saved
     }
 }
@@ -717,10 +718,13 @@ impl Inner {
     }
 
     fn save(&self) -> Result<(), EngineError> {
+        self.save_locked(&lock(&self.state))
+    }
+
+    fn save_locked(&self, state: &State) -> Result<(), EngineError> {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        let state = lock(&self.state);
         if state.closed {
             return Ok(());
         }
