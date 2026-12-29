@@ -336,7 +336,16 @@ fn storage_declarations_and_file_kinds_have_a_reviewed_owner() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut found = Found::default();
     for entry in fs::read_dir(root).unwrap() {
-        let src = entry.unwrap().path().join("src");
+        let member = entry.unwrap().path();
+        // Like xtask, a developer runs this one to write the project's own
+        // page. Nothing it is built from can open the data of a network.
+        if member.ends_with("atoll-site") {
+            let manifest = fs::read_to_string(member.join("Cargo.toml")).unwrap();
+            let ours = manifest.lines().filter(|line| line.starts_with("atoll-"));
+            assert_eq!(ours.collect::<Vec<_>>(), ["atoll-ui.workspace = true"]);
+            continue;
+        }
+        let src = member.join("src");
         if src.is_dir() {
             found.walk(root, &src);
         }
