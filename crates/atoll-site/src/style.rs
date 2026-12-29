@@ -80,8 +80,9 @@ pub(crate) const CSS: &str = r#"
 .opening { display:flex; flex-direction:column; min-height:calc(clamp(640px,100svh,1100px) - var(--layout-bar)) }
 .intro { text-align:center; position:relative; z-index:2; padding-top:clamp(8px,25svh - 184px,96px) }
 .intro h1 { text-wrap:initial }
-.site .welcome .note { max-inline-size:none }
+.site .welcome .note { max-inline-size:none; text-wrap:balance }
 .intro .promise { display:block }
+.welcome .note a { white-space:nowrap }
 .welcome { display:grid; justify-items:center; gap:16px; margin-top:16px }
 .site .welcome p:first-child { font:var(--type-lead); font-weight:500; max-width:46ch; text-wrap:balance }
 .welcome .actions,.tools,.choices,.publish,.rule,.score { display:flex; flex-wrap:wrap; align-items:center; gap:12px }
@@ -123,7 +124,10 @@ pub(crate) const CSS: &str = r#"
   .welcome { margin-top:8px; gap:8px }
 }
 
-@media (height < 710px) { .stage { --sky:300px } }
+@media (height < 710px) {
+  .stage { --sky:300px }
+  .site h1 { font-size:4.375rem }
+}
 
 /* Alternating editorial rows share an edge with the header and footer. */
 .site .pair { --row-gap:80px; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:center; gap:var(--row-gap) }
@@ -331,7 +335,7 @@ pub(crate) const CSS: &str = r#"
   .topbar .wide { grid-template-columns:1fr auto; gap:8px }
   .stage { --sky:300px; margin-top:-20px; flex-basis:204px }
   .intro { margin-block:auto }
-  @media (height >= 800px) { .stage { --sky:360px } }
+  @media (height >= 800px) { .stage { --sky:360px; flex:0 0 var(--sky) } }
   @media (height >= 960px) { .stage { --sky:480px } }
   .intro { padding-top:28px }
   .welcome { margin-top:16px; gap:16px }
@@ -359,7 +363,9 @@ pub(crate) const CSS: &str = r#"
   .site .intro h1 { font-size:2.5rem }
 }
 @media (width <= 30rem) {
-  .intro h1 span { display:block }
+  .site .intro h1 { margin-inline:-8px; font-size:2.5rem; letter-spacing:-.04rem }
+  .intro .promise { font-size:3.125rem }
+  @media (height >= 760px) { .intro .welcome { margin-top:24px; gap:20px } }
   .site :is(.ui-bento-content,.ui-bento-card:not(article)) { padding:16px }
   .publish,.score { flex-direction:column; align-items:start }
   .site .swatches { grid-template-columns:repeat(5,minmax(0,1fr)) }
@@ -368,6 +374,10 @@ pub(crate) const CSS: &str = r#"
   .site .ui-stats-band dl { gap:16px; grid-template-columns:minmax(0,1fr) }
   :is(.mast,.topbar) .brand svg:first-child { display:none }
   :is(.mast,.topbar) .ui-btn { min-height:44px; padding-inline:6px }
+}
+@media (width < 23.75rem) {
+  .site .intro h1 { font-size:1.875rem }
+  .intro .promise { font-size:2.5rem }
 }
 @media (width < 22rem) {
   .site h1 { font-size:2.5rem }
