@@ -49,8 +49,9 @@ fn the_hotbar_and_closing_band_fit_the_panorama() {
             frame.clear(0);
             scene.draw(&mut frame, &input);
             screen.show(&frame, &scene.mood(&input), &mut pixels);
+            let (rgba, _) = pixels.as_chunks::<4>();
             assert!(
-                pixels.chunks_exact(4).any(|p| p != &pixels[..4]),
+                rgba.iter().any(|p| p != &rgba[0]),
                 "{name} blank at {w}x{h}"
             );
         }
