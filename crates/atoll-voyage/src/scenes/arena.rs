@@ -217,6 +217,11 @@ impl Arena {
             return;
         }
         self.play.step();
+        if let Some(p) = self.play.plank
+            && p.age == 0
+        {
+            out.sound(if p.broken { Sound::Pop } else { Sound::Block });
+        }
         self.sea.step(DT);
         if let Some(cheer) = &self.play.cheer
             && cheer.age == 0

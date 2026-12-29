@@ -4,9 +4,12 @@
 use crate::world::blocks;
 use atoll_tide::{Frame, GLOW, ease, ink::*};
 
-use super::{Arena, UPDATE, view::View};
+use super::{Arena, UPDATE, play::Plank, view::View};
 
 pub(super) fn draw(f: &mut Frame, v: &View, arena: &Arena) {
+    if let Some(p) = arena.play.plank {
+        bridge(f, v, p, arena.play.bots[p.actor].x);
+    }
     let wave = ease::span(f32::from(UPDATE - arena.update), 0., 60.) * 350. - 175.;
     let destinations = arena.play.game.tiles();
     for (i, tile) in arena.tiles().into_iter().enumerate() {
@@ -40,6 +43,58 @@ pub(super) fn draw(f: &mut Frame, v: &View, arena: &Arena) {
             f.rect(x - w / 2, y, w, 2, WHITE_2 | GLOW);
             let shine = ((wave - tile.x + 15.) / 30.).clamp(0., 1.);
             spark(f, x, y - (shine * 19.) as i32, 2);
+        }
+    }
+}
+
+fn bridge(f: &mut Frame, v: &View, p: Plank, actor: f32) {
+    let mid = p.surface.middle();
+    let x = v.x(mid);
+    let y = v.floor;
+    if p.broken {
+        let t = f32::from(p.age) / 29.;
+        if t < 1. {
+            for i in 0..12 {
+                let dx = ((i * 13) % 23 - 11) as f32;
+                let dy = (i * 11 % 21 + 7) as f32;
+                let u = x + (dx * (0.6 + 2.6 * t)) as i32;
+                let h = y + i % 5 * 3 + (54. * t * t - dy * 2. * t) as i32;
+                let size = 2 + i % 3 - (2. * t) as i32;
+                f.rect(u, h, size, size, WOOD_1);
+                f.rect(
+                    u,
+                    h,
+                    size - 1,
+                    size - 1,
+                    if i % 2 == 0 { WOOD_5 } else { ORANGE_3 },
+                );
+            }
+        }
+    } else if p.age < 8 {
+        let u = ease::smooth(f32::from(p.age) / 8.);
+        let from = actor + (mid - actor).signum() * 7.;
+        let cx = v.x(ease::lerp(from, mid, u));
+        let cy = y - 8 + (16. * u) as i32;
+        let size = 6 + (u * 10.) as i32;
+        if let Some(s) = blocks::tile('p', 16) {
+            for i in 0..size {
+                for j in 0..size {
+                    f.set(
+                        cx - size / 2 + i,
+                        cy - size / 2 + j,
+                        s.get(i * 16 / size, j * 16 / size),
+                    );
+                }
+            }
+        }
+    } else {
+        face(f, 'p', x - 8, y, 16);
+        if p.age < 19 {
+            let r = i32::from(p.age) - 8;
+            f.lamp(x, y, 18, 180);
+            for d in [-1, 1] {
+                spark(f, x + d * (7 + r / 2), y - r, if r < 6 { 2 } else { 1 });
+            }
         }
     }
 }

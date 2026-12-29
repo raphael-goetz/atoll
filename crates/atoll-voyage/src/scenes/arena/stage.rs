@@ -42,6 +42,10 @@ pub(super) struct Surface {
 }
 
 impl Surface {
+    pub(super) fn plank(center: f32) -> Self {
+        Self::new(((center - 8.) / 16.) as i32, 0, "p")
+    }
+
     const fn new(col: i32, level: i32, blocks: &'static str) -> Self {
         Self {
             left: (col * 16) as f32,

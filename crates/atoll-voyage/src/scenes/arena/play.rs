@@ -5,7 +5,7 @@ use atoll_tide::Rng;
 
 use super::{
     bot::{Bot, Motion, forward, team},
-    stage::{COURSE, EDGE, Game, HILL},
+    stage::{COURSE, EDGE, Game, HILL, Surface},
 };
 
 pub(super) const PLAYERS: usize = 8;
@@ -28,6 +28,62 @@ pub(super) struct Cheer {
     pub y: f32,
 }
 
+/// One temporary extension, shared by both teams. A second runner can
+/// kick it away, so the very next step loses its collision surface.
+#[derive(Clone, Copy)]
+pub(super) struct Plank {
+    pub surface: Surface,
+    pub actor: usize,
+    pub age: u16,
+    pub broken: bool,
+}
+
+impl Plank {
+    fn place(bots: &[Bot; PLAYERS]) -> Option<Self> {
+        for (actor, b) in bots.iter().enumerate() {
+            if !matches!(actor % 4, 0 | 3)
+                || b.motion != Motion::Ground
+                || b.y != 0.
+                || b.vx * b.face < 25.
+            {
+                continue;
+            }
+            let along = b.x * b.face;
+            let center = if (-94.0..-88.0).contains(&along) {
+                -72.
+            } else if (34.0..40.0).contains(&along) {
+                56.
+            } else {
+                continue;
+            };
+            return Some(Self {
+                surface: Surface::plank(center * b.face),
+                actor,
+                age: 0,
+                broken: false,
+            });
+        }
+        None
+    }
+
+    fn step(mut self, bots: &[Bot; PLAYERS]) -> Option<Self> {
+        self.age += 1;
+        if self.broken {
+            return (self.age < 45).then_some(self);
+        }
+        if self.age >= 28
+            && let Some(actor) = bots
+                .iter()
+                .position(|b| b.can_push() && b.y < 6. && (b.x - self.surface.middle()).abs() < 15.)
+        {
+            self.broken = true;
+            self.age = 0;
+            self.actor = actor;
+        }
+        Some(self)
+    }
+}
+
 pub(super) struct Match {
     pub game: Game,
     pub rule: i32,
@@ -39,6 +95,7 @@ pub(super) struct Match {
     pub cheer: Option<Cheer>,
     pub stop: u16,
     pub winner: Option<usize>,
+    pub plank: Option<Plank>,
     rng: Rng,
 }
 
@@ -58,6 +115,7 @@ impl Match {
             cheer: None,
             stop: 0,
             winner: None,
+            plank: None,
         }
     }
 
@@ -136,6 +194,11 @@ impl Match {
     }
 
     pub(super) fn step(&mut self) {
+        if let Some(plank) = self.plank {
+            self.plank = plank.step(&self.bots);
+        } else if self.game == Game::Capture && self.stop == 0 {
+            self.plank = Plank::place(&self.bots);
+        }
         if let Some(cheer) = &mut self.cheer {
             cheer.age = cheer.age.saturating_add(1);
         }
@@ -151,13 +214,14 @@ impl Match {
         }
 
         let before = self.bots;
+        let floor = self.plank.filter(|p| !p.broken).map(|p| p.surface);
         for (id, bot) in self.bots.iter_mut().enumerate() {
             if !bot.live() {
-                bot.advance(self.game, self.radius, id);
+                bot.advance(self.game, self.radius, id, floor);
                 continue;
             }
             match self.game {
-                Game::Capture => raid(id, bot, &before, self.tick),
+                Game::Capture => raid(id, bot, &before, self.tick, floor),
                 Game::Ring => wrestle(id, bot, &before, self.radius, self.tick),
                 Game::Parkour => {
                     if bot.runs >= self.rule {
@@ -166,7 +230,7 @@ impl Match {
                     bot.race(&mut self.rng);
                 }
             }
-            bot.advance(self.game, self.radius, id);
+            bot.advance(self.game, self.radius, id, floor);
         }
 
         match self.game {
@@ -302,11 +366,12 @@ impl Match {
 
     fn intermission(&mut self) {
         self.stop -= 1;
+        let floor = self.plank.filter(|p| !p.broken).map(|p| p.surface);
         for (id, b) in self.bots.iter_mut().enumerate() {
             if b.motion == Motion::Ground {
                 b.vx = 0.0;
             }
-            b.advance(self.game, self.radius, id);
+            b.advance(self.game, self.radius, id, floor);
         }
         if self.stop == 0 {
             let mut next = Self::new(self.game, self.rule, self.rng.next());
@@ -330,7 +395,7 @@ fn leader(count: [i32; 2]) -> Option<usize> {
     }
 }
 
-fn raid(id: usize, bot: &mut Bot, bots: &[Bot; PLAYERS], tick: u32) {
+fn raid(id: usize, bot: &mut Bot, bots: &[Bot; PLAYERS], tick: u32, plank: Option<Surface>) {
     let dir = forward(id);
     let enemy = bots[4 - team(id) * 4];
     let (goal, high) = match id % 4 {
@@ -362,7 +427,7 @@ fn raid(id: usize, bot: &mut Bot, bots: &[Bot; PLAYERS], tick: u32) {
             false,
         ),
     };
-    bot.run(goal * dir, high, Game::Capture);
+    bot.run(goal * dir, high, Game::Capture, plank);
 }
 
 fn wrestle(id: usize, bot: &mut Bot, bots: &[Bot; PLAYERS], radius: f32, tick: u32) {
@@ -379,5 +444,5 @@ fn wrestle(id: usize, bot: &mut Bot, bots: &[Bot; PLAYERS], radius: f32, tick: u
     } else {
         enemy
     };
-    bot.run(goal, false, Game::Ring);
+    bot.run(goal, false, Game::Ring, None);
 }

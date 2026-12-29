@@ -153,3 +153,31 @@ fn update_rehearses_the_rules_without_advancing_the_visible_match() {
         assert_eq!(scene.play.bots, before);
     }
 }
+
+#[test]
+fn a_plank_carries_weight_until_a_runner_breaks_it() {
+    let mut m = Match::opening();
+    m.bots[4].x = 35.;
+    m.step();
+    let plank = m.plank.expect("a runner builds from the lip");
+    assert_eq!(plank.surface.middle(), 56.);
+    assert_eq!(plank.actor, 4);
+    let mut stepped_on = false;
+    for _ in 0..27 {
+        m.step();
+        let builder = m.bots[4];
+        stepped_on |= builder.motion == Motion::Ground && builder.x > 49.;
+    }
+    assert!(stepped_on);
+    m.bots[3].x = 56.;
+    m.bots[3].y = 0.;
+    m.bots[3].motion = Motion::Ground;
+    m.bots[3].bump = 0;
+    m.bots[3].vx = 0.;
+    m.step();
+    let debris = m.plank.expect("fragments");
+    assert!(debris.broken);
+    assert_eq!(debris.actor, 3);
+    assert_eq!(m.bots[3].motion, Motion::Air);
+    assert!(m.bots[3].y < 0.);
+}

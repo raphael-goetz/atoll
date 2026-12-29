@@ -69,6 +69,8 @@ fn draw_bot(f: &mut Frame, v: &View, arena: &Arena, id: usize, bot: Bot) {
     } else if m.won(id) && bot.motion == Motion::Ground {
         y -= (ease::wave(time, 0.52).abs() * 10.) as i32;
         11
+    } else if m.plank.is_some_and(|p| p.actor == id && p.age < 8) {
+        8
     } else if bot.bump > 15 {
         13
     } else if bot.motion == Motion::Air {
@@ -109,9 +111,9 @@ fn draw_bot(f: &mut Frame, v: &View, arena: &Arena, id: usize, bot: Bot) {
         },
     );
     if bot.flag && arena.change.is_none() {
-        let top = x + d * 10;
-        f.line(x + d * 5, y - 4, top, y - 37, PINK_1);
-        f.line(x + d * 6, y - 4, top + 1, y - 37, WOOD_3);
+        let top = x + d * 7;
+        f.rect(top, y - 37, 2, 34, PINK_1);
+        f.rect(top + 1, y - 37, 1, 33, WOOD_3);
         grounds::pennant(f, top, y - 36, -d, 1 - team(id), v.clock);
         f.rect(top - 1, y - 39, 4, 3, GOLD_1 | GLOW);
         f.rect(top - 1, y - 39, 2, 2, GOLD_3 | GLOW);
