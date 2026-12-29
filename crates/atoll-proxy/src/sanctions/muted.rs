@@ -3,7 +3,7 @@
 use std::{borrow::Cow, collections::BTreeSet, time::Duration};
 
 use atoll_moderation::edge::Mute;
-use atoll_types::Timestamp;
+use atoll_types::{Timestamp, moderation::EVERY_CHANNEL};
 
 /// More channels than this are summed up as the chat.
 const NAMED: usize = 3;
@@ -29,7 +29,7 @@ fn place(channel: &str, german: bool) -> Cow<'static, str> {
 
 fn places(channels: &BTreeSet<String>, german: bool) -> String {
     let all = if german { "im Chat" } else { "chat" };
-    if channels.len() > NAMED {
+    if channels.len() > NAMED || channels.contains(EVERY_CHANNEL) {
         return all.into();
     }
     let and = if german { " und " } else { " and " };
@@ -105,7 +105,7 @@ pub(super) fn refused(
 ) -> Option<String> {
     let mute = mutes
         .iter()
-        .filter(|mute| mute.channels.contains(channel))
+        .filter(|mute| mute.channels.contains(channel) || mute.channels.contains(EVERY_CHANNEL))
         .max_by_key(|mute| (mute.until.is_none(), mute.until))?;
     let tried = BTreeSet::from([channel.to_owned()]);
     Some(line(&tried, mute.until, &mute.message, now, german))
@@ -187,5 +187,23 @@ mod tests {
             refused(&endless, "public", now, false).unwrap(),
             "You can’t write in public chat: Endless"
         );
+    }
+
+    #[test]
+    fn a_mute_for_every_chat_covers_each_one_and_never_shows_its_technical_name() {
+        let now = Timestamp::now();
+        let every = mute(&[EVERY_CHANNEL], None, "Rest", now);
+        assert_eq!(started(&every, now, false), "You can’t write in chat: Rest");
+        assert_eq!(
+            started(&every, now, true),
+            "Du kannst nicht im Chat schreiben: Rest"
+        );
+        // Also a channel that an owner has made.
+        for (channel, place) in [("global", "global chat"), ("trade", "the channel “trade”")] {
+            assert_eq!(
+                refused(std::slice::from_ref(&every), channel, now, false).unwrap(),
+                format!("You can’t write in {place}: Rest")
+            );
+        }
     }
 }
