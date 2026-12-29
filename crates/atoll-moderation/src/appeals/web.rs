@@ -72,6 +72,12 @@ struct Lookup {
     can_file: bool,
 }
 
+enum Issuance {
+    Denied,
+    Existing(String),
+    Create,
+}
+
 // A game or linked session must not turn a declined code appeal into a
 // fresh filing after its regular cooldown, even if the text was swept.
 pub(super) fn filed(
@@ -158,6 +164,36 @@ impl Issuer {
         hash.finalize().to_hex().to_string()
     }
 
+    fn issuance(
+        &self,
+        tx: &impl ReadTransaction,
+        subject: PlayerRef,
+        id: SanctionId,
+        now: Timestamp,
+    ) -> atoll_store::Result<Issuance> {
+        let sanction = match decisions::explain(tx, self.network, Explain { id }) {
+            Ok(details) => details.sanction,
+            Err(error) if error.code == ErrorCode::NotFound => return Ok(Issuance::Denied),
+            Err(error) => return Err(error.into()),
+        };
+        if sanction.original.subject != subject || !active(&sanction, now) {
+            return Ok(Issuance::Denied);
+        }
+        let Some(row) = tx.get(TICKETS, &(self.network, id))? else {
+            return Ok(Issuance::Create);
+        };
+        let code = self.code(id, row.value.nonce);
+        let digest = self.digest(&code);
+        if digest != row.value.digest
+            || tx
+                .get(BY_HASH, &(self.network, digest))?
+                .is_none_or(|r| r.value != id)
+        {
+            return Err(missing().into());
+        }
+        Ok(Issuance::Existing(code))
+    }
+
     /// Issue only to the actual subject, never another player on a matching IP.
     /// Both indexes commit before the text leaves this method. A repeated
     /// refusal can reconstruct the identical code without storing it.
@@ -167,45 +203,36 @@ impl Issuer {
         id: SanctionId,
         now: Timestamp,
     ) -> Result<Option<String>, ApiError> {
-        let key = (self.network, id);
-        let code = self.store.write(|tx| {
-            let sanction = match decisions::explain(tx, self.network, Explain { id }) {
-                Ok(details) => details.sanction,
-                Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
-                Err(error) => return Err(error.into()),
-            };
-            if sanction.original.subject != subject || !active(&sanction, now) {
-                return Ok(None);
-            }
-            if let Some(row) = tx.get(TICKETS, &key)? {
-                let code = self.code(id, row.value.nonce);
-                let digest = self.digest(&code);
-                if digest != row.value.digest
-                    || tx
-                        .get(BY_HASH, &(self.network, digest))?
-                        .is_none_or(|r| r.value != id)
-                {
-                    return Err(missing().into());
+        // Reconnecting and secondary IP matches never need a write.
+        // On first use, recheck after acquiring the writer: a concurrent
+        // login may have issued a code or a reviewer may have lifted the ban.
+        let code = match self.store.read(|tx| self.issuance(tx, subject, id, now))? {
+            Issuance::Denied => None,
+            Issuance::Existing(code) => Some(code),
+            Issuance::Create => self.store.write(|tx| {
+                match self.issuance(tx, subject, id, now)? {
+                    Issuance::Denied => return Ok(None),
+                    Issuance::Existing(code) => return Ok(Some(code)),
+                    Issuance::Create => {}
                 }
-                return Ok(Some(code));
-            }
-            let nonce = OperationId::generate();
-            let code = self.code(id, nonce);
-            let digest = self.digest(&code);
-            // Never replace a different sanction on a collision.
-            tx.put(BY_HASH, &(self.network, digest.clone()), &id, Some(0))?;
-            tx.put(
-                TICKETS,
-                &key,
-                &Ticket {
-                    nonce,
-                    digest,
-                    filings: 0,
-                },
-                Some(0),
-            )?;
-            Ok(Some(code))
-        })?;
+                let nonce = OperationId::generate();
+                let code = self.code(id, nonce);
+                let digest = self.digest(&code);
+                // Never replace a different sanction on a collision.
+                tx.put(BY_HASH, &(self.network, digest.clone()), &id, Some(0))?;
+                tx.put(
+                    TICKETS,
+                    &(self.network, id),
+                    &Ticket {
+                        nonce,
+                        digest,
+                        filings: 0,
+                    },
+                    Some(0),
+                )?;
+                Ok(Some(code))
+            })?,
+        };
         Ok(code.map(|code| format!("{}/appeal\nCode: {code}", self.origin)))
     }
 

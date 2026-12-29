@@ -807,7 +807,13 @@ mod web {
                 .is_none()
         );
         assert!(issuer(&net).issue(player, warn, net.now).unwrap().is_none());
-        let first = issue(&net, player, ban);
+        let first = std::thread::scope(|scope| {
+            let one = scope.spawn(|| issue(&net, player, ban));
+            let two = scope.spawn(|| issue(&net, player, ban));
+            let first = one.join().unwrap();
+            assert_eq!(first, two.join().unwrap());
+            first
+        });
         assert_ne!(first, issue(&net, player, other));
         drop(net.store);
         net.store = Store::open(net._dir.path()).unwrap();
