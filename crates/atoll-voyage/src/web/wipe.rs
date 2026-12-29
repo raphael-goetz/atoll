@@ -453,10 +453,10 @@ mod tests {
             let to = [70, 80, 90, 255].repeat(w * h);
             let mut forward = from.clone();
             join(&mut forward, &to, w as i32, BLOCKS, progress(0.));
-            assert!(forward.chunks_exact(4).any(|p| p == &to[..4]));
+            assert!(forward.as_chunks::<4>().0.contains(&[70, 80, 90, 255]));
             let mut back = to.clone();
             join(&mut back, &from, w as i32, BLOCKS, 1. - progress(0.));
-            assert!(back.chunks_exact(4).any(|p| p == &to[..4]));
+            assert!(back.as_chunks::<4>().0.contains(&[70, 80, 90, 255]));
         }
         assert_eq!(progress(381.), 1.);
     }

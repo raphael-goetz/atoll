@@ -26,6 +26,7 @@ pub(super) struct Artist {
 #[derive(Default)]
 struct Job {
     subject: Option<Subject>,
+    stage: bool,
     grid: Grid,
     side: Side,
     time: f32,
@@ -63,6 +64,7 @@ impl Artist {
         {
             let mut job = self.job.borrow_mut();
             job.subject = Some(view.subject);
+            job.stage = view.stage;
             job.grid = view.grid;
             job.side = view.side;
             job.at = view.at;
@@ -180,6 +182,25 @@ impl Renderer {
         })
     }
 
+    // On a slow device there may be no idle callback before the first
+    // press. Mesh the island under the opening poster, before exposing
+    // the hotbar. Only the stage owns it, so the map demo cannot use it up.
+    fn prepare_island(&mut self, job: &Job) {
+        if job.stage
+            && self.live.is_none()
+            && self.island.is_none()
+            && let Some(index) = SCENES.iter().position(|&id| id == "map")
+            && job.subject != Some(Subject::Scene(index))
+            && let Some(scene) = crate::scene("map")
+        {
+            self.island = Some(Live {
+                index,
+                scene,
+                screen: Screen::new(),
+            });
+        }
+    }
+
     fn switch(&mut self, index: usize, job: &Job) -> Result<()> {
         if self.live.as_ref().is_some_and(|live| live.index == index) {
             return Ok(());
@@ -214,7 +235,7 @@ impl Renderer {
             self.live = Some(map);
             return Ok(());
         }
-        let mut scene = super::preload::take(SCENES[index]).ok_or("unknown scene")?;
+        let mut scene = crate::scene(SCENES[index]).ok_or("unknown scene")?;
         scene.resize(job.grid.w, job.grid.h, job.side);
         self.live = Some(Live {
             index,
@@ -248,6 +269,7 @@ impl Renderer {
         let name = subject.name();
         let pointer = job.pointer.point.map(|(x, y)| job.grid.point(x, y));
         if let Subject::Scene(index) = subject {
+            self.prepare_island(job);
             self.switch(index, job)?;
             let live = self.live.as_mut().ok_or("scene")?;
             let said: Vec<_> = job
