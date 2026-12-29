@@ -100,6 +100,22 @@ impl Desk {
         Route::kraken(Some(self.network)).to_string()
     }
 
+    fn open(&self, draft_id: &Value, entry_id: &Value) -> VirtualDom {
+        let mut page = Route::kraken(Some(self.network));
+        if let Route::Kraken {
+            screen,
+            entry,
+            draft,
+            ..
+        } = &mut page
+        {
+            *screen = Some("entry".into());
+            *entry = entry_id.as_str().map(str::to_owned);
+            *draft = draft_id.as_str().map(str::to_owned);
+        }
+        self.mount(&page.to_string()).0
+    }
+
     /// Everything that is changed and not published yet.
     async fn drafts(&self) -> Vec<Value> {
         crate::kraken::collect(
@@ -433,20 +449,7 @@ async fn a_change_keeps_every_field_that_nobody_touched() {
         "version":atoll_kraken::builtin::HOLOGRAM_VERSION,"payload":payload
     })).await;
     let stored = desk.made("atoll.hologram").await["payload"].clone();
-    let mut page = Route::kraken(Some(desk.network));
-    if let Route::Kraken {
-        screen,
-        entry,
-        draft: changes,
-        ..
-    } = &mut page
-    {
-        *screen = Some("entry".into());
-        *entry = added["entry_id"].as_str().map(str::to_owned);
-        *changes = draft["draft_id"].as_str().map(str::to_owned);
-    }
-    let page = page.to_string();
-    let (mut dom, _) = desk.mount(&page);
+    let mut dom = desk.open(&draft["draft_id"], &added["entry_id"]);
     let html = saved(&mut dom, "the hologram", |html| html.contains("Hi there")).await;
     assert!(html.contains("For players with another language"));
     interact(&mut dom, &at("/lines/1"), Some("<bold>To the pier</bold>"));
