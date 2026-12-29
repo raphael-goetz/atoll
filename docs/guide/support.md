@@ -37,6 +37,9 @@ A moderator who also answers players needs both roles.
 player's game received it. Read means they used `/support` or wrote
 again. If the player is offline, the reply stays Queued until they rejoin.
 
+If more than 50 messages arrived between updates, Studio shows the
+latest 50. Choose **Load older** to read earlier messages again.
+
 Look under **Mine** for your conversations and **Done** for ended ones.
 To take a conversation before answering, choose **More actions** →
 **I’ll take it**. This option is hidden when you work alone.
