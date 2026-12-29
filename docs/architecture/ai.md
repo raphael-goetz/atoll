@@ -161,8 +161,9 @@ by four as a rough estimator. Tool data has a 4,800-byte page budget and
 lists have at most 32 entries. Discovery lists (`tools/list` and
 `resources/list`) use larger pages of up to 128 entries and 192 KiB, so a
 full catalog takes a few requests. Repeat the same query with its top-level `cursor` set to
-`next_cursor`. For resources append `?cursor=` and the handle to the
-original URI. Concatenate `json_chunk` values in byte-offset order before
+`next_cursor`. For resources append `?cursor=` and the handle to the original
+URI. Use `&cursor=` if the URI already has a query. Concatenate `json_chunk`
+values in byte-offset order before
 decoding oversized JSON. A `blake3:` reference identifies immutable content
 and grants no access. Handles expire after five minutes, are process-local
 and bind the principal, credential generation, policy, scope, query and
