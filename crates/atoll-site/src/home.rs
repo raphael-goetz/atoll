@@ -229,7 +229,6 @@ fn view(name: &str, shape: &str, progress: &str) -> Element {
             {match name {
                 "arena" => figure("runner-red"),
                 "workshop" => figure("painter"),
-                "tern" => figure("tern-perch"),
                 _ => rsx! {},
             }}
             div { class: "view {shape}", "data-view": name, "data-side": "middle", "data-at": progress,
@@ -254,6 +253,23 @@ fn figure(name: &str) -> Element {
     }
 }
 
+/// Both command examples use the same pane. Only the complete setup
+/// sequence offers Copy, with feedback next to the button that invoked it.
+fn terminal_header(copy: Option<&str>) -> Element {
+    rsx! {
+        div { class: "ui-pane-bar",
+            Icon { glyph: Glyph::Terminal, size: 20 }
+            span { "Terminal" }
+            if let Some(id) = copy {
+                span { "data-copy-status": "", role: "status", aria_atomic: "true" }
+                button { class: "tool ui-btn", "data-variant": "secondary", "data-copy": id, aria_describedby: id,
+                    Icon { glyph: Glyph::Copy, size: 20 } "Copy"
+                }
+            }
+        }
+    }
+}
+
 fn raise() -> Element {
     let services = [
         (
@@ -273,7 +289,7 @@ fn raise() -> Element {
                         lead: "The proxy, lobby and Studio start together. No Java, database or containers to set up on the server."
                     }
                     div { class: "ui-bento-card terminal",
-                        div { class: "bar", Icon { glyph: Glyph::Terminal, size: 20 } "Terminal" }
+                        {terminal_header(None)}
                         pre {
                             span { aria_hidden: "true", "$ " }
                             code { "./atoll up" }

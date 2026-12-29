@@ -245,12 +245,12 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
             || [PUMPKIN, page::REPOSITORY].contains(&href))
     );
     assert_eq!(html.matches("data:image/svg+xml;base64,").count(), 1);
-    // Six choices, eight supporting scenes, six figures and the footer still.
+    // Six choices, eight supporting scenes, five figures and the footer still.
     assert_eq!(
         attributes(&html, "src=\"")
             .filter(|src| src.starts_with("data:image/png;base64,"))
             .count(),
-        6 + 8 + 6 + 1
+        6 + 8 + 5 + 1
     );
     assert_eq!(html.matches("data:image/webp;base64,").count(), 1);
     assert!(attributes(&html, "src=\"").all(|src| src.starts_with("data:image/")));

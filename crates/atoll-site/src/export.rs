@@ -57,11 +57,21 @@ fn stylesheet(root: &Path, files: &mut Files, issues: &mut Vec<String>) -> Resul
         }
         css.push_str(rest);
     }
+    // The document explicitly selects dark mode. Neither Studio’s light
+    // theme nor its system preference override can match this page.
+    let light = css
+        .find("[data-theme=\"light\"] {")
+        .context("missing light theme")?;
+    let motion = css[light..]
+        .find("@media (prefers-reduced-motion: reduce)")
+        .context("missing motion preferences")?;
+    css.replace_range(light..light + motion, "");
     // The public page uses the same component rules as Studio. Keep whole
     // rule groups, without sending the editor or inspector to every visitor.
     let library = atoll_ui::stylesheet();
     for (first, next) in [
         (".ui-tag {", ".ui .ui-kbd {"),
+        (".ui-pane-bar,.ui-pane-foot {", ".ui-pane-filters {"),
         (".ui-section-container {", ".ui-hero {"),
         (".ui-feature-grid {", ".ui-marquee {"),
         (".ui-stats-band {", ".ui-chat-bed {"),
