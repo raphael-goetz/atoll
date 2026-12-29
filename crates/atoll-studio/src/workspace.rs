@@ -144,12 +144,10 @@ pub(super) fn Workspace(
     client: Signal<Client>,
     installation: Signal<Client>,
     network: Option<NetworkId>,
-    /// Networks that this person reaches through a role for just them.
-    reach: Signal<Vec<NetworkId>>,
     catalog: Signal<Vec<OperationDescriptor>>,
     on_expired: EventHandler<()>,
 ) -> Element {
-    let (networks, reload) = networks::use_directory(installation, catalog, reach, on_expired);
+    let (networks, reload) = networks::use_directory(installation, catalog, on_expired);
     let route = use_route::<Route>();
     let nav = use_navigator();
     let directory = networks.read();

@@ -98,7 +98,6 @@ pub(super) fn Gate(
     network: Option<NetworkId>,
 ) -> Element {
     let mut catalog = use_signal(Vec::<OperationDescriptor>::new);
-    let mut reach = use_signal(Vec::<NetworkId>::new);
     let mut account = use_context::<Signal<SignedIn>>();
     let mut access = use_signal(ReadState::<()>::default);
     let mut reason = use_signal(|| None::<ErrorCode>);
@@ -122,7 +121,6 @@ pub(super) fn Gate(
                     }
                     choose.set(session.choose_password);
                     catalog.set(session.operations);
-                    reach.set(session.networks);
                     notice.set(None);
                     access.set(ReadState::Ready(()));
                 }
@@ -204,7 +202,7 @@ pub(super) fn Gate(
                 } }
         },
         ReadState::Ready(()) | ReadState::Stale { .. } => rsx! {
-            Workspace { client, installation, network, reach, catalog, on_expired: move |_| {
+            Workspace { client, installation, network, catalog, on_expired: move |_| {
                 catalog.write().clear();
                 notice.set(Some("Your session has ended. Sign in to continue.".into()));
                 // Look once more before asking for a sign-in: a request that was

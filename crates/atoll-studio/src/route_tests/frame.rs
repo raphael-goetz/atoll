@@ -248,6 +248,26 @@ async fn a_role_in_one_network_opens_it_and_two_are_offered_by_name() {
         assert!(html.contains(name) && html.contains(id.as_str().unwrap()));
     }
     assert!(!html.contains("trench"));
+    drop(dom);
+    // Keep the session, withdraw its original role and open the plain
+    // address again. A stale network choice must not win over the live list.
+    change(
+        &owner,
+        "role.assign",
+        json!({"account_id":id,"scope":{"network":network},"role":"viewer","remove":true}),
+    )
+    .await;
+    let (mut dom, history) = mount();
+    let html = settle(&mut dom, "the remaining network", |html| {
+        html.contains("reef") && html.contains(">Servers<")
+    })
+    .await;
+    assert_eq!(
+        history.current_route(),
+        format!("/overview?network={}", others[0].as_str().unwrap())
+    );
+    assert!(!html.contains("lagoon") && !html.contains("trench"));
+    assert!(!html.contains("studio-networks-trigger"));
     server.abort();
 }
 

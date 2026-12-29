@@ -2,7 +2,7 @@
 //! workspace has an exact network scope. All other reads use the scoped client.
 
 use atoll_client::Client;
-use atoll_types::{ErrorCode, NetworkId, OperationDescriptor, Scope};
+use atoll_types::{ErrorCode, NetworkId, OperationDescriptor};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, EmptyKind, EmptyState, Glyph, Modal, ModalKind,
     ReadState, Skeleton, TextField,
@@ -35,48 +35,23 @@ pub(super) fn multiple(directory: &Directory) -> bool {
 }
 
 async fn visible_networks(client: Client) -> Result<Vec<Network>, ErrorCode> {
-    control::list(&client, "network.list", serde_json::json!({}))
+    control::list(&client, "network.directory", serde_json::json!({}))
         .await
         .map_err(|error| error.code)
-}
-
-/// A role for single networks may not list them all. Each of its own tells
-/// only its name, so nobody learns that there are others.
-async fn own_networks(all: &Client, reach: Vec<NetworkId>) -> Result<Vec<Network>, ErrorCode> {
-    let mut found = Vec::new();
-    for id in reach {
-        match visible_networks(all.clone().with_scope(Scope::Network(id))).await {
-            // The role may have ended a moment ago.
-            Err(ErrorCode::Forbidden) => {}
-            answer => found.extend(answer?),
-        }
-    }
-    (!found.is_empty())
-        .then_some(found)
-        .ok_or(ErrorCode::Forbidden)
 }
 
 pub(super) fn use_directory(
     installation: Signal<Client>,
     catalog: Signal<Vec<OperationDescriptor>>,
-    reach: Signal<Vec<NetworkId>>,
     expired: EventHandler<()>,
 ) -> (Signal<Directory>, UseFuture) {
     let mut networks = use_signal(Directory::default);
     let mut updated = use_signal(String::new);
     let mut load = use_future(move || async move {
         loop {
-            let can_list = catalog.peek().iter().any(|op| op.name == "network.list");
-            let all = if can_list {
-                visible_networks(installation()).await
-            } else {
-                Err(ErrorCode::Forbidden)
-            };
-            let result = match all {
-                Err(ErrorCode::Forbidden) => own_networks(&installation(), reach()).await,
-                all => all,
-            };
-            let state = match result {
+            // The active network's catalog cannot speak for other networks.
+            // Refresh the complete authorized list even after a role changes.
+            let state = match visible_networks(installation()).await {
                 Ok(items) if items.is_empty() => Directory::Empty,
                 Ok(mut items) => {
                     items.sort_by(|a, b| a.name.cmp(&b.name));
@@ -88,9 +63,7 @@ pub(super) fn use_directory(
                     return;
                 }
                 Err(ErrorCode::Forbidden) => Directory::Failed {
-                    message:
-                        "Your role can’t list networks. Enter a network ID from your operator."
-                            .into(),
+                    message: "Ask whoever invited you to check your network access.".into(),
                 },
                 Err(_) => match networks.peek().clone() {
                     Directory::Ready(data) | Directory::Stale { data, .. } => Directory::Stale {
@@ -110,7 +83,10 @@ pub(super) fn use_directory(
         }
     });
     // Refresh on the same permission changes that update the console.
-    let can_list = catalog.read().iter().any(|op| op.name == "network.list");
+    let can_list = catalog
+        .read()
+        .iter()
+        .any(|op| op.name == "network.directory");
     let mut allowed = use_signal(|| can_list);
     use_effect(use_reactive((&can_list,), move |(current,)| {
         if *allowed.peek() != current {
