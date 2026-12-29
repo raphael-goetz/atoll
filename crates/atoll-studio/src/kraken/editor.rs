@@ -593,7 +593,7 @@ impl Editing {
                 } => self.atlas.learn(network, route, group),
                 settle::Made::Entry { family, name, id } => {
                     let mut definition = (**self.definition.peek()).clone();
-                    definition.learn(family, id, name);
+                    definition.learn(family, id, settle::label(family, name));
                     self.definition.set(Rc::new(definition));
                 }
             }

@@ -19,12 +19,41 @@ const SHOWN: usize = 48;
 
 /// Name of the entry behind an ID, also of one that the next save makes.
 pub(in crate::kraken::editor) fn name_of(form: &Form, family: &str, id: &str) -> Option<String> {
-    if let Some((_, name)) = settle::wished_entry(id) {
-        return Some(name.to_owned());
+    if let Some((kind, name)) = settle::wished_entry(id) {
+        return Some(settle::label(kind, name).to_owned());
     }
     let choice = form.def.targets.get(family)?.iter().find(|c| c.id == id)?;
     let face = try_consume_context::<Faces>().and_then(|faces| faces.0.read().get(id).cloned());
     Some(face.map_or_else(|| choice.label.clone(), |face| face.title))
+}
+
+/// A mob or a sound placement can be made before there are any models or
+/// sounds in Content. Keep both changes in the editor's draft.
+#[component]
+pub(in crate::kraken) fn FromFile(
+    id: String,
+    family: String,
+    on_choose: EventHandler<String>,
+) -> Element {
+    let (field, label, title) = match family.as_str() {
+        "atoll.rig" => ("/rig", "Blockbench project", "Upload a model"),
+        "atoll.sound" => ("/sound", "OGG recording", "Add a sound from a file"),
+        _ => return rsx! {},
+    };
+    rsx! {
+        details { class:"ui-disclosure",
+            summary { "{title}" }
+            crate::library::AssetField { id, label, field, value:Value::Null, inline_upload:true,
+                on_select:move |file:Value| if let Some(wish)=settle::from_file(&family,&file) {
+                    on_choose.call(wish);
+                } }
+        }
+    }
+}
+
+pub(in crate::kraken) fn file_label(value: &Value) -> Option<String> {
+    let (family, name) = settle::wished_entry(value.as_str()?)?;
+    Some(settle::label(family, name).to_owned())
 }
 
 /// Read names and pictures of these entries for the page.
@@ -191,6 +220,8 @@ pub(in crate::kraken::editor) fn Choosing(
                     } else {
                         Button { id:"{id}-new", label:"New {kind}…", icon:Glyph::Plus, variant:ButtonVariant::Quiet, on_press:move |_|naming.set(Some(String::new())) }
                     }
+                } else if matches!(family.as_str(),"atoll.rig" | "atoll.sound") {
+                    FromFile { id:"{id}-file", family:family.clone(), on_choose }
                 } else {
                     p { class:"ui-field-help", "Make a new one in Content, then choose it here." }
                 }

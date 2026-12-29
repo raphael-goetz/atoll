@@ -570,6 +570,11 @@ fn binding(asset: &Asset) -> Value {
 
 /// Library formats that fit a field, from its payload path.
 pub(crate) fn kinds_for(path: &str) -> (&'static [&'static str], &'static str, &'static str) {
+    match path {
+        "/rig" => return (&["blockbench"], ".bbmodel", "models"),
+        "/block_model" => return (&["model"], ".json", "models"),
+        _ => {}
+    }
     let last = path.rsplit('/').next().unwrap_or_default();
     // Inside these maps the name is chosen by the author. A texture called
     // "model" and a glyph called "sound" are both still images.
@@ -595,6 +600,9 @@ pub(crate) fn AssetField(
     error: Option<String>,
     #[props(default)] texture: String,
     #[props(default)] choose_only: bool,
+    /// Upload is part of the ordinary editor, even with technical details off.
+    #[props(default)]
+    inline_upload: bool,
     on_select: EventHandler<Value>,
 ) -> Element {
     let session = use_context::<Session>();
@@ -718,7 +726,11 @@ pub(crate) fn AssetField(
                 }
             } else if !choose_only {
                 if !hash.is_empty() { {file_details(path, hash)} }
-                Details { label: "Upload a new file", open: false, {upload} }
+                if inline_upload {
+                    details { class:"ui-disclosure", summary { "Upload a new file" } {upload} }
+                } else {
+                    Details { label: "Upload a new file", open: false, {upload} }
+                }
             }
         }
     }

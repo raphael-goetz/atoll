@@ -28,6 +28,34 @@ pub(in crate::kraken) fn new_entry(family: &str, name: &str) -> String {
     format!("{NEW}{family}:{name}")
 }
 
+/// Keep the selected revision with the wish, even across a reload. Only the
+/// reference goes to Kraken, never model or audio bytes.
+pub(in crate::kraken) fn from_file(family: &str, file: &Value) -> Option<String> {
+    let path = file["path"].as_str()?;
+    let hash = file["hash"].as_str()?;
+    Some(new_entry(family, &format!("{hash}:{path}")))
+}
+
+fn file_entry(family: &str, name: &str) -> Option<Value> {
+    let (hash, path) = name.split_once(':')?;
+    let asset = json!({"path":path, "hash":hash});
+    serde_json::from_value::<atoll_content::AssetRef>(asset.clone()).ok()?;
+    match family {
+        "atoll.rig" => Some(json!({"model":asset})),
+        "atoll.sound" => Some(json!({"variants":[{"source":{"kind":"file","asset":asset}}]})),
+        _ => None,
+    }
+}
+
+pub(in crate::kraken) fn label<'a>(family: &str, name: &'a str) -> &'a str {
+    if matches!(family, "atoll.rig" | "atoll.sound") {
+        let file = crate::library::file_name(name);
+        file.rsplit_once('.').map_or(file, |(stem, _)| stem)
+    } else {
+        name
+    }
+}
+
 pub(super) fn wished_entry(value: &str) -> Option<(&str, &str)> {
     let wish = value.strip_prefix(NEW)?.split_once(':')?;
     // Somebody can write "new: this" in a text.
@@ -271,6 +299,7 @@ async fn entry(
     name: String,
 ) -> Result<Made, ApiError> {
     let payload = kinds::start(&family, &name)
+        .or_else(|| file_entry(&family, &name))
         .ok_or_else(|| ApiError::new(ErrorCode::InvalidInput, "Make this in Content first."))?;
     let id = Box::pin(async {
         // A new menu wishes for its first item.
@@ -278,7 +307,7 @@ async fn entry(
         while let Some(made) = Box::pin(next(cms, record, &payload)).await? {
             made.fill(&mut payload);
         }
-        add(cms, record, &family, &name, payload).await
+        add(cms, record, &family, label(&family, &name), payload).await
     })
     .await?;
     Ok(Made::Entry { family, name, id })
@@ -336,6 +365,16 @@ fn child_keys<'a>(base: &'a str, parent: &'a str) -> impl Iterator<Item = String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_choice_keeps_its_revision_and_shows_just_its_name() {
+        let file = json!({"path":"studio:models/fire.fly.bbmodel","hash":"a".repeat(64)});
+        let choice = from_file("atoll.rig", &file).unwrap();
+        let (family, name) = wished_entry(&choice).unwrap();
+        assert_eq!(label(family, name), "fire.fly");
+        assert_eq!(file_entry(family, name), Some(json!({"model":file})));
+        assert!(file_entry(family, "an ordinary name").is_none());
+    }
 
     #[test]
     fn a_placing_item_leaves_the_name_of_its_piece_free() {

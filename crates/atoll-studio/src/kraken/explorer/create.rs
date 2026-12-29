@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::kraken::editor::{
-    controls::place,
+    controls::{picker, place},
     entry_key, kept,
     kinds::{self, Need},
 };
@@ -163,6 +163,7 @@ fn KindList(kinds: Vec<Kind>, on_choose: EventHandler<Kind>) -> Element {
 #[component]
 fn Asked(
     need: Need,
+    schema: String,
     index: usize,
     data: Rc<Catalog>,
     faces: Signal<Faces>,
@@ -190,7 +191,9 @@ fn Asked(
     };
     match need {
         Need::File { path, label } => rsx! {
-            crate::library::AssetField { id, label, field:path, value,
+            crate::library::AssetField { id, label, field:match schema.as_str() {
+                "atoll.rig"=>"/rig", "atoll.block"=>"/block_model", _=>path
+            }, value, inline_upload:true,
                 error:(tried && !answers.read().contains_key(&index)).then(||"Choose a file.".to_owned()),
                 on_select:move |file| { answers.write().insert(index,file); } }
         },
@@ -210,7 +213,14 @@ fn Asked(
                 .map(|row| Choice::new(&row.pin.id, row.label(&data, &faces.read())))
                 .collect::<Vec<_>>();
             options.sort_by_cached_key(|row| row.label.to_lowercase());
-            let empty = options.is_empty() && !new;
+            let file = matches!(family, "atoll.rig" | "atoll.sound");
+            let empty = options.is_empty() && !new && !file;
+            if file && let Some(name) = picker::file_label(&value) {
+                options.push(Choice::new(
+                    value.as_str().unwrap_or_default(),
+                    format!("{name} (new)"),
+                ));
+            }
             let first = if new {
                 format!("A new {} with this name", kind_name(family))
             } else {
@@ -221,10 +231,11 @@ fn Asked(
             };
             options.insert(0, Choice::new("", first));
             rsx! {
-                Select { id, label, options, value:value.as_str().unwrap_or_default().to_owned(),
+                Select { id:id.clone(), label, options, value:value.as_str().unwrap_or_default().to_owned(),
                     error:missing.filter(|_|!new),
                     hint:empty.then(||format!("There is no {} yet. Make one first.",kind_name(family))),
                     on_select:choose }
+                if file { picker::FromFile { id:"{id}-file",family,on_choose:choose } }
             }
         }
         Need::Place { .. } => {
@@ -573,7 +584,7 @@ pub(super) fn New(
                 }
                 if chosen != "copy" {
                     for (index,need) in needs.iter().enumerate() {
-                        Asked { key:"{schema}-{index}", need:*need, index, data:data.clone(), faces, draft:open.clone(), answers, tried:tried() }
+                        Asked { key:"{schema}-{index}", schema:schema.clone(), need:*need, index, data:data.clone(), faces, draft:open.clone(), answers, tried:tried() }
                     }
                 }
                 if let Some(message) = error() {
