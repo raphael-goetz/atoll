@@ -124,6 +124,10 @@ snapshot taken at its checkpoint. The archive excludes expired records at
 selection time and omits credentials, free-form review text, unrelated actors
 and internal session identifiers.
 
+If a Minecraft name changes hands, the earlier holder's `players.profiles`
+section marks it with `former_name: true` until that player returns under
+another name. The marker remains when the dated name history expires.
+
 ## Durability and erasure
 
 The runner advances one source or one page of a world survey per lease. A private content-addressed section
