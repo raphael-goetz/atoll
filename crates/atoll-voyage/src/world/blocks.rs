@@ -1,6 +1,9 @@
 //! Island buildings made from small text maps. The map is written top down,
 //! but built from the ground up. All coordinates refer to whole canvas pixels.
 
+mod effects;
+pub use effects::{break_block, place, shadow};
+
 use crate::art::blocks::{CLOSE, FAR, MIDDLE};
 use atoll_tide::{Frame, How, Ink, Sprite, Strip, ink::*};
 
@@ -162,7 +165,8 @@ fn visit(rows: &[&str], x: i32, y: i32, size: i32, shown: usize, mut paint: impl
             break;
         }
         let top = y.saturating_sub((row as i32 + 1).saturating_mul(size));
-        if top <= -size {
+        // A lantern above the crop can still cast light into the picture.
+        if top <= -3 * size {
             break;
         }
         let cells = prefix(line.as_bytes(), left);
@@ -221,7 +225,7 @@ pub fn build(frame: &mut Frame, rows: &[&str], x: i32, y: i32, size: i32, look: 
             left,
             right,
         } = cell;
-        if x <= -size || x >= frame.w() || y >= frame.h() {
+        if x <= -size || x >= frame.w() || y <= -size || y >= frame.h() {
             return;
         }
         if code == b'g' && solid(above) {
