@@ -38,6 +38,27 @@ takes the kit, the item goes in a free inventory slot instead.
 > Each server tracks the wait separately and forgets it on restart.
 > Keep one-time rewards out of kits.
 
+## Plan a reward
+
+**Atoll does not give out rewards yet.** Publishing saves the list.
+There is no record of who has already received a reward.
+
+Open **Content** → **New** → **More kinds** → **Reward**. Give it a name
+and choose **Create reward**. The first suggestion is one coin. Select
+it to change the currency and amount or remove it to start over.
+
+| Choose | What you can set |
+| --- | --- |
+| **Add item** | Choose an item and a quantity that fits in one stack. **More options** holds the block it places. |
+| **Add currency** | Name the currency and enter 1 to 1,000,000 of its smallest unit. |
+| **Add permission** | Name a player permission and choose how long it lasts, from one second to 365 days. It gives no staff access. |
+| **Add cosmetic** | Name one cosmetic to unlock. |
+
+Drag to reorder the list or use the up and down buttons. Keep between
+1 and 64 things. For game names, Studio writes spaces as underscores
+and uses lowercase letters. To check the exact names a game will read,
+open **Technical details**. See the [example reward](../development/kraken-equipment.md#a-weekend-cup-reward).
+
 ## Approve an operation
 
 An operation is a task Atoll can run for you. This example sets the number
