@@ -6,29 +6,69 @@ use super::{
 };
 use crate::world::blocks::{self, Look};
 use atoll_tide::{
-    Frame, GLOW,
+    Frame, GLOW, Ink,
     ease::{span, wave},
     ink::*,
+    ramp_swap,
 };
+
+use std::sync::LazyLock;
+
+// The west face is shell-pink, the east face reflects the channel. The
+// underlying shared bricks stay recognisable as the light changes.
+const BRICKS: &[Ink] = &[
+    VIOLET_6, VIOLET_11, VIOLET_17, WHITE_1, WHITE_2, BLUE_2, BLUE_7, BLUE_13, BLUE_18, SKY_10,
+];
+static WEST: LazyLock<[Ink; 256]> = LazyLock::new(|| {
+    ramp_swap(
+        BRICKS,
+        &[
+            VIOLET_8, PINK_9, RED_10, WOOD_7, WHITE_2, INDIGO_1, BLUE_9, BLUE_13, BLUE_17,
+            VIOLET_19,
+        ],
+    )
+});
+static EAST: LazyLock<[Ink; 256]> = LazyLock::new(|| {
+    ramp_swap(
+        BRICKS,
+        &[
+            INDIGO_2, VIOLET_6, VIOLET_11, VIOLET_17, VIOLET_19, INDIGO_1, BLUE_2, BLUE_7, BLUE_9,
+            BLUE_13,
+        ],
+    )
+});
+static DISTANT: LazyLock<[Ink; 256]> = LazyLock::new(|| {
+    ramp_swap(
+        &[
+            INDIGO_3, VIOLET_5, VIOLET_9, VIOLET_15, VIOLET_19, VIOLET_17, BLUE_18, SKY_10, LEAF_7,
+            WOOD_2,
+        ],
+        &[
+            INDIGO_2, VIOLET_2, VIOLET_3, VIOLET_8, VIOLET_11, VIOLET_14, INDIGO_12, INDIGO_14,
+            LEAF_6, VIOLET_2,
+        ],
+    )
+});
 
 const HEADLAND: &[&str] = &["gggggggggggggg", " mscbcmsbccsm "];
 const LIGHTHOUSE: &[&str] = &[
+    "    u",
     "   uuu",
     "  fGGGf",
     "  uuuuu",
     "   wow",
     "   uuu  qqqq",
     "   www  qPPq",
-    " LuuEuu qPPq",
-    "L*wwDww qPPq*",
+    "  uuEuu qPPq",
+    "L*wwDww qPPq*L",
 ];
 
 const CITADEL: &[&str] = &[
     "   v v     v v",
     "   vvv     vvv",
     "   vuv b b vuv",
-    " v vovvvvvvvov v",
-    " vvvuvvbwbvvuvvv",
+    " v vovvvbvvvov v",
+    " vvvuvvbobvvuvvv",
     " bbbvbbbobbbvbbb",
     "ggggggggggggggggg",
     " mbcmsbmbmcsbmbm",
@@ -43,11 +83,22 @@ pub(super) fn arena(f: &mut Frame, v: &View) {
     let look = Look {
         time: v.t,
         lit: lit > 0.5,
+        swap: (!v.dawn).then_some(&DISTANT),
         ..Look::default()
     };
     blocks::build(f, CITADEL, x - 34, y + 8, 4, &look);
     blocks::cast_with(f, CITADEL, x - 34, y + 8, 4, &look);
-    f.lamp(x, y - 3, 10, (lit * 170.) as u8);
+    for u in [x - 16, x + 16] {
+        f.rect(u - 7, y - 17, 14, 2, VIOLET_2);
+        f.rect(u - 7, y - 18, 11, 1, if v.dawn { PINK_11 } else { PINK_9 });
+        f.rect(u + 3, y - 15, 2, 15, VIOLET_2);
+    }
+    if lit > 0.5 {
+        f.rect(x - 3, y - 7, 6, 7, ORANGE_3 | GLOW);
+        f.rect(x - 2, y - 6, 4, 6, GOLD_2 | GLOW);
+        f.rect(x - 2, y - 5, 2, 5, GOLD_3 | GLOW);
+    }
+    f.lamp(x, y - 3, 13, (lit * 202.) as u8);
     lagoon::mirror(f, v, (x, y + 8), 64, 23);
     lagoon::shine(f, v, (x, y + 8), 4, (27. * lit) as i32, Light::Lamp);
     for (dx, base, shade, rim) in [(-16, RED_4, RED_2, RED_8), (16, BLUE_15, BLUE_8, BLUE_19)] {
@@ -130,6 +181,7 @@ pub(super) fn lighthouse(f: &mut Frame, v: &View, answer: f32) {
     let left = x - 7 * s;
     blocks::build(f, HEADLAND, left, bottom, s, &look);
     blocks::build(f, LIGHTHOUSE, left, y, s, &look);
+    facets(f, v);
     blocks::cast_with(f, LIGHTHOUSE, left, y, s, &look);
     lantern(f, v, lamp, turn, flare.max(answer));
     let (gx, _) = v.portal();
@@ -153,13 +205,69 @@ pub(super) fn lighthouse(f: &mut Frame, v: &View, answer: f32) {
     );
 }
 
+fn facets(f: &mut Frame, v: &View) {
+    let (x, y) = v.beacon();
+    let s = v.block();
+    let top = v.gate.1 - 9 * s;
+    for (row, width) in [1, 3, 0, 5, 3, 3, 3, 5, 5].into_iter().enumerate() {
+        if width == 0 {
+            continue;
+        }
+        let y = top + row as i32 * s;
+        let l = x - width * s / 2;
+        let r = l + width * s;
+        for dy in 0..s {
+            for dx in 0..s.min((r - l) / 2) {
+                let a = f.get(l + dx, y + dy);
+                let b = f.get(r - 1 - dx, y + dy);
+                f.set(l + dx, y + dy, WEST[a as usize]);
+                f.set(r - 1 - dx, y + dy, EAST[b as usize]);
+            }
+        }
+        f.rect(
+            l,
+            y,
+            1,
+            s,
+            if row == 4 || row == 6 || row == 8 {
+                WOOD_7
+            } else {
+                VIOLET_17
+            },
+        );
+        f.rect(r - 1, y, 1, s, INDIGO_2);
+    }
+    // Deep eaves, brass corners and one thin course of shadow over the door.
+    let ledge = y + 3 * s / 2;
+    f.rect(x - 5 * s / 2, ledge - 1, 5 * s, 2, INDIGO_2);
+    f.rect(x - 3 * s / 2, ledge + 1, 3 * s, 1, VIOLET_6);
+    for u in [x - 5 * s / 2, x + 5 * s / 2 - 2] {
+        f.rect(u, y - s / 2, 2, s, INDIGO_2);
+        f.rect(u, y - s / 2, 2, 2, GOLD_2);
+    }
+    f.rect(x - s / 2 - 1, v.gate.1 - s * 2 - 1, s + 2, 2, INDIGO_2);
+    f.rect(x - s / 2 - 1, v.gate.1 - s * 2 - 1, s, 1, WOOD_5);
+    // Luminous inlay continues through the stone and into the wet turf.
+    let (gx, gy) = v.portal();
+    for u in [gx - s - 1, gx + s] {
+        f.rect(u, gy - 3 * s / 2, 1, 3 * s, SKY_8 | GLOW);
+    }
+    f.rect(gx - s, v.gate.1 - 3 * s - 1, 2 * s, 1, SKY_9 | GLOW);
+    for u in [gx - 2 * s, gx + 2 * s - s / 2] {
+        f.rect(u, v.gate.1 - 4 * s, s / 2, 2, WOOD_5);
+        f.rect(u, v.gate.1 - s / 2, s / 2, 2, BLUE_17);
+    }
+}
+
 fn lantern(f: &mut Frame, v: &View, lamp: f32, turn: f32, peak: f32) {
     let (x, y) = v.beacon();
     let s = v.block();
     let left = x - 3 * s / 2;
-    f.rect(x - 1, y - s * 2, 2, s, INDIGO_1);
-    f.rect(x - 1, y - s * 2 - 1, 2, 2, GOLD_3 | GLOW);
+    let peak_y = y - 3 * s;
+    f.rect(x - 1, peak_y, 2, s / 2, INDIGO_1);
+    f.rect(x - 1, peak_y - 1, 2, 2, GOLD_3 | GLOW);
     f.rect(left - 2, y - s / 2 - 2, s * 3 + 4, 2, INDIGO_1);
+    f.rect(left - 2, y - s / 2 - 2, 2 * s, 1, WOOD_5);
     f.rect(left - 2, y + s / 2, s * 3 + 4, 2, INDIGO_1);
     f.rect(
         left,

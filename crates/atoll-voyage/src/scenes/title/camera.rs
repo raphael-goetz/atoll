@@ -62,7 +62,7 @@ impl View {
         } else {
             (w * 36 / 100).max(70)
         };
-        let gy = if small { deck } else { deck.max(75 + rise) };
+        let gy = if small { deck } else { deck.max(81 + rise) };
         let gate = (gx + dx / 2, gy + dy / 2);
         let castle = (
             w * if wide { 49 } else { 79 } / 100 + dx / 6,
