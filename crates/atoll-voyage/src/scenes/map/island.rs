@@ -51,7 +51,15 @@ const FIRE: Block = Block::solid([
     GOLD_3 | GLOW,
     WHITE_2 | GLOW,
 ]);
-const WINDOW: Block = FIRE.painted(&tiles::PANE);
+const WINDOW: Block = Block::solid([
+    ORANGE_3 | GLOW,
+    GOLD_1 | GLOW,
+    GOLD_2 | GLOW,
+    GOLD_3 | GLOW,
+    WHITE_2 | GLOW,
+    WHITE_3 | GLOW,
+])
+.painted(&tiles::PANE);
 const ICE: Block = Block::solid([
     BLUE_12,
     BLUE_15,
