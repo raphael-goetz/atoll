@@ -65,3 +65,51 @@ fn scrolling_starts_on_beats_and_retargets_without_a_jump() {
         assert!((actual - expected).abs() < 0.0001);
     }
 }
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn full_voyage_meets_at_the_seam_without_dc_or_clipping() {
+    let mut next = wav::capture("all");
+    let start = next();
+    let mut last = start;
+    let mut sums = start.map(f64::from);
+    let mut peak = 0.0_f32;
+    for _ in 1..TOTAL {
+        last = next();
+        for (sum, value) in sums.iter_mut().zip(last) {
+            assert!(value.abs() <= 0.9);
+            peak = peak.max(value.abs());
+            *sum += f64::from(value);
+        }
+    }
+    assert!(peak > 0.1);
+    for sum in sums {
+        assert!((sum / f64::from(TOTAL)).abs() < 0.00001);
+    }
+    assert_eq!(start.map(pcm), last.map(pcm));
+    assert_eq!(last, next());
+
+    fn pcm(value: f32) -> i16 {
+        (value * 32767.0).round() as i16
+    }
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn every_cue_has_short_distinct_variants_and_soft_edges() {
+    for kind in wav::CUES {
+        let mut last = Vec::new();
+        for seed in 971_331..971_335 {
+            let mut cue = Cue::new(kind, seed, 0.075, 0.0);
+            let audio: Vec<_> = (0..cue.length()).map(|_| cue.sample()).collect();
+            assert!(cue.done());
+            assert!(audio.len() < RATE as usize * 4 / 5, "{kind:?}");
+            assert_eq!(audio.first(), Some(&0.0));
+            assert_eq!(audio.last(), Some(&0.0));
+            assert!(audio.iter().any(|v| v.abs() > 0.005), "{kind:?}");
+            assert!(audio.iter().all(|v| v.abs() <= 0.25), "{kind:?}");
+            assert_ne!(audio, last, "{kind:?}");
+            last = audio;
+        }
+    }
+}
