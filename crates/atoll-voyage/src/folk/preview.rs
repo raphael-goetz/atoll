@@ -80,7 +80,9 @@ impl Scene for Cast {
             phone(f, t, input.at);
         } else if input.at < 0.25 {
             strides(f, t);
-        } else if input.at > 0.75 {
+        } else if (0.75..0.9).contains(&input.at) {
+            landing(f, t);
+        } else if input.at >= 0.9 {
             messenger(f, t);
         } else {
             everyone(f, t);
@@ -248,6 +250,29 @@ fn strides(f: &mut Frame, t: f32) {
             263,
             i >= 12,
         );
+    }
+}
+
+fn landing(f: &mut Frame, t: f32) {
+    let w = f.w();
+    for (i, dt) in [0., 0.17, 0.26, 0.36, 0.44, 0.54, 0.68, 0.94]
+        .into_iter()
+        .enumerate()
+    {
+        let x = (2 * (i as i32 % 4) + 1) * w / 8;
+        let y = 99 + 115 * (i as i32 / 4);
+        tern_big(f, Bird::Land, t + dt, x, y, true);
+        tern(
+            f,
+            Bird::Land,
+            t + dt,
+            (2 * i as i32 + 1) * w / 16,
+            256,
+            true,
+        );
+    }
+    for y in [99, 214, 256] {
+        shelf(f, y);
     }
 }
 
