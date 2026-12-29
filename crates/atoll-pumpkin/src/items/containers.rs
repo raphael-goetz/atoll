@@ -50,6 +50,29 @@ fn registry() -> Result<Arc<ItemRegistry>> {
     Ok(Arc::new(registry))
 }
 
+#[test]
+fn a_changed_inventory_slot_keeps_both_stacks() {
+    use pumpkin_inventory::{
+        build_equipment_slots, entity_equipment::EntityEquipment,
+        player::player_inventory::PlayerInventory,
+    };
+    let inventory = PlayerInventory::new(
+        Arc::new(std::sync::Mutex::new(EntityEquipment::new())),
+        Arc::new(build_equipment_slots()),
+    );
+    // The destination was empty when selected, then another writer filled it.
+    let mut incoming = ItemStack::new(2, &Item::DIRT);
+    inventory.set_slot(0, ItemStack::new(1, &Item::STONE));
+    assert!(!inventory.insert_stack(0, &mut incoming));
+    assert_eq!(incoming.item_count, 2);
+    assert_eq!(inventory.get_slot(0).item, &Item::STONE);
+    assert_eq!(inventory.get_slot(0).item_count, 1);
+    inventory.set_slot(0, ItemStack::new(63, &Item::DIRT));
+    assert!(inventory.insert_stack(0, &mut incoming));
+    assert_eq!(inventory.get_slot(0).item_count, 64);
+    assert_eq!(incoming.item_count, 1);
+}
+
 /// Run `work` on the tick thread with the overworld.
 pub(crate) async fn on_tick<T: Send + 'static>(
     engine: &RunningEngine,
