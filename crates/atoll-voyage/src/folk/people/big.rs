@@ -9,10 +9,10 @@ fn joint((x, y): Point) -> Point {
 
 impl Actor<'_> {
     pub(super) fn big(&mut self) {
-        let map = self.who.swap();
         if self.act == Act::Swim {
-            return self.big_swim(&map);
+            return self.big_swim();
         }
+        let map = self.who.swap();
         let p = self.pose();
         let w = self.who;
         let c = w.shirt;
@@ -50,31 +50,29 @@ impl Actor<'_> {
             self.rect(a - 2, b + 2, 6, 2, WOOD_1);
             self.rect(a - 2, b + 2, 6, 1, WOOD_3);
         }
-        if moving || w.extra == Extra::Cape {
-            let lift = 2 * p.drag;
-            self.rect(x - 13, y - 2, 12, 4, c[1]);
-            self.rect(x - 22, y - 2 + lift, 12, 4, c[2]);
-            self.rect(x - 22, y - 2 + lift, 12, 1, c[3]);
-            if w.extra == Extra::Cape {
-                self.rect(x - 19, y + 3, 18, 4, c[1]);
-                self.rect(x - 16, y + 7, 15, 3, c[0]);
-            }
+        let cloth_time = self.t - if moving { 1. / 16. } else { 0. };
+        if w.extra == Extra::Cape {
+            let frame = cycle(cloth_time, if moving { 12. } else { 4. }, 6);
+            self.part(art::CAPE.at(frame), (x - 10, y + 10), &map);
+        } else if moving {
+            self.part(
+                art::SILK.at(cycle(cloth_time, 12., 4)),
+                (x - 12, y + 5),
+                &map,
+            );
         }
         self.sleeve((if striding { x + 3 } else { x + 10 }, y + 2), far, false);
-        self.rect(x - 8, y, 16, 10, c[2]);
-        self.rect(x - 8, y, 4, 10, c[1]);
-        self.rect(x - 8, y, 16, 2, c[3]);
-        self.rect(x - 8, y + 8, 16, 2, c[0]);
-        if !back {
-            self.rect(x + 1, y + 7, 4, 3, GOLD_2);
-            self.rect(x + 2, y + 8, 2, 1, WOOD_2);
-            self.rect(x + 2, y + 3, 1, 2, c[4]);
-        }
+        let coat = match w.extra {
+            _ if back => 3,
+            Extra::Hood | Extra::Crown | Extra::Hat | Extra::Helm => 2,
+            Extra::Bun | Extra::Cap | Extra::Ponytail => 1,
+            _ => 0,
+        };
+        self.part(art::COAT.at(coat), (x, y + 9), &map);
         if matches!(w.extra, Extra::Bun | Extra::Satchel | Extra::Ponytail) {
             self.band((x + 5, y), (x - 7, y + 9), 2, WOOD_1, WOOD_3);
-            self.rect(x - 11, y + 6, 8, 6, RED_1);
-            self.rect(x - 11, y + 6, 8, 3, WOOD_3);
-            self.rect(x - 8, y + 8, 2, 2, GOLD_2);
+            let letter = usize::from(w.extra == Extra::Satchel);
+            self.part(art::POUCH.at(letter), (x - 6, y + 11), &map);
         }
         self.sleeve((if striding { x - 5 } else { x - 10 }, y + 2), near, true);
         if back && w.extra == Extra::Cape {
@@ -154,17 +152,9 @@ impl Actor<'_> {
         }
         match w.extra {
             Extra::Satchel | Extra::Bun | Extra::Ponytail => {
-                let a = if back { x - 5 } else { x - 20 };
-                let b = y - 20 + drag;
-                self.rect(a, b, 9, 8, h[1]);
-                self.rect(a + 1, b, 8, 6, h[2]);
-                self.rect(a + 1, b, 8, 2, h[3]);
-                self.rect(a + 6, b + 1, 3, 8, c[2]);
-                self.rect(a + 6, b + 1, 1, 7, c[3]);
-                if w.extra == Extra::Ponytail {
-                    self.rect(a - 2, b + 4, 6, 8, h[2]);
-                    self.rect(a - 2, b + 10, 6, 3, h[1]);
-                }
+                let knot = usize::from(w.extra == Extra::Ponytail);
+                let a = if back { x - 2 } else { x - 15 };
+                self.part(art::KNOT.at(knot), (a, y - 8 + drag), map);
             }
             Extra::Band => {
                 self.rect(x - 13, y - 19, 26, 3, c[2]);
