@@ -1,8 +1,8 @@
 //! Small, local Studio examples. No control here connects to a server.
 
 use atoll_ui::{
-    ASSISTANT_NAME, Avatar, AvatarSize, BentoCard, BentoGrid, Glyph, Icon, MediaFrame, Section,
-    SectionHeader, Status, StatusPill, Switch, TagTone,
+    ASSISTANT_NAME, Avatar, AvatarSize, BentoCard, BentoGrid, ControlSize, Glyph, Icon, MediaFrame,
+    SearchField, Section, SectionHeader, Status, StatusPill, Switch, TagTone,
 };
 use dioxus::prelude::*;
 
@@ -82,9 +82,11 @@ fn players() -> Element {
     rsx! {
         BentoCard { title: "Players", copy: "",
             div { class: "players",
-            label { class: "tool search",
-                Icon { glyph: Glyph::Search, size: 20 }
-                input { r#type: "search", placeholder: "Find a player", aria_label: "Find a player", "data-search": "" }
+            div { class: "tool search",
+                SearchField {
+                    id: "player-search", label: "Find a player", placeholder: "Find a player",
+                    value: "", size: ControlSize::Large, on_edit: |_| {},
+                }
             }
             for (name, place) in [("Nova", "Lobby"), ("Felix", "Capture"), ("Kelp", "Survival")] {
                 div { class: "entry", "data-player": name,

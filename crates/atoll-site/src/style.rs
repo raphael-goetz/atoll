@@ -73,7 +73,7 @@ pub(crate) const CSS: &str = r#"
 .intro .promise { display:block }
 .welcome { display:grid; justify-items:center; gap:16px; margin-top:16px }
 .site .welcome p:first-child { font:var(--type-lead); max-width:46ch; text-wrap:balance }
-.welcome .actions,.tools,.choices,.stepper,.publish,.rule,.score { display:flex; flex-wrap:wrap; align-items:center; gap:12px }
+.welcome .actions,.tools,.choices,.publish,.rule,.score { display:flex; flex-wrap:wrap; align-items:center; gap:12px }
 .welcome .actions { justify-content:center; gap:16px }
 .welcome .ui-btn { min-width:152px; min-height:52px }
 .site .welcome .ui-game-frame { --game-depth:4px; min-height:56px }
@@ -153,10 +153,11 @@ pub(crate) const CSS: &str = r#"
 [data-world=on] .game:has([data-say="arena:game=0"][aria-pressed=true]) .target,
 [data-world=on] .game:has([data-say="arena:game=1"][aria-pressed=true]) .rounds,
 [data-world=on] .game:has([data-say="arena:game=2"][aria-pressed=true]) .runs { display:flex }
-.stepper { gap:8px }
-.site .stepper .ui-btn,.site .map-tools .ui-btn { width:44px; min-width:44px; height:44px; padding:0 }
-.game input { width:4rem; height:44px; background:var(--canvas); border:1px solid var(--edge); text-align:center; font:var(--type-body); appearance:textfield }
-.game input::-webkit-inner-spin-button { appearance:none }
+.rule .ui-field { width:100%; flex-flow:row wrap; gap:12px; align-items:center; justify-content:space-between }
+.rule .ui-number { flex-wrap:nowrap; width:176px }
+.rule input { text-align:center }
+.rule .ui-btn:first-of-type { order:-1 }
+.site .map-tools .ui-btn { min-width:44px; height:44px; padding:0 }
 .site .publish,.site .score { justify-content:space-between; border-top:1px solid var(--border); padding-top:16px }
 .site [data-bot-status] { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
 .game b { font-weight:600 }
@@ -198,8 +199,8 @@ pub(crate) const CSS: &str = r#"
 .tools .ui-btn { flex:auto; min-height:44px }
 .site :is(.paintbox,#questions) summary { display:flex; align-items:center; gap:8px; min-height:44px; justify-content:space-between }
 .map-tools { flex-direction:row; align-items:center }
-.map-tools label { display:grid; flex:1; text-align:center; gap:4px }
-.map-tools input { width:100%; margin:0; cursor:pointer; accent-color:var(--action); min-height:44px }
+.map-tools .ui-field { flex:1; text-align:center }
+.map-tools .ui-slider { --slider-low:0; --slider-high:0 }
 
 /* Studio's example network */
 .site .ui-bento-grid { grid-auto-rows:auto; gap:24px }
@@ -211,10 +212,8 @@ pub(crate) const CSS: &str = r#"
 .servers .entry strong { width:28% }
 .desk .ui-status-pill { display:flex; gap:4px; align-items:center }
 .desk .ui-avatar { display:grid; place-items:center; width:28px; height:28px; background:var(--raised) }
-.desk .search { align-items:center; gap:8px; background:var(--canvas); padding-inline:12px; border:1px solid var(--edge); height:44px }
-.desk .search input { width:100%; background:transparent; border:none }
-.desk .search:focus-within { outline:2px solid var(--focus) }
-.desk .search input:focus-visible { outline:0 }
+.search .ui-field { width:100% }
+.search label { position:absolute; clip-path:inset(50%); width:1px; height:1px }
 [data-search-status] { min-height:20px }
 .desk blockquote { border-left:1px solid var(--edge); padding-left:16px; margin:0 }
 .desk details { margin-top:auto; padding-top:12px }
