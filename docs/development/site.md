@@ -46,13 +46,14 @@ preview notice and ask search engines to leave them out.
 | --- | --- |
 | `address` | The final address with `https://` and without a slash or `index.html` at the end |
 | `email` | The address for contact, shown on the pages |
-| `repository`, `licence` | Set both together. For Atoll use `https://github.com/raphael-goetz/atoll` and the [license split](../adr/0012-licensing.md) below |
-| `[join]` | The text and the link of the main button. Remove the whole section and the button goes to “Where it stands” |
+| `repository`, `licence` | Set both together to change the source links, clone command and footer license line. Omit both to use the Atoll repository and no custom license line |
+| `[join]` | Optional invitation beside **Build Atoll** and **Look around**. Set `label` and `link` or remove the whole section |
 | `[host]` | The name of the company that serves the pages and the link to its own privacy notice |
 | `[operator]` | Your name, or the name of whoever is responsible. The privacy notice always shows it |
 | `[imprint]` | The lines of your postal address. A phone number can be another line, if you need a second way to be reached |
 
-For Atoll, the license line can read “GPL-3.0-only except atoll-types,
+For Atoll, use the repository linked above and the
+[license split](../adr/0012-licensing.md) “GPL-3.0-only except atoll-types,
 atoll-client and atoll-game-sdk (MIT OR Apache-2.0)”.
 
 Only if you do not need an imprint where you live, remove the `[imprint]`
@@ -76,8 +77,8 @@ problems together and leaves the previous output alone. Fix the file and run
 the command again.
 
 Open `target/publish/index.html`. Read the front page, `numbers.html`, the press
-kit, the imprint and the privacy notice. The error page `404.html` only looks
-right on the host, because it uses the final address.
+kit, licenses, privacy notice and the imprint if enabled. Check `404.html` on
+the host because its links start at the configured site path.
 
 ## Choose one way to upload
 
@@ -109,38 +110,48 @@ blocks, so visitors could not read yours.
 1. Open the configured address over HTTPS.
 2. Check that the sharing card shows the PNG and the correct title.
 3. Open a missing nested page and follow its home link.
-4. Try the main button and confirm its destination.
+4. Follow **Build Atoll** to the source commands. Check **Get the code** and
+   the invitation link if you added one.
 5. Read the imprint, if enabled, and both languages of the privacy notice.
    Check that the email address is readable there and in the press kit.
-6. Check the page source for scripts. Only the home page needs a module,
-   the generated loader in `voyage/`. Check that the host added none. Turn
-   scripts off and confirm that the text, pictures and links still work.
+6. Only the home page loads scripts. Its controls module in `voyage/` loads
+   the renderer when motion is enabled. Check that the host added no other
+   scripts. Turn scripts off and confirm the text, pictures and links still work.
 7. Open the browser’s developer tools and check that the site has set no cookie.
    Check there too that the response has the headers from `_headers`.
 8. Try a narrow screen, keyboard navigation and reduced motion. Check that
    the source link opens the public repository.
 
-A new upload reaches returning visitors after about five minutes.
+On hosts that respect `_headers`, browsers can reuse a cached page for five
+minutes. The browser modules get new filenames when their contents change.
 
 ## For developers
 
-**Pictures.** They are in the repository, and publishing needs no new ones. To
-replace one in [pictures](../../crates/atoll-site/pictures/), keep its name:
+**Scenes.** The site draws still pictures with [Voyage](../../crates/atoll-voyage/README.md)
+and [Tide](../../crates/atoll-tide/README.md). The browser uses the same Rust
+scenes for animation. To preview one without building the site, run
+`cargo run -p atoll-voyage --bin look -- title --size hero --calm --out target/title.png`.
+Follow the [art guide](../../crates/atoll-voyage/art/README.md) for new sprites.
+
+**Site pictures.** The [pictures folder](../../crates/atoll-site/pictures/)
+contains the icons, Studio views and sharing card. Keep their filenames.
 
 - Use a pixel ratio of 1 and crop each Studio view to its subject. The home
   screen (`studio-home.webp`) is 1440 × 476, the new game dialog
   (`studio-new-game.webp`) is 606 × 248 and the map toolbar
   (`studio-map.webp`) is 628 × 72. Convert each crop with the matching
   filename, for example `cwebp -noalpha -q 85 shot.png -o studio-home.webp`.
-- `preview.png` is the sharing card. Take `target/site/preview.html` at
-  1200 × 630 and remove the metadata with
-  `magick shot.png -strip -define png:exclude-chunks=date,time preview.png`.
+- Render the 1200 × 630 sharing card (`preview.png`) with the
+  [wordmark export commands](../../design/banner.md#export). They also produce
+  the README banner and the separate 1280 × 640 GitHub image.
+- For the island icon, keep the SVG and its 16, 32, 180 and 512 pixel PNG
+  versions in sync.
 
-The build refuses pictures of another size and pictures that carry dates, places
-or text. The descriptions for people who cannot see the pictures are in `SHOTS`
+The build checks the dimensions and metadata of the Studio views and sharing
+card. The descriptions of the Studio views are in `SHOTS`
 in [assets.rs](../../crates/atoll-site/src/assets.rs). Check them against the new
 pictures.
 
 Before sharing pictures, check for player names, private addresses and other
-installation details. Keep the [repository illustration](../../README.md)
+installation details. Keep the [README banner](../../README.md)
 and its alternative text in sync.

@@ -74,6 +74,7 @@ you can't bring those JARs across. For custom game logic, the
 | [Guide](docs/README.md) | [Quickstart](docs/guide/quickstart.md), [installation](docs/guide/installation.md) and everyday jobs |
 | [Crates](crates/) | [The executable](crates/atoll/), [Studio](crates/atoll-studio/) and the [crate map](docs/architecture/crate-map.md) |
 | [Architecture](docs/architecture/overview.md) | How the parts fit together and [why](docs/adr/README.md) |
+| [Project website](docs/development/site.md) | Build a local preview with `cargo xtask site` or [render a scene](crates/atoll-voyage/README.md) |
 | [xtask](xtask/) and [packaging](packaging/) | Build tools, archive contents and service files |
 | [Status](docs/STATUS.md) and [roadmap](docs/ROADMAP.md) | What's been tried, what broke and what's planned |
 

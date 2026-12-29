@@ -43,6 +43,7 @@ or connect programs to it.
 | To work on Atoll or with its API | Read |
 |---|---|
 | See how the parts fit together | [Architecture overview](architecture/overview.md) |
+| Preview the project website or change its pictures | [Static site](development/site.md) and [scene preview](../crates/atoll-voyage/README.md) |
 | Call operations over REST, the CLI or MCP | [Management API](api/README.md) |
 | Look up what Atoll has to do | [Requirements](requirements/README.md) |
 | See measured memory, CPU and tick times | [Benchmarks](architecture/benchmarks.md) |
@@ -53,6 +54,6 @@ or connect programs to it.
 
 Build the book from the repository root with `cargo xtask docs`. The task
 installs [mdBook](https://rust-lang.github.io/mdBook/) with `cargo install`
-when the pinned version is missing, renders to `target/book` and fails on any
-broken link. Links to source files and crate READMEs open the repository at
+when the pinned version is missing, renders to `target/book` and checks local
+links. Links to source files and crate READMEs open the repository at
 the revision the book was built from.
