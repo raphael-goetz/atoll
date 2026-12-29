@@ -7,7 +7,7 @@ One Rust program runs your lobby, proxy, game servers and Studio, the web app
 where you make games, test them with bots and answer players.
 
 <p align="center">
-  <picture><source media="(prefers-reduced-motion: reduce)" srcset="design/banner.png"><img src="design/banner.gif" width="960" height="400" alt="Atoll at sunset. A tern perches on the A while an angler fishes from the last letter beside a glowing portal and lighthouse."></picture>
+  <picture><source media="(prefers-reduced-motion: reduce)" srcset="design/banner.png"><img src="design/banner.gif" width="960" alt="Atoll spelled in grass-topped stone islands at sunset. A tern lands on the A while an angler fishes from the last letter."></picture>
 </p>
 
 Start on one Linux or macOS machine with embedded storage and no required
