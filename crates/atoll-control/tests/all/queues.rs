@@ -191,6 +191,17 @@ fn room() -> RoomPolicy {
 }
 
 #[test]
+fn configured_room_hosts_must_be_canonical() {
+    let mut rule = room();
+    rule.host.push('.');
+    let policy = QueuePolicy {
+        rooms: vec![rule],
+        ..Default::default()
+    };
+    assert!(policy.validate().is_err());
+}
+
+#[test]
 fn a_late_menu_renewal_restores_only_the_original_ticket_during_grace() {
     let rule = room();
     let (a, now) = clock(QueuePolicy {

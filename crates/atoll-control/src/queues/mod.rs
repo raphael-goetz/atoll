@@ -183,6 +183,12 @@ impl QueuePolicy {
         let mut hosts = std::collections::BTreeSet::new();
         let mut groups = std::collections::BTreeSet::new();
         for room in &self.rooms {
+            if room.host.ends_with('.') {
+                return Err(invalid(
+                    "policy.rooms",
+                    "Remove the trailing dot from the room host",
+                ));
+            }
             if room.host.is_empty()
                 || room.host.len() > 253
                 || !room
