@@ -211,3 +211,41 @@ fn the_current_stays_inside_the_glass_when_scrolled_or_partly_built() {
         }
     }
 }
+
+#[test]
+fn distant_gates_keep_their_border_and_a_moving_highlight() {
+    for (rows, width) in [(&["PP", "PP"][..], 8), (&["PPP", "PPP", "PPP"][..], 12)] {
+        let mut f = Frame::new(width + 2, width + 2);
+        let mut highlights = BTreeSet::new();
+        for time in [0., 0.2, 0.4] {
+            f.clear(0);
+            build(
+                &mut f,
+                rows,
+                1,
+                width + 1,
+                4,
+                &Look {
+                    time,
+                    ..Look::default()
+                },
+            );
+            let mut glints = Vec::new();
+            for y in 1..=width {
+                assert_eq!(f.get(0, y), 0);
+                assert_eq!(f.get(width + 1, y), 0);
+                assert_eq!(f.get(y, 0), 0);
+                assert_eq!(f.get(y, width + 1), 0);
+                assert!(f.get(1, y) & GLOW != 0 && f.get(width, y) & GLOW != 0);
+                for x in 2..width {
+                    if f.get(x, y) == SKY_10 | GLOW {
+                        glints.push((x, y));
+                    }
+                }
+            }
+            assert!(colours(&f).contains(&BLUE_11));
+            highlights.insert(glints);
+        }
+        assert_eq!(highlights.len(), 3);
+    }
+}
