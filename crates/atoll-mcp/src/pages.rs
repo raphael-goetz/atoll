@@ -4,7 +4,7 @@
 
 use std::{sync::LazyLock, time::Duration};
 
-use atoll_ops::{Descriptor, Principal, Risk};
+use atoll_ops::{Context, Descriptor, Principal, Risk, insights::SnapshotTime};
 use atoll_types::{ApiError, ErrorCode, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -91,16 +91,17 @@ impl Pager {
             }
             position
         } else {
-            Position {
-                as_of: (source == "insights.activity").then(Timestamp::now),
-                ..Default::default()
-            }
+            Position::default()
         };
         Ok(Self { key, position })
     }
 
-    pub(super) fn as_of(&self) -> Option<Timestamp> {
-        self.position.as_of
+    // Both tools and resources resolve to the same operation before dispatch.
+    pub(super) fn pin_clock(&mut self, op: &Descriptor, ctx: &mut Context) {
+        if op.name == "insights.activity" {
+            let at = *self.position.as_of.get_or_insert_with(Timestamp::now);
+            *ctx = ctx.clone().with_service(SnapshotTime(at));
+        }
     }
 
     fn sign(&self, position: Position, now: Timestamp) -> Result<String, ApiError> {

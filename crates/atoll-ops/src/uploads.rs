@@ -29,6 +29,8 @@ use crate::{
 };
 
 pub mod privacy;
+#[cfg(test)]
+mod tests;
 
 atoll_types::define_id!(FileUploadId, "fup");
 
@@ -140,6 +142,15 @@ struct Pending {
 }
 
 impl Pending {
+    fn check_part_limit(&self, limit: usize) -> Result<(), ApiError> {
+        if self.parts.len() >= limit {
+            return Err(invalid(format!(
+                "An upload may have at most {limit} parts. Restart with larger parts."
+            )));
+        }
+        Ok(())
+    }
+
     fn bytes(&self) -> u64 {
         self.done.as_ref().map_or(self.received, |d| d.size)
     }
@@ -226,6 +237,7 @@ struct Tracker {
     active: HashMap<String, usize>,
     reserved: HashMap<(String, UploadKind), u64>,
     streams: usize,
+    generation: u64,
 }
 
 /// Shared upload policy and in-flight accounting. Install one per host with
@@ -403,6 +415,7 @@ impl Uploads {
         }
         *count += 1;
         tracker.streams += 1;
+        tracker.generation = tracker.generation.wrapping_add(1);
         Ok(Slot {
             uploads: self.clone(),
             session: session.to_owned(),
@@ -441,14 +454,20 @@ impl Uploads {
         Ok(grant)
     }
 
-    fn streams(&self) -> usize {
-        self.0.tracker.lock().map_or(1, |t| t.streams)
+    fn idle_generation(&self) -> Option<u64> {
+        let tracker = self.0.tracker.lock().ok()?;
+        (tracker.streams == 0).then_some(tracker.generation)
     }
 
     /// Remove expired uploads and collect upload bytes nothing pins. Skips
     /// collection while any upload is in flight. Returns removed records.
     pub fn sweep(&self, store: &Store) -> Result<usize, ApiError> {
+        self.sweep_inner(store, false)
+    }
+
+    fn sweep_inner(&self, store: &Store, background: bool) -> Result<usize, ApiError> {
         let now = Timestamp::now();
+        let idle = self.idle_generation();
         let (removed, live) = store.write(|tx| {
             let mut expired = Vec::new();
             let mut live = HashSet::new();
@@ -486,13 +505,28 @@ impl Uploads {
                 failure = Some(error);
             }
         }
-        if self.streams() == 0 {
-            upload_blobs(store)?
-                .gc(&live, self.limits().grace)
-                .map_err(|_| unavailable())?;
+        // Even a stream that finished since the snapshot invalidates its
+        // roots. Keep admission closed while collecting from a valid snapshot.
+        if let Some(start) = idle
+            && let Ok(tracker) = self.0.tracker.lock()
+            && tracker.generation == start
+        {
+            let collected = store
+                .blobs()
+                .uploads()
+                .and_then(|blobs| blobs.gc(&live, self.limits().grace));
+            if collected.is_err() {
+                if !background {
+                    return Err(unavailable());
+                }
+                tracing::warn!("Upload file cleanup failed and will retry on the next sweep");
+            }
         }
         if let Some(error) = failure {
-            return Err(error.into());
+            if !background {
+                return Err(error.into());
+            }
+            tracing::warn!("Staged world cleanup will retry on the next sweep");
         }
         Ok(removed)
     }
@@ -743,12 +777,7 @@ fn append(
             pending.received
         )));
     }
-    if pending.parts.len() >= uploads.limits().max_parts {
-        return Err(invalid(format!(
-            "An upload may have at most {} parts. Send larger parts.",
-            uploads.limits().max_parts
-        )));
-    }
+    pending.check_part_limit(uploads.limits().max_parts)?;
     let received = pending.received.saturating_add(len);
     if received > pending.declared {
         return Err(invalid("The chunk goes past the declared size"));
@@ -1141,6 +1170,7 @@ impl Mutation for Append {
                 row.value.received
             )));
         }
+        row.value.check_part_limit(uploads.limits().max_parts)?;
         if row.value.received + bytes.len() as u64 > row.value.declared {
             return Err(invalid("The chunk goes past the declared size"));
         }
@@ -1212,11 +1242,15 @@ fn incomplete(row: &Pending) -> ApiError {
 
 /// Concatenated bytes staged in prepare, and for a world its staged map upload.
 type StagedMap = Option<(UploadId, Vec<Finding>)>;
-struct Joined(Result<(BlobId, u64, StagedMap), ApiError>);
+struct Joined {
+    result: Result<(BlobId, u64, StagedMap), ApiError>,
+    _slot: Option<Slot>,
+}
 
 impl Mutation for Finish {
     fn prepare(&self, ctx: &Context, input: &HandleInput) -> Result<Context, ApiError> {
         let store = store(ctx)?;
+        let mut slot = None;
         let joined = (|| {
             let row = store
                 .read(|tx| Ok(record(tx, &ctx.principal, input.upload)?))?
@@ -1227,6 +1261,7 @@ impl Mutation for Finish {
             if row.received != row.declared {
                 return Err(incomplete(&row));
             }
+            slot = Some(Uploads::from_context(ctx).enter(&row.session)?);
             let blobs = upload_blobs(&store)?;
             let mut files = Vec::with_capacity(row.parts.len());
             for part in &row.parts {
@@ -1248,7 +1283,10 @@ impl Mutation for Finish {
             };
             Ok((blob, row.received, map))
         })();
-        Ok(ctx.clone().with_service(Joined(joined)))
+        Ok(ctx.clone().with_service(Joined {
+            result: joined,
+            _slot: slot,
+        }))
     }
 
     fn preview(
@@ -1281,7 +1319,7 @@ impl Mutation for Finish {
         input: HandleInput,
         tx: &mut WriteTx,
     ) -> Result<UploadReceipt, ApiError> {
-        let (blob, size, map) = ctx.service::<Joined>()?.0.clone()?;
+        let (blob, size, map) = ctx.service::<Joined>()?.result.clone()?;
         let row = record(tx, &ctx.principal, input.upload)?;
         let mut pending = row.value;
         pending.parts.clear();
@@ -1370,7 +1408,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry
         .maintenance
         .push(Box::new(move |store: &Store, _: Timestamp| {
-            uploads.sweep(store).map(|_| ())
+            uploads.sweep_inner(store, true).map(|_| ())
         }));
     Ok(())
 }

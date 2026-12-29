@@ -331,7 +331,7 @@ impl Inventory {
         let summaries = |list: Vec<&Listed>| list.into_iter().map(|g| g.summary.clone()).collect();
         PrunePlan {
             bytes_freed: manifests + unused,
-            bytes_kept: held.values().sum(),
+            bytes_kept: held.values().sum::<u64>() + kept.iter().map(|g| g.manifest).sum::<u64>(),
             removed: summaries(removed),
             kept: summaries(kept),
             unreadable: self.unreadable.clone(),
@@ -352,7 +352,7 @@ pub struct PrunePlan {
     /// Bytes this would free: the deleted manifests and the objects only they
     /// use.
     pub bytes_freed: u64,
-    /// Bytes of the objects the remaining generations use.
+    /// Bytes of retained readable manifests and distinct objects they use.
     pub bytes_kept: u64,
 }
 

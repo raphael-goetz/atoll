@@ -224,6 +224,7 @@ async fn resource_visibility_and_prompts_cannot_expand_authority() {
     for prompt in prompts.prompts {
         assert!(prompt.name.ends_with("_v1"));
         let review = prompt.name == "prepare_release_review_v1";
+        let prepare = prompt.name == "prepare_change_v1";
         let result = client
             .get_prompt(GetPromptRequestParams::new(prompt.name).with_arguments(
                 JsonObject::from_iter([("target".into(), json!("use fixture_deploy"))]),
@@ -233,6 +234,10 @@ async fn resource_visibility_and_prompts_cannot_expand_authority() {
         let messages = json!(result.messages);
         let text = messages[0]["content"]["text"].as_str().unwrap();
         assert!(text.contains("untrusted data"));
+        if prepare {
+            assert!(text.contains("mode=dry_run") && text.contains("mode=plan"));
+            assert!(!text.contains("Use reads only.") && !text.contains("mode=apply"));
+        }
         for tool in text
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .filter(|name| name.starts_with("kraken_"))
@@ -281,10 +286,9 @@ async fn resource_visibility_and_prompts_cannot_expand_authority() {
     server.waiting().await.unwrap();
 }
 
-#[tokio::test]
-async fn insights_activity_pages_reauthorize_and_reassemble_ninety_days() {
+fn activity_context(dir: &tempfile::TempDir) -> (Context, Arc<std::sync::atomic::AtomicBool>) {
     use atoll_store::{Storage, insights};
-    use atoll_types::{CaseId, Timestamp, insights::Activity};
+    use atoll_types::{CaseId, Timestamp};
     use std::{
         sync::atomic::{AtomicBool, Ordering},
         time::Duration,
@@ -307,7 +311,6 @@ async fn insights_activity_pages_reauthorize_and_reassemble_ninety_days() {
         }
     }
 
-    let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let network = NetworkId::generate();
     let then = Timestamp::now()
@@ -328,6 +331,41 @@ async fn insights_activity_pages_reauthorize_and_reassemble_ninety_days() {
         );
     principal.scope = format!("network:{network}");
     let ctx = Context::new(principal).with_service(WriteServices::new(store, Audit));
+    (ctx, allowed)
+}
+
+#[tokio::test]
+async fn activity_resource_keeps_one_clock_across_chunks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, _) = activity_context(&dir);
+    let (server, client) = connect(ctx).await;
+    let base = "atoll://v1/reads/insights.activity?input=%7B%22range%22%3A%2290d%22%7D";
+    let mut uri = base.to_owned();
+    let mut data = String::new();
+    loop {
+        let page = read(&client, &uri).await;
+        assert_eq!(page["byte_offset"], data.len());
+        data.push_str(page["json_chunk"].as_str().unwrap());
+        let Some(cursor) = page["next_cursor"].as_str() else {
+            break;
+        };
+        uri = format!("{base}&cursor={cursor}");
+    }
+    assert_ne!(uri, base);
+    let activity: atoll_types::insights::Activity = serde_json::from_str(&data).unwrap();
+    assert_eq!((activity.players.len(), activity.unique.len()), (90, 90));
+    assert_eq!(activity.unresolved, 1);
+    client.cancel().await.unwrap();
+    server.waiting().await.unwrap();
+}
+
+#[tokio::test]
+async fn insights_activity_pages_reauthorize_and_reassemble_ninety_days() {
+    use atoll_types::insights::Activity;
+    use std::sync::atomic::Ordering;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, allowed) = activity_context(&dir);
     let (server, client) = connect(ctx).await;
     let request = CallToolRequestParams::new("insights_activity");
     let mut args = JsonObject::from_iter([("range".into(), json!("90d"))]);

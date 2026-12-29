@@ -1876,6 +1876,46 @@ async fn waiting_plans_are_found_and_name_their_scope() {
 }
 
 #[tokio::test]
+async fn valid_confirmations_neither_count_as_waiting_nor_hide_an_older_stale_plan() {
+    let mut f = Fixture::new();
+    f.registry.register_mutation(Deploy).unwrap();
+    let (id, password) = f.account("reviewer").await;
+    f.change(
+        &f.owner,
+        "role.assign",
+        json!({"account_id":id,"role":"owner"}),
+    )
+    .await
+    .unwrap();
+    let reviewer = staff(&f.auth, "reviewer", &password, None);
+    let mut plans = Vec::new();
+    for generation in 0..101 {
+        let input = json!({"generation":generation});
+        plans.push(f.plan(&f.owner, "network.deploy", &input).await.unwrap());
+    }
+    let oldest = plans.iter().map(|plan| plan.plan_id).min().unwrap();
+    for plan in plans {
+        let who = if plan.plan_id == oldest {
+            &reviewer
+        } else {
+            &f.owner
+        };
+        let review = json!({"plan_id":plan.plan_id,"digest":plan.digest});
+        f.change(who, "plan.approve", review).await.unwrap();
+    }
+    let listing = f.read("plan.list", json!({})).await;
+    assert_eq!(listing["plans"], json!([]));
+    assert_eq!(listing["more"], false);
+
+    f.change(&reviewer, "auth.logout", json!({})).await.unwrap();
+    let listing = f.read("plan.list", json!({})).await;
+    assert_eq!(listing["plans"].as_array().unwrap().len(), 1);
+    assert_eq!(listing["plans"][0]["plan_id"], json!(oldest));
+    assert_eq!(listing["plans"][0]["approval"], "stale");
+    assert_eq!(listing["more"], false);
+}
+
+#[tokio::test]
 async fn the_list_of_waiting_plans_is_bounded_and_says_so() {
     let mut f = Fixture::new();
     f.registry.register_mutation(Deploy).unwrap();

@@ -661,7 +661,7 @@ fn waiting(ctx: &Context) -> Result<Listing, ApiError> {
     // Resolve the caller's grants once per scope, not once per plan.
     let mut grants: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut open = Newest::new();
-    let mut confirmed = Newest::new();
+    let mut confirmed = Vec::with_capacity(LISTED);
     store.read(|tx| {
         tx.visit(REVIEWS, |id, row| {
             let review: Review = row.value;
@@ -715,20 +715,39 @@ fn waiting(ctx: &Context) -> Result<Listing, ApiError> {
                 affected_players: impact.affected_players,
             };
             if recorded {
-                confirmed.push(id, (entry, review.capability, review.related_grants));
+                confirmed.push((entry, review.capability, review.related_grants));
+                if confirmed.len() == LISTED {
+                    include_stale(ctx, &mut confirmed, &mut open)?;
+                }
             } else {
                 open.push(id, entry);
             }
             Ok(())
         })
     })?;
-    if let Some(authority) = authority
-        && !confirmed.entries.is_empty()
+    include_stale(ctx, &mut confirmed, &mut open)?;
+    Ok(Listing {
+        plans: open.entries.into_values().rev().collect(),
+        more: open.more,
+    })
+}
+
+// Check in bounded batches. Only plans that still need a reviewer count
+// towards the list limit or its overflow flag.
+fn include_stale(
+    ctx: &Context,
+    confirmed: &mut Vec<(Entry, String, Vec<String>)>,
+    open: &mut Newest<Entry>,
+) -> Result<(), ApiError> {
+    if let Ok(authority) = ctx.service::<Arc<dyn ReviewerAuthority>>()
+        && !confirmed.is_empty()
     {
         // The same check as before an apply, which needs the writer.
-        let stale = store.write(|tx| {
-            let mut stale = Vec::new();
-            for (id, (entry, capability, related)) in confirmed.entries {
+        ctx.check_deadline()?;
+        let store = &ctx.service::<WriteServices>()?.store;
+        store.preview_write(|tx| {
+            for (mut entry, capability, related) in confirmed.drain(..) {
+                let id = entry.plan_id;
                 let Some(proof) = tx.get(CONSENTS, &id)? else {
                     continue;
                 };
@@ -742,22 +761,18 @@ fn waiting(ctx: &Context) -> Result<Listing, ApiError> {
                     &entry.approvals,
                 ) {
                     Ok(()) => {}
-                    Err(error) if error.code == ErrorCode::Forbidden => stale.push(entry),
+                    Err(error) if error.code == ErrorCode::Forbidden => {
+                        entry.approval = Decision::Stale;
+                        open.push(id, entry);
+                    }
                     Err(error) => return Err(error.into()),
                 }
             }
-            Ok(stale)
+            Ok(())
         })?;
-        for mut entry in stale {
-            entry.approval = Decision::Stale;
-            open.push(entry.plan_id, entry);
-        }
-        open.more |= confirmed.more;
     }
-    Ok(Listing {
-        plans: open.entries.into_values().rev().collect(),
-        more: open.more,
-    })
+    confirmed.clear();
+    Ok(())
 }
 
 fn record(

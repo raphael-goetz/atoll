@@ -413,6 +413,23 @@ async fn textures_embedded_in_a_project_are_stored_bound_and_packed() {
 }
 
 #[tokio::test]
+async fn append_plan_checks_the_remaining_part_count() {
+    let host = host(UploadLimits {
+        max_parts: 1,
+        ..Default::default()
+    })
+    .await;
+    let (_, staff) = host.network("parts").await;
+    let begun = change(&staff, "upload.begin", json!({"kind":"asset","size":2})).await;
+    let mut part = json!({"upload":begun["upload"],"offset":0,"data_base64":STANDARD.encode(b"x")});
+    change(&staff, "upload.append", part.clone()).await;
+    part["offset"] = json!(1);
+    let error = staff.plan("upload.append", &part).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(error.message.contains("parts"));
+}
+
+#[tokio::test]
 async fn chunked_operations_alone_register_an_asset_as_an_agent_would() {
     let host = host(UploadLimits {
         chunk_bytes: 1024,

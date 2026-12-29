@@ -1157,17 +1157,19 @@ async fn a_name_goes_to_its_new_owner_and_everything_else_stays_with_the_person(
         };
         assert_eq!((hit(old), hit(new)), (old_is_banned, !old_is_banned));
 
-        // Both are found by the name, and the old holder is marked.
-        let input = json!({"prefix":"sus"});
-        let page = h.read(&owner, "player.list", input).await.unwrap();
-        let mut rows: Vec<_> = page["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| (row["reference"].clone(), row["former_name"] == true))
-            .collect();
-        rows.sort_by_key(|(_, former)| *former);
-        assert_eq!(rows, [(json!(new), false), (json!(old), true)]);
+        // Completing the name must not hide the former holder.
+        for prefix in ["sus", "SUSPECT"] {
+            let input = json!({"prefix":prefix});
+            let page = h.read(&owner, "player.list", input).await.unwrap();
+            let mut rows: Vec<_> = page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| (row["reference"].clone(), row["former_name"] == true))
+                .collect();
+            rows.sort_by_key(|(_, former)| *former);
+            assert_eq!(rows, [(json!(new), false), (json!(old), true)]);
+        }
         let input = json!({"reference":old});
         let page = h.read(&owner, "player.list", input.clone()).await.unwrap();
         assert_eq!(page["items"][0]["name"], "Suspect");

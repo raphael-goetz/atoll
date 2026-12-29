@@ -29,6 +29,25 @@ async fn packaged_studio_and_api_share_a_listener() {
     check_host(None).await;
 }
 
+#[test]
+fn studio_refuses_an_index_from_another_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let js = support::studio_fixture(dir.path());
+    let load = || {
+        studio::router(
+            axum::Router::new(),
+            "https://example.test".into(),
+            Some(dir.path()),
+        )
+    };
+    assert!(load().is_ok());
+    fs::remove_file(dir.path().join(js)).unwrap();
+    let other = b" ";
+    let name = format!("studio-{}.js", blake3::hash(other));
+    fs::write(dir.path().join(name), other).unwrap();
+    assert!(load().is_err());
+}
+
 #[tokio::test]
 async fn development_directory_and_api_share_a_listener() {
     // Keep the default native test gate independent of the WASM toolchain.

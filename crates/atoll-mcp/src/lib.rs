@@ -125,7 +125,7 @@ impl OperationServer {
                     .await;
             }
         };
-        let Some(pager) = pager else {
+        let Some(mut pager) = pager else {
             if call.mode == Mode::Apply
                 && let Some(id) = call.plan_id
             {
@@ -137,11 +137,7 @@ impl OperationServer {
             };
             return pages::mutation(self.registry.dispatch(&ctx, op.name, call).await?);
         };
-        if let Some(at) = pager.as_of() {
-            *ctx = ctx
-                .clone()
-                .with_service(atoll_ops::insights::SnapshotTime(at));
-        }
+        pager.pin_clock(op, ctx);
         let output = self
             .registry
             .dispatch_with_input(ctx, op.name, call, |op, input| pager.prepare(op, input))

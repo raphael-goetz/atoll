@@ -99,6 +99,20 @@ fn registry() -> Registry {
     registry
 }
 
+#[test]
+fn upload_cleanup_retries_without_ending_maintenance() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = registry();
+    let path = dir.path().join("blobs/uploads");
+    std::fs::write(&path, b"fixture").unwrap();
+    assert!(registry.uploads().sweep(&store).is_err());
+    registry.run_maintenance(&store, Timestamp::now()).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    registry.run_maintenance(&store, Timestamp::now()).unwrap();
+    assert!(path.is_dir());
+}
+
 async fn apply(
     registry: &Registry,
     ctx: &Context,

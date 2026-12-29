@@ -43,7 +43,7 @@ pub(super) struct PartQuery {
 
 /// A blocking reader over body chunks forwarded from the async side.
 struct Channel {
-    rx: tokio::sync::mpsc::Receiver<io::Result<Bytes>>,
+    rx: tokio::sync::mpsc::Receiver<Option<Bytes>>,
     current: Bytes,
 }
 
@@ -51,8 +51,9 @@ impl io::Read for Channel {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         while self.current.is_empty() {
             match self.rx.blocking_recv() {
-                Some(chunk) => self.current = chunk?,
-                None => return Ok(0),
+                Some(Some(chunk)) => self.current = chunk,
+                Some(None) => return Ok(0),
+                None => return Err(io::ErrorKind::UnexpectedEof.into()),
             }
         }
         let n = buf.len().min(self.current.len());
@@ -84,14 +85,12 @@ async fn stream<T: Send + 'static>(
         })
     });
     let mut body = body.into_data_stream();
-    // A body that stalls is treated like one that stops halfway.
-    while let Some(chunk) = tokio::time::timeout(STALL, body.next())
-        .await
-        .unwrap_or(Some(Err(axum::Error::new(io::Error::other("stalled")))))
-    {
-        let failed = chunk.is_err();
-        let item = chunk.map_err(|_| io::Error::other("request body failed"));
-        if tx.send(item).await.is_err() || failed {
+    // Only the body's own EOF completes a file or part. Cancellation, a
+    // stalled body and a read error all close the channel without that marker.
+    while let Ok(next) = tokio::time::timeout(STALL, body.next()).await {
+        let Ok(item) = next.transpose() else { break };
+        let finished = item.is_none();
+        if tx.send(item).await.is_err() || finished {
             break;
         }
     }
@@ -207,4 +206,31 @@ pub(super) async fn asset(
     }
     response.extensions_mut().insert(crate::tiles::Immutable);
     Ok(response)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn cancelled_forwarder_is_not_a_complete_upload() {
+    use std::io::Read;
+    use tokio::sync::oneshot;
+
+    let first = Ok::<_, io::Error>(Bytes::from_static(&[1]));
+    let body = Body::from_stream(
+        futures_util::stream::iter([first]).chain(futures_util::stream::pending()),
+    );
+    let (seen, ready) = oneshot::channel();
+    let (sent, result) = oneshot::channel();
+    let task = tokio::spawn(stream(body, move |mut reader| {
+        reader.read_exact(&mut [0]).unwrap();
+        seen.send(()).unwrap();
+        sent.send(reader.read(&mut [0])).unwrap();
+        Ok(())
+    }));
+    ready.await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(
+        result.await.unwrap().unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
 }

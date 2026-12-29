@@ -593,6 +593,9 @@ impl Registry {
             resolve(&entry.descriptor, &mut call.input)?;
             repeat = mutation::repeated_input(name, &call.input);
             let mut request = ctx.clone();
+            if name.starts_with("upload.") && request.service::<uploads::Uploads>().is_err() {
+                request = request.with_service(self.uploads.clone());
+            }
             if let Some(budget) = entry.budget {
                 request.deadline = request.deadline.max(Instant::now() + budget);
             }

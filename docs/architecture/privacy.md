@@ -124,6 +124,10 @@ snapshot taken at its checkpoint. The archive excludes expired records at
 selection time and omits credentials, free-form review text, unrelated actors
 and internal session identifiers.
 
+If a Minecraft name changes hands, the earlier holder's `players.profiles`
+section marks it with `former_name: true` until that player returns under
+another name. The marker remains when the dated name history expires.
+
 ## Durability and erasure
 
 The runner advances one source or one page of a world survey per lease. A private content-addressed section
@@ -147,6 +151,15 @@ no requester identity. The audit entry `privacy.erasure.completed` records
 the final acknowledgement. The job result,
 structured reason, exception records and backup-expiry schedule commit
 with the deletion. A failed commit leaves the previous state intact.
+
+Erasing a staff account removes its ID from temporary passwords it issued.
+Those passwords keep their deadlines. The same erasure clears the staff
+member's attribution on moderation annotations and reviews, even when a
+restored copy predates their player profile.
+
+An upgrade does not repeat completed erasures. Earlier versions could leave
+an issuer ID until the password changed, or staff attribution after a restore
+until the annotation expired.
 
 ### Erasures across a restore
 
@@ -561,7 +574,10 @@ obligation. It does not silently release an indefinite legal hold. Inspect
 `protected` in the preview, ordered by next review. Use `renew` with `id`,
 `reason` and a future `review_at` within a year, or `release` with `id` and
 `expected_revision` from the displayed hold. Review the current grounds and
-dates in the plan. A renewal requires a fresh review before release.
+dates in the plan. The plan also shows the expiry after renewal. A later
+review date extends a finite hold to that date. An earlier review date
+does not shorten it. An indefinite hold stays open until released.
+A renewal requires a fresh review before release.
 The next sweep deletes the deferred record after release or finite expiry.
 Repeating an identical active hold returns the same review ID. A conflicting
 decision or an attempt to revive a released hold fails.

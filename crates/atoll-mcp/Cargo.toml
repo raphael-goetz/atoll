@@ -31,4 +31,4 @@ atoll-auth.workspace = true
 atoll-kraken.workspace = true
 atoll-store.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util", "rt"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "test-util"] }

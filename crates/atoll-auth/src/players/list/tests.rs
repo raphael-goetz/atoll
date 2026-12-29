@@ -351,6 +351,27 @@ fn a_read_nobody_waits_for_stops_at_the_next_row() {
 }
 
 #[test]
+fn cancelled_page_stops_on_an_expired_visit() -> atoll_store::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let now = Timestamp::now();
+    crowd(&store, network, 0, 3, now);
+    let policy = Policy {
+        history: 1,
+        ..Policy::default()
+    };
+    store.write(|tx| tx.put(POLICY, &(), &policy, None))?;
+    store.read(|tx| {
+        let tx = Counted(tx, Cell::new(0));
+        let result = page(&tx, network, args(None), now, true, &Open::new(false));
+        assert!(matches!(result, Err(e) if e.code == ErrorCode::Unavailable));
+        assert!(tx.1.get() <= 2);
+        Ok(())
+    })
+}
+
+#[test]
 fn an_older_store_gets_its_rows_once_and_in_the_same_order() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

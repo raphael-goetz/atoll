@@ -217,7 +217,10 @@ its own bounded acknowledgement window. A full window that times out
 produces a reset. Access is checked before delivery and during idle periods,
 so revocation also terminates quiet streams. Native and WASM callers use
 `atoll_client::Client::events` and persist the last processed cursor for
-recovery across restarts.
+recovery across restarts. After restoring a backup, discard saved cursors,
+refresh state and subscribe from zero. A cursor past the last durable event
+ends the stream with `Conflict`. If the restored store has already reused
+the cursor, the sequence number alone cannot reveal the restore.
 
 ## Runtime artifact limit
 

@@ -7,9 +7,11 @@ see tools that your credential and its scope allow.
 
 ## Arguments
 
-Pass the operation's fields at the top level, next to `mode`:
-`{"mode":"plan","group_id":"grp_...","replicas":2}`. Never nest them in
-`input`, unless the tool's schema has `input` as its required argument. That
+Pass the operation's fields at the top level, next to `mode`. For `group_scale`,
+include `network_id`, `group_id` and `replicas`. For a ready-buffer group,
+also set `expires_at` to a future time.
+
+Nest fields under `input` only when the tool's schema requires it. That
 is the case only when the operation's own fields would collide with `mode`,
 `plan_id`, `approval_token` or `cursor`, or are not a plain object. An error
 about the shape shows the expected arguments.

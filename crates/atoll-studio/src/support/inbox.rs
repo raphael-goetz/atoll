@@ -401,6 +401,10 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                             revoked.set(true);
                             return;
                         }
+                        Err(error) if error.code == ErrorCode::Conflict => {
+                            after = 0;
+                            break;
+                        }
                         Err(_) => break,
                     }
                 },

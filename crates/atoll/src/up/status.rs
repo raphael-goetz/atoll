@@ -355,6 +355,18 @@ mod tests {
             Some("owner"),
         );
         assert!(elsewhere.contains("TCP port 25565 to this"), "{elsewhere}");
+        let loopback = text(
+            &[
+                "--friends",
+                "--pack-base-url",
+                "https://packs.example.org",
+                "--listen-packs",
+                "127.0.0.1:8082",
+            ],
+            Some("owner"),
+        );
+        assert!(loopback.contains("TCP port 25565 to this"), "{loopback}");
+        assert!(!loopback.contains("8082"));
     }
 
     #[test]
