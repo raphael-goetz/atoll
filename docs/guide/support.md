@@ -8,12 +8,11 @@ Players can ask for help even while muted.
 
 ## Let somebody answer players
 
-You need the role **Owner**. An **Administrator** cannot give this role.
+Ask an **Owner** to give your helper the **Support** role.
 
-- **Somebody new:** [invite them](invite-helpers.md#invite-somebody). The role
-  **Support** is under **More roles**.
-- **Somebody with a sign-in:** [add the
-  role](invite-helpers.md#change-what-somebody-may-do).
+- For someone new, [send an invitation](invite-helpers.md#invite-somebody).
+  Find **Support** under **More roles**.
+- If they already have a sign-in, [add the role](invite-helpers.md#change-what-somebody-may-do).
 
 If Studio asks for a network, use the [full invitation address](invite-helpers.md#your-role-is-for-one-network).
 
@@ -34,9 +33,9 @@ A moderator who also answers players needs both roles.
 4. Choose **Send**. This assigns the conversation to you.
 5. When the problem is fixed, choose **Solved**.
 
-**It worked if your reply changes from Queued to Delivered.** Delivered
-means the player's game received it. Read means they used `/support`
-or wrote again. An offline player gets the reply when they rejoin.
+**It worked if your reply shows Delivered or Read.** Delivered means the
+player's game received it. Read means they used `/support` or wrote
+again. If the player is offline, the reply stays Queued until they rejoin.
 
 Look under **Mine** for your conversations and **Done** for ended ones.
 To take a conversation before answering, choose **More actions** →
