@@ -3,7 +3,7 @@
 use atoll_ui::{AtollWordmark, Glyph, Icon, IslandMark};
 use dioxus::prelude::*;
 
-use crate::{art::PICTURES, assets::SHOTS, config::Publish, facts::*, page::Brand};
+use crate::{art::PICTURES, assets::SHOTS, config::Publish, facts::*};
 
 const SHORT: &str = "Atoll is a free game maker and server platform for Minecraft Java Edition. One program runs a lobby, game servers, a proxy and a web app. Creators can make games from templates, test them with bots and give players custom items, mobs and sounds without asking them to install mods.";
 const LONG: [&str; 4] = [
@@ -33,15 +33,9 @@ pub(crate) fn logo(ink: &str) -> String {
 pub(crate) fn press(publish: Option<&Publish>) -> Element {
     let memory = memory_gib();
     let contact = publish.map(|config| config.email.clone());
-    let has_repository = publish.is_some_and(|config| config.repository.is_some());
     let short_words = SHORT.split_whitespace().count();
     let long_words = LONG.join(" ").split_whitespace().count();
     rsx! {
-        a { class: "ui-skip", href: "#main", "Skip to content" }
-        header { class: "mast wide",
-            Brand { home: "index.html" }
-            a { href: "index.html", Icon { glyph: Glyph::ArrowLeft } "Back to Atoll" }
-        }
         main { class: "wrap press", id: "main", tabindex: "-1",
             h1 { "Atoll press kit" }
             p { class: "one-line", "Atoll is a free game maker and server platform for Minecraft Java Edition." }
@@ -66,10 +60,7 @@ pub(crate) fn press(publish: Option<&Publish>) -> Element {
                 dl {
                     dt { "Stage" }
                     dd {
-                        "Pre-alpha. No community has run on Atoll yet."
-                        if !has_repository {
-                            " You can’t download Atoll yet."
-                        }
+                        "Pre-alpha. No community has run on Atoll yet. Build it from source until a release is ready."
                     }
                     dt { "Player client" }
                     dd { "Minecraft Java Edition {JAVA}" }
@@ -105,9 +96,9 @@ pub(crate) fn press(publish: Option<&Publish>) -> Element {
             section {
                 h2 { "Screenshots" }
                 div { class: "artwork screens",
-                    for (file, alt) in SHOTS {
+                    for (file, alt, width, height) in SHOTS {
                         a { key: "{file}", href: file, download: file,
-                            img { src: file, alt, width: "1440", height: "900", loading: "lazy" }
+                            img { src: file, alt, width: "{width}", height: "{height}", loading: "lazy" }
                             span { Icon { glyph: Glyph::Download } "{file}" }
                         }
                     }
@@ -129,7 +120,6 @@ pub(crate) fn press(publish: Option<&Publish>) -> Element {
 }
 
 pub(crate) const CSS: &str = r#"
-.site .mast > a:not(.stage,.brand) { margin-inline-start:auto; gap:8px }
 .site .press .one-line { max-width:32ch; margin-block:1.75rem 4rem; font-size:clamp(1.375rem,2.4vw,2rem); line-height:1.4 }
 .site .press section { display:grid; grid-template-columns:1fr 2fr; gap:2rem; border-top:1px solid var(--border); padding-block:clamp(2rem,4vw,4rem) }
 .site .press h2 { margin:0; font-size:clamp(2.5rem,4vw,4rem); text-wrap:initial }

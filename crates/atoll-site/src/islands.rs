@@ -1,5 +1,5 @@
-//! Original sprites on a 96 × 72 grid. The same drawings go on the chart and in
-//! the close-ups. The sea stays transparent so the routes can pass behind them.
+//! Original island sprites on a 96 × 72 grid. The sea stays transparent
+//! so the dotted routes can pass behind the buildings.
 
 use std::collections::BTreeMap;
 
@@ -8,7 +8,7 @@ pub(crate) enum Island {
     Lobby,
     Arena,
     Survival,
-    Manor,
+    Harbour,
 }
 
 impl Island {
@@ -20,42 +20,9 @@ impl Island {
             Self::Lobby => picture.lobby(),
             Self::Arena => picture.arena(),
             Self::Survival => picture.farm(),
-            Self::Manor => picture.manor(),
+            Self::Harbour => picture.harbour(),
         }
-        let mut svg = picture.paths();
-        if self == Self::Manor {
-            // A figure visits the only lit window. Keep the two moving
-            // parts separate so the rest of the house always stays still.
-            let mut figure = Pixels::empty();
-            figure.stamp(
-                37,
-                23,
-                "
-                ...vvvv...
-                ..hcccch..
-                ..c####h..
-                ..ca##ah..
-                ..h####v..
-                ...vhhv...
-                ..hhcchh..
-                .vhcccchv.",
-            );
-            let mut lamp = Pixels::empty();
-            lamp.stamp(
-                55,
-                39,
-                "
-                oyo
-                yYy
-                oyo",
-            );
-            svg.push_str(&format!(
-                r#"<g class="figure">{}</g><g class="lantern">{}</g>"#,
-                figure.paths(),
-                lamp.paths(),
-            ));
-        }
-        svg
+        picture.paths()
     }
 }
 
@@ -160,7 +127,7 @@ impl Pixels {
             Island::Lobby => ([46, 50, 53, 53, 55, 55, 53, 51, 51, 47], b'g', b'p', b'n'),
             Island::Arena => ([48, 51, 51, 54, 54, 54, 54, 51, 51, 48], b'h', b'v', b'r'),
             Island::Survival => ([48, 50, 55, 55, 55, 53, 53, 55, 51, 47], b'g', b'p', b'n'),
-            Island::Manor => ([46, 50, 50, 53, 55, 55, 55, 52, 50, 48], b'v', b'r', b'b'),
+            Island::Harbour => ([47, 51, 54, 54, 52, 46, 43, 43, 45, 48], b'g', b'p', b'r'),
         };
         let rear = [42, 38, 35, 35, 33, 33, 35, 37, 38, 42];
         for (i, bottom) in edges.into_iter().enumerate() {
@@ -716,208 +683,217 @@ impl Pixels {
         );
     }
 
-    fn manor(&mut self) {
+    fn harbour(&mut self) {
+        self.pine(14, 23);
+        self.pine(71, 22);
+        self.pine(77, 29);
+
+        // Two short flares on the glass, broken where the light falls off.
+        self.stamp(
+            7,
+            11,
+            "
+            .......oooyy.....
+            ...........yyyyyy
+            tty..oyyyyyYYYYYY
+            .........oyyyyy..
+            .......oo........",
+        );
+        self.stamp(
+            42,
+            11,
+            "
+            ..yyoo....
+            yyyyyy....
+            YYYYyy..oo
+            .yyyo.....",
+        );
+        // A lantern with a gold cap, a striped tower and a lit door.
+        self.stamp(
+            20,
+            1,
+            "
+            ............yy............
+            ...........yYYo...........
+            ............Gx............
+            ...........auss...........
+            .........auuBBssr.........
+            .......auuuBBBsssvr.......
+            .....auuuBBBBBssssvrr.....
+            ...auuuBBBBsssBsssssvrr...
+            ..uuBBBBBsssssssssssvvrr..
+            ..yyyyytttttoooooooxxxxx..
+            ...nxxxxxxxxxxxxxxxnnnn...
+            ....xGyyxyyyYyyyxGGoox....
+            ....xYyyxyYYYYYyxGGyox....
+            ....xYyyxYYwwwYYxGGyox....
+            ....xYyyxyYYYYYyxGGyox....
+            ....xGyyxyyyyyyyxGGoox....
+            .oyyyttttttttttooooooxxxn.
+            .nnxxxxxxxxxxxxnnnnnnnnnr.
+            ...vvhhhhhhhhhhhvvvvvrr...
+            ....ccccccccccchhhhhvv....
+            ....wwwYYYYwwwccchhhvv....
+            ....wwwwwwwwwwccchhhvv....
+            ....wwwwwwwwwwccchhhvv....
+            ....wwwwwwwwwwccchhhvv....
+            ...oooooiiiiiRRRRRxxxnn...
+            ...iiiiiRRRRRRRRRRxxxnn...
+            ...iiiiiRRRRRRRRRRxxxnn...
+            ...iiiiiRRRRRRRRRRxxxnn...
+            ...iiiiiRRRRRRRRRRxxxnn...
+            ...iiiiiRRRRRRRRRRxxxnn...
+            ..wwwwwwwwwwwwccchhhhvvv..
+            ..wwwwwwwwwwwwccchhhhvvv..
+            ..wwwwwwwwwwwwccchhhhvvv..
+            ..wwwwwwwnnnnnnnchhhhvvv..
+            ..wwwwwwnxxoooxxnchhhvvv..
+            ..wwwwwwnxGyYyGxnchhhvvv..
+            .wwwwwwwnxGyYyGxnchhhvvvv.
+            .wwwwwwwnxGyYyGxnchhhvvvv.
+            .wwwwwwwnxGyYyGxnchhhvvvv.
+            .wwwwwwwnxGyYyGxnchhhvvvv.
+            cccchhhhnxGyyyGxnvvvvvvvrr
+            hhhvvvvvnoGyyyGonrrrrrrrbb
+            vvrrrrrrnyyyyyyynbbbbbbbbb",
+        );
         self.stamp(
             10,
-            5,
+            38,
             "
-            .....cccccc....
-            ...ccwwww......
-            ..cwwwww.......
-            .cwwwww........
-            .cwwww.........
-            cwwwww.........
-            cwwwww.........
-            cwwwww.........
-            cwwwww.........
-            .cwwwww.......w
-            .cwwwwww.....ww
-            ..ccwwwwwwwwww.
-            ...cccwwwwwwc..
-            .....cccccc....",
+            .....mmgg....mmg..
+            .mmgggggp...mgggp.
+            .ggggpgppgmmgggppf
+            gggppppppgggppppff
+            gpppppfffpppppff..
+            pppffff...ffff....",
         );
-        // A bare tree on the moonlit side, and a broken fence on the hill.
+        // A rescue ring hangs from the timber near the steps.
         self.stamp(
-            6,
-            22,
+            12,
+            41,
             "
-            .....h..............
-            .....v..v...........
-            .....v..v...........
-            .....vrrr......v....
-            ......vrr......v....
-            .......hr....vvr....
-            .h.....vr....vr.....
-            .v......r....r......
-            .v.h....rr.rrr......
-            .vrr....vrrr........
-            ..vrr...vrr.....v...
-            ...vrrrrvrr....vr...
-            ......vvrbr..vrr....
-            ........vrbrrr......
-            .........vrb........
-            .........vrb........
-            .........vrb........
-            .........vrb........
-            ........vrrbb.......
-            .......vrrrbbb......
-            .....vvrrbbrbbbr....",
+            ....ttnn....
+            ...wwiiww...
+            ..wwwRRwww..
+            .wwwxxxxwwc.
+            .iiinrrnRRR.
+            .iirrbbrnRR.
+            .RRrrbbrnRR.
+            .RRRnnnnRRR.
+            .cccxxxxcch.
+            ..cccRRcch..
+            ...hhRRhh...
+            ....rrrr....",
         );
-        for x in (61..86).step_by(4) {
+        self.stamp(
+            25,
+            44,
+            "
+            ....yyYYYYyy....
+            ....ooooooxx....
+            ..yyyyyyyyyytt..
+            ..ooxxxoooooxx..
+            yyyyytttttttttoo
+            oooooooxxxxxxxnn
+            ..ppgg.......ppp
+            ..mgg....mg..ppp",
+        );
+
+        self.stamp(
+            43,
+            37,
+            "
+            ...mm...mggggp.....mggggg...
+            ..mgggmgggppppp.mmggggpppp..
+            .mgggggpggpgppggggggppppfff.
+            ggpgpppppppfpppgppppfffffff.
+            pgpppppfpffffpppfffffffffff.
+            pppfppfff...pfpfff.....ff...",
+        );
+        // Broken reflections of the beacon and pilings.
+        self.stamp(
+            26,
+            60,
+            "
+            ...ooooo.....sssssssssssss....ssssssssssssssssssssss...
+            .sssyyyu.....qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq..
+            .....tttto.....sss.....uuu...........ssss.......ssss...
+            ....oooyyy...........sss........uuuaaa....sss..........
+            ..uuuyyyuuuu..........................ss.........sss...
+            .......tt..........uuaa....ss.................uuu......
+            ..sssooooo...............sss.......................ss..
+            .....yyy....ss....................uuaaa................
+            ........tt.............................................
+            ....ooo................................................",
+        );
+        // A jetty crosses the deep side of the inlet.
+        self.block(37, 46, 45, 10, b'n');
+        for y in [46, 49, 52] {
+            self.block(37, y, 45, 1, b't');
+            self.block(37, y + 1, 45, 1, b'o');
+        }
+        for x in [39, 73] {
             self.stamp(
                 x,
-                37,
+                50,
                 "
-                .h..
-                .r..
-                .b..
-                bbbb
-                .b..
-                .b..
-                bbbb
-                .#..
-                .#..",
+                .yyyyyo.
+                ttttoooo
+                ooxxxxxn
+                oxnnxxnr
+                oxnnxxnr
+                oxnnxxnr
+                oxnnxxnr
+                xxnnnnnr
+                xnnnnnrr
+                nnrrrrrb
+                rrrrbbbb
+                .ssssss.
+                ..uuaa..",
             );
         }
-        // The tall east turret catches just a sliver of moonlight.
-        self.block(56, 20, 17, 24, b'b');
-        self.block(56, 20, 8, 24, b'r');
-        self.block(64, 20, 1, 24, b'v');
-        self.block(64, 2, 1, 5, b'h');
-        for (row, half) in [1, 2, 3, 4, 5, 6, 8, 10, 12].into_iter().enumerate() {
-            let y = 6 + row * 2;
-            self.block(64 - half, y, 2 * half + 1, 2, b'#');
-            self.block(64 - half, y, half, 2, b'r');
-            self.block(64 - half, y, 2, 2, b'v');
-            self.block(64 - half, y, 1, 1, b'h');
-        }
-        self.block(53, 24, 22, 2, b'#');
-        self.block(53, 24, 15, 1, b'v');
-        self.block(21, 31, 12, 14, b'r');
-        self.block(21, 31, 1, 14, b'v');
-        for i in 0..5 {
-            self.block(26 - i * 2, 23 + i * 2, 14, 2, b'b');
-            self.block(26 - i * 2, 23 + i * 2, 3, 1, b'v');
-        }
-        for (x, y) in [(23, 34), (59, 27), (66, 27), (66, 36)] {
-            self.stamp(
-                x,
-                y,
-                "
-                .vvv.
-                v###r
-                v#r#r
-                v#r#r
-                v#r#r
-                v#r#r
-                vvvrr",
-            );
-        }
-        // Steep gable, projecting stone sills and one unshuttered window.
-        self.block(29, 21, 27, 24, b'r');
-        self.block(29, 23, 2, 22, b'v');
-        self.block(51, 22, 5, 23, b'b');
-        for i in 0..9 {
-            let y = 7 + i * 2;
-            let x = 40 - i * 2;
-            self.block(x, y, i * 4 + 5, 2, b'#');
-            self.block(x, y, 3, 2, b'h');
-            self.block(x + 2, y + 1, 3, 1, b'v');
-            if i > 1 {
-                self.block(x + 5, y, i * 4 - 5, 2, b'r');
-            }
-        }
+        // Two harbour keepers and the reply to a call for help.
         self.stamp(
-            39,
-            13,
-            "
-            ..hh..
-            .vrrv.
-            vr##rv
-            vr##rv
-            .vrrv.
-            ..vv..",
-        );
-        self.stamp(
-            34,
-            19,
-            "
-            .....vvvvvv.....
-            ...vvnnnnnnvv...
-            ..vnxooooooxnv..
-            .vnoyyyGGyyyonv.
-            .vnyYYYooYYYynv.
-            .vnyYYYooYYYynv.
-            .vnyYYYooYYYynv.
-            .vnoooooooooonv.
-            .vnyYYYooYYYynv.
-            .vnyYYYooYYYynv.
-            .vnoyyyGGyyyonv.
-            .vnoxxxxxxooonv.
-            .hvvvvvvvvvvvvv.
-            rbbbbbbbbbbbbbbr",
-        );
-        self.stamp(
-            35,
+            45,
             33,
             "
-            .....vvvvv.....
-            ...vvrrbbrvv...
-            ..vr#######rv..
-            .vr#########rb.
-            .vr####b####rb.
-            .vr####b####rb.
-            .vr####b####rb.
-            .vr####b####rb.
-            .vr###xbx###rb.
-            .vr####b####rb.
-            .vr####b####rb.
-            .vr####b####rb.
-            hhhhhhhhhhhhhvv
-            vvvvrrrrrrrrrrr",
+            ...yyyyy...........BBBB...
+            ..yGGGGGo.........cwwwwc..
+            ..yyyyyyyy.......cwwwwwwc.
+            ..nnttttn........rrttttnr.
+            ..nttbtbt....tt..tbtbttnr.
+            ..ntttttt....to..ttttttrr.
+            ...xoooox....uBB.xoooox...
+            ..yywwyyo.....uBBBwwBBBBr.
+            .tyyGGGGxt.....sBBuBBBBrt.
+            .ttGGGGG.t......sBBBBBrrt.
+            ...qqqqq.........rrrrrrr..
+            ...qq.qq.........rr..rr...
+            ..www.ww.........ww..www..
+            ..rrr.rr.........rr..rrr..",
         );
         self.stamp(
-            51,
-            34,
+            52,
+            14,
             "
-            vvvvvrb.
-            n....r..
-            n....r..
-            ....rrr.
-            ...nxxxn
-            ...xnnnx
-            ...xnnnx
-            ...xnnnx
-            ...nnnnn
-            ....rrr.",
-        );
-        // A crooked path through the graves, fading out at the cliff.
-        self.block(37, 47, 15, 2, b'h');
-        self.block(42, 49, 14, 2, b'r');
-        self.block(50, 51, 12, 2, b'h');
-        self.block(46, 53, 14, 2, b'r');
-        for (x, y) in [(15, 43), (25, 45), (62, 44), (73, 42)] {
-            self.stamp(
-                x,
-                y,
-                "
-                ..hhhv..
-                .hvrrrb.
-                .vr#rrb.
-                .v###rb.
-                .vr#rrb.
-                .vrrrrb.
-                vrrbbbbb",
-            );
-        }
-        self.stamp(
-            76,
-            17,
-            "
-            hhh.....hhh
-            ..hh...hh..
-            ...hvhvh...
-            .....v.....",
+            ..wwwwwwwwwwwwwwww..
+            .wwwwwwwwwwwwwwwwww.
+            wwwwwwwwwwwwwwwwwwwh
+            wwwwwiiiwwwwiiiwwwwh
+            wwwwiiRRRwwiRRRRwwwh
+            wwwwiRRRRRRRRRRRwwwh
+            wwwwRRRRRRRRRRRRwwwh
+            wwwwwRRRRRRRRRRwwwwh
+            wwwwwwRRRRRRRRwwwwwh
+            wwwwwwwRRRRRRwwwwwwh
+            wwwwwwwwRRRRwwwwwwwh
+            wwwwwwwwwRRwwwwwwwwh
+            wwwwwwwwwwwwwwwwwwwh
+            .wccccccccccwwwwcch.
+            ..hhhhhhhhhhwwwchh..
+            .............wwh....
+            ..............wh....",
         );
     }
 }
@@ -932,19 +908,21 @@ mod tests {
             Island::Lobby,
             Island::Arena,
             Island::Survival,
-            Island::Manor,
+            Island::Harbour,
         ] {
             let drawing = island.drawing();
             assert!(drawing.contains("<path"), "{island:?} is empty");
             assert!(!drawing.contains("none"), "{island:?} has an unknown ink");
-            assert_eq!(
-                drawing.contains("class=\"figure\""),
-                island == Island::Manor
-            );
-            assert_eq!(
-                drawing.contains("class=\"lantern\""),
-                island == Island::Manor
-            );
         }
+    }
+
+    #[test]
+    fn harbour_has_light_in_the_beacon_and_water_below_the_jetty() {
+        let mut island = Pixels::empty();
+        island.shore(Island::Harbour);
+        island.harbour();
+        assert_eq!(island.0[14][33], b'w');
+        assert_eq!(island.0[62][43], b'a');
+        assert_eq!(island.0[HEIGHT - 1], [0; WIDTH]);
     }
 }

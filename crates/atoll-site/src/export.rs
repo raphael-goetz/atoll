@@ -87,7 +87,7 @@ pub(crate) fn build(
     }
     let css = stylesheet(root, &mut files, &mut issues)?;
     files.insert("site.css".into(), css.into_bytes());
-    let mut pages = vec![Page::Home, Page::Press, Page::Numbers];
+    let mut pages = vec![Page::Home, Page::Press, Page::Numbers, Page::Licenses];
     if let Some(config) = config {
         pages.extend([Page::Privacy, Page::Missing]);
         if config.imprint.is_some() {

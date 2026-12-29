@@ -10,7 +10,7 @@ use crate::{
 };
 
 const CSS_LIMIT: usize = 60_000;
-const PAGE_LIMIT: usize = 600_000;
+const PAGE_LIMIT: usize = 400_000;
 
 fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     tag.split_once(&format!(" {name}=\""))?
@@ -81,7 +81,9 @@ fn inspect_html(
         } else if tag.starts_with("source ") {
             ("srcset", attr(tag, "srcset"))
         } else if tag.starts_with("img ") {
-            if attr(tag, "alt").is_none_or(|alt| alt.trim().is_empty()) {
+            if !matches!(attr(tag, "alt"), Some("") if attr(tag, "aria-hidden") == Some("true"))
+                && attr(tag, "alt").is_none_or(|alt| alt.trim().is_empty())
+            {
                 issues.push(format!("{page} has a picture without alternative text."));
             }
             ("src", attr(tag, "src"))
@@ -154,9 +156,21 @@ fn inspect_html(
 /// to other pages and downloads do not cause image or font requests.
 pub(crate) fn weight(files: &Files, include_lazy: bool) -> usize {
     let mut names = BTreeSet::from(["index.html"]);
+    let mut alternate = None;
     for tag in tags(text(files, "index.html").unwrap_or_default()) {
+        if tag.starts_with("source ") {
+            alternate = attr(tag, "srcset");
+        }
         if tag.starts_with("img ") && (include_lazy || attr(tag, "loading") != Some("lazy")) {
-            names.extend(attr(tag, "src"));
+            let image = attr(tag, "src");
+            // A picture selects exactly one resource. Charge the larger of the
+            // two orientations, regardless of which one a visitor sees first.
+            names.extend(
+                image
+                    .into_iter()
+                    .chain(alternate.take())
+                    .max_by_key(|name| files.get(*name).map(Vec::len)),
+            );
         }
         if tag.starts_with("link ") && attr(tag, "rel") != Some("canonical") {
             names.extend(attr(tag, "href"));
@@ -220,6 +234,6 @@ pub(crate) fn inspect(files: &Files, publish: Option<&Publish>, issues: &mut Vec
         issues.push("site.css is missing.".into());
     }
     if weight(files, false) > PAGE_LIMIT {
-        issues.push("index.html needs more than 600 KB for its first view.".into());
+        issues.push("index.html needs more than 400 KB for its first view.".into());
     }
 }
