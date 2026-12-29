@@ -62,6 +62,12 @@ impl Mood {
     };
     /// Interpolate between two times of day.
     pub fn mix(a: Self, b: Self, t: f32) -> Self {
+        if t <= 0.0 {
+            return a;
+        }
+        if t >= 1.0 {
+            return b;
+        }
         let t = clamp01(t);
         let blend = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|i| lerp(a[i], b[i], t));
         Self {
@@ -81,6 +87,7 @@ impl Default for Mood {
 /// Reusable colour lookup. Keep one screen per canvas.
 pub struct Screen {
     mood: Option<Mood>,
+    ready: [bool; 256],
     table: Box<[[u8; 4]]>,
 }
 impl Default for Screen {
@@ -93,16 +100,23 @@ impl Screen {
     pub fn new() -> Self {
         Self {
             mood: None,
+            ready: [false; 256],
             table: vec![[0; 4]; 256 * 256].into_boxed_slice(),
         }
     }
-    fn update(&mut self, mood: Mood) {
-        if self.mood == Some(mood) {
-            return;
+    fn update(&mut self, mood: Mood, levels: &[bool; 256]) {
+        if self.mood != Some(mood) {
+            self.ready.fill(false);
+            self.mood = Some(mood);
         }
-        self.mood = Some(mood);
         let fog = clamp01(mood.fog);
         for (light, row) in self.table.as_chunks_mut::<256>().0.iter_mut().enumerate() {
+            // Ordered lamp steps usually occupy only a handful of levels.
+            // Skip the rest without losing precision for hand-painted light.
+            if !levels[light] || self.ready[light] {
+                continue;
+            }
+            self.ready[light] = true;
             let shade: [f32; 3] =
                 std::array::from_fn(|i| lerp(mood.shade[i], mood.lamp[i], light as f32 / 255.));
             for (index, rgb) in RGB.iter().enumerate().skip(1) {
@@ -120,14 +134,35 @@ impl Screen {
     }
     /// Write straight RGBA in row order, stopping at the last complete output pixel.
     pub fn show(&mut self, frame: &Frame, mood: &Mood, rgba: &mut [u8]) {
-        self.update(*mood);
+        // Plain artwork needs no light lookup. Keep the last lit table warm
+        // when a transition alternates between a painting and a lit scene.
+        if *mood == Mood::PLAIN {
+            const PAINT: [[u8; 4]; 256] = painted_inks();
+            for (&ink, dst) in frame.ink.iter().zip(rgba.as_chunks_mut::<4>().0) {
+                *dst = PAINT[usize::from(ink)];
+            }
+            return;
+        }
+        self.update(*mood, &frame.levels);
         for ((&ink, &light), dst) in frame
             .ink
             .iter()
             .zip(&frame.light)
             .zip(rgba.as_chunks_mut::<4>().0)
         {
-            dst.copy_from_slice(&self.table[usize::from(light) * 256 + usize::from(ink)]);
+            *dst = self.table[usize::from(u16::from_be_bytes([light, ink]))];
         }
     }
+}
+
+const fn painted_inks() -> [[u8; 4]; 256] {
+    let mut table = [[0; 4]; 256];
+    let mut i = 1;
+    while i < RGB.len() {
+        let [r, g, b] = RGB[i];
+        table[i] = [r, g, b, 255];
+        table[i | GLOW as usize] = table[i];
+        i += 1;
+    }
+    table
 }
