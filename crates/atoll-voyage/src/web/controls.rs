@@ -298,30 +298,7 @@ fn stage(host: &Rc<Host>, root: &Element) -> Result<()> {
     if let Some(Subject::Scene(i)) = checked.or(initial) {
         show(&mut host.player.borrow_mut(), i)?;
     }
-    host.listen(&host.doc, "keydown", move |p, e| {
-        let key: KeyboardEvent = e.dyn_into()?;
-        if modified(&key)
-            || key.repeat()
-            || key.shift_key()
-            || !p.views.iter().any(|v| v.stage && v.ratio >= 1.0 / 3.0)
-        {
-            return Ok(());
-        }
-        if let Some(target) = key.target().and_then(|v| v.dyn_into::<Element>().ok())
-            && target
-                .closest("input,textarea,select,[contenteditable],[data-paint]")?
-                .is_some()
-        {
-            return Ok(());
-        }
-        if let Ok(n @ 1..=6) = key.key().parse::<usize>()
-            && let Some(&(index, _)) = p.controls.buttons.get(n - 1)
-        {
-            key.prevent_default();
-            show(p, index)?;
-        }
-        Ok(())
-    })
+    Ok(())
 }
 
 fn modified(e: &KeyboardEvent) -> bool {

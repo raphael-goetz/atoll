@@ -7,7 +7,6 @@ mod controls;
 mod paint;
 mod rule;
 mod scroll;
-mod tools;
 mod view;
 mod wipe;
 
@@ -103,12 +102,7 @@ impl Host {
         }
         host.listen(&host.window, "scroll", |_, _| Ok(()))?;
         controls::install(&host)?;
-        tools::install(&host)?;
         host.observe()?;
-        host.doc
-            .document_element()
-            .ok_or("root")?
-            .set_attribute("data-tools", "on")?;
         host.wake();
         Ok(())
     }

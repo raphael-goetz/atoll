@@ -1,9 +1,32 @@
 //! Native page controls that also work when motion is disabled.
 
-use super::{Host, Result, controls::each};
-use std::rc::Rc;
 use wasm_bindgen::{JsCast, prelude::*};
-use web_sys::{Element, Event, HtmlInputElement};
+use web_sys::{Document, Element, Event, HtmlInputElement, Window};
+
+type Result<T> = std::result::Result<T, JsValue>;
+
+fn each(
+    root: &Element,
+    selector: &str,
+    mut visit: impl FnMut(Element) -> Result<()>,
+) -> Result<()> {
+    let list = root.query_selector_all(selector)?;
+    for n in 0..list.length() {
+        if let Some(node) = list.item(n) {
+            visit(node.dyn_into()?)?;
+        }
+    }
+    Ok(())
+}
+
+fn listen(
+    element: &Element,
+    event: &str,
+    callback: impl FnMut() -> Result<()> + 'static,
+) -> Result<()> {
+    let handle = Closure::<dyn FnMut() -> Result<()>>::new(callback);
+    element.add_event_listener_with_callback(event, handle.into_js_value().unchecked_ref())
+}
 
 fn select_command(source: &Element, status: &Element) {
     let selected = source
@@ -17,20 +40,20 @@ fn select_command(source: &Element, status: &Element) {
     }));
 }
 
-pub(super) fn install(host: &Rc<Host>) -> Result<()> {
-    let root = host.doc.document_element().ok_or("root")?;
+pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
+    let root = doc.document_element().ok_or("root")?;
     each(&root, "button[data-copy]", |button| {
         let Some(id) = button.get_attribute("data-copy") else {
             return Ok(());
         };
-        let Some(source) = host.doc.get_element_by_id(&id) else {
+        let Some(source) = doc.get_element_by_id(&id) else {
             return Ok(());
         };
         let parent = button.parent_element().ok_or("command")?;
         let status = if let Some(status) = parent.query_selector("[data-copy-status]")? {
             status
         } else {
-            let status = host.doc.create_element("span")?;
+            let status = doc.create_element("span")?;
             status.set_attribute("data-copy-status", "")?;
             parent.append_child(&status)?;
             status
@@ -45,8 +68,8 @@ pub(super) fn install(host: &Rc<Host>) -> Result<()> {
         let failure = Closure::<dyn FnMut(JsValue)>::new(move |_| {
             select_command(&command, &rejected);
         });
-        let window = host.window.clone();
-        host.listen(&button, "click", move |_, _| {
+        let window = window.clone();
+        listen(&button, "click", move || {
             let Some(text) = source.text_content() else {
                 return Ok(());
             };
@@ -75,34 +98,93 @@ pub(super) fn install(host: &Rc<Host>) -> Result<()> {
         // web-sys doesn't expose stepUp. Let the input element handle its
         // own bounds and step size, then use the regular input event path.
         let step: js_sys::Function = js_sys::Reflect::get(&input, &"stepUp".into())?.dyn_into()?;
-        let click = Closure::<dyn FnMut() -> Result<()>>::new(move || {
+        listen(&button, "click", move || {
             step.call1(&input, &delta.into())?;
             input.dispatch_event(&Event::new("input")?)?;
             Ok(())
-        });
-        button.add_event_listener_with_callback("click", click.into_js_value().unchecked_ref())
+        })
     })?;
     each(&root, "input[data-search]", |el| {
         let input: HtmlInputElement = el.clone().dyn_into()?;
-        let mut rows: Vec<(Element, String)> = Vec::new();
+        let mut rows: Vec<(web_sys::HtmlElement, String)> = Vec::new();
         each(&root, "[data-player]", |row| {
             let name = row
                 .get_attribute("data-player")
                 .unwrap_or_default()
                 .to_lowercase();
-            rows.push((row, name));
+            rows.push((row.dyn_into()?, name));
             Ok(())
         })?;
-        host.listen(&el, "input", move |_, _| {
+        listen(&el, "input", move || {
             let query = input.value().trim().to_lowercase();
             for (row, name) in &rows {
-                if name.contains(&query) {
-                    row.remove_attribute("hidden")?;
+                let visible = name.contains(&query);
+                row.set_hidden(!visible);
+                // The row is a flex container, which otherwise overrides
+                // the default display:none from the hidden attribute.
+                if visible {
+                    row.style().remove_property("display")?;
                 } else {
-                    row.set_attribute("hidden", "")?;
+                    row.style().set_property("display", "none")?;
                 }
             }
             Ok(())
         })
-    })
+    })?;
+    stage_keys(doc, &root)?;
+    root.set_attribute("data-tools", "on")
+}
+
+/// Use the actual inventory controls so the same six shortcuts work before
+/// the first frame, on the running stage and in the still-only presentation.
+fn stage_keys(doc: &Document, root: &Element) -> Result<()> {
+    let Some(stage) = root.query_selector("[data-stage]")? else {
+        return Ok(());
+    };
+    let buttons = root.query_selector_all("[data-show]")?;
+    let radios = root.query_selector_all("[data-stage-group] input[name=picture]")?;
+    let root = root.clone();
+    let callback =
+        Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |key: web_sys::KeyboardEvent| {
+            if key.default_prevented()
+                || key.repeat()
+                || key.is_composing()
+                || key.alt_key()
+                || key.ctrl_key()
+                || key.meta_key()
+                || key.shift_key()
+            {
+                return;
+            }
+            let Ok(n @ 1..=6) = key.key().parse::<u32>() else {
+                return;
+            };
+            if let Some(target) = key.target().and_then(|v| v.dyn_into::<Element>().ok())
+                && target
+                    .closest("input,textarea,select,[contenteditable],[data-paint]")
+                    .ok()
+                    .flatten()
+                    .is_some()
+            {
+                return;
+            }
+            let rect = stage.get_bounding_client_rect();
+            let visible = rect.bottom().min(f64::from(root.client_height())) - rect.top().max(0.);
+            if rect.height() <= 0. || visible < rect.height() / 3. {
+                return;
+            }
+            let items = if root.has_attribute("data-world") {
+                &buttons
+            } else {
+                &radios
+            };
+            if let Some(item) = items
+                .item(n - 1)
+                .and_then(|node| node.dyn_into::<web_sys::HtmlElement>().ok())
+            {
+                key.prevent_default();
+                item.click();
+            }
+        });
+    doc.add_event_listener_with_callback("keydown", callback.into_js_value().unchecked_ref())
 }
