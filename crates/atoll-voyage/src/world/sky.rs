@@ -96,21 +96,38 @@ pub fn draw(frame: &mut Frame, horizon: i32, day: f32, time: f32) {
     clouds(frame, horizon, day, time);
 }
 
-/// Only the bands of sky. Dither the join over a few rows, leaving clean flats.
+/// Only the bands of sky. The light spreads farther up the sky near the
+/// sun. Dither the joins, keeping the large fields between them quiet.
 pub fn gradient(frame: &mut Frame, horizon: i32, day: f32) {
-    let sky = colors(&AIR, day);
+    let sky = air(day);
+    let w = frame.w().max(1);
+    let source = if (0.65..=3.0).contains(&day) {
+        w * 4 / 5
+    } else {
+        w / 8
+    };
     for y in 0..horizon.min(frame.h()) {
-        let band = 11 * 256 * y / horizon;
+        let band = (11 * 256 * y / horizon).min(11 * 256 - 1);
         let i = (band >> 8) as usize;
-        let coverage = ((band & 255) - 96) / 4;
+        let blend = band & 255;
         let row = frame.row(y);
-        if coverage <= 0 || sky[i] == sky[i + 1] {
+        if sky[i] == sky[i + 1] || blend < 8 {
             row.fill(sky[i]);
-        } else if coverage >= 16 {
+        } else if blend > 248 {
             row.fill(sky[i + 1]);
         } else {
-            for (x, pixel) in row.iter_mut().enumerate() {
-                *pixel = sky[i + usize::from(bayer(x as i32, y) < coverage as u8)];
+            for (k, strip) in row.chunks_mut(8).enumerate() {
+                let distance = (k as i32 * 8 - source).abs() * 128 / w;
+                let coverage = (blend - 12 - distance) / 8;
+                if coverage <= 0 {
+                    strip.fill(sky[i]);
+                } else if coverage >= 16 {
+                    strip.fill(sky[i + 1]);
+                } else {
+                    for (x, pixel) in strip.iter_mut().enumerate() {
+                        *pixel = sky[i + usize::from(bayer(x as i32, y) < coverage as u8)];
+                    }
+                }
             }
         }
     }
@@ -201,7 +218,11 @@ pub fn cloud(frame: &mut Frame, x: i32, y: i32, size: usize, day: f32, flip: boo
     };
     let mut swap = [0; 256];
     for (source, target) in CLOUDS[0].into_iter().zip(colors(&CLOUDS, day)) {
-        swap[source as usize] = target;
+        swap[source as usize] = if matches!(source, WOOD_5 | WOOD_8) {
+            target | GLOW
+        } else {
+            target
+        };
     }
     frame.draw_with(
         sprite,
@@ -257,4 +278,8 @@ pub fn moon(frame: &mut Frame, x: i32, y: i32, radius: i32) {
 
 pub(super) fn air(day: f32) -> [Ink; 12] {
     colors(&AIR, day)
+}
+
+pub(super) fn cloud_inks(day: f32) -> [Ink; 5] {
+    colors(&CLOUDS, day)
 }

@@ -218,7 +218,7 @@ impl Sea {
 // perspective bands. Lit windows and strongly colored objects survive.
 fn reflection(day: f32, surface: &[Ink; 9], fill: bool) -> [Ink; 256] {
     let mut swap = [0; 256];
-    let warm = day < 0.6 || day > 2.7;
+    let warm = !(0.6..=2.7).contains(&day);
     let dawn = day >= 3.6;
     let dark = if dawn {
         INDIGO_11
@@ -274,6 +274,13 @@ fn reflection(day: f32, surface: &[Ink; 9], fill: bool) -> [Ink; 256] {
             _ => dark,
         };
     }
+    // Let the water carry the color of the cloud bank without sending
+    // its bright rim across the surface like a second row of lamps.
+    if fill {
+        for c in sky::cloud_inks(day).into_iter().skip(3) {
+            swap[(c | GLOW) as usize] = surface[3];
+        }
+    }
     for c in sky::air(day) {
         swap[c as usize] = 0;
     }
@@ -299,6 +306,9 @@ pub fn shine(frame: &mut Frame, x: i32, y: i32, half_width: i32, length: i32, in
         PINK_4..=PINK_11 | MAGENTA_3..=MAGENTA_6 => [INDIGO_13, VIOLET_15, PINK_7, PINK_11],
         _ => [PINK_6, RED_8, WOOD_5, GOLD_3],
     };
+    if half_width <= 0 || length <= 0 {
+        return;
+    }
     let mut rng = Rng::new(3547 + x.unsigned_abs());
     let r = half_width.max(1) as f32;
     let mut dy = 0;
@@ -309,8 +319,14 @@ pub fn shine(frame: &mut Frame, x: i32, y: i32, half_width: i32, length: i32, in
         let twinkle = (phase + time * 2.1).sin();
         let center = x + ((0.31 * swell + 0.32 * twinkle) * r * (0.55 + p)).round() as i32;
         let h = 1 + (p * rng.unit() * 1.8) as i32;
-        let width = r * (0.65 + p * 0.65) * (1.0 + 0.26 * swell + 0.34 * twinkle);
-        let cut = rng.unit() + 0.22 * twinkle - p * 0.5;
+        let lamp = r < 8.;
+        let width =
+            r * (if lamp {
+                0.8 - p * 0.24
+            } else {
+                0.65 + p * 0.65
+            }) * (1.0 + 0.30 * swell + 0.36 * twinkle);
+        let cut = rng.unit() + 0.22 * twinkle - p * if lamp { 0.85 } else { 0.52 };
         let y0 = y + dy;
         let drift = (rng.unit() - 0.5) * 0.9;
         if cut > -0.22 {
@@ -374,5 +390,44 @@ pub fn wake(frame: &mut Frame, x: i32, y: i32, dir: i32, time: f32) {
         if i % 3 == 0 {
             frame.rect(xx, y + dy / 2 + 1, width / 2, 1, SKY_8);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_band_reflects_the_shore_without_painting_the_depths() {
+        let mut frame = Frame::new(80, 72);
+        frame.clear(BLUE_2);
+        sky::gradient(&mut frame, 36, sky::BLUE);
+        frame.rect(25, 16, 20, 20, SKY_9 | GLOW);
+        Sea::default().band(&mut frame, 36, 53, sky::BLUE, 1.5);
+        assert_eq!(frame.get(35, 35), SKY_9 | GLOW);
+        assert_eq!(frame.get(35, 36), SKY_8 | GLOW);
+        assert!(frame.row(52).iter().all(|&ink| ink != 0));
+        assert!(frame.row(53).iter().all(|&ink| ink == BLUE_2));
+    }
+
+    #[test]
+    fn taps_displace_reflected_pixels_and_then_expire() {
+        let sample = |water: &Sea| {
+            let mut f = Frame::new(96, 90);
+            for x in 0..96 {
+                f.rect(x, 0, 1, 50, [GOLD_2, SKY_9, WHITE_1, RED_1][x as usize % 4]);
+            }
+            water.draw(&mut f, 50, sky::BLUE, 1.5);
+            // This row always contains a reflection. Farther down the image
+            // the two wave crests can both fall entirely between mirror strips.
+            f.row(51).to_vec()
+        };
+        let mut water = Sea::default();
+        let still = sample(&water);
+        water.touch(48, 51, 1.);
+        water.step(0.35);
+        assert_ne!(sample(&water), still);
+        water.step(2.);
+        assert_eq!(sample(&water), still);
     }
 }
