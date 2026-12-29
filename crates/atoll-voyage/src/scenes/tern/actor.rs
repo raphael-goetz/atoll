@@ -34,7 +34,8 @@ pub(super) fn draw(f: &mut Frame, v: &View, reaction: Option<(u8, f32)>) {
 #[derive(Default)]
 struct Pose {
     tilt: usize,
-    front: bool,
+    // The beak and the paper follow the same turn toward the visitor.
+    turn: usize,
     flip: bool,
     blink: bool,
     lift: i32,
@@ -45,6 +46,11 @@ struct Pose {
     hop: i32,
     wing: Option<usize>,
     drift: i32,
+}
+
+fn glance(t: f32, start: f32, end: f32) -> usize {
+    let edge = (t - start).min(end - t);
+    mix(0, 3, span(edge, 0., 0.21)) as usize
 }
 
 impl Pose {
@@ -63,15 +69,13 @@ impl Pose {
                 if t % 12.7 > 10.9 {
                     pose.tilt = 1;
                 }
-                if t % 12.7 > 12. {
-                    pose.front = true;
-                }
+                pose.turn = glance(t % 12.7, 11.84, 12.7);
             }
             0.1..0.22 => {
                 pose.tilt = if wave(t, 3.8) > 0.68 { 2 } else { 1 };
                 pose.lean = -3;
                 pose.duck = 1;
-                pose.front = t % 5.3 > 4.5;
+                pose.turn = glance(t % 5.3, 4.35, 5.3);
             }
             0.22..0.34 => {
                 pose.tilt = if wave(t, 2.7) > 0.28 { 7 } else { 6 };
@@ -80,7 +84,12 @@ impl Pose {
             }
             0.34..0.46 => {
                 // Turn to the bag, dip, pull out a scroll and bring it around.
-                pose.front = (0.346..0.352).contains(&p) || (0.374..0.38).contains(&p);
+                pose.turn = match p {
+                    0.343..0.346 | 0.380..0.383 => 1,
+                    0.346..0.349 | 0.377..0.380 => 2,
+                    0.349..0.352 | 0.374..0.377 => 3,
+                    _ => 0,
+                };
                 pose.tilt = match p {
                     ..0.346 => 1,
                     0.352..0.357 | 0.37..0.374 => 3,
@@ -96,8 +105,8 @@ impl Pose {
                 // Offer the finished plan straight to the viewer, then wait.
                 if (0.423..0.46).contains(&p) {
                     let pause = t.rem_euclid(7.6);
-                    pose.front = (5.45..6.52).contains(&pause);
-                    pose.duck = if pose.front { 2 } else { 0 };
+                    pose.turn = glance(pause, 5.26, 6.62);
+                    pose.duck = if pose.turn >= 2 { 2 } else { 0 };
                     pose.tilt = usize::from((6.52..7.0).contains(&pause));
                 }
             }
@@ -150,7 +159,7 @@ impl Pose {
         let bounce = (PI * span(age, 0.08, 0.65)).sin();
         match kind {
             0 => {
-                self.front = true;
+                self.turn = glance(age, 0., 0.9);
                 self.duck = mix(0, 4, bounce);
                 self.blink = false;
             }
@@ -201,7 +210,7 @@ impl Pose {
         }
         let hx = x + 28 + self.lean;
         let hy = y + 14 + self.duck;
-        if self.front {
+        if self.turn == 3 {
             f.draw(&art::PEER, hx, hy + 11);
             if self.blink {
                 for xx in [hx - 9, hx + 5] {
@@ -209,6 +218,9 @@ impl Pose {
                     f.rect(xx, hy - 2, 5, 1, BLUE_1);
                 }
             }
+        } else if self.turn != 0 {
+            let i = self.turn - 1 + 2 * usize::from(self.blink);
+            f.draw(art::TURN.at(i), hx - 6, hy + 11);
         } else {
             let i = self.tilt + 8 * usize::from(self.blink);
             f.draw_with(
@@ -232,10 +244,11 @@ impl Pose {
                 (-26, -6),
                 (-24, -8),
             ][self.tilt];
-            let beak = if self.front {
-                (hx + 10, hy + 6)
-            } else {
-                (hx + if self.flip { -dx } else { dx }, hy + dy)
+            let beak = match self.turn {
+                1 => (hx - 16, hy + 5),
+                2 => (hx - 2, hy + 6),
+                3 => (hx + 10, hy + 6),
+                _ => (hx + if self.flip { -dx } else { dx }, hy + dy),
             };
             plan(f, beak, v);
         }
