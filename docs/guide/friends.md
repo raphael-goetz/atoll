@@ -68,8 +68,9 @@ Check these in order.
    differ, or if yours starts with `100.64` to `100.127`, forwarding cannot
    work. Ask the provider for a public IPv4 address.
 
-If a friend joins but gets no resource pack, port 8081 is closed. If Minecraft
-refuses the account, your friend has to sign in to the launcher again.
+If a friend is disconnected with a message about the resource pack, port 8081 is
+closed. If Minecraft refuses the account, your friend has to sign in to the
+launcher again.
 
 ## Other ports
 
