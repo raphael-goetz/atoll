@@ -39,6 +39,10 @@ Replace the first `atoll` in each command below with `"$ATOLL"`, as in
    cd hill
    ```
 
+   Atoll prepares the files in a temporary folder beside the destination.
+   The filesystem must support moving that folder without replacing an
+   existing one. An interruption can leave the temporary folder behind.
+
 2. Edit the template in `src/lib.rs`. The game library and its interface
    files are in `sdk/`. The starter, SDK and WIT bindings are available
    under MIT or Apache-2.0. See `sdk/LICENSE-MIT` and `sdk/LICENSE-APACHE`.
@@ -49,6 +53,10 @@ Replace the first `atoll` in each command below with `"$ATOLL"`, as in
    ```sh
    atoll game build .
    ```
+
+   If you use a Cargo wrapper, keep Cargo's JSON artifact messages on
+   standard output. After a failed build, build again before checking or
+   pushing. Those commands can still find an older component on disk.
 
 5. Run the tests on your machine with the limits of `game.test`. A broken
    objective or a timer that outlives its round fails the test.
