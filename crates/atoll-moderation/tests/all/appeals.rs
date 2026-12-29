@@ -212,6 +212,34 @@ fn code<T>(result: Result<T, ApiError>) -> Option<ErrorCode> {
 }
 
 #[test]
+fn an_appeal_only_case_contributes_its_resolution_time() {
+    let net = Net::new();
+    let p = PlayerRef::generate();
+    let id = CaseId::generate();
+    let s = net.sanction(p, SanctionKind::Ban, id);
+    let a = net.file(p, s, net.now).unwrap();
+    let r = net.reviewer;
+    let at = after(net.now, 90);
+    net.claim(id, r, net.now).unwrap();
+    net.decide(a, r, r, Outcome::Uphold, at).unwrap();
+    let summary = net
+        .store
+        .read(|tx| {
+            Ok(atoll_moderation::stats::support(
+                tx,
+                net.network,
+                at,
+                &Default::default(),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(
+        (summary.resolved, summary.median_resolution_seconds),
+        (1, 90)
+    );
+}
+
+#[test]
 fn insights_count_accepted_statements_and_decisions_once() {
     use atoll_store::insights::{activity, oversight};
     use atoll_types::insights::Range;
