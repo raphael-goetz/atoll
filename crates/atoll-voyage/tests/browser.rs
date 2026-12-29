@@ -3,6 +3,8 @@
 mod rule;
 #[path = "../src/web/scroll.rs"]
 mod scroll;
+#[path = "../src/web/reader/search.rs"]
+mod search;
 #[path = "../src/web/wipe.rs"]
 mod wipe;
 
@@ -50,5 +52,44 @@ fn the_hotbar_and_closing_band_fit_the_panorama() {
                 "{name} blank at {w}x{h}"
             );
         }
+    }
+}
+
+/// Run with --ignored --nocapture to measure local input latency. Keep
+/// machine speed out of the pass criteria on shared CI runners.
+#[test]
+#[ignore = "local timing sample for the documentation reader"]
+fn reader_typing_on_35000_words() {
+    use search::{Index, Query, Section};
+    use std::{hint::black_box, time::Instant};
+
+    let index = Index::new(
+        (0..350)
+            .map(|i| Section {
+                url: format!("guide-{}.html#{i}", i / 10),
+                title: "Configure servers".into(),
+                heading: format!("Version {i}"),
+                text: (0..100)
+                    .map(|n| format!("setting{} ", (i * 100 + n) % 5000))
+                    .collect(),
+            })
+            .collect(),
+    );
+    for term in [
+        "s",
+        "sett",
+        "settnig",
+        "version setting9",
+        "server settign123",
+        "missing",
+    ] {
+        let start = Instant::now();
+        for _ in 0..50 {
+            let query = Query::new(black_box(term));
+            for hit in index.find(&query) {
+                black_box(query.marks(hit.excerpt).count());
+            }
+        }
+        eprintln!("{term:?}: {:?} per input", start.elapsed() / 50);
     }
 }
