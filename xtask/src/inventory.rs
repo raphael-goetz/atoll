@@ -336,7 +336,12 @@ mod tests {
                 "vendor/pumpkin/crates/pumpkin-core/Cargo.toml",
             ],
         )? {
-            assert_eq!(rule.license, "GPL-3.0-only", "{file}");
+            // The platform rule also explains the terms of included texts.
+            assert_eq!(
+                rule.license.split_whitespace().next(),
+                Some("GPL-3.0-only"),
+                "{file}"
+            );
         }
         Ok(())
     }
