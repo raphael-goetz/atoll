@@ -275,6 +275,8 @@ fn dockerfiles_build_from_the_archive_as_non_root() -> Result<()> {
         let mut args = BTreeSet::new();
         let mut last = BTreeMap::new();
         let mut froms = 0;
+        let mut copies_patch_log = false;
+        let mut installs_docs = false;
         for (keyword, rest) in instructions(&text)? {
             ensure!(
                 DOCKER_KEYWORDS.contains(&keyword.as_str()),
@@ -293,8 +295,20 @@ fn dockerfiles_build_from_the_archive_as_non_root() -> Result<()> {
                 "ARG" => {
                     args.insert(rest.split('=').next().unwrap_or_default().to_owned());
                 }
+                "RUN" if froms == 1 => {
+                    copies_patch_log |= rest.split("&&").any(|step| {
+                        let step = step.trim();
+                        step.starts_with("cp ")
+                            && step.ends_with("/out/doc/")
+                            && step
+                                .split_whitespace()
+                                .any(|arg| arg == "/tmp/atoll-*/PATCHES.md")
+                    });
+                }
                 "ADD" => bail!("{path}: use COPY; ADD can fetch URLs"),
                 "COPY" => {
+                    installs_docs |=
+                        froms == 2 && rest == "--from=unpack /out/doc /usr/share/doc/atoll";
                     if let Some(from) = rest
                         .split_whitespace()
                         .find_map(|w| w.strip_prefix("--from="))
@@ -310,6 +324,10 @@ fn dockerfiles_build_from_the_archive_as_non_root() -> Result<()> {
             }
             last.insert(keyword, rest);
         }
+        ensure!(
+            copies_patch_log && installs_docs,
+            "{path}: missing Pumpkin modification notice"
+        );
         ensure!(froms == 2, "{path}: unpack and runtime stages");
         let user = last.get("USER").context(format!("{path}: no USER"))?;
         ensure!(
