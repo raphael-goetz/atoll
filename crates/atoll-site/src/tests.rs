@@ -548,9 +548,8 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
             "favicon.png",
             "favicon-16.png",
             "icon-512.png",
-            "islands shaped like the letters of Atoll",
-            "og:image:alt",
-            "twitter:image:alt",
+            "og:image:alt\" content=\"Atoll. Make Minecraft networks affordable again.\"",
+            "twitter:image:alt\" content=\"Atoll. Make Minecraft networks affordable again.\"",
             "summary_large_image",
             "https://isles.test/atoll/preview.png",
         ] {

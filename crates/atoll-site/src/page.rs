@@ -210,7 +210,7 @@ fn metadata(page: Page, publish: Option<&Publish>) -> String {
     };
     let canonical = escape(&page.canonical(config));
     let image = escape(&format!("{}/preview.png", config.address));
-    let alt = "Atoll. Make Minecraft networks affordable again. A sunset over islands shaped like the letters of Atoll.";
+    let alt = "Atoll. Make Minecraft networks affordable again.";
     let robots = if page.personal() {
         "<meta name=\"robots\" content=\"noindex\">\n"
     } else {
