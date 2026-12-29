@@ -1514,11 +1514,12 @@ async fn a_network_is_closed_for_strangers_and_friends_are_invited_on_one_page()
     .await;
     interact(&mut dom, "joining-names", Some(""));
     interact(&mut dom, "joining-save", None);
-    // The owner has no linked Minecraft account.
+    // The owner has no linked Minecraft account, and could be on the list.
     let html = settle(&mut dom, "the question", |html| {
-        html.contains("You could not join yourself")
+        html.contains("If you play here, your own name has to be on the list.")
     })
     .await;
+    assert!(!html.contains("You could not join"), "nobody knows that");
     assert!(!html.contains("Send them home now"), "nobody is online");
     interact(&mut dom, "joining-confirm", None);
     let html = settle(&mut dom, "the invited people", |html| {

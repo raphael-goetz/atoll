@@ -328,7 +328,7 @@ struct Question {
     input: SetAccess,
     /// People who are online and could not come back.
     outside: u64,
-    /// The person who asks could not join.
+    /// The person who asks could not join, as far as Atoll can tell.
     you: bool,
 }
 
@@ -352,12 +352,13 @@ impl Question {
             )),
         }
         if self.you {
-            let mut sentence =
-                "You could not join yourself, because no Minecraft account is linked to your Studio account.".to_owned();
-            if self.input.access == Access::Invited {
-                sentence.push_str(" Invite your own name if you play here.");
-            }
-            text.push(sentence);
+            // Without a linked account nobody knows which invited name is theirs.
+            let sentence = if self.input.access == Access::Invited {
+                "No Minecraft account is linked to your Studio account. If you play here, your own name has to be on the list."
+            } else {
+                "You could not join yourself, because no Minecraft account is linked to your Studio account."
+            };
+            text.push(sentence.into());
         }
         text
     }
@@ -571,20 +572,28 @@ mod tests {
 
     #[test]
     fn a_question_is_asked_only_if_somebody_is_shut_out() {
-        let ask = |outside: u64, you: Value| {
+        let question = |access: Access, outside: u64, you: Value| {
             Question::of(
                 SetAccess {
-                    access: Access::Team,
+                    access,
                     ..SetAccess::default()
                 },
                 &json!({"online_refused": outside, "you_can_join": you}),
             )
         };
+        let ask = |outside, you| question(Access::Team, outside, you);
         assert!(ask(0, json!(true)).is_none() && ask(0, Value::Null).is_none());
         let both = ask(4, json!(false)).unwrap().sentences();
         assert_eq!(both[0], "4 people who are online now could not join again.");
         assert!(both[1].starts_with("You could not join yourself"));
         assert_eq!(ask(1, json!(true)).unwrap().sentences().len(), 1);
+        // Their own name may be on the list. The host can't tell.
+        let invited = question(Access::Invited, 0, json!(false)).unwrap();
+        let [sentence] = &invited.sentences()[..] else {
+            panic!("one sentence");
+        };
+        assert!(!sentence.contains("could not join"), "{sentence}");
+        assert!(sentence.contains("your own name has to be on the list"));
     }
 
     #[test]
