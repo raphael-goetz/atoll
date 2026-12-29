@@ -23,7 +23,9 @@ impl Actor<'_> {
         let far = joint(p.arms[0].1);
         let near = joint(p.arms[1].1);
         for (i, Limb(_, foot)) in p.legs.into_iter().enumerate() {
-            let from = (if i == 0 { 4 } else { -4 }, y + 10);
+            // The six-pixel thigh extends two rows below its axis when
+            // seated. Keep the whole block above the supporting surface.
+            let from = (if i == 0 { 4 } else { -4 }, (y + 10).min(-3));
             let mut heel = joint(foot);
             if !moving && self.act != Act::Walk {
                 heel.0 = from.0;
