@@ -629,6 +629,15 @@ Set `ATOLL_SERVER` to the API origin and supply `ATOLL_TOKEN` or
 to keep credentials out of process arguments. Without a configured server,
 the CLI uses its limited local context.
 
+In a terminal, `atoll auth login` asks for a sign-in name. Press Enter for
+`owner` or pass `--handle` to skip the prompt. With piped input the first
+line is still the password and the default name is `owner`.
+
+Use `atoll ops call network.directory` to look up IDs by name. Remote
+`atoll ops call` selects the network named by a top-level `network_id`
+in the input. An explicit `--scope` takes precedence. Calls without either
+keep their original scope.
+
 ```sh
 atoll ops list
 atoll ops describe system.info

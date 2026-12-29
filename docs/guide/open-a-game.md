@@ -61,7 +61,7 @@ with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
 `cargo run --locked -p atoll -- up`. Keep any options that follow.
 
 [Sign in at the terminal](terminal.md#sign-in-and-run-an-operation). Replace
-`<id>` with the network ID from `atoll ops call network.list`.
+`<id>` with the network ID from `atoll ops call network.directory`.
 
 A new room uses the game's minimum and maximum player counts. The countdown
 lasts two seconds and a full room starts immediately. Choose a smaller
@@ -170,7 +170,7 @@ add a range with `atoll up --game-ports 25600-25631`. See
 
 Use these steps for a new game. REST and MCP clients use the same operation
 names. [Sign in at the terminal](terminal.md#sign-in-and-run-an-operation).
-Replace `<id>` with your network ID from `atoll ops call network.list`.
+Replace `<id>` with your network ID from `atoll ops call network.directory`.
 Run one command at a time. Review each plan before typing `apply`.
 
 1. List the templates.

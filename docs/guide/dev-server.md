@@ -32,21 +32,18 @@ The server starts now. It stops after 30 minutes without players by default.
 From source, run commands in the `atoll` folder. Replace the first `atoll`
 with `cargo run --locked -p atoll --`.
 
-In [a terminal](terminal.md), replace `your-sign-in-name` with your own
-sign-in name. Without `--handle` you sign in as `owner`. Run one command at
-a time. Replace `<network>` before you run the third one.
+In [a terminal](terminal.md), run one command at a time. Enter your
+sign-in name when asked. Replace `<network>` before you run the third one.
 
 ```sh
-atoll auth login --handle your-sign-in-name
-atoll ops call network.list
+atoll auth login
+atoll ops call network.directory
 atoll ops call group.list --input '{"network_id":"<network>"}'
 ```
 
 - The second command shows the ID of the network, which replaces `<network>` on
-  this page. If it is refused, ask the owner for the ID.
+  this page.
 - The third one shows the ID of the server, which replaces `<group>`.
-- If your role is for one network only, add `--scope '{"network":"<network>"}'`
-  to every `atoll ops call`.
 
 ## Always use the newest content
 

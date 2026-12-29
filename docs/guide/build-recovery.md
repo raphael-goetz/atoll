@@ -22,12 +22,11 @@ with `cargo run --locked -p atoll --`.
    `~/.atoll/control`, or `/var/lib/atoll/control` for the service. For
    the service, run the following commands as the service user by
    putting `sudo -u atoll` before each one.
-4. Sign in as `owner` with `atoll auth login`. For another sign-in name, add
-   `--handle` and the name.
+4. Run `atoll auth login`. Enter your sign-in name or press Enter for `owner`.
 5. Replace the example path with the folder from step 1. Add
    `/instance/world` unless it already ends that way. Replace `net_...`
    with the ID of your network.
-   `atoll ops call network.list` shows the ID.
+   `atoll ops call network.directory` shows the ID.
 
    ```sh
    atoll ops import-world --from-build "$HOME/.atoll/control/build/session/instance/world" --name Recovered --scope '{"network":"net_..."}'
