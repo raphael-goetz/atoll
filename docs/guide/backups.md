@@ -49,41 +49,60 @@ close the dialog.
 From source, run commands in the `atoll` folder. Replace the first `atoll`
 with `cargo run --locked -p atoll --`.
 
-1. Connect a USB stick or another disk for the key. Create the key.
+1. Choose a folder on another disk. If Atoll runs as a systemd service,
+   [give the service write access](installation.md#allow-a-backup-repository)
+   first. Use the same path for the mount, `ReadWritePaths` and the
+   backup settings below. This example uses `/srv/atoll-backups`.
+2. Connect a separate disk or USB stick for the recovery key. Choose
+   a new file on it. For systemd, add `--data-dir /var/lib/atoll/control`
+   to this command.
 
    ```sh
    atoll backup keygen --out /media/offline/atoll-recovery.key
    ```
 
-   If Atoll runs as a service, add `--data-dir /var/lib/atoll/control`. The
-   command prints the `recipient`, the public half of the key. Atoll needs only
-   that half.
-
-2. Sign in as the owner and configure backups. Replace the folder and the
-   public `recipient`. Never enter the contents of the key file. This example
-   adds a storage limit of 50 billion bytes.
+3. Copy the `recipient` printed in the terminal. This is the public half
+   of the key. Put the key file somewhere safe, away from the server.
+4. Sign in as the owner.
 
    ```sh
    atoll auth login
+   ```
+
+5. Replace the folder and `recipient` below. Never paste the contents
+   of the key file. The example limits storage to 50 billion bytes.
+
+   ```sh
    atoll ops call backup.configure --review --input '{
-     "repository": "/mnt/backups/atoll",
+     "repository": "/srv/atoll-backups",
      "recipient": "atoll-recipient-v1-…",
      "interval_minutes": 15,
      "retention": {"hourly": 24, "daily": 7, "weekly": 4, "max_bytes": 50000000000}
    }'
    ```
 
-   Read what will happen and type `apply`.
-
-3. Take the key away from the host.
-4. Check `last_success` and any warnings under `unsatisfied` in the status.
-   The second command should return no `problems`. It checks the stored files
-   without decrypting them.
+6. Read the plan and type `apply` to save the settings.
+7. Check that the first backup finished. The settings can be saved
+   even if the first copy fails.
 
    ```sh
    atoll ops call backup.status
-   atoll ops call backup.verify
    ```
+
+   Wait until `last_success` shows an `id` and a recent `created_at`,
+   and `generations` is at least 1. If `last_success` is `null`, read
+   `last_failure` and `unsatisfied`. Fix any problem they name and
+   check the status again.
+
+8. Replace `<id>` with that backup's ID to check its stored files.
+
+   ```sh
+   atoll ops call backup.verify --input '{"generation":"<id>"}'
+   ```
+
+**It worked if `generation` matches the ID and `problems` and `unreadable`
+are both empty lists (`[]`).** This checks the stored files without
+decrypting them. Now check the same backup with your recovery key.
 
 ## Check that you can restore
 
