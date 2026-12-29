@@ -42,11 +42,18 @@ are `support.list`, `support.get`, `support.claim`, `support.assign`,
 `support.close`, `support.reopen`, `support.reply`, `support.note.add` and
 `support.note.list`. Players have `support.send` and `support.mine`.
 
+Every player message and staff reply advances the conversation revision,
+even when the state stays the same. Refresh before resolving a conversation
+if someone has written since you opened it.
+
 ## Delivery
 
 The proxy answers `/support` itself. A command of the same name on a game
 server is never reached. Messages never enter public chat or the chat evidence.
 A click on `[Reply]` puts `/support` into the chat field.
+
+Player messages count as delivered to staff when staff fetch them. Sending
+a reply does not mark a newer player message as seen.
 
 A reply is `Queued` until the player's proxy shows it, then `Delivered`, and
 `Read` once the player responds. A reply to a player who is offline waits and is

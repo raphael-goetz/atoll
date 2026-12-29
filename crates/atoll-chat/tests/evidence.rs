@@ -608,6 +608,39 @@ fn private_pressure_cannot_displace_public_or_other_private_evidence() {
 }
 
 #[test]
+fn a_stream_reports_interior_and_trailing_holes() {
+    let network = NetworkId::generate();
+    let mut pipe = Pipeline::new(network, Configuration::default()).unwrap();
+    let peers = Peers::new();
+    let [a, b, _] = peers.0;
+    for (i, p) in [a, b, a, b].into_iter().enumerate() {
+        peers.send(
+            &mut pipe,
+            p,
+            Route::Public,
+            &format!("line {i}"),
+            i as u64 * 1000,
+        );
+    }
+    let h = pipe.history();
+    let early = h.public_since(network, 1, 4, |_| true, at(1_000)).unwrap();
+    assert_eq!(early.next, 2);
+    assert!(!early.gap);
+    h.forget(network, &BTreeSet::from([b])).unwrap();
+    let read = |after| {
+        h.public_since(network, after, 1, |_| true, at(4000))
+            .unwrap()
+    };
+    let middle = read(1);
+    assert!(middle.gap);
+    assert_eq!(middle.next, 3);
+    let tail = read(3);
+    assert!(tail.gap && tail.items.is_empty());
+    assert_eq!(tail.next, 4);
+    assert!(!read(4).gap);
+}
+
+#[test]
 fn the_staff_stream_resumes_after_its_cursor_and_reports_evicted_history() {
     let network = NetworkId::generate();
     let mut config = Configuration::default();

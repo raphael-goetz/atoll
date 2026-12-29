@@ -415,7 +415,14 @@ fn eligible(
     tx.visit(RECORDS, |key, row| {
         let remove = match protection(key)? {
             Protection::Held => false,
-            Protection::Ordinary => expired(&row.value, now, cutoff),
+            Protection::Ordinary => {
+                expired(&row.value, now, cutoff)
+                    && !crate::appeals::for_sanction(tx, key.0, key.1)?
+                        .iter()
+                        .any(|a| {
+                            a.pending() || a.verdict.as_ref().is_some_and(|v| v.decided_at > cutoff)
+                        })
+            }
             Protection::Pending => current(&row.value).is_none_or(|r| !mandatory(&r, now)),
         };
         if remove {

@@ -61,6 +61,10 @@ with `cargo run --locked -p atoll --`.
    atoll backup keygen --out /media/offline/atoll-recovery.key
    ```
 
+   Existing files are never replaced. If Atoll reports that the directory
+   could not be synced, keep the file. Before setting up backups, retry with
+   a new filename on reliable storage and use the new recipient.
+
 3. Copy the `recipient` printed in the terminal. This is the public half
    of the key. Put the key file somewhere safe, away from the server.
 4. Sign in as the owner.

@@ -66,6 +66,16 @@ impl Net {
     }
 
     fn sanction(&self, subject: PlayerRef, kind: SanctionKind, case_id: CaseId) -> SanctionId {
+        self.scheduled(subject, kind, case_id, self.now)
+    }
+
+    fn scheduled(
+        &self,
+        subject: PlayerRef,
+        kind: SanctionKind,
+        case_id: CaseId,
+        start: Timestamp,
+    ) -> SanctionId {
         let issue = Issue {
             subject,
             expected_revision: self.revision(subject),
@@ -75,7 +85,7 @@ impl Net {
             kind,
             scope: SanctionScope::Network,
             explanation: Explanation::plain("Restricted"),
-            starts_at: self.now,
+            starts_at: start,
             expires_at: Some(after(self.now, 30 * 24 * 3600)),
         };
         let confirmation = Confirmation {
@@ -199,6 +209,34 @@ impl Net {
 
 fn code<T>(result: Result<T, ApiError>) -> Option<ErrorCode> {
     result.err().map(|e| e.code)
+}
+
+#[test]
+fn an_appeal_only_case_contributes_its_resolution_time() {
+    let net = Net::new();
+    let p = PlayerRef::generate();
+    let id = CaseId::generate();
+    let s = net.sanction(p, SanctionKind::Ban, id);
+    let a = net.file(p, s, net.now).unwrap();
+    let r = net.reviewer;
+    let at = after(net.now, 90);
+    net.claim(id, r, net.now).unwrap();
+    net.decide(a, r, r, Outcome::Uphold, at).unwrap();
+    let summary = net
+        .store
+        .read(|tx| {
+            Ok(atoll_moderation::stats::support(
+                tx,
+                net.network,
+                at,
+                &Default::default(),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(
+        (summary.resolved, summary.median_resolution_seconds),
+        (1, 90)
+    );
 }
 
 #[test]
@@ -345,6 +383,21 @@ fn insights_count_a_new_appeal_after_retention_deleted_the_original_case() {
 }
 
 #[test]
+fn standing_respects_the_start_boundary() {
+    let net = Net::new();
+    let p = PlayerRef::generate();
+    let start = after(net.now, 60);
+    net.scheduled(p, SanctionKind::Ban, CaseId::generate(), start);
+    let active = |at| {
+        net.store
+            .read(|tx| Ok(appeals::standing(tx, net.network, p, at)?[0].active))
+            .unwrap()
+    };
+    assert!(!active(net.now));
+    assert!(active(start));
+}
+
+#[test]
 fn only_the_sanctioned_player_appeals_within_the_limits() {
     let net = Net::new();
     let player = PlayerRef::generate();
@@ -406,6 +459,56 @@ fn only_the_sanctioned_player_appeals_within_the_limits() {
         standing[0].appeals[0].response.as_deref(),
         Some("We checked the logs")
     );
+}
+
+#[test]
+fn a_direct_lift_cannot_strand_an_appeal() {
+    let net = Net::new();
+    let p = PlayerRef::generate();
+    let id = CaseId::generate();
+    let s = net.sanction(p, SanctionKind::Ban, id);
+    let a = net.file(p, s, net.now).unwrap();
+    let r = net.reviewer;
+    let revoke = atoll_types::sanctions::Revoke {
+        subject: p,
+        id: s,
+        expected_revision: net.revision(p),
+        reason: "Reviewed".into(),
+    };
+    let parties = Confirmation {
+        requester: r,
+        reviewer: r,
+        permanent: false,
+    };
+    let preview = net.store.read(|tx| {
+        Ok(atoll_moderation::decisions::inspect(
+            tx,
+            net.network,
+            r,
+            Change::Revoke(&revoke),
+            net.now,
+        )?)
+    });
+    assert_eq!(
+        code(preview.map_err(ApiError::from)),
+        Some(ErrorCode::Conflict)
+    );
+    let result = net.store.write(|tx| {
+        Ok(commit(
+            tx,
+            net.network,
+            parties,
+            Change::Revoke(&revoke),
+            net.now,
+        )?)
+    });
+    assert_eq!(
+        code(result.map_err(ApiError::from)),
+        Some(ErrorCode::Conflict)
+    );
+    net.claim(id, r, net.now).unwrap();
+    net.decide(a, r, r, Outcome::Lift, net.now).unwrap();
+    assert!(net.allowed(p, Check::Login, net.now));
 }
 
 #[test]
@@ -501,6 +604,53 @@ fn an_issuer_claim_is_released_when_the_appeal_reopens_a_case() {
 }
 
 #[test]
+fn the_last_pending_appeal_closes_the_case() {
+    let mut net = Net::new();
+    let p = PlayerRef::generate();
+    let id = CaseId::generate();
+    let file = |net: &Net| {
+        let s = net.sanction(p, SanctionKind::Ban, id);
+        net.file(p, s, net.now).unwrap()
+    };
+    let a = file(&net);
+    std::mem::swap(&mut net.issuer, &mut net.other);
+    let b = file(&net);
+    assert_eq!(
+        code(net.claim(id, net.other, net.now)),
+        Some(ErrorCode::Forbidden)
+    );
+    let r = net.reviewer;
+    net.claim(id, r, net.now).unwrap();
+    let decide = |a| net.decide(a, r, r, Outcome::Uphold, net.now).unwrap().case;
+    assert_eq!(decide(b).status, Status::Claimed);
+    assert_eq!(decide(a).status, Status::Resolved);
+    assert_eq!(code(net.claim(id, r, net.now)), Some(ErrorCode::Conflict));
+}
+
+#[test]
+fn a_prematurely_closed_case_can_be_claimed_for_its_remaining_appeal() {
+    use atoll_store::{Table, WriteTransaction};
+    let net = Net::new();
+    let p = PlayerRef::generate();
+    let id = CaseId::generate();
+    let sanction = net.sanction(p, SanctionKind::Ban, id);
+    let appeal = net.file(p, sanction, net.now).unwrap();
+    let mut case = net.case(id);
+    case.status = Status::Resolved;
+    let table: Table<(NetworkId, CaseId), cases::Case> = Table::new("moderation.cases", 1);
+    net.store
+        .write(|tx| {
+            tx.put(table, &(net.network, id), &case, None)?;
+            Ok(())
+        })
+        .unwrap();
+    let r = net.reviewer;
+    net.claim(id, r, net.now).unwrap();
+    let result = net.decide(appeal, r, r, Outcome::Uphold, net.now).unwrap();
+    assert_eq!(result.case.status, Status::Resolved);
+}
+
+#[test]
 fn reduce_and_lift_change_live_enforcement_and_the_timeline() {
     let net = Net::new();
     let player = PlayerRef::generate();
@@ -585,6 +735,42 @@ fn erasing_a_reviewer_honors_the_appellants_pending_deletion() {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn an_appeal_keeps_its_sanction_until_the_response_expires() {
+    use atoll_moderation::privacy as sanctions;
+    let net = Net::new();
+    let p = PlayerRef::generate();
+    let id = CaseId::generate();
+    let s = net.sanction(p, SanctionKind::Ban, id);
+    let a = net.file(p, s, net.now).unwrap();
+    let late = after(net.now, 400 * 86_400);
+    let cutoff = after(net.now, 35 * 86_400);
+    let sweep = |cut| {
+        net.store
+            .write(|tx| {
+                Ok(sanctions::retain(tx, late, cut, |_| {
+                    Ok(sanctions::Protection::Ordinary)
+                })?)
+            })
+            .unwrap()
+    };
+    let preview = net
+        .store
+        .read(|tx| {
+            Ok(sanctions::preview(tx, late, cutoff, |_| {
+                Ok(sanctions::Protection::Ordinary)
+            })?)
+        })
+        .unwrap();
+    assert_eq!(preview, 0);
+    assert!(sweep(cutoff).is_empty());
+    let r = net.reviewer;
+    net.claim(id, r, late).unwrap();
+    net.decide(a, r, r, Outcome::Uphold, late).unwrap();
+    assert!(sweep(cutoff).is_empty());
+    assert_eq!(sweep(late), [(net.network, s)]);
 }
 
 #[test]

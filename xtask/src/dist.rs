@@ -397,11 +397,10 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
     }
     let archive = stage.path().join(format!("{name}.tar.gz"));
     let entries = files.entries(&name);
-    let mut bytes = Vec::new();
-    tarball::write(&mut bytes, &entries, source.timestamp)?;
+    tarball::write(fs::File::create(&archive)?, &entries, source.timestamp)?;
+    let bytes = fs::read(&archive)?;
     verify(&bytes, &entries)?;
-    fs::write(&archive, &bytes)?;
-    checksum(&archive)?;
+    checksum(&archive, &bytes)?;
 
     let mut archives = Vec::new();
     if options.release {
@@ -419,11 +418,19 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
                 &source.revision,
             ],
         )?;
-        checksum(&source_archive)?;
+        checksum(&source_archive, &fs::read(&source_archive)?)?;
         archives.push(source_archive);
     }
     archives.push(archive);
     // Finish all archives and their checksums before publishing any file.
+    publish(&out, archives)
+}
+
+fn publish(out: &Path, archives: Vec<PathBuf>) -> Result<()> {
+    let owner = fs::File::open(out)?;
+    owner
+        .try_lock()
+        .context("Cannot lock the distribution directory for publication")?;
     for path in archives {
         let dest = out.join(path.file_name().context("missing archive name")?);
         fs::rename(&path, &dest)?;
@@ -615,19 +622,19 @@ fn verify(archive: &[u8], entries: &[tarball::Entry<'_>]) -> Result<()> {
     flate2::read::GzDecoder::new(archive).read_to_end(&mut tar)?;
     let listed = tarball::list(&tar)?;
     ensure!(listed.len() == entries.len(), "archive lost members");
-    for ((path, size, _), entry) in listed.iter().zip(entries) {
-        let expected = entry.data.map_or(0, <[u8]>::len) as u64;
+    for (member, expected) in listed.iter().zip(entries) {
         ensure!(
-            path.trim_end_matches('/') == entry.path && *size == expected,
-            "archive member {path} does not match the staged file"
+            member == expected,
+            "archive member {} does not match the staged file",
+            expected.path
         );
     }
     Ok(())
 }
 
 /// Write `<file>.sha256` in the format `sha256sum -c` and `shasum -a 256 -c` read.
-fn checksum(file: &Path) -> Result<()> {
-    let digest = hex(&Sha256::digest(fs::read(file)?));
+fn checksum(file: &Path, bytes: &[u8]) -> Result<()> {
+    let digest = hex(&Sha256::digest(bytes));
     let name = file.file_name().context("archive name")?.to_string_lossy();
     let mut path = file.as_os_str().to_owned();
     path.push(".sha256");
@@ -1116,6 +1123,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn verify_checks_content_and_mode_independently() -> Result<()> {
+        let member = |data: &'static [u8], executable| tarball::Entry {
+            path: "top/atoll".into(),
+            data: Some(data),
+            executable,
+        };
+        let expected = [member(b"bin", true)];
+        let mut bytes = Vec::new();
+        tarball::write(&mut bytes, &expected, 0)?;
+        verify(&bytes, &expected)?;
+        for wrong in [member(b"bad", true), member(b"bin", false)] {
+            bytes.clear();
+            tarball::write(&mut bytes, &[wrong], 0)?;
+            assert!(verify(&bytes, &expected).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn options_parse_and_reject_unknown_flags() -> Result<()> {
         assert_eq!(parse(&[])?, Options::default());
         let options = parse(&[
@@ -1397,6 +1423,29 @@ mod tests {
             4
         );
         assert!(fonts.iter().all(|(path, _)| !path.ends_with(".woff2")));
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_publisher_cannot_replace_half_a_pair() -> Result<()> {
+        let out = tempfile::tempdir()?;
+        let stage = tempfile::tempdir_in(out.path())?;
+        let file = stage.path().join("build.tar.gz");
+        let dest = out.path().join("build.tar.gz");
+        fs::write(&file, b"new")?;
+        fs::write(file.with_added_extension("sha256"), b"new sum")?;
+        fs::write(&dest, b"old")?;
+        let sum = dest.with_added_extension("sha256");
+        fs::write(&sum, b"old sum")?;
+        let other = fs::File::open(out.path())?;
+        other.try_lock()?;
+        assert!(publish(out.path(), vec![file.clone()]).is_err());
+        assert_eq!(fs::read(&dest)?, b"old");
+        assert_eq!(fs::read(&sum)?, b"old sum");
+        drop(other);
+        publish(out.path(), vec![file])?;
+        assert_eq!(fs::read(dest)?, b"new");
+        assert_eq!(fs::read(sum)?, b"new sum");
         Ok(())
     }
 

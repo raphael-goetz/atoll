@@ -71,6 +71,42 @@ fn filing(reporter: PlayerRef, subject: PlayerRef, reason: &str, evidence: bool)
 }
 
 #[test]
+fn two_delivery_records_can_attest_one_line() -> atoll_store::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let p = PlayerRef::generate();
+    let a = filing(PlayerRef::generate(), p, "report", true);
+    let message = a.evidence[0].evidence.dispatch.record.id;
+    let relayed = |text: &str| {
+        let mut filing = filing(PlayerRef::generate(), p, "report", true);
+        let s = &mut filing.evidence[0];
+        s.evidence.dispatch.record.id = message;
+        s.evidence.dispatch.record.outcomes = vec![Outcome::Received, Outcome::Delivered];
+        s.evidence.dispatch.displayed[0].display.text = text.into();
+        let bytes = serde_json::to_vec(&(s.case_id, s.frozen_at, &s.evidence)).unwrap();
+        s.digest = blake3::hash(&bytes).to_hex().to_string();
+        filing
+    };
+    store.write(|tx| {
+        let id = cases::report(tx, network, a)?.case_id;
+        assert_eq!(
+            cases::report(tx, network, relayed("synthetic insult"))?.case_id,
+            id
+        );
+        let case = cases::get(tx, network, id)?;
+        assert_eq!(case.evidence.len(), 2);
+        assert!(case.evidence.iter().all(|s| case.intact(s)));
+        Ok(())
+    })?;
+    let error = store
+        .write(|tx| Ok(cases::report(tx, network, relayed("different text"))?))
+        .unwrap_err();
+    assert_eq!(code(error), ErrorCode::InvalidInput);
+    Ok(())
+}
+
+#[test]
 fn reports_join_one_open_case_and_keep_distinct_statements() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

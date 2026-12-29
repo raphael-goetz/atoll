@@ -168,12 +168,16 @@ fn material(case: &Case, chat: bool) -> Vec<Material<'_>> {
         }),
         _ => None,
     });
+    let mut seen = std::collections::BTreeSet::new();
     let lines = case
         .evidence
         .iter()
-        .filter(|_| chat)
+        .filter(|snapshot| chat && case.intact(snapshot))
         .filter_map(|snapshot| {
             let dispatch = &snapshot.evidence.dispatch;
+            if !seen.insert(dispatch.record.id) {
+                return None;
+            }
             Some(Material {
                 speaker: Reporter::Player(dispatch.record.sender),
                 kind: "chat",

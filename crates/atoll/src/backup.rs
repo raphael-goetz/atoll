@@ -102,27 +102,42 @@ pub(super) fn keygen(args: &ArgMatches) -> Result<Value, ApiError> {
         ));
     }
     let key = RecoveryKey::generate().map_err(failed)?;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(out).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::AlreadyExists {
-            invalid("The recovery key file exists already; keys are never overwritten")
-        } else {
-            invalid("Cannot create the recovery key file")
-        }
-    })?;
-    file.write_all(key.encode().as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(|_| invalid("Cannot write the recovery key file"))?;
+    save_key(out, |file| file.write_all(key.encode().as_bytes()))?;
     Ok(json!({
         "recipient": key.recipient().to_string(),
         "next": "Pass the recipient to backup.configure. Keep the key file offline: losing it makes every backup unrecoverable.",
     }))
+}
+
+fn save_key(
+    out: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> Result<(), ApiError> {
+    let dir = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let failed = |_| invalid("Cannot write the recovery key file");
+    #[cfg(unix)]
+    let parent = fs::File::open(dir).map_err(failed)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
+    write(tmp.as_file_mut()).map_err(failed)?;
+    tmp.as_file().sync_all().map_err(failed)?;
+    tmp.persist_noclobber(out).map_err(|e| {
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            invalid("The recovery key file already exists. Keys are never overwritten")
+        } else {
+            failed(e.error)
+        }
+    })?;
+    #[cfg(unix)]
+    parent.sync_all().map_err(|_| {
+        ApiError::new(
+            ErrorCode::Unavailable,
+            "The key was created, but the directory could not be synced. Keep the file",
+        )
+    })?;
+    Ok(())
 }
 
 pub(super) fn restore(args: &ArgMatches) -> Result<Value, ApiError> {
@@ -178,4 +193,31 @@ pub(super) fn restore(args: &ArgMatches) -> Result<Value, ApiError> {
         .restore_with_options(generation, &key, target, allow_missing)
         .map_err(failed)?;
     serde_json::to_value(report).map_err(|_| invalid("Cannot encode the report"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_write_leaves_the_key_name_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("key");
+        assert!(
+            save_key(&out, |f| {
+                f.write_all(b"x")?;
+                Err(std::io::Error::other("short write"))
+            })
+            .is_err()
+        );
+        assert!(!out.exists());
+        save_key(&out, |f| f.write_all(b"complete")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&out).unwrap().permissions().mode() & 0o077, 0);
+        }
+        assert!(save_key(&out, |f| f.write_all(b"other")).is_err());
+        assert_eq!(fs::read(out).unwrap(), b"complete");
+    }
 }

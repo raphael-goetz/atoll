@@ -110,6 +110,14 @@ fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn keys(dir: &Path, new_network: bool) -> Result<([u8; 32], String), ApiError> {
+    keys_with_sync(dir, new_network, |p| File::open(p)?.sync_all())
+}
+
+fn keys_with_sync(
+    dir: &Path,
+    new_network: bool,
+    mut sync: impl FnMut(&Path) -> io::Result<()>,
+) -> Result<([u8; 32], String), ApiError> {
     private_directory(dir)?;
     let path = dir.join("identity.key");
     let key = if path.try_exists().map_err(file_error)? {
@@ -137,6 +145,12 @@ fn keys(dir: &Path, new_network: bool) -> Result<([u8; 32], String), ApiError> {
         publish(dir, "forwarding.secret", forwarding.as_bytes()).map_err(file_error)?;
     } else if fs::read(path).map_err(file_error)? != forwarding.as_bytes() {
         return Err(conflicting_installation());
+    }
+    if new_network {
+        // Also retry a sync that failed after a previous publication.
+        sync(dir).map_err(file_error)?;
+        let parent = dir.parent().ok_or_else(conflicting_installation)?;
+        sync(parent).map_err(file_error)?;
     }
     Ok((key, forwarding))
 }
@@ -291,7 +305,7 @@ async fn provision_on(
     let network = match existing {
         Some(network) => network,
         None => {
-            resources::remember_first_start(store, budget);
+            resources::remember_first_start(store, budget)?;
             apply(
                 registry,
                 &setup,
@@ -607,6 +621,28 @@ async fn follow_once(
 mod tests {
     use super::*;
     use atoll_control::{Instance, Phase, ScaleGroup};
+
+    #[test]
+    fn first_start_retries_the_identity_directory_sync() {
+        let data = tempfile::tempdir().unwrap();
+        let node = data.path().join("node");
+        let failed = keys_with_sync(&node, true, |p| {
+            if p == data.path() {
+                return Err(io::Error::other("sync failed"));
+            }
+            Ok(())
+        });
+        assert!(matches!(failed, Err(e) if e.code == ErrorCode::Unavailable));
+        let before = fs::read(node.join("identity.key")).unwrap();
+        let mut synced = Vec::new();
+        let (after, _) = keys_with_sync(&node, true, |p| {
+            synced.push(p.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert!(before == after);
+        assert_eq!(synced, [node, data.path().to_owned()]);
+    }
 
     #[test]
     fn an_added_port_range_keeps_the_reserved_ports() {

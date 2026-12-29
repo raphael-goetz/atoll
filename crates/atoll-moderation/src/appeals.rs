@@ -214,7 +214,7 @@ pub fn get(
     Ok(tx.get(APPEALS, &(network, id))?.ok_or_else(missing)?.value)
 }
 
-fn for_sanction(
+pub(crate) fn for_sanction(
     tx: &impl ReadTransaction,
     network: NetworkId,
     sanction: SanctionId,
@@ -243,32 +243,36 @@ pub(crate) fn undecided(
         .any(Appeal::pending))
 }
 
-/// The pending appeal recorded in a case timeline, if any.
+/// The most recently filed appeal still pending on this case, if any.
 pub fn pending(
     tx: &impl ReadTransaction,
     network: NetworkId,
     case: &Case,
 ) -> Result<Option<Appeal>, ApiError> {
-    let mut open = None;
-    for event in &case.timeline {
+    Ok(pending_all(tx, network, case)?.pop())
+}
+
+pub(crate) fn pending_all(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    case: &Case,
+) -> Result<Vec<Appeal>, ApiError> {
+    let mut closed = std::collections::BTreeSet::new();
+    let mut open = Vec::new();
+    for event in case.timeline.iter().rev() {
         match event.kind {
-            EventKind::AppealFiled { appeal, .. } => open = Some(appeal),
+            EventKind::AppealFiled { appeal, .. } if !closed.contains(&appeal) => {
+                open.push(get(tx, network, appeal)?);
+            }
             EventKind::AppealDecided { appeal, .. }
-            | EventKind::AppealSettledByErasure { appeal }
-                if open == Some(appeal) =>
-            {
-                open = None
+            | EventKind::AppealSettledByErasure { appeal } => {
+                closed.insert(appeal);
             }
             _ => {}
         }
     }
-    match open {
-        Some(id) => Ok(tx
-            .get(APPEALS, &(network, id))?
-            .map(|row| row.value)
-            .filter(Appeal::pending)),
-        None => Ok(None),
-    }
+    open.reverse();
+    Ok(open)
 }
 
 fn current(sanction: &Sanction) -> Option<Restriction> {
@@ -436,9 +440,9 @@ pub fn standing(
                 kind: sanction.original.kind.clone(),
                 starts_at: sanction.original.starts_at,
                 expires_at: terms.as_ref().and_then(|t| t.expires_at),
-                active: terms
-                    .as_ref()
-                    .is_some_and(|t| t.expires_at.is_none_or(|end| end > now)),
+                active: terms.as_ref().is_some_and(|t| {
+                    t.starts_at <= now && t.expires_at.is_none_or(|end| end > now)
+                }),
                 explanation: sanction.original.explanation.clone(),
                 appealable: refusal(&sanction, &appeals, now).is_none(),
                 appeals: appeals.iter().map(PlayerAppeal::from).collect(),
@@ -596,7 +600,7 @@ pub fn inspect_by(
     }
     let subject_revision = feed::revision(tx, network, appeal.subject)?;
     let change = amendment(&appeal, input, subject_revision);
-    let assessment = decisions::inspect_by(tx, network, actor, change.change(), now)?;
+    let assessment = decisions::assess(tx, network, actor, change.change(), now)?;
     Ok(Review {
         permanent: assessment.permanent && input.outcome != Outcome::Uphold,
         appeal,
@@ -653,7 +657,7 @@ pub fn decide_by(
             account: confirmation.reviewer,
             manages: managers.reviewer,
         };
-        decisions::inspect_by(tx, network, reviewer, change.change(), now)?;
+        decisions::assess(tx, network, reviewer, change.change(), now)?;
         (None, None)
     } else {
         let parties = Confirmation {
@@ -667,7 +671,8 @@ pub fn decide_by(
             owner: false,
             ..managers
         };
-        let receipt = decisions::commit_by(tx, network, parties, managers, change.change(), now)?;
+        let receipt =
+            decisions::commit_inner(tx, network, parties, managers, change.change(), now, true)?;
         let revision = receipt.revision;
         (Some((change, receipt)), Some(revision))
     };
@@ -693,8 +698,10 @@ pub fn decide_by(
             outcome: input.outcome,
         },
     )?;
-    case.status = Status::Resolved;
-    cases::close(tx, network, &case)?;
+    if pending_all(tx, network, &case)?.is_empty() {
+        case.status = Status::Resolved;
+        cases::close(tx, network, &case)?;
+    }
     cases::save(tx, network, &case, Some(row.version), now)?;
     atoll_store::insights::record(
         tx,

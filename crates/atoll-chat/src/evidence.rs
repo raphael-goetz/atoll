@@ -389,25 +389,27 @@ impl History {
         now: Timestamp,
     ) -> Result<StreamPage, ApiError> {
         // Copy the shared bytes under the lock, decode after releasing it.
-        let (after, entries, gap) = {
+        let (after, entries, gap, through) = {
             let mut buffers = self.lock(network)?;
             buffers.public.expire(now);
             let latest = buffers.public.next - 1;
             let restarted = after > latest;
             let after = if restarted { 0 } else { after };
-            let gap = restarted
-                || match buffers.public.entries.keys().next() {
-                    Some(first) => *first > after.saturating_add(1),
-                    None => latest > after,
-                };
+            let mut through = latest;
             let entries: Vec<(u64, Entry)> = buffers
                 .public
                 .entries
                 .range(after.saturating_add(1)..)
-                .filter(|(_, entry)| entry.at <= now)
+                .take_while(|(seq, entry)| {
+                    if entry.at > now {
+                        through = **seq - 1;
+                        return false;
+                    }
+                    true
+                })
                 .map(|(seq, entry)| (*seq, entry.clone()))
                 .collect();
-            (after, entries, gap)
+            (after, entries, restarted, through)
         };
         let mut page = StreamPage {
             items: Vec::new(),
@@ -420,6 +422,7 @@ impl History {
             }
             // Every scanned entry advances the cursor, matching or not, so a
             // filtered reader never rescans the same window.
+            page.gap |= cursor != page.next.saturating_add(1);
             page.next = cursor;
             let evidence = entry.decode()?;
             let dispatch = evidence.dispatch;
@@ -437,6 +440,10 @@ impl History {
                 record: dispatch.record,
                 texts,
             });
+        }
+        if page.items.len() < limit && page.next < through {
+            page.gap = true;
+            page.next = through;
         }
         Ok(page)
     }

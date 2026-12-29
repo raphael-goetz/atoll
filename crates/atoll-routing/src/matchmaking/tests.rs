@@ -79,6 +79,18 @@ fn team_tie_does_not_skip_an_older_fixed_party() {
 }
 
 #[test]
+fn a_deferred_ticket_cannot_also_take_a_seat() {
+    let rules = rules();
+    let group = GroupId::generate();
+    let mut bad = entry(group, &rules, 1, 1);
+    let good = entry(group, &rules, 2, 2);
+    bad.players[0].id = good.players[0].id;
+    bad.players[0].facts.team = Some(0);
+    let entries = [bad, good, entry(group, &rules, 3, 2)];
+    assert_eq!(select(group, &rules, &entries), Err(Deferred::Invalid));
+}
+
+#[test]
 fn incompatible_parties_and_duplicate_tickets_never_split() {
     let rules = rules();
     let group = GroupId::generate();

@@ -70,7 +70,8 @@ service account, which is excluded and can never decide.
 
 An owner may take back a decision of their own
 ([Staff directory](cases.md#staff-directory)), but not while an appeal against
-it is pending. The appeal then needs another moderator.
+it is pending. To lift a contested sanction, another moderator must decide
+the appeal. A separate revocation is refused.
 
 A reduction or lift is an ordinary `sanction.reduce` or `sanction.revoke`
 decision in the same transaction. It appends to the sanction history and
@@ -78,7 +79,11 @@ the network journal, so every proxy applies it from its edge cache: a
 lifted mute lets the open session chat again without reconnecting and a
 lifted ban admits the player on their next join. An
 uphold leaves the sanction unchanged. The decision appends
-`appeal_decided` to the case and resolves it. The registry audits filing
+`appeal_decided` to the case. Only the last pending appeal closes the case.
+Anyone excluded by any pending appeal cannot claim the case or take it
+over. If an earlier version closed the case too soon, an independent
+moderator can claim it by ID while the records still exist.
+The registry audits filing
 and decision with hashed appeal references and the confirming reviewer;
 the in-game writer commits its audit row with the appeal.
 
@@ -92,6 +97,10 @@ is registered as the `appeals` source of the
 | --- | --- | --- |
 | Pending appeal | Until decision or appellant erasure | Closed by a decision or settled by erasure |
 | Decided appeal with statement and response | `audit` days from the decision | Deleted with its index entry |
+
+Routine cleanup keeps the sanction while the appeal is pending and
+through the retention period for its verdict. An upgrade cannot recover
+records already deleted by an earlier cleanup.
 
 Erasing an appellant settles any pending appeal and closes its case in the
 same transaction. This leaves enforcement unchanged. The appeal and index
