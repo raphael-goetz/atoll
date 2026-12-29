@@ -75,7 +75,9 @@ fn explanation(row: &GroupRow) -> (&'static str, String) {
 }
 
 fn refusal(impact: &Impact) -> Option<String> {
-    let first = impact.changes["blocked"].as_array()?.first()?;
+    let Some(first) = impact.changes["blocked"].as_array()?.first() else {
+        return (impact.changes["actions"] == json!([])).then(|| "No copies need starting.".into());
+    };
     Some(
         first
             .as_str()
@@ -91,7 +93,7 @@ fn only_starts(impact: &Impact) -> bool {
         && impact.affected_players.unwrap_or_default() == 0
         && impact.changes["actions"]
             .as_array()
-            .is_some_and(|all| all.iter().all(|step| step["action"] == "start"))
+            .is_some_and(|all| !all.is_empty() && all.iter().all(|step| step["action"] == "start"))
 }
 
 #[derive(Clone)]
@@ -227,6 +229,9 @@ mod tests {
         impact.approvals.push("ops.production".into());
         assert!(!only_starts(&impact));
         impact.approvals.clear();
+        impact.changes["actions"] = json!([]);
+        assert!(!only_starts(&impact));
+        assert_eq!(refusal(&impact).as_deref(), Some("No copies need starting."));
         impact.changes["actions"] = json!([{"action":"start"},{"action":"drain"}]);
         assert!(!only_starts(&impact));
         impact.changes["blocked"] = json!(["256 MiB of memory left"]);
