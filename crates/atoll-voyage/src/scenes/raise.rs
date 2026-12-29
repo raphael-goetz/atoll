@@ -47,14 +47,16 @@ impl Scene for Raise {
         if self.last.map(risen) != Some(count) {
             out.tell("risen", count.to_string());
         }
-        if !input.calm {
+        if input.calm {
+            self.sea = Sea::default();
+        } else {
             self.sea.step(input.dt);
             if let Some((x, y)) = input.pointer
                 && input.tap
             {
                 let (w, h) = self.dimensions;
                 let view = Layout::new(w, h, at);
-                if (view.horizon..view.cut).contains(&y) {
+                if view.open_water(x, y) {
                     self.sea.touch(x, y, 0.7);
                     out.sound(Sound::Plop);
                 }
@@ -94,6 +96,9 @@ impl Scene for Raise {
                 );
             }
         }
+        if !input.calm {
+            self.sea.rings(frame);
+        }
         for i in BACK_TO_FRONT {
             if i == 0 && (0.83..departure::TURN).contains(&at) {
                 departure::launch(frame, &view, at, t, &self.sea);
@@ -103,18 +108,17 @@ impl Scene for Raise {
                 continue;
             }
             island::paint(frame, item, t);
-            let area = Rect::new(
-                item.x - item.width() / 2,
-                item.top(),
-                item.width(),
-                item.water - item.top(),
-            );
-            self.sea.reflect(frame, area, sky::BLUE, t);
+            if item.grass() < item.water {
+                let area = Rect::new(
+                    item.left(),
+                    item.top(),
+                    item.width(),
+                    item.water - item.top(),
+                );
+                self.sea.reflect(frame, area, sky::BLUE, t);
+            }
             light::reflection(frame, item, view.cut, t);
             water::surface(frame, item, view.cut, t);
-        }
-        if !input.calm {
-            self.sea.rings(frame);
         }
         departure::connect(frame, &view, at, t);
         if at >= departure::TURN {
@@ -207,6 +211,46 @@ mod tests {
     }
 
     #[test]
+    fn taps_stay_on_the_surface_and_calm_mode_clears_the_waves() {
+        let mut scene = new();
+        let mut out = Out::default();
+        let (w, h) = (200, 150);
+        scene.resize(w, h, Side::Middle);
+        let layout = Layout::new(w, h, 1.);
+        let tower = layout.islands[1];
+        let mut input = Input {
+            at: 1.,
+            tap: true,
+            side: Side::Middle,
+            dt: 0.05,
+            ..Input::default()
+        };
+        for (y, wet) in [
+            (tower.grass(), false),
+            (layout.cut, false),
+            (tower.water + 1, true),
+        ] {
+            out.clear();
+            input.pointer = Some((tower.x, y));
+            scene.step(&input, &mut out);
+            assert_eq!(out.sounds.contains(&Sound::Plop), wet);
+        }
+        input.tap = false;
+        scene.step(&input, &mut out);
+        input.calm = true;
+        out.clear();
+        scene.step(&input, &mut out);
+        assert!(out.sounds.is_empty());
+        let mut still = Frame::new(w, h);
+        let mut after_tap = Frame::new(w, h);
+        new().draw(&mut still, &input);
+        scene.draw(&mut after_tap, &input);
+        for y in 0..h {
+            assert_eq!(still.row(y), after_tap.row(y));
+        }
+    }
+
+    #[test]
     fn framed_views_cover_every_pixel_and_scrub_back() {
         let mut scene = new();
         let mut out = Out::default();
@@ -215,10 +259,10 @@ mod tests {
             scene.resize(w, h, side);
             for calm in [false, true] {
                 let mut frame = Frame::new(w, h);
-                let mut first = None::<Frame>;
-                for at in [0., 0.5, 1., 0.5, 0.] {
+                let mut snapshots = [None::<Frame>, None, None];
+                for position in [0, 1, 2, 1, 0] {
                     let input = Input {
-                        at,
+                        at: position as f32 * 0.5,
                         time: 2.5,
                         side,
                         calm,
@@ -228,16 +272,18 @@ mod tests {
                     scene.step(&input, &mut out);
                     frame.clear(0);
                     scene.draw(&mut frame, &input);
+                    let previous = &mut snapshots[if calm { 0 } else { position }];
                     for y in 0..h {
                         assert!(!frame.row(y).contains(&0));
-                        if let Some(ref mut previous) = first
-                            && (calm || at == 0.)
-                        {
+                        if let Some(previous) = previous.as_mut() {
                             assert_eq!(frame.row(y), previous.row(y));
+                            for x in 0..w {
+                                assert_eq!(frame.light_at(x, y), previous.light_at(x, y));
+                            }
                         }
                     }
-                    if first.is_none() {
-                        first = Some(frame.clone());
+                    if previous.is_none() {
+                        *previous = Some(frame.clone());
                     }
                 }
             }
