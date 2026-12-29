@@ -116,13 +116,15 @@ impl Doors {
         ))
     }
 
-    /// The port for packs that `--friends` opens or has opened. None if
-    /// another host has the packs.
+    /// Studio shows the planned port while explaining how to open a local
+    /// installation. Once Java is public, only name a reachable listener.
     pub(super) fn pack_port(self, args: &ArgMatches) -> Option<u16> {
-        match self.packs {
-            Some(packs) => Some(packs.port()),
-            None => (!args.contains_id("pack-base-url")).then_some(PACKS),
+        if self.java.ip().is_loopback() {
+            return (!args.contains_id("pack-base-url")).then_some(PACKS);
         }
+        self.packs
+            .filter(|address| !address.ip().is_loopback())
+            .map(|address| address.port())
     }
 }
 
@@ -242,6 +244,40 @@ mod tests {
             doors(&["--friends", "--pack-base-url", base]),
             open("0.0.0.0:25565", None)
         );
+    }
+
+    #[test]
+    fn studio_only_suggests_a_future_pack_port_before_opening() {
+        let port = |line: &[&str]| {
+            let args = args(line);
+            Doors::from_args(&args).unwrap().pack_port(&args)
+        };
+        assert_eq!(port(&[]), Some(8081));
+        assert_eq!(port(&["--listen-public", "0.0.0.0:25570"]), None);
+        assert_eq!(port(&["--friends"]), Some(8081));
+        assert_eq!(
+            port(&["--friends", "--listen-packs", "0.0.0.0:8082"]),
+            Some(8082)
+        );
+        let base = "https://packs.example.org";
+        assert_eq!(port(&["--pack-base-url", base]), None);
+        assert_eq!(port(&["--friends", "--pack-base-url", base]), None);
+        assert_eq!(
+            port(&[
+                "--friends",
+                "--pack-base-url",
+                base,
+                "--listen-packs",
+                "127.0.0.1:8082"
+            ]),
+            None
+        );
+
+        // The host substitutes the system-selected port after binding.
+        let args = args(&["--friends", "--listen-packs", "0.0.0.0:0"]);
+        let mut bound = Doors::from_args(&args).unwrap();
+        bound.packs = Some("0.0.0.0:31000".parse().unwrap());
+        assert_eq!(bound.pack_port(&args), Some(31000));
     }
 
     #[test]
