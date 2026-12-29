@@ -24,11 +24,10 @@ pub fn write_wav(name: &str, path: &Path) -> io::Result<()> {
         .into_iter()
         .find(|cue| format!("{cue:?}").eq_ignore_ascii_case(name));
     if let Some(kind) = effect {
-        let mut cue = Cue::new(kind, 551_391, 0.075, 0.0);
-        let mut dc = 0.0;
+        let mut cue = Cue::action(kind, 551_391, 0.0, 0);
+        let mut channel = super::space::Channel::default();
         return write(path, cue.length(), || {
-            let v = cue.sample() - dc;
-            dc += v * 0.0026;
+            let v = channel.output(cue.sample(), 0.0);
             [v * smooth(cue.remaining() as f32 / 220.0); 2]
         });
     }

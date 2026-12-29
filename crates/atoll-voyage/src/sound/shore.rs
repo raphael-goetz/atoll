@@ -61,6 +61,9 @@ impl Shore {
         if night > 0.0 {
             let group = smooth(sine(time * 0.71) * 2.3) * smooth(sine(time * 0.13) * 3.0);
             let chirr = smooth(sine(time * 8.29) * 1.5);
+            if group == 0.0 {
+                self.cricket = 0.0;
+            }
             let p = step(&mut self.cricket, (3375.0 + 26.0 * chirr) / HZ);
             let crickets = 0.006 * night * group * chirr * sine(p);
             left += crickets;
@@ -68,6 +71,9 @@ impl Shore {
         }
         if shop > 0.0 {
             let strain = smooth((sine(time * 0.19) - 0.74) * 4.0);
+            if strain == 0.0 {
+                self.plank = 0.0;
+            }
             let p = step(
                 &mut self.plank,
                 (163.0 + 74.0 * strain + 4.0 * sine(time * 11.13)) / HZ,

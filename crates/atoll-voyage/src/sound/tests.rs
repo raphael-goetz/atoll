@@ -11,7 +11,10 @@ fn no_sustained_minor_seconds_even_when_layers_overlap() {
         let tick = (now % 48) as u8;
         held.retain(|&(_, _, end)| end > now);
         score::play(bar, tick, |part, pitch, length, _, _| {
-            if matches!(part, Part::Kick | Part::Rim | Part::Brush | Part::Whale) {
+            if matches!(
+                part,
+                Part::Kick | Part::Rim | Part::Brush | Part::Whale | Part::WhaleReply
+            ) {
                 return;
             }
             let end = now + usize::from(length);
@@ -31,7 +34,10 @@ fn no_sustained_minor_seconds_even_when_layers_overlap() {
 fn silence_stays_silent_and_master_has_headroom() {
     let mut space = Space::new();
     for frame in 0..RATE {
-        assert_eq!(space.process([0.0; 2], frame as f32 / HZ, 0.0), [0.0; 2]);
+        assert_eq!(
+            space.process([0.0; 2], [0.0; 2], frame as f32 / HZ, 0.0),
+            [0.0; 2]
+        );
     }
     for i in -10_000..=10_000 {
         assert!(space::limit(i as f32 / 100.0).abs() <= 0.9);
@@ -100,7 +106,7 @@ fn every_cue_has_short_distinct_variants_and_soft_edges() {
     for kind in wav::CUES {
         let mut last = Vec::new();
         for seed in 971_331..971_335 {
-            let mut cue = Cue::new(kind, seed, 0.075, 0.0);
+            let mut cue = Cue::action(kind, seed, 0.0, 0);
             let audio: Vec<_> = (0..cue.length()).map(|_| cue.sample()).collect();
             assert!(cue.done());
             assert!(audio.len() < RATE as usize * 4 / 5, "{kind:?}");
@@ -111,5 +117,103 @@ fn every_cue_has_short_distinct_variants_and_soft_edges() {
             assert_ne!(audio, last, "{kind:?}");
             last = audio;
         }
+    }
+}
+
+#[test]
+fn bursts_are_bounded_and_action_variants_do_not_repeat() {
+    let mut player = Player::new("workshop");
+    for _ in 0..50 {
+        player.play(Sound::Bell);
+    }
+    assert_eq!(player.cues.len(), 1);
+    let mut previous = player.seed;
+    for _ in 0..15 {
+        for _ in 0..RATE / 40 {
+            player.sample();
+        }
+        let count = player.cues.len();
+        player.play(Sound::Bell);
+        assert!(player.cues.len() <= 8);
+        if count < 8 {
+            assert_ne!(player.seed % 4, previous % 4);
+        }
+        previous = player.seed;
+    }
+}
+
+#[test]
+fn interactive_notes_follow_the_bar_across_all_inversions() {
+    for bar in 0..40 {
+        let mut keys = Vec::new();
+        for tick in 0..48 {
+            score::play(bar, tick, |part, pitch, _, _, _| {
+                if matches!(part, Part::Flute | Part::Reed | Part::Strings) {
+                    keys.push(pitch);
+                }
+            });
+        }
+        let mut previous = 0;
+        for inversion in 0..4 {
+            let pitches = score::ornament(bar, inversion);
+            assert!(pitches.is_sorted() && pitches[0] > previous);
+            assert_eq!(pitches[3] - pitches[0], 12);
+            previous = pitches[0];
+            for key in pitches {
+                for &line in &keys {
+                    assert!(
+                        !matches!(key.abs_diff(line) % 12, 1 | 11),
+                        "bar {bar}: {key} against {line}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn action_sounds_leave_no_echo_after_eight_tenths() {
+    let mut music = Player::new("title");
+    let mut busy = Player::new("title");
+    for group in wav::CUES.chunks(8) {
+        for &kind in group {
+            busy.play(kind);
+        }
+        assert_eq!(busy.cues.len(), group.len());
+        for _ in 0..RATE * 4 / 5 {
+            music.sample();
+            let stereo = busy.sample();
+            assert!(stereo.iter().all(|v| v.abs() <= 0.9));
+        }
+        assert!(busy.cues.is_empty());
+        for _ in 0..512 {
+            for (a, b) in music.sample().into_iter().zip(busy.sample()) {
+                assert!((a - b).abs() < 0.000_01);
+            }
+        }
+    }
+}
+
+#[test]
+fn browser_slices_match_continuous_pcm_while_scrolling() {
+    let mut continuous = Player::new("title");
+    let mut sliced = Player::new("title");
+    let capacity = sliced.voices.capacity();
+    // Offset every scene request slightly from the beat and put a partial
+    // slice at every boundary. Neither should perturb the sample clock.
+    let frames = BAR as usize / 4 + 19;
+    let [mut left, mut right, mut a, mut b] = [(); 4].map(|_| vec![0.0; frames]);
+    for name in SCENES {
+        for player in [&mut continuous, &mut sliced] {
+            player.scene(name);
+            player.play(Sound::Chime);
+        }
+        continuous.render(&mut left, &mut right);
+        for (l, r) in a.chunks_mut(147).zip(b.chunks_mut(147)) {
+            sliced.render(l, r);
+        }
+        assert!(left == a && right == b, "slice boundary in {name}");
+        assert_eq!(sliced.voices.capacity(), capacity);
     }
 }

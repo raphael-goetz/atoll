@@ -12,6 +12,7 @@ pub(super) enum Part {
     BoxBell,
     Flute,
     Whale,
+    WhaleReply,
     Reed,
     Waltz,
     Kick,
@@ -92,8 +93,18 @@ pub(super) struct Voice {
     filter: f32,
 }
 
+// Twelve equal-tempered notes at MIDI octave -1. Scaling by powers of
+// two is exact and avoids shipping an exponential function in the synth.
+pub(super) fn frequency(pitch: u8) -> f32 {
+    const OCTAVE: [f32; 12] = [
+        8.175_799, 8.661_957, 9.177_024, 9.722_719, 10.300_861, 10.913_383, 11.562_326, 12.249_857,
+        12.978_272, 13.75, 14.567_618, 15.433_853,
+    ];
+    OCTAVE[usize::from(pitch % 12)] * (1_u32 << (pitch / 12)) as f32
+}
+
 impl Voice {
-    pub(super) fn new(part: Part, pitch: u8, ticks: u8, weight: f32, pan: f32) -> Self {
+    pub(super) fn new(part: Part, pitch: u8, ticks: u8, weight: f32, pan: f32, frame: u32) -> Self {
         use Part::*;
         // Level, attack in seconds, release in seconds, exponential decay rate.
         let (level, attack, release, decay): (f32, f32, f32, f32) = match part {
@@ -104,14 +115,14 @@ impl Voice {
             Pipe => (0.061, 0.013, 0.049, 0.85),
             BoxBell => (0.078, 0.003, 0.14, 3.55),
             Flute => (0.076, 0.06, 0.087, 0.28),
-            Whale => (0.092, 0.97, 1.4, 0.08),
+            Whale | WhaleReply => (0.092, 0.97, 1.4, 0.08),
             Reed => (0.061, 0.04, 0.066, 0.55),
             Waltz => (0.085, 0.02, 0.074, 1.6),
             Kick => (0.14, 0.003, 0.07, 15.0),
             Rim => (0.097, 0.0015, 0.05, 24.0),
             Brush => (0.05, 0.006, 0.05, 21.0),
         };
-        let hz = 440.0 * ((f32::from(pitch) - 69.0) / 12.0).exp2();
+        let loss = decay / HZ;
         Self {
             part,
             pan,
@@ -120,11 +131,14 @@ impl Voice {
             attack: (attack * HZ).recip(),
             release: (release * HZ).recip(),
             amplitude: weight * level,
-            decay: (-decay / HZ).exp(),
+            // exp(-loss) through second order. Even the rim loses less
+            // than 0.00055 per sample, so the omitted terms are below 3e-11.
+            decay: 1.0 - loss * (1.0 - 0.5 * loss),
             phase: 0.0,
             second: 0.0,
-            delta: hz / HZ,
-            seed: 793_481 + u32::from(pitch) * 7231 + u32::from(ticks),
+            delta: frequency(pitch) / HZ,
+            // Different grains on repeated strokes, identical on replay.
+            seed: 793_481 + u32::from(pitch) * 7231 + frame,
             filter: 0.0,
         }
     }
@@ -144,11 +158,18 @@ impl Voice {
                 d *= 1.0 + 0.0035 * sine(t * 5.2) * smooth(t * 3.0)
                     - 0.012 * (1.0 - smooth(t * 17.0))
             }
-            Whale => {
-                d *= 0.75 + 0.26 * smooth(t * 0.6) - 0.15 * smooth((t - 2.3) * 0.55)
-                    + 0.007 * sine(t * 2.3)
+            Whale | WhaleReply => {
+                // A low call across the hull, then a smaller, falling answer.
+                let glide = if self.part == Whale {
+                    0.75 + 0.26 * smooth(t * 0.6) - 0.15 * smooth((t - 2.3) * 0.55)
+                } else {
+                    1.03 - 0.28 * smooth(t * 0.38) + 0.09 * smooth((t - 2.7) * 0.85)
+                };
+                d *= glide + 0.007 * sine(t * 2.3);
             }
             Kick => d *= 0.82 + 1.45 * (1.0 - smooth(t * 15.0)),
+            // The string is briefly sharp just as it slips off the finger.
+            Strings => d *= 1.0 + 0.005 * (1.0 - smooth(t * 19.0)),
             _ => {}
         }
         let p = step(&mut self.phase, d);
@@ -157,8 +178,9 @@ impl Voice {
             Bass => 0.8 * sine(p) + 0.2 * sine(2.0 * p),
             Strings => {
                 let pick = (1.0 - smooth(t * 6.0)) * 0.12;
+                let octave = 0.11 + 0.19 * (1.0 - smooth(t * 2.7));
                 0.79 * sine(p)
-                    + 0.24 * sine(p * 2.0)
+                    + octave * sine(p * 2.0)
                     + pick
                         * (sine(step(&mut self.second, 3.004 * d)) + 0.12 * noise(&mut self.seed))
             }
@@ -178,7 +200,7 @@ impl Voice {
                 self.filter += 0.21 * (noise(&mut self.seed) - self.filter);
                 0.84 * sine(p) + 0.12 * sine(2.0 * p) + 0.043 * self.filter
             }
-            Whale => sine(p + 0.052 * sine(2.0 * p)),
+            Whale | WhaleReply => sine(p + 0.052 * sine(2.0 * p)) + 0.14 * sine(2.0 * p),
             Reed => {
                 let reeds = 0.46 * pulse(p, d, 0.43)
                     + 0.31 * pulse(step(&mut self.second, d * 1.005), d, 0.49)
@@ -202,5 +224,29 @@ impl Voice {
         self.age += 1;
         self.amplitude *= self.decay;
         value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pitch_table_and_band_limited_edges() {
+        for key in 36..=96 {
+            let ideal = 440.0 * ((f32::from(key) - 69.0) / 12.0).exp2();
+            assert!((frequency(key) / ideal - 1.0).abs() < 0.000_001);
+        }
+        let d = 1.0 / 128.0;
+        for width in [0.32, 0.43, 0.49] {
+            let mut dc = 0.0;
+            for step in 0..128 {
+                dc += pulse(step as f32 * d, d, width);
+            }
+            assert!(dc.abs() < 0.000_1);
+            assert!((pulse(width, d, width) - (1.0 - 2.0 * width)).abs() < 0.000_01);
+        }
+        assert!(triangle(0.5, d) < 1.0);
+        assert_eq!(triangle(0.0, d), -triangle(0.5, d));
     }
 }

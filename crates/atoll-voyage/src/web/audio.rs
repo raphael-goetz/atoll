@@ -38,8 +38,11 @@ impl Audio {
     }
 
     pub(super) fn set_visible(&mut self, visible: bool) {
-        self.hidden = !visible;
-        self.update();
+        let hidden = !visible;
+        if self.hidden != hidden {
+            self.hidden = hidden;
+            self.update();
+        }
     }
 
     fn update(&mut self) {
@@ -140,7 +143,13 @@ impl Stream {
         }
         let now = self.context.current_time();
         let gain = self.master.gain();
-        let level = gain.value();
+        // A suspended context can still report the last automated value.
+        // Resume from silence, but keep rapid mid-ramp toggles continuous.
+        let level = if self.request.is_none() {
+            0.0
+        } else {
+            gain.value()
+        };
         gain.cancel_scheduled_values(now)?;
         gain.set_value_at_time(level, now)?;
         if on {
@@ -183,14 +192,23 @@ impl Stream {
             self.filled += SLICE;
             if self.filled == FRAMES {
                 self.filled = 0;
+                let clock = self.context.current_time();
+                if self.next <= clock {
+                    // Following an underrun the first sample may be in the
+                    // middle of a note. Ease back in over one short slice.
+                    self.next = clock + 0.012;
+                    for i in 0..SLICE {
+                        let gain = i as f32 / SLICE as f32;
+                        self.left[i] *= gain;
+                        self.right[i] *= gain;
+                    }
+                }
                 let buffer = self.context.create_buffer(2, FRAMES as u32, RATE as f32)?;
                 buffer.copy_to_channel(&self.left, 0)?;
                 buffer.copy_to_channel(&self.right, 1)?;
                 let source = self.context.create_buffer_source()?;
                 source.set_buffer(Some(&buffer));
                 source.connect_with_audio_node(&self.master)?;
-                // Recover from a long frame without speeding up the music.
-                self.next = self.next.max(self.context.current_time() + 0.006);
                 source.start_with_when(self.next)?;
                 self.next += FRAMES as f64 / f64::from(RATE);
             }

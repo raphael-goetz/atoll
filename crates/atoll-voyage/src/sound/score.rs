@@ -84,6 +84,16 @@ fn phrase(bar: usize) -> &'static Bar {
     &line[bar % 8]
 }
 
+// Interactive strikes climb the upper voices of the chord currently
+// sounding. Changing the starting inversion gives four distinct responses.
+pub(super) fn ornament(bar: usize, inversion: usize) -> [u8; 4] {
+    let chord = phrase(bar).0;
+    std::array::from_fn(|i| {
+        let step = i + inversion;
+        chord[1 + step % 3] + 12 * (1 + step / 3) as u8
+    })
+}
+
 // Two measures of 3/4 in the time of one common-time bar. Keep the notes
 // of the air in order, but give the bellows time to breathe on beat three.
 fn waltz(notes: usize) -> &'static [(u8, u8)] {
@@ -104,8 +114,16 @@ pub(super) fn play(bar: usize, tick: u8, mut note: impl FnMut(Part, u8, u8, f32,
     let home = bar % 8 == 7;
     let swell = if home { 0.85 } else { 1.0 };
     if tick == 0 {
+        // Tie shared upper voices across each pair of bars. On a common
+        // tone the strings change underneath one continuous pad oscillator.
+        let first = bar.is_multiple_of(2);
+        let neighbour = phrase(if first { bar + 1 } else { bar - 1 });
         for (pitch, pan) in [(low, -0.5), (middle, 0.3), (high, 0.55)] {
-            note(Pad, pitch, 52, swell, pan);
+            if !neighbour.0[1..].contains(&pitch) {
+                note(Pad, pitch, 52, swell, pan);
+            } else if first {
+                note(Pad, pitch, 100, swell, pan);
+            }
         }
         // Avoid doubling a sustained unison, especially in the inversions.
         if [low, middle, high].contains(&(root + 12)) {
@@ -114,18 +132,29 @@ pub(super) fn play(bar: usize, tick: u8, mut note: impl FnMut(Part, u8, u8, f32,
             note(Pad, root + 12, 51, 0.92, -0.15);
         }
         note(Bass, root, if home { 39 } else { 24 }, 1.0, 0.0);
-        if bar.is_multiple_of(4) {
-            note(Whale, root + 12, 92, 1.0, -0.4);
+        match bar % 4 {
+            0 => note(Whale, root + 12, 92, 1.0, -0.4),
+            2 => note(WhaleReply, root + 24, 76, 0.57, 0.48),
+            _ => {}
         }
     }
     if tick == 30 && !home {
         note(Bass, root + 12, 12, 0.58, 0.0);
     }
 
-    // Fingerpicking alternates thumbs. Leave room at cadences for the bell.
+    // At dusk the upper strings sketch the bird's rising fourth, just as
+    // the master comes up. Answer from the other side four bars later.
     let turn = if bar % 3 == 1 { high } else { middle };
     match tick {
         0 => note(Strings, root + 12, 31, 1.0, -0.25),
+        6 if bar == 0 => note(Strings, A4, 17, 0.79, -0.31),
+        12 if bar == 0 => note(Strings, D5, 23, 0.84, 0.26),
+        23 if bar == 0 => note(Strings, FS4, 20, 0.63, -0.18),
+        30 if bar == 0 => note(Strings, FS5, 17, 0.47, 0.54),
+        _ if bar == 0 => {}
+        9 if bar == 4 => note(Strings, A4, 17, 0.72, 0.38),
+        15 if bar == 4 => note(Strings, D5, 20, 0.68, -0.34),
+        18 if bar == 4 => {}
         9 => note(Strings, turn, 22, 0.77, 0.25),
         18 if !home => note(Strings, low + 12, 23, 0.66, -0.4),
         27 if bar.is_multiple_of(2) => note(Strings, high, 20, 0.74, 0.45),
@@ -135,6 +164,8 @@ pub(super) fn play(bar: usize, tick: u8, mut note: impl FnMut(Part, u8, u8, f32,
     }
     match tick {
         6 if bar.is_multiple_of(2) => note(Glass, high + 12, 42, 0.88, 0.5),
+        31 if bar.is_multiple_of(4) => note(Glass, low + 12, 17, 0.58, -0.39),
+        15 if bar % 4 == 1 => note(Glass, high + 12, 27, 0.55, 0.12),
         24 if bar % 2 == 1 => note(Glass, middle + 12, 24, 0.74, -0.45),
         36 if home => note(Glass, low + 12, 12, 0.62, 0.25),
         _ => {}
@@ -170,9 +201,13 @@ pub(super) fn play(bar: usize, tick: u8, mut note: impl FnMut(Part, u8, u8, f32,
     }
     match tick {
         0 | 27 => note(Kick, D2, 6, if tick == 0 { 1.0 } else { 0.7 }, 0.0),
-        12 | 36 if !home => note(Rim, D4, 4, 0.8, -0.25),
+        12 if !home => note(Rim, D4, 4, 0.69, -0.25),
+        36 if !home => note(Rim, D4, 4, 0.8, -0.25),
         6 | 30 if !home => note(Brush, D4, 3, 0.69, 0.48),
-        18 | 42 if !home => note(Brush, D4, 3, 0.45, 0.33),
+        // Lay back on the second and fourth upbeats. A short pickup
+        // leads into the answer, then the brushes rest at the cadence.
+        19 | 43 if !home => note(Brush, D4, 3, 0.45, 0.33),
+        46 if bar % 4 == 2 => note(Brush, D4, 2, 0.32, 0.12),
         _ => {}
     }
 }

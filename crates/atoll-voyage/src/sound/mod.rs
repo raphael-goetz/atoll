@@ -23,22 +23,22 @@ const HZ: f32 = RATE as f32;
 const BAR: u32 = RATE * 5 / 2;
 const TOTAL: u32 = BAR * 40;
 
-type Mix = [f32; 16];
+type Mix = [f32; 17];
 
 // One fader per instrument family, then surf, wind, insects, wood, depth
-// and distant voices. The order of the rows is the page's SCENES order.
+// distant voices and gulls. The order of the rows is the page's SCENES order.
 #[rustfmt::skip]
-const MIX: [Mix; 9] = [
-    // pad   pick bass glass pipe box flute whale reed kit    sea wind chirr wood deep crowd
-    [1.12, 1.00, 0.0, 0.00, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,  1.2, 0.6, 0.0, 0.0, 0.0, 0.0],
-    [0.94, 0.84, 0.8, 0.78, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,  1.4, 0.8, 0.0, 0.0, 0.0, 0.0],
-    [0.74, 0.37, 0.8, 0.00, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,  0.5, 0.5, 1.0, 0.0, 0.0, 1.0],
-    [0.96, 0.48, 0.3, 0.00, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0,  0.1, 0.1, 0.2, 1.0, 0.0, 0.0],
-    [1.05, 0.28, 0.0, 1.12, 0.0, 0.3, 0.0, 0.0, 0.0, 0.0,  0.5, 1.0, 0.5, 0.0, 0.0, 0.0],
-    [0.95, 0.00, 0.0, 0.00, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,  0.4, 1.1, 0.0, 0.0, 0.0, 0.0],
-    [0.91, 0.30, 0.5, 0.37, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-    [0.79, 0.00, 0.0, 0.00, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,  0.5, 0.8, 0.0, 0.0, 0.0, 0.0],
-    [0.83, 0.68, 0.7, 0.48, 0.2, 0.2, 1.0, 0.0, 0.0, 0.5,  1.0, 0.5, 0.0, 0.0, 0.0, 0.0],
+const MIX: [Mix; SCENES.len()] = [
+    // pad   pick bass glass pipe box flute whale reed kit    sea wind chirr wood deep crowd gulls
+    [1.12, 1.00, 0.0, 0.00, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,  1.2, 0.6, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.94, 0.84, 0.8, 0.78, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,  1.4, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.74, 0.37, 0.8, 0.00, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,  0.5, 0.5, 1.0, 0.0, 0.0, 1.0, 0.0],
+    [0.96, 0.48, 0.3, 0.00, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0,  0.1, 0.1, 0.2, 1.0, 0.0, 0.0, 0.0],
+    [1.06, 0.28, 0.0, 1.27, 0.0, 0.3, 0.0, 0.0, 0.0, 0.0,  0.5, 1.0, 0.5, 0.0, 0.0, 0.0, 0.0],
+    [0.95, 0.00, 0.0, 0.00, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,  0.4, 1.1, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.91, 0.30, 0.5, 0.37, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    [0.79, 0.00, 0.0, 0.00, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,  0.5, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.83, 0.68, 0.7, 0.48, 0.2, 0.2, 1.0, 0.0, 0.0, 0.5,  1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0],
 ];
 
 fn channel(part: Part) -> usize {
@@ -51,7 +51,7 @@ fn channel(part: Part) -> usize {
         Pipe => 4,
         BoxBell => 5,
         Flute => 6,
-        Whale => 7,
+        Whale | WhaleReply => 7,
         Reed | Waltz => 8,
         Kick | Rim | Brush => 9,
     }
@@ -137,14 +137,27 @@ impl Player {
 
     /// Play a quiet variant of a scene effect. Bound the work on input bursts.
     pub fn play(&mut self, sound: Sound) {
+        if self.cues.len() >= 8 || self.cues.iter().any(|cue| cue.just_started(sound)) {
+            return;
+        }
+        let previous = self.seed;
         let pan = noise(&mut self.seed) * 0.38;
-        self.cue(sound, 0.075, pan);
+        // The two low bits choose the pitched variant. Two successive
+        // strikes should never play exactly the same interval.
+        if self.seed % 4 == previous % 4 {
+            self.seed ^= 2;
+        }
+        // A strike just before a change will ring mostly over the new chord.
+        let bar = ((self.frame + RATE / 5) % TOTAL / BAR) as usize;
+        self.cues.push(Cue::action(sound, self.seed, pan, bar));
     }
 
-    fn cue(&mut self, sound: Sound, level: f32, pan: f32) {
+    fn distant(&mut self, sound: Sound, level: f32, pan: f32) {
         if level > 0.0 && self.cues.len() < 8 {
-            noise(&mut self.seed);
-            self.cues.push(Cue::new(sound, self.seed, level, pan));
+            // Wildlife belongs to the score. A click mustn't alter the next
+            // call, or the sound still ringing at the splice of a preview.
+            self.cues
+                .push(Cue::distant(sound, 19_341 + self.frame, level, pan));
         }
     }
 
@@ -159,20 +172,32 @@ impl Player {
         }
         score::play(bar, tick, |part, pitch, length, weight, pan| {
             let i = channel(part);
-            if self.faders.current[i] > 0.0 || MIX[self.faders.scene][i] > 0.0 {
+            // Let the last call trail off when surfacing instead of
+            // starting another long slide under the first waltz measure.
+            if MIX[self.faders.scene][i] > 0.0
+                || (self.faders.current[i] > 0.0 && !matches!(part, Part::Whale | Part::WhaleReply))
+            {
                 self.voices
-                    .push(Voice::new(part, pitch, length, weight, pan));
+                    .push(Voice::new(part, pitch, length, weight, pan, self.frame));
             }
         });
 
-        let mix = self.faders.current;
-        match (bar % 4, tick) {
-            (1, 17) | (3, 32) => self.cue(Sound::Cheer, 0.022 * mix[15], -0.5),
-            (1, 20) | (3, 34) => self.cue(Sound::Cheer, 0.017 * mix[15], 0.63),
-            (0, 35) | (2, 7) | (2, 13) | (3, 41) => self.cue(Sound::Bubble, 0.046 * mix[14], 0.45),
-            (1, 6) | (1, 26) | (3, 11) if self.faders.scene == 8 => {
-                self.cue(Sound::Bird, 0.022 * mix[6], -0.6)
+        let [.., depth, crowd, gulls] = self.faders.current;
+        // The accents recur every four bars, but the shore takes seven
+        // bars to go through its offsets. Calls stay off the drum grid.
+        let call = tick.saturating_sub((bar * 5 % 7) as u8);
+        match (bar % 4, call) {
+            (1, 17) | (3, 32) => self.distant(Sound::Cheer, 0.022 * crowd, -0.5),
+            (1, 20) | (3, 34) => self.distant(Sound::Cheer, 0.017 * crowd, 0.63),
+            (0, 35) | (2, 7) | (2, 13) | (3, 41) => {
+                let pan = if call == 13 || call == 35 { -0.5 } else { 0.45 };
+                self.distant(Sound::Bubble, 0.046 * depth, pan);
             }
+            (1, 6) | (1, 26) | (3, 11) => self.distant(
+                Sound::Bird,
+                0.022 * gulls,
+                if call == 26 { 0.3 } else { -0.6 },
+            ),
             _ => {}
         }
         self.tick = (tick + 1) % 48;
@@ -188,19 +213,31 @@ impl Player {
         let mut stereo = self
             .shore
             .sample(time, [mix[10], mix[11], mix[12], mix[13], mix[14]]);
-        let mut add = |value: f32, pan: f32| {
-            stereo[0] += value * (1.0 - pan * 0.64);
-            stereo[1] += value * (1.0 + pan * 0.64);
+        let add = |out: &mut [f32; 2], value: f32, pan: f32| {
+            out[0] += value * (1.0 - pan * 0.64);
+            out[1] += value * (1.0 + pan * 0.64);
         };
         self.voices.retain_mut(|voice| {
-            add(voice.sample() * mix[channel(voice.part)], voice.pan);
+            add(
+                &mut stereo,
+                voice.sample() * mix[channel(voice.part)],
+                voice.pan,
+            );
             !voice.done()
         });
+        // Only the scenery should echo. A rapid line of painted pixels
+        // mustn't leave a trail in the delay network.
+        let mut actions = [0.0; 2];
         self.cues.retain_mut(|cue| {
-            add(cue.sample(), cue.pan);
+            let out = if cue.distant {
+                &mut stereo
+            } else {
+                &mut actions
+            };
+            add(out, cue.sample(), cue.pan);
             !cue.done()
         });
-        let value = self.space.process(stereo, time, mix[14]);
+        let value = self.space.process(stereo, actions, time, mix[14]);
         self.faders.advance();
         // Keep all ringing notes and delays alive. Hold one sample at the
         // downbeat so a finite capture also joins at exactly equal values.
