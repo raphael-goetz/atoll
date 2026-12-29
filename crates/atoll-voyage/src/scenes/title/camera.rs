@@ -28,12 +28,13 @@ pub(crate) fn mix(a: i32, b: i32, p: f32) -> i32 {
 impl View {
     pub(super) fn from_input(w: i32, h: i32, input: &Input, dawn: bool, drift: Point) -> Self {
         let t = if input.calm { 0.0 } else { input.time };
-        let open = if input.calm || dawn {
+        let framed = input.side == crate::Side::Middle;
+        let open = if input.calm || dawn || framed {
             1.0
         } else {
             span(t, 0.0, 3.5)
         };
-        let push = if input.calm || dawn {
+        let push = if input.calm || dawn || framed {
             0.0
         } else {
             smooth(span(input.at, 0.02, 0.95))

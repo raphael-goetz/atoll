@@ -91,7 +91,7 @@ impl Scene for Harbour {
                 out.sound(Sound::Splash);
             }
         }
-        if !self.dawn {
+        if !self.dawn && input.side != Side::Middle {
             for (time, sound) in [
                 (0.23, Sound::Splash),
                 (1.2, Sound::Lamp),
@@ -110,7 +110,11 @@ impl Scene for Harbour {
         // The channel catches the sun, not the entire bright face of each cloud.
         // Lay its facets on an empty surface, then add the narrow paths of light.
         f.clear(0);
-        let water = surf::level(&v, input.at);
+        let water = if input.side == Side::Middle {
+            v.h + 30
+        } else {
+            surf::level(&v, input.at)
+        };
         if !v.dawn && !input.calm && water <= -18 {
             surf::draw(f, &v, water);
             return;
