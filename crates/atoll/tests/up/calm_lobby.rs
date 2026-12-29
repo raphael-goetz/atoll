@@ -69,11 +69,14 @@ impl Visitor {
     }
 
     /// Nothing since the last check moved this player, sent them to another
-    /// server, asked them for a pack or, unless it had to, closed their menu.
-    fn undisturbed(&mut self, menu_changed: bool) -> Result<()> {
+    /// server or asked them for a pack. Their menu closed if it had to, and
+    /// only then.
+    fn undisturbed(&mut self, menu_closes: bool) -> Result<()> {
         let mut noticed = std::mem::take(&mut *self.noticed.lock().unwrap());
-        if menu_changed {
+        if menu_closes {
+            let all = noticed.len();
             noticed.retain(|event| !matches!(event, BotEvent::Window(_)));
+            ensure!(noticed.len() < all, "the menu stayed open");
         }
         ensure!(noticed.is_empty(), "somebody noticed: {noticed:?}");
         ensure!(self.bot.position() == self.place);
@@ -154,6 +157,16 @@ async fn move_in(lobby: &Lobby, map: &Value, release: &Value) -> Result<Value> {
                 && group["rollout"]["status"] == "completed"
         })
         .await
+}
+
+/// The build of the Java pack for this release. Another one closes every menu.
+async fn pack(staff: &Client, release: &str) -> Result<Value> {
+    let packs = staff
+        .read::<Vec<Value>>("pack.list", &json!({}))
+        .await?
+        .output;
+    let pack = packs.iter().find(|pack| pack["release"] == release);
+    Ok(pack.context("no pack for this release")?["manifest"].clone())
 }
 
 /// Test, publish and launch the game the way its author does. Return the
@@ -237,6 +250,7 @@ async fn nobody_in_the_lobby_is_moved_when_a_game_or_a_menu_changes() -> Result<
         ])
         .await?;
         let home = ready.serving_release(staff, &release).await?;
+        let build = pack(staff, &release).await?;
         let stays = async |release: &str| -> Result<()> {
             let now = ready.serving_release(staff, release).await?;
             for field in ["id", "generation"] {
@@ -265,11 +279,14 @@ async fn nobody_in_the_lobby_is_moved_when_a_game_or_a_menu_changes() -> Result<
         ann.plays("[Hill]  nobody yet").await?;
         open(&mut ann, "Play Hill").await?;
 
-        // A rule of the open game, and its name to see the release by.
+        // A rule of the open game, and its name to see the release by. Without
+        // a value, the template asks for 3 points.
         let rule = json!({"template": "capture", "key": "hill", "name": "Big Hill",
-            "values": {"teams": {"red": 1, "blue": 1}, "numbers": {"target": 3}}});
+            "values": {"teams": {"red": 1, "blue": 1}, "numbers": {"target": 4}}});
         change(staff, "game.scaffold", rule).await?;
-        stays(&launch(lobby, "hill").await?).await?;
+        let release = launch(lobby, "hill").await?;
+        stays(&release).await?;
+        ensure!(pack(staff, &release).await? == build, "another pack for a rule");
         for visitor in [&mut ann, &mut ben] {
             visitor.plays("[Big Hill]").await?;
             visitor.undisturbed(false)?;
@@ -279,12 +296,17 @@ async fn nobody_in_the_lobby_is_moved_when_a_game_or_a_menu_changes() -> Result<
         let game = json!({"template": "capture", "key": "race", "name": "Race",
             "values": {"teams": {"red": 1, "blue": 1}}});
         change(staff, "game.scaffold", game).await?;
-        stays(&launch(lobby, "race").await?).await?;
+        let release = launch(lobby, "race").await?;
+        stays(&release).await?;
         for visitor in [&mut ann, &mut ben] {
             visitor.plays("[Race]").await?;
-            // Ann's menu has been open since before the first change.
-            visitor.undisturbed(false)?;
         }
+        // Ann's menu stayed open through the first change. This game brings
+        // its own items, so the Java pack has a new build. That closes menus.
+        ensure!(pack(staff, &release).await? != build, "the same pack");
+        ann.undisturbed(true)?;
+        ben.undisturbed(false)?;
+        open(&mut ann, "Play Hill").await?;
 
         // The words in the menu that Ann looks at.
         let input = json!({"environment": "dev", "name": "Words"});
