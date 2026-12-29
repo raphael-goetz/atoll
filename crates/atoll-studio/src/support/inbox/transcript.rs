@@ -1,12 +1,10 @@
 //! A private thread has only two kinds of authors. The player's name opens
 //! the same panel as the inbox list. Staff senders and deliveries are text.
-use std::collections::BTreeMap;
-
 use atoll_types::{Timestamp, players::PlayerRef};
 use atoll_ui::{Avatar, AvatarSize, Button, ButtonVariant, ControlSize, Glyph};
 use dioxus::prelude::*;
 
-use super::{Account, Author, Line, PlayerName, Reached, accounts, focus, time};
+use super::{Account, Author, Line, Messages, PlayerName, Reached, accounts, focus, time};
 use crate::staff::history::{day, label};
 
 const LOG: &str = "support-log";
@@ -81,7 +79,7 @@ pub(super) fn delivery(line: &Line) -> Option<&'static str> {
 
 #[component]
 pub(super) fn Transcript(
-    lines: Signal<BTreeMap<u64, Line>>,
+    lines: Signal<Messages>,
     player: String,
     reference: PlayerRef,
     accounts: Vec<Account>,
@@ -89,7 +87,7 @@ pub(super) fn Transcript(
     on_load_older: Option<EventHandler<()>>,
 ) -> Element {
     let mut paused = use_signal(|| false);
-    let records = lines.read();
+    let records = &lines.read().rows;
     use_position(
         records.keys().next().copied(),
         records.keys().next_back().copied(),

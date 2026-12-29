@@ -114,6 +114,40 @@ pub(crate) struct Thread {
     ticket: Ticket,
     actions: Vec<String>,
     messages: Vec<Line>,
+    more: bool,
+}
+
+/// Load older always starts at the first visible message. Keep the range
+/// contiguous so a refresh cannot strand unread messages in the middle.
+#[derive(Default)]
+struct Messages {
+    rows: BTreeMap<u64, Line>,
+    more: bool,
+}
+
+impl Messages {
+    fn merge(&mut self, before: Option<u64>, page: &Thread) {
+        if let Some(cursor) = before {
+            if self.rows.keys().next().copied() != Some(cursor) {
+                // A refresh replaced the page this request belonged to.
+                return;
+            }
+            self.more = page.more;
+        } else {
+            let gap = self
+                .rows
+                .keys()
+                .next_back()
+                .zip(page.messages.first())
+                .is_some_and(|(last, first)| first.seq > last.saturating_add(1));
+            if self.rows.is_empty() || gap || !page.more {
+                self.rows.clear();
+                self.more = page.more;
+            }
+        }
+        self.rows
+            .extend(page.messages.iter().map(|line| (line.seq, line.clone())));
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -624,7 +658,7 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
     let roster = use_context::<Roster>();
     let (notes, answers) = (offers(NOTES), offers(REPLY));
     let feedback = use_context::<crate::actions::Feedback>();
-    let mut lines = use_signal(BTreeMap::<u64, Line>::new);
+    let mut lines = use_signal(Messages::default);
     let mut busy = use_signal(|| false);
     let mut problem = use_signal(|| None::<String>);
     let mut asking = use_signal(|| None::<Ticket>);
@@ -643,9 +677,7 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
             changes();
             let input = json!({"id": id, "limit": PAGE});
             let found = read::<Thread>(&client(), "support.get", &input).await?;
-            lines
-                .write()
-                .extend(found.messages.iter().map(|line| (line.seq, line.clone())));
+            lines.write().merge(None, &found);
             Ok::<_, ApiError>(found)
         }
     });
@@ -763,23 +795,21 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
     let older = {
         let id = id.clone();
         move |()| {
-            let Some(first) = lines.peek().keys().next().copied() else {
+            let Some(first) = lines.peek().rows.keys().next().copied() else {
                 return;
             };
             let input = json!({"id": id, "limit": PAGE, "before": first});
             loading.set(true);
             spawn(async move {
                 match read::<Thread>(&client(), "support.get", &input).await {
-                    Ok(page) => lines
-                        .write()
-                        .extend(page.messages.into_iter().map(|line| (line.seq, line))),
+                    Ok(page) => lines.write().merge(Some(first), &page),
                     Err(error) => problem.set(Some(refused(&error))),
                 }
                 loading.set(false);
             });
         }
     };
-    let more = lines.read().keys().next().is_some_and(|first| *first > 1);
+    let more = lines.read().more;
     let blocked = route.is_none().then(|| no_reply(&current, answers));
     let player = roster
         .name(ticket.player)
@@ -1181,6 +1211,32 @@ mod tests {
             true,
             "Another staff member owns this conversation. Hand it over to yourself to answer.",
         );
+    }
+
+    #[test]
+    fn a_refresh_after_a_gap_keeps_all_earlier_messages_reachable() {
+        let page = |start: u64| {
+            let mut page = thread();
+            page.messages[0].seq = start;
+            page.messages[1].seq = start + 1;
+            page.more = start > 1;
+            page
+        };
+        let mut lines = Messages::default();
+        lines.merge(None, &page(3));
+        lines.merge(None, &page(7));
+        // The reply to Load older at 3 arrived after 7 replaced that page.
+        lines.merge(Some(3), &page(1));
+        assert!(lines.more);
+        assert_eq!(lines.rows.keys().copied().collect::<Vec<_>>(), [7, 8]);
+        for first in [7, 5, 3] {
+            assert!(lines.more);
+            lines.merge(Some(first), &page(first - 2));
+        }
+        // An adjacent refresh keeps the loaded history back to the start.
+        lines.merge(None, &page(9));
+        assert!(lines.rows.keys().copied().eq(1..=10));
+        assert!(!lines.more);
     }
 
     #[test]
