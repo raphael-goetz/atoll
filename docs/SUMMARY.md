@@ -6,7 +6,6 @@
 
 - [Try Atoll on your computer](guide/quickstart.md)
 - [Make a game](guide/make-a-game.md)
-- [Ghost House](guide/ghost-house.md)
 - [Lead players to your games](guide/lobby.md)
 - [Make a lobby menu that sends players to games](guide/menu-actions.md)
 - [Give a kit or run an operation from a menu](guide/menu-buttons.md)
@@ -39,6 +38,7 @@
 - [Go back to an earlier version](guide/content-versions.md)
 - [Try changes on a development server](guide/dev-server.md)
 - [Try your network with test bots](guide/test-bots.md)
+- [Example game walkthrough](guide/ghost-house.md)
 - [Use Atoll in a terminal](guide/terminal.md)
 - [Troubleshooting](guide/troubleshooting.md)
 
@@ -47,6 +47,7 @@
 - [Vision](vision.md)
 - [Roadmap](ROADMAP.md)
 - [Status](STATUS.md)
+- [Public launch checklist](launch-checklist.md)
 - [Glossary](glossary.md)
 
 # Architecture

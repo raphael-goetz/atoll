@@ -35,9 +35,9 @@ const TALL: [Point; 9] = [
     (39, 38),
     (111, 44),
     (116, 182),
-    (193, 37),
-    (191, 110),
-    (189, 184),
+    (178, 37),
+    (176, 110),
+    (177, 184),
 ];
 
 /// Only the distance between landmarks changes with the viewport. The tiny
@@ -69,7 +69,11 @@ impl Map {
             } else {
                 area.w < 300 || area.h < 177
             },
-            mini: area.w < 176 || area.h < 134,
+            mini: if tall {
+                area.w < 155 || area.h < 198
+            } else {
+                area.w < 176 || area.h < 134
+            },
             offset: (0, 0),
             zoom: 1.0,
         }
@@ -218,8 +222,13 @@ impl Scene for Chart {
         let rise = smooth(span(at, 0.85, 1.0)) * (1.0 - smooth(activity));
         map.offset.1 += (rise * map.area.h as f32 * 0.88) as i32;
         ocean::water(frame, map, time);
-        ocean::voyage(frame, map, time * smooth(span(at, 0.09, 0.19)));
+        let fleet = ocean::voyage(frame, map, time * smooth(span(at, 0.09, 0.19)));
         islands::draw(frame, map, time, &self.focus);
+        // The hull passes in front of the quay. Its wake was laid on the
+        // water first, so even the narrowest straits stay inside the coast.
+        for boat in fleet.into_iter().flatten() {
+            boat.draw(frame, map);
+        }
         if !map.small {
             ocean::gulls(frame, map, time);
         }

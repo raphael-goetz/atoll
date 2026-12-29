@@ -107,6 +107,18 @@ impl Progress {
 
 pub(super) const LIMIT: usize = 3;
 
+/// A button can be on screen when the match is below the fold. A requested
+/// result may occupy one slot for a single step, without advancing animation.
+pub(super) fn participation(ratio: f64, paused: bool, dirty: bool, trial: bool) -> Option<f64> {
+    if trial {
+        Some(1.0)
+    } else if paused && !dirty {
+        None
+    } else {
+        Some(ratio)
+    }
+}
+
 /// Select only visible boxes. Interaction wins a slot even beside a busy
 /// hero. Stable document order breaks ties without flickering between peers.
 pub(super) fn select(candidates: impl Iterator<Item = (usize, f64, u8)>) -> [Option<usize>; LIMIT] {
@@ -230,6 +242,20 @@ mod tests {
         ];
         assert_eq!(select(views.into_iter()), [Some(4), Some(1), Some(2)]);
         assert_eq!(select(std::iter::empty()), [None; 3]);
+    }
+
+    #[test]
+    fn idle_pause_has_no_work_but_requested_results_get_one_slot() {
+        for paused in [true, false] {
+            let below_fold = participation(0.0, paused, true, true);
+            assert_eq!(below_fold, Some(1.0));
+            let finished = participation(0.0, paused, false, false);
+            let remaining = select(finished.into_iter().map(|ratio| (0, ratio, 4)));
+            assert_eq!(remaining, [None; 3]);
+        }
+        assert_eq!(participation(0.9, true, false, false), None);
+        assert_eq!(participation(0.9, true, true, false), Some(0.9));
+        assert_eq!(participation(0.9, false, false, false), Some(0.9));
     }
 
     #[test]

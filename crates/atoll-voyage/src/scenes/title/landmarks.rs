@@ -38,7 +38,7 @@ const CITADEL: &[&str] = &[
 ];
 
 pub(super) fn arena(f: &mut Frame, v: &View) {
-    if v.small && v.w < 176 {
+    if !v.arena() {
         return;
     }
     let (x, y) = v.castle;
@@ -85,7 +85,7 @@ pub(super) fn arena(f: &mut Frame, v: &View) {
 }
 
 pub(super) fn workshop(f: &mut Frame, v: &View) {
-    if !v.wide {
+    if !v.wide() && !v.channel() {
         return;
     }
     let (x, y) = v.yard;

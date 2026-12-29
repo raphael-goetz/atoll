@@ -238,18 +238,23 @@ mod tests {
 
     #[test]
     fn run_has_eight_distinct_frames_and_loops_after_half_a_second() {
-        let mut f = Frame::new(48, 32);
-        let mut frames = Vec::new();
+        let mut f = Frame::new(72, 56);
         let who = Person::team(0, true);
-        for i in 0..=8 {
-            f.clear(0);
-            person(&mut f, &who, Act::Run, i as f32 / 16., 24, 26, false);
-            let pixels: Vec<_> = (0..32).flat_map(|y| f.row(y).to_vec()).collect();
-            if i == 8 {
-                assert_eq!(pixels, frames[0]);
-            } else {
-                assert!(!frames.contains(&pixels), "duplicate pose {i}");
-                frames.push(pixels);
+        for (size, draw) in [person_small, person, person_big].into_iter().enumerate() {
+            let mut frames = Vec::new();
+            for i in 0..=8 {
+                f.clear(0);
+                draw(&mut f, &who, Act::Run, i as f32 / 16., 36, 52, false);
+                let pixels: Vec<_> = (0..56).flat_map(|y| f.row(y).to_vec()).collect();
+                if i == 8 {
+                    assert!(pixels == frames[0], "scale {size} does not loop");
+                } else {
+                    assert!(
+                        !frames.contains(&pixels),
+                        "scale {size}, duplicate pose {i}"
+                    );
+                    frames.push(pixels);
+                }
             }
         }
     }

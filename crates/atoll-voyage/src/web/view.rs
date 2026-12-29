@@ -38,6 +38,8 @@ pub(super) struct Pointer {
     pub point: Option<(f64, f64)>,
     pub down: bool,
     pub tap: bool,
+    pub release: Option<(i32, i32)>,
+    pub clear_after_tap: bool,
 }
 
 pub(super) struct View {
@@ -48,6 +50,8 @@ pub(super) struct View {
     pub pointer: Pointer,
     pub grid: Grid,
     pub resize: bool,
+    pub dirty: bool,
+    reaction_until: f32,
     pub commands: Vec<(String, i32)>,
     pub side: Side,
     pub at: f32,
@@ -118,6 +122,8 @@ impl View {
             pointer: Pointer::default(),
             grid: Grid::default(),
             resize: true,
+            dirty: true,
+            reaction_until: 0.,
             commands: Vec::new(),
             side,
             at: 0.5,
@@ -134,10 +140,14 @@ impl View {
         self.ratio >= 1.0 / 3.0
     }
 
+    pub(super) fn needs_frame(&self) -> bool {
+        self.dirty || self.resize || !self.commands.is_empty()
+    }
+
     pub(super) fn priority(&self) -> u8 {
         if self.pointer.down || self.pointer.tap || !self.commands.is_empty() {
             4
-        } else if self.stage {
+        } else if self.stage || self.time < self.reaction_until {
             3
         } else if self.pointer.point.is_some() {
             2
@@ -150,6 +160,8 @@ impl View {
         if self.subject != Subject::Scene(scene) {
             self.subject = Subject::Scene(scene);
             self.time = 0.0;
+            self.reaction_until = 0.;
+            self.dirty = true;
             self.commands.clear();
             self.pointer = Pointer::default();
         }
@@ -160,6 +172,7 @@ impl View {
             self.element.remove_attribute("data-live")?;
             self.canvas.style().set_property("visibility", "hidden")?;
             self.live = false;
+            self.dirty = true;
         }
         Ok(())
     }
@@ -224,7 +237,16 @@ impl View {
         if self.visible() {
             self.time += tick.dt;
         }
+        if self.pointer.tap && matches!(self.subject, Subject::Figure(_)) {
+            // Reserve a slot for the full reaction even after the touch
+            // has left the glass and hover no longer nominates this figure.
+            self.reaction_until = self.time + 0.65;
+        }
+        if self.pointer.clear_after_tap {
+            self.pointer = Pointer::default();
+        }
         self.pointer.tap = false;
+        self.dirty = false;
         self.commands.clear();
         if !self.live {
             self.canvas.style().set_property("visibility", "visible")?;

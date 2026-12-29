@@ -295,3 +295,35 @@ fn the_ring_removes_two_tiles_and_their_support_in_one_tick() {
     assert_eq!(scene.play.bots[4].motion, Motion::Air);
     assert_eq!(scene.play.bots[1].motion, Motion::Ground);
 }
+
+#[test]
+fn the_middle_pair_lands_first_and_the_last_pair_follows_before_play_resumes() {
+    let mut scene = Arena::default();
+    let mut out = Out::default();
+    scene.controls(
+        &Input {
+            said: &[("game", 2)],
+            ..Input::default()
+        },
+        &mut out,
+    );
+    for _ in 0..57 {
+        scene.advance(&mut out);
+    }
+    let blocks = scene.tiles();
+    assert_eq!(blocks[8].turn, 1.);
+    assert_eq!(blocks[9].turn, 1.);
+    for i in [0, TILES - 1] {
+        assert!((0.01..0.99).contains(&blocks[i].turn));
+    }
+    for _ in 57..BUILD - 1 {
+        scene.advance(&mut out);
+    }
+    assert!(scene.tiles().iter().all(|t| t.turn == 1.));
+    assert_eq!(scene.play.tick, 0);
+    assert_eq!(out.sounds.iter().filter(|&&s| s == Sound::Block).count(), 3);
+    scene.advance(&mut out);
+    assert!(scene.change.is_none());
+    scene.advance(&mut out);
+    assert_eq!(scene.play.tick, 1);
+}

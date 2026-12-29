@@ -3,7 +3,7 @@
 address = "https://islands.example.invalid"
 email = "contact@example.invalid"
 
-# Optional, but only together. Remove both lines while nobody can get the code.
+# Set both fields together. See docs/development/site.md for Atoll's public values.
 repository = "https://code.example.invalid/islands"
 licence = "Example licence line"
 

@@ -27,11 +27,14 @@ pub(crate) fn add(files: &mut Files) -> Result<()> {
     Ok(())
 }
 
-/// Only the two content-addressed assets and their compressed siblings get
+/// Only the content-addressed assets and their compressed siblings get
 /// immutable caching. A still has a stable name and must revalidate sooner.
 pub(crate) fn mime(name: &str) -> Option<&'static str> {
     let name = name.strip_suffix(".gz").unwrap_or(name);
-    let (digest, extension) = name.strip_prefix("voyage/voyage-")?.rsplit_once('.')?;
+    let leaf = name
+        .strip_prefix("voyage/voyage-")
+        .or_else(|| name.strip_prefix("voyage/tools-"))?;
+    let (digest, extension) = leaf.rsplit_once('.')?;
     if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
@@ -43,12 +46,16 @@ pub(crate) fn mime(name: &str) -> Option<&'static str> {
 }
 
 pub(crate) fn loader(files: &Files) -> Option<String> {
-    let (name, bytes) = files
-        .iter()
-        .find(|(name, _)| name.ends_with(".js") && mime(name).is_some())?;
-    let hash = STANDARD.encode(Sha384::digest(bytes));
+    let module = |prefix: &str| {
+        let (name, bytes) = files.iter().find(|(name, _)| {
+            name.starts_with(prefix) && name.ends_with(".js") && mime(name).is_some()
+        })?;
+        Some((name, STANDARD.encode(Sha384::digest(bytes))))
+    };
+    let (boot, integrity) = module("voyage/tools-")?;
+    let (renderer, hash) = module("voyage/voyage-")?;
     Some(format!(
-        r#"script type="module" src="{name}" fetchpriority="low" integrity="sha384-{hash}""#
+        r#"script type="module" src="{boot}" fetchpriority="low" integrity="sha384-{integrity}" data-renderer="{renderer}" data-integrity="sha384-{hash}""#
     ))
 }
 
@@ -66,15 +73,19 @@ fn install(files: &mut Files, dir: &Path) -> Result<()> {
         );
         files.insert(name, fs::read(path)?);
     }
-    for extension in [".js", ".wasm"] {
-        ensure!(
-            files
-                .keys()
-                .filter(|s| s.ends_with(extension) && mime(s).is_some())
-                .count()
-                == 1,
-            "expected one {extension} asset"
-        );
+    for prefix in ["voyage/tools-", "voyage/voyage-"] {
+        for extension in [".js", ".wasm"] {
+            ensure!(
+                files
+                    .keys()
+                    .filter(|s| s.starts_with(prefix)
+                        && s.ends_with(extension)
+                        && mime(s).is_some())
+                    .count()
+                    == 1,
+                "expected one {prefix}*{extension} asset"
+            );
+        }
     }
     let script = loader(files).context("missing voyage module")?;
     let home = files.get_mut("index.html").context("missing front page")?;
@@ -104,11 +115,20 @@ mod tests {
         fs::write(dir.path().join(&js), b"module")?;
         assert!(install(&mut files, dir.path()).is_err());
         fs::write(dir.path().join(&wasm), b"\0asm")?;
+        assert!(install(&mut files, dir.path()).is_err());
+        let tools = format!("tools-{}.js", "c".repeat(64));
+        fs::write(dir.path().join(&tools), b"tools")?;
+        fs::write(
+            dir.path().join(format!("tools-{}.wasm", "d".repeat(64))),
+            b"\0asm",
+        )?;
         install(&mut files, dir.path())?;
         let home = std::str::from_utf8(&files["index.html"])?;
         assert!(home.contains(&format!(
-            "</picture><script type=\"module\" src=\"voyage/{js}\""
+            "</picture><script type=\"module\" src=\"voyage/{tools}\""
         )));
+        assert!(home.contains(&format!("data-renderer=\"voyage/{js}\"")));
+        assert_eq!(home.matches("sha384-").count(), 2);
         assert!(home.ends_with("</script></body>") && home.contains("integrity=\"sha384-"));
         assert_eq!(mime(&format!("voyage/{wasm}.gz")), Some("application/wasm"));
         assert!(mime("voyage/voyage-../x.js").is_none());

@@ -146,6 +146,10 @@ impl Person {
             paint([eye - 1, 23, 5, 2], blush);
         }
         paint([19, 25, 5, 2], RED_2);
+        if self.painter && nod > 0 {
+            paint([18, 24, 2, 2], RED_2);
+            paint([23, 24, 2, 2], RED_2);
+        }
         if joy {
             paint([18, 24, 7, 4], PINK_1);
             paint([19, 24, 5, 1], WHITE_2);
@@ -221,11 +225,22 @@ impl Person {
         }
     }
 
+    pub(super) fn arm_down(&self, f: &mut Frame, stride: i32) {
+        let [skin, light, shade, _] = self.skin();
+        self.panel(f, [25, 32, 8, 8], WHITE_1);
+        self.panel(f, [25, 38, 8, 2], WOOD_5);
+        self.panel(f, [26 + stride / 2, 40, 6, 6], shade);
+        self.panel(f, [27 + stride / 2, 40, 5, 5], skin);
+        self.panel(f, [26 + stride, 44, 7, 5], shade);
+        self.panel(f, [27 + stride, 44, 6, 4], skin);
+        self.panel(f, [32 + stride, 44, 1, 3], light);
+    }
+
     /// The wrist and the object it carries always share the last joint.
-    pub(super) fn arm(&self, f: &mut Frame, lift: i32) -> (i32, i32) {
+    pub(super) fn arm(&self, f: &mut Frame, lift: i32, reach: i32) -> (i32, i32) {
         let mut paint = |r, c| self.panel(f, r, c);
         let [skin, light, shade, _] = self.skin();
-        let length = if self.painter { 10 } else { 20 };
+        let length = if self.painter { 10 } else { 20 + reach };
         let end = 26 + length;
         paint([26, 33, 8, 8], PINK_1);
         paint([26, 33, 8, 6], WHITE_1);

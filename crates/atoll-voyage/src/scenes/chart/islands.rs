@@ -10,7 +10,6 @@ use atoll_tide::{
     ease::{out_back, smooth, wave},
     ink::*,
 };
-use std::f32::consts::FRAC_PI_2;
 
 const LAND: [&Sprite; 6] = [&GATE, &ARENA, &TOWN, &TOWER, &FARM, &PORT];
 const SMALL: [&Sprite; 6] = [
@@ -224,25 +223,44 @@ fn flag(f: &mut Frame, (x, y): Point, ink: Ink, t: f32, small: bool) {
 }
 
 pub(super) fn mill(f: &mut Frame, (x, y): Point, r: i32, t: f32) {
-    for arm in 0..4 {
-        let (s, c) = (arm as f32 * FRAC_PI_2 + t * 0.58 + 0.4).sin_cos();
-        let p = |d: i32, a: i32| {
-            (
-                x + (c * d as f32 - s * a as f32).round() as i32,
-                y + (s * d as f32 + c * a as f32).round() as i32,
-            )
-        };
-        let (u, v) = p(r, 0);
-        f.line(x, y, u, v, WOOD_1);
-        for d in 4..=r {
-            let (a, b) = p(d, 1);
-            let (u, v) = p(d, if r > 12 { 4 } else { 3 });
-            f.line(a + 1, b + 1, u + 1, v + 1, WOOD_3);
-            f.line(a, b, u, v, if d % 5 == 0 { WOOD_8 } else { WHITE_2 });
+    // Read each destination pixel once in the rotor's local grid. Drawing
+    // adjacent moving ribs in order lets the next rib's shadow eat the sail.
+    let (s, c) = (t * 0.58 + 0.4).sin_cos();
+    let width = (r / 3).clamp(2, 6);
+    let extent = r + 1;
+    for dy in -extent..=extent {
+        for dx in -extent..=extent {
+            let u = (dx as f32 * c + dy as f32 * s).round() as i32;
+            let v = (dy as f32 * c - dx as f32 * s).round() as i32;
+            // Fold the four identical arms onto the positive horizontal axis.
+            let (d, a) = if u.abs() >= v.abs() {
+                (u.abs(), v * u.signum())
+            } else {
+                (v.abs(), -u * v.signum())
+            };
+            if d > r || a < 0 || a > width {
+                continue;
+            }
+            let ink = if a == 0 {
+                WOOD_1
+            } else if d < (r / 3).max(3) {
+                continue;
+            } else if a == width || d == r {
+                WOOD_3
+            } else if r >= 13 && d == r - 2 {
+                RED_6
+            } else if d % 5 == 0 || a == 1 && width > 3 {
+                WOOD_8
+            } else {
+                WHITE_2
+            };
+            f.set(x + dx, y + dy, ink);
         }
     }
-    f.rect(x - 2, y - 2, 4, 4, RED_1);
-    f.rect(x - 1, y - 1, 2, 2, GOLD_1);
+    let h = if r > 15 { 3 } else { 2 };
+    f.rect(x - h, y - h, h * 2 + 1, h * 2 + 1, RED_1);
+    f.rect(x - h + 1, y - h + 1, h * 2 - 1, h * 2 - 1, ORANGE_3);
+    f.rect(x - 1, y - 1, 2, 2, GOLD_3);
 }
 
 pub(super) fn smoke(f: &mut Frame, (x, y): Point, t: f32) {

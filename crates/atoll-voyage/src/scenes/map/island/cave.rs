@@ -35,7 +35,7 @@ pub(super) fn carve(g: &mut Grid) {
             let dz = (z - 24_i32).abs();
             let tunnel = (x - 17_i32).abs();
             let hall = dx.max(dz) <= 10 && dx + dz <= 16;
-            if !hall && !(z > 25 && tunnel <= 4) {
+            if !(hall || z > 25 && tunnel <= 4) {
                 continue;
             }
             let roof = if z > 32 { 11 - tunnel / 2 } else { 10 };

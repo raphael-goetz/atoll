@@ -120,7 +120,12 @@ impl School {
         let dt = input.dt.clamp(0.0, 0.05);
         let reset = input.calm
             || self.last.is_none_or(|last| {
-                (view.at - last).abs() > 0.14 || (last < 0.18 && (0.18..=0.50).contains(&view.at))
+                let advance = view.at - last;
+                // Keep momentum on a slow crossing. Only a flick needs
+                // the swimmers to land on the last stroke immediately.
+                let fast_entry =
+                    advance > dt * 0.32 && last < 0.18 && (0.18..=0.50).contains(&view.at);
+                advance.abs() > 0.14 || fast_entry
             });
         self.last = Some(view.at);
         let forces = if reset {

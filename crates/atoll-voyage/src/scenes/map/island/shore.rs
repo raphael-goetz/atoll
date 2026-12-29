@@ -107,35 +107,40 @@ pub(super) fn pier(g: &mut Grid) {
             [4, 1, 1],
             if z % 3 == 0 { TIMBER } else { PLANK },
         );
-        for x in 30..=37 {
-            if z > 40 {
-                g.set([x, 11, z], WATER);
-            }
+        if z > 40 {
+            fill(g, [30, 11, z], [11, 1, 1], WATER.hanging(14));
         }
         if z % 4 == 3 {
             for x in [30, 33] {
-                fill(g, [x, 10, z], [1, 5, 1], TIMBER);
+                fill(g, [x, 10, z], [1, 3, 1], TIMBER.hanging(14));
+                fill(g, [x, 13, z], [1, 2, 1], TIMBER);
                 g.set([x, 15, z], BRASS);
             }
         }
     }
     // Little skiff at the end of the pier, cream sail and red pennant.
-    fill(g, [35, 12, 41], [3, 1, 7], PLANK);
+    fill(g, [34, 13, 43], [3, 1, 2], PLANK);
+    fill(g, [37, 12, 41], [4, 1, 7], TIMBER.hanging(14));
     for z in [40, 48] {
-        g.set([36, 13, z], COPPER);
+        fill(g, [38, 13, z], [2, 1, 1], BRASS);
     }
-    for x in [35, 37] {
+    for x in [37, 40] {
         fill(g, [x, 13, 41], [1, 1, 7], COPPER);
     }
     let canvas = Block::solid([VIOLET_14, PINK_10, WOOD_7, GOLD_3, WHITE_2, WHITE_3]);
-    fill(g, [36, 13, 44], [1, 9, 1], TIMBER);
+    let pennant = Block::solid([RED_2, RED_4, RED_5, RED_7, RED_8, RED_10]);
+    fill(g, [38, 13, 44], [1, 9, 1], TIMBER);
     for y in 15..=20 {
-        // A stepped sail catches light from both axes of the turn.
+        // The billowing cloth turns one block at its hem. The mast
+        // remains readable against both the bakery and open water.
         let width = ((22 - y) * 2 / 3).min(4);
         for i in 0..width {
-            g.set([36 + i / 2, y, 45 + i], canvas);
+            g.set([39 + i, y, 44 + i / 2], canvas);
+            if i == 2 {
+                g.set([41, y, 44], canvas);
+            }
         }
     }
-    fill(g, [37, 21, 44], [3, 1, 1], TILE);
-    fill(g, [37, 20, 44], [2, 1, 1], TILE);
+    fill(g, [35, 21, 44], [3, 1, 1], pennant);
+    g.set([37, 20, 44], pennant);
 }

@@ -18,6 +18,7 @@ look arena --film 12 --every 0.12 --say game=1,rule=2 --out match.png
 look workshop --tap 200,150 --pointer 210,155 --time 0.5 --out item.png
 look all --calm --words --out stills.png
 look blocks --time 1.4 --out village.png
+look blocks --size hero --at 0,0.5,1 --cols 1 --out light.png
 look title --size hero,half,small --calm --out frames.png
 ```
 
@@ -32,6 +33,8 @@ The page's three framed sizes use a centred composition. `hero` is 400×190,
 `half` is 200×150 and `small` is 130×110. Use `--side` to override the layout.
 
 Use the [tile key](art/blocks/README.md) to build a village from a text map.
+In the block preview, compare daylight with lamps off at 0, sunset at 0.5
+and moonlight at 1. The default 480×270 sheet includes all three tile sizes.
 
 ## Bring in new art
 

@@ -17,7 +17,6 @@ pub(super) fn tour(single: bool) -> Element {
                 div { class: "banner",
                     {figure("helper")}
                     h2 { "Run it all " span { "from Studio" } }
-                    {figure("guard")}
                 }
                 p { class: "centre", "Look up a player, review a report or try a reply. This sample network runs only on this page." }
                 div { class: "desk",

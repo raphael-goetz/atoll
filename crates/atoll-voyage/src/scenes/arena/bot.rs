@@ -6,8 +6,8 @@ use super::stage::{COURSE, EDGE, Game, Surface, WATER};
 
 pub(super) const DT: f32 = 1.0 / 60.0;
 const GRAVITY: f32 = 450.0;
-const SPLASH: u16 = 28;
-const CLIMB: u16 = 22;
+pub(super) const SPLASH: u16 = 28;
+pub(super) const CLIMB: u16 = 22;
 pub(super) const RECOVERY: u16 = SPLASH + CLIMB;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -236,6 +236,15 @@ impl Bot {
         }
     }
 
+    pub(super) fn return_point(self, game: Game, id: usize) -> (f32, f32) {
+        if game == Game::Parkour {
+            let step = COURSE[self.checkpoint];
+            (step.middle(), step.height)
+        } else {
+            (-forward(id) * 102., 0.)
+        }
+    }
+
     fn recover(&mut self, game: Game, id: usize, ticks: u16) {
         if ticks == CLIMB && game == Game::Ring {
             self.motion = Motion::Out;
@@ -246,14 +255,12 @@ impl Bot {
             self.pause = 7;
         } else {
             if ticks <= CLIMB {
-                let (x, y) = if game == Game::Parkour {
-                    let step = COURSE[self.checkpoint];
-                    (step.middle(), step.height)
-                } else {
-                    (-forward(id) * 102.0, 0.0)
-                };
+                let (x, y) = self.return_point(game, id);
                 self.x = x;
-                self.y = y - 15.0 * f32::from(ticks - 1) / f32::from(CLIMB - 1);
+                // Rise out of the water towards the home ledge (or the
+                // last checkpoint), slowing as the hands reach the rim.
+                let remaining = f32::from(ticks - 1) / f32::from(CLIMB - 1);
+                self.y = y + (WATER - y) * remaining * remaining;
             }
             self.motion = Motion::Wet(ticks - 1);
         }
