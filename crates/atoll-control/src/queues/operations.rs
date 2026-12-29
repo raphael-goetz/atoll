@@ -43,8 +43,8 @@ pub(crate) fn demand(
     group: GroupId,
     now: Timestamp,
     unit: &str,
+    rules: &QueuePolicy,
 ) -> Result<u64, ApiError> {
-    let rules = settings(tx, network)?.policy;
     if rules.lobby != Some(group) && !rules.rooms.iter().any(|room| room.group == group) {
         return Ok(0);
     }
