@@ -2,6 +2,7 @@
 //! Node and game lifetimes are independent of the public listener.
 
 mod agent;
+mod appeals;
 mod build;
 mod doors;
 mod packs;
@@ -49,6 +50,17 @@ pub(super) fn command() -> Command {
         .arg(
             arg!(--"listen-public" <ADDR> "Address and port that players join (default 127.0.0.1:25565, or 0.0.0.0:25565 with --friends)")
                 .value_parser(socket),
+        )
+        .arg(
+            arg!(--"listen-appeals" <ADDR> "Enable ban appeals on a separate loopback port behind HTTPS")
+                .value_parser(appeals::address)
+                .requires("appeal-origin")
+                .conflicts_with("offline-dev"),
+        )
+        .arg(
+            arg!(--"appeal-origin" <URL> "Public HTTPS address for appeals, such as https://appeals.example.org")
+                .value_parser(appeals::origin)
+                .requires("listen-appeals"),
         )
         .arg(
             arg!(--"listen-packs" <ADDR> "Address and port where players on other computers load resource packs (default port 8081 with --friends)")
@@ -232,6 +244,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     }
     let studio = studio::router(axum::Router::new(), origin.clone(), dir)?;
     let seed = seed::provision(&bootstrap::directory(args)?, &store, &auth, &registry).await?;
+    let appeals = appeals::open(args, &store, &seed).await?;
     // A new network can hold every kind of content at once. Later runs add the
     // types that this build brings and leave installed ones alone.
     atoll_ops::environments::install_types(&seed.context, seed.network_id).await?;
@@ -307,6 +320,10 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     .with_authority(seats)
     .with_content(content)
     .with_local_commands(Arc::new(build::Commands(builds.clone())));
+    let proxy = match &appeals {
+        Some(door) => proxy.with_web_appeals(door.issuer()),
+        None => proxy,
+    };
     players.attach(proxy.switches());
     let proxy = match packs {
         Some(config) => proxy.with_packs(config).map_err(proxy_error)?,
@@ -348,6 +365,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         result = signal => result,
         _ = &mut server => Err(unavailable("Management listener stopped")),
         _ = pack_door => Err(unavailable("Resource pack listener stopped")),
+        _ = appeals::serve(appeals) => Err(unavailable("Appeal listener stopped")),
         // The proxy reconciles over the management listener before serving Java.
         result = async { proxy.with_sanctions(sanctions).await?.with_chat_handle(chat)?.serve(java).await } => result.map_err(proxy_error),
         () = consumer.run() => Err(unavailable("Proxy content worker stopped")),

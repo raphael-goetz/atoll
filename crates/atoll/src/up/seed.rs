@@ -55,6 +55,7 @@ pub(super) struct Seed {
     pub(super) node_token: String,
     pub(super) forwarding: String,
     pub(super) address_key: [u8; 32],
+    pub(super) appeal_key: [u8; 32],
     pub(super) owner_exists: bool,
     pub(super) context: Context,
     pub(super) desired: u32,
@@ -348,6 +349,7 @@ async fn provision_on(
         node_token,
         forwarding,
         address_key: *blake3::keyed_hash(&key, b"atoll local moderation addresses v1").as_bytes(),
+        appeal_key: *blake3::keyed_hash(&key, b"atoll local ban appeals v1").as_bytes(),
         owner_exists: owner.is_some(),
         context: auth.context(principal),
         desired: group
