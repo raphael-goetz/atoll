@@ -1,6 +1,8 @@
 //! Native contact sheets. The main sheet covers the whole cast, the two
 //! endpoints isolate locomotion and Tern's acting for frame-by-frame review.
 
+mod cards;
+
 use super::*;
 use crate::{Input, Out, Scene, Side};
 use Act::*;
@@ -10,10 +12,19 @@ use atoll_tide::{Frame, Mood, ink::*};
 
 /// Preview for the native look tool. Kept out of the nine page chapters.
 pub fn cast() -> Box<dyn Scene> {
-    Box::new(Cast)
+    Box::new(Cast {
+        size: (0, 0),
+        pictures: FIGURES
+            .iter()
+            .filter_map(|name| figure_size(name).map(|(w, h)| Frame::new(w, h)))
+            .collect(),
+    })
 }
 
-struct Cast;
+struct Cast {
+    size: (i32, i32),
+    pictures: Vec<Frame>,
+}
 
 const ACTS: [Act; 23] = [
     Stand,
@@ -68,15 +79,23 @@ const ANIMALS: [Animal; 10] = [
 ];
 
 impl Scene for Cast {
-    fn resize(&mut self, _w: i32, _h: i32, _side: Side) {}
-    fn step(&mut self, _input: &Input<'_>, _out: &mut Out) {}
+    fn resize(&mut self, w: i32, h: i32, _side: Side) {
+        self.size = (w, h);
+    }
+    fn step(&mut self, input: &Input<'_>, _out: &mut Out) {
+        if (0.6..0.74).contains(&input.at) {
+            self.rehearse(input);
+        }
+    }
     fn mood(&self, _input: &Input<'_>) -> Mood {
         Mood::PLAIN
     }
     fn draw(&self, f: &mut Frame, input: &Input<'_>) {
         let t = if input.calm { 0.0 } else { input.time };
         f.clear(INDIGO_7);
-        if f.w() < 440 {
+        if (0.6..0.74).contains(&input.at) {
+            self.display(f, input.at >= 0.68);
+        } else if f.w() < 440 {
             phone(f, t, input.at);
         } else if input.at < 0.25 {
             strides(f, t);
@@ -398,7 +417,7 @@ mod tests {
             let mut f = Frame::new(w, h);
             let side = if w < h { Side::Top } else { Side::Left };
             scene.resize(w, h, side);
-            for at in [0., 0.5, 1.] {
+            for at in [0., 0.5, 0.65, 0.70, 1.] {
                 for calm in [false, true] {
                     let mut input = Input {
                         side,
@@ -409,10 +428,11 @@ mod tests {
                     };
                     scene.step(&input, &mut out);
                     scene.draw(&mut f, &input);
-                    assert!(f.row(37).iter().any(|&v| v != INDIGO_7));
+                    assert!((0..h).any(|y| f.row(y).iter().any(|&v| v != INDIGO_7)));
                     if calm {
                         let mut still = f.clone();
                         input.time = 4.8;
+                        scene.step(&input, &mut out);
                         scene.draw(&mut f, &input);
                         for y in 0..h {
                             assert_eq!(f.row(y), still.row(y));
