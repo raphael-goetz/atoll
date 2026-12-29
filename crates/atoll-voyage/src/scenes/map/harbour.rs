@@ -66,23 +66,19 @@ pub(super) fn night(f: &mut Frame, sea: &Sea, l: &Layout) {
     } else {
         8
     };
-    let moon_x = w - radius * 3;
+    let moon_x = w - if l.compact { 12 } else { radius * 3 };
     sky::moon(f, moon_x, radius * 3, radius);
-    let (bank, offset) = if l.compact || h < 125 {
-        (0, 14)
-    } else if l.wide && h >= 185 {
-        (2, 36)
-    } else {
-        (1, 21)
-    };
-    sky::cloud(
-        f,
-        w + offset + (wave(t, 23.) * 4.) as i32,
-        horizon - if bank == 0 { 2 } else { 6 },
-        bank,
-        sky::NIGHT,
-        false,
-    );
+    if !l.compact {
+        let (bank, offset) = if l.wide && h >= 185 { (2, 88) } else { (1, 62) };
+        sky::cloud(
+            f,
+            w + offset + (wave(t, 23.) * 4.) as i32,
+            horizon - 6,
+            bank,
+            sky::NIGHT,
+            false,
+        );
+    }
     if l.wide {
         sky::cloud(
             f,
@@ -106,6 +102,14 @@ pub(super) fn night(f: &mut Frame, sea: &Sea, l: &Layout) {
         sea::shine(f, w / 8 + 2, horizon, 3, 32, GOLD_2, t);
         sea::shine(f, moon_x - 6, horizon, 3, 36, GOLD_2, t);
     } else {
-        sea::shine(f, moon_x, horizon, 2, h / 5, WHITE_1, t);
+        sea::shine(
+            f,
+            moon_x,
+            horizon,
+            if l.compact { 1 } else { 2 },
+            h / 5,
+            WHITE_1,
+            t,
+        );
     }
 }
