@@ -20,8 +20,9 @@ use super::{
 };
 
 // Increment when archive or registry generation changes independently of the
-// workspace version. Revision 5 pins measured glyphs and shader profiles.
-const COMPILER_REVISION: u32 = 5;
+// workspace version. Revision 6 changes atlas generation only, so revision 5
+// registries with measured glyphs and shader profiles remain compatible.
+const COMPILER_REVISION: u32 = 6;
 
 // Step 33 records predate the versioned stack. Keep their allocations readable
 // for a rebuild, but only accept registries binding all downloads for hosting.
@@ -576,7 +577,7 @@ impl PackManifest {
             || data.shader_profiles != self.shader_profiles
             || !self.valid_shaders(&data.content)
             || data.target != self.target
-            || data.compiler_revision != COMPILER_REVISION
+            || !matches!(data.compiler_revision, 5 | COMPILER_REVISION)
             || data.schema_version != SCHEMA_VERSION
             || data.compiler_version != self.compiler_version
             || data.compiler_revision != self.compiler_revision
