@@ -5,7 +5,9 @@ You make games and manage the network in Studio, a web app that comes with
 Atoll. Start with [your first lobby](guide/quickstart.md).
 
 **Pre-alpha.** You need Minecraft Java Edition 26.4.1. No community has run
-on Atoll yet. A second machine can register but cannot host games. Read the
+on Atoll yet. Remote enrollment is experimental. A second machine can register,
+but no operation publishes the server executable and configuration it needs
+to host a game. Run games on the local machine. Read the
 [known issues](STATUS.md#known-issues-and-follow-ups) before bringing in players.
 
 The pages under **Run Atoll** are for people who run a network. Each one is one

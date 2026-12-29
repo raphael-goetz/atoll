@@ -95,16 +95,21 @@ on another disk:
 
 ## One container per part
 
+**The split setup is experimental.** A separate node can enroll, but no
+operation publishes its server executable and configuration. Servers assigned
+to it fail to start. Use the all-in-one setup for games. These Dockerfiles
+package Atoll processes. They do not add a container or Kubernetes scheduler.
+
 The folder `packaging/container` has one Dockerfile for each part of Atoll:
 
 | File | Starts | It needs |
 |---|---|---|
 | `up.Dockerfile` | Everything, with `atoll up` | The network of the host, because Studio listens only on the machine itself |
 | `control.Dockerfile` | Studio and the API, with `atoll api serve` | A TLS certificate and key as the secrets `tls-cert` and `tls-key` |
-| `node.Dockerfile` | Game servers, with `atoll node run` | The tokens of the machine, its `node.toml` and open ports for its servers |
+| `node.Dockerfile` | The experimental node agent, with `atoll node run` | The tokens of the machine and its `node.toml` |
 | `proxy.Dockerfile` | The proxy that players join, `atoll-proxy` | Its settings at `/etc/atoll/proxy.toml` |
 
-To run the parts separately:
+To test registration with the parts running separately, follow these steps.
 
 1. Put `node.toml`, `proxy.toml` and the folder `tls` next to `compose.yaml`.
    The files in `tls` are called `fullchain.pem` and `privkey.pem`.

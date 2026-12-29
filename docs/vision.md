@@ -29,7 +29,7 @@ The [roadmap](ROADMAP.md) gives acceptance checks for each step. The [glossary](
 | 1. Server runtime | Extend Pumpkin through world, tick and event hooks. The game host runs each match in an isolated WebAssembly component built with the Rust SDK. | 7–8, 21–22, 91–94 |
 | 2. Content | Build and host packs automatically for custom items, blocks, furniture, animated Blockbench mobs, sounds, fonts, menus, heads-up displays and cinematics. | 31–50 |
 | 3. Distros | Choose a specialized lobby, arena, build, survival or development server. Proxy limbo holds queued players without a game world. | 18, 23–30 |
-| 4. Network manager | Run proxies and servers, route parties, reserve seats, manage queues and scale replicas across nodes as demand changes. | 14–18, 51–60 |
+| 4. Network manager | Run proxies and servers, route parties, reserve seats, manage queues and scale replicas on the local machine. Remote enrollment is experimental. | 14–18, 51–60 |
 | 5. Kraken CMS | Version content and configuration, review changes, publish to an environment and track activation across servers in real time. | 61–70 |
 | 6. Building and maps | Make reversible edits in game, explore a 3D map without joining, compare snapshots and release a reviewed map to server groups. | 75–80 |
 | 7. Moderation and live support | Handle reports, evidence, sanctions, appeals and private conversations across server switches. | 81–90 |
@@ -49,7 +49,7 @@ The [roadmap](ROADMAP.md) gives acceptance checks for each step. The [glossary](
 ## Non-goals for v0.1
 
 - **Universal compatibility.** Target the latest Java Edition release supported by the Pumpkin pin. Exclude Bedrock bridging, drop-in JVM plugins and a guarantee of full vanilla parity.
-- **A general hosting service.** Teams run their own networks. Kubernetes, Agones and external storage are optional. One machine carries no high-availability guarantee.
+- **A general hosting service.** Teams run their own networks. The node starts native processes. Container examples package Atoll, but there are no container or Kubernetes/Agones drivers. One machine carries no high-availability guarantee.
 - **Mandatory mods or AI.** The reference games must work with a standard Java client and their packs. Authors must be able to work with AI disabled.
 
 ## What would count as success at v0.1?

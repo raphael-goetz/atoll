@@ -415,6 +415,11 @@ authorities.
 
 ## Bring up a desired group
 
+These steps describe the control API. Remote enrollment is experimental.
+Step 3 needs files already in the store. No operation publishes the server
+executable and configuration for a second machine. Use the
+[integrated node](../atoll-node/README.md#integrated-node) for playable groups.
+
 1. Create a network with a unique name and a `budget` in `cpu_millis` and
    `memory_mib`. One CPU is 1000 units. Optional `headroom` uses the same
    units. Include the returned `network_id` (the network's `id`) in subsequent
@@ -428,8 +433,8 @@ authorities.
    deployment `environment` and a distinct bootstrap `enrollment_id`.
    Pending hosts cannot accept placements. A cordon blocks new placements
    and automatic replacements. Existing assignments continue to run.
-3. Create a named template. Stage the executable, configuration and optional
-   artifacts in the control store's blob service. Publish with `template_id`
+3. Create a named template. The executable, configuration and optional
+   artifacts must be in the control store's blob service. Publish with `template_id`
    and a `manifest` containing the BLAKE3 pins `runtime_digest` and
    `configuration`, Java `protocol` 779, `distro`, `resources` and `capacity`.
    Every revision is retained. Include [control's retained blobs](src/repository.rs)
