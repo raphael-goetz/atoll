@@ -53,7 +53,7 @@ impl Waiting {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Around {
-    /// Unknown without the right to see the servers.
+    /// Unknown without the right to see how many people play.
     pub online: Option<u32>,
     pub seats: u32,
     /// Servers that start anew for the publication.
@@ -105,7 +105,6 @@ struct Server {
 
 #[derive(Deserialize)]
 struct Runtime {
-    connections: Option<u32>,
     release: Option<ReleaseId>,
     #[serde(default)]
     capabilities: Vec<String>,
@@ -203,6 +202,20 @@ async fn waiting(
     Ok(found)
 }
 
+/// Everybody on the network, counted like on Home and in the real list.
+/// Somebody who waits for a game is on none of the servers.
+async fn online(client: &Client, can: impl Fn(&str) -> bool) -> Result<Option<u32>, ApiError> {
+    let (operation, input, field) = if can("insights.activity") {
+        ("insights.activity", json!({}), "online")
+    } else if can("player.directory") {
+        ("player.directory", json!({"limit":1}), "total")
+    } else {
+        return Ok(None);
+    };
+    let answer: Value = read(client, operation, &input).await?;
+    Ok(answer[field].as_u64().and_then(|n| n.try_into().ok()))
+}
+
 pub(super) async fn load(
     client: &Client,
     network: NetworkId,
@@ -217,6 +230,7 @@ pub(super) async fn load(
     if can(DOOR) {
         around.closed = publish::closed(client).await?;
     }
+    around.online = online(client, &can).await?;
     if can("kraken.draft.list") {
         let rows = publish::drafts(client).await?;
         around.waiting = waiting(client, &rows, now).await?;
@@ -247,12 +261,6 @@ pub(super) async fn load(
     if let Some(lobby) = lobby {
         around.seats = lobby.capacity.players;
     }
-    around.online = Some(
-        servers
-            .iter()
-            .filter_map(|server| server.runtime.as_ref()?.connections)
-            .sum(),
-    );
     let names = if can("game.get") {
         ServerNames::load(client, groups.iter().map(|group| group.name.as_str())).await?
     } else {
