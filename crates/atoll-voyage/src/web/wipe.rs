@@ -336,7 +336,7 @@ mod tests {
                 join(&mut half, b, w as i32, kind, 0.5);
                 assert_ne!(half, old);
                 assert_ne!(half, new);
-                assert!(half.chunks_exact(4).all(|p| p[3] == 255));
+                assert!(half.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
                 let mut last = a.clone();
                 join(&mut last, b, w as i32, kind, 1.0);
                 assert_eq!(last, new);
