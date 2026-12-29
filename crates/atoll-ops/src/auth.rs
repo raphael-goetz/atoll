@@ -422,7 +422,7 @@ contract!(
     "support.responders",
     "support.assign",
     Read,
-    "List other staff who can answer conversations in this network"
+    "List staff who can answer conversations in this network"
 );
 contract!(
     ModerationCandidates,

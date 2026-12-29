@@ -1201,7 +1201,7 @@ async fn a_session_learns_the_networks_of_its_own_roles_and_no_other() {
 }
 
 #[tokio::test]
-async fn network_pickers_reveal_only_other_active_staff_with_the_requested_duty() {
+async fn network_pickers_reveal_only_active_staff_with_the_requested_duty() {
     let host = Host::new(Limits::default()).await;
     let here = NetworkId::generate();
     let elsewhere = NetworkId::generate();
@@ -1236,11 +1236,20 @@ async fn network_pickers_reveal_only_other_active_staff_with_the_requested_duty(
     };
     let local = |client: &Client| client.clone().with_scope(Scope::Network(here));
     let owner = local(&host.owner);
+    let self_id = host
+        .auth
+        .authenticate(&host.session, PrincipalKind::Staff, None)
+        .unwrap()
+        .id;
+    let myself = json!({"id":self_id,"display_name":"You"});
     // A temporary password can only be used to choose a new one.
-    assert_eq!(read(&owner, readers).await.unwrap(), json!([]));
+    assert_eq!(read(&owner, readers).await.unwrap(), json!([myself]));
     let helper = activate("answerer", &password);
     let choices = json!([{"id":answerer,"display_name":"Desk"}]);
-    assert_eq!(read(&owner, readers).await.unwrap(), choices);
+    let eligible = read(&owner, readers).await.unwrap();
+    let eligible = eligible.as_array().unwrap();
+    assert_eq!(eligible.len(), 2);
+    assert!(eligible.contains(&myself) && eligible.contains(&choices[0]));
     assert_eq!(
         read(&owner, moderators).await.unwrap(),
         json!([{"id":reviewer,"display_name":"Watch"}])
@@ -1288,7 +1297,7 @@ async fn network_pickers_reveal_only_other_active_staff_with_the_requested_duty(
     assert_eq!(read(&owner, moderators).await.unwrap(), json!([]));
     host.approved("account.disable", json!({"account_id":answerer}))
         .await;
-    assert_eq!(read(&owner, readers).await.unwrap(), json!([]));
+    assert_eq!(read(&owner, readers).await.unwrap(), json!([myself]));
     assert_eq!(
         read(&local(&helper), readers).await.unwrap_err().code,
         ErrorCode::Unauthorized

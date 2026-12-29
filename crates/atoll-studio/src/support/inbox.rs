@@ -812,6 +812,7 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
         }
         if let Some(original) = asking() {
             Handover {
+                current: original.assignee.clone().unwrap_or_default(),
                 on_dismiss: move |_| asking.set(None),
                 on_review: move |person: Recipient| {
                     let mut scope = session.scope();
@@ -819,7 +820,12 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
                     let proposal = Proposal { title:"Hand over".into(), operation:"support.assign",
                         input:input(&original,"assign",&person.id), scope, destructive:false };
                     asking.set(None);
-                    review.set(Some((proposal,format!("Pass the conversation to {}.", person.display_name))));
+                    let explanation = if person.display_name == "You" {
+                        "Take over this conversation.".into()
+                    } else {
+                        format!("Pass the conversation to {}.", person.display_name)
+                    };
+                    review.set(Some((proposal, explanation)));
                 }
             }
         }
@@ -831,11 +837,25 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
     }
 }
 
+fn handover_choices(mut people: Vec<Recipient>, current: &str) -> Vec<Recipient> {
+    people.retain(|person| person.id != current);
+    people
+}
+
 #[component]
-fn Handover(on_dismiss: EventHandler<()>, on_review: EventHandler<Recipient>) -> Element {
+fn Handover(
+    current: String,
+    on_dismiss: EventHandler<()>,
+    on_review: EventHandler<Recipient>,
+) -> Element {
     let session = use_context::<Session>();
-    let mut people = use_resource(move || async move {
-        accounts::recipients(&(session.client)(), "support.responders").await
+    let mut people = use_resource(move || {
+        let current = current.clone();
+        async move {
+            accounts::recipients(&(session.client)(), "support.responders")
+                .await
+                .map(|people| handover_choices(people, &current))
+        }
     });
     let mut assignee = use_signal(String::new);
     let result = people.read();
@@ -862,7 +882,7 @@ fn Handover(on_dismiss: EventHandler<()>, on_review: EventHandler<Recipient>) ->
                     Button { label:"Try again", on_press:move |_| people.restart() }
                 },
                 Some(Ok(list)) if list.is_empty() => rsx! {
-                    p { "Nobody else can answer conversations in this network." }
+                    p { "Nobody else can take over this conversation." }
                 },
                 Some(Ok(list)) => rsx! {
                     AccountField { id: "support-assignee", value: assignee(), accounts:list.clone(), disabled:false,
@@ -1051,6 +1071,23 @@ pub(crate) fn NotesPanel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_handover_needs_a_different_responder() {
+        let current = thread().ticket.assignee.unwrap();
+        let responder = Recipient {
+            id: current.clone(),
+            display_name: "Desk".into(),
+        };
+        assert!(handover_choices(vec![responder.clone()], &current).is_empty());
+        let me = Recipient {
+            id: "another".into(),
+            display_name: "You".into(),
+        };
+        let choices = handover_choices(vec![responder, me], &current);
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].display_name, "You");
+    }
 
     #[tokio::test]
     async fn a_changed_page_restarts_the_whole_conversation_list_once() {

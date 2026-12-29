@@ -127,8 +127,13 @@ fn candidate(
     tx: &impl ReadTransaction,
     network: NetworkId,
     duty: Duty,
+    actor: AccountId,
     id: AccountId,
 ) -> Result<Option<StaffChoice>, ApiError> {
+    // Staff may take over a conversation but cannot set their own limits.
+    if actor == id && matches!(duty, Duty::Moderation) {
+        return Ok(None);
+    }
     let Some(row) = tx.get(ACCOUNTS, &id)? else {
         return Ok(None);
     };
@@ -143,7 +148,10 @@ fn candidate(
         return Ok(None);
     }
     // Never fall back to a login handle, even for an unusable display name.
-    let display_name = if person.display_name.contains('@')
+    let display_name = if actor == id {
+        "You".into()
+    } else if person.display_name.contains('@')
+        || person.display_name.trim().eq_ignore_ascii_case("You")
         || person
             .display_name
             .trim()
@@ -169,10 +177,9 @@ fn choices(service: &Service, ctx: &Context, duty: Duty) -> Result<Vec<StaffChoi
                     Ok(())
                 })?;
             }
-            ids.remove(&actor);
             let mut rows = Vec::new();
             for id in ids {
-                if let Some(person) = candidate(tx, network, duty, id)? {
+                if let Some(person) = candidate(tx, network, duty, actor, id)? {
                     rows.push(person);
                 }
             }
@@ -189,9 +196,7 @@ fn checked(rows: &[StaffChoice], duty: Duty) -> ReadCheck {
     Arc::new(move |ctx, tx| {
         let (network, actor) = caller(ctx)?;
         for (id, name) in &shown {
-            if *id == actor
-                || candidate(tx, network, duty, *id)?.is_none_or(|r| r.display_name != *name)
-            {
+            if candidate(tx, network, duty, actor, *id)?.is_none_or(|r| r.display_name != *name) {
                 return Err(forbidden());
             }
         }
