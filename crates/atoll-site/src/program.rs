@@ -1,6 +1,8 @@
 //! Native stills and the optional, independently cacheable browser program.
 
-use std::{env, fs, path::Path};
+mod stills;
+
+use std::{env, fs, path::Path, sync::LazyLock};
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -9,6 +11,15 @@ use sha2::{Digest, Sha384};
 use crate::export::Files;
 
 pub(crate) fn add(files: &mut Files) -> Result<()> {
+    // Several checks can render the site in the same process. The pictures
+    // depend only on artwork compiled into the binary.
+    static STILLS: LazyLock<Result<Files>> = LazyLock::new(stills::render);
+    files.extend(
+        STILLS
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!("{error:#}"))?
+            .clone(),
+    );
     // The one-file handout and direct native renders do not need a WASM toolchain.
     if let Some(dir) = env::var_os("ATOLL_SITE_PROGRAM") {
         install(files, Path::new(&dir))?;
