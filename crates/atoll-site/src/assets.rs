@@ -134,7 +134,10 @@ fn webp_size(bytes: &[u8]) -> Option<(u32, u32)> {
 
 const ICONS: [(&str, &[u8]); 5] = [
     ("icon.svg", include_bytes!("../pictures/icon.svg")),
-    ("favicon-16.png", include_bytes!("../pictures/favicon-16.png")),
+    (
+        "favicon-16.png",
+        include_bytes!("../pictures/favicon-16.png"),
+    ),
     ("favicon.png", include_bytes!("../pictures/favicon.png")),
     (
         "apple-touch-icon.png",

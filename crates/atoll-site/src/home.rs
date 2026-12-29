@@ -18,7 +18,12 @@ pub(crate) const PUMPKIN: &str = "https://github.com/Pumpkin-MC/Pumpkin";
 
 // Scene, slot name, link to the live controls and link to the still example.
 pub(crate) const STAGE: [(&str, &str, &str, &str); 6] = [
-    ("title", "The network", "See what starts together", "See what starts together"),
+    (
+        "title",
+        "The network",
+        "See what starts together",
+        "See what starts together",
+    ),
     ("arena", "Games", "Try the game", "See the games"),
     ("workshop", "Items", "Paint an item", "See how items work"),
     ("map", "Maps", "Explore the map", "See the map"),
