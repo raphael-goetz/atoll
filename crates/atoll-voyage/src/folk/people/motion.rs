@@ -139,7 +139,7 @@ impl Actor<'_> {
         match self.act {
             Jump => {
                 p.legs = RUN[3].legs;
-                p.arms = [Limb((3, -11), (4, -13)), Limb((-3, -8), (-4, -7))];
+                p.arms = [Limb((4, -11), (6, -13)), Limb((-3, -8), (-4, -7))];
                 p.drag = 1;
             }
             Fall => {
@@ -152,21 +152,33 @@ impl Actor<'_> {
                 p.arms = [Limb((3, -5), (4, -3)), Limb((-3, -6), (-4, -5))];
             }
             Wave | WaveBack | SitWaveBack => {
-                let swing = [4, 5, 6, 6, 5, 4, 4, 4][beat];
-                p.arms[0] = Limb((4, -9), (swing, -12)).shift(rise);
+                let swing = [5, 6, 7, 7, 6, 5, 5, 5][beat];
+                p.arms[0] = Limb((5, -9), (swing, -12)).shift(rise);
             }
             Cheer => {
                 p.arms = [
-                    Limb((4, -9), (5, -11)).shift(rise),
-                    Limb((-4, -9), (-5, -11)).shift(rise),
+                    Limb((5, -9), (6, -12)).shift(rise),
+                    Limb((-5, -9), (-6, -12)).shift(rise),
                 ];
                 if rise < 0 {
                     p.legs = [Limb((2, -5), (2, -3)), Limb((-2, -5), (-3, -3))];
                 }
             }
-            Carry => p.arms = [Limb((3, -6), (5, -7)), Limb((-1, -6), (2, -7))],
+            Carry => p.arms = [Limb((4, -6), (7, -6)), Limb((-1, -6), (3, -6))],
             Point | PointBack => p.arms[0] = Limb((4, -9), (6, -10)),
-            Fish => p.arms = [Limb((3, -6), (5, -7)), Limb((-1, -6), (2, -6))],
+            Fish => {
+                let tug = cycle(t, 6., 31);
+                let pull = match tug {
+                    21 | 24 => -1,
+                    22 | 23 => -2,
+                    _ => 0,
+                };
+                p.arms = [
+                    Limb((3, -6), (5, -7 + pull)),
+                    Limb((-1, -6), (2, -6 + pull)),
+                ];
+                p.head = (i32::from(pull == 0), -9 + pull / 2);
+            }
             Hammer => {
                 p.arms[0] = [
                     Limb((4, -7), (5, -8)),
@@ -180,7 +192,7 @@ impl Actor<'_> {
                 ][beat];
             }
             Paint => p.arms[0] = Limb((3, -7), (5, -8 + p.drag)),
-            Sleep => p.head = (1, -5),
+            Sleep => p.head = (1, -5 - i32::from(breathe)),
             Look => p.head = (-1, -10),
             _ => {}
         }

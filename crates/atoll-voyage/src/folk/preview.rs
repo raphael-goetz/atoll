@@ -80,7 +80,9 @@ impl Scene for Cast {
             phone(f, t, input.at);
         } else if input.at < 0.25 {
             strides(f, t);
-        } else if input.at > 0.75 {
+        } else if (0.75..0.9).contains(&input.at) {
+            landing(f, t);
+        } else if input.at >= 0.9 {
             messenger(f, t);
         } else {
             everyone(f, t);
@@ -105,7 +107,7 @@ fn everyone(f: &mut Frame, t: f32) {
     }
     shelf(f, 49);
     for (i, act) in ACTS.into_iter().enumerate() {
-        let x = (2 * i as i32 + 1) * w / 46;
+        let x = (2 * i as i32 + 1) * w / 46 - if act == Fish { 3 } else { 0 };
         let who = Person::nth((i % 13) as u32);
         person(f, &who, act, t, x, if act == Swim { 68 } else { 76 }, false);
         person_small(f, &who, act, t, x, if act == Swim { 88 } else { 92 }, false);
@@ -144,22 +146,20 @@ fn everyone(f: &mut Frame, t: f32) {
     }
     shelf(f, 117);
     f.rect(0, 120, w, 85, INDIGO_5);
-    tern_big(f, Bird::Talk, t, 44, 192, true);
-    tern_big(f, Flap, t, 169, 163, true);
+    tern_big(f, Bird::Talk, t, 49, 193, true);
     boat(f, 6, t, w - 46, 201, false);
+    let span = w - 202;
     for (i, act) in BIRDS.into_iter().enumerate() {
-        let x = 235 + (i as i32 % 5) * 33;
-        if i < 10 {
-            let y = if i < 3 {
-                142
-            } else if i < 5 {
-                152
-            } else {
-                181
-            };
-            tern(f, act, t, x, y, true);
-        }
-        tern_small(f, act, t, 206 + i as i32 * 16, 197, true);
+        let x = 106 + (2 * (i as i32 % 6) + 1) * span / 12;
+        let y = if i < 3 {
+            142
+        } else if i < 6 {
+            154
+        } else {
+            181
+        };
+        tern(f, act, t, x, y, true);
+        tern_small(f, act, t, 106 + (2 * i as i32 + 1) * span / 24, 197, true);
     }
     f.rect(0, 205, w, 65, BLUE_8);
     for i in 0..6 {
@@ -214,7 +214,7 @@ fn strides(f: &mut Frame, t: f32) {
         shelf(f, y);
     }
     for (i, act) in [
-        Jump, Fall, Land, Point, Wave, Fish, Hammer, Paint, Sleep, Carry,
+        Jump, Fall, Land, Point, Fish, Wave, Hammer, Paint, Sleep, Carry,
     ]
     .into_iter()
     .enumerate()
@@ -224,7 +224,7 @@ fn strides(f: &mut Frame, t: f32) {
             &Person::nth((i % 7) as u32),
             act,
             t,
-            (2 * i as i32 + 1) * w / 20,
+            (2 * i as i32 + 1) * w / 20 - if act == Fish { 6 } else { 0 },
             222,
             false,
         );
@@ -253,10 +253,33 @@ fn strides(f: &mut Frame, t: f32) {
     }
 }
 
+fn landing(f: &mut Frame, t: f32) {
+    let w = f.w();
+    for (i, dt) in [0., 0.17, 0.26, 0.36, 0.44, 0.54, 0.68, 0.94]
+        .into_iter()
+        .enumerate()
+    {
+        let x = (2 * (i as i32 % 4) + 1) * w / 8;
+        let y = 99 + 115 * (i as i32 / 4);
+        tern_big(f, Bird::Land, t + dt, x, y, true);
+        tern(
+            f,
+            Bird::Land,
+            t + dt,
+            (2 * i as i32 + 1) * w / 16,
+            256,
+            true,
+        );
+    }
+    for y in [99, 214, 256] {
+        shelf(f, y);
+    }
+}
+
 fn messenger(f: &mut Frame, t: f32) {
     let w = f.w();
     for i in 0..4 {
-        tern_big(f, Flap, t + i as f32 / 6., (2 * i + 1) * w / 8, 45, true);
+        tern_big(f, Flap, t + i as f32 / 6., (2 * i + 1) * w / 8, 52, true);
     }
     for (i, act) in BIRDS.into_iter().enumerate() {
         tern(
@@ -264,7 +287,7 @@ fn messenger(f: &mut Frame, t: f32) {
             act,
             t,
             (2 * i as i32 + 1) * w / 24,
-            if i < 3 { 98 } else { 111 },
+            if i < 3 { 109 } else { 120 },
             true,
         );
     }
@@ -274,12 +297,12 @@ fn messenger(f: &mut Frame, t: f32) {
             *act,
             t,
             (2 * (i as i32 % 4) + 1) * w / 8,
-            184 + 76 * (i as i32 / 4),
+            189 + 76 * (i as i32 / 4),
             true,
         );
     }
-    shelf(f, 184);
-    shelf(f, 260);
+    shelf(f, 189);
+    shelf(f, 265);
 }
 
 fn phone(f: &mut Frame, t: f32, at: f32) {
@@ -321,7 +344,7 @@ fn phone(f: &mut Frame, t: f32, at: f32) {
         person_small(f, &Person::nth(i as u32), Wave, t, x, 88, false);
     }
     shelf(f, 88);
-    tern_big(f, BIRDS[4 + offset / 2], t, 43, 169, false);
+    tern_big(f, BIRDS[4 + offset / 2], t, 52, 169, false);
     boat(f, 6, t, w - 42, 174, false);
     for i in 0..5 {
         animal(f, ANIMALS[i], 1, t, (2 * i as i32 + 1) * w / 10, 202, false);
