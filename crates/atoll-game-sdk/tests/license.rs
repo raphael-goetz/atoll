@@ -28,50 +28,11 @@ const PERMISSIVE: [&str; 10] = [
     "Zlib",
 ];
 
-/// Check the SPDX subset used by the SDK. AND binds more tightly than OR.
-/// Consume both operands even when the first one decides the result.
+#[path = "support/spdx.rs"]
+mod spdx;
+
 fn permissive(expression: &str) -> bool {
-    let normalized = expression
-        .replace('/', " OR ")
-        .replace('(', " ( ")
-        .replace(')', " ) ");
-    let mut tokens = normalized.split_whitespace().peekable();
-    alternatives(&mut tokens) == Some(true) && tokens.next().is_none()
-}
-
-type Tokens<'a> = std::iter::Peekable<std::str::SplitWhitespace<'a>>;
-
-fn alternatives(tokens: &mut Tokens<'_>) -> Option<bool> {
-    let mut allowed = conjunction(tokens)?;
-    while tokens.next_if_eq(&"OR").is_some() {
-        allowed |= conjunction(tokens)?;
-    }
-    Some(allowed)
-}
-
-fn conjunction(tokens: &mut Tokens<'_>) -> Option<bool> {
-    let mut allowed = term(tokens)?;
-    while tokens.next_if_eq(&"AND").is_some() {
-        allowed &= term(tokens)?;
-    }
-    Some(allowed)
-}
-
-fn term(tokens: &mut Tokens<'_>) -> Option<bool> {
-    match tokens.next()? {
-        "(" => {
-            let allowed = alternatives(tokens)?;
-            tokens.next_if_eq(&")")?;
-            Some(allowed)
-        }
-        ")" | "AND" | "OR" | "WITH" => None,
-        license if tokens.next_if_eq(&"WITH").is_some() => {
-            let exception =
-                tokens.next_if(|word| !matches!(*word, "(" | ")" | "AND" | "OR" | "WITH"))?;
-            Some(PERMISSIVE.contains(&format!("{license} WITH {exception}").as_str()))
-        }
-        license => Some(PERMISSIVE.contains(&license)),
-    }
+    spdx::covered(expression, |term| PERMISSIVE.contains(&term))
 }
 
 #[test]

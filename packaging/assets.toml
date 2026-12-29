@@ -52,6 +52,18 @@ approved = true
 "crates/atoll-content/src/items/materials.json" = "1598842ad1323819ea047e9366a16dba6ae20fcc"
 
 [[asset]]
+id = "pumpkin-artwork"
+scope = "source"
+provenance = "Pumpkin-MC/Pumpkin at d93303e89fb90750181d11867d7492383399a1c2. The server embeds the PNG. The ICO and README illustration ship in source. See vendor/README.md"
+license = "GPL-3.0-only as published in the Pumpkin repository. No separate artwork statement found"
+redistribution = "Keep the upstream license and artwork notice"
+approved = true
+[asset.objects]
+"vendor/pumpkin/assets/default_icon.png" = "81b083f4d8ffe6a235c46ae35cabcc31d7249fcc"
+"vendor/pumpkin/assets/icon.ico" = "a2f932b03d22ead7cd4847a19256c9edeed8485f"
+"vendor/pumpkin/assets/pumpkin-chunk-loading.webp" = "e2f4efdf37f121c576b28f35509cd6498f80d393"
+
+[[asset]]
 id = "pumpkin-source-data"
 scope = "source"
 provenance = "Pumpkin data files, generated Rust tables and structures, language files, conventional tags, mappings, skin masks and fixtures described in vendor/pumpkin/assets/NOTICE.md"
@@ -111,6 +123,8 @@ approved = true
 id = "public-libraries"
 scope = "source"
 patterns = [
+    "crates/atoll-types/Cargo.toml", "crates/atoll-client/Cargo.toml",
+    "crates/atoll-game-sdk/Cargo.toml", "crates/atoll-game-sdk/README.md",
     "crates/atoll-game-sdk/**/*.rs", "crates/atoll-game-sdk/wit/*.wit",
     "crates/atoll-types/**/*.rs", "crates/atoll-client/**/*.rs",
     "crates/atoll-types/tests/schemas.json", "crates/*/LICENSE-APACHE", "crates/*/LICENSE-MIT",
@@ -118,6 +132,30 @@ patterns = [
 provenance = "Public Rust libraries and the game contract in the crate map"
 license = "MIT OR Apache-2.0"
 redistribution = "Keep both license texts with each library"
+approved = true
+
+[[asset]]
+id = "pumpkin-permissive"
+scope = "source"
+patterns = [
+    "vendor/pumpkin/crates/pumpkin-plugin-api/Cargo.toml",
+    "vendor/pumpkin/crates/pumpkin-plugin-api/**/*.rs",
+    "vendor/pumpkin/crates/pumpkin-plugin-api/LICENSE-*",
+    "vendor/pumpkin/crates/pumpkin-plugin-wit/**/*.wit",
+    "vendor/pumpkin/crates/pumpkin-plugin-wit/LICENSE-*",
+    "vendor/pumpkin/crates/pumpkin-plugin-utils/Cargo.toml",
+    "vendor/pumpkin/crates/pumpkin-plugin-utils/**/*.rs",
+    "vendor/pumpkin/crates/pumpkin-worldgen-api/Cargo.toml",
+    "vendor/pumpkin/crates/pumpkin-worldgen-api/**/*.rs",
+    "vendor/pumpkin/crates/pumpkin-worldgen-api/**/*.h",
+    "vendor/pumpkin/crates/pumpkin-worldgen-api/**/*.c",
+    "vendor/pumpkin/crates/pumpkin-worldgen-api/**/*.mjs",
+    "vendor/pumpkin/crates/pumpkin-worldgen-math/Cargo.toml",
+    "vendor/pumpkin/crates/pumpkin-worldgen-math/**/*.rs",
+]
+provenance = "Pumpkin plugin and world generation libraries. See each Cargo.toml and the WIT terms in vendor/pumpkin/README.md"
+license = "MIT OR Apache-2.0"
+redistribution = "Keep the upstream license texts and the separate Microsoft MIT notice for the gametest interface"
 approved = true
 
 [[asset]]
@@ -135,7 +173,7 @@ patterns = [
     "vendor/pumpkin/egg-pumpkin.json",
 ]
 provenance = "Pumpkin sources and tools with patches recorded in vendor/PATCHES.md"
-license = "GPL-3.0-only with separate plugin API and WIT licenses"
+license = "GPL-3.0-only"
 redistribution = "Retain the upstream licenses and patch history"
 approved = true
 
@@ -215,6 +253,14 @@ patterns = ["studio-*.woff2", "studio-*.woff2.gz"]
 provenance = "Jersey 10, Tiny5, Noto Sans and Noto Sans Mono subsets in design/fonts, from the pinned Google Fonts tree listed in design/fonts/README.md"
 license = "OFL-1.1"
 redistribution = "Each license is kept in the Studio stylesheet and in licenses/fonts"
+approved = true
+
+[[notice]]
+id = "pumpkin-artwork"
+source = "vendor/README.md"
+provenance = "Pumpkin's default server icon and source artwork at the pinned revision"
+license = "GPL-3.0-only as published in the Pumpkin repository. No separate artwork statement found"
+redistribution = "Include this notice with the embedded server icon"
 approved = true
 
 [[notice]]

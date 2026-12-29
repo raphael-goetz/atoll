@@ -61,7 +61,11 @@ fn main() -> Result<()> {
         ["bench", rest @ ..] => bench(root, rest)?,
         ["dist", rest @ ..] => dist::run(root, dist::parse(rest)?)?,
         ["source-inventory"] | ["source-inventory", _] => {
-            dist::source_inventory(root, args.get(1).map_or("HEAD", String::as_str))?;
+            let inventory =
+                dist::source_inventory(root, args.get(1).map_or("HEAD", String::as_str))?;
+            if let Some(warning) = inventory.source_warning() {
+                println!("{warning}");
+            }
         }
         ["docs"] => docs::build(root)?,
         ["wasm-traces"] => traces::run(root)?,

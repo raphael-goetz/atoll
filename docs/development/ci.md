@@ -184,7 +184,9 @@ Before building, `dist --release` checks the committed source tree against
 [the asset inventory](../../packaging/assets.toml). To run just that check,
 use `cargo xtask source-inventory`. It reads both files and rules from
 `HEAD`, ignoring local edits. Supply a full commit ID after the command to
-review that revision instead. Each file needs an approved rule.
+review that revision instead. Each file needs an approved rule. A successful
+check confirms file coverage and pins. It lists open rights reviews without
+failing the source check. Those reviews still block `dist --release`.
 
 The inventory matches [site artwork](site.md#for-developers), the Tide
 palette and the banner by path. Inspect changed pictures for third-party
@@ -200,8 +202,13 @@ rules. Before archiving, the task runs each staged binary with `--version`.
 The license bundle merges `cargo tree` for both native binaries, Studio on
 `wasm32-unknown-unknown` and the SDK examples on `wasm32-wasip2`. The examples
 share a dependency list that includes development dependencies. The license
-index and `manifest.json` name the consumers of each crate. Missing license
-texts block packaging unless a canonical text is available.
+index and `manifest.json` name the consumers of each crate. Packaging needs
+every term in at least one license alternative, including any exception.
+It keeps the supplied notices and adds canonical texts where available.
+For composite licenses, review changes to the additional texts and their
+attributions before updating the SHA-256 values in
+[`xtask/src/dist.rs`](../../xtask/src/dist.rs). Wasmtime supplies the shared
+Apache license with the LLVM exception for crates that omit it.
 `--target TRIPLE` cross-builds without the smoke test.
 `--out DIR` changes the output directory.
 
