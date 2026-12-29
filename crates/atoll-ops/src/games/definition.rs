@@ -11,6 +11,7 @@ use atoll_kraken::{
         SettingValue,
         validation::{self, Target, Targets},
     },
+    canonical_json,
     distribution::ReleaseTrial,
 };
 use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTx};
@@ -320,11 +321,14 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
     let mut listed = entries
         .iter()
         .map(|entry| {
+            // The digest that Kraken gives this entry, whatever order its
+            // fields have here. Two that differ mean a change made in Content.
+            let payload = canonical_json(&entry.payload).map_err(atoll_store::Error::from)?;
             Ok((
                 entry.key.to_string(),
                 ManifestEntry {
                     schema: entry.schema.into(),
-                    digest: hash(&entry.payload)?,
+                    digest: BlobId::digest(&payload),
                 },
             ))
         })
