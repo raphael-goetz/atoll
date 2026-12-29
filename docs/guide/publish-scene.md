@@ -79,18 +79,18 @@ with `cargo run --locked -p atoll --`.
 6. In Studio, open **Content** and choose the scene. You can now change it in
    the form.
 
-<a id="start-a-scene-automatically"></a>
-## Say when it starts
+## Start a scene automatically
 
 1. In the scene form, open **More options** → **Add starts**.
 2. In the new section, choose **More options** → **Add arrival**.
-3. Set **Arrival** to `always` for the first test.
+3. Set **Arrival (optional)** to `always` for the first test.
+4. Wait for **Saved** before publishing.
 
 | Setting | When the scene plays |
 |---|---|
 | **Arrival**, `always` | Each time the player arrives and loads the pack |
 | **Arrival**, `once` | Once per player for this scene |
-| **Enter** | When the player enters the named region of a map |
+| **Enter** | When the player enters the map region with the given ID |
 | **Interval** | At random times between two limits on the server clock, for idle viewers |
 
 Automatic scenes must be `skippable` under **Cancellation** and last
