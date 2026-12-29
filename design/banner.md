@@ -1,14 +1,23 @@
 # Atoll wordmark
 
-The README uses a looping 1280 × 400 GIF and a matching PNG for readers who
-prefer reduced motion. The corners are transparent so the host page shows
-through. The GitHub card (1280 × 640) and the site card (1200 × 630) use
-solid night blue right to the edges.
+The README uses a looping GIF and a matching PNG for readers who prefer
+reduced motion. All three layouts use the [Studio canvas and text colours](../docs/style-guide/README.md).
+The background is solid black to all four corners. The slogan reads
+“Make Minecraft networks affordable again” in white (`#FAFAFA`).
 
-The block faces follow the Tide lettering. Each cell is an eight-pixel grass
-or stone tile. The slogan reads “Make Minecraft networks affordable again”.
-Its final two words use the page’s gold (`#FAD65C`). The other words use
-cream (`#FFF7E3`) against night blue (`#080641`).
+The Tide lettering uses the shared grass and stone tiles. The stone faces
+grade from white to light grey with charcoal sides. Only the turf, the
+lantern and its light carry colour. A soft gleam crosses the stone once
+per loop.
+
+The slogan aligns to both edges of the lettering. The margins are measured
+from the tallest blade of grass and the lowest point of the last line.
+
+| Picture | Canvas | Lettering and slogan width | Jersey 10 | Top and bottom |
+|---|---|---|---|---|
+| README | 1280 × 400 | 768 px | 50 px | 48 px |
+| GitHub | 1280 × 640 | 1024 px | 70 px | 94 px |
+| Site | 1200 × 630 | 1024 px | 70 px | 89 px |
 
 ## Export
 
@@ -32,8 +41,8 @@ magick preview.png -strip -define png:exclude-chunks=all crates/atoll-site/pictu
 ## Slogan
 
 `banner-slogan.png` is a one-bit impression of the [page’s Jersey 10](fonts/README.md).
-The renderer enlarges each cell to a square of four pixels. To refresh the
-mask, render at 224 pixels per em so one type cell occupies exactly 12 pixels.
+The renderer rounds cell edges to whole pixels at each size. To refresh
+the mask, render at 224 pixels per em so one type cell occupies exactly 12 pixels.
 Use the bundled font, FontTools with Brotli, HarfBuzz and ImageMagick.
 
 ```sh
