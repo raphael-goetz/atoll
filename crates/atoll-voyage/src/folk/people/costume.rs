@@ -52,6 +52,9 @@ pub(super) enum Extra {
     Ponytail,
     Cap,
     Specs,
+    Crown,
+    Helm,
+    Hat,
 }
 use Extra::*;
 
@@ -80,9 +83,16 @@ impl Person {
             4 => (4, 4, 3, 4, 0, Hood),
             5 => (1, 1, 0, 5, 0, Band),
             6 => (0, 3, 1, 6, 3, Ponytail),
+            7 => (3, 8, 4, 8, 2, Hat),
+            8 => (1, 3, 4, 6, 0, Specs),
+            9 => (0, 1, 1, 3, 2, Crown),
+            10 => (2, 2, 4, 5, 0, Helm),
+            11 => (5, 2, 2, 7, 3, Band),
             _ => {
                 let pick = |shift: u32, len: usize| (seed >> shift) as usize % len;
-                let accessories = [Scarf, Bun, Cape, Satchel, Hood, Band, Ponytail, Cap, Specs];
+                let accessories = [
+                    Scarf, Bun, Cape, Satchel, Hood, Band, Ponytail, Cap, Specs, Crown, Helm, Hat,
+                ];
                 (
                     pick(5, SKIN.len()),
                     pick(10, HAIR.len()),

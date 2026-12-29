@@ -98,6 +98,7 @@ struct Actor<'a> {
     x: i32,
     y: i32,
     flip: bool,
+    look: Option<Point>,
 }
 impl Actor<'_> {
     fn screen_x(&self, x: i32) -> i32 {
@@ -136,6 +137,19 @@ impl Actor<'_> {
             },
         );
     }
+    fn gaze(&self) -> Point {
+        if let Some((dx, dy)) = self.look {
+            return ((dx / 9).clamp(-1, 1), (dy / 9).clamp(-1, 1));
+        }
+        let glance = cycle(self.t + f32::from(self.who.phase) * 0.03, 2.4, 19);
+        if self.act == Act::Look {
+            (-1, -1)
+        } else if (11..14).contains(&glance) {
+            (-1, 0)
+        } else {
+            (1, 0)
+        }
+    }
     fn blink(&self) -> bool {
         let phase = f32::from(self.who.phase);
         let tick = (self.t + 0.41 + phase * 0.007).rem_euclid(3.71 + phase * 0.003);
@@ -154,6 +168,7 @@ pub fn person(frame: &mut Frame, who: &Person, act: Act, time: f32, x: i32, y: i
         x,
         y,
         flip,
+        look: None,
     }
     .normal();
 }
@@ -176,6 +191,7 @@ pub fn person_small(
         x,
         y,
         flip,
+        look: None,
     }
     .small();
 }
@@ -198,6 +214,7 @@ pub fn person_big(
         x,
         y,
         flip,
+        look: None,
     }
     .big();
 }
