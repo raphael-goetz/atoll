@@ -60,7 +60,8 @@ game is a WebAssembly component, so a faulty game cannot take the server’s fil
 
 The conversation survives a server switch, because it belongs to the network and not to one server. Staff
 notes stay invisible to the player. Player data can be exported and erased, and old records expire by
-themselves. One gap today: a banned player cannot file an appeal, because that still needs a web page.
+themselves. Owners can [let banned players appeal](../docs/guide/ban-appeals.md)
+on a separate web page using a code from the game.
 
 ## 8. AI proposes a change, a person approves it
 

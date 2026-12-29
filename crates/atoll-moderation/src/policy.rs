@@ -101,6 +101,14 @@ fn message(explanation: &Explanation) -> Message {
     }
 }
 
+/// Render just the player-facing text, as on the Java connection.
+pub(crate) fn explanation(text: &Explanation, locale: &str) -> String {
+    message(text)
+        .compile()
+        .and_then(|m| m.render(locale, &Values::new()))
+        .map_or_else(|_| "Restricted".into(), |text| text.plain)
+}
+
 pub(crate) fn channel_valid(name: &str) -> bool {
     name.len() <= 64
         && name.starts_with(|c: char| c.is_ascii_lowercase())
@@ -267,10 +275,7 @@ pub fn evaluate<'a>(
             continue;
         }
         // A corrupt explanation must never turn a denial into an allow.
-        let message = message(&term.explanation)
-            .compile()
-            .and_then(|m| m.render(&context.locale, &Values::new()))
-            .map_or_else(|_| "Restricted".into(), |text| text.plain);
+        let message = explanation(&term.explanation, &context.locale);
         effects.push(Effect {
             id: term.id,
             kind: term.kind.clone(),

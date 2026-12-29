@@ -423,7 +423,7 @@ fn only_the_sanctioned_player_appeals_within_the_limits() {
     let case = net.case(case_id);
     assert_eq!(case.status, Status::Open);
     assert!(
-        matches!(case.timeline[0].kind, EventKind::AppealFiled { appeal: id, sanction } if id == appeal.id && sanction == ban)
+        matches!(case.timeline[0].kind, EventKind::AppealFiled { appeal: id, sanction, .. } if id == appeal.id && sanction == ban)
     );
 
     net.claim(case_id, net.reviewer, net.now).unwrap();
@@ -899,4 +899,283 @@ fn erasure_settles_a_held_appeal_without_deciding_the_sanction() {
             Ok(())
         })
         .unwrap();
+}
+
+mod web {
+    use super::*;
+    use atoll_moderation::appeals::web::{self as codes, Issuer};
+    use atoll_types::AppealId;
+
+    fn issuer(net: &Net) -> Issuer {
+        Issuer::new(
+            net.store.clone(),
+            net.network,
+            [41; 32],
+            "https://play.example.org".into(),
+        )
+    }
+
+    fn issue(net: &Net, player: PlayerRef, id: SanctionId) -> String {
+        let message = issuer(net).issue(player, id, net.now).unwrap().unwrap();
+        let code = message
+            .strip_prefix("https://play.example.org/appeal\nCode: ")
+            .unwrap();
+        assert_eq!(code.split('-').map(str::len).collect::<Vec<_>>(), [4, 4, 4]);
+        assert!(!code.contains(['O', '0', 'I', '1', 'L']));
+        code.to_owned()
+    }
+
+    fn status(net: &Net, code: &str, now: Timestamp) -> Result<codes::Status, ApiError> {
+        net.store
+            .read(|tx| Ok(issuer(net).status(tx, code, "en", now)?))
+            .map_err(Into::into)
+    }
+
+    fn file(net: &Net, code: &str, statement: &str, round: u8) -> Result<AppealId, ApiError> {
+        net.store
+            .write(|tx| Ok(issuer(net).file(tx, code, statement, round, net.now)?))
+            .map_err(Into::into)
+    }
+
+    fn decide(
+        net: &Net,
+        case: CaseId,
+        id: AppealId,
+        outcome: Outcome,
+        allow: bool,
+    ) -> Result<(), ApiError> {
+        let claim = net.claim(case, net.reviewer, net.now)?;
+        let decision = Decide {
+            id,
+            expected_revision: claim.revision,
+            outcome,
+            reason: "Internal notes".into(),
+            response: "We reviewed the record".into(),
+        };
+        let confirmation = Confirmation {
+            requester: net.reviewer,
+            reviewer: net.reviewer,
+            permanent: false,
+        };
+        net.store
+            .write(|tx| {
+                appeals::decide_by_with_retry(
+                    tx,
+                    net.network,
+                    confirmation,
+                    Default::default(),
+                    &decision,
+                    net.now,
+                    allow,
+                )?;
+                Ok(())
+            })
+            .map_err(Into::into)
+    }
+
+    #[test]
+    fn only_a_current_direct_ban_gets_a_stable_code_across_restart() {
+        let mut net = Net::new();
+        let player = PlayerRef::generate();
+        let ban = net.sanction(player, SanctionKind::Ban, CaseId::generate());
+        let other = net.sanction(player, SanctionKind::Ban, CaseId::generate());
+        let warn = net.sanction(
+            player,
+            SanctionKind::Mute {
+                channels: ["public".into()].into(),
+            },
+            CaseId::generate(),
+        );
+        assert!(
+            issuer(&net)
+                .issue(PlayerRef::generate(), ban, net.now)
+                .unwrap()
+                .is_none()
+        );
+        assert!(issuer(&net).issue(player, warn, net.now).unwrap().is_none());
+        let first = std::thread::scope(|scope| {
+            let one = scope.spawn(|| issue(&net, player, ban));
+            let two = scope.spawn(|| issue(&net, player, ban));
+            let first = one.join().unwrap();
+            assert_eq!(first, two.join().unwrap());
+            first
+        });
+        assert_ne!(first, issue(&net, player, other));
+        drop(net.store);
+        net.store = Store::open(net._dir.path()).unwrap();
+        assert_eq!(first, issue(&net, player, ban));
+        let typed = first.to_lowercase().replace('-', " ");
+        let view = status(&net, &typed, net.now).unwrap();
+        assert_eq!(view.network, "play.example.org");
+        assert_eq!(view.reason, "Restricted");
+        assert!(view.can_file && !view.pending && view.answer.is_none());
+        let end = view.expires_at.unwrap();
+        assert_eq!(code(status(&net, &typed, end)), Some(ErrorCode::NotFound));
+        assert!(issuer(&net).issue(player, ban, end).unwrap().is_none());
+        net.store
+            .write(|tx| {
+                assert_eq!(codes::preview(tx, end)?, 2);
+                assert_eq!(codes::retain(tx, end)?, 2);
+                assert_eq!(codes::preview(tx, end)?, 0);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn rejected_or_rolled_back_posts_leave_no_case_or_filing_and_a_race_has_one_winner() {
+        let net = Net::new();
+        let player = PlayerRef::generate();
+        let case = CaseId::generate();
+        let ban = net.sanction(player, SanctionKind::Ban, case);
+        let token = issue(&net, player, ban);
+        for bad in [
+            " ".into(),
+            "x".repeat(1001),
+            "x\u{202e}y".into(),
+            "x\0y".into(),
+        ] {
+            assert_eq!(
+                code(file(&net, &token, &bad, 1)),
+                Some(ErrorCode::InvalidInput)
+            );
+        }
+        let failed: atoll_store::Result<()> = net.store.write(|tx| {
+            issuer(&net).file(tx, &token, "The audit will fail", 1, net.now)?;
+            Err(ApiError::new(ErrorCode::Unavailable, "Audit failed").into())
+        });
+        assert!(failed.is_err());
+        net.store
+            .read(|tx| {
+                assert!(cases::get(tx, net.network, case).is_err());
+                assert!(appeals::list(tx, net.network, false, 10)?.is_empty());
+                Ok(())
+            })
+            .unwrap();
+        let statement = "ü".repeat(1000);
+        std::thread::scope(|scope| {
+            let one = scope.spawn(|| file(&net, &token, &statement, 1));
+            let two = scope.spawn(|| file(&net, &token, &statement, 1));
+            let results = [one.join().unwrap(), two.join().unwrap()];
+            assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+            assert!(
+                results
+                    .iter()
+                    .any(|r| matches!(r, Err(e) if e.code == ErrorCode::Conflict))
+            );
+        });
+        assert!(status(&net, &token, net.now).unwrap().pending);
+        assert_eq!(net.case(case).timeline.len(), 1);
+        assert!(matches!(
+            net.case(case).timeline[0].kind,
+            EventKind::AppealFiled {
+                via: Some(Via::Code),
+                ..
+            }
+        ));
+        assert_eq!(
+            code(net.claim(case, net.issuer, net.now)),
+            Some(ErrorCode::Forbidden)
+        );
+    }
+
+    #[test]
+    fn a_reviewed_retry_is_single_use_and_a_lift_leaves_only_a_short_receipt() {
+        let net = Net::new();
+        let player = PlayerRef::generate();
+        let case = CaseId::generate();
+        let ban = net.sanction(player, SanctionKind::Ban, case);
+        let token = issue(&net, player, ban);
+        let first = file(&net, &token, "Check\r\nthe time", 1).unwrap();
+        let end = after(net.now, 3600);
+        decide(&net, case, first, Outcome::Reduce { expires_at: end }, true).unwrap();
+        let view = status(&net, &token, net.now).unwrap();
+        assert_eq!(view.expires_at, Some(end));
+        assert!(view.can_file && view.round == 2);
+        assert_eq!(
+            code(file(&net, &token, "Old POST", 1)),
+            Some(ErrorCode::Conflict)
+        );
+        let second = file(&net, &token, "Another detail", 2).unwrap();
+        net.store
+            .read(|tx| {
+                let record = appeals::get(tx, net.network, second)?;
+                assert!(record.check_retry(Outcome::Uphold).is_err());
+                assert_eq!(
+                    appeals::get(tx, net.network, first)?.statement,
+                    "Check the time"
+                );
+                Ok(())
+            })
+            .unwrap();
+        decide(&net, case, second, Outcome::Lift, false).unwrap();
+        assert!(net.allowed(player, Check::Login, net.now));
+        let view = status(&net, &token, net.now).unwrap();
+        assert!(!view.active && !view.can_file && view.reason.is_empty());
+        assert_eq!(
+            view.answer,
+            Some((Outcome::Lift, "We reviewed the record".into()))
+        );
+        assert!(file(&net, &token, "Again", 3).is_err());
+        assert!(status(&net, &token, after(net.now, 86400)).is_err());
+    }
+
+    #[test]
+    fn a_sweep_does_not_grant_another_filing_and_erasure_revokes_the_code() {
+        let net = Net::new();
+        let player = PlayerRef::generate();
+        let case = CaseId::generate();
+        let ban = net.sanction(player, SanctionKind::Ban, case);
+        let token = issue(&net, player, ban);
+        let first = file(&net, &token, "Please check", 1).unwrap();
+        decide(&net, case, first, Outcome::Uphold, false).unwrap();
+        let view = status(&net, &token, net.now).unwrap();
+        assert_eq!(
+            view.answer,
+            Some((Outcome::Uphold, "We reviewed the record".into()))
+        );
+        assert!(!view.can_file);
+        assert!(file(&net, &token, "Again", 2).is_err());
+        let later = net.now.checked_add(COOLDOWN).unwrap();
+        assert_eq!(
+            code(net.file(player, ban, later)),
+            Some(ErrorCode::RateLimited)
+        );
+        net.store
+            .write(|tx| {
+                privacy::retain(tx, net.now, |_| Ok(privacy::Protection::Ordinary))?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(!status(&net, &token, net.now).unwrap().can_file);
+        assert_eq!(
+            code(net.file(player, ban, later)),
+            Some(ErrorCode::RateLimited)
+        );
+        net.store
+            .read(|tx| {
+                let standing = appeals::standing(tx, net.network, player, later)?;
+                assert!(!standing[0].appealable);
+                assert!(standing[0].appeals.is_empty());
+                Ok(())
+            })
+            .unwrap();
+        let who = privacy::Subject {
+            network: net.network,
+            player: PlayerId(Default::default()),
+            reference: player,
+            account: None,
+        };
+        net.store
+            .write(|tx| {
+                atoll_moderation::privacy::erase(tx, who, net.now, |_| {
+                    Ok(privacy::Protection::Ordinary)
+                })?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(status(&net, &token, net.now).is_err());
+        assert!(!net.allowed(player, Check::Login, net.now));
+        assert_ne!(issue(&net, player, ban), token);
+    }
 }

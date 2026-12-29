@@ -104,7 +104,7 @@ pub enum ProxyError {
     Denied,
     /// Literal player-facing policy response. Never include it in diagnostics.
     #[error("sanction policy denied access")]
-    Restricted(String),
+    Restricted(sanctions::Refusal),
     /// The authority did not answer, so nobody knows whether this player may
     /// go on. It is not a refusal: ask again.
     #[error("access could not be verified")]
@@ -172,6 +172,7 @@ pub struct Proxy {
     packs: Option<Arc<packs::PackConfig>>,
     content: Option<content::LiveContent>,
     sanctions: Option<sanctions::Edge>,
+    web_appeals: Option<atoll_moderation::appeals::web::Issuer>,
     chat: Option<Arc<chat::Hub>>,
     rsa: Option<RsaKeys>,
     metrics: Metrics,
@@ -223,6 +224,7 @@ impl Proxy {
             packs: None,
             content: None,
             sanctions: None,
+            web_appeals: None,
             chat: None,
             rsa,
             metrics,
@@ -527,9 +529,14 @@ impl Proxy {
         let (registration, (mut target, success)) = match prepared {
             Ok(active) => active,
             Err(error) => {
+                let notice;
                 let reason = match &error {
                     ProxyError::Denied => "Access denied",
-                    ProxyError::Refused(reason) | ProxyError::Restricted(reason) => reason,
+                    ProxyError::Refused(reason) => reason.as_str(),
+                    ProxyError::Restricted(reason) => {
+                        notice = reason.disconnect_text(self.web_appeals.as_ref()).await;
+                        &notice
+                    }
                     ProxyError::Unverified => sanctions::UNVERIFIED,
                     _ => "Backend unavailable",
                 };

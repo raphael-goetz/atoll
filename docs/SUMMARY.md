@@ -39,6 +39,7 @@
 # Players
 
 - [Moderate chat and players](guide/moderation.md)
+- [Let banned players appeal](guide/ban-appeals.md)
 - [Answer players who need help](guide/support.md)
 - [Get notifications in Discord](guide/notifications.md)
 - [Link Minecraft and Discord accounts](guide/discord.md)

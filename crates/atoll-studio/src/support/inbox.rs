@@ -588,6 +588,9 @@ fn InboxRow(
         .unwrap_or_else(|| "this player".into());
     let label = match target {
         queue::Target::Conversation(_) => format!("Open conversation with {name}"),
+        queue::Target::Report(_) if entry.sent_with_code => {
+            format!("Open appeal about {name}. {}", timeline::CODE_NOTICE)
+        }
         queue::Target::Report(_) => format!("Open {} about {name}", entry.kind.to_lowercase()),
     };
     let status = [Some(entry.status.to_owned()), owner]
@@ -608,6 +611,9 @@ fn InboxRow(
                     Icon { glyph: entry.icon, size: 16 }
                     if !status.is_empty() { "{status} · " }
                     When { at: entry.waiting.unwrap_or(entry.updated).to_string() }
+                }
+                if entry.sent_with_code {
+                    span { class: "ui-caption", {timeline::CODE_NOTICE} }
                 }
                 if let queue::Target::Conversation(id) = target {
                     Snippet { id }

@@ -187,6 +187,8 @@ struct Ruled {
 #[derive(Deserialize)]
 struct Ruling {
     response: String,
+    #[serde(default)]
+    allow_another: bool,
 }
 
 async fn view(client: &Client, id: CaseId) -> Result<View, ApiError> {
@@ -476,10 +478,11 @@ impl Steps {
                         .await
                         .map_err(half)?;
                     if let Some(verdict) = ruled.verdict {
-                        return (json!(verdict.response.trim())
-                            == json!(decide["response"].as_str().unwrap_or_default().trim()))
-                        .then(|| json!({"appeal":appeal}))
-                        .ok_or_else(|| "Somebody else decided this appeal.".into());
+                        return (verdict.response.trim()
+                            == decide["response"].as_str().unwrap_or_default().trim()
+                            && verdict.allow_another == (decide["allow_another"] == true))
+                            .then(|| json!({"appeal":appeal}))
+                            .ok_or_else(|| "Somebody else decided this appeal.".into());
                     }
                 }
                 let decision = match decision.resume(client, again).await.map_err(half)? {
@@ -536,7 +539,10 @@ async fn rule(client: &Client, input: Value, durations: bool) -> Result<Value, A
         (Some(planned), Some(asked)) => same_terms(planned, asked),
         _ => planned == asked,
     };
-    if !same || changes["appeal"] != input["id"] {
+    if !same
+        || changes["appeal"] != input["id"]
+        || changes.get("allow_another") != input.get("allow_another")
+    {
         return Err(changed());
     }
     Ok(client

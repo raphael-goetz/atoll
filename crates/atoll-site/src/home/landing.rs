@@ -67,6 +67,7 @@ pub(super) fn chart() -> Element {
                         {entry(4, "Manage it in Studio")}
                         {entry(5, "Make a game without code")}
                         {entry(6, "Review reports")}
+                        {entry(9, "Ban appeals on the web")}
                     }
                 }
                 div { class: "later ui-bento-card",
@@ -74,7 +75,6 @@ pub(super) fn chart() -> Element {
                     ul {
                         {entry(8, "Ready-made downloads")}
                         {entry(7, "The Nether and the End")}
-                        {entry(9, "Ban appeals on the web")}
                     }
                 }
                 {view("chart", "small", "0.5")}

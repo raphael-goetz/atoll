@@ -64118,6 +64118,10 @@
         "additionalProperties": false,
         "description": "A reviewer's decision on one appeal.",
         "properties": {
+          "allow_another": {
+            "description": "Let the code holder appeal once more after keeping or shortening the ban.\nOnly available on the first appeal sent with a code. Off by default.",
+            "type": "boolean"
+          },
           "expected_revision": {
             "description": "Case revision you last observed. A stale value returns a conflict.",
             "format": "uint64",
@@ -64496,6 +64500,10 @@
           "Verdict": {
             "description": "A recorded decision.",
             "properties": {
+              "allow_another": {
+                "description": "The reviewer invited a second filing with the same code.",
+                "type": "boolean"
+              },
               "confirmed_by": {
                 "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/AccountId",
                 "description": "Staff member who confirmed the decision."
@@ -64548,6 +64556,11 @@
                 "const": "game",
                 "description": "The in-game `/appeal` command, which works while muted or confined.",
                 "type": "string"
+              },
+              {
+                "const": "code",
+                "description": "Someone with the ban code. No proof of the sender's identity.",
+                "type": "string"
               }
             ]
           }
@@ -64576,6 +64589,10 @@
           "sanction": {
             "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/SanctionId",
             "description": "Appealed sanction."
+          },
+          "second_web_appeal": {
+            "description": "Filed with the reviewer's one additional permission.",
+            "type": "boolean"
           },
           "settled_by_erasure": {
             "anyOf": [
@@ -64678,6 +64695,10 @@
               "sanction": {
                 "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/SanctionId",
                 "description": "Appealed sanction."
+              },
+              "second_web_appeal": {
+                "description": "Filed with the reviewer's one additional permission.",
+                "type": "boolean"
               },
               "settled_by_erasure": {
                 "anyOf": [
@@ -64789,6 +64810,10 @@
           "Verdict": {
             "description": "A recorded decision.",
             "properties": {
+              "allow_another": {
+                "description": "The reviewer invited a second filing with the same code.",
+                "type": "boolean"
+              },
               "confirmed_by": {
                 "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/AccountId",
                 "description": "Staff member who confirmed the decision."
@@ -64840,6 +64865,11 @@
               {
                 "const": "game",
                 "description": "The in-game `/appeal` command, which works while muted or confined.",
+                "type": "string"
+              },
+              {
+                "const": "code",
+                "description": "Someone with the ban code. No proof of the sender's identity.",
                 "type": "string"
               }
             ]
@@ -66634,6 +66664,17 @@
                       "sanction": {
                         "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/SanctionId",
                         "description": "Appealed sanction."
+                      },
+                      "via": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Via"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Older timeline entries did not record the filing channel."
                       }
                     },
                     "required": [
@@ -67073,6 +67114,26 @@
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
+          },
+          "Via": {
+            "description": "Where the player filed the appeal.",
+            "oneOf": [
+              {
+                "const": "web",
+                "description": "A linked web session, which works while banned.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "The in-game `/appeal` command, which works while muted or confined.",
+                "type": "string"
+              },
+              {
+                "const": "code",
+                "description": "Someone with the ban code. No proof of the sender's identity.",
+                "type": "string"
+              }
+            ]
           }
         },
         "description": "Staff view. Preserved evidence requires the separate evidence duty.",
@@ -67689,6 +67750,17 @@
                       "sanction": {
                         "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/SanctionId",
                         "description": "Appealed sanction."
+                      },
+                      "via": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Via"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Older timeline entries did not record the filing channel."
                       }
                     },
                     "required": [
@@ -68128,6 +68200,26 @@
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
+          },
+          "Via": {
+            "description": "Where the player filed the appeal.",
+            "oneOf": [
+              {
+                "const": "web",
+                "description": "A linked web session, which works while banned.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "The in-game `/appeal` command, which works while muted or confined.",
+                "type": "string"
+              },
+              {
+                "const": "code",
+                "description": "Someone with the ban code. No proof of the sender's identity.",
+                "type": "string"
+              }
+            ]
           }
         },
         "description": "Staff view. Preserved evidence requires the separate evidence duty.",
@@ -68658,6 +68750,17 @@
                       "sanction": {
                         "$ref": "#/components/schemas/moderation.case.get.Output/$defs/SanctionId",
                         "description": "Appealed sanction."
+                      },
+                      "via": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Via"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Older timeline entries did not record the filing channel."
                       }
                     },
                     "required": [
@@ -69097,6 +69200,26 @@
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
+          },
+          "Via": {
+            "description": "Where the player filed the appeal.",
+            "oneOf": [
+              {
+                "const": "web",
+                "description": "A linked web session, which works while banned.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "The in-game `/appeal` command, which works while muted or confined.",
+                "type": "string"
+              },
+              {
+                "const": "code",
+                "description": "Someone with the ban code. No proof of the sender's identity.",
+                "type": "string"
+              }
+            ]
           }
         },
         "description": "Staff view. Preserved evidence requires the separate evidence duty.",
@@ -69708,6 +69831,17 @@
                       "sanction": {
                         "$ref": "#/components/schemas/moderation.case.list.Output/$defs/SanctionId",
                         "description": "Appealed sanction."
+                      },
+                      "via": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Via"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Older timeline entries did not record the filing channel."
                       }
                     },
                     "required": [
@@ -70147,6 +70281,26 @@
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
+          },
+          "Via": {
+            "description": "Where the player filed the appeal.",
+            "oneOf": [
+              {
+                "const": "web",
+                "description": "A linked web session, which works while banned.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "The in-game `/appeal` command, which works while muted or confined.",
+                "type": "string"
+              },
+              {
+                "const": "code",
+                "description": "Someone with the ban code. No proof of the sender's identity.",
+                "type": "string"
+              }
+            ]
           }
         },
         "items": {
@@ -71008,6 +71162,17 @@
                       "sanction": {
                         "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/SanctionId",
                         "description": "Appealed sanction."
+                      },
+                      "via": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Via"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Older timeline entries did not record the filing channel."
                       }
                     },
                     "required": [
@@ -71447,6 +71612,26 @@
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
+          },
+          "Via": {
+            "description": "Where the player filed the appeal.",
+            "oneOf": [
+              {
+                "const": "web",
+                "description": "A linked web session, which works while banned.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "The in-game `/appeal` command, which works while muted or confined.",
+                "type": "string"
+              },
+              {
+                "const": "code",
+                "description": "Someone with the ban code. No proof of the sender's identity.",
+                "type": "string"
+              }
+            ]
           }
         },
         "description": "Staff view. Preserved evidence requires the separate evidence duty.",
