@@ -6,7 +6,7 @@ use crate::{
     folk::{self, Bird},
 };
 use atoll_tide::{
-    Frame, GLOW, How, Rng, bayer,
+    Frame, GLOW, Rng, bayer,
     ease::{smooth, span, wave},
     ink::*,
 };
@@ -23,38 +23,31 @@ pub(super) fn horizon(f: &mut Frame, map: Map, t: f32, rise: f32) {
     ];
     let h = (edge - a.y).max(1);
     for y in a.y..edge {
-        let v = (y - a.y) * 7 * 16 / h;
+        let band = (y - a.y) * 7 * 64 / h;
+        let v = band / 64 * 16 + (band % 64 - 48).max(0);
         let i = (v / 16) as usize;
         for (x, pixel) in f.row(y).iter_mut().enumerate() {
             *pixel = sky[i + usize::from(i32::from(bayer(x as i32, y)) < v % 16)];
         }
     }
-    let warm = std::array::from_fn(|i| match i as u8 {
-        INDIGO_11 => INDIGO_7,
-        VIOLET_14 => VIOLET_5,
-        INDIGO_14 => VIOLET_7,
-        VIOLET_17 => PINK_6,
-        VIOLET_18 => PINK_7,
-        PINK_10 => RED_9,
-        _ => i as u8,
-    });
-    let bank = How {
-        swap: Some(&warm),
-        ..How::default()
-    };
-    for (x, y) in [
-        (sun - 158, edge - 63),
-        (sun + 107, edge - 78),
-        (sun - 64, edge - 33),
+    for (x, y, w) in [
+        (sun - 150, edge - 63, 92),
+        (sun + 102, edge - 78, 76),
+        (sun - 64, edge - 38, 64),
     ] {
         let drift = (wave(t + x as f32, 23.0) * 9.0) as i32;
-        // Narrow wisps continue below the cloud's flat base.
-        f.draw_with(&CURL, x + drift, y, &bank);
-        for j in 0..4 {
-            f.rect(x + drift - 82 + j * 23, y + 2 + j, 36 - j * 5, 1, PINK_6);
+        slab(f, x + drift, y, w);
+    }
+    for dy in -2 * r..2 * r {
+        for dx in -2 * r..2 * r {
+            let d = dx.abs().max(dy.abs());
+            if d <= r {
+                f.set(sun + dx, sun_y + dy, WHITE_2 | GLOW);
+            } else if d < r + 4 || d < r + 10 && (dx + dy) % 2 == 0 {
+                f.set(sun + dx, sun_y + dy, GOLD_2 | GLOW);
+            }
         }
     }
-    f.disc(sun, sun_y, r, GOLD_3 | GLOW);
     f.lamp(sun, sun_y, r * 4, 231);
     let island_x = sun - 42;
     f.draw(&SHORELINE, island_x, edge - 1);
@@ -112,6 +105,21 @@ pub(super) fn horizon(f: &mut Frame, map: Map, t: f32, rise: f32) {
     for k in -1..=f.w() / 210 + 1 {
         f.draw(fog_bank(k), k * 210 + shift(t, k), front + 6);
     }
+}
+
+fn slab(f: &mut Frame, x: i32, y: i32, w: i32) {
+    for (u, v, width, h) in [
+        (0, 0, w, 6),
+        (-w / 4, 6, w / 3, 6),
+        (w / 8, 6, w / 2, 10),
+        (w / 7, 16, w / 4, 5),
+    ] {
+        f.rect(x + u - width / 2, y - v - h, width, h, PINK_6);
+        f.rect(x + u - width / 2, y - v - h, width, 2, RED_9);
+        f.rect(x + u + width / 2 - 2, y - v - h, 2, h, RED_8);
+    }
+    f.rect(x - w / 2 - 12, y + 2, w / 2, 2, VIOLET_7);
+    f.rect(x + w / 4, y + 2, w / 2, 2, PINK_6);
 }
 
 fn shift(t: f32, k: i32) -> i32 {

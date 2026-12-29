@@ -5,6 +5,7 @@ mod islands;
 mod morning;
 mod ocean;
 mod paper;
+mod wildlife;
 
 use crate::{Input, Out, Scene, Side, Sound};
 use atoll_tide::{

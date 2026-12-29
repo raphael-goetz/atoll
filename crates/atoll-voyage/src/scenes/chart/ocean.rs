@@ -1,11 +1,8 @@
 //! Sailing directions and the life between the islands.
+use super::wildlife;
 use super::{Map, Point};
 use crate::art::chart::*;
-use atoll_tide::{
-    Frame, GLOW, How, Ink, Rng,
-    ease::{smooth, span, wave},
-    ink::*,
-};
+use atoll_tide::{Frame, GLOW, How, Ink, Rng, ease::wave, ink::*};
 use std::f32::consts::TAU;
 
 pub(super) fn water(f: &mut Frame, map: Map, t: f32) {
@@ -91,15 +88,15 @@ fn compass(f: &mut Frame, x: i32, y: i32, r: i32, t: f32) {
 
 const COURSE: [(Point, Point); 14] = [
     ((77, 79), (69, 29)),
-    ((119, 90), (77, 66)),
+    ((119, 98), (77, 66)),
     ((155, 64), (115, 78)),
-    ((163, 33), (146, 58)),
-    ((212, 29), (153, 94)),
+    ((163, 42), (146, 58)),
+    ((212, 38), (153, 94)),
     ((246, 62), (146, 126)),
-    ((241, 121), (130, 145)),
+    ((246, 122), (130, 145)),
     ((194, 137), (88, 145)),
     ((161, 167), (77, 182)),
-    ((142, 197), (64, 144)),
+    ((142, 188), (64, 144)),
     ((94, 180), (66, 105)),
     ((74, 150), (61, 75)),
     ((83, 112), (63, 60)),
@@ -142,21 +139,24 @@ pub(super) fn voyage(f: &mut Frame, map: Map, t: f32) {
             spark(f, x, y, 2, GOLD_2 | GLOW);
         }
     }
-    serpent(f, map, t);
-    whales(f, map, t);
-    for i in 0..if map.small { 2 } else { 3 } {
-        let p = t / 39.0 + [0.19, 0.52, 0.84][i];
-        let (x, y) = course(map, p);
-        let (next, _) = course(map, p + 0.006);
+    let turns = [0.105, 0.458, 0.773].map(|start| t / 39.0 + start);
+    let boats = turns.map(|p| course(map, p));
+    let count = if map.small { 2 } else { 3 };
+    wildlife::serpent(f, map, t, &boats[..count]);
+    wildlife::whales(f, map, t);
+    for (i, &(x, y)) in boats[..count].iter().enumerate() {
+        let p = turns[i];
+        let (next, _) = course(map, p + 0.008);
+        let (prev, _) = course(map, p - 0.008);
         for j in 1..16 {
             let (u, v) = course(map, p - j as f32 * 0.0024);
             if j % 5 != 0 {
                 for sign in [-1, 1] {
                     f.rect(
-                        u - 1,
-                        v + 1 + sign * (1 + j / 5),
-                        3,
-                        1,
+                        (u - 1) & !1,
+                        (v + 1 + sign * (1 + j / 5)) & !1,
+                        2,
+                        2,
                         if j < 9 { SKY_10 } else { SKY_7 },
                     );
                 }
@@ -167,93 +167,21 @@ pub(super) fn voyage(f: &mut Frame, map: Map, t: f32) {
             x,
             y + wave(t + i as f32, 2.7).round() as i32,
             &How {
-                flip: next < x,
+                flip: next < prev,
                 ..How::default()
             },
         );
     }
 }
 
-fn serpent(f: &mut Frame, map: Map, t: f32) {
-    let (cx, cy) = map.project((187, 18), (93, 11));
-    let swim = t * TAU / 32.0;
-    let direction = if swim.cos() > 0.0 { 1 } else { -1 };
-    let x = cx + (swim.sin() * if map.small { 38.0 } else { 56.0 }) as i32;
-    let y = cy + (swim.cos() * 8.0) as i32;
-    let dive = smooth(span(swim.cos().abs(), 0.05, 0.54));
-    let len = if map.small { 40 } else { 69 };
-    for d in (3..len).rev() {
-        let a = x - d * direction;
-        let b = y + (wave(t - d as f32 * 0.067, 1.97) * 4.0) as i32;
-        let r = ((len - d) as f32 * 0.042 + 2.25) as i32;
-        f.disc(a, b, r, if dive < 0.45 { SKY_2 } else { LEAF_1 });
-        if dive > 0.45 {
-            f.disc(a, b - 1, r - 1, LEAF_4);
-            f.disc(a, b - 2, r - 1, LEAF_7);
-            if d % 15 < 8 {
-                f.set(a, b + r + 2, SKY_9);
-            }
-        }
-    }
-    f.draw_with(
-        &DRAGON,
-        x,
-        y + 4,
-        &How {
-            flip: direction < 0,
-            seen: (16.0 * dive) as u8,
-            ..How::default()
-        },
-    );
-}
-
-fn whales(f: &mut Frame, map: Map, t: f32) {
-    let (x, y) = map.project((113, 216), (44, 210));
-    for baby in [false, true] {
-        let time = t + if baby { 1.1 } else { 0.0 };
-        let u = x + (wave(time, 15.2) * 12.0) as i32 + if baby { 22 } else { 0 };
-        let v = y
-            + (wave(time, 4.7) * 2.0) as i32
-            + if baby {
-                if map.tall { 9 } else { 15 }
-            } else {
-                0
-            };
-        let body = if baby { &CALF } else { &WHALE };
-        let tail = u + body.w() / 2 + 3;
-        let bob = (wave(time, 1.7) * 2.0).round() as i32;
-        for i in 0..3 {
-            let w = body.w() / 2 - i * 3;
-            f.rect(
-                u - w + 2,
-                v + 2 + i * 2,
-                w * 2,
-                1,
-                if i == 0 { SKY_7 } else { SKY_5 },
-            );
-        }
-        f.draw(&FLUKE, tail, v - body.h() / 2 + 6 + bob);
-        f.draw(body, u, v);
-        let blow = wave(time + 0.12, 5.7);
-        let high = (smooth(span(blow, -0.93, -0.12)) * if baby { 7.0 } else { 12.0 }) as i32;
-        for j in 0..high {
-            for sign in [-1, 1] {
-                let px = u - 3 + sign * j * j / (high * 2);
-                let py = v - body.h() + 1 - j + (j * j * j) / (high * high * 2);
-                f.rect(px, py, 2, 2, if j > high / 2 { SKY_10 } else { SKY_9 });
-            }
-        }
-    }
-}
-
 pub(super) fn gulls(f: &mut Frame, map: Map, t: f32) {
     for i in 0..3 {
-        let p = t + i as f32 * 0.45;
+        let p = t + i as f32 * 0.34;
         let (x, y) = map.project((168, 111), (102, 100));
-        let x = x + (wave(p, 21.0) * 77.0) as i32;
-        let y = y + (wave(p + 4.0, 16.3) * 41.0) as i32 + i * 4;
+        let x = x + (wave(p, 21.0) * 66.0) as i32 - i * 7;
+        let y = y + (wave(p + 4.0, 16.3) * 41.0) as i32 + [0, 7, 3][i as usize];
         let flap = (wave(p, 1.35) * 2.0).round() as i32;
-        for (u, v, c) in [(x - 4, y + 12, SKY_2), (x, y, WHITE_2)] {
+        for (u, v, c) in [(x - 4, y + 12, BLUE_5), (x, y, WHITE_2)] {
             for side in [-1, 1] {
                 f.line(u, v, u + side * 2, v - 1, c);
                 f.line(u + side * 2, v - 1, u + side * 4, v - 1 + flap, c);
