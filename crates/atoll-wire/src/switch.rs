@@ -468,10 +468,18 @@ impl ClientState {
                 exhausted(fields)?;
                 return Ok(ClientPacket::PlayerLoaded);
             }
-            (
-                true,
-                sb::play::ACCEPT_TELEPORTATION | sb::play::CHUNK_BATCH_RECEIVED | sb::play::PONG,
-            ) => return Ok(ClientPacket::LoadReply),
+            (true, sb::play::ACCEPT_TELEPORTATION) => {
+                decode::<play::SConfirmTeleport>(packet)?;
+                return Ok(ClientPacket::LoadReply);
+            }
+            (true, sb::play::CHUNK_BATCH_RECEIVED) => {
+                decode::<play::SChunkBatch>(packet)?;
+                return Ok(ClientPacket::LoadReply);
+            }
+            (true, sb::play::PONG) => {
+                decode::<play::SPlayPong>(packet)?;
+                return Ok(ClientPacket::LoadReply);
+            }
             (true, sb::play::CLIENT_COMMAND) if respawns(packet) => {
                 return Ok(ClientPacket::Respawn);
             }
@@ -649,6 +657,22 @@ mod tests {
             serverbound::input(0)?,
         ] {
             assert_eq!(ClientState::hold(&packet), Hold::Keep);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn loading_replies_require_exact_bodies() -> Result<(), WireError> {
+        let mut state = ClientState::default();
+        for mut frame in [
+            serverbound::confirm_teleport(1, [0.0; 3], 0.0, 0.0)?,
+            serverbound::chunk_batch_received()?,
+            serverbound::pong(1)?,
+        ] {
+            assert_eq!(state.observe(&frame, true)?, ClientPacket::LoadReply);
+            assert!(state.observe(&frame[..frame.len() - 1], true).is_err());
+            frame.push(0);
+            assert!(state.observe(&frame, true).is_err());
         }
         Ok(())
     }
