@@ -12,6 +12,7 @@ use crate::art::tern as art;
 
 pub(super) const TAKEOFF: f32 = 0.49;
 pub(super) const IGNITION: f32 = 0.543;
+const FLARE: f32 = 0.579;
 const LAND: f32 = 0.586;
 
 pub(super) fn airborne(story: f32) -> bool {
@@ -19,7 +20,7 @@ pub(super) fn airborne(story: f32) -> bool {
 }
 
 pub(super) fn draw(f: &mut Frame, v: &View, reaction: Option<(u8, f32)>) {
-    if airborne(v.story) {
+    if (TAKEOFF..FLARE).contains(&v.story) {
         flight(f, v);
         return;
     }
@@ -42,6 +43,8 @@ struct Pose {
     tap: i32,
     tail: i32,
     hop: i32,
+    wing: Option<usize>,
+    drift: i32,
 }
 
 impl Pose {
@@ -100,13 +103,34 @@ impl Pose {
                 pose.lift -= mix(0, 5, crouch);
                 pose.lean -= mix(0, 5, crouch);
                 pose.tail -= mix(0, 3, crouch);
+                if p > 0.481 {
+                    pose.wing = Some(mix(5, 0, span(p, 0.481, 0.488)) as usize);
+                    pose.hop = mix(0, 9, ramp(p, 0.487, TAKEOFF));
+                }
             }
             _ => {
-                let settle = span(p, LAND, 0.6);
-                pose.lift -= mix(0, 5, (1. - settle).powi(3));
-                pose.lean = mix(0, 3, wave(settle, 0.28) * (1. - settle));
+                // The feet reach for the rail before the chest takes the weight.
+                let arrest = ramp(p, FLARE, LAND);
+                pose.hop = mix(42, 0, arrest);
+                pose.drift = mix(17, 0, arrest);
+                pose.lift += mix(3, 0, arrest);
+                let compression =
+                    ramp(p, LAND - 0.001, LAND + 0.002) - ramp(p, LAND + 0.002, LAND + 0.006);
+                pose.lift -= mix(0, 6, compression);
+                pose.duck = mix(0, 3, compression);
+                if p < LAND + 0.007 {
+                    pose.wing = Some(match p {
+                        ..0.581 => 2,
+                        0.581..0.583 => 1,
+                        0.583..0.587 => 0,
+                        _ => mix(1, 5, span(p, 0.587, 0.593)) as usize,
+                    });
+                }
+                let settle = span(p, LAND + 0.005, 0.6);
+                pose.lean = mix(0, 3, wave(settle, 0.33) * (1. - settle));
                 pose.tail += pose.lean;
-                pose.tilt = 5;
+                pose.blink |= compression > 0.6 || (0.18..0.68).contains(&settle);
+                pose.tilt = if p >= 0.595 { 5 } else { 0 };
             }
         }
         pose
@@ -127,6 +151,9 @@ impl Pose {
                 self.hop = mix(0, 11, bounce);
                 self.tilt = 5;
                 self.tail += 3;
+                if bounce > 0.1 {
+                    self.wing = Some(mix(5, 1, bounce) as usize);
+                }
             }
             2 => {
                 self.blink = true;
@@ -144,7 +171,7 @@ impl Pose {
 
     fn paint(&self, f: &mut Frame, v: &View) {
         let (px, py) = v.perch;
-        let x = px - 34;
+        let x = px - 34 + self.drift;
         let y = py - 55 - self.lift - self.hop;
         // The leg bends above a fixed grip, even while the body breathes.
         for (i, offset) in [30, 37].into_iter().enumerate() {
@@ -156,8 +183,14 @@ impl Pose {
             f.line(foot_x - 3, foot_y, foot_x - 5, foot_y + 1, RED_4);
             f.set(foot_x + 1, foot_y - 1, ORANGE_3);
         }
+        if let Some(i @ 0..=2) = self.wing {
+            f.draw(art::BRACE.at(i), x + 42, y + 22);
+        }
         f.draw(&art::STREAMERS, x + 70, y + 48 + self.tail);
         f.draw(&art::MANTLE, x + 42, y + 45);
+        if let Some(i) = self.wing {
+            f.draw(art::BRAKE.at(i), x + 61, y + 34);
+        }
         let hx = x + 27 + self.lean;
         let hy = y + 7 + self.duck;
         f.disc(hx, y + 12, 7, WHITE_2);
@@ -168,8 +201,8 @@ impl Pose {
             let frame = self.tilt + 8 * usize::from(self.blink);
             f.draw_with(
                 art::TILT.at(frame),
-                hx,
-                hy + 31,
+                hx + if self.flip { 8 } else { -8 },
+                hy + 25,
                 &How {
                     flip: self.flip,
                     ..How::default()
@@ -194,7 +227,7 @@ impl Pose {
             };
             plan(f, beak, v);
         }
-        f.lamp(px + 6, py - 35, 56, 89);
+        f.lamp(x + 40, y + 20, 56, 89);
     }
 }
 
@@ -239,7 +272,7 @@ fn plan(f: &mut Frame, (x, y): (i32, i32), v: &View) {
 }
 
 fn flight(f: &mut Frame, v: &View) {
-    let t = span(v.story, TAKEOFF, LAND);
+    let t = span(v.story, TAKEOFF, FLARE);
     let (px, py) = v.perch;
     let (ix, iy) = v.ring.target();
     let rx = (v.ring.rx / 3).clamp(16, 44);
@@ -267,8 +300,8 @@ fn flight(f: &mut Frame, v: &View) {
         )
     } else {
         let u = span(t, 0.7, 1.);
-        let x = mix(end.0, px, u);
-        let y = mix(end.1, high, ramp(u, 0., 0.7)) + mix(0, wave_y - high, ramp(u, 0.7, 1.));
+        let x = mix(end.0, px + 17, ramp(u, 0., 0.9));
+        let y = mix(end.1, high, ramp(u, 0., 0.85));
         let tiers = [
             &art::FAR,
             &art::DISTANT,
@@ -278,7 +311,7 @@ fn flight(f: &mut Frame, v: &View) {
             &art::NEAR,
             &art::FLY,
         ];
-        (x, y, tiers[(u * 6.99) as usize], u < 0.84)
+        (x, y, tiers[(u * 6.99) as usize], u < 0.74)
     };
     let sprite = s.looped(v.time + 2.7 * t, 18.);
     let dx = mix(0, sprite.w(), 0.08);
