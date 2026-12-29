@@ -153,6 +153,10 @@ fn recover_local_edge(
     Ok(seats)
 }
 
+fn browser_origin(api: SocketAddr) -> Result<String, ApiError> {
+    crate::serve::origin(&format!("http://{api}"), false)
+}
+
 pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), ApiError> {
     let doors = Doors::from_args(args)?;
     let api = args
@@ -221,16 +225,17 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     status.owner = bootstrap::owner_name(&auth)?;
     let registry = Arc::new(registry);
     let origin = format!("http://{api}");
+    let browser = browser_origin(api)?;
     let service = Api::new(registry.clone(), store.clone())
         .with_authenticator(auth.clone())
-        .with_origin(origin.clone())
+        .with_origin(browser.clone())
         .with_mcp(api, false)?;
     let mut dir = args.get_one::<PathBuf>("studio-dir").map(PathBuf::as_path);
     // API-only mode allows no bundle. All-in-one mode promises a usable Studio.
     if !cfg!(feature = "embed-studio") && dir.is_none() {
         dir = Some(Path::new("target/studio"));
     }
-    let studio = studio::router(axum::Router::new(), origin.clone(), dir)?;
+    let studio = studio::router(axum::Router::new(), browser, dir)?;
     let seed = seed::provision(&bootstrap::directory(args)?, &store, &auth, &registry).await?;
     // A new network can hold every kind of content at once. Later runs add the
     // types that this build brings and leave installed ones alone.
@@ -758,6 +763,14 @@ async fn drain(registry: &Registry, seed: &Seed, node: &mut Node) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn up_uses_the_browser_port_convention() {
+        let origin = |addr: &str| browser_origin(addr.parse().unwrap()).unwrap();
+        assert_eq!(origin("127.0.0.1:80"), "http://127.0.0.1");
+        assert_eq!(origin("[::1]:80"), "http://[::1]");
+        assert_eq!(origin("127.0.0.1:8080"), "http://127.0.0.1:8080");
+    }
 
     #[test]
     fn insights_close_disconnected_local_players_after_a_bundled_restart() -> anyhow::Result<()> {
