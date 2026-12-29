@@ -236,6 +236,15 @@ impl Bot {
         }
     }
 
+    pub(super) fn return_point(self, game: Game, id: usize) -> (f32, f32) {
+        if game == Game::Parkour {
+            let step = COURSE[self.checkpoint];
+            (step.middle(), step.height)
+        } else {
+            (-forward(id) * 102., 0.)
+        }
+    }
+
     fn recover(&mut self, game: Game, id: usize, ticks: u16) {
         if ticks == CLIMB && game == Game::Ring {
             self.motion = Motion::Out;
@@ -246,12 +255,7 @@ impl Bot {
             self.pause = 7;
         } else {
             if ticks <= CLIMB {
-                let (x, y) = if game == Game::Parkour {
-                    let step = COURSE[self.checkpoint];
-                    (step.middle(), step.height)
-                } else {
-                    (-forward(id) * 102.0, 0.0)
-                };
+                let (x, y) = self.return_point(game, id);
                 self.x = x;
                 // Rise out of the water towards the home ledge (or the
                 // last checkpoint), slowing as the hands reach the rim.
