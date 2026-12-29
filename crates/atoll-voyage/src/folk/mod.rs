@@ -4,6 +4,7 @@
 mod animals;
 mod boats;
 mod people;
+mod props;
 mod tern;
 
 pub use animals::{Animal, animal};
@@ -15,3 +16,6 @@ pub use tern::{Bird, tern, tern_big, tern_small};
 mod preview;
 #[cfg(not(target_arch = "wasm32"))]
 pub use preview::cast;
+
+mod figures;
+pub use figures::{FIGURES, figure, figure_size};

@@ -11,17 +11,7 @@ impl Actor<'_> {
         let f = w.skin;
         let t = self.t;
         if self.act == Swim {
-            let kick = [1, 0, -1, 0][cycle(t, 7., 4)];
-            self.line((-1, 0), (-4, kick), w.pants[1]);
-            self.dot(-4, -kick, f[2]);
-            self.rect(-2, -1, 4, 2, c[2]);
-            self.rect(1, -2, 4, 3, f[3]);
-            self.rect(0, -2, 4, 1, h[3]);
-            self.rect(0, -1, 2, 1, h[1]);
-            self.dot(3, -1, STONE_1);
-            self.line((0, 0), (3 + kick, 1), c[3]);
-            self.dot(4 + kick, 1, f[2]);
-            return;
+            return self.small_swim();
         }
         let tick = cycle(t, if self.act == Run { 16. } else { 10. }, 8);
         let gait = matches!(self.act, Walk | Run);
@@ -84,22 +74,25 @@ impl Actor<'_> {
             );
         }
         let x = i32::from(self.act == Run);
-        self.rect(x - 2, y - 7, 4, 3, h[1]);
-        self.rect(x - 1, y - 8, 3, 1, h[3]);
-        self.rect(x - 1, y - 7, 3, 1, h[2]);
+        self.rect(x - 2, y - 8, 5, 4, h[1]);
+        self.rect(x - 2, y - 8, 5, 1, h[3]);
+        self.rect(x - 1, y - 7, 4, 1, h[2]);
         if !self.act.back() {
-            self.rect(x - 1, y - 6, 3, 2, f[3]);
+            self.rect(x - 1, y - 6, 4, 2, f[3]);
             if !self.blink() {
-                self.dot(x - 1, y - 6, STONE_1);
-                self.dot(x + 1, y - 6, STONE_1);
+                for a in [x - 1, x + 1] {
+                    self.dot(a, y - 6, WHITE_2);
+                    self.dot(a + 1, y - 6, INDIGO_2);
+                }
             }
         }
         match w.extra {
-            Extra::Ponytail | Extra::Bun | Extra::Satchel => self.rect(x - 3, y - 8, 2, 2, h[2]),
-            Extra::Cap | Extra::Band => self.rect(x - 2, y - 7, 5, 1, c[3]),
-            Extra::Scarf | Extra::Cape => {
-                self.line((0, y - 4), (-3, y - 5 + i32::from(tick < 4)), c[2])
+            Extra::Ponytail | Extra::Bun | Extra::Satchel => self.rect(x - 4, y - 8, 2, 2, h[2]),
+            Extra::Cap | Extra::Band | Extra::Hat | Extra::Helm => {
+                self.rect(x - 2, y - 7, 6, 1, c[3])
             }
+            Extra::Scarf | Extra::Cape => self.rect(-3, y - 4, 3, 1, c[2]),
+            Extra::Crown => self.rect(x - 2, y - 8, 5, 1, GOLD_2),
             _ => {}
         }
     }

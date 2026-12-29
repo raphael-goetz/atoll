@@ -10,10 +10,28 @@ use atoll_tide::{Frame, Mood, ink::*};
 
 /// Preview for the native look tool. Kept out of the nine page chapters.
 pub fn cast() -> Box<dyn Scene> {
-    Box::new(Cast)
+    Box::new(Cast {
+        size: (0, 0),
+        pictures: FIGURES
+            .iter()
+            .filter_map(|name| figure_size(name).map(|(w, h)| Frame::new(w, h)))
+            .collect(),
+    })
 }
 
-struct Cast;
+struct Cast {
+    size: (i32, i32),
+    pictures: Vec<Frame>,
+}
+
+fn card_origin(f: &Frame, i: usize, w: i32, h: i32) -> (i32, i32) {
+    let col = i as i32 % 5;
+    let row = i as i32 / 5;
+    (
+        (2 * col + 1) * w / 10 - f.w() / 2,
+        (row + 1) * h / 3 - f.h(),
+    )
+}
 
 const ACTS: [Act; 23] = [
     Stand,
@@ -68,19 +86,49 @@ const ANIMALS: [Animal; 10] = [
 ];
 
 impl Scene for Cast {
-    fn resize(&mut self, _w: i32, _h: i32, _side: Side) {}
-    fn step(&mut self, _input: &Input<'_>, _out: &mut Out) {}
+    fn resize(&mut self, w: i32, h: i32, _side: Side) {
+        self.size = (w, h);
+    }
+    fn step(&mut self, input: &Input<'_>, _out: &mut Out) {
+        if (0.6..0.74).contains(&input.at) {
+            for (i, (pic, name)) in self.pictures.iter_mut().zip(FIGURES).enumerate() {
+                let (x, y) = card_origin(pic, i, self.size.0, self.size.1);
+                let pointer = input.pointer.map(|(a, b)| (a - x, b - y));
+                figure(
+                    pic,
+                    name,
+                    if input.calm { 0. } else { input.time },
+                    pointer,
+                    input.tap,
+                );
+            }
+        }
+    }
     fn mood(&self, _input: &Input<'_>) -> Mood {
         Mood::PLAIN
     }
     fn draw(&self, f: &mut Frame, input: &Input<'_>) {
         let t = if input.calm { 0.0 } else { input.time };
         f.clear(INDIGO_7);
-        if f.w() < 440 {
+        if (0.6..0.74).contains(&input.at) {
+            for (i, pic) in self.pictures.iter().enumerate() {
+                let (x, y) = card_origin(pic, i, f.w(), f.h());
+                for b in 0..pic.h() {
+                    for a in 0..pic.w() {
+                        let ink = pic.get(a, b);
+                        if ink != 0 {
+                            f.set(x + a, y + b, ink);
+                        }
+                    }
+                }
+            }
+        } else if f.w() < 440 {
             phone(f, t, input.at);
         } else if input.at < 0.25 {
             strides(f, t);
-        } else if input.at > 0.75 {
+        } else if (0.75..0.9).contains(&input.at) {
+            landing(f, t);
+        } else if input.at >= 0.9 {
             messenger(f, t);
         } else {
             everyone(f, t);
@@ -248,6 +296,29 @@ fn strides(f: &mut Frame, t: f32) {
             263,
             i >= 12,
         );
+    }
+}
+
+fn landing(f: &mut Frame, t: f32) {
+    let w = f.w();
+    for (i, dt) in [0., 0.17, 0.26, 0.36, 0.44, 0.54, 0.68, 0.94]
+        .into_iter()
+        .enumerate()
+    {
+        let x = (2 * (i as i32 % 4) + 1) * w / 8;
+        let y = 99 + 115 * (i as i32 / 4);
+        tern_big(f, Bird::Land, t + dt, x, y, true);
+        tern(
+            f,
+            Bird::Land,
+            t + dt,
+            (2 * i as i32 + 1) * w / 16,
+            256,
+            true,
+        );
+    }
+    for y in [99, 214, 256] {
+        shelf(f, y);
     }
 }
 

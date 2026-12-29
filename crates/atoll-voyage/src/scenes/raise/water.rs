@@ -19,18 +19,18 @@ pub(super) fn surface(f: &mut Frame, island: Island, cut: i32, time: f32) {
     if p <= 0. {
         return;
     }
-    let peak = smooth(span(p, 0., 0.24));
+    let peak = smooth(span(p, 0., 0.22));
     let surge = peak * (1. - smooth(span(p, 0.24, 0.4)));
     let radius = (w as f32 * (0.25 + 0.23 * peak) * smooth(span(p, 0., 0.12))) as i32;
     if surge > 0. && radius > 0 {
         let h = (w as f32 * 0.34 * surge).round() as i32;
-        dome(f, x, y, radius, h, t);
+        dome(f, island, radius, h, t);
     }
     let pour = smooth(span(p, 0.24, 0.36)) * (1. - smooth(span(p, 0.56, 0.9)));
     if pour > 0. {
         falls(f, island, cut, t, pour);
     }
-    let burst = smooth(span(p, 0.11, 0.3)) * (1. - smooth(span(p, 0.32, 0.59)));
+    let burst = smooth(span(p, 0.10, 0.25)) * (1. - smooth(span(p, 0.32, 0.59)));
     if burst > 0. {
         jets(f, island, t, burst);
     }
@@ -59,97 +59,95 @@ pub(super) fn surface(f: &mut Frame, island: Island, cut: i32, time: f32) {
     }
 }
 
-fn dome(f: &mut Frame, x: i32, y: i32, radius: i32, height: i32, t: f32) {
-    if height < 1 {
-        return;
-    }
-    let r = radius as f32;
-    for dx in -radius..=radius {
-        let u = dx as f32 / r;
-        let edge = (1. - u * u).sqrt();
-        let top = y - (height as f32 * edge).round() as i32;
-        let xx = x + dx;
-        let wobble = (t * 2.4 + dx as f32 * 0.26).sin();
-        for yy in top..y {
-            let v = (y - yy) as f32 / height as f32;
-            let caustic = (u + v * 0.62 + wobble * 0.06) * 3.5;
-            let color = if yy == top {
-                SKY_10 | GLOW
-            } else if yy < top + 2 {
-                TEAL_3 | GLOW
-            } else if (u + 0.40).powi(2) * 23. + (v - 0.69 - u * 0.24).powi(2) * 45. < 1.0 {
-                WHITE_3 | GLOW
-            } else if (u + 0.43).powi(2) * 9. + (v - 0.66 - u * 0.16).powi(2) * 17. < 1. {
-                SKY_9 | GLOW
-            } else if v > 0.69 + u * 0.5 {
-                SKY_8 | GLOW
-            } else if caustic.fract().abs() < 0.27 && v < 0.47 * (1. - u.abs()) {
+fn dome(f: &mut Frame, island: Island, radius: i32, height: i32, t: f32) {
+    let s = island.size;
+    let cols = island.plan.columns();
+    let y = island.water;
+    let rows = ((height + s / 2) / s).max(1);
+    let mut rng = Rng::new(0x543a);
+    for col in 0..cols {
+        let x = island.left() + col * s;
+        if (x + s / 2 - island.x).abs() > radius {
+            continue;
+        }
+        let edge = (col + 1).min(cols - col);
+        let roof = y - rows.min(edge) * s;
+        for yy in (roof..y).step_by(s as usize) {
+            let surface = yy == roof;
+            let c = if surface && col < cols / 2 {
+                SKY_8
+            } else if surface {
                 BLUE_18
-            } else if v > 0.32 + u * 0.48 {
-                BLUE_19
-            } else if u > 0.16 {
-                BLUE_10
+            } else if rng.unit() > 0.5 {
+                BLUE_13
             } else {
                 BLUE_15
             };
-            f.set(xx, yy, color);
+            f.rect(x, yy, s, s, c);
+            f.rect(x + s - 1, yy + 1, 1, s - 1, BLUE_11);
+            f.rect(x, yy + s - 1, s - 1, 1, BLUE_10);
+            if surface {
+                f.rect(x, yy, s, 2, TEAL_3 | GLOW);
+                f.rect(x, yy, s, 1, SKY_10 | GLOW);
+                if col == cols / 3 {
+                    f.rect(x + 1, yy + 1, s - 2, s / 2, WHITE_3 | GLOW);
+                    f.lamp(x + s / 2, yy, s * 2, 170);
+                }
+                if edge <= rows {
+                    let u = if col < cols / 2 { x } else { x + s - 2 };
+                    f.rect(u, yy, 2, s, SKY_9 | GLOW);
+                }
+            } else {
+                let v = ((wave(t + col as f32, 2.4) + 1.) * 1.5) as i32;
+                f.rect(x + 1, yy + v, s / 2, 1, BLUE_19);
+            }
         }
     }
-    let glint = (wave(t, 3.2) * 2.) as i32;
-    f.rect(
-        x - radius / 3 + glint,
-        y - height,
-        radius / 3,
-        1,
-        WHITE_3 | GLOW,
-    );
-    f.lamp(x - radius / 3, y - height * 2 / 3, radius / 2, 140);
 }
 
 fn falls(f: &mut Frame, island: Island, cut: i32, t: f32, amount: f32) {
-    let w = island.width();
+    let s = island.size;
     let y = island.water;
     let crest = island.grass();
-    let mut rng = Rng::new(island.x as u32 + 47);
-    for (n, position) in [12, 31, 64, 86].into_iter().enumerate() {
-        let x = island.x + w * (position - 50) / 100;
-        let width = ((w as f32 * [0.18, 0.065, 0.15, 0.085][n]) * amount).round() as i32;
-        if width < 1 {
+    let cols = island.plan.columns();
+    // Only whole lips release water. The shorter streams break into drops first.
+    let lips = [0, cols - 1, cols / 2, 2];
+    let count = if cols >= 10 {
+        4
+    } else if cols >= 6 {
+        3
+    } else {
+        2
+    };
+    for (n, &col) in lips[..count].iter().enumerate() {
+        let flow = (amount * 1.4 - n as f32 * 0.15).clamp(0., 1.);
+        if flow <= 0. {
             continue;
         }
-        let start = crest - 1 + (rng.unit() * 2.) as i32;
-        let height = (y - start).max(1);
-        for dx in 0..width {
-            let u = dx as f32 / width as f32;
-            let speed = 26. + rng.unit() * 27.;
-            let shift = rng.unit() * 14.;
-            let xx = x - width / 2 + dx;
-            let end = if dx == 0 || dx == width - 1 {
-                y - (height as f32 * (1. - amount) * rng.unit()) as i32
-            } else {
-                y
-            };
-            for yy in start..end {
-                let v = (yy - start) as f32;
-                // Streaks accelerate as they clear the lip.
-                let stripe = (7. * (v + 1.).sqrt() + shift - t * speed).rem_euclid(19.);
-                let color = if v < 1. || stripe < 1.8 {
-                    SKY_10 | GLOW
-                } else if u < 0.22 || stripe < 4.5 {
-                    TEAL_3 | GLOW
-                } else if u < 0.65 {
-                    SKY_9
-                } else if u < 0.85 {
-                    SKY_8
-                } else {
-                    BLUE_18
-                };
-                f.set(xx, yy, color);
+        let x = island.left() + s * col;
+        let start = crest + ((1. - flow) * (y - crest) as f32).round() as i32;
+        let depth = (y - start).max(0);
+        f.rect(x, start, s, depth, SKY_8);
+        f.rect(x, start, s / 2, depth, SKY_9 | GLOW);
+        f.rect(x, start, 1, depth, SKY_10 | GLOW);
+        f.rect(x + s - 1, start, 1, depth, BLUE_18);
+        for lane in 0..3 {
+            let speed = 26. + 7. * lane as f32;
+            let shift = n as f32 * 3. + lane as f32 * 5.;
+            let offset = (t * speed + shift).rem_euclid(17.) as i32;
+            for dy in (offset..depth).step_by(17) {
+                f.rect(
+                    x + lane * s / 3,
+                    start + dy,
+                    1,
+                    (depth - dy).min(2 + dy / 8),
+                    SKY_10 | GLOW,
+                );
             }
         }
-        f.rect(x - width / 2 - 2, start, width + 4, 1, SKY_10 | GLOW);
-        froth(f, x, y, width / 2 + 3, amount, t + n as f32);
-        sea::shine(f, x, y + 1, width / 2 + 1, cut - y - 1, SKY_9, t);
+        f.rect(x - 1, start, s + 2, 1, WHITE_3 | GLOW);
+        froth(f, x + s / 2, y, s / 2 + 2, flow, t + n as f32);
+        sea::shine(f, x + s / 2, y + 1, s / 2 + 1, cut - y - 1, SKY_9, t);
     }
 }
 
@@ -177,7 +175,7 @@ fn jets(f: &mut Frame, island: Island, t: f32, burst: f32) {
             let xx = island.x + dir * dx.round() as i32;
             let yy = island.water - dy.round() as i32;
             if p < 0.43 {
-                f.line(xx, yy, xx - dir, yy + (peak * 15.) as i32, SKY_9 | GLOW);
+                f.rect(xx, yy, 2, 2, SKY_9 | GLOW);
             }
             f.set(xx, yy, WHITE_3 | GLOW);
         }
