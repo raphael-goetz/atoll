@@ -251,7 +251,7 @@ fn game_icon(material: &str) -> Option<Element> {
         _ => return None,
     };
     Some(rsx! {
-        svg { view_box:"0 0 16 16",width:"100%",height:"100%",shape_rendering:"crispEdges",aria_hidden:"true",
+        svg { view_box:"0 0 16 16",width:"100%",height:"100%",shape_rendering:"crispEdges","aria-hidden":"true",
             {drawing}
         }
     })
@@ -397,9 +397,9 @@ pub(super) fn Grid(
     };
     rsx! {
         div { class:"ce-board", role:"grid", aria_label:label,
-            for (index,line) in lines.iter().enumerate() {
+            for line in &lines {
                 if !line.heading.is_empty() { div { class:"ce-inventory-label", aria_hidden:"true", "{line.heading}" } }
-                div { key:"{index}", role:"row", class:"ce-grid-line",
+                div { role:"row", class:"ce-grid-line",
                     for cell in &line.cells { {draw(cell)} }
                 }
             }

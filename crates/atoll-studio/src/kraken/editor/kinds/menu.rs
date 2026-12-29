@@ -283,6 +283,10 @@ fn Menu(page: Page) -> Element {
         })
         .collect::<Vec<_>>();
     let background = format!("{path}/background");
+    let inventory = rsx! {
+        Grid { key:"{p}", form:form.clone(), lines:lines(&form,page,p,&turns), label:words::plain(&title),
+            writable, cursor, change }
+    };
     rsx! {
         aside { class:"ce-preview-column k-stack", aria_label:"The chest",
             Tabs { id:"kr-pages", label:"Menu pages", tabs, selected:p.to_string(),
@@ -293,8 +297,7 @@ fn Menu(page: Page) -> Element {
                             onclick:move |_| cursor.select(None),
                             {words::drawn(&title)}
                         }
-                        Grid { key:"{p}", form:form.clone(), lines:lines(&form,page,p,&turns), label:words::plain(&title),
-                            writable, cursor, change }
+                        {inventory}
                     }
                 }
             }
