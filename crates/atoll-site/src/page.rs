@@ -184,6 +184,8 @@ pub(crate) fn render(
 <meta property="og:title" content="{heading}">
 <meta property="og:description" content="{description}">
 {links}
+<link rel="icon" href="{prefix}favicon-16.png" type="image/png" sizes="16x16">
+<link rel="icon" href="{prefix}icon-512.png" type="image/png" sizes="512x512">
 <link rel="icon" href="{prefix}favicon.png" type="image/png" sizes="32x32">
 <link rel="icon" href="{prefix}icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="{prefix}apple-touch-icon.png" sizes="180x180">
@@ -208,7 +210,7 @@ fn metadata(page: Page, publish: Option<&Publish>) -> String {
     };
     let canonical = escape(&page.canonical(config));
     let image = escape(&format!("{}/preview.png", config.address));
-    let alt = "Atoll. Make Minecraft networks affordable again. A small boat sails towards four connected islands.";
+    let alt = "Atoll. Make Minecraft networks affordable again. A sunset over islands shaped like the letters of Atoll.";
     let robots = if page.personal() {
         "<meta name=\"robots\" content=\"noindex\">\n"
     } else {
