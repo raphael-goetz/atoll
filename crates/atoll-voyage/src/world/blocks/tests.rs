@@ -181,3 +181,33 @@ fn placement_overshoots_one_pixel_and_chips_use_the_original_ink() {
     assert_eq!(f.get(10, 9), LEAF_4);
     assert_eq!(f.get(22, 9), 0);
 }
+
+#[test]
+fn the_current_stays_inside_the_glass_when_scrolled_or_partly_built() {
+    let rows = [" qqq ", "qqPqq", "qPPPq", "qPPPq", "qPPPq"];
+    let mut full = Frame::new(80, 80);
+    let mut crop = Frame::new(30, 26);
+    for shown in [1, 8, 12, 16, 19, usize::MAX] {
+        let look = Look {
+            shown,
+            time: 1.75,
+            ..Look::default()
+        };
+        full.clear(0);
+        crop.clear(0);
+        build(&mut full, &rows, 0, 80, 16, &look);
+        build(&mut crop, &rows, -29, 36, 16, &look);
+        for y in 0..crop.h() {
+            for x in 0..crop.w() {
+                assert_eq!(
+                    crop.get(x, y),
+                    full.get(x + 29, y + 44),
+                    "crop at {x},{y}, shown={shown}"
+                );
+            }
+        }
+        if shown == 8 {
+            assert_eq!(full.get(51, 48), 0);
+        }
+    }
+}
