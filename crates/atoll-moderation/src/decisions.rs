@@ -314,10 +314,10 @@ impl NetworkPolicy {
             return Err(outside(who, "may not act on address ranges".into()));
         }
         // A reduction from permanent to timed still needs a duration check.
-        let expiry = terms.expires_at.or(match change {
+        let expiry = match change {
             Change::Reduce(r) => Some(r.expires_at),
-            _ => None,
-        });
+            _ => terms.expires_at,
+        };
         if let Some(end) = expiry {
             // What a reduction decides about is the time that is left. A ban
             // may be older than any length this role could set.

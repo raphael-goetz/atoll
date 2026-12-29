@@ -157,6 +157,39 @@ fn address_authority_is_required_for_both_parties_and_preserves_staff_protection
 }
 
 #[test]
+fn a_timed_reduction_checks_the_proposed_end() -> atoll_store::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let n = NetworkId::generate();
+    let at = Timestamp::now();
+    let (a, b) = (AccountId::generate(), AccountId::generate());
+    let policy = NetworkPolicy {
+        staff: [
+            (a, RoleLimits::network(2, 60)),
+            (b, RoleLimits::network(2, 10)),
+        ]
+        .into(),
+        bindings: Default::default(),
+    };
+    store.write(|tx| Ok(configure(tx, n, &policy, 0)?))?;
+    let subject = PlayerRef::generate();
+    let first = submit(&store, n, at, a, a, Change::Issue(&ban(subject, at)))?;
+    let reduce = |seconds| {
+        let r = Reduce {
+            subject,
+            id: first.id,
+            expected_revision: 1,
+            expires_at: after(at, seconds),
+            reason: "Review".into(),
+        };
+        submit(&store, n, at, b, b, Change::Reduce(&r))
+    };
+    rejected(reduce(11), ErrorCode::Forbidden);
+    assert_eq!(reduce(10)?.revision, 2);
+    Ok(())
+}
+
+#[test]
 fn a_role_shortens_a_ban_that_is_older_than_its_limit() -> atoll_store::Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path())?;
