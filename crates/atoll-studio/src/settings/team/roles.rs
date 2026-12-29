@@ -2,7 +2,77 @@
 //! sentences follow `crates/atoll-auth/src/roles.rs`, and a test compares what
 //! they promise with the rights the host reports.
 use super::Role;
-use atoll_types::Scope;
+use atoll_client::Client;
+use atoll_types::{AccountId, ApiError, NetworkId, Scope};
+use dioxus::prelude::*;
+use serde_json::json;
+
+#[derive(Clone, Copy, PartialEq)]
+struct Selection {
+    network: Option<NetworkId>,
+    account: Option<AccountId>,
+    global_auditor: bool,
+}
+
+async fn available(client: &Client, selection: Selection) -> Result<Vec<Role>, ApiError> {
+    let input = json!({"assignable":{"network":selection.network,"account_id":selection.account}});
+    let mut roles = crate::control::list::<Role>(client, "role.list", input).await?;
+    // A one-network invitation makes an auditor for the installation.
+    // Only offer that card if the giver also holds the global rights.
+    if selection.global_auditor {
+        let all =
+            crate::control::list::<Role>(client, "role.list", json!({"assignable":{}})).await?;
+        roles.retain(|r| r.name != "duty.audit");
+        roles.extend(all.into_iter().filter(|r| r.name == "duty.audit"));
+    }
+    Ok(roles)
+}
+
+/// Keep a previous answer out of the picker as soon as its boundary changes.
+/// The role assignment itself is checked again on the host.
+pub(super) fn use_offers(
+    client: Signal<Client>,
+    chosen: &Option<Option<Scope>>,
+    account: Option<AccountId>,
+    global_auditor: bool,
+) -> (Vec<Role>, Option<&'static str>) {
+    let selection = chosen.as_ref().and_then(|scope| {
+        let network = match scope {
+            None => None,
+            Some(Scope::Network(id)) => Some(*id),
+            Some(_) => return None,
+        };
+        Some(Selection {
+            network,
+            account,
+            global_auditor,
+        })
+    });
+    let offers = use_resource(use_reactive(
+        (&selection,),
+        move |(selection,)| async move {
+            let selection = selection?;
+            Some((selection, available(&client(), selection).await))
+        },
+    ));
+    let Some(selection) = selection else {
+        return (vec![], None);
+    };
+    match offers.read().as_ref().and_then(Option::as_ref) {
+        Some((key, result)) if *key == selection => match result {
+            Ok(roles) => {
+                let note = (!roles.iter().any(|r| r.name == "owner"))
+                    .then_some("Ask an Owner about roles you can’t give.");
+                (roles.clone(), note)
+            }
+            Err(_) => (
+                vec![],
+                Some("Couldn’t load the roles. Close this and try again."),
+            ),
+        },
+        _ => (vec![], Some("Checking which roles you can give…")),
+    }
+}
 
 /// One role as a card.
 #[derive(Clone, PartialEq)]

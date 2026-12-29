@@ -239,7 +239,7 @@ fn People(client: Signal<Client>) -> Element {
         }
         if active.is_empty() { p { "Invite somebody to give them a local sign-in." } }
         for account in active.iter() {
-            Person { key:"{account.id}", person:(*account).clone(), roles:options.clone(), request, renew,
+            Person { key:"{account.id}", person:(*account).clone(), client, request, renew,
                 may_remove:!stale && may_remove(account,signed_in.as_deref(),owners,&options) }
         }
         if items.len() > active.len() {
@@ -257,7 +257,7 @@ fn People(client: Signal<Client>) -> Element {
             }
         }
         if invite() {
-            invite::Invite { client, people:items.clone(), roles:options.clone(), on_close:move |changed| {
+            invite::Invite { client, people:items.clone(), on_close:move |changed| {
                 invite.set(false);
                 if changed { people.restart(); }
             } }
@@ -280,21 +280,12 @@ fn People(client: Signal<Client>) -> Element {
 #[component]
 fn Person(
     person: Account,
-    roles: Vec<Role>,
+    client: Signal<Client>,
     may_remove: bool,
     mut request: Signal<Option<Change>>,
     mut renew: Signal<Option<Account>>,
 ) -> Element {
     let session = use_context::<Session>();
-    let mut selected = use_signal(String::new);
-    let target = use_signal(String::new);
-    let mut options = vec![Choice::new("", "Choose a role")];
-    options.extend(
-        roles
-            .iter()
-            .filter(|role| !roles::hidden(&role.name))
-            .map(|r| Choice::new(&r.name, role_words(&r.name))),
-    );
     let id = person.id;
     let label = person.display_name.clone();
     let ready = session.connected() && request.read().is_none() && renew.read().is_none();
@@ -332,18 +323,6 @@ fn Person(
             actions.push(MenuItem::new("disable", "Disable sign-in").disabled(!ready));
         }
     }
-    let grant = roles
-        .iter()
-        .find(|role| role.name == selected())
-        .and_then(|role| {
-            let scope = boundary(&target())?;
-            let location = scope_name(&scope, session);
-            let item = Assignment {
-                role: role.name.clone(),
-                scope,
-            };
-            (!person.assignments.contains(&item)).then(|| assign(&person, &item, location, false))
-        });
     rsx! {
         article { class:"settings-person ui-stack",
             div { class:"ui-row settings-heading",
@@ -389,27 +368,58 @@ fn Person(
             if managing() {
                 if person.display_name.eq_ignore_ascii_case(&person.handle) { p { class:"ui-caption", "Sign-in name {person.handle}" } }
                 if let Some(at) = person.last_login { p { "Last signed in " Ago { at:at.to_string() } } }
-                if !roles.is_empty() {
-                    Select { id:"role-{id}", label:"Role", required:true, value:selected(), options,
-                        on_select:move |value|selected.set(value) }
-                    Boundary { id:"role-where-{id}", value:target }
-                    if let Some(role) = roles.iter().find(|r| r.name==selected()) {
-                        Details { label:"Rights in this role", p { {role.capabilities.join(", ")} } }
-                    }
-                    if !selected.read().is_empty() {
-                        if boundary(&target()).is_none() {
-                            p { role:"status", "Choose where this role should apply." }
-                        } else if grant.is_none() {
-                            p { role:"status", "This person already has that role here." }
-                        } else {
-                            p { role:"status", "This role hasn’t been granted." }
-                        }
-                    }
-                    Button { label:"Give role", disabled:!ready || grant.is_none(), on_press:move |_|request.set(grant.clone()) }
-                }
+                GiveRole { person:person.clone(), client, ready, request }
                 Button {label:"Done",on_press:move |_| managing.set(false)}
             }
         }
+    }
+}
+
+#[component]
+fn GiveRole(
+    person: Account,
+    client: Signal<Client>,
+    ready: bool,
+    mut request: Signal<Option<Change>>,
+) -> Element {
+    let session = use_context::<Session>();
+    let target = use_signal(String::new);
+    let mut selected = use_signal(String::new);
+    let id = person.id;
+    let chosen = boundary(&target());
+    let (roles, note) = roles::use_offers(client, &chosen, Some(id), false);
+    let mut options = vec![Choice::new("", "Choose a role")];
+    let mut current = None;
+    let mut grant = None;
+    if let Some(scope) = &chosen {
+        for role in &roles {
+            let item = Assignment {
+                role: role.name.clone(),
+                scope: scope.clone(),
+            };
+            if roles::hidden(&role.name) || person.assignments.contains(&item) {
+                continue;
+            }
+            options.push(Choice::new(&role.name, role_words(&role.name)));
+            if role.name == selected() {
+                current = Some(role);
+                grant = Some(assign(&person, &item, scope_name(scope, session), false));
+            }
+        }
+    }
+    rsx! {
+        Boundary { id:"role-where-{id}", value:target }
+        Select { id:"role-{id}", label:"Role", required:true,
+            value:current.map(|role| role.name.clone()).unwrap_or_default(),
+            disabled:options.len() == 1, options, on_select:move |value|selected.set(value) }
+        if let Some(message) = note {
+            p { role:"status", "{message}" }
+        }
+        if let Some(role) = current {
+            Details { label:"Rights in this role", p { {role.capabilities.join(", ")} } }
+            p { role:"status", "This role hasn’t been granted." }
+        }
+        Button { label:"Give role", disabled:!ready || grant.is_none(), on_press:move |_|request.set(grant.clone()) }
     }
 }
 
