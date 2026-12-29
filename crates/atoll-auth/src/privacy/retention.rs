@@ -593,13 +593,13 @@ impl Registry {
     pub(super) fn maintain(&self, store: &Store, now: Timestamp) -> Result<(), ApiError> {
         // Exclusive writer fences concurrent schedulers and policy updates.
         let sweep = store.write(|tx| {
-            if tx.get(NEXT, &())?.is_some_and(|next| next.value > now) {
-                return Ok(None);
-            }
             if restore_review_until(tx)?.is_some_and(|until| now < until) {
                 // Receipt delivery must continue, including for newly approved
                 // erasures. Changing policy or restarting cannot end the pause.
                 return Ok(Some(false));
+            }
+            if tx.get(NEXT, &())?.is_some_and(|next| next.value > now) {
+                return Ok(None);
             }
             let limits = Retention::load(tx, now)?;
             let mut removed = 0;

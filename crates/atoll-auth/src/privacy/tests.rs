@@ -468,6 +468,15 @@ async fn insights_history_is_hidden_on_configuration_and_pruned_on_the_next_swee
 
 #[test]
 fn insights_scheduler_resumes_an_interrupted_cleanup_before_the_next_deadline() {
+    check_interrupted_cleanup(false);
+}
+
+#[test]
+fn restored_insights_cleanup_waits_for_review() {
+    check_interrupted_cleanup(true);
+}
+
+fn check_interrupted_cleanup(restored: bool) {
     use atoll_store::insights::{self, Fact};
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -489,7 +498,18 @@ fn insights_scheduler_resumes_an_interrupted_cleanup_before_the_next_deadline() 
         .unwrap();
     drop(store);
     let store = Store::open(dir.path()).unwrap();
-    registry.maintain(&store, now).unwrap();
+    let resume = if restored {
+        store
+            .write(|tx| tx.put(atoll_store::backup::REVIEW_PENDING, &(), &(), None))
+            .unwrap();
+        registry.replay(&store).unwrap();
+        registry.maintain(&store, now).unwrap();
+        assert!(store.read(insights::cleanup_pending).unwrap());
+        store.read(restore_review_until).unwrap().unwrap()
+    } else {
+        now
+    };
+    registry.maintain(&store, resume).unwrap();
     assert!(!store.read(insights::cleanup_pending).unwrap());
     assert_eq!(store.read(|tx| insights::expired(tx, now, 1)).unwrap(), 0);
 }
