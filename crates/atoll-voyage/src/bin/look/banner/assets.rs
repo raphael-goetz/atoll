@@ -33,7 +33,7 @@ fn shared_images_have_their_public_sizes_and_no_transparent_gaps() -> Result<()>
             for rows in image.pixels.chunks_exact(2 * width) {
                 let (top, bottom) = rows.split_at(width);
                 assert!(
-                    top == bottom && top.chunks_exact(2).all(|p| p[0] == p[1]),
+                    top == bottom && top.as_chunks::<2>().0.iter().all(|p| p[0] == p[1]),
                     "banner lost its two-pixel grid"
                 );
             }
@@ -48,7 +48,7 @@ fn shared_images_have_their_public_sizes_and_no_transparent_gaps() -> Result<()>
 fn readme_pairs_the_loop_with_a_reduced_motion_still() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let gif = fs::read(root.join("design/banner.gif"))?;
-    assert!(gif.starts_with(b"GIF89a") && gif.len() < 3_500_000);
+    assert!(gif.starts_with(b"GIF89a") && (10..3_500_000).contains(&gif.len()));
     assert_eq!(&gif[6..8], &960u16.to_le_bytes());
     assert_eq!(&gif[8..10], &400u16.to_le_bytes());
     assert!(gif.windows(11).any(|name| name == b"NETSCAPE2.0"));
