@@ -368,6 +368,31 @@ async fn disabled_creation_cannot_be_queued_for_later() {
 }
 
 #[tokio::test]
+async fn missing_last_manifest_exposes_the_age_of_the_remaining_copy() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let path = host._dir.path().join("repo");
+    let mut config = settings(&path, &RecoveryKey::generate().unwrap(), 2);
+    config["interval_minutes"] = json!(15);
+    host.change(&owner, "backup.configure", config)
+        .await
+        .unwrap();
+    let now = unix_now();
+    for at in [now - 7200, now] {
+        assert!(atoll_ops::backups::tick(&host.store, at).unwrap());
+    }
+    let before = host.read(&owner, "backup.status", json!({})).await.unwrap();
+    assert_eq!(before["unsatisfied"], json!([]));
+    let lost = before["last_success"]["id"].as_str().unwrap();
+    fs::remove_file(path.join("generations").join(format!("{lost}.json"))).unwrap();
+    let after = host.read(&owner, "backup.status", json!({})).await.unwrap();
+    assert_eq!(after["generations"], 1);
+    assert_eq!(after["last_success"], before["last_success"]);
+    let warnings = after["unsatisfied"].to_string();
+    assert!(warnings.contains(lost) && warnings.contains("twice the interval"));
+}
+
+#[tokio::test]
 async fn an_unavailable_repository_is_visible_before_the_next_tick() {
     let host = Host::new();
     let owner = host.client(OWNER);
