@@ -90,7 +90,7 @@ pub enum ItemError {
     /// No free inventory slot. Nothing was inserted.
     #[error("player inventory is full")]
     InventoryFull,
-    /// The engine stopped before the delivery ran.
+    /// The engine or the player's inventory is temporarily unavailable.
     #[error("engine unavailable")]
     Unavailable,
 }
@@ -127,6 +127,22 @@ fn worn_slot(slot: EquipmentSlot) -> Option<EngineSlot> {
     })
 }
 
+/// Death drops and respawn both clear these slots. Check after locking so
+/// neither can clear the inventory between the check and the delivery.
+pub(crate) fn delivery_slots(
+    player: &Player,
+) -> Result<std::sync::RwLockWriteGuard<'_, [ItemStack; PlayerInventory::MAIN_SIZE]>, ItemError> {
+    let slots = player
+        .inventory()
+        .main_inventory
+        .write()
+        .map_err(|_| ItemError::Unavailable)?;
+    if player.living_entity.is_dead_or_dying() || player.is_respawning() {
+        return Err(ItemError::Unavailable);
+    }
+    Ok(slots)
+}
+
 impl ItemGiver {
     /// Give all stacks to an online player at the next tick boundary, or
     /// change nothing. A stack whose place is taken goes to the first free
@@ -158,10 +174,7 @@ impl ItemGiver {
                     return Err(ItemError::PackUnavailable);
                 }
                 let inventory = online.inventory();
-                let mut slots = inventory
-                    .main_inventory
-                    .write()
-                    .map_err(|_| ItemError::Unavailable)?;
+                let mut slots = delivery_slots(&online)?;
                 let mut worn = inventory
                     .entity_equipment
                     .lock()
@@ -1548,12 +1561,8 @@ impl RunningEngine {
                 if !active.visible(id, &server, player) {
                     return Err(ItemError::PackUnavailable);
                 }
-                let inventory = online.inventory();
                 // Reserve and replace one empty slot under the same lock.
-                let mut slots = inventory
-                    .main_inventory
-                    .write()
-                    .map_err(|_| ItemError::Unavailable)?;
+                let mut slots = delivery_slots(&online)?;
                 let slot = slots
                     .iter_mut()
                     .find(|old| old.is_empty())

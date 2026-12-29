@@ -804,6 +804,44 @@ async fn a_piece_without_a_model_an_item_or_an_actor_can_still_be_removed() -> R
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn death_screen_refuses_rewards_and_keeps_the_piece() -> Result {
+    use crate::items::{GivenStack, ItemError};
+    let dir = tempfile::tempdir()?;
+    let f = Fixture::start(dir.path()).await?;
+    give(&f.engine, &f.owner, 1)?;
+    let piece = f.place().await??;
+    let player = f.owner.player();
+    let who = player.gameprofile.id;
+    player.kill();
+    assert!(player.living_entity.is_dead_or_dying());
+    let item = id(1)?;
+    let kit = [GivenStack {
+        item,
+        count: 1,
+        slot: None,
+        worn: None,
+    }];
+    assert!(matches!(
+        f.engine.give_item(who, item, 1).await,
+        Err(ItemError::Unavailable)
+    ));
+    assert_eq!(
+        f.engine.item_giver().give_all(who, &kit).await,
+        Err(ItemError::Unavailable)
+    );
+    let removal = f
+        .engine
+        .remove_furniture(FurnitureTarget::Piece(piece))
+        .ok_or("no furniture")?
+        .await?;
+    assert_eq!((removal.kept, removal.returned, f.benches()), (1, 0, 0));
+    assert_eq!(f.solid().await?, [SPOT, EAST]);
+    f.owner.disconnect().await?;
+    f.engine.shutdown().await?;
+    Ok(())
+}
+
 /// Staff remove by ID or by kind. The owner has the item back if they are here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn staff_remove_pieces_without_a_click() -> Result {
@@ -1699,7 +1737,7 @@ async fn refusals_name_their_reason_in_a_text_of_their_own() -> Result {
     let player = Arc::clone(player);
     let taken = tokio::task::spawn_blocking(move || {
         let server = player.world().server.upgrade().ok_or(Refusal::Stopping)?;
-        FurnitureRuntime::pay(&server, &player, placed(id), Refusal::Hand, || false)
+        FurnitureRuntime::pay(&server, &player, placed(id), || Err(Refusal::Hand))
     });
     assert_eq!(taken.await?, Err(Refusal::Hand));
 
@@ -1715,6 +1753,7 @@ async fn refusals_name_their_reason_in_a_text_of_their_own() -> Result {
         Refusal::Owned,
         Refusal::Owner,
         Refusal::Inventory,
+        Refusal::Unavailable,
         Refusal::Item,
         Refusal::Hand,
         Refusal::Kind,
