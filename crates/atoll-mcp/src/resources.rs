@@ -450,15 +450,15 @@ impl OperationServer {
             cursor.as_deref(),
         )
         .map_err(crate::continuation_error)?;
-        let (value, domain_page) =
-            self.lookup(path, input.as_deref(), &mut pager)
-                .await
-                .map_err(|error| match error.code {
-                    ErrorCode::Forbidden | ErrorCode::Unauthorized | ErrorCode::NotFound => {
-                        unavailable()
-                    }
-                    _ => ErrorData::invalid_params("Resource read failed", Some(json!(error))),
-                })?;
+        let (value, domain_page) = self
+            .lookup(path, input.as_deref(), &mut pager)
+            .await
+            .map_err(|error| match error.code {
+                ErrorCode::Forbidden | ErrorCode::Unauthorized | ErrorCode::NotFound => {
+                    unavailable()
+                }
+                _ => ErrorData::invalid_params("Resource read failed", Some(json!(error))),
+            })?;
         // Resource JSON travels in a text string, so reserve space for escaping.
         let page = pager
             .read(value, domain_page, pages::PAGE_BYTES / 2)

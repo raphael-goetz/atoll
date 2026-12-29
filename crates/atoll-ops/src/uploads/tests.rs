@@ -42,7 +42,10 @@ fn joined_asset_survives_sweep_before_commit() {
         .unwrap();
     drop(prepared);
     uploads.sweep(&store).unwrap();
-    assert_eq!(asset_bytes(&store, &ctx.principal, upload).unwrap().0, b"ab");
+    assert_eq!(
+        asset_bytes(&store, &ctx.principal, upload).unwrap().0,
+        b"ab"
+    );
 }
 
 #[test]

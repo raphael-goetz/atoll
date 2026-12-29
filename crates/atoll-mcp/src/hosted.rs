@@ -124,7 +124,9 @@ mod tests {
     async fn relay_waits_for_the_world_finish_budget() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let url = format!("http://{}/v1/mcp", listener.local_addr().unwrap());
         let reply = tokio::spawn(relay_client().unwrap().post(url).send());
         let (mut peer, _) = listener.accept().await.unwrap();

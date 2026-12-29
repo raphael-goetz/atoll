@@ -116,7 +116,9 @@ fn erasing_the_inviter_keeps_the_password_temporary() -> atoll_store::Result<()>
         store.write(|tx| {
             let maker = create(tx, "issuer", "Issuer", "", vec![], None)?;
             let now = Timestamp::now();
-            let until = now.checked_add(std::time::Duration::from_secs(3600)).unwrap();
+            let until = now
+                .checked_add(std::time::Duration::from_secs(3600))
+                .unwrap();
             let temp = passwords::Temporary { maker, until };
             let id = create(tx, "invitee", "Invitee", "", vec![], Some(temp))?;
             erase(tx, maker, replay)?;
