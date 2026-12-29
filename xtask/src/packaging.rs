@@ -532,7 +532,8 @@ fn release_workflow_publishes_only_for_version_tags() -> Result<()> {
     let dist = &release["jobs"]["dist"];
     let commands = run_steps(dist);
     for required in [
-        "cargo xtask dist",
+        "cargo xtask dist --release",
+        ".distribution == \"release\"",
         "shasum -a 256 -c",
         "--version",
         "systemd-analyze verify",
