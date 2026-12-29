@@ -1,6 +1,8 @@
 //! Native contact sheets. The main sheet covers the whole cast, the two
 //! endpoints isolate locomotion and Tern's acting for frame-by-frame review.
 
+mod cards;
+
 use super::*;
 use crate::{Input, Out, Scene, Side};
 use Act::*;
@@ -22,49 +24,6 @@ pub fn cast() -> Box<dyn Scene> {
 struct Cast {
     size: (i32, i32),
     pictures: Vec<Frame>,
-}
-
-// At .65 inspect the cutouts in isolation. At .70 seat them on
-// alternating light and dark cards to check the edge and silhouette.
-fn card_origin(f: &Frame, i: usize, w: i32, h: i32, panels: bool) -> (i32, i32) {
-    let col = i as i32 % 5;
-    let row = i as i32 / 5;
-    let center = (2 * col + 1) * w / 10;
-    let bottom = (row + 1) * h / 3;
-    let top = if !panels {
-        bottom - f.h()
-    } else if FIGURES[i] == "lantern" {
-        row * h / 3 + 5
-    } else {
-        let seat = match FIGURES[i] {
-            "cat" => 40,
-            "builder" | "friends" => 54,
-            _ => f.h(),
-        };
-        bottom - 28 - seat
-    };
-    (center - f.w() / 2, top)
-}
-
-fn panels(f: &mut Frame) {
-    f.clear(INDIGO_2);
-    for i in 0..15 {
-        let x = (i % 5) * f.w() / 5;
-        let y = (i / 5) * f.h() / 3;
-        let w = (i % 5 + 1) * f.w() / 5 - x;
-        let h = (i / 5 + 1) * f.h() / 3 - y;
-        let (paper, rail, edge) = if i % 2 == 0 {
-            (WHITE_2, INDIGO_11, INDIGO_14)
-        } else {
-            (BLUE_1, INDIGO_4, INDIGO_12)
-        };
-        f.rect(x + 3, y + 3, w - 6, h - 6, paper);
-        f.rect(x + 3, y + h - 28, w - 6, 25, rail);
-        f.rect(x + 3, y + h - 28, w - 6, 2, edge);
-        if i == 10 {
-            f.rect(x + 3, y + 3, w - 6, 3, rail);
-        }
-    }
 }
 
 const ACTS: [Act; 23] = [
@@ -125,19 +84,7 @@ impl Scene for Cast {
     }
     fn step(&mut self, input: &Input<'_>, _out: &mut Out) {
         if (0.6..0.74).contains(&input.at) {
-            for (i, (pic, name)) in self.pictures.iter_mut().zip(FIGURES).enumerate() {
-                let (x, y) = card_origin(pic, i, self.size.0, self.size.1, input.at >= 0.68);
-                let pointer = input
-                    .pointer
-                    .map(|(a, b)| (a.saturating_sub(x), b.saturating_sub(y)));
-                figure(
-                    pic,
-                    name,
-                    if input.calm { 0. } else { input.time },
-                    pointer,
-                    input.tap,
-                );
-            }
+            self.rehearse(input);
         }
     }
     fn mood(&self, _input: &Input<'_>) -> Mood {
@@ -147,21 +94,7 @@ impl Scene for Cast {
         let t = if input.calm { 0.0 } else { input.time };
         f.clear(INDIGO_7);
         if (0.6..0.74).contains(&input.at) {
-            let mounted = input.at >= 0.68;
-            if mounted {
-                panels(f);
-            }
-            for (i, pic) in self.pictures.iter().enumerate() {
-                let (x, y) = card_origin(pic, i, f.w(), f.h(), mounted);
-                for b in 0..pic.h() {
-                    for a in 0..pic.w() {
-                        let ink = pic.get(a, b);
-                        if ink != 0 {
-                            f.set(x + a, y + b, ink);
-                        }
-                    }
-                }
-            }
+            self.display(f, input.at >= 0.68);
         } else if f.w() < 440 {
             phone(f, t, input.at);
         } else if input.at < 0.25 {
@@ -484,7 +417,7 @@ mod tests {
             let mut f = Frame::new(w, h);
             let side = if w < h { Side::Top } else { Side::Left };
             scene.resize(w, h, side);
-            for at in [0., 0.5, 1.] {
+            for at in [0., 0.5, 0.65, 0.70, 1.] {
                 for calm in [false, true] {
                     let mut input = Input {
                         side,
@@ -495,10 +428,11 @@ mod tests {
                     };
                     scene.step(&input, &mut out);
                     scene.draw(&mut f, &input);
-                    assert!(f.row(37).iter().any(|&v| v != INDIGO_7));
+                    assert!((0..h).any(|y| f.row(y).iter().any(|&v| v != INDIGO_7)));
                     if calm {
                         let mut still = f.clone();
                         input.time = 4.8;
+                        scene.step(&input, &mut out);
                         scene.draw(&mut f, &input);
                         for y in 0..h {
                             assert_eq!(f.row(y), still.row(y));

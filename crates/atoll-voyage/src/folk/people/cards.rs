@@ -147,7 +147,7 @@ impl Actor<'_> {
         let p = self.who.pants;
         self.band(
             (side * 5, 12),
-            (x, y),
+            (x, y - 1),
             8,
             p[0],
             if side < 0 { p[2] } else { p[1] },
@@ -161,5 +161,37 @@ impl Actor<'_> {
         self.rect(x - 2, y, 5, 1, c | GLOW);
         self.rect(x, y - 2, 1, 5, c | GLOW);
         self.dot(x, y, WHITE_2 | GLOW);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::folk::figure_size;
+
+    #[test]
+    fn headgear_tools_and_boot_soles_stay_inside_the_card() {
+        for name in [
+            "builder",
+            "runner-red",
+            "runner-blue",
+            "painter",
+            "helper",
+            "guard",
+            "friends",
+        ] {
+            let (w, h) = figure_size(name).unwrap();
+            let mut f = Frame::new(w + 10, h + 10);
+            for tap in [false, true] {
+                for i in 0..32 {
+                    f.clear(0);
+                    let rate = if name.starts_with("runner") { 16. } else { 6. };
+                    card(&mut f, name, i as f32 / rate, None, tap);
+                    let right = (0..h).any(|y| f.row(y)[w as usize..].iter().any(|&v| v != 0));
+                    let below = (h..f.h()).any(|y| f.row(y).iter().any(|&v| v != 0));
+                    assert!(!right && !below, "{name} at key {i}, tap {tap}");
+                }
+            }
+        }
     }
 }

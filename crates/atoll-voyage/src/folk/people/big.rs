@@ -56,7 +56,7 @@ impl Actor<'_> {
             self.part(art::CAPE.at(frame), (x - 10, y + 10), &map);
         } else if moving {
             self.part(
-                art::SILK.at(cycle(cloth_time, 12., 4)),
+                art::SILK.at(cycle(cloth_time, 16., 4)),
                 (x - 12, y + 5),
                 &map,
             );
