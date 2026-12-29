@@ -440,3 +440,33 @@ async fn changing_one_volume_keeps_the_rest_of_a_hand_written_sound() {
     assert_eq!(drafts[0]["edit_version"], 2);
     desk.server.abort();
 }
+
+#[tokio::test]
+async fn the_game_bell_can_play_in_a_place_without_a_library_recording() {
+    let desk = desk().await;
+    let (mut dom, history) = desk.mount(&desk.library());
+    begin(&mut dom, "sound_emitter", "Gate").await;
+    let choice = format!("template:{}", desk.lobby["template_id"].as_str().unwrap());
+    settle(&mut dom, "the game sounds and the lobby", |html| {
+        html.contains("Bell (in the game)") && html.contains(&choice)
+    })
+    .await;
+    select(&mut dom, "kr-need-0", "minecraft:block.bell.use");
+    select(&mut dom, "kr-need-1", &choice);
+    let html = first_save(&mut dom, &history, "Gate").await;
+    assert!(html.contains("Longest recording"));
+    drop(dom);
+    let emitter = desk.made("atoll.sound_emitter").await;
+    assert_eq!(
+        emitter["payload"]["sound"],
+        json!({
+            "event":"minecraft:block.bell.use","duration_ticks":60
+        })
+    );
+    assert_eq!(
+        desk.drafts().await[0]["changes"].as_array().unwrap().len(),
+        1
+    );
+    desk.publish().await;
+    desk.server.abort();
+}

@@ -72,6 +72,23 @@ const AREAS: &[(&str, &str)] = &[
     ("biome", "In one biome"),
     ("everywhere", "Everywhere here"),
 ];
+
+pub(in crate::kraken) const GAME_SOUNDS: &[(&str, &str)] = &[
+    ("minecraft:block.bell.use", "Bell"),
+    ("minecraft:block.note_block.chime", "Chime"),
+    ("minecraft:ambient.cave", "Cave sounds"),
+    ("minecraft:entity.lightning_bolt.thunder", "Thunder"),
+];
+
+/// The client supplies these recordings. The timer needs an initial
+/// estimate until the author sets the length at the chosen pitch.
+pub(in crate::kraken) fn game_sound(event: &str) -> Option<Value> {
+    GAME_SOUNDS
+        .iter()
+        .find(|(key, _)| *key == event)
+        .map(|_| json!({"event":event,"duration_ticks":60}))
+}
+
 const CHANNELS: &[(&str, &str)] = &[
     ("ambient", "Ambience"),
     ("master", "Master volume"),
@@ -122,9 +139,7 @@ fn Source(form: Form) -> Element {
     let sound = at(&form, "/sound");
     rsx! {
         if sound.is_object(){
-            Pick { form:form.clone(),path:"/sound/event",label:"Game sound",options:choices(&[
-                ("minecraft:block.bell.use","Bell"),("minecraft:block.note_block.chime","Chime"),
-                ("minecraft:ambient.cave","Cave sounds"),("minecraft:entity.lightning_bolt.thunder","Thunder")]) }
+            Pick { form:form.clone(),path:"/sound/event",label:"Game sound",options:choices(GAME_SOUNDS) }
             Amount { form:form.clone(),path:"/sound/duration_ticks",label:"Longest recording",unit:"seconds",scale:20.,
                 range_error:"Choose between 0.05 and 600 seconds.",
                 hint:"Estimate how long the game sound takes at this pitch." }
@@ -139,7 +154,9 @@ fn Source(form: Form) -> Element {
         }else{
             EntryPicker { form:form.clone(),path:"/sound",label:"Which sound",family:"atoll.sound" }
             Button { variant:ButtonVariant::Quiet,label:"Use the game’s bell instead",on_press:move |_|{
-                body.write().set("/sound",json!({"event":"minecraft:block.bell.use","duration_ticks":60}));
+                if let Some(bell) = game_sound("minecraft:block.bell.use") {
+                    body.write().set("/sound",bell);
+                }
             } }
         }
     }
@@ -237,9 +254,12 @@ mod tests {
             let mut placed = start();
             placed["place"] = json!({"kind":"map","map":"pier"});
             placed["area"] = area(kind);
-            placed["sound"] = json!({"event":"minecraft:block.bell.use","duration_ticks":60});
-            let value: atoll_content::SoundEmitter = serde_json::from_value(placed).unwrap();
-            assert!(value.analyze().1.is_empty(), "{kind}");
+            for (event, _) in GAME_SOUNDS {
+                placed["sound"] = game_sound(event).unwrap();
+                let value: atoll_content::SoundEmitter =
+                    serde_json::from_value(placed.clone()).unwrap();
+                assert!(value.analyze().1.is_empty(), "{kind} · {event}");
+            }
         }
     }
 }

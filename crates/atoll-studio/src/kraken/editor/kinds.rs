@@ -16,6 +16,8 @@ mod scene;
 mod sound;
 mod world;
 
+pub(in crate::kraken) use emitter::{GAME_SOUNDS, game_sound};
+
 use atoll_content::rich_text::Template;
 use dioxus::prelude::*;
 use serde_json::{Value, json};

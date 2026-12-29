@@ -181,10 +181,14 @@ fn Asked(
             _ => Ok(Vec::new()),
         }
     });
+    let emitter = schema == "atoll.sound_emitter";
     let choose = move |answer: String| {
         let value = match need {
             _ if answer.is_empty() => Value::Null,
             Need::Place { .. } => place::place(&answer).unwrap_or_default(),
+            Need::Entry { .. } if emitter => {
+                kinds::game_sound(&answer).unwrap_or(Value::String(answer))
+            }
             _ => Value::String(answer),
         };
         answers.write().insert(index, value);
@@ -218,6 +222,13 @@ fn Asked(
                 .map(|row| Choice::new(&row.pin.id, row.label(&data, &faces.read())))
                 .collect::<Vec<_>>();
             options.sort_by_cached_key(|row| row.label.to_lowercase());
+            if emitter {
+                options.extend(
+                    kinds::GAME_SOUNDS
+                        .iter()
+                        .map(|(key, name)| Choice::new(*key, format!("{name} (in the game)"))),
+                );
+            }
             let file = matches!(family, "atoll.rig" | "atoll.sound");
             let empty = options.is_empty() && !new && !file;
             if file && let Some(name) = picker::file_label(&value) {
@@ -238,7 +249,7 @@ fn Asked(
             };
             options.insert(0, Choice::new("", first));
             rsx! {
-                Select { id:id.clone(), label, options, value:value.as_str().unwrap_or_default().to_owned(),
+                Select { id:id.clone(), label, options, value:value.as_str().or_else(||value["event"].as_str()).unwrap_or_default().to_owned(),
                     error:missing.filter(|_|!new),
                     hint:empty.then(||format!("There is no {} yet. Make one first.",kind_name(family))),
                     on_select:choose }
