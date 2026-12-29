@@ -382,6 +382,32 @@ fn a_managed_countdown_shows_everyone_the_same_time() {
 }
 
 #[test]
+fn preparing_a_dev_match_is_busy_without_an_extra_player() {
+    let dir = TempDir::new().unwrap();
+    let dev = Dev::new(&dir, true);
+    dev.room(2, 0);
+    dev.ready();
+    let (seats, _) = dev.queue();
+    let _ = dev.queue();
+    seats.refresh().unwrap();
+    assert_eq!(
+        seats.inspect_queues().unwrap().matches[0].phase,
+        MatchPhase::Preparing
+    );
+    let request = scaling::ScalingPlan {
+        network_id: dev.group.network_id,
+        group_id: dev.group.group_id,
+    };
+    let view = dev
+        .store
+        .read(|tx| Ok(request.query(tx, Boundary::Installation)?))
+        .unwrap();
+    let f = view.forecast;
+    assert_eq!(f.unit, "players");
+    assert_eq!((f.busy, f.queued, f.occupied, f.reserved), (1, 2, 0, 0));
+}
+
+#[test]
 fn only_the_selected_roster_sees_match_preparation() {
     let dir = TempDir::new().unwrap();
     let dev = Dev::new(&dir, true);

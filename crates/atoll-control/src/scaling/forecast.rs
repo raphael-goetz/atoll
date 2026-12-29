@@ -131,7 +131,9 @@ fn loads(
                 a.generation == generation && a.group_id == id && !a.phase(&s.observed).terminal()
             }) {
                 let load = loads.entry(instance).or_default();
-                load.occupied = 1;
+                if f.unit == "exclusive_rounds" {
+                    load.occupied = 1;
+                }
                 load.active = true;
             }
         }
