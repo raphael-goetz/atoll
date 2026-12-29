@@ -187,12 +187,6 @@ fn view(name: &str, shape: &str, progress: &str) -> Element {
 }
 
 fn figure(name: &str) -> Element {
-    // Smaller builds may ship a subset of the cast.
-    let name = match name {
-        "helper" if atoll_voyage::folk::figure_size(name).is_none() => "builder",
-        "guard" if atoll_voyage::folk::figure_size(name).is_none() => "sprig",
-        _ => name,
-    };
     rsx! {
         span { class: "figure", "data-figure": name, aria_hidden: "true",
             img { class: "still", src: "voyage/figures/{name}.png", alt: "", aria_hidden: "true", loading: "lazy" }
