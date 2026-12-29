@@ -3,14 +3,15 @@ use super::*;
 
 impl Actor<'_> {
     pub(super) fn helper(&mut self, tap: bool) {
-        let n = cycle(self.t, 6., 36);
+        // Pause over a completed list before waving and taking more notes.
+        let n = (cycle(self.t, 5., 48) + 30) % 48;
         let writing = (13..30).contains(&n) && !tap;
         if writing && self.look.is_none() {
             self.look = Some((-10, 18));
         }
         let nod = i32::from(writing || wave(self.t, 3.8) < -0.8);
-        self.boot_to(-1, (-6, 24));
-        self.boot_to(1, (6, 24));
+        self.edge_boot(-1, (-6, 24));
+        self.edge_boot(1, (6, 24));
         self.jacket();
         self.rect(-7, 1, 3, 7, TEAL_2);
         self.rect(6, 1, 3, 7, TEAL_2);
@@ -57,7 +58,8 @@ impl Actor<'_> {
         let hand = if writing {
             (1 + ((n - 13) % 6) as i32, 5 + ((n - 13) / 6) as i32 * 3)
         } else if n < 12 || tap {
-            let sway = [0, 2, 4, 2, 0, -2, -3, -1][n % 8];
+            let beat = if tap { cycle(self.t, 12., 8) } else { n % 8 };
+            let sway = [0, 2, 4, 2, 0, -2, -3, -1][beat];
             (23 + sway, -9 + sway / 2)
         } else {
             (14, 11)

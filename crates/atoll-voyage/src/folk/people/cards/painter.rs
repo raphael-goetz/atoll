@@ -30,8 +30,8 @@ impl Actor<'_> {
             41..=44 => -1,
             _ => 0,
         };
-        self.boot_to(1, (6 + stride * 3, 24 - i32::from(stride > 0) * 2));
-        self.boot_to(-1, (-6 + stride * 3, 24 - i32::from(stride < 0) * 2));
+        self.edge_boot(1, (6 + stride * 3, 24 - i32::from(stride > 0) * 2));
+        self.edge_boot(-1, (-6 + stride * 3, 24 - i32::from(stride < 0) * 2));
         self.jacket();
         self.cube(-8, 3, 16, 10, [BLUE_4, BLUE_11, BLUE_16]);
         for x in [-7, 6] {
