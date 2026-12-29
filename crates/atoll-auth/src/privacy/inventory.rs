@@ -134,8 +134,13 @@ const WRITERS: &[(&str, usize, &str)] = &[
 // Include shared filename constants even when their writer lives in the
 // engine. Content names, templates and read-only compatibility inputs are
 // listed explicitly to keep new formats visible.
+//
+// The two recovery keys are downloads which the browser of an owner makes. The
+// host never receives them. {name}-{n} is a free folder that the setup of
+// backups suggests; the encrypted copies in it follow the rules of `backup`.
 const KINDS: &str = "
     atoll.redb backup.key atoll-backup.json assistant.key identity.key
+    atoll-recovery.key atoll-recovery-{mark}.key {name}-{n}
     .backup-erasures.key erasures.json erasures.pending
     secrets.key webhook-urls.key webhooks.key forwarding.secret sessions.json
     atoll.toml node.toml proxy.toml pumpkin.toml capacity.toml lobby.toml
@@ -263,7 +268,7 @@ impl Found {
             if let Some(literal) = arg.strip_prefix("format!(").unwrap_or(arg).strip_prefix('"')
                 && let Some((path, _)) = literal.split_once('"')
                 // Separators in calls to slice::join.
-                && !matches!(path, "or" | "%20" | "\\n" | "\\0")
+                && !matches!(path, "and" | "or" | "%20" | "\\n" | "\\0")
                 && let Some(name) = Path::new(path).file_name().and_then(|s| s.to_str())
                 && name.bytes().any(|b| b.is_ascii_alphanumeric())
             {
