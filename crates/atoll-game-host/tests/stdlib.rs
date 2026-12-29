@@ -348,6 +348,57 @@ fn progress_without_its_capability_is_refused() -> Result {
     Ok(())
 }
 
+#[test]
+fn capture_records_the_winner_after_a_scorer_leaves() -> Result {
+    let guests = testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?;
+    let manifest = [
+        Capability::Messages,
+        Capability::Teleport,
+        Capability::Scores,
+        Capability::Kits,
+        Capability::Stats,
+        Capability::Results,
+        Capability::Positions,
+    ]
+    .into_iter()
+    .fold(
+        GameManifest::new("capture", "1"),
+        GameManifest::with_capability,
+    )
+    .with_setting("zone", "5 140 -3 8 160 4")
+    .with_setting("base.red", "0.5 150 0.5")
+    .with_setting("base.blue", "12.5 150 8.5")
+    .with_setting("kit.red", "sword=minecraft:iron_sword@0")
+    .with_setting("kit.blue", "bow=minecraft:bow@0")
+    .with_setting("target", "2")
+    .with_setting("interval", "1");
+    let host = GameHost::new(HostPolicy::default())?;
+    host.activate(manifest, &fs::read(guests.capture)?)?;
+    let mut game = host.create_match(1, 1, "capture")?;
+    let (gone, remaining) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    game.player_joined(gone, "One").ok_or("first join")?;
+    game.player_joined(remaining, "Two").ok_or("second join")?;
+    assert!(game.start_round());
+    let hill = [6.5, 150.0, 0.5];
+    game.set_position(gone, hill);
+    game.tick();
+    assert_eq!(game.stats()[&(gone, "captures".into())], 1);
+    game.player_left(gone);
+    game.set_position(remaining, hill);
+    game.tick();
+    game.tick();
+
+    let record = game.take_unsettled().pop().ok_or("missing round")?;
+    assert_eq!(record.outcome, RoundOutcome::Finished);
+    assert_eq!(record.stats[&gone]["captures"], 1);
+    let result = record.result.ok_or("missing result")?;
+    assert!(result.winner.is_some());
+    assert_eq!(result.placements.len(), 1);
+    assert_eq!(result.placements[0].player, remaining);
+    assert_eq!(result.placements[0].score, 2);
+    Ok(())
+}
+
 /// A straight course: start around x 0, finish around x 10, no checkpoints.
 fn parkour(runs: &str) -> Result<GameHost> {
     let bytes = fs::read(testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))?.parkour)?;
