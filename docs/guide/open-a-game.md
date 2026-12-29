@@ -124,8 +124,12 @@ still be available.
 In **More actions**, choose **Try it yourself** to start a separate copy.
 This doesn't replace the game that players join with `/play`.
 
-`game.rollback` rolls back development only. The first
-[Ghost House](ghost-house.md) development deployment includes a test room.
+`game.rollback` rolls back development only. By default it selects the
+build before the one the group serves. If the serving revision has fallen
+out of the last 20 deployments, choose a `revision` from the builds in
+`game.get`. Failed rollout attempts also appear in that history.
+
+The first [Ghost House](ghost-house.md) development deployment includes a test room.
 For other templates you can set up a [test room by hand](../architecture/game-host.md#delivery-and-durable-results)
 using the top-level `group_id` from `game.get`.
 
