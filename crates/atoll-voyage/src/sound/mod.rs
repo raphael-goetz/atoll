@@ -6,6 +6,10 @@ mod score;
 mod shore;
 mod space;
 mod synth;
+#[cfg(not(target_arch = "wasm32"))]
+mod wav;
+#[cfg(not(target_arch = "wasm32"))]
+pub use wav::write_wav;
 
 use crate::{SCENES, Sound};
 use cues::Cue;
@@ -147,6 +151,9 @@ impl Player {
     fn conduct(&mut self) {
         let bar = (self.frame / BAR) as usize;
         let tick = self.tick;
+        if tick == 0 {
+            self.shore.begin_bar(bar as u32);
+        }
         if tick.is_multiple_of(12) {
             self.faders.beat();
         }

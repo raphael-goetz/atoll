@@ -34,14 +34,15 @@ pub(super) struct Shore {
 }
 
 impl Shore {
+    pub(super) fn begin_bar(&mut self, bar: u32) {
+        self.seed = 713_049 + 177_181 * bar;
+    }
+
     pub(super) fn sample(
         &mut self,
         time: f32,
         [sea, breeze, night, shop, deep]: [f32; 5],
     ) -> [f32; 2] {
-        if time == 0.0 {
-            self.seed = 713_049;
-        }
         // Integral cycle counts over 100 s keep the tide running across the seam.
         let swell = sine(time * 0.17) * 0.3 + sine(time * 0.31) * 0.18;
         let wind = breeze * (0.62 + 0.29 * sine(time * 0.07) + 0.09 * sine(time * 0.23));

@@ -21,6 +21,15 @@ pub(super) struct Cue {
 }
 
 impl Cue {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn length(&self) -> u32 {
+        self.length
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn remaining(&self) -> u32 {
+        self.length - self.age
+    }
+
     pub(super) fn new(kind: Sound, mut seed: u32, level: f32, pan: f32) -> Self {
         let (hz, seconds) = match kind {
             Splash => (420.0, 0.58),
