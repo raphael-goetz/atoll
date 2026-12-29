@@ -177,7 +177,7 @@ impl Scene for Chart {
     fn draw(&self, frame: &mut Frame, input: &Input<'_>) {
         let activity = self.focus.iter().copied().fold(0.0_f32, f32::max);
         let at = self.progress(input).max(0.26 * smooth(activity));
-        let time = if input.calm { 2.4 } else { input.time };
+        let time = if input.calm { 4.0 } else { input.time };
         let mut map = self.map;
         map.offset = self.pan();
         let rise = smooth(span(at, 0.85, 1.0)) * (1.0 - smooth(activity));

@@ -25,7 +25,7 @@ pub(super) fn water(f: &mut Frame, map: Map, t: f32) {
     if map.mini {
         return;
     }
-    let (x, y) = map.project((17, 26), (20, 135));
+    let (x, y) = map.project(if map.small { (23, 28) } else { (18, 30) }, (20, 135));
     compass(f, x, y, if map.small { 6 } else { 11 }, t);
 }
 
@@ -90,17 +90,17 @@ fn compass(f: &mut Frame, x: i32, y: i32, r: i32, t: f32) {
 }
 
 const COURSE: [(Point, Point); 14] = [
-    ((77, 79), (69, 29)),
-    ((119, 111), (77, 66)),
-    ((155, 64), (115, 78)),
-    ((163, 56), (146, 58)),
-    ((212, 52), (153, 94)),
-    ((246, 62), (146, 126)),
-    ((236, 132), (130, 145)),
-    ((194, 142), (88, 145)),
+    ((79, 87), (69, 29)),
+    ((107, 114), (77, 66)),
+    ((148, 88), (115, 78)),
+    ((171, 53), (146, 58)),
+    ((211, 48), (153, 94)),
+    ((237, 65), (146, 126)),
+    ((233, 137), (130, 145)),
+    ((195, 146), (88, 145)),
     ((166, 173), (77, 182)),
-    ((139, 218), (64, 144)),
-    ((91, 214), (66, 105)),
+    ((133, 216), (64, 144)),
+    ((86, 211), (66, 105)),
     ((74, 150), (61, 75)),
     ((83, 112), (63, 60)),
     ((79, 93), (68, 45)),
@@ -143,7 +143,7 @@ pub(super) fn voyage(f: &mut Frame, map: Map, t: f32) {
             spark(f, x, y, 2, GOLD_2 | GLOW);
         }
     }
-    let turns = [0.105, 0.458, 0.773].map(|start| t / 39.0 + start);
+    let turns = [0.060, 0.453, 0.760].map(|start| t / 39.0 + start);
     let boats = turns.map(|p| course(map, p));
     let count = if map.mini {
         1
@@ -152,21 +152,24 @@ pub(super) fn voyage(f: &mut Frame, map: Map, t: f32) {
     } else {
         3
     };
-    if !map.small {
+    if !map.mini {
         wildlife::serpent(f, map, t, &boats[..count]);
         wildlife::whales(f, map, t);
     }
     for (i, &(x, y)) in boats[..count].iter().enumerate() {
         let p = turns[i];
-        let (next, _) = course(map, p + 0.008);
-        let (prev, _) = course(map, p - 0.008);
+        let (next, next_y) = course(map, p + 0.008);
+        let (prev, prev_y) = course(map, p - 0.008);
+        let horizontal = (next - prev).abs() >= (next_y - prev_y).abs();
         for j in 1..16 {
             let (u, v) = course(map, p - j as f32 * 0.0024);
             if j % 5 != 0 {
                 for sign in [-1, 1] {
+                    let cross = sign * (1 + j / 5);
+                    let (dx, dy) = if horizontal { (0, cross) } else { (cross, 0) };
                     f.rect(
-                        (u - 1) & !1,
-                        (v + 1 + sign * (1 + j / 5)) & !1,
+                        (u - 1 + dx) & !1,
+                        (v + 1 + dy) & !1,
                         2,
                         2,
                         if j < 9 { SKY_10 } else { SKY_7 },
