@@ -192,6 +192,9 @@ fn Asked(
     match need {
         Need::File { .. } if schema == "atoll.block" => rsx! {
             kinds::block::Appearance { id,value,error:missing,
+                // A second picture supersedes the first as soon as it is
+                // chosen. Create must wait for the new model to be ready.
+                on_pending:move |_| { answers.write().remove(&index); },
                 on_select:move |file| { answers.write().insert(index,file); } }
         },
         Need::File { path, label } => rsx! {

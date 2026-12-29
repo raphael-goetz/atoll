@@ -159,6 +159,17 @@ async fn a_picture_becomes_a_lit_block_that_drops_its_placing_item() {
     let model: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(model["parent"], "minecraft:block/cube_all");
     assert_eq!(model["textures"]["all"], "demo:block/mosaic");
+    let draft = &desk.drafts().await[0]["draft_id"];
+    let checked = desk
+        .staff
+        .read::<Value>("pack.check", &json!({"source":{"draft":draft}}))
+        .await
+        .unwrap()
+        .output;
+    assert!(
+        checked["summary"]["bytes"].as_u64().is_some_and(|n| n > 0),
+        "{checked}"
+    );
     desk.publish().await;
     desk.server.abort();
 }

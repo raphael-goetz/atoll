@@ -83,6 +83,7 @@ pub(in crate::kraken) fn Appearance(
     id: String,
     value: Value,
     error: Option<String>,
+    on_pending: Option<EventHandler<()>>,
     on_select: EventHandler<Value>,
 ) -> Element {
     let cms = use_context::<Cms>();
@@ -101,6 +102,9 @@ pub(in crate::kraken) fn Appearance(
                     failed.set(false);
                     if file["path"].as_str().is_some_and(|p|p.ends_with(".png")) {
                         busy.set(true);
+                        if let Some(pending) = on_pending {
+                            pending.call(());
+                        }
                         spawn(async move {
                             match cube(cms,file).await {
                                 Ok(binding)=>on_select.call(binding),
@@ -309,6 +313,24 @@ fn Block(page: Page) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacing_a_cube_keeps_unrelated_bindings_and_their_revisions() {
+        let mut payload = start("Lamp");
+        let accent = json!({"path":"shop:accent.png","hash":"a".repeat(64)});
+        payload["textures"] = json!({"accent":accent});
+        let cube = json!({
+            "model":{"path":"studio:models/block/cube_123.json","hash":"b".repeat(64)},
+            "picture":{"path":"shop:lamp.png","hash":"c".repeat(64)}
+        });
+        apply(&mut payload, &cube);
+        assert_eq!(payload["textures"]["all"], cube["picture"]);
+        let file = json!({"path":"shop:lamp.json","hash":"d".repeat(64)});
+        apply(&mut payload, &file);
+        assert_eq!(payload["model"], file);
+        assert_eq!(payload["textures"], json!({"accent":accent}));
+    }
+
     #[test]
     fn changing_the_placing_item_preserves_a_custom_roll() {
         let mut payload = start("Lamp");
