@@ -194,3 +194,26 @@ fn action_sounds_leave_no_echo_after_eight_tenths() {
         }
     }
 }
+
+#[test]
+fn browser_slices_match_continuous_pcm_while_scrolling() {
+    let mut continuous = Player::new("title");
+    let mut sliced = Player::new("title");
+    let capacity = sliced.voices.capacity();
+    // Offset every scene request slightly from the beat and put a partial
+    // slice at every boundary. Neither should perturb the sample clock.
+    let frames = BAR as usize / 4 + 19;
+    let [mut left, mut right, mut a, mut b] = [(); 4].map(|_| vec![0.0; frames]);
+    for name in SCENES {
+        for player in [&mut continuous, &mut sliced] {
+            player.scene(name);
+            player.play(Sound::Chime);
+        }
+        continuous.render(&mut left, &mut right);
+        for (l, r) in a.chunks_mut(147).zip(b.chunks_mut(147)) {
+            sliced.render(l, r);
+        }
+        assert!(left == a && right == b, "slice boundary in {name}");
+        assert_eq!(sliced.voices.capacity(), capacity);
+    }
+}
