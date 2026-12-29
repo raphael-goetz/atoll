@@ -196,11 +196,15 @@ pub(crate) fn document(
     // These are server-rendered Studio controls. Connect their unique input
     // IDs to the small browser program without shipping Dioxus hydration.
     if home {
+        let label = atoll_voyage::scenes::map::cut_label(0);
+        let cut = format!(r#"data-say="map:cut" aria-valuetext="{label}""#);
+        let reading = r#"class="ui-slider-reading" aria-hidden="true">"#;
+        body = body.replacen(&format!("{reading}0<"), &format!("{reading}{label}<"), 1);
         for (id, binding) in [
             ("target", "data-say=\"arena:target\""),
             ("rounds", "data-say=\"arena:rounds\""),
             ("runs", "data-say=\"arena:runs\""),
-            ("cut", "data-say=\"map:cut\""),
+            ("cut", cut.as_str()),
             ("player-search", "data-search=\"\""),
         ] {
             let input = format!(" id=\"{id}\"");

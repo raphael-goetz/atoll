@@ -158,6 +158,7 @@ pub(super) fn Map() -> Element {
                     }
                 }
                 p { class: "live note", role: "status", aria_atomic: "true", "data-map-status": "", "Drag the island to turn it." }
+                p { class: "static note", {atoll_voyage::scenes::map::cut_label(0)} }
             }
             {view("map", "half", "0.5")}
             }

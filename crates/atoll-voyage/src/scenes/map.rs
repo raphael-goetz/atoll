@@ -18,6 +18,19 @@ use atoll_tide::{
 use orbit::Orbit;
 use std::cell::RefCell;
 
+/// Describe the visible part of the village at a slider position.
+#[must_use]
+pub fn cut_label(percent: i32) -> &'static str {
+    // The highest roof ridge is at 26, the eaves at 19 and the boards at 13.
+    // A cut hides the layer at its height and everything above it.
+    match projection::cut_height(percent as f32 / 100.) {
+        27.. => "Roofs on",
+        20..=26 => "Through the roofs",
+        14..=19 => "Ground floor",
+        _ => "Below ground",
+    }
+}
+
 /// A self-contained, rotatable demonstration of the map viewer.
 pub fn new() -> Box<dyn Scene> {
     Box::new(Map {
@@ -140,6 +153,21 @@ impl Scene for Map {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cut_labels_follow_the_roof_and_floor_layers() {
+        for (range, label) in [
+            (0..=42, "Roofs on"),
+            (43..=64, "Through the roofs"),
+            (65..=82, "Ground floor"),
+            (83..=100, "Below ground"),
+        ] {
+            for value in range {
+                assert_eq!(cut_label(value), label, "{value}");
+            }
+        }
+    }
+
     #[test]
     fn arrivals_share_clicks_and_light_once_in_forward_order() {
         let mut scene = new();

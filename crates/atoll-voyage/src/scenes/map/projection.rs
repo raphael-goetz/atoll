@@ -9,6 +9,10 @@ use atoll_tide::{
 
 use super::{Layout, island::LANTERN, orbit::Orbit};
 
+pub(super) fn cut_height(slice: f32) -> u8 {
+    (40. - 32. * slice).round() as u8
+}
+
 pub(super) fn island(
     f: &mut Frame,
     l: &Layout,
@@ -21,7 +25,7 @@ pub(super) fn island(
     let phase = smooth(span(at, 0.53, 0.89));
     let demo = smooth(span(at, 0.54, 0.65)) * smooth(span(at, 0.86, 0.75));
     let slice = orbit.cut.map_or(demo * 0.69, |cut| cut as f32 / 100.);
-    let cut = (40. - 32. * slice).round() as u8;
+    let cut = cut_height(slice);
     let built = super::course(at);
     let build = built / 40.;
     let tint = [BLUE_11, BLUE_16, SKY_4, SKY_6, SKY_9, SKY_10].map(|i| i | GLOW);

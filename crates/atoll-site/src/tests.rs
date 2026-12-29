@@ -137,7 +137,9 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
             2
         );
     }
-    assert!(home.contains("id=\"cut\" data-say=\"map:cut\""));
+    assert!(home.contains(r#"id="cut" data-say="map:cut" aria-valuetext="Roofs on""#));
+    assert!(home.contains(r#"class="ui-slider-reading" aria-hidden="true">Roofs on</span>"#));
+    assert!(home.contains(r#"class="static note">Roofs on</p>"#));
     assert!(home.contains("id=\"player-search\" data-search"));
     assert!(home.contains("data-bot-status") && home.contains("data-copy-status"));
     assert_eq!(home.matches("name=\"colour\"").count(), 13);

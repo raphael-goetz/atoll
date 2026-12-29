@@ -321,13 +321,15 @@ fn say(host: &Rc<Host>, el: Element) -> Result<()> {
             let input: HtmlInputElement = el.clone().dyn_into()?;
             host.listen(&el, "input", move |_, _| {
                 let value = input.value();
+                let label = crate::scenes::map::cut_label(input.value_as_number() as i32);
                 input.set_attribute("aria-valuenow", &value)?;
+                input.set_attribute("aria-valuetext", label)?;
                 track.style().set_property(
                     "--slider-high",
                     &(input.value_as_number() / 100.).to_string(),
                 )?;
                 if let Some(reading) = &reading {
-                    reading.set_text_content(Some(&value));
+                    reading.set_text_content(Some(label));
                 }
                 Ok(())
             })?;
