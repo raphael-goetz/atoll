@@ -19,23 +19,39 @@ pub fn shadow(frame: &mut Frame, x: i32, y: i32, width: i32, size: i32) {
             if ink == 0 || ink & GLOW != 0 {
                 continue;
             }
-            let shade = match ink {
-                LEAF_6..=LEAF_8 => LEAF_4,
-                LEAF_3..=LEAF_5 => LEAF_1,
-                LEAF_1..=LEAF_2 => SKY_1,
-                WOOD_5..=WOOD_8 | GOLD_1..=GOLD_3 => WOOD_3,
-                WOOD_3 | WOOD_4 => WOOD_2,
-                WOOD_1 | WOOD_2 => PINK_1,
-                RED_4..=RED_10 => RED_2,
-                RED_1..=RED_3 => PINK_1,
-                VIOLET_14..=VIOLET_19 | WHITE_1..=WHITE_3 => VIOLET_11,
-                VIOLET_8..=VIOLET_13 => VIOLET_6,
-                SKY_5..=SKY_10 | TEAL_1..=TEAL_3 => SKY_3,
-                BLUE_9..=BLUE_19 => BLUE_5,
-                _ => INDIGO_2,
-            };
-            frame.set(col, row, shade);
+            frame.set(col, row, ground_shade(ink));
         }
+    }
+}
+
+// Keep the grain of shaded stone and timber. A single dark outline colour
+// would flatten both materials and could brighten the deepest blue tiles.
+fn ground_shade(ink: Ink) -> Ink {
+    match ink {
+        LEAF_6..=LEAF_8 => LEAF_4,
+        LEAF_3..=LEAF_5 | SAND_1 => LEAF_1,
+        LEAF_1..=LEAF_2 => SKY_1,
+        WOOD_5..=WOOD_8 | GOLD_1..=GOLD_3 | SAND_2 => WOOD_3,
+        WOOD_3 | WOOD_4 | ORANGE_2 | ORANGE_3 => WOOD_2,
+        WOOD_2 | ORANGE_1 => WOOD_1,
+        WOOD_1 | RED_1 | PINK_2 => PINK_1,
+        RED_4..=RED_10 => RED_2,
+        RED_2 | RED_3 => RED_1,
+        PINK_6..=PINK_11 | MAGENTA_4..=MAGENTA_6 => PINK_3,
+        PINK_3..=PINK_5 | MAGENTA_3 => PINK_2,
+        PINK_1 | MAGENTA_2 => MAGENTA_1,
+        VIOLET_14..=VIOLET_19 | WHITE_1..=WHITE_3 => VIOLET_11,
+        VIOLET_8..=VIOLET_13 => VIOLET_5,
+        VIOLET_4..=VIOLET_7 | INDIGO_11..=INDIGO_14 => VIOLET_2,
+        VIOLET_2 | VIOLET_3 | INDIGO_7..=INDIGO_10 => INDIGO_1,
+        SKY_5..=SKY_10 | TEAL_1..=TEAL_3 => SKY_3,
+        SKY_3 | SKY_4 | STONE_3 | STONE_4 => SKY_1,
+        BLUE_13..=BLUE_19 => BLUE_8,
+        BLUE_8..=BLUE_12 => BLUE_5,
+        STONE_5 => STONE_4,
+        STONE_2 | MAGENTA_1 => STONE_1,
+        BLUE_2..=BLUE_7 | INDIGO_1..=INDIGO_6 | VIOLET_1 | SKY_1 | SKY_2 => BLUE_1,
+        _ => ink,
     }
 }
 
@@ -64,7 +80,7 @@ pub fn place(frame: &mut Frame, which: char, x: i32, y: i32, size: i32, age: f32
         &How::default().above(y),
     );
     if (0.12..0.30).contains(&age) {
-        chips(frame, sprite, x, y, (age - 0.12) / 0.18, true);
+        dust(frame, sprite, x, y, (age - 0.12) / 0.18);
     }
 }
 
@@ -74,17 +90,45 @@ pub fn break_block(frame: &mut Frame, which: char, x: i32, y: i32, size: i32, ag
     if !(0.0..0.55).contains(&age) {
         return;
     }
-    if let Some(sprite) = tile(which, size) {
-        chips(frame, sprite, x, y, age / 0.55, false);
+    let Some(sprite) = tile(which, size) else {
+        return;
+    };
+    let mut rng = Rng::new(0x71de_0000 ^ which as u32);
+    let span = size / 4;
+    let t = age / 0.55;
+    // At impact the sixteen pieces still fit together. Throw the outside
+    // pieces farther, then let each one crumble at its own rate.
+    let pixels = sprite.pixels();
+    for row in 0..4 {
+        for col in 0..4 {
+            let speed = (col as f32 - 1.5) * 0.72 + (rng.unit() - 0.5) * 0.65;
+            let lift = 1.0 + rng.unit() * 1.45 - row as f32 * 0.14;
+            let life = 0.72 + rng.unit() * 0.28;
+            let side = (span as f32 * (1.0 - t / life)).ceil() as i32;
+            let shift = (span - side) / 2;
+            let dx = (size as f32 * speed * t).round() as i32;
+            let dy = (size as f32 * t * (3.15 * t - lift)).round() as i32;
+            let left = x.saturating_add(col * span + shift + dx);
+            let top = y.saturating_add(row * span - size + shift + dy);
+            for v in 0..side {
+                for u in 0..side {
+                    let sx = col * span + (u * span + span / 2) / side;
+                    let sy = row * span + (v * span + span / 2) / side;
+                    let ink = pixels[(sy * size + sx) as usize];
+                    if ink != 0 {
+                        frame.set(left.saturating_add(u), top.saturating_add(v), ink);
+                    }
+                }
+            }
+        }
     }
 }
 
-fn chips(frame: &mut Frame, sprite: &Sprite, x: i32, y: i32, t: f32, placing: bool) {
+fn dust(frame: &mut Frame, sprite: &Sprite, x: i32, y: i32, t: f32) {
     let size = sprite.w();
     let mut rng = Rng::new(0x71de_0000 ^ u32::from(sprite.get(size / 2, size / 2)));
-    let count = if placing { 4 } else { size + 2 };
     let unit = size as f32;
-    for i in 0..count {
+    for i in 0..4 {
         let u = rng.range(0, size);
         let v = rng.range(0, size);
         let Some(ink) = sample(sprite, u, v) else {
@@ -93,24 +137,11 @@ fn chips(frame: &mut Frame, sprite: &Sprite, x: i32, y: i32, t: f32, placing: bo
         let direction = if i % 2 == 0 { 1.0 } else { -1.0 };
         let speed = 0.35 + 0.7 * rng.unit();
         let lift = 0.25 + 0.75 * rng.unit();
-        let (dx, dy) = if placing {
-            (
-                unit * (0.5 + direction * (0.38 + speed * t * 0.52)),
-                -unit * lift * t * (1.0 - t),
-            )
-        } else {
-            (
-                u as f32 + unit * direction * t * speed * 1.35,
-                v as f32 - unit + unit * t * (2.5 * t - 1.9 * lift),
-            )
-        };
-        let side = if placing { 1 } else { (size / 6 + 1).min(3) };
-        let side = (side as f32 * (1.0 - t)).ceil() as i32;
-        frame.rect(
+        let dx = unit * (0.5 + direction * (0.38 + speed * t * 0.52));
+        let dy = -unit * lift * t * (1.0 - t);
+        frame.set(
             x.saturating_add(dx.round() as i32),
             y.saturating_add(dy.round() as i32),
-            side,
-            side,
             ink,
         );
     }
