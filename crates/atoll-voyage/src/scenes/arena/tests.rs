@@ -181,3 +181,71 @@ fn a_plank_carries_weight_until_a_runner_breaks_it() {
     assert_eq!(m.bots[3].motion, Motion::Air);
     assert!(m.bots[3].y < 0.);
 }
+
+#[test]
+fn paused_actions_report_the_new_state_without_animation_or_sound() {
+    let mut scene = Arena::default();
+    let mut out = Out::default();
+    scene.step(&Input::default(), &mut out);
+    for (name, value, state, checks) in [
+        ("game", 1, "Round 1 of 3", "0"),
+        ("rule", 7, "Round 1 of 7", "0"),
+        ("update", 1, "Round 1 of 7", "3"),
+    ] {
+        out.clear();
+        scene.step(
+            &Input {
+                calm: true,
+                dt: 0.,
+                said: &[(name, value)],
+                ..Input::default()
+            },
+            &mut out,
+        );
+        assert!(out.messages.contains(&("state", state.to_owned())));
+        assert!(out.messages.contains(&("checks", checks.to_owned())));
+        assert!(out.messages.iter().any(|(key, _)| *key == "score"));
+        assert!(out.sounds.is_empty());
+        assert!(scene.change.is_none());
+        assert!(scene.trial.is_none());
+    }
+}
+
+#[test]
+fn retargeting_during_a_build_preserves_positions_and_lands_on_the_grid() {
+    let mut scene = Arena::default();
+    let mut out = Out::default();
+    for (key, value) in [("game", 1), ("game", 2), ("runs", 3)] {
+        let before = scene.tiles();
+        let feet = (0..PLAYERS).map(|id| scene.feet(id)).collect::<Vec<_>>();
+        scene.controls(
+            &Input {
+                said: &[(key, value)],
+                ..Input::default()
+            },
+            &mut out,
+        );
+        for (old, new) in before.into_iter().zip(scene.tiles()) {
+            assert_eq!(
+                (old.x, old.height, old.width),
+                (new.x, new.height, new.width)
+            );
+        }
+        for (id, foot) in feet.into_iter().enumerate() {
+            assert_eq!(scene.feet(id), foot);
+        }
+        for _ in 0..18 {
+            scene.advance(&mut out);
+        }
+    }
+    for _ in 18..42 {
+        scene.advance(&mut out);
+    }
+    assert!(scene.change.is_none());
+    assert_eq!(scene.follow, -110.);
+    for t in scene.tiles() {
+        assert_eq!((t.x - 8.) % 16., 0.);
+        assert_eq!(t.height % 16., 0.);
+        assert_eq!(t.width, 16.);
+    }
+}

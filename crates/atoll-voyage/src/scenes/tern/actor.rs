@@ -43,6 +43,7 @@ struct Pose {
     duck: i32,
     tap: i32,
     tail: i32,
+    ruffle: usize,
     hop: i32,
     wing: Option<usize>,
     drift: i32,
@@ -60,6 +61,7 @@ impl Pose {
         let gust = wave(t, 4.7).max(0.).powi(3);
         let mut pose = Self {
             lift: wave(t, 2.38).round() as i32,
+            ruffle: mix(0, 2, gust * (0.67 + 0.33 * wave(t, 0.42))) as usize,
             tail: (wave(t + 0.2, 2.9) + 1.8 * gust * wave(t, 0.42)).round() as i32,
             blink: (t + 0.43) % 4.13 < 0.115 || (t + 1.6) % 7.01 < 0.10,
             ..Self::default()
@@ -145,6 +147,7 @@ impl Pose {
                 let settle = span(p, LAND + 0.005, 0.6);
                 pose.lean = mix(0, 3, wave(settle, 0.33) * (1. - settle));
                 pose.tail += pose.lean;
+                pose.ruffle = pose.ruffle.max(pose.lean.unsigned_abs().min(2) as usize);
                 pose.blink |= compression > 0.6 || (0.18..0.68).contains(&settle);
                 pose.tilt = if p >= 0.595 { 5 } else { 0 };
             }
@@ -189,6 +192,12 @@ impl Pose {
         let (px, py) = v.perch;
         let x = px - 33 + self.drift;
         let y = py - 56 - self.lift - self.hop;
+        let beam = v.beam_strength();
+        if self.hop < 9 {
+            let from = px - 14 - mix(0, 9, beam);
+            f.rect(from, py, px + 6 - from, 2, INDIGO_6);
+            f.rect(from + 4, py, px - from, 1, BLUE_2);
+        }
         for (i, offset) in [26, 39].into_iter().enumerate() {
             let foot = py - self.hop - if i == 0 { self.tap } else { 0 };
             let xx = x + offset;
@@ -213,7 +222,18 @@ impl Pose {
         let tuck = (x + 83 - f.w()).clamp(0, 9);
         f.draw(&art::STREAMERS, x + 67 - tuck, y + 45 + self.tail);
         let open = (0.351..0.378).contains(&v.story);
-        f.draw(art::MANTLE.at(usize::from(open)), x + 40, y + 50);
+        let mantle = if open {
+            1
+        } else if self.ruffle > 0 && wing.is_none() {
+            1 + self.ruffle
+        } else {
+            0
+        };
+        f.draw(art::MANTLE.at(mantle), x + 40, y + 50);
+        if !open && beam > 0.88 {
+            let highlight = mix(0, 4, span(beam, 0.88, 1.));
+            f.set(x + 37 + highlight, y + 39, WHITE_2 | GLOW);
+        }
         if let Some(i) = wing {
             f.draw(art::BRAKE.at(i), x + 64, y + 40);
         }
@@ -242,6 +262,13 @@ impl Pose {
                 },
             );
         }
+        // The rim grows along the crown as the lens sweeps behind it.
+        let rim = mix(0, 15, span(beam, 0.53, 1.));
+        if rim > 0 {
+            f.rect(hx + 14 - rim, hy - 12, rim, 1, GOLD_2 | GLOW);
+            f.rect(hx + 13, hy - 12, 1, 1 + rim / 2, GOLD_2 | GLOW);
+            f.set(hx + 13, hy - 12, WHITE_2 | GLOW);
+        }
         if (0.36..0.473).contains(&v.story) {
             let (dx, dy) = [
                 (-27, 2),
@@ -261,7 +288,7 @@ impl Pose {
             };
             plan(f, beak, v);
         }
-        f.lamp(x + 42, y + 20, 50, 82);
+        f.lamp(x + 42, y + 20, 50, mix(28, 92, beam) as u8);
     }
 }
 
