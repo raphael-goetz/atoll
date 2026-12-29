@@ -53,7 +53,9 @@ pub(super) fn island(
     .framed(model, cut, [4., 5., w - 4., l.table as f32 - 5.]);
     // Float by whole pixels. A subpixel translation would resample
     // every face on a stationary island while the visitor reads.
-    camera.centre[1] += (wave(l.time, 4.6) * 1.35).round();
+    // Leave room for incoming roof blocks until the water starts to fall.
+    let headroom = camera.scale * 1.6 * (1. - l.colour);
+    camera.centre[1] += (wave(l.time, 4.6) * 1.35 + headroom).round();
     if cut >= 34 && l.colour > 0. {
         beacon(f, camera, l);
     }
@@ -78,7 +80,7 @@ pub(super) fn island(
 // luminous mist first so the tower, rooftops and trees occlude the light.
 fn beacon(f: &mut Frame, camera: Camera, l: &Layout) {
     let [x, y] = camera.project(LANTERN);
-    let (near, across) = (l.time * 0.82 - camera.yaw).sin_cos();
+    let (near, across) = (l.time * 0.82 - camera.yaw - 0.75).sin_cos();
     let power = smooth(span(l.colour, 0., 0.12));
     let reach = (camera.scale * 27.).min(f.w() as f32 * 0.35) * power;
     let length = (reach * across.abs()).round() as i32;

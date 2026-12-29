@@ -206,7 +206,6 @@ fn gardens(g: &mut Grid) {
         (27, 7, 5, false),
         (39, 13, 6, true),
         (43, 26, 6, false),
-        (29, 37, 4, false),
         (40, 35, 5, false),
         (8, 31, 5, true),
         (19, 23, 5, true),
@@ -255,6 +254,7 @@ fn gardens(g: &mut Grid) {
         (32, 14),
         (26, 19),
         (36, 27),
+        (30, 37),
         (18, 21),
     ] {
         fill(g, [x, 14, z], [1, 3, 1], TIMBER);
