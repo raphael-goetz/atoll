@@ -73,3 +73,114 @@ impl Trial {
         }
     }
 }
+
+/// Track the last rule accepted by the match, separately from its editable
+/// string. A change followed by blur must not immediately erase a correction.
+pub(super) struct Field {
+    input: web_sys::HtmlInputElement,
+    note: Element,
+    key: String,
+    min: i32,
+    max: i32,
+    active: i32,
+}
+
+impl Field {
+    fn new(input: web_sys::HtmlInputElement, key: &str) -> Result<Self> {
+        let doc = input.owner_document().ok_or("document")?;
+        let note = doc.create_element("span")?;
+        let id = format!("rule-{key}-hint");
+        note.set_id(&id);
+        note.set_class_name("note");
+        note.set_attribute("role", "alert")?;
+        note.set_attribute("hidden", "")?;
+        input.set_attribute("aria-describedby", &id)?;
+        let rule = input
+            .closest(".rule")?
+            .or_else(|| input.parent_element())
+            .ok_or("rule")?;
+        rule.append_child(&note)?;
+        let min = input.min().parse().map_err(|_| "minimum")?;
+        let max = input.max().parse().map_err(|_| "maximum")?;
+        if min > max {
+            return Err("invalid rule range".into());
+        }
+        let active = input.default_value().parse().map_err(|_| "rule value")?;
+        Ok(Self {
+            input,
+            note,
+            key: key.to_owned(),
+            min,
+            max,
+            active,
+        })
+    }
+
+    fn read(&mut self, commit: bool) -> Result<Option<i32>> {
+        use super::rule::{Edit, edit};
+        let number = self.input.value_as_number();
+        let value = match edit(number, self.active, self.min, self.max, commit) {
+            Edit::Draft => return Ok(None),
+            Edit::Valid(value) => {
+                if !commit {
+                    self.note.set_attribute("hidden", "")?;
+                    self.note.set_text_content(None);
+                }
+                value
+            }
+            Edit::Corrected(value) => {
+                self.note.remove_attribute("hidden")?;
+                self.note.set_text_content(Some(&format!(
+                    "Use a whole number from {} to {}. Using {value}.",
+                    self.min, self.max
+                )));
+                value
+            }
+        };
+        if commit {
+            self.input.set_value(&value.to_string());
+        }
+        let changed = self.active != value;
+        self.active = value;
+        Ok(changed.then_some(value))
+    }
+}
+
+pub(super) fn field(
+    host: &std::rc::Rc<super::Host>,
+    el: &Element,
+    scene: usize,
+    key: &str,
+) -> Result<()> {
+    let mut field = Field::new(el.clone().dyn_into()?, key)?;
+    let index = {
+        let mut p = host.player.borrow_mut();
+        if let Some(value) = field.read(true)? {
+            p.say(scene, key, value);
+        }
+        p.controls.rules.push(field);
+        p.controls.rules.len() - 1
+    };
+    for event in ["input", "change", "blur"] {
+        host.listen(el, event, move |p, _| {
+            apply(p, scene, index, event != "input")
+        })?;
+    }
+    Ok(())
+}
+
+pub(super) fn validate(p: &mut super::Player, scene: usize) -> Result<()> {
+    for index in 0..p.controls.rules.len() {
+        apply(p, scene, index, true)?;
+    }
+    Ok(())
+}
+
+fn apply(p: &mut super::Player, scene: usize, index: usize, commit: bool) -> Result<()> {
+    let rule = &mut p.controls.rules[index];
+    if let Some(value) = rule.read(commit)? {
+        let key = rule.key.clone();
+        p.say(scene, &key, value);
+    }
+    Ok(())
+}

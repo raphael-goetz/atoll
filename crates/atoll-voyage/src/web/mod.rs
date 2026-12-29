@@ -5,6 +5,7 @@ mod audio;
 mod bots;
 mod controls;
 mod paint;
+mod rule;
 mod scroll;
 mod tools;
 mod view;

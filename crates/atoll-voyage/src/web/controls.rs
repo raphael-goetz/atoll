@@ -22,6 +22,7 @@ struct Destination {
 pub(super) struct Controls {
     pub debug: bool,
     pub trial: super::bots::Trial,
+    pub rules: Vec<super::bots::Field>,
     destinations: Vec<Destination>,
     swatches: Vec<(String, i32, Element)>,
     buttons: Vec<(usize, Element)>,
@@ -179,6 +180,9 @@ fn say(host: &Rc<Host>, el: Element) -> Result<()> {
     let Some((i, key, n)) = parse(&attr) else {
         return Ok(());
     };
+    if SCENES[i] == "arena" && el.get_attribute("type").as_deref() == Some("number") {
+        return super::bots::field(host, &el, i, key);
+    }
     let key = key.to_owned();
     if SCENES[i] == "workshop" && matches!(key.as_str(), "item" | "colour") {
         host.player
@@ -225,6 +229,7 @@ fn say(host: &Rc<Host>, el: Element) -> Result<()> {
             n
         };
         if SCENES[i] == "arena" && key == "update" {
+            super::bots::validate(p, i)?;
             p.controls.trial.start();
         }
         p.say(i, &key, value);
