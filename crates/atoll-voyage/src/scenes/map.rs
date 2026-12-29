@@ -6,6 +6,7 @@ mod harbour;
 mod island;
 mod orbit;
 mod projection;
+mod village;
 mod well;
 
 use crate::{Input, Out, Scene, Side, Sound, world::sea::Sea};

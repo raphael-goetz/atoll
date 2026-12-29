@@ -7,11 +7,7 @@ use atoll_tide::{
     voxel::{Camera, Model, Renderer, Reveal, Style},
 };
 
-use super::{
-    Layout,
-    island::{LANTERN, PORTAL},
-    orbit::Orbit,
-};
+use super::{Layout, island::LANTERN, orbit::Orbit};
 
 pub(super) fn island(
     f: &mut Frame,
@@ -63,13 +59,7 @@ pub(super) fn island(
     }
     renderer.draw(f, model, camera, style);
     super::well::assemble(f, l, renderer, built);
-    if cut >= 18 && built >= 18. {
-        let [x, y] = renderer.project(PORTAL);
-        f.lamp(x, y, 16, (100. + 35. * wave(l.time, 2.1)) as u8);
-    }
-    if l.colour > 0.3 {
-        people(f, renderer, l.time, cut, camera.scale);
-    }
+    super::village::animate(f, renderer, l, cut, camera.scale);
     if !l.compact {
         let t = l.time;
         for i in 0..15 {
@@ -112,64 +102,4 @@ fn beacon(f: &mut Frame, camera: Camera, l: &Layout) {
     }
     let pulse = power * (185. + 65. * near);
     f.lamp(x, y, (camera.scale * 6.) as i32, pulse as u8);
-}
-
-fn people(f: &mut Frame, r: &mut Renderer, time: f32, cut: u8, scale: f32) {
-    for (n, (x, y, z, shirt)) in [
-        (16.5, 14.35, 35., RED_7),
-        (36., 14.35, 34., BLUE_15),
-        (11., 14.35, 24.5, TEAL_1),
-        (38., 14.35, 21., PINK_7),
-        (25. + wave(time, 7.3) * 1.5, 16., 28.5, RED_7),
-        (31.5, 14., 42., GOLD_1),
-        (17.5, 5., 27.5, ORANGE_2),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if y >= f32::from(cut) {
-            continue;
-        }
-        let hair = [RED_1, WOOD_2, ORANGE_2, INDIGO_2, RED_1, WOOD_2, GOLD_1][n];
-        let face = WOOD_6;
-        let boot = STONE_2;
-        let step = wave(time + n as f32 * 0.5, 2.4) > 0.85;
-        if scale >= 2.8 {
-            let eye = WHITE_2;
-            let hand = if step { 0 } else { face };
-            r.billboard(
-                f,
-                [x, y, z],
-                &[
-                    [hair; 7],
-                    [hair, hair, hair, hair, hair, hair, hair],
-                    [hair, hair, face, face, face, face, hair],
-                    [hair, eye, boot, face, eye, boot, face],
-                    [face, face, face, face, face, face, face],
-                    [face, face, face, RED_2, face, face, face],
-                    [0, shirt, shirt, shirt, shirt, shirt, 0],
-                    [face, shirt, shirt, shirt, shirt, shirt, hand],
-                    [0, boot, boot, GOLD_2, boot, boot, 0],
-                    [0, 0, boot, 0, boot, 0, 0],
-                    [0, boot, boot, 0, boot, boot, 0],
-                ],
-            );
-            continue;
-        }
-        r.billboard(
-            f,
-            [x, y, z],
-            &[
-                [hair; 5],
-                [hair, hair, hair, hair, hair],
-                [hair, face, face, face, hair],
-                [face, boot, face, boot, face],
-                [face; 5],
-                [0, shirt, shirt, shirt, 0],
-                [face, shirt, shirt, shirt, if step { 0 } else { face }],
-                [0, shirt, GOLD_1, shirt, 0],
-                [0, boot, 0, boot, 0],
-            ],
-        );
-    }
 }

@@ -483,13 +483,20 @@ impl Renderer {
         }
         if face.block.water {
             let [x, y, z] = face.cell.map(i32::from);
-            let phase = if plane.dir == TOP {
-                x / 3 + z * 3 - (style.time * 4.) as i32
+            if plane.dir == TOP {
+                let phase = x / 3 + z * 3 - (style.time * 4.) as i32;
+                if phase.rem_euclid(7) < 2 {
+                    light += 1.5;
+                }
             } else {
-                x + z + y + (style.time * 12.) as i32
-            };
-            if phase.rem_euclid(7) < 2 {
-                light += 1.5;
+                // Offset neighbouring currents, so the whitewater moves
+                // down the cliff in broken lines rather than diagonally.
+                let lane = x + z;
+                let speed = 10. + (lane % 3) as f32 * 2.;
+                let phase = y + lane * 5 + (style.time * speed) as i32;
+                if phase.rem_euclid(11) < 3 {
+                    light += 1.25;
+                }
             }
         }
         let [a, b, c, d] = plane.corners.map(|i| f32::from(face.ao[i]) * 0.55);

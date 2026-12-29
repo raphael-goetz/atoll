@@ -43,6 +43,8 @@ const FIR: Block =
     Block::solid([BLUE_5, SKY_1, STONE_3, LEAF_1, TEAL_1, LEAF_7]).painted(&tiles::LEAVES);
 const LEAVES: Block =
     Block::solid([SKY_1, STONE_3, LEAF_1, LEAF_3, LEAF_4, LEAF_7]).painted(&tiles::LEAVES);
+const BLOSSOM: Block =
+    Block::solid([PINK_1, PINK_3, PINK_5, RED_8, RED_9, PINK_11]).painted(&tiles::LEAVES);
 const WATER: Block = Block::water([BLUE_10, BLUE_14, SKY_4, SKY_6, SKY_9, SKY_10]);
 const FIRE: Block = Block::solid([
     ORANGE_2 | GLOW,
@@ -204,31 +206,47 @@ fn gardens(g: &mut Grid) {
         (27, 7, 5, false),
         (39, 13, 6, true),
         (43, 26, 6, false),
-        (30, 39, 5, true),
-        (38, 38, 5, false),
-        (9, 31, 5, false),
+        (29, 37, 4, false),
+        (40, 35, 5, false),
+        (8, 31, 5, true),
         (19, 23, 5, true),
-        (32, 21, 4, false),
+        (32, 21, 5, false),
         (6, 28, 5, false),
     ] {
         if g.get([x, 13, z]) == AIR {
             continue;
         }
-        fill(g, [x, 14, z], [1, rise, 1], TIMBER);
+        let blossom = (x, z) == (8, 31) || (x, z) == (39, 13);
         for y in -2_i32..=3 {
             let r = if oak {
-                if y < 2 { 2 } else { 1 }
+                if (-1..=1).contains(&y) { 2 } else { 1 }
+            } else if y == -2 {
+                1
             } else {
                 (3 - y) / 2
             };
-            let leaf = if oak { LEAVES } else { FIR };
+            let leaf = if blossom {
+                BLOSSOM
+            } else if oak {
+                LEAVES
+            } else {
+                FIR
+            };
             fill(
                 g,
                 [x - r, 14 + rise + y, z - r],
                 [2 * r + 1, 1, 2 * r + 1],
                 leaf,
             );
+            if r > 0 {
+                // Small clusters break up the layer exposed by a cut.
+                let tips = if oak { FIR } else { LEAVES };
+                for (dx, dz) in [(-r, 0), (r, r), (0, -r)] {
+                    g.set([x + dx, 14 + rise + y, z + dz], tips);
+                }
+            }
         }
+        fill(g, [x, 14, z], [1, rise + 1, 1], TIMBER);
     }
     for (x, z) in [
         (12, 29),

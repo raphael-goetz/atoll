@@ -69,7 +69,17 @@ pub(super) fn river(g: &mut Grid) {
             24 | 27 => 11,
             _ => 13,
         };
-        fill(g, [x, 14 - depth, 46], [1, depth - 1, 1], WATER.hanging(14));
+        let stream = if matches!(x, 24 | 28) {
+            Block::water([BLUE_14, SKY_4, SKY_6, SKY_9, SKY_10, WHITE_3])
+        } else {
+            WATER
+        };
+        fill(
+            g,
+            [x, 14 - depth, 46],
+            [1, depth - 1, 1],
+            stream.hanging(14),
+        );
         if depth >= 11 {
             g.set([x, 14 - depth, 47], ICE.hanging(14));
         }
@@ -117,9 +127,11 @@ pub(super) fn pier(g: &mut Grid) {
     for x in [35, 37] {
         fill(g, [x, 13, 41], [1, 1, 7], COPPER);
     }
-    fill(g, [36, 13, 44], [1, 7, 1], TIMBER);
-    for y in 15..=18 {
-        fill(g, [36, y, 45], [1, 1, 19 - y], CHALK);
+    let canvas = Block::solid([VIOLET_14, PINK_10, WOOD_7, GOLD_3, WHITE_2, WHITE_3]);
+    fill(g, [36, 13, 44], [1, 9, 1], TIMBER);
+    for y in 15..=20 {
+        fill(g, [36, y, 45], [1, 1, ((22 - y) * 2 / 3).min(4)], canvas);
     }
-    fill(g, [36, 19, 42], [1, 1, 2], TILE);
+    fill(g, [36, 21, 41], [1, 1, 3], TILE);
+    g.set([36, 20, 43], TILE);
 }
