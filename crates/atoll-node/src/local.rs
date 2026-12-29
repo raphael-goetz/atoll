@@ -304,6 +304,17 @@ impl Processes {
             let recorded: Launch =
                 serde_json::from_reader(File::open(record)?).map_err(|_| Error::Assignment)?;
             if !recorded.repeats(&launch) {
+                // An interrupted bundled start may name the previous archive.
+                // Fence the old helper and let control issue a new generation.
+                if work.manifest.runtime_digest == atoll_store::BlobId::digest(crate::LOCAL_RUNTIME)
+                    && recorded.repeats(&Launch {
+                        executable: recorded.executable.clone(),
+                        ..launch
+                    })
+                {
+                    monitor::recover_handoff(&directory)?;
+                    return Ok(());
+                }
                 return Err(Error::Assignment);
             }
         }
@@ -1027,6 +1038,35 @@ mod tests {
         assert!(processes.status(&work)?.is_some());
         work.assignment.port += 1;
         assert!(matches!(processes.status(&work), Err(Error::Assignment)));
+        Ok(())
+    }
+
+    #[test]
+    fn moving_the_bundle_fences_an_interrupted_launch() -> Outcome {
+        let _serial = monitor::tests::serial();
+        let (root, config) = node()?;
+        let (mut p, _lease) = Processes::open(root.path(), "control", &config)?;
+        let mut job = work()?;
+        job.phase = Phase::Preparing;
+        job.manifest.runtime_digest = BlobId::digest(crate::LOCAL_RUNTIME);
+        let dir = p.directory(&job);
+        fs::create_dir_all(&dir)?;
+        let previous = launch(&job, dir.join("old-bundle"), &config);
+        publish(&dir.join("launch.json"), &previous)?;
+        let mut wrong = job.clone();
+        wrong.assignment.port += 1;
+        let exe = std::env::current_exe()?;
+        assert!(matches!(
+            p.start(&wrong, exe.clone(), &config, ServiceSecrets::new()),
+            Err(Error::Assignment)
+        ));
+        p.start(&job, exe, &config, ServiceSecrets::new())?;
+        assert_eq!(
+            p.status(&job)?.unwrap().exit.as_deref(),
+            Some("spawn_failed")
+        );
+        monitor::supervise(&dir)?;
+        assert!(p.status(&job)?.unwrap().pid.is_none());
         Ok(())
     }
 
