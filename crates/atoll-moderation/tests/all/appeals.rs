@@ -1022,7 +1022,18 @@ mod web {
         outcome: Outcome,
         allow: bool,
     ) -> Result<(), ApiError> {
-        let claim = net.claim(case, net.reviewer, net.now)?;
+        decide_at(net, case, id, outcome, allow, net.now)
+    }
+
+    fn decide_at(
+        net: &Net,
+        case: CaseId,
+        id: AppealId,
+        outcome: Outcome,
+        allow: bool,
+        at: Timestamp,
+    ) -> Result<(), ApiError> {
+        let claim = net.claim(case, net.reviewer, at)?;
         let decision = Decide {
             id,
             expected_revision: claim.revision,
@@ -1043,7 +1054,7 @@ mod web {
                     confirmation,
                     Default::default(),
                     &decision,
-                    net.now,
+                    at,
                     allow,
                 )?;
                 Ok(())
@@ -1175,10 +1186,12 @@ mod web {
             Some(ErrorCode::Conflict)
         );
         let second = file(&net, &token, "Another detail", 2).unwrap();
+        assert_eq!(
+            code(decide(&net, case, second, Outcome::Uphold, true)),
+            Some(ErrorCode::InvalidInput)
+        );
         net.store
             .read(|tx| {
-                let record = appeals::get(tx, net.network, second)?;
-                assert!(record.check_retry(Outcome::Uphold).is_err());
                 assert_eq!(
                     appeals::get(tx, net.network, first)?.statement,
                     "Check the time"
@@ -1196,6 +1209,39 @@ mod web {
         );
         assert!(file(&net, &token, "Again", 3).is_err());
         assert!(status(&net, &token, after(net.now, 86400)).is_err());
+    }
+
+    #[test]
+    fn nobody_is_invited_to_appeal_a_ban_that_has_ended() {
+        let net = Net::new();
+        let player = PlayerRef::generate();
+        let case = CaseId::generate();
+        let ban = net.sanction(player, SanctionKind::Ban, case);
+        let token = issue(&net, player, ban);
+        let id = file(&net, &token, "Please check", 1).unwrap();
+        let end = status(&net, &token, net.now).unwrap().expires_at.unwrap();
+        let claim = net.claim(case, net.reviewer, net.now).unwrap();
+        let answer = Decide {
+            id,
+            expected_revision: claim.revision,
+            outcome: Outcome::Uphold,
+            reason: "Internal notes".into(),
+            response: "Tell us more".into(),
+        };
+        let plan = |at| {
+            net.store
+                .read(|tx| {
+                    let review = appeals::inspect(tx, net.network, net.reviewer, &answer, at)?;
+                    Ok(review.check_retry(answer.outcome)?)
+                })
+                .map_err(ApiError::from)
+        };
+        // The ban can also run out between the question and the confirmation.
+        plan(end.checked_sub(Duration::from_secs(1)).unwrap()).unwrap();
+        assert_eq!(code(plan(end)), Some(ErrorCode::InvalidInput));
+        let invited = decide_at(&net, case, id, Outcome::Uphold, true, end);
+        assert_eq!(code(invited), Some(ErrorCode::InvalidInput));
+        decide_at(&net, case, id, Outcome::Uphold, false, end).unwrap();
     }
 
     #[test]
@@ -1238,19 +1284,7 @@ mod web {
         // The ban runs out before anybody answers, and no sweep runs until then.
         let end = status(&net, &token, net.now).unwrap().expires_at.unwrap();
         let late = after(end, 60);
-        net.claim(case, net.reviewer, late).unwrap();
-        let appeal = net
-            .store
-            .read(|tx| Ok(appeals::get(tx, net.network, id)?))
-            .unwrap();
-        net.decide(
-            (&appeal).into(),
-            net.reviewer,
-            net.reviewer,
-            Outcome::Lift,
-            late,
-        )
-        .unwrap();
+        decide_at(&net, case, id, Outcome::Lift, false, late).unwrap();
         assert_eq!(code(status(&net, &token, late)), Some(ErrorCode::NotFound));
         let expired = net.store.read(|tx| Ok(codes::preview(tx, late)?)).unwrap();
         assert_eq!(expired, 1);

@@ -921,8 +921,13 @@ fn AppealDecision(
         |(value, title)| (Some(value), title),
     );
     let code = filed.via.as_deref() == Some("code");
-    let may_allow =
-        code && !filed.second_web_appeal && matches!(choice().as_str(), "uphold" | "reduce");
+    let ended = about
+        .and_then(|past| past.until)
+        .is_some_and(|end| end <= Timestamp::now());
+    let may_allow = code
+        && !filed.second_web_appeal
+        && !ended
+        && matches!(choice().as_str(), "uphold" | "reduce");
     let missing = outcome.is_none() || reason().trim().is_empty() || reply().trim().is_empty();
     let ask = {
         let button = button.clone();

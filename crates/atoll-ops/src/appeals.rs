@@ -358,7 +358,7 @@ fn inspect(
         ));
     }
     if input.allow_another {
-        review.appeal.check_retry(decision.outcome)?;
+        review.check_retry(decision.outcome)?;
     }
     Ok(review)
 }

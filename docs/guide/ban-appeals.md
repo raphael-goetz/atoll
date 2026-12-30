@@ -74,7 +74,7 @@ with a banned account needs another way to reach you.
    Treat the original **Reason shown to the player** the same way.
 4. To ask for more information while keeping or shortening the ban,
    select **Allow one more appeal with this code**. It is off by default
-   and only available once.
+   and only available once, as long as the ban has not ended.
 5. Choose the button for your decision, review the result and confirm.
    Studio claims an open report for you. [Moderator limits](moderation.md#who-can-moderate)
    still apply.

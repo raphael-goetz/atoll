@@ -132,16 +132,6 @@ pub struct Appeal {
 }
 
 impl Appeal {
-    /// Validate the invitation during planning and again before committing.
-    pub fn check_retry(&self, outcome: Outcome) -> Result<(), ApiError> {
-        if self.via != Via::Code || self.second_web_appeal || outcome == Outcome::Lift {
-            return Err(invalid(
-                "Only the first web appeal can get another try, and only if the ban continues",
-            ));
-        }
-        Ok(())
-    }
-
     /// Whether a staff decision is still possible.
     pub fn pending(&self) -> bool {
         self.verdict.is_none() && self.settled_by_erasure.is_none()
@@ -570,6 +560,25 @@ pub struct Review {
     pub subject_revision: u64,
     /// Whether the sanction change needs the permanent-action grant.
     pub permanent: bool,
+    /// Whether the restriction has already run out.
+    pub ended: bool,
+}
+
+impl Review {
+    /// Validate the invitation during planning and again before committing.
+    /// The code of a ban that has ended accepts no second appeal.
+    pub fn check_retry(&self, outcome: Outcome) -> Result<(), ApiError> {
+        if self.appeal.via != Via::Code
+            || self.appeal.second_web_appeal
+            || self.ended
+            || outcome == Outcome::Lift
+        {
+            return Err(invalid(
+                "Only the first web appeal can get another try, and only if the ban continues",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Owned sanction change derived from an outcome, absent for an uphold.
@@ -653,8 +662,10 @@ pub fn inspect_by(
     let subject_revision = feed::revision(tx, network, appeal.subject)?;
     let change = amendment(&appeal, input, subject_revision);
     let assessment = decisions::assess(tx, network, actor, change.change(), now)?;
+    let end = assessment.before.and_then(|terms| terms.expires_at);
     Ok(Review {
         permanent: assessment.permanent && input.outcome != Outcome::Uphold,
+        ended: end.is_some_and(|end| end <= now),
         appeal,
         case_revision: case.revision,
         subject_revision,
@@ -711,13 +722,13 @@ pub fn decide_by_with_retry(
         manages: managers.requester,
     };
     let review = inspect_by(tx, network, requester, input, now)?;
-    let mut appeal = review.appeal;
-    if appeal.excluded.contains(&confirmation.reviewer) {
+    if review.appeal.excluded.contains(&confirmation.reviewer) {
         return Err(not_independent());
     }
     if allow_another {
-        appeal.check_retry(input.outcome)?;
+        review.check_retry(input.outcome)?;
     }
+    let mut appeal = review.appeal;
     let change = amendment(&appeal, input, review.subject_revision);
     let (amendment, revision) = if input.outcome == Outcome::Uphold {
         // The reviewer needs the same authority over the sanction.

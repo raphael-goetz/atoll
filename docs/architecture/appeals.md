@@ -105,8 +105,8 @@ even to uphold it. A permanent restriction needs `moderation.permanent`
 for both parties when it is reduced or lifted.
 
 On the first code filing only, a reviewer keeping or shortening the ban
-may include `allow_another: true` in the same plan. Both planning and
-confirmation check that permission. The default is false. The built-in
+may include `allow_another: true` in the same plan, as long as the ban has
+not ended. Both planning and confirmation check that permission. The default is false. The built-in
 Moderator has the read and sanction grants. The Owner has the permanent
 grant. No anonymous role or general public operation is added.
 
