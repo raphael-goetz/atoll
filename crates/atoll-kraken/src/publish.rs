@@ -207,6 +207,9 @@ fn inputs(
     {
         return Err(conflict("resolve requested changes before resubmitting"));
     }
+    if item.part_files.is_some() && provider != Provider::Check {
+        return Err(invalid("Part files require a release check"));
+    }
     check_pending(tx, network, item, &env, pending)?;
     let inputs = match item.kind {
         ReleaseKind::Changes => {
@@ -382,6 +385,9 @@ struct Built {
 
 fn checked(check: Option<&ReleaseCheck>, proposed: &ProposedRelease<'_>) -> Result<Built> {
     let files = check.map(|check| check(proposed)).transpose()?.flatten();
+    if proposed.part_files.is_some() && files.is_none() {
+        return Err(invalid("Part files require checked file bindings"));
+    }
     Ok(Built {
         bound: files.is_some(),
         output: BuildOutput {

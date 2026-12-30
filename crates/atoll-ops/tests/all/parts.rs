@@ -1597,6 +1597,16 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
     let imported = import()?;
     assert_eq!(imported.changes.len(), 4);
     let reviewer = AccountId::generate();
+    let refused = cms
+        .submit_draft(imported.id, imported.edit_version)
+        .unwrap_err();
+    assert!(
+        refused
+            .message
+            .contains("Part files require a release check")
+    );
+    assert!(cms.draft(imported.id)?.candidate.is_none());
+    let cms = with_part_check(cms, n.store.clone());
     let candidate = cms.submit_draft(imported.id, imported.edit_version)?;
     cms.publish(imported.id, candidate.digest, reviewer)?;
     let key = "trail.beacon_quests:trail.accepted".parse()?;
@@ -1792,6 +1802,31 @@ async fn editorial_restore_keeps_absent_providers_read_only_and_named()
             .is_err()
     );
     Ok(())
+}
+
+// Exercise the embedded Kraken API with a host that checks the part
+// layer and carries the preceding release's bindings through ordinary edits.
+fn with_part_check(cms: atoll_kraken::Kraken, store: Store) -> atoll_kraken::Kraken {
+    let source = cms.clone();
+    cms.with_release_check(move |proposal| {
+        let mut files = BTreeMap::new();
+        if let Some(parent) = proposal.parent {
+            for (artifact, pin) in source.release(parent)?.artifacts {
+                if let Some(path) = artifact.strip_prefix("file:part/") {
+                    files.insert(format!("part/{path}"), pin);
+                }
+            }
+        }
+        if let Some(change) = proposal.part_files {
+            change.overlay(&mut files)?;
+        }
+        atoll_pack::parts::overlay(
+            store.blobs(),
+            atoll_pack::compiler::Target::Java26_4_1,
+            &files,
+        )?;
+        Ok(Some(files))
+    })
 }
 
 fn labels() -> Files {
