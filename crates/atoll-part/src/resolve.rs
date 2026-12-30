@@ -37,12 +37,33 @@ pub(crate) fn for_parts(parts: &[&Manifest]) -> Result<Resolution, Vec<Problem>>
     let mut available = BTreeMap::new();
     let mut owners = BTreeMap::new();
     let mut assets = BTreeSet::new();
-    let mut tools = BTreeSet::new();
+    let host = crate::catalogue().map_err(|why| vec![Problem::manifest(1, why)])?;
+    let mut tools: BTreeSet<_> = host
+        .iter()
+        .filter(|(_, h)| h.kind == crate::HostKind::Operation)
+        .map(|(id, _)| id.replace('.', "_"))
+        .collect();
+    let mut public_names: BTreeSet<_> = host.keys().cloned().collect();
     for part in parts {
         if available.insert(&part.id, &part.version).is_some() {
             errors.push(problem(part, 1, "Choose one version of this part"));
         }
         for (line, item) in &part.provide {
+            if item.id.starts_with("atoll.") || !public_names.insert(item.id.clone()) {
+                errors.push(problem(
+                    part,
+                    *line,
+                    format!("Choose an unused public name instead of {}", item.id),
+                ));
+            }
+            if let Kind::Service { functions, .. } | Kind::Game { functions, .. } = &item.kind {
+                for function in functions.keys() {
+                    let id = format!("{}.{function}", item.id);
+                    if !crate::qualified(&id) || !public_names.insert(id.clone()) {
+                        errors.push(problem(part,*line,format!("Choose a distinct dotted function name of up to 96 bytes instead of {id}")));
+                    }
+                }
+            }
             if let Some((owner, _)) = owners.insert(item.id.as_str(), (&part.id, &item.kind)) {
                 errors.push(problem(
                     part,
@@ -121,15 +142,20 @@ pub(crate) fn for_parts(parts: &[&Manifest]) -> Result<Resolution, Vec<Problem>>
             }
         }
         let mut check = |n, id: &str, expected: &str| {
-            let valid = owners.get(id).is_some_and(|(owner, kind)| {
-                (*owner == &part.id || (expected != "state" && deps.contains(owner.as_str())))
-                    && matches!(
-                        (expected, kind),
-                        ("recipe", Kind::Recipe {})
-                            | ("state", Kind::State { .. })
-                            | ("type", Kind::Type {})
-                    )
-            });
+            let valid = (expected == "type"
+                && host.get(id).is_some_and(|item| {
+                    item.kind == crate::HostKind::Type
+                        && item.right.as_ref().is_none_or(|r| part.rights.contains(r))
+                }))
+                || owners.get(id).is_some_and(|(owner, kind)| {
+                    (*owner == &part.id || (expected != "state" && deps.contains(owner.as_str())))
+                        && matches!(
+                            (expected, kind),
+                            ("recipe", Kind::Recipe {})
+                                | ("state", Kind::State { .. })
+                                | ("type", Kind::Type {})
+                        )
+                });
             if !valid {
                 let message = if expected == "state" {
                     format!("Declare {id} as state owned by this part")
