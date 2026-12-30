@@ -76,6 +76,7 @@ interface handler {
         arguments: string,
         trigger: event,
         caller: caller,
+        accounts: list<account>,
         definitions: list<definition>,
         /// Only declared records, up to the page limit (at most 256).
         state: list<snapshot>,
@@ -100,6 +101,36 @@ interface handler {
         slot: string,
     }
 
+    /// A balance is controlled by the host. A record account belongs to an
+    /// authorized state handle. Player accounts use opaque player identities.
+    variant account-owner { player(string), record-handle(string) }
+
+    record account {
+        handle: string,
+        owner: account-owner,
+        currency: string,
+        balance: u64,
+    }
+
+    /// The host accepts only supplied accounts of the same currency. Commit
+    /// once per part and immutable movement name, together with all changes.
+    /// Never go below zero or exceed the ceiling granted to the part. Debit
+    /// a player only against that player's fresh approval of this exact order
+    /// and recipient, up to the displayed price. Guests cannot mint approval.
+    record transfer {
+        name: string,
+        from: string,
+        to: string,
+        amount: u64,
+    }
+
+    /// Reverse a permitted movement once by its receipt. The host resolves
+    /// the original accounts and amount and enforces the same balance floor.
+    record reversal {
+        name: string,
+        receipt: string,
+    }
+
     record action {
         operation: string,
         input: string,
@@ -115,6 +146,8 @@ interface handler {
 
     variant effect {
         pay(payment),
+        transfer(transfer),
+        reverse(reversal),
         notify(string),
         request(action),
         publish(publication),

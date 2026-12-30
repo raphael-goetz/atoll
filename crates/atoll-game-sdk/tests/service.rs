@@ -50,7 +50,10 @@ fn new_evidence_kinds_need_no_change_to_the_service_world() {
 #[test]
 fn an_absent_record_can_be_a_deletion_in_a_bounded_page() {
     use atoll_game_sdk::service::{Caller, CallerKind, Snapshot};
-    let staff = Caller { kind: CallerKind::Staff, id: "operator".into() };
+    let staff = Caller {
+        kind: CallerKind::Staff,
+        id: "operator".into(),
+    };
     let deleted = Snapshot {
         handle: "opaque".into(),
         read: "journeys".into(),
@@ -65,4 +68,22 @@ fn an_absent_record_can_be_a_deletion_in_a_bounded_page() {
     assert_ne!(staff.id, "visitor");
     assert_ne!(deleted.version, 0);
     assert_eq!(deleted.entry.as_deref(), Some("pier"));
+}
+
+#[test]
+fn a_refund_names_the_receipt_instead_of_setting_a_new_price() {
+    use atoll_game_sdk::service::{AccountOwner, Effect, Reversal, Transfer};
+    let owner = AccountOwner::RecordHandle("chest".into());
+    let sale = Effect::Transfer(Transfer {
+        name: "order".into(),
+        from: "buyer".into(),
+        to: "chest".into(),
+        amount: 7,
+    });
+    let refund = Effect::Reverse(Reversal {
+        name: "return".into(),
+        receipt: "order_receipt".into(),
+    });
+    assert!(matches!(owner, AccountOwner::RecordHandle(_)));
+    assert_ne!(sale, refund);
 }
