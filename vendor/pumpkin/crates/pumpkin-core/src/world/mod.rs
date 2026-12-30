@@ -479,6 +479,9 @@ pub trait BlockWriteGuard: Send + Sync {
 /// Read under the section lock. Return only host-owned cells with the
 /// physical state expected at the time of the logical write.
 pub trait BedrockBlockView: Send + Sync {
+    /// Hardness for the logical cell, only when it matches the physical state.
+    fn hardness(&self, position: &BlockPos, state: BlockStateId) -> Option<f32>;
+
     fn block(
         &self,
         client: &crate::net::bedrock::BedrockClient,

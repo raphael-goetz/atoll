@@ -4510,7 +4510,7 @@ impl Player {
         starting_time: i32,
     ) -> bool {
         let time = self.tick_counter.load(Ordering::Relaxed) - starting_time;
-        let speed = block::calc_block_breaking(self, state, Block::from_state_id(state.id));
+        let (speed, _) = block::breaking_at(self, &location, state, Block::from_state_id(state.id));
         let total_progress = speed * (time + 1) as f32;
         let stage = (total_progress * 10.0) as i32;
         let stage = stage.min(9);
@@ -4567,7 +4567,7 @@ impl Player {
         }
 
         let starting_time = self.delayed_tick_start.load(Ordering::Relaxed);
-        let speed = block::calc_block_breaking(self, state, Block::from_state_id(state.id));
+        let (speed, _) = block::breaking_at(self, &position, state, Block::from_state_id(state.id));
         if speed <= 0.0 {
             self.has_delayed_destroy.store(false, Ordering::Relaxed);
             self.refuse_delayed_destroy(&world, position);
