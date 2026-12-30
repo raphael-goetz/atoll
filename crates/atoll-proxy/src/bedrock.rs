@@ -132,8 +132,9 @@ pub(super) struct Passport {
 impl Proxy {
     /// Reserve the public sockets before starting [Self::serve_with_bedrock].
     pub async fn bind_bedrock(&self, config: BedrockConfig) -> Result<BedrockListener, ProxyError> {
-        self.bind_in(config, &mut atoll_nethernet::SocketPool::default())
-            .await
+        let mut pool = atoll_nethernet::SocketPool::default();
+        pool.observe(reporter(None));
+        self.bind_in(config, &mut pool).await
     }
 
     async fn bind_in(
@@ -200,11 +201,20 @@ impl Proxy {
         let started = Instant::now();
         let deadline = watch::Sender::new(started + self.deadline());
         let mut negotiated = false;
+        let attempt = socket.attempt();
+        let reject = |error| {
+            attempt.finish(Some(login_failure(error)));
+            refusal(error)
+        };
         let result = within(&deadline, async {
             let request = socket.recv().await.ok_or(ProxyError::Denied)?;
-            let settings = login::settings(&request).map_err(refusal)?;
+            let version = login::requested_protocol(&request).map_err(reject)?;
+            attempt.protocol(version);
+            attempt.mark("version", "The server did not send its network settings.");
+            let settings = login::settings_for(version).map_err(reject)?;
             socket.send(settings.into()).await?;
             negotiated = true;
+            attempt.mark("settings", "Minecraft did not finish signing in.");
             let batch = socket.recv().await.ok_or(ProxyError::Denied)?;
             let peer = socket.peer_key().map(<[u8]>::to_vec);
             let permit = login
@@ -217,7 +227,11 @@ impl Proxy {
             })
             .await
             .map_err(|_| ProxyError::Denied)?
-            .map_err(refusal)?;
+            .map_err(reject)?;
+            attempt.mark(
+                "sign_in",
+                "The resource pack offer did not reach Minecraft.",
+            );
             let profile = Profile {
                 id: identity.player.0,
                 name: identity.name.clone(),
@@ -239,6 +253,7 @@ impl Proxy {
             let (registration, (target, _)) = self
                 .admit_player(&profile, ip, &mut host, &deadline, Entry::Bedrock(passport))
                 .await?;
+            attempt.mark("admitted", "The game server did not send the world.");
             Session::start(
                 self,
                 Peer::Bedrock(Box::new(client)),
@@ -258,6 +273,21 @@ impl Proxy {
         let session = match result {
             Ok(session) => session,
             Err(error) => {
+                match &error {
+                    ProxyError::Restricted(_) => {
+                        attempt.finish(Some("A network restriction blocked this player."))
+                    }
+                    ProxyError::Unverified => {
+                        attempt.finish(Some("Could not check the network’s access rules."))
+                    }
+                    ProxyError::Limit => {
+                        attempt.finish(Some("Too many players tried to sign in at once."))
+                    }
+                    ProxyError::Refused(_) => {
+                        attempt.finish(Some("The network refused admission."))
+                    }
+                    _ => {}
+                }
                 let reason = self.login_refusal(&error).await;
                 let _ = timeout(
                     Duration::from_secs(1),
@@ -269,6 +299,37 @@ impl Proxy {
         };
         let at = *deadline.borrow();
         self.run_session(session, started, at).await
+    }
+}
+
+fn reporter(host: Option<atoll_ops::bedrock::Host>) -> atoll_nethernet::Reporter {
+    Arc::new(move |report| {
+        let atoll_nethernet::Report {
+            stages,
+            elapsed_ms,
+            protocol,
+            failure,
+        } = report;
+        if let Some(reason) = failure {
+            tracing::warn!(steps_ms = ?stages, elapsed_ms, protocol, supported = login::PROTOCOL, reason, "Bedrock join failed");
+            if let Some(host) = &host {
+                host.failed(reason);
+            }
+        } else {
+            tracing::info!(steps_ms = ?stages, elapsed_ms, protocol, supported = login::PROTOCOL, "Bedrock player joined");
+        }
+    })
+}
+
+fn login_failure(error: LoginError) -> &'static str {
+    match error {
+        LoginError::Older => "Minecraft is older than the versions this server supports.",
+        LoginError::Newer => "Minecraft is newer than the versions this server supports.",
+        LoginError::Version => "This server cannot use that version of Minecraft.",
+        LoginError::Name => "The network cannot use this player name.",
+        LoginError::Rejected => "Could not verify the player’s Xbox sign-in.",
+        LoginError::Unavailable => "Xbox sign-in is unavailable.",
+        LoginError::Malformed => "Could not read the Bedrock sign-in packets.",
     }
 }
 

@@ -21,7 +21,7 @@ use pumpkin_util::version::BedrockMinecraftVersion;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub use framing::{decode, disconnect, encode, settings};
+pub use framing::{decode, disconnect, encode, requested_protocol, settings, settings_for};
 
 /// Bedrock 1.26.70 and 1.26.71 share this wire format.
 pub const PROTOCOL: i32 = BedrockMinecraftVersion::V_1_26_70.protocol_version();

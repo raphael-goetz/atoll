@@ -47,6 +47,7 @@ impl Source {
         };
         let mut changes = host.subscribe();
         let mut pool = SocketPool::default();
+        pool.observe(super::reporter(Some(host.clone())));
         loop {
             let settings = changes.borrow_and_update().clone();
             if !settings.enabled || proxy.switches.draining() {

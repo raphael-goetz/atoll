@@ -379,6 +379,7 @@ impl Proxy {
                 }, if incoming.is_some() => {
                     proxy.metrics.connections.increment(1);
                     if sessions.len() >= proxy.config.max_connections || proxy.switches.draining() {
+                        session.attempt().finish(Some("The proxy is full or closing."));
                         proxy.metrics.failure(&ProxyError::Limit);
                         continue;
                     }

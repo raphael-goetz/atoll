@@ -57,7 +57,12 @@ fn id(input: &mut &[u8]) -> Result<i32, LoginError> {
 
 /// Check the first uncompressed batch and return a complete settings reply.
 /// A caller should flush a pre-negotiation disconnect on a version error.
-pub fn settings(mut batch: &[u8]) -> Result<Vec<u8>, LoginError> {
+pub fn settings(batch: &[u8]) -> Result<Vec<u8>, LoginError> {
+    settings_for(requested_protocol(batch)?)
+}
+
+/// Read the version before deciding if this server supports it.
+pub fn requested_protocol(mut batch: &[u8]) -> Result<i32, LoginError> {
     let mut packet = take(&mut batch)?;
     match id(&mut packet)? {
         SRequestNetworkSettings::PACKET_ID => {}
@@ -65,10 +70,15 @@ pub fn settings(mut batch: &[u8]) -> Result<Vec<u8>, LoginError> {
         _ => return Err(LoginError::Malformed),
     }
     let request = SRequestNetworkSettings::read(&mut packet).map_err(|_| LoginError::Malformed)?;
-    check_version(request.client_network_version)?;
     if !batch.is_empty() || !packet.is_empty() {
         return Err(LoginError::Malformed);
     }
+    Ok(request.client_network_version)
+}
+
+/// Build settings only for a compatible request.
+pub fn settings_for(protocol: i32) -> Result<Vec<u8>, LoginError> {
+    check_version(protocol)?;
     let reply = CNetworkSettings {
         compression_threshold: THRESHOLD,
         compression_algorithm: 0,

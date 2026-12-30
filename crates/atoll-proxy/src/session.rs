@@ -930,6 +930,12 @@ impl<'a> Session<'a> {
         self.registration
             .located_in(server.is_some_and(|server| server.assignment.backend.hosted));
         self.registration.confirm(destination);
+        if let Peer::Bedrock(client) = &self.play.client.link {
+            client
+                .attempt()
+                .mark("confirmed", "The network could not confirm the player.");
+            client.attempt().finish(None);
+        }
         if let Some(passport) = &self.registration.bedrock
             && passport.arrived(destination)
         {
@@ -1492,6 +1498,11 @@ impl Play<'_> {
                 self.relay_until(pending.arrived(), mode)
                     .await?
                     .map_err(|_| ProxyError::Backend)?;
+                if let Peer::Bedrock(client) = &self.client.link {
+                    client
+                        .attempt()
+                        .mark("proof", "The network did not confirm the player’s place.");
+                }
             }
             self.at(Step::ConfirmingSeat);
             let epoch = registration.member()?.epoch;
