@@ -14,6 +14,8 @@ use atoll_types::InstanceId;
 use tokio::time::timeout;
 use uuid::Uuid;
 
+#[path = "bedrock/courses.rs"]
+mod courses;
 #[path = "bedrock/house.rs"]
 mod house;
 
@@ -26,6 +28,27 @@ struct Arena {
     games: Arc<MatchGames>,
     id: MatchId,
     results: PathBuf,
+}
+
+async fn both_hear(java: &mut Bot, bed: &bedrock::Bot, left: &str, right: &str) -> Result<()> {
+    java.wait_for(
+        |e| matches!(e, BotEvent::SystemMessage(text) if text.contains(left)),
+        WAIT,
+    )
+    .await
+    .with_context(|| format!("Java did not hear {left}"))?;
+    bed.wait_until(|s| s.chat.iter().any(|t| t.contains(right)), WAIT)
+        .await
+        .with_context(|| format!("Bedrock did not hear {right}"))?;
+    Ok(())
+}
+
+fn counted(record: &GameRecord, player: Uuid, stat: &str, delta: i64) -> bool {
+    let id = player.to_string();
+    record
+        .stats
+        .iter()
+        .any(|s| s.player == id && s.stat == stat && s.delta == delta)
 }
 
 impl Arena {

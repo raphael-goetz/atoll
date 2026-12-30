@@ -137,30 +137,11 @@ async fn round(phone: bool) -> Result<()> {
             "{result:?}"
         );
         for (player, stat, delta) in [(ghost, "ghost_wins", 1), (haunted, "locks", 3)] {
-            ensure!(
-                result
-                    .stats
-                    .iter()
-                    .any(|s| s.player == player.to_string() && s.stat == stat && s.delta == delta),
-                "{result:?}"
-            );
+            ensure!(counted(&result, player, stat, delta), "{result:?}");
         }
         Ok(())
     })
     .await
-}
-
-async fn both_hear(java: &mut Bot, bed: &bedrock::Bot, left: &str, right: &str) -> Result<()> {
-    java.wait_for(
-        |e| matches!(e, BotEvent::SystemMessage(text) if text.contains(left)),
-        WAIT,
-    )
-    .await
-    .with_context(|| format!("Java did not hear {left}"))?;
-    bed.wait_until(|s| s.chat.iter().any(|t| t.contains(right)), WAIT)
-        .await
-        .with_context(|| format!("Bedrock did not hear {right}"))?;
-    Ok(())
 }
 
 fn closed_vaults(bed: &bedrock::Bot) -> Result<Vec<[i32; 3]>> {
