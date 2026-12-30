@@ -325,7 +325,8 @@ fn ScopedWorkspace(
     crate::games::provide_updates();
     crate::integrations::settings::joining::provide();
     let palette_open = use_signal(|| false);
-    let index = search::use_index(session, palette_open);
+    let palette_query = use_signal(String::new);
+    let (index, search_status) = search::use_index(session, palette_open, palette_query);
     let offered = index.clone();
     let fallback = use_callback(move |text: String| offered.earlier(session, text));
     let waiting = crate::support::use_waiting(session, heartbeat);
@@ -402,6 +403,7 @@ fn ScopedWorkspace(
         }
         StudioFrame {
             title, current, location: route.to_string(), links, settings, commands, editor, palette_open, fallback,
+            palette_query, search_status,
             home: Route::overview(selected).to_string(), address: address.read().address.clone(), local_only: address.read().local_only,
             door: crate::integrations::settings::door(address.read().access),
             share: address.read().shares.then(|| Route::JoiningSettings { network: selected.map(|id| id.to_string()) }.to_string()),

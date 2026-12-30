@@ -139,6 +139,8 @@ pub fn StudioFrame(
     share: Option<String>,
     commands: Vec<Command>,
     palette_open: Option<Signal<bool>>,
+    palette_query: Option<Signal<String>>,
+    search_status: Option<String>,
     #[props(default)] on_shortcuts: EventHandler<()>,
     on_command: EventHandler<CommandIntent>,
     fallback: Option<Callback<String, Option<Command>>>,
@@ -194,7 +196,8 @@ pub fn StudioFrame(
                 }
             }
             if palette() {
-                CommandPalette { id: "ui-commands", studio: true, fallback, commands: with_recent(commands, &recent.read()),
+                CommandPalette { id: "ui-commands", studio: true, fallback, query: palette_query, search_status,
+                    commands: with_recent(commands, &recent.read()),
                     on_dismiss: move |_| palette.set(false),
                     on_select: move |intent: CommandIntent| {
                         remember(&mut recent.write(), intent.clone());
