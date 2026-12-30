@@ -143,7 +143,7 @@ pub(super) struct Passport {
 impl Proxy {
     /// Reserve the public sockets before starting [Self::serve_with_bedrock].
     pub async fn bind_bedrock(&self, config: BedrockConfig) -> Result<BedrockListener, ProxyError> {
-        let mut pool = atoll_nethernet::SocketPool::default();
+        let mut pool = atoll_nethernet::SocketPool::for_connections(self.config.max_connections);
         pool.observe(reporter(None));
         self.bind_in(config, &mut pool).await
     }

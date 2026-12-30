@@ -33,7 +33,7 @@ use hyper_util::rt::TokioIo;
 use p384::ecdsa::SigningKey;
 use tokio::{
     net::TcpListener,
-    sync::Notify,
+    sync::{Notify, Semaphore},
     task::spawn_blocking,
     time::{sleep, timeout},
 };
@@ -107,13 +107,32 @@ impl Drop for Socket {
 }
 
 /// One proxy's live UDP routes. Weak entries never keep a port open.
-#[derive(Default)]
 pub struct SocketPool {
     sockets: Vec<(SocketAddr, Weak<Socket>)>,
     reporter: Option<Reporter>,
+    peers: Arc<Semaphore>,
+}
+
+impl Default for SocketPool {
+    fn default() -> Self {
+        Self::for_connections(512)
+    }
 }
 
 impl SocketPool {
+    /// Budget live peers plus one burst of offers and closing peers. Share
+    /// this across listener replacements so rebinding cannot bypass it.
+    pub fn for_connections(limit: usize) -> Self {
+        let capacity = limit
+            .saturating_add(gate::MAX_PENDING)
+            .min(Semaphore::MAX_PERMITS);
+        Self {
+            sockets: Vec::new(),
+            reporter: None,
+            peers: Arc::new(Semaphore::new(capacity)),
+        }
+    }
+
     /// Observe actual joins on future listeners. Server list pings are excluded.
     pub fn observe(&mut self, reporter: Reporter) {
         self.reporter = Some(reporter);
@@ -121,6 +140,7 @@ impl SocketPool {
 }
 
 struct State {
+    peers: Arc<Semaphore>,
     reporter: Option<Reporter>,
     config: Config,
     key: SigningKey,
@@ -179,6 +199,7 @@ impl Listener {
         };
         let stop = CancellationToken::new();
         let state = Arc::new(State {
+            peers: pool.peers.clone(),
             reporter: pool.reporter.clone(),
             config,
             key,

@@ -68,7 +68,7 @@ impl Source {
             Self::Managed(host, key) => (host, key),
         };
         let mut changes = host.subscribe();
-        let mut pool = SocketPool::default();
+        let mut pool = SocketPool::for_connections(proxy.config.max_connections);
         pool.observe(super::reporter(Some(host.clone())));
         // A live player keeps its route table alive across an off/on cycle.
         // The idle listener owns neither the table nor its expiry task.

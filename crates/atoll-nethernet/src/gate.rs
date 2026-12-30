@@ -11,7 +11,7 @@ use tokio::time::Instant;
 
 // Leave room for a hundred distinct players during a scheduled opening.
 // A single address still cannot consume this budget.
-const MAX_PENDING: usize = 128;
+pub(super) const MAX_PENDING: usize = 128;
 const PER_ADDRESS: usize = 4;
 const STARTS_PER_SECOND: usize = 16;
 const MAX_ADDRESSES: usize = 4096;
