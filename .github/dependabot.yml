@@ -9,13 +9,3 @@ updates:
     groups:
       actions:
         patterns: ['*']
-
-  - package-ecosystem: cargo
-    directory: /
-    exclude-paths:
-      - 'vendor/pumpkin/**'
-    schedule:
-      interval: weekly
-    groups:
-      rust:
-        patterns: ['*']
