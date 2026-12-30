@@ -104,6 +104,8 @@ pub struct State {
     pub titles: Titles,
     /// Most recent 128 sound events.
     pub sounds: VecDeque<Sound>,
+    /// Named sounds stopped most recently, or None for a reset of the world.
+    pub stopped_sounds: VecDeque<Option<String>>,
     /// Most recent 128 messages, including system and command feedback.
     pub chat: VecDeque<String>,
 }
@@ -225,7 +227,7 @@ impl State {
                     input.string()?
                 })
             }
-            9 | 74 | 86 | 88 | 106..=108 | 123 | 331 => return self.observe_hud(id, input),
+            9 | 74 | 86..=88 | 106..=108 | 123 | 331 => return self.observe_hud(id, input),
             10 => {
                 let time = input.signed()?;
                 self.time = Some(time);

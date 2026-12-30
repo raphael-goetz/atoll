@@ -29,6 +29,7 @@ use pumpkin_protocol::{
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use uuid::Uuid;
 
+pub mod audio;
 mod input;
 mod limbo;
 pub mod packs;
@@ -410,6 +411,8 @@ impl World {
         let mut close_forms = Vec::new();
         VarUInt(310).write(&mut close_forms)?;
         packets.push(close_forms);
+        // The old server may have gone away before it could stop its music.
+        packets.push(audio::stop(None)?);
         for (id, name, size) in [
             (59, ContainerName::Cursor, 1),
             (0, ContainerName::Inventory, 36),
