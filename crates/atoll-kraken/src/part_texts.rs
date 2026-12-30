@@ -47,11 +47,7 @@ pub(crate) fn published(
             continue;
         };
         let original = imports.proposed.get(&row.key) == Some(&row.id);
-        // Older imports stored only the edit number. Trust those rows only
-        // if the entire proposal is still the untouched automatic import.
-        let legacy =
-            imports.proposed.is_empty() && imports.draft == Some((item.id, item.edit_version));
-        if !row.tombstone && (original || legacy) {
+        if !row.tombstone && original {
             imports.provided.insert(row.key.clone(), (row.id, digest));
             if row.digest == digest {
                 imports.owned.insert(row.key.clone(), row.reference());

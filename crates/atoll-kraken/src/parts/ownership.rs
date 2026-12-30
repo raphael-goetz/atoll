@@ -14,64 +14,17 @@ pub(crate) struct Imports {
     // The enabled set can become empty. Keep the last published source
     // alongside the exact identity, even after a local edit or a switch.
     pub(crate) requested: BTreeMap<ContentKey, BlobId>,
-    #[serde(default)]
     pub(crate) provided: BTreeMap<ContentKey, (ContentId, BlobId)>,
     // Only the import's own proposals can establish ownership. Somebody
     // may add other, even byte-identical, entries before publication.
-    #[serde(default)]
     pub(crate) proposed: BTreeMap<ContentKey, ContentId>,
     pub(crate) owned: BTreeMap<ContentKey, RevisionRef>,
     pub(crate) draft: Option<(DraftId, u64)>,
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
-#[serde(from = "SavedImports")]
 pub(crate) struct ByPart(pub(crate) BTreeMap<String, Imports>);
 
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum SavedImports {
-    Separate(BTreeMap<String, Imports>),
-    Shared(Imports),
-}
-
-impl From<SavedImports> for ByPart {
-    fn from(saved: SavedImports) -> Self {
-        let shared = match saved {
-            SavedImports::Separate(parts) => return Self(parts),
-            SavedImports::Shared(shared) => shared,
-        };
-        let mut parts = BTreeMap::<String, Imports>::new();
-        for (key, digest) in shared.requested {
-            parts
-                .entry(key.namespace().into())
-                .or_default()
-                .requested
-                .insert(key, digest);
-        }
-        for (key, pin) in shared.owned {
-            parts
-                .entry(key.namespace().into())
-                .or_default()
-                .owned
-                .insert(key, pin);
-        }
-        for part in parts.values_mut() {
-            for (key, pin) in &part.owned {
-                if let Some(digest) = part.requested.get(key) {
-                    part.provided.insert(key.clone(), (pin.id, *digest));
-                }
-            }
-        }
-        // Never allow one part to supersede a historical joint review.
-        if parts.len() == 1
-            && let Some(import) = parts.values_mut().next()
-        {
-            import.draft = shared.draft;
-        }
-        Self(parts)
-    }
-}
 pub(crate) const IMPORTS: Table<NetworkId, ByPart> = Table::new("kraken.part_texts", 1);
 
 #[derive(Default, Serialize, Deserialize, PartialEq)]
@@ -227,4 +180,21 @@ pub(crate) fn writable(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn imports_require_a_separate_origin_and_explicit_source_and_proposal_maps() {
+        let import = serde_json::to_value(Imports::default()).unwrap();
+        assert!(serde_json::from_value::<ByPart>(import.clone()).is_err());
+        for field in ["provided", "proposed"] {
+            let mut partial = json!({"test.words": import});
+            partial["test.words"].as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<ByPart>(partial).is_err());
+        }
+    }
 }
