@@ -40,6 +40,7 @@ use atoll_client::Client;
 use atoll_types::{NetworkId, Scope};
 use atoll_ui::{Button, EmptyKind, EmptyState};
 use dioxus::prelude::*;
+use dioxus::router::{FromRouteSegments, ToRouteSegments};
 use insights::Insights;
 use integrations::{
     IntegrationSettings,
@@ -85,6 +86,26 @@ impl std::str::FromStr for RouteName {
 impl std::fmt::Display for RouteName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
+    }
+}
+
+/// An address that no page has, kept as it was typed. A plain list of strings
+/// can't fail to parse, and the compiler then calls a part of the derived
+/// router unreachable.
+#[derive(Clone, Debug, PartialEq)]
+struct RoutePath(Vec<String>);
+
+impl FromRouteSegments for RoutePath {
+    type Err = &'static str;
+
+    fn from_route_segments(parts: &[&str]) -> Result<Self, Self::Err> {
+        Ok(Self(parts.iter().map(ToString::to_string).collect()))
+    }
+}
+
+impl ToRouteSegments for RoutePath {
+    fn display_route_segments(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.display_route_segments(f)
     }
 }
 
@@ -190,6 +211,12 @@ enum Route {
         name: RouteName,
         network: Option<String>,
     },
+    // Every other address. The host answers it with this page and status 404.
+    #[route("/:..path?:network")]
+    Missing {
+        path: RoutePath,
+        network: Option<String>,
+    },
 }
 
 impl Route {
@@ -236,7 +263,8 @@ impl Route {
             | Self::Group { network, .. }
             | Self::Instance { network, .. }
             | Self::Kraken { network, .. }
-            | Self::Operation { network, .. } => network,
+            | Self::Operation { network, .. }
+            | Self::Missing { network, .. } => network,
         }
     }
 
@@ -266,7 +294,7 @@ impl Route {
 
     fn with_network(&self, id: Option<NetworkId>) -> Self {
         match self {
-            Self::Overview { .. } => Self::overview(id),
+            Self::Overview { .. } | Self::Missing { .. } => Self::overview(id),
             Self::Insights { .. } => Self::insights(id),
             Self::Queues { .. } => Self::queues(id),
             Self::Machines { .. } => Self::Machines {
@@ -426,6 +454,14 @@ fn Session(network: Option<NetworkId>) -> Element {
 #[component]
 fn Overview(network: Option<String>) -> Element {
     rsx! { overview::OverviewScreen {} }
+}
+
+#[component]
+fn Missing(path: RoutePath, network: Option<String>) -> Element {
+    rsx! {
+        atoll_ui::page::PageHead { title: "This page doesn’t exist",
+            summary: rsx! { "Check the address or go to " Link { to: Route::Overview { network }, "Home" } "." } }
+    }
 }
 
 #[component]

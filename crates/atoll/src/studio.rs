@@ -7,7 +7,9 @@ use atoll_types::{ApiError, ErrorCode};
 use axum::{
     Router,
     body::Bytes,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    extract::{MatchedPath, Request},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    middleware::{Next, from_fn},
     response::IntoResponse,
     routing::get,
 };
@@ -183,11 +185,30 @@ impl ThemedIndex {
     }
 }
 
-pub(super) fn router(
-    mut router: Router,
+/// A person who typed an address or followed a link. Programs and everything
+/// under /v1 get the errors of the API.
+fn unknown_page(request: &Request) -> bool {
+    let path = request.uri().path();
+    request.method() == Method::GET
+        && request.extensions().get::<MatchedPath>().is_none()
+        && path != "/v1"
+        && !path.starts_with("/v1/")
+        && request
+            .headers()
+            .get_all(header::ACCEPT)
+            .iter()
+            .filter_map(|line| line.to_str().ok())
+            .flat_map(|line| line.split([',', ';']))
+            .any(|kind| kind.trim().eq_ignore_ascii_case("text/html"))
+}
+
+/// Load Studio for one origin. The result adds its pages and files to the API.
+pub(super) fn load(
     origin: String,
     dir: Option<&Path>,
-) -> Result<Router, ApiError> {
+) -> Result<impl FnOnce(Router) -> Router, ApiError> {
+    let mut router = Router::new();
+    let mut index = None;
     // Some browsers require an explicit WebSocket origin in addition to 'self'.
     let websocket = origin.replacen("http", "ws", 1);
     let policy = HeaderValue::from_str(&format!(
@@ -235,7 +256,7 @@ pub(super) fn router(
             HeaderValue::from_static("same-origin"),
         );
         let origin = origin.clone();
-        let asset = get(move |request: HeaderMap| {
+        let answer = move |request: HeaderMap| {
             let mut origins = request.get_all(header::ORIGIN).iter();
             let denied =
                 origins.next().is_some_and(|o| o != origin.as_str()) || origins.next().is_some();
@@ -260,9 +281,10 @@ pub(super) fn router(
                     body.into_response()
                 }
             }
-        });
+        };
+        let asset = get(answer.clone());
         // Register only known Studio routes. The API keeps its protected
-        // fallback, including errors under /v1 and its no-store policy.
+        // fallback for programs, with its no-store policy.
         if name == "index.html" {
             for path in [
                 "/",
@@ -295,8 +317,28 @@ pub(super) fn router(
             ] {
                 router = router.route(path, asset.clone());
             }
+            index = Some(answer);
         }
         router = router.route(&format!("/{name}"), asset);
     }
-    Ok(router)
+    Ok(move |api: Router| {
+        let router = api.merge(router);
+        let Some(index) = index else {
+            return router;
+        };
+        // Studio itself says that the page doesn't exist.
+        router.layer(from_fn(move |request: Request, next: Next| {
+            let index = index.clone();
+            async move {
+                if !unknown_page(&request) {
+                    return next.run(request).await;
+                }
+                let mut page = index(request.headers().clone()).await;
+                if page.status().is_success() {
+                    *page.status_mut() = StatusCode::NOT_FOUND;
+                }
+                page
+            }
+        }))
+    })
 }

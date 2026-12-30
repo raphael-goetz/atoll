@@ -247,7 +247,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     if !cfg!(feature = "embed-studio") && dir.is_none() {
         dir = Some(Path::new("target/studio"));
     }
-    let studio = studio::router(axum::Router::new(), browser, dir)?;
+    let studio = studio::load(browser, dir)?;
     let seed = seed::provision(&bootstrap::directory(args)?, &store, &auth, &registry).await?;
     // A new network can hold every kind of content at once. Later runs add the
     // types that this build brings and leave installed ones alone.
@@ -271,7 +271,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     let players = Arc::new(build::Guests::new(auth.clone(), seed.network_id));
     let builds = build::host(&bootstrap::directory(args)?, &store, &seed, players.clone())?;
     let games = crate::games::lab(&store)?;
-    let router = service
+    let service = service
         .with_java_listener(atoll_ops::control::JavaListener {
             network: seed.network_id,
             address: public,
@@ -280,12 +280,10 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         })
         .with_builds(atoll_ops::build::Builds(builds.clone()))
         .with_games(games.clone())
-        .with_chat_history(chat.history())
-        .router()
-        .merge(studio);
+        .with_chat_history(chat.history());
     let (authority, token) =
         local_authority_with(auth.clone(), store.clone(), seed.network_id, proxy_id);
-    let router = router
+    let router = studio(service.router())
         .merge(authority)
         .into_make_service_with_connect_info::<SocketAddr>();
     let sanctions = EdgeConfig {

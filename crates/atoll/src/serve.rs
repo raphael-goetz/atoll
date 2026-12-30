@@ -127,12 +127,11 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<Value, 
     if args.get_flag("mcp") {
         api = api.with_mcp(address, tls.is_some())?;
     }
-    let service = studio::router(
-        api.router(),
+    let studio = studio::load(
         browser_origin,
         args.get_one::<PathBuf>("studio-dir").map(PathBuf::as_path),
-    )?
-    .into_make_service_with_connect_info::<SocketAddr>();
+    )?;
+    let service = studio(api.router()).into_make_service_with_connect_info::<SocketAddr>();
     // Let launchers discover a kernel-assigned port without parsing log output.
     {
         let mut out = io::stdout().lock();

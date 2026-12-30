@@ -48,7 +48,8 @@ impl Place {
 
     pub(super) fn of(route: &Route) -> Self {
         match route {
-            Route::Overview { .. } | Route::Insights { .. } => Self::Home,
+            // Home is where a missing page leads.
+            Route::Overview { .. } | Route::Insights { .. } | Route::Missing { .. } => Self::Home,
             Route::Games { .. } | Route::Game { .. } => Self::Games,
             Route::Groups { .. }
             | Route::Group { .. }
@@ -267,7 +268,7 @@ pub(super) fn destinations(
             .flatten();
         let page = preferred(&pages, place, saved).unwrap_or(first);
         let mut link = place.destination(page.href.clone());
-        if active == place {
+        if active == place && !matches!(route, Route::Missing { .. }) {
             current.clone_from(&link.href);
         }
         let count = match place {
