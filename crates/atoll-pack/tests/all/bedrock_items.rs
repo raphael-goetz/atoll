@@ -278,7 +278,7 @@ fn a_blockbench_hat_keeps_its_glowing_faces_and_draws_an_inventory_thumbnail() {
     let mut pixels = [0; 32 * 32 * 4];
     let frame = reader.next_frame(&mut pixels).unwrap();
     assert_eq!((frame.width, frame.height), (32, 32));
-    assert!(pixels.chunks_exact(4).any(|p| p[3] != 0));
+    assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0));
 }
 
 #[test]

@@ -1,6 +1,8 @@
 //! Reuse the Java importer's face projections, variable resolution and pivots.
 //! Only the authored PNGs already resolved by the Java renderer are eligible.
 
+use std::num::NonZeroU32;
+
 use atoll_content::AssetHash;
 use atoll_model::{Resolution, bedrock, import_java_model};
 use atoll_store::BlobId;
@@ -139,20 +141,19 @@ fn composite(
             canvas = Some((size, pixels));
             continue;
         };
-        for (i, dst) in background.chunks_exact_mut(4).enumerate() {
+        for (i, dst) in background.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let x = i as u32 % base.width * size.width / base.width;
             let y = i as u32 / base.width * size.height / base.height;
             let offset = ((y * size.width + x) * 4) as usize;
             let src = &pixels[offset..offset + 4];
             let top = u32::from(src[3]) * 255;
             let bottom = u32::from(dst[3]) * (255 - u32::from(src[3]));
-            let alpha = top + bottom;
-            if alpha > 0 {
+            if let Some(alpha) = NonZeroU32::new(top + bottom) {
                 for channel in 0..3 {
                     let sum = u32::from(src[channel]) * top + u32::from(dst[channel]) * bottom;
-                    dst[channel] = ((sum + alpha / 2) / alpha) as u8;
+                    dst[channel] = ((sum + alpha.get() / 2) / alpha) as u8;
                 }
-                dst[3] = ((alpha + 127) / 255) as u8;
+                dst[3] = ((alpha.get() + 127) / 255) as u8;
             }
         }
     }
