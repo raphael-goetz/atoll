@@ -27,6 +27,11 @@ impl SaveBarrier {
         self.0.write().await
     }
 
+    /// The same exclusive access for a thread that may wait.
+    pub fn blocking_lock(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.0.blocking_write()
+    }
+
     pub(crate) async fn departure(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
         self.0.read().await
     }

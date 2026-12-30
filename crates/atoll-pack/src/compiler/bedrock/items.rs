@@ -348,9 +348,9 @@ fn highlight(out: &mut Builder<'_>, model: &Baked, stem: &str) -> Result<(), Dia
     let path = "textures/items/atoll_outline.png";
     if !out.files.contains_key(path) {
         let mut edges = vec![0; 32 * 32 * 4];
-        for (i, pixel) in edges.chunks_exact_mut(4).enumerate() {
+        for (i, pixel) in edges.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             if matches!(i % 32, 0 | 31) || matches!(i / 32, 0 | 31) {
-                pixel.copy_from_slice(&[255, 255, 255, 1]);
+                *pixel = [255, 255, 255, 1];
             }
         }
         out.put(path.into(), encode_rgba(32, 32, &edges)?)?;
