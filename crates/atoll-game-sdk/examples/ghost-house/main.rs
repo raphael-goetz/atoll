@@ -322,6 +322,7 @@ impl Game for House {
                     );
                 }
                 Phase::Lights => {
+                    abilities::glides(ctx, r);
                     haunting.lights_on(ctx);
                     combat::lights(ctx, r, &self.gear);
                 }

@@ -200,6 +200,48 @@ fn a_dash_moves_for_each_interval_before_the_stop_reaches_the_engine() {
 }
 
 #[test]
+fn the_last_key_neither_extends_nor_interrupts_a_dash() {
+    for (distance, expected) in [(2., 0.), (4., 2.)] {
+        let mut g = with_options(2, &[("keys", "1")]);
+        let ghost = state(&g).seats[0].id;
+        click(&mut g, 0, Kind::Dash.item(), 0);
+        begin_hunt(&mut g);
+        crate::tests::turn(&mut g, 1, 0);
+        let lights = state(&g).since + state(&g).settings.turn;
+        g.tick(lights - 2);
+        move_to(&mut g, 0, HALL);
+        g.mock().look.insert(ghost, EAST);
+        g.mock().destination = Some(Vec3 {
+            x: HALL.x + distance,
+            ..HALL
+        });
+        click(&mut g, 0, Kind::Dash.item(), 1);
+        g.tick(lights - 1);
+        assert!(
+            g.mock()
+                .take()
+                .contains(&Action::Push(ghost, Vec3 { x: 2., ..EAST }))
+        );
+        g.tick(lights);
+        assert_eq!(state(&g).phase, Phase::Lights);
+        assert!(g.mock().take().contains(&Action::Push(
+            ghost,
+            Vec3 {
+                x: expected,
+                ..EAST
+            }
+        )));
+        g.tick(lights + 1);
+        assert_eq!(
+            g.mock()
+                .take()
+                .contains(&Action::Push(ghost, Vec3 { x: 0., ..EAST })),
+            distance == 4.
+        );
+    }
+}
+
+#[test]
 fn mist_and_vanish_hide_equipment_and_expire_on_the_original_seat_clock() {
     let (mut g, now) = start(Kind::Mist, Kind::Vanish, 2.);
     let ghost = state(&g).seats[0].id;
