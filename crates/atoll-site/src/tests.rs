@@ -1,6 +1,7 @@
 mod docs;
 
 use std::{
+    collections::BTreeSet,
     fs,
     io::{Cursor, Read},
     path::Path,
@@ -609,18 +610,16 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
     descriptions.sort();
     descriptions.dedup();
     assert_eq!(descriptions.len(), 3);
+    // A host serves the error page at any depth, so every address is complete.
     let error = read("404.html")?;
-    assert_eq!(error.matches("<a ").count(), 3);
-    assert!(error.contains("href=\"#main\""));
-    assert_eq!(error.matches("href=\"/atoll/index.html\"").count(), 2);
-    for file in ["press.html", "numbers.html", "privacy.html", "imprint.html"] {
-        let html = read(file)?;
-        assert!(
-            html.contains("class=\"brand\" href=\"index.html\""),
-            "{file}"
-        );
-    }
     assert!(error.contains("href=\"/atoll/site.css\""));
+    assert!(error.contains("class=\"brand\" href=\"/atoll/index.html\""));
+    assert!(attributes(&error, "href=\"").all(|href| {
+        href.starts_with("/atoll/")
+            || href == "#main"
+            || href == "https://source.isles.test/code"
+            || href == page::Page::Missing.canonical(&config)
+    }));
     let privacy = read("privacy.html")?;
     assert!(privacy.contains("Harbour &#38; Bay") || privacy.contains("Harbour &amp; Bay"));
     assert!(!privacy.contains("Harbour & Bay"));
@@ -687,6 +686,56 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
             "\n/atoll/{path}\n  Cache-Control: public, max-age={rule}\n"
         )));
     }
+    Ok(())
+}
+
+/// Where the home page and the docs are, seen from a page of the test site.
+fn landmarks(name: &str) -> (&'static str, &'static str) {
+    match name {
+        "index.html" => ("", "docs/index.html"),
+        "404.html" => ("/atoll/index.html", "/atoll/docs/index.html"),
+        _ if name.starts_with("docs/") => ("../index.html", "index.html"),
+        _ => ("index.html", "docs/index.html"),
+    }
+}
+
+#[test]
+fn every_page_has_the_same_bar() -> Result<()> {
+    let tmp = tempdir()?;
+    let config = configure(tmp.path(), COMPLETE)?;
+    let files = export::build(root(), Some(&config), Vec::new())?;
+    let mut bars = BTreeSet::new();
+    let mut pages = 0;
+    for (name, bytes) in files.iter().filter(|(name, _)| name.ends_with(".html")) {
+        let html = std::str::from_utf8(bytes)?;
+        let (front, docs) = landmarks(name);
+        let (_, bar) = html.split_once("<header class=\"topbar\">").unwrap();
+        let (bar, rest) = bar.split_once("</header>").unwrap();
+        assert!(!rest.contains("class=\"topbar\"") && !html.contains("Back to Atoll"));
+        for part in ["arena", "studio", "deep", "chart"] {
+            assert!(bar.contains(&format!("href=\"{front}#{part}\"")), "{name}");
+        }
+        assert!(bar.contains(&format!("<a href=\"{docs}\"")), "{name}");
+        assert_eq!(
+            bar.contains("aria-current"),
+            name.starts_with("docs/"),
+            "{name}"
+        );
+        let top = if front.is_empty() { "#title" } else { front };
+        bars.insert(
+            bar.replace(&format!("href=\"{top}\""), "href=\"home\"")
+                .replace(&format!("href=\"{docs}\""), "href=\"docs\"")
+                .replace(&format!("href=\"{front}#"), "href=\"#")
+                .replace(" aria-current=\"true\"", ""),
+        );
+        pages += 1;
+    }
+    assert!(pages > 40);
+    assert_eq!(bars.len(), 1);
+    // It has one width too, and the sheet of the docs does not change it.
+    let docs = std::str::from_utf8(&files["docs/docs.css"])?;
+    assert!(!docs.contains(".topbar .wide") && !docs.contains(".brand"));
+    assert!(std::str::from_utf8(&files["site.css"])?.contains(".site .topbar .wide{inline-size:"));
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 //! The document frame is escaped here. Dioxus renders the entire visible page.
 
 use anyhow::{Result, bail};
-use atoll_ui::{AtollWordmark, Footer, FooterColumn, Glyph, Icon, IslandMark, SectionLink};
+use atoll_ui::{AtollWordmark, Footer, FooterColumn, IslandMark, SectionLink};
 use dioxus::prelude::*;
 
 use crate::{
@@ -137,13 +137,8 @@ pub(crate) fn render(
             };
             rsx! {
                 a { class: "ui-skip", href: "#main", "Skip to content" }
-                header { class: "mast",
-                    img { src: "{prefix}voyage/{scene}-hero.png", alt: "", aria_hidden: "true" }
-                    div { class: "wide",
-                        Brand { home: "{prefix}index.html" }
-                        a { class: "ui-btn", "data-variant": "primary", href: "{prefix}index.html", Icon { glyph: Glyph::ArrowLeft } "Back to Atoll" }
-                    }
-                }
+                {home::header(repository(publish), &format!("{prefix}index.html"), &format!("{prefix}docs/index.html"), false)}
+                img { class: "scenery", src: "{prefix}voyage/{scene}-hero.png", width: "400", height: "190", alt: "", aria_hidden: "true" }
                 {main}
             }
         }
@@ -345,7 +340,7 @@ fn footer(publish: Option<&Publish>, compact: bool, home: bool, prefix: &str) ->
         ];
     }
     let brand = rsx! {
-        Brand { guide: prefix == "../" }
+        Brand {}
         p { "{INTRO}" }
         if publish.is_none() {
             p { "Preview. Not published." }
@@ -371,17 +366,12 @@ fn footer(publish: Option<&Publish>, compact: bool, home: bool, prefix: &str) ->
     }
 }
 
-/// The mark and the name. Pages other than the front page pass its address.
+/// The mark and the name, a link wherever the bar shows them.
 #[component]
-pub(crate) fn Brand(home: Option<String>, #[props(default)] guide: bool) -> Element {
-    // Let the browser cache the same two marks across every guide chapter.
-    let artwork = if guide {
-        rsx! { img { src: "../atoll-white.svg", width: "152", height: "32", alt: "Atoll" } }
-    } else {
-        rsx! {
-            IslandMark { size: 32 }
-            AtollWordmark { size: 24, decorative: home.is_some() }
-        }
+pub(crate) fn Brand(home: Option<String>) -> Element {
+    let artwork = rsx! {
+        IslandMark { size: 32 }
+        AtollWordmark { size: 24, decorative: home.is_some() }
     };
     match home {
         Some(href) => rsx! {

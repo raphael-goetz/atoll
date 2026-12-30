@@ -49,13 +49,15 @@ pub(crate) const CSS: &str = r#"
   [data-world=on] [data-view=map]:active { cursor:grabbing }
 }
 
-/* Keep navigation centred independently of button width. */
+/* Keep navigation centred independently of button width. The bar has the same
+   width on every page, wherever the content below begins. */
 .brand { display:flex; gap:8px; align-items:center; width:fit-content; color:var(--text) }
 .topbar { position:sticky; top:0; z-index:10; background:var(--canvas); container-type:inline-size; container-type:inline-size scroll-state }
 @container scroll-state(stuck:top) {
   .topbar .wide::after { content:""; position:absolute; inset:auto 0 0; border-bottom:1px solid var(--border) }
 }
 .topbar .wide { display:grid; grid-template-columns:1fr auto 1fr; min-height:72px; align-items:center; gap:16px }
+.site .topbar .wide { inline-size:min(1280px,100% - 48px) }
 .topbar .ui-btn { justify-self:end }
 .topbar .links { display:flex; gap:28px }
 .topbar .links a { font:600 .875rem/1.4 var(--font-body); color:var(--muted); min-height:44px; text-decoration:none }
@@ -333,9 +335,7 @@ pub(crate) const CSS: &str = r#"
 .site .wrap p { max-width:46ch }
 .site :is(.notice,.press) p+p { margin-top:16px }
 .site .wrap a { color:var(--text) }
-.mast { position:relative; isolation:isolate; overflow:hidden; display:flex; flex-direction:column-reverse }
-.mast .wide { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; min-height:72px }
-.site .mast img { width:min(1120px,100%); margin:auto; aspect-ratio:16/5; object-fit:cover; object-position:50% 36%; image-rendering:pixelated; mask-image:linear-gradient(transparent,var(--canvas) 12% 84%,transparent) }
+.site .scenery { width:min(1120px,100%); margin:auto; aspect-ratio:16/5; object-fit:cover; object-position:50% 36%; image-rendering:pixelated; mask-image:linear-gradient(transparent,var(--canvas) 12% 84%,transparent) }
 /* With scripting disabled, browsers fetch even offscreen lazy images.
    Save the body-font request there. The offline handout embeds the font. */
 @media (scripting:none) {
@@ -350,6 +350,7 @@ pub(crate) const CSS: &str = r#"
   .site .legend { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .legend .scene { grid-column:1/-1; width:min(440px,100%); margin:auto }
   .topbar .links { gap:16px }
+  .topbar :is(.brand,.links a) { min-width:44px; min-height:44px; justify-content:center }
   .site h1 { font-size:4.375rem }
 }
 /* The skiff sails beside the belt on small laptops and above it on the
@@ -411,8 +412,8 @@ pub(crate) const CSS: &str = r#"
   .swatches label:last-child { grid-column:span 3 }
   .site .ui-feature-grid { grid-template-columns:minmax(0,1fr) }
   .site .ui-stats-band dl { gap:16px; grid-template-columns:minmax(0,1fr) }
-  :is(.mast,.topbar) .brand svg:first-child { display:none }
-  :is(.mast,.topbar) .ui-btn { min-height:44px; padding-inline:6px }
+  .topbar .brand svg:first-child { display:none }
+  .topbar .ui-btn { min-height:44px; padding-inline:6px }
 }
 @media (width < 23.75rem) {
   .site .intro h1 { font-size:1.875rem }

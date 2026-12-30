@@ -111,6 +111,4 @@ pub(crate) const CSS: &str = r#"
 .site .notice h2 { margin-top:4rem }
 .site .notice address { font-style:normal; line-height:1.75 }
 .site .notice a { display:inline; overflow-wrap:anywhere }
-.site .notice .back { margin-top:2.5rem }
-.site .notice .back a { display:inline-flex; gap:8px }
 "#;

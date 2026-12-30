@@ -24,22 +24,14 @@ pub(crate) const EVENING_CSS: &str = r#"
 "#;
 
 pub(super) const CSS: &str = r#"
-/* The masthead, reading columns and footer share one outer edge. */
-.site { --guide-width:min(1280px,100% - 64px) }
+/* The reading columns and the footer share one outer edge, and on a wide
+   screen also with the bar. */
+.site { --guide-width:min(1280px,100% - 48px) }
 .site :is(.wide,.ui-section-container,.doc-layout) { inline-size:var(--guide-width) }
-@media (1024px <= width < 1280px) {
-  .site:has(.doc-layout) { --guide-width:min(1024px,100% - 64px) }
-}
-@media (width < 1024px) {
-  .site { --guide-width:calc(100% - 48px) }
-  .site:has(.doc-layout) { --guide-width:min(720px,100% - 48px) }
-}
+@media (width < 1280px) { .site:has(.doc-layout) { --guide-width:min(1024px,100% - 48px) } }
+@media (width < 1024px) { .site:has(.doc-layout) { --guide-width:min(720px,100% - 48px) } }
 
 /* Guide front page */
-.site .brand img { width:152px; height:32px }
-@media (width <= 30rem) {
-  .topbar .brand img { width:108px; object-fit:none; object-position:right }
-}
 .doc-start { padding-block:64px var(--section-space) }
 .doc-intro { display:grid; justify-items:center; gap:16px; text-align:center }
 .doc-intro p { font:var(--type-lead); color:var(--muted); max-width:42ch; text-wrap:balance }
@@ -105,7 +97,6 @@ pub(super) const CSS: &str = r#"
   .doc-menu summary { position:sticky; top:0; z-index:1 }
   .doc-menu[open] { border-bottom:1px solid var(--border) }
   .chapters a { min-height:44px }
-  .topbar :is(.brand,.links a) { min-width:44px; min-height:44px; justify-content:center }
   .topics { grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px }
   .topics .topic { grid-column:auto }
   .topic:last-child:nth-child(odd) { grid-column:1/-1 }
