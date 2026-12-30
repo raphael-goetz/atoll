@@ -91107,6 +91107,555 @@
     "risk": "read",
     "version": 1
   },
+  "part.disable": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Permanent dotted ID of the installed part.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "Target",
+      "type": "object"
+    },
+    "kind": "operation",
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "installed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "generation",
+        "installed",
+        "enabled"
+      ],
+      "title": "Switched",
+      "type": "object"
+    },
+    "right": "parts.manage",
+    "risk": "write",
+    "version": 1
+  },
+  "part.enable": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Permanent dotted ID of the installed part.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "Target",
+      "type": "object"
+    },
+    "kind": "operation",
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "installed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "generation",
+        "installed",
+        "enabled"
+      ],
+      "title": "Switched",
+      "type": "object"
+    },
+    "right": "parts.manage",
+    "risk": "write",
+    "version": 1
+  },
+  "part.fetch": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "description": "Full lowercase commit ID, not a tag or branch.",
+          "type": "string"
+        },
+        "url": {
+          "description": "Public HTTPS Git repository, with part.toml at its root.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "commit"
+      ],
+      "title": "Repository",
+      "type": "object"
+    },
+    "kind": "operation",
+    "output": {
+      "$defs": {
+        "FileUploadId": {
+          "pattern": "^fup_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "upload": {
+          "$ref": "#/$defs/FileUploadId",
+          "description": "Pass this handle unchanged to part.install or part.update."
+        }
+      },
+      "required": [
+        "upload"
+      ],
+      "title": "Staged",
+      "type": "object"
+    },
+    "right": "parts.manage",
+    "risk": "write",
+    "version": 1
+  },
+  "part.inspect": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Permanent dotted ID of the installed part.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "Target",
+      "type": "object"
+    },
+    "kind": "operation",
+    "output": {
+      "$defs": {
+        "Choice": {
+          "properties": {
+            "recipe": {
+              "type": "string"
+            },
+            "step": {
+              "type": "string"
+            },
+            "with": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "recipe",
+            "step",
+            "with"
+          ],
+          "type": "object"
+        },
+        "Contribution": {
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "contributions": {
+          "items": {
+            "$ref": "#/$defs/Contribution"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "replacements": {
+          "items": {
+            "$ref": "#/$defs/Choice"
+          },
+          "type": "array"
+        },
+        "requires": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "rights": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "enabled",
+        "summary",
+        "rights",
+        "contributions",
+        "replacements",
+        "requires"
+      ],
+      "title": "Detail",
+      "type": "object"
+    },
+    "right": "parts.read",
+    "risk": "read",
+    "version": 1
+  },
+  "part.install": {
+    "input": {
+      "$defs": {
+        "FileUploadId": {
+          "pattern": "^fup_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "upload": {
+          "$ref": "#/$defs/FileUploadId",
+          "description": "Completed part folder upload or handle from part.fetch."
+        }
+      },
+      "required": [
+        "upload"
+      ],
+      "title": "InstallInput",
+      "type": "object"
+    },
+    "kind": "operation",
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "installed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "generation",
+        "installed",
+        "enabled"
+      ],
+      "title": "Switched",
+      "type": "object"
+    },
+    "right": "parts.manage",
+    "risk": "write",
+    "version": 1
+  },
+  "part.list": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "title": "Empty",
+      "type": "object"
+    },
+    "kind": "operation",
+    "output": {
+      "$defs": {
+        "Summary": {
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "id": {
+              "type": "string"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "version",
+            "enabled",
+            "summary"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/Summary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "generation",
+        "items"
+      ],
+      "title": "ListOutput",
+      "type": "object"
+    },
+    "right": "parts.read",
+    "risk": "read",
+    "version": 1
+  },
+  "part.remove": {
+    "input": {
+      "$defs": {
+        "Data": {
+          "oneOf": [
+            {
+              "const": "keep",
+              "description": "Keep entries and progress. Erasing records is a separate privacy decision.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/Data"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "data"
+      ],
+      "title": "RemoveInput",
+      "type": "object"
+    },
+    "kind": "operation",
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "installed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "generation",
+        "installed",
+        "enabled"
+      ],
+      "title": "Switched",
+      "type": "object"
+    },
+    "right": "parts.manage",
+    "risk": "destructive",
+    "version": 1
+  },
+  "part.replace": {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Part that owns the outer recipe.",
+          "type": "string"
+        },
+        "recipe": {
+          "type": "string"
+        },
+        "step": {
+          "type": "string"
+        },
+        "with": {
+          "description": "Inner recipe ID. Omit to reset this step to the folder's choice.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "recipe",
+        "step"
+      ],
+      "title": "ReplaceInput",
+      "type": "object"
+    },
+    "kind": "operation",
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "installed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "generation",
+        "installed",
+        "enabled"
+      ],
+      "title": "Switched",
+      "type": "object"
+    },
+    "right": "parts.manage",
+    "risk": "write",
+    "version": 1
+  },
+  "part.update": {
+    "input": {
+      "$defs": {
+        "FileUploadId": {
+          "pattern": "^fup_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Installed part ID. The new folder must have the same ID.",
+          "type": "string"
+        },
+        "upload": {
+          "$ref": "#/$defs/FileUploadId",
+          "description": "Completed part folder upload or handle from part.fetch."
+        }
+      },
+      "required": [
+        "id",
+        "upload"
+      ],
+      "title": "UpdateInput",
+      "type": "object"
+    },
+    "kind": "operation",
+    "output": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "installed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "generation",
+        "installed",
+        "enabled"
+      ],
+      "title": "Switched",
+      "type": "object"
+    },
+    "right": "parts.manage",
+    "risk": "write",
+    "version": 1
+  },
   "plan.approve": {
     "input": {
       "$defs": {
@@ -106667,6 +107216,11 @@
           "description": "What the bytes will become.",
           "oneOf": [
             {
+              "const": "part",
+              "description": "A bounded part folder staged for installation or update.",
+              "type": "string"
+            },
+            {
               "const": "asset",
               "description": "A texture, model, Blockbench project, sound or font for the asset library.",
               "type": "string"
@@ -106756,6 +107310,11 @@
           "description": "What the bytes will become.",
           "oneOf": [
             {
+              "const": "part",
+              "description": "A bounded part folder staged for installation or update.",
+              "type": "string"
+            },
+            {
               "const": "asset",
               "description": "A texture, model, Blockbench project, sound or font for the asset library.",
               "type": "string"
@@ -106774,7 +107333,7 @@
       "properties": {
         "kind": {
           "$ref": "#/$defs/UploadKind",
-          "description": "`asset` for the asset library, `world` for a world ZIP."
+          "description": "`asset` for the asset library, `world` for a world ZIP, `part` for a part folder."
         },
         "name": {
           "default": null,
@@ -106813,6 +107372,11 @@
         "UploadKind": {
           "description": "What the bytes will become.",
           "oneOf": [
+            {
+              "const": "part",
+              "description": "A bounded part folder staged for installation or update.",
+              "type": "string"
+            },
             {
               "const": "asset",
               "description": "A texture, model, Blockbench project, sound or font for the asset library.",
@@ -106957,6 +107521,11 @@
           "description": "What the bytes will become.",
           "oneOf": [
             {
+              "const": "part",
+              "description": "A bounded part folder staged for installation or update.",
+              "type": "string"
+            },
+            {
               "const": "asset",
               "description": "A texture, model, Blockbench project, sound or font for the asset library.",
               "type": "string"
@@ -107082,6 +107651,11 @@
         "UploadKind": {
           "description": "What the bytes will become.",
           "oneOf": [
+            {
+              "const": "part",
+              "description": "A bounded part folder staged for installation or update.",
+              "type": "string"
+            },
             {
               "const": "asset",
               "description": "A texture, model, Blockbench project, sound or font for the asset library.",
