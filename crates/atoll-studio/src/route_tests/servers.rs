@@ -626,22 +626,22 @@ async fn a_server_that_did_not_start_says_why_and_starts_again_with_one_press() 
     let (line, seen, proxy) = on_a_bad_line(&base, &token).await;
     let mut dom = mount(line, &path);
     settle(&mut dom, "the way out", |s| {
-        s.contains("server-start-again") && s.contains("See its console")
+        ready(s, "server-start-again") && s.contains("See its console")
     })
     .await;
     interact(&mut dom, "server-start-again", None);
+    // The button can also disappear during a refresh. Wait for a result
+    // or an enabled retry, just as on the first visit.
+    let starting = |s: &str| s.contains("Starting") && !s.contains("This server did not start.");
     let lost = settle(&mut dom, "the lost answer", |s| {
-        s.contains("Atoll did not answer") || !s.contains("server-start-again")
+        starting(s) || (s.contains("Atoll did not answer") && ready(s, "server-start-again"))
     })
     .await;
     // The page may already have read that the server is starting.
-    if lost.contains("server-start-again") {
+    if !starting(&lost) {
         interact(&mut dom, "server-start-again", None);
     }
-    settle(&mut dom, "the server getting ready", |s| {
-        s.contains("Starting") && !s.contains("This server did not start.")
-    })
-    .await;
+    settle(&mut dom, "the server getting ready", starting).await;
     let modes = seen.lock().unwrap().clone();
     assert!(modes == [Plan, Apply, Apply] || modes == [Plan, Apply]);
     let work = placed.assignments().await;
