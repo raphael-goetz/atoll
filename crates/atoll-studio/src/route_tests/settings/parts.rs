@@ -59,7 +59,13 @@ async fn beacon_quests_folder_needs_review_for_install_update_switch_and_removal
     let network = sample_network(&owner, &store).await;
     let client = owner.clone().with_scope(Scope::Network(network));
     let list = format!("/settings/parts?network={network}");
-    let mut dom = mount(&owner, &format!("{list}&part=add"));
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&format!(
+        "{list}&part=add"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history.clone())
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
     settle(&mut dom, "the folder picker", |html| {
         html.contains("webkitdirectory") && html.contains("part-folder")
     })
@@ -78,7 +84,24 @@ async fn beacon_quests_folder_needs_review_for_install_update_switch_and_removal
     assert_eq!(before.output["items"], json!([]));
     interact(&mut dom, &approve, None);
     settle(&mut dom, "the installed part", |html| {
-        html.contains("Beacon quests · 1.0.0") && html.contains("part-add")
+        html.contains("Beacon quests · 1.0.0")
+            && html.contains("part-add")
+            && html.contains("Installed the part.")
+            && html.contains("title=\"Open\"")
+    })
+    .await;
+    let drafts = crate::kraken::collect(&client, "kraken.draft.list", json!({"environment":"dev"}))
+        .await
+        .unwrap();
+    assert_eq!(drafts.len(), 1);
+    let expected = crate::Route::content_review(
+        Some(network),
+        "dev",
+        drafts[0]["draft_id"].as_str().unwrap(),
+    );
+    press(&mut dom, "Open");
+    settle(&mut dom, "the receipt's exact content review", |html| {
+        history.current_route() == expected.to_string() && html.contains("kr-publication")
     })
     .await;
     drop(dom);
