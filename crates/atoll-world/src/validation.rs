@@ -460,6 +460,7 @@ pub fn standing_floor(state: &str) -> bool {
                 "minecraft:mossy_stone_bricks"
                     | "minecraft:cracked_stone_bricks"
                     | "minecraft:polished_diorite"
+                    | "minecraft:redstone_lamp"
             )
             || (name.ends_with("_log") && crate::blocks::block(name).is_some()))
 }
@@ -834,6 +835,22 @@ mod tests {
         let revision = maps.put(&manifest).unwrap();
         rejects(maps.validate_release(revision, &profile), "map");
         maps.validate_published(revision, &profile).unwrap();
+    }
+
+    #[test]
+    fn a_recessed_lamp_supports_a_player_but_a_fluid_or_partial_block_does_not() {
+        for lit in ["true", "false"] {
+            assert!(standing_floor(&format!(
+                "minecraft:redstone_lamp[lit={lit}]"
+            )));
+        }
+        for state in [
+            "minecraft:water",
+            "minecraft:oak_slab[type=bottom]",
+            "minecraft:air",
+        ] {
+            assert!(!standing_floor(state));
+        }
     }
 
     #[test]
