@@ -107,6 +107,9 @@ struct Inputs {
     owner: Option<(u32, u32)>,
     sequence: u64,
     sessions: BTreeMap<Uuid, i32>,
+    // Keep combat bound to the connection that took part in it. A replacement
+    // cannot act under these identities before the old observations drain.
+    departing: BTreeMap<Uuid, i32>,
     ordinary: VecDeque<(u64, Uuid, MatchInput)>,
     shares: BTreeMap<Uuid, usize>,
     pending_lethal: BTreeMap<Uuid, (u64, f32)>,
@@ -147,7 +150,8 @@ impl Inputs {
     }
 
     fn has_share(&self, player: Uuid) -> bool {
-        self.shares.get(&player).copied().unwrap_or_default() < PLAYER_SHARE
+        !self.departing.contains_key(&player)
+            && self.shares.get(&player).copied().unwrap_or_default() < PLAYER_SHARE
     }
 
     fn remove(&mut self, index: usize) -> Option<(u64, MatchInput)> {
@@ -233,32 +237,40 @@ impl Inputs {
     }
 
     fn leave(&mut self, id: Uuid) {
-        self.sessions.remove(&id);
+        if let Some(entity) = self.sessions.remove(&id)
+            && self.in_combat(id)
+        {
+            self.departing.entry(id).or_insert(entity);
+        }
         self.pending_lethal.remove(&id);
-        self.ordinary.retain_mut(|(_, _, input)| match input {
-            MatchInput::ItemUsed { player, .. } | MatchInput::BlockUsed { player, .. } => {
-                *player != id
-            }
-            MatchInput::Hit {
-                player, attacker, ..
-            }
-            | MatchInput::Down { player, attacker } => {
-                if *attacker == Some(id) {
-                    *attacker = None;
-                }
-                *player != id
-            }
+        self.ordinary.retain(|(_, _, input)| {
+            !matches!(input,
+                MatchInput::ItemUsed { player, .. } | MatchInput::BlockUsed { player, .. }
+                if *player == id)
         });
         self.shares.clear();
         for (_, producer, _) in &self.ordinary {
             *self.shares.entry(*producer).or_default() += 1;
         }
-        self.downs.retain_mut(|down| {
-            if down.attacker == Some(id) {
-                down.attacker = None;
+    }
+
+    fn in_combat(&self, id: Uuid) -> bool {
+        self.downs.iter().any(|d| d.player == id || d.attacker == Some(id))
+            || self.ordinary.iter().any(|(_, _, event)| {
+                matches!(event, MatchInput::Hit { player, attacker, .. }
+                    if *player == id || *attacker == Some(id))
+            })
+    }
+
+    fn captured_sessions(&mut self) -> BTreeMap<Uuid, i32> {
+        let mut captured = self.sessions.clone();
+        for (id, entity) in std::mem::take(&mut self.departing) {
+            captured.insert(id, entity);
+            if self.in_combat(id) {
+                self.departing.insert(id, entity);
             }
-            down.player != id
-        });
+        }
+        captured
     }
 
     fn drain_ordinary(&mut self, count: usize, batch: &mut Vec<MatchInput>) {
@@ -389,6 +401,11 @@ impl State {
     }
 
     fn permits(&self, victim: &Player, attacker: Option<&Player>) -> bool {
+        if self.inputs.departing.contains_key(&victim.gameprofile.id)
+            || attacker.is_some_and(|p| self.inputs.departing.contains_key(&p.gameprofile.id))
+        {
+            return false;
+        }
         let target = self.get(victim);
         if target.is_some_and(Actor::inactive) {
             return false;
@@ -463,7 +480,7 @@ impl GamePlayers {
     }
 
     // Called with State locked. A concurrent departure either already removed
-    // the connection or will reclaim the actor and purge these observations.
+    // the connection or will reclaim the actor and retain its pending combat.
     fn attached(&self, player: &Player) -> Option<Arc<Player>> {
         let world = player.world();
         if self.world.get() != Some(&world.uuid) || player.is_observing() {
@@ -544,7 +561,7 @@ impl GamePlayers {
             let sessions = if inputs.is_empty() {
                 BTreeMap::new()
             } else {
-                state.inputs.sessions.clone()
+                state.inputs.captured_sessions()
             };
             (inputs, sessions)
         } else {
@@ -892,6 +909,11 @@ impl PlayerPolicy for GamePlayers {
         let attacker = attacker
             .filter(|p| self.attached(p).is_some())
             .map(|p| state.inputs.remember(p));
+        if state.inputs.departing.contains_key(&player)
+            || attacker.is_some_and(|id| state.inputs.departing.contains_key(&id))
+        {
+            return false;
+        }
         if lethal && state.intercept {
             let actor = state.actor(&connection);
             if !actor.down {
@@ -920,7 +942,10 @@ impl PlayerPolicy for GamePlayers {
         let attacker = attacker
             .filter(|p| self.attached(p).is_some())
             .map(|p| state.inputs.remember(p));
-        state.inputs.died(player, attacker);
+        if !state.inputs.departing.contains_key(&player) {
+            let attacker = attacker.filter(|id| !state.inputs.departing.contains_key(id));
+            state.inputs.died(player, attacker);
+        }
     }
 
     fn may_interact(&self, player: &Player) -> bool {

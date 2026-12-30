@@ -71,6 +71,40 @@ struct Sample {
 }
 
 impl Sample {
+    fn batches(
+        &self,
+        id: MatchId,
+        game: &mut GameMatch,
+        sessions: &BTreeMap<Uuid, i32>,
+        departed: &BTreeMap<Uuid, i32>,
+    ) -> Vec<Batch> {
+        game.take_batches()
+            .into_iter()
+            .map(|(delivery, effects)| Batch {
+                delivery: Some(delivery),
+                id,
+                world: Some(self.world),
+                generation: Some(self.generation),
+                sessions: sessions.clone(),
+                departed: departed.clone(),
+                effects,
+            })
+            .collect()
+    }
+
+    fn active(&self, game: &GameMatch) -> bool {
+        self.owner == Some((game.round(), game.reloads())) && game.round_active()
+    }
+
+    fn combat_for(&self, event: &atoll_game_host::MatchInput, roster: &BTreeMap<Uuid, i32>) -> bool {
+        use atoll_game_host::MatchInput::*;
+        match event {
+            Hit { player, .. } | Down { player, .. } => self.captured.get(player)
+                .is_some_and(|entity| roster.get(player) == Some(entity)),
+            _ => false,
+        }
+    }
+
     fn input(
         &self,
         mut event: atoll_game_host::MatchInput,
@@ -998,12 +1032,35 @@ impl MatchGames {
             // Even a player-left callback may score for a surviving member.
             // Reconcile the roles observed at this boundary before it runs.
             game.confirm_returns(&sample.returned);
-            for player in present {
+            for player in present.iter().filter(|p| !gone.contains(&p.uuid)) {
                 if !sample.watchers.contains(&(player.uuid, player.entity)) {
                     game.rollback_watch(player.uuid);
                 }
+                game.set_position(player.uuid, player.position);
+                game.set_condition(player.uuid, player.look, player.health[0], player.health[1]);
             }
-            game.players_left(&gone);
+            // A blow belongs to the handles that fought, even if a different
+            // connection for the same account has already arrived. Joining
+            // will discard private effects intended for the old connection.
+            let mut prior = BTreeMap::new();
+            if !gone.is_empty() && sample.active(game)
+                && (!game.ready_for_input_batch() || !sample.inputs.is_empty())
+            {
+                prior = members.handles.iter().map(|(id, m)| (id.0, m.entity)).collect();
+                game.inputs(sample.inputs.iter()
+                    .filter(|event| sample.combat_for(event, &prior))
+                    .filter_map(|event| sample.input(event.clone(), &prior)));
+            }
+            if !game.players_left(&gone) {
+                // This boundary has no fuel for the remaining callbacks.
+                // Retain the roster for replay before reconsidering leaves.
+                game.tick();
+                if game.finish_sample(true) {
+                    ticked += 1;
+                    effects.extend(sample.batches(*id, game, &prior, &BTreeMap::new()));
+                }
+                continue;
+            }
             let departed: BTreeMap<_, _> = gone
                 .into_iter()
                 .filter_map(|id| {
@@ -1014,10 +1071,6 @@ impl MatchGames {
                 })
                 .collect();
             let known: BTreeSet<_> = game.players().into_iter().collect();
-            for player in present.iter().filter(|player| known.contains(&player.uuid)) {
-                game.set_position(player.uuid, player.position);
-                game.set_condition(player.uuid, player.look, player.health[0], player.health[1]);
-            }
             for player in present
                 .iter()
                 .filter(|player| !known.contains(&player.uuid))
@@ -1039,7 +1092,7 @@ impl MatchGames {
                 }
             }
             {
-                if sample.owner == Some((game.round(), game.reloads())) && game.round_active() {
+                if sample.active(game) {
                     for player in present {
                         game.set_downed(
                             player.uuid,
@@ -1050,6 +1103,7 @@ impl MatchGames {
                         sample
                             .inputs
                             .iter()
+                            .filter(|event| !sample.combat_for(event, &prior))
                             .filter_map(|event| sample.input(event.clone(), &sessions)),
                     );
                 }
@@ -1065,17 +1119,7 @@ impl MatchGames {
                 self.retire(*id);
                 continue;
             }
-            for (delivery, changes) in game.take_batches() {
-                effects.push(Batch {
-                    delivery: Some(delivery),
-                    id: *id,
-                    world: Some(sample.world),
-                    generation: Some(sample.generation),
-                    sessions: sessions.clone(),
-                    departed: departed.clone(),
-                    effects: changes,
-                });
-            }
+            effects.extend(sample.batches(*id, game, &sessions, &departed));
         }
         // Publish before releasing matches, so detach cannot race a stale batch.
         self.pending().extend(effects);
@@ -1460,6 +1504,65 @@ mod tests {
                 attacker: None
             })
         );
+    }
+
+    #[tokio::test]
+    async fn a_last_blow_scores_on_the_departing_seat_and_cannot_reach_its_replacement()
+    -> anyhow::Result<()> {
+        use atoll_game_host::{Capability, MatchInput, testing};
+        let binary = std::env::current_exe()?;
+        let target = binary.ancestors()
+            .find(|dir| dir.join(".rustc_info.json").exists())
+            .context("target directory")?
+            .join("tmp");
+        let guests = tokio::task::spawn_blocking(move || testing::fixtures(&target))
+            .await?
+            .map_err(anyhow::Error::msg)?;
+        let games = MatchGames::new(HostPolicy::default())?;
+        let mut manifest = GameManifest::new("last-hit", "1").with_setting("round_ticks", "1");
+        manifest.capabilities.extend(Capability::ALL);
+        games.host().activate(manifest, &fs::read(guests.play)?)?;
+        let id = MatchId(1);
+        games.attach(id, 1, "last-hit")?;
+        let player = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+        let attacker = Some(other);
+        let seat = |uuid, name: &str, entity| MatchPlayer {
+            uuid,
+            name: name.into(),
+            entity,
+            health: [20.; 2],
+            look: [0., 0., 1.],
+            position: [0.; 3],
+        };
+        let before = Sample {
+            players: vec![seat(player, "Runner", 1), seat(other, "Chaser", 2)],
+            ..Sample::default()
+        };
+        games.run(&HashMap::from([(id, before)]));
+        assert!(games.start_round(id));
+        let after = Sample {
+            owner: Some((1, 0)),
+            players: vec![seat(player, "Runner", 3)],
+            captured: [(player, 1), (other, 2)].into(),
+            inputs: vec![
+                MatchInput::Hit { player, attacker, damage: 22. },
+                MatchInput::Down { player, attacker },
+            ],
+            ..Sample::default()
+        };
+        games.run(&HashMap::from([(id, after)]));
+        let results = games.results.waiting();
+        assert_eq!(results.len(), 1);
+        let result = results[0].result.as_ref().context("missing verdict")?;
+        assert_eq!(result.winner.as_deref(), Some("pursuer"));
+        for batch in games.pending().iter() {
+            for effect in &batch.effects {
+                assert!(!matches!(effect, Effect::Message { player: to, text }
+                    if *to == player && matches!(text.as_str(), "hit" | "down")));
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test]

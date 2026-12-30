@@ -299,16 +299,45 @@ fn ordinary_clicks_and_reservations_keep_capture_order_when_they_fit() {
             click(player),
             MatchInput::Hit {
                 player,
-                attacker: None,
+                attacker: Some(bystander),
                 damage: 21.
             },
             MatchInput::Down {
                 player,
-                attacker: None
+                attacker: Some(bystander)
             },
             click(player),
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn departure_keeps_damage_on_the_old_connection_but_discards_clicks() -> Result {
+    let f = Fixture::new().await?;
+    let victim = f.bot(4.)?;
+    let source = f.bot(5.)?;
+    let player = victim.id();
+    let attacker = Some(source.id());
+    f.apply(PlayerAction::Intercept { enabled: true });
+    f.game.state().inputs.push(MatchInput::BlockUsed {
+        player,
+        pos: [0; 3],
+    });
+    assert!(f.game.hit(&victim.player, Some(&source.player), 25., true));
+    f.game.departed(&f.world, &victim.player);
+    f.game.departed(&f.world, &source.player);
+    // A replacement body can already be in the world's player list.
+    f.game.state().inputs.sessions.insert(player, -1);
+    let (events, sessions) = f.game.capture(&f.world, Some((1, 0)), true);
+    assert_eq!(sessions[&player], victim.player.entity_id());
+    assert_eq!(sessions[&source.id()], source.player.entity_id());
+    assert_eq!(events, [
+        MatchInput::Hit { player, attacker, damage: 25. },
+        MatchInput::Down { player, attacker },
+    ]);
+    assert!(f.game.state().inputs.departing.is_empty());
+    assert!(f.game.tick(&f.world, Some((1, 0))).is_empty());
+    Ok(())
 }
 
 #[test]
