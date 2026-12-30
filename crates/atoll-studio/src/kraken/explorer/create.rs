@@ -4,9 +4,9 @@
 
 use super::*;
 use crate::kraken::editor::{
-    controls::place,
+    controls::{picker, place},
     entry_key, kept,
-    kinds::{self, Need},
+    kinds::{self, Need, menu::games},
 };
 use atoll_ui::{Icon, Modal, ModalKind, RadioGroup, TextField};
 
@@ -25,6 +25,27 @@ pub(in crate::kraken) struct Start {
 }
 
 impl Start {
+    /// Only a new figure gets a click assigned here. Opening an existing
+    /// figure must never replace a conversation or an action.
+    pub(in crate::kraken) async fn opener(
+        cms: Cms,
+        schema: String,
+        name: String,
+        menu: String,
+    ) -> Option<Self> {
+        let data = Catalog::load(cms, false).await.ok()?;
+        let version = *data.versions.get(&schema)?.last()?;
+        Some(Self {
+            schema,
+            version,
+            key: new_key(&name, &data),
+            name,
+            original: None,
+            file: None,
+            needs: vec![("/on_click", json!({"kind":"open_menu","menu":menu}))],
+        })
+    }
+
     pub(in crate::kraken) fn fill(self, seed: Value, schema: &Value) -> (String, Value) {
         let copying = self.original.is_some();
         let seed = kinds::start_for(schema, &self.name).unwrap_or(seed);
@@ -163,6 +184,7 @@ fn KindList(kinds: Vec<Kind>, on_choose: EventHandler<Kind>) -> Element {
 #[component]
 fn Asked(
     need: Need,
+    schema: String,
     index: usize,
     data: Rc<Catalog>,
     faces: Signal<Faces>,
@@ -180,17 +202,28 @@ fn Asked(
             _ => Ok(Vec::new()),
         }
     });
+    let emitter = schema == "atoll.sound_emitter";
     let choose = move |answer: String| {
         let value = match need {
             _ if answer.is_empty() => Value::Null,
             Need::Place { .. } => place::place(&answer).unwrap_or_default(),
+            Need::Entry { .. } if emitter => {
+                kinds::game_sound(&answer).unwrap_or(Value::String(answer))
+            }
             _ => Value::String(answer),
         };
         answers.write().insert(index, value);
     };
     match need {
+        Need::File { .. } if schema == "atoll.block" => rsx! {
+            kinds::block::Appearance { id,value,error:missing,
+                // A second picture supersedes the first as soon as it is
+                // chosen. Create must wait for the new model to be ready.
+                on_pending:move |_| { answers.write().remove(&index); },
+                on_select:move |file| { answers.write().insert(index,file); } }
+        },
         Need::File { path, label } => rsx! {
-            crate::library::AssetField { id, label, field:path, value,
+            crate::library::AssetField { id, label, field:if schema=="atoll.rig" {"/rig"} else {path}, value, inline_upload:true,
                 error:(tried && !answers.read().contains_key(&index)).then(||"Choose a file.".to_owned()),
                 on_select:move |file| { answers.write().insert(index,file); } }
         },
@@ -210,8 +243,24 @@ fn Asked(
                 .map(|row| Choice::new(&row.pin.id, row.label(&data, &faces.read())))
                 .collect::<Vec<_>>();
             options.sort_by_cached_key(|row| row.label.to_lowercase());
-            let empty = options.is_empty() && !new;
-            let first = if new {
+            if emitter {
+                options.extend(
+                    kinds::GAME_SOUNDS
+                        .iter()
+                        .map(|(key, name)| Choice::new(*key, format!("{name} (in the game)"))),
+                );
+            }
+            let file = matches!(family, "atoll.rig" | "atoll.sound");
+            let empty = options.is_empty() && !new && !file;
+            if file && let Some(name) = picker::file_label(&value) {
+                options.push(Choice::new(
+                    value.as_str().unwrap_or_default(),
+                    format!("{name} (new)"),
+                ));
+            }
+            let first = if new && schema == "atoll.furniture" {
+                "Make the item for it".to_owned()
+            } else if new {
                 format!("A new {} with this name", kind_name(family))
             } else {
                 format!(
@@ -221,10 +270,11 @@ fn Asked(
             };
             options.insert(0, Choice::new("", first));
             rsx! {
-                Select { id, label, options, value:value.as_str().unwrap_or_default().to_owned(),
+                Select { id:id.clone(), label, options, value:value.as_str().or_else(||value["event"].as_str()).unwrap_or_default().to_owned(),
                     error:missing.filter(|_|!new),
                     hint:empty.then(||format!("There is no {} yet. Make one first.",kind_name(family))),
                     on_select:choose }
+                if file { picker::FromFile { id:"{id}-file",family,on_choose:choose } }
             }
         }
         Need::Place { .. } => {
@@ -294,7 +344,8 @@ fn prepare(
     }
     if let Some(file) = asset {
         match schema {
-            "atoll.rig" | "atoll.block" | "atoll.item" => payload["model"] = file.clone(),
+            "atoll.rig" | "atoll.item" => payload["model"] = file.clone(),
+            "atoll.block" => kinds::block::apply(&mut payload, file),
             "atoll.furniture" => payload["shape"]["model"] = file.clone(),
             "atoll.sound" => payload["variants"] = json!([{"source":{"kind":"file","asset":file}}]),
             "atoll.font" => {
@@ -340,6 +391,15 @@ pub(super) fn New(
     let mut answers = use_signal(BTreeMap::<usize, Value>::new);
     let many = !replace && kinds.len() > 1;
     let mut listing = use_signal(|| many && !direct);
+    let can_read_games =
+        crate::content::use_allowed(cms.session.catalog, &["game.list", "game.get"]);
+    let destinations = use_resource(move || async move {
+        if !listing() && starter().schema == "atoll.menu" && can_read_games() {
+            games::load(cms).await
+        } else {
+            Ok(Vec::new())
+        }
+    });
     let shelf = use_hook(|| {
         let account = try_consume_context::<Signal<crate::auth::SignedIn>>()
             .and_then(|account| account.peek().0.clone());
@@ -373,7 +433,24 @@ pub(super) fn New(
     let can_choose = crate::content::use_allowed(cms.session.catalog, &["asset.list"]);
     let field = asset_field(&schema)
         .filter(|_| can_choose() && !needs.iter().any(|need| matches!(need, Need::File { .. })));
-    let mut methods = vec![Choice::new("empty", format!("A plain {label}"))];
+    let menu = schema == "atoll.menu";
+    let games = destinations.read();
+    let open_games = games
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .cloned()
+        .unwrap_or_default();
+    let mut methods = vec![Choice::new(
+        "empty",
+        if menu {
+            "Empty".to_owned()
+        } else {
+            format!("A plain {label}")
+        },
+    )];
+    if menu && games::available(&open_games) {
+        methods.push(Choice::new("games", "Your open games"));
+    }
     match sources.as_slice() {
         [] => {}
         [only] => methods.push(Choice::new(
@@ -418,6 +495,7 @@ pub(super) fn New(
     });
     let missing_source = chosen == "copy" && original.is_none();
     let missing_need = chosen != "copy"
+        && chosen != "games"
         && needs.iter().enumerate().any(|(index, need)| {
             !matches!(need, Need::Entry { new: true, .. })
                 && answers.read().get(&index).is_none_or(Value::is_null)
@@ -444,7 +522,13 @@ pub(super) fn New(
                 .filter(|_| original.is_none())
                 .and_then(|index| answers.peek().get(&index).cloned())
                 .or_else(|| (method() == "asset").then(|| asset.read().clone()));
-            let given = if original.is_some() {
+            let given = if method() == "games" {
+                if !menu || !games::available(&open_games) {
+                    error.set(Some("Choose how to start the menu again.".into()));
+                    return;
+                }
+                games::seed(&name, &open_games)
+            } else if original.is_some() {
                 Vec::new()
             } else {
                 needs
@@ -571,9 +655,17 @@ pub(super) fn New(
                         error:(tried() && missing_file).then(|| "Choose a file.".to_owned()),
                         on_select: move |v| asset.set(v) }
                 }
-                if chosen != "copy" {
+                if menu && chosen == "games" {
+                    p { class:"ui-field-help","Each game gets a button. Players can open the menu with a new compass once you give it to them." }
+                } else if menu && chosen == "empty" {
+                    p { class:"ui-field-help","Every page needs one item. It starts without an action." }
+                    if matches!(games.as_ref(),Some(Err(_))) {
+                        p { class:"ui-field-help","Couldn’t load your open games. You can still add buttons yourself." }
+                    }
+                }
+                if chosen != "copy" && chosen != "games" {
                     for (index,need) in needs.iter().enumerate() {
-                        Asked { key:"{schema}-{index}", need:*need, index, data:data.clone(), faces, draft:open.clone(), answers, tried:tried() }
+                        Asked { key:"{schema}-{index}", schema:schema.clone(), need:*need, index, data:data.clone(), faces, draft:open.clone(), answers, tried:tried() }
                     }
                 }
                 if let Some(message) = error() {

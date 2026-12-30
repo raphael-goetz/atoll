@@ -45,9 +45,8 @@ opened it, without formatting codes and cut after 32 characters. The plan of
 `game.launch` shows this name. A later change of it stays private until you open
 the game again.
 
-The result includes a **group ID** and a waiting room address. Use the ID
-to set up the route for a [menu action](menu-actions.md#set-it-up) in the
-network settings.
+The result includes a **group ID** and a waiting room address. In the
+[menu editor](menu-actions.md#choose-the-buttons-yourself), choose the game by name.
 Players can click in the lobby, wait, play and click again after the round.
 For a direct connection, point a host at the proxy and set that host in
 `queue.settings.set`. Read the existing policy with `queue.settings.get`
@@ -61,7 +60,7 @@ with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
 `cargo run --locked -p atoll -- up`. Keep any options that follow.
 
 [Sign in at the terminal](terminal.md#sign-in-and-run-an-operation). Replace
-`<id>` with the network ID from `atoll ops call network.list`.
+`<id>` with the network ID from `atoll ops call network.directory`.
 
 A new room uses the game's minimum and maximum player counts. The countdown
 lasts two seconds and a full room starts immediately. Choose a smaller
@@ -177,7 +176,7 @@ add a range with `atoll up --game-ports 25600-25631`. See
 
 Use these steps for a new game. REST and MCP clients use the same operation
 names. [Sign in at the terminal](terminal.md#sign-in-and-run-an-operation).
-Replace `<id>` with your network ID from `atoll ops call network.list`.
+Replace `<id>` with your network ID from `atoll ops call network.directory`.
 Run one command at a time. Review each plan before typing `apply`.
 
 1. List the templates.

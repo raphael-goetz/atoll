@@ -226,13 +226,11 @@ async fn a_taken_name_and_a_role_beyond_ones_own_rights_create_nothing() {
     assert!(dioxus::ssr::render(&dom).contains("Somebody already uses this sign-in name."));
     interact(&mut dom, "invite-handle", Some("mika2"));
     press(&mut dom, "Next");
-    settle(&mut dom, "the roles", |html| html.contains("More roles")).await;
-    choose(&mut dom, "Moderator");
-    press(&mut dom, "Next");
-    settle(&mut dom, "the refusal", |html| {
-        html.contains("You can’t give this role")
-    })
-    .await;
+    let html = settle(&mut dom, "the roles", |html| html.contains("More roles")).await;
+    let cards = html.rsplit_once("What may they do?").unwrap().1;
+    assert!(cards.contains("Ask an Owner") && cards.contains("Builder"));
+    assert!(!cards.contains("Handles reports and appeals"));
+    assert!(!cards.contains("Answers players who ask for help"));
     assert!(account(&owner, "mika2").await.is_none());
     // The dialog is still usable with a role that this person may give.
     choose(&mut dom, "Builder");
@@ -241,6 +239,32 @@ async fn a_taken_name_and_a_role_beyond_ones_own_rights_create_nothing() {
         html.contains("Create the invitation")
     })
     .await;
+    drop(dom);
+    // The existing sign-in without a role has the same restricted picker.
+    let helper = account(&owner, "mika").await.unwrap();
+    let id = helper["id"].as_str().unwrap();
+    let mut dom = mount(&admin, &format!("/settings/team?network={network}"));
+    settle(&mut dom, "the unassigned account", |html| {
+        html.contains(&format!("choose-role-{id}"))
+    })
+    .await;
+    interact(&mut dom, &format!("choose-role-{id}"), None);
+    interact(
+        &mut dom,
+        &format!("role-where-{id}"),
+        Some(&network.to_string()),
+    );
+    let html = settle(&mut dom, "roles for this network", |html| {
+        html.contains("Builder · edits maps")
+    })
+    .await;
+    assert!(html.contains("Ask an Owner"));
+    let (_, picker) = html.split_once(&format!("id=\"role-{id}\"")).unwrap();
+    let (picker, _) = picker.split_once("</select>").unwrap();
+    assert!(picker.contains("value=\"builder\""));
+    for role in ["supporter", "moderator", "owner"] {
+        assert!(!picker.contains(&format!("value=\"{role}\"")), "{role}");
+    }
     server.abort();
 }
 
@@ -390,13 +414,15 @@ async fn with_several_networks_the_dialog_asks_where_and_says_what_changes() {
     // The network on the screen is the default, and the team belongs to all.
     assert!(html.contains("maps and content. Doesn’t handle reports."));
     assert!(!html.contains("invites people"));
-    interact(&mut dom, "invite-where", Some(""));
     choose(&mut dom, "Administrator");
+    interact(&mut dom, "invite-where", Some(""));
     press(&mut dom, "Next");
     assert!(dioxus::ssr::render(&dom).contains("Choose where the role applies."));
     interact(&mut dom, "invite-where", Some("all"));
-    let html = dioxus::ssr::render(&dom);
-    assert!(html.contains("invites people and makes backups"));
+    let html = settle(&mut dom, "installation roles", |html| {
+        html.contains("invites people and makes backups")
+    })
+    .await;
     assert!(!html.contains("Choose where the role applies."));
     press(&mut dom, "Next");
     settle(&mut dom, "the review", |html| {

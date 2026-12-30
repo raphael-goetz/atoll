@@ -67,8 +67,9 @@ async fn confirmed(registry: &Registry, staff: &Context, name: &str, input: Valu
 
 // The delegation ceiling of crates/atoll-auth (`delegable` in src/agent.rs):
 // staff administration, audit (of build projects and content history too),
-// privacy, player records, private targets, the Discord application, production
-// and plan approvals never transfer. Node grants are only for node tokens, so no agent gets them either.
+// privacy, player records, private targets, the Discord application, production,
+// plan approvals and the network list never transfer. Node grants are only for
+// node tokens, so no agent gets them either.
 fn delegable(grant: &str) -> bool {
     !(["auth.", "audit.", "privacy.", "players."]
         .iter()
@@ -78,6 +79,7 @@ fn delegable(grant: &str) -> bool {
             MAPS_AUDIT
                 | "cms.audit"
                 | "discord.manage"
+                | "network.discover"
                 | "ops.production"
                 | "plans.approve"
                 | "webhooks.private"
@@ -619,10 +621,8 @@ async fn a_session_with_every_grant_sees_every_eligible_operation() {
         .filter(|op| registry.mcp_allowed(op.name))
         .count();
     assert_eq!(tools.len(), eligible);
-    // Only changes with secret inputs or one-time secret results, the
-    // approval control, the Studio assistant's own turns, the moderation
-    // assist's model turn and the notes staff keep about a player stay out.
-    // The node's private bootstrap is also outside the model's reach.
+    // Keep the exceptions explicit. Network discovery and staff choices
+    // belong to the signed-in person, outside model-facing surfaces.
     let excluded: Vec<_> = registry
         .all_descriptors()
         .filter(|op| !registry.mcp_allowed(op.name))
@@ -631,7 +631,10 @@ async fn a_session_with_every_grant_sees_every_eligible_operation() {
         || op.name.starts_with("assistant.")
         || op.name == "node.secrets"
         || op.name == "moderation.assist.triage"
-        || op.name == "support.note.list"));
+        || op.name == "support.note.list"
+        || op.name == "network.directory"
+        || op.name == "support.responders"
+        || op.name == "moderation.staff.candidates"));
     for name in [
         "plan.approve",
         "token.create",
@@ -640,6 +643,9 @@ async fn a_session_with_every_grant_sees_every_eligible_operation() {
         "auth.login",
         "moderation.assist.triage",
         "support.note.list",
+        "network.directory",
+        "support.responders",
+        "moderation.staff.candidates",
     ] {
         assert!(excluded.iter().any(|op| op.name == name), "{name}");
     }

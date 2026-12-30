@@ -1,68 +1,63 @@
 # Make a lobby menu
 
-Players will click floating text in your lobby, then choose an item in a
-menu to join a game. This example calls the route to that game `arcade`.
+Players click floating text in your lobby, then choose a game from a chest.
 
-**You need** an **Administrator** or **Owner** account, a
-[game open to players](open-a-game.md) and [an item](publish-content.md)
-for the menu icon. Work in the same content environment as the lobby.
+**You need** an **Administrator** or **Owner** account and a
+[game open to players](open-a-game.md). Work in the same content
+environment as the lobby.
 
-## Set it up
+## Start with the open games
 
-A route is a name for a destination. It points to the whole group of
-servers that run your game, so it still works after a server restarts.
+With at least two games open to players in the lobby's environment, open
+**Content** → **New** → **Menu**. Name the menu, choose **Your open games**
+and choose **Create menu**. If Menu is missing, install the built-in types
+under **Content** → **More actions** → **Own types** first.
 
-1. Open **Account** using your initial in Studio.
-2. Turn on **Show technical details**.
-3. Under **Servers**, open the game's player server, such as `play-hill`.
-4. Copy **Server ID** under **Technical details**. It starts with `grp_`.
-5. Open **Content**. If offered, choose **Install built-in types**.
+Studio adds a button for each open game and an item called **Game compass**
+that opens the menu. Check the names and pictures, then
+[publish the changes together](publish-content.md#publish-it).
+[Give the compass to a player](publish-content.md#hand-it-to-a-player)
+or [add floating text in the lobby](#put-it-into-the-lobby).
+The list is a starting point. Add or remove buttons when your games change.
 
-### Name the destination
+## Choose the buttons yourself
 
-1. Open your existing network setting. If you have none, choose **New** →
-   **More kinds** → **Network setting** and name it.
-2. Under **Routes**, enter `arcade` in **Name of a new one**.
-3. Choose **Add**.
-4. Paste the **Server ID** into the new field. Keep any existing routes.
-5. Wait for the entry to save. If you need its **Content ID**, you'll find
-   it under **Technical details**. It starts with `cnt_`.
+1. Open **Content**. If offered, choose **Install built-in types**.
+2. Choose **New** → **Menu** and name it, for example `Games`.
+3. If you see **Start with**, choose **Empty**. Under **First item in it**,
+   choose an icon or let Studio make an item
+   with the same name. Choose **Create menu**.
+4. Choose the item in the middle of the chest. In **Text**, enter the
+   game's name. Hover over the item or focus it to check the label.
+5. Under **When a player clicks it**, choose **Go to a game or a server**.
+   Choose the game under **Where to**. Studio finds or creates a route to
+   the game's servers in the same draft.
 
-### Make the menu
+To add another button, choose an empty cell and **Choose an item**.
+Set **Nothing** for a label that only shows information. Drag to move or
+swap items. With the keyboard, use the arrows to select a cell, Shift
+and an arrow to move it, Delete to empty it and Escape to close the panel.
+**Copy cell** copies the text and action too. Choose an empty destination.
 
-1. Choose **New** → **Menu**.
-2. Enter a name, such as `Games`.
-3. Choose your icon under **First item in it**.
-4. Choose **Create menu**.
-5. In the first page, set **Title** and **Rows**. Each row has nine places.
-   Keep the default three rows for this example.
-6. In **Slots**, open the first slot. Keep its **Index** to put the icon
-   in the middle. Studio counts from 1, so 10 starts the second row.
-7. Enter the game's name under **Label**. Fill in the language text and
-   **Packaged**, the text for players without a matching language.
-8. Open **More options** in the slot and choose **Add action**.
-9. Set **Kind** to **Transfer**.
-10. Choose your network setting in **Network**.
-11. Enter `arcade` in **Route**. Wait for the changes to save.
-
-Use **Add slot** for another button. Give it a different **Index** and
-select an **Item**. Leave the action empty for a label that only shows
-information, such as `<online:int> online`.
+Choose the chest title to edit the title and row count. Each page needs
+at least one item. **Add page** asks for its first item. **More options**
+holds page order, languages and a background picture from a font.
+The server puts page arrows in free cells in the last row. If needed,
+it adds a row, up to six rows in all. On a six-row page, leave one cell
+free in the last row for each neighbouring page.
 
 ### Put it into the lobby
 
 1. Stand where you want the text in Minecraft. Press F3 and note the three
    numbers after `XYZ`.
-2. In Studio, choose **Content** → **New** → **Hologram**.
-3. Enter a name and choose **Create hologram**.
-4. Set **Line 1** to `Click to play`.
-5. Choose **Choose a place** and select the lobby under **Place**.
-6. Enter **X**, **Y** and **Z**. Add 2 to Y to put the text above your feet.
-7. Under **When a player clicks it**, choose **Open a menu**.
-8. Under **Which menu**, select **Games** or the name you gave your menu.
-9. [Publish the changes](publish-content.md#publish-it). Check the destination
+2. On the saved menu, under **Players open it with**, choose **Add hologram**
+   → **New hologram…**. Name it `Click to play` and choose **Use this new hologram**.
+   The new hologram already opens your menu.
+3. Choose **Choose a place** and select the lobby under **Place**.
+4. Enter **X**, **Y** and **Z**. Add 2 to Y to put the text above your feet.
+5. [Publish the changes](publish-content.md#publish-it). Check the destination
    in the review and wait for the lobby to load the new version.
-10. In Minecraft, click the floating text, then the item.
+6. In Minecraft, click the floating text, then the item.
 
 **It worked if the menu opens and the item takes you to the right game.**
 A later update to just the menu closes open menus and takes effect without a
@@ -70,11 +65,16 @@ lobby restart.
 
 ## Other ways to open the menu
 
-You can also use [a character](../development/kraken-interactions.md#npc).
-To use an item, look under **More options** in the menu for **Opened by**.
-Players need the item in their inventory. The lobby doesn't hand it out.
-Try **Give it to me in the game** on the item's page. A new lobby starts
-with empty inventories.
+**Add NPC** works like **Add hologram**. If you choose an existing
+[character](../development/kraken-interactions.md#npc) or hologram, Studio
+takes you to its editor. Check what it already does before changing the
+click to **Open a menu** and choosing your menu.
+
+**Add item** lets players open the menu by using that item. Use a different
+item for each menu. One item can only open one menu. Players need it
+in their inventory. The lobby doesn't hand it out. Try
+[Give it to me in the game](publish-content.md#hand-it-to-a-player) on the
+item's page. A new lobby starts with empty inventories.
 
 ## Join a waiting room
 

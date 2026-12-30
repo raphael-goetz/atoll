@@ -159,6 +159,9 @@ pub enum EventKind {
         appeal: AppealId,
         /// Appealed sanction.
         sanction: SanctionId,
+        /// Older timeline entries did not record the filing channel.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<crate::appeals::Via>,
     },
     /// Erasure settled the appeal without a ruling on the sanction.
     AppealSettledByErasure {

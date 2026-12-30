@@ -1,5 +1,6 @@
 //! Appeal operations. Players file and follow their own appeals from a
-//! linked web session, which works while banned. Staff claim the appeal's
+//! linked web session. The same staff operations handle appeals sent with
+//! a ban code and appeals from the game. Staff claim the appeal's
 //! case with `moderation.case.claim` and decide it through a confirmed plan.
 //! Neither the requester nor the confirming reviewer may be an issuer.
 
@@ -299,6 +300,10 @@ struct DecideInput {
     reason: String,
     /// Reasoned outcome shown to the player.
     response: String,
+    /// Let the code holder appeal once more after keeping or shortening the ban.
+    /// Only available on the first appeal sent with a code. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    allow_another: bool,
 }
 
 impl DecideInput {
@@ -344,12 +349,16 @@ fn inspect(
     let (network, requester) = staff(ctx)?;
     let actor = crate::moderation_staff::requester(ctx, requester);
     let now = Timestamp::now();
-    let review = appeals::inspect_by(tx, network, actor, &input.at(now)?, now)?;
+    let decision = input.at(now)?;
+    let review = appeals::inspect_by(tx, network, actor, &decision, now)?;
     if review.permanent && !ctx.principal.allows(PERMANENT) {
         return Err(ApiError::new(
             ErrorCode::Forbidden,
             "Insufficient sanction authority",
         ));
+    }
+    if input.allow_another {
+        review.check_retry(decision.outcome)?;
     }
     Ok(review)
 }
@@ -394,6 +403,11 @@ impl Mutation for DecideAppeal {
         if review.permanent {
             warnings.push("Both parties need the permanent sanction grant.".into());
         }
+        let mut changes = json!({"appeal": input.id, "sanction": review.appeal.sanction,
+            "outcome": input.outcome});
+        if input.allow_another {
+            changes["allow_another"] = json!(true);
+        }
         Ok(Preview {
             observed: json!([
                 review.case_revision,
@@ -401,8 +415,7 @@ impl Mutation for DecideAppeal {
                 review.appeal.excluded
             ]),
             impact: Impact {
-                changes: json!({"appeal": input.id, "sanction": review.appeal.sanction,
-                    "outcome": input.outcome}),
+                changes,
                 resources: vec![format!("moderation.appeal:{}", input.id)],
                 affected_players: Some(1),
                 warnings,
@@ -433,8 +446,17 @@ impl Mutation for DecideAppeal {
         };
         let managers = crate::moderation_staff::managers(ctx, tx, &verified.reviewer);
         let now = Timestamp::now();
+        let allow_another = input.allow_another;
         let input = input.at(now)?;
-        let decided = appeals::decide_by(tx, network, confirmation, managers, &input, now)?;
+        let decided = appeals::decide_by_with_retry(
+            tx,
+            network,
+            confirmation,
+            managers,
+            &input,
+            now,
+            allow_another,
+        )?;
         let mut sanction = None;
         if let Some((amendment, receipt)) = decided.amendment {
             crate::hooks::events::sanction_decided(

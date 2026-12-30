@@ -57,6 +57,8 @@ fn a_named_texture_or_glyph_uses_the_image_picker_regardless_of_its_name() {
     }
     assert_eq!(kinds_for("/shape/model").1, ".bbmodel,.json");
     assert_eq!(kinds_for("/sounds/0/asset").1, ".ogg");
+    assert_eq!(kinds_for("/rig").0, &["blockbench"]);
+    assert_eq!(kinds_for("/block_model").0, &["model", "texture"]);
 }
 
 #[tokio::test]

@@ -76,6 +76,7 @@ pub(super) struct Handoff {
     draft: String,
     expected: u64,
     undo: Stack,
+    warnings: Vec<String>,
 }
 
 impl Handoff {
@@ -85,12 +86,13 @@ impl Handoff {
             draft: record.draft.clone(),
             expected: record.expected,
             undo,
+            warnings: record.warnings.clone(),
         }
     }
 
-    pub(super) fn resume(self, record: &Record) -> Option<Stack> {
+    pub(super) fn resume(self, record: &Record) -> Option<(Stack, Vec<String>)> {
         (self.id == record.id && self.draft == record.draft && self.expected == record.expected)
-            .then_some(self.undo)
+            .then_some((self.undo, self.warnings))
     }
 }
 
@@ -122,6 +124,7 @@ mod tests {
             id: "one".into(),
             draft: "fruit".into(),
             expected: 5,
+            warnings: vec!["Check where this leads.".into()],
             ..Record::default()
         };
         let mut stack = Stack::default();
@@ -130,7 +133,7 @@ mod tests {
         }
         assert_eq!(stack.past.len(), LIMIT);
         let same = Handoff::new(&record, stack.clone());
-        assert!(same.resume(&record).is_some());
+        assert_eq!(same.resume(&record).unwrap().1, record.warnings);
         let stale = Handoff::new(&record, stack);
         record.expected += 1;
         assert!(stale.resume(&record).is_none());

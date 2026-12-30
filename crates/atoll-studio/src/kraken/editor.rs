@@ -112,6 +112,8 @@ struct Record {
     staged: bool,
     changes: usize,
     read_only: Option<String>,
+    /// What the host flagged when planning the last successful draft write.
+    warnings: Vec<String>,
 }
 
 impl Record {
@@ -130,7 +132,7 @@ impl Record {
         }
     }
 
-    async fn persist(&self, cms: Cms, op: &str, input: Value) -> Result<Value, ApiError> {
+    async fn persist(&mut self, cms: Cms, op: &str, input: Value) -> Result<Value, ApiError> {
         if self.id.is_empty() {
             cms.dry_run(op, input.clone()).await?;
         }
@@ -152,7 +154,10 @@ impl Record {
                 "Someone changed the review. Check it before saving again.",
             ));
         }
-        cms.save(op, input, plan).await
+        let warnings = plan.impact.warnings.clone();
+        let receipt = cms.save(op, input, plan).await?;
+        self.warnings = warnings;
+        Ok(receipt)
     }
 }
 
@@ -207,6 +212,10 @@ async fn load(
     if !history {
         let id = schema["id"].as_str().unwrap_or_default();
         families.extend(references::families(id).into_iter().map(str::to_owned));
+        if id == "atoll.menu" {
+            // These links point back to the menu. The figure owns the action.
+            families.extend(["atoll.npc".to_owned(), "atoll.hologram".to_owned()]);
+        }
     }
     let families = families.into_iter().collect::<Vec<_>>();
     let found = futures_util::future::try_join_all(
@@ -268,6 +277,7 @@ async fn load(
             staged,
             changes: changes.len(),
             read_only,
+            warnings: Vec::new(),
         },
         definition: Rc::new(Definition {
             schema,
@@ -585,17 +595,23 @@ impl Editing {
             };
             made.fill(payload);
             self.body.write().settle(&made);
-            match &made {
+            let target = match &made {
                 settle::Made::Route {
                     group,
                     network,
                     route,
-                } => self.atlas.learn(network, route, group),
-                settle::Made::Entry { family, name, id } => {
-                    let mut definition = (**self.definition.peek()).clone();
-                    definition.learn(family, id, name);
-                    self.definition.set(Rc::new(definition));
+                } => {
+                    self.atlas.learn(network, route, group);
+                    // The first route may have created the network settings.
+                    // Validate the next edit against them without a reload.
+                    Some((references::SETTINGS, network, "Network settings"))
                 }
+                settle::Made::Entry { wish, id } => settle::wished_entry(wish)
+                    .map(|(family, name)| (family, id, settle::label(family, name))),
+            };
+            if let Some((family, id, name)) = target {
+                let mut definition = self.definition.write();
+                Rc::make_mut(&mut definition).learn(family, id, name);
             }
         }
     }
@@ -1045,7 +1061,7 @@ fn todo(schema: &str, errors: &BTreeMap<String, String>, payload: &Value) -> Opt
             "game" => "a game".into(),
             "event" => "what to tell the game".into(),
             "operation" => "a task".into(),
-            "network" | "route" => "where a click leads".into(),
+            "network" | "route" if schema != references::SETTINGS => "where a click leads".into(),
             "template" | "map" => "a place".into(),
             _ => {
                 let name = fields::place(schema, path, payload);
@@ -1171,8 +1187,9 @@ fn Editor(doc: Document, history: bool) -> Element {
                 None => {}
             }
         }
-        if let Some(stack) = handoff.write().take().and_then(|h| h.resume(&saved)) {
+        if let Some((stack, warnings)) = handoff.write().take().and_then(|h| h.resume(&saved)) {
             body.undo = stack;
+            record.write().warnings = warnings;
         }
         body
     });
@@ -1482,7 +1499,7 @@ fn Editor(doc: Document, history: bool) -> Element {
                 } else {
                     div { class:"ce-editor",
                         if family == "atoll.sound" && !new {
-                            super::explorer::SoundSources { id:id.clone() }
+                            super::explorer::Sources { id:id.clone(), family:family.clone(), heading:"Where it plays" }
                         }
                         if family == "atoll.kit" && !new {
                             {kit_contents(cms,&form,&saved.draft)}
@@ -1518,6 +1535,9 @@ fn Editor(doc: Document, history: bool) -> Element {
                 if editor.is_some() && family != "atoll.item" {
                     Fields { writable,
                         h3 { "Every field" }
+                        if family=="atoll.block" {
+                            p { "Carrier is the game block underneath this one. Keep it the same after publishing. Its collision and fallback must match." }
+                        }
                         Node { form:Form { raw:true, ..form.clone() }, node:definition.schema["json_schema"].clone(), path:"", label:"Fields", required:true }
                     }
                 }
@@ -1613,6 +1633,7 @@ mod tests {
             staged: false,
             changes: 0,
             read_only: None,
+            warnings: Vec::new(),
         };
         let payload = json!({"title":"Arrival","enabled":true, "cost":4});
         let (op, add) = record.request(&schema, &payload);

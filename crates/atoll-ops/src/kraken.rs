@@ -39,7 +39,7 @@ fn unscoped() -> ApiError {
         ErrorCode::Forbidden,
         "Select a network. This operation works on one network: send the scope \
          {\"network\":\"<network ID>\"} in the X-Atoll-Scope header, with --scope on \
-         the command line, or choose the network in Studio. network.list shows the IDs",
+         the command line, or choose the network in Studio. network.directory shows the IDs",
     )
     .with_guidance(crate::context::NETWORK_ADVICE)
 }
@@ -446,7 +446,7 @@ macro_rules! contracts {
                 const DESCRIPTION: &'static str = concat!(
                     $summary,
                     ". Works on one network and needs its scope: X-Atoll-Scope header \
-                     {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line."
+                     {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line."
                 );
                 const RISK: Risk = Risk::$risk;
                 const IDEMPOTENT: bool = matches!(Self::RISK, Risk::Read);
@@ -542,7 +542,7 @@ mod tests {
         assert!(
             error.is_some_and(|e| e.message.starts_with("Select a network")
                 && e.message.contains("X-Atoll-Scope")
-                && e.message.contains("network.list"))
+                && e.message.contains("network.directory"))
         );
         Ok(())
     }

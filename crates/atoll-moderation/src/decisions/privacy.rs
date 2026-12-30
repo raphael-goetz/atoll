@@ -9,6 +9,7 @@ use atoll_types::PlayerId;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::appeals::{APPEALED, web};
 use crate::feed::privacy::mandatory;
 
 /// A network-local player and, when independently verified, a staff account.
@@ -80,6 +81,7 @@ pub static TABLES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
         DEFERRED.name,
     ];
     names.extend_from_slice(feed::privacy::TABLES);
+    names.extend_from_slice(web::TABLES);
     names
 });
 
@@ -88,6 +90,20 @@ fn binding(network: NetworkId, player: PlayerId) -> (NetworkId, BlobId) {
     scoped[..16].copy_from_slice(&network.into_ulid().to_bytes());
     scoped[16..].copy_from_slice(player.0.as_bytes());
     (network, BlobId::digest(&scoped))
+}
+
+/// The reference of an erased player while a restriction remains in force.
+/// Asking does not hand it over, so a refused login can ask every time.
+pub fn held_reference(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerId,
+    now: Timestamp,
+) -> Result<Option<PlayerRef>, ApiError> {
+    let Some(row) = tx.get(BINDINGS, &binding(network, player))? else {
+        return Ok(None);
+    };
+    Ok(feed::privacy::has_restriction(tx, network, row.value, now)?.then_some(row.value))
 }
 
 /// Claim a held reference only for a verified new profile and only while a
@@ -292,6 +308,8 @@ fn purge(
         tx.put(INDEX, &key, &None, Some(version))?;
     }
     for &id in &cleanup.removed {
+        web::forget(tx, (network, id))?;
+        tx.delete(APPEALED, &(network, id), None)?;
         tx.delete(RECORDS, &(network, id), None)?;
     }
     for &subject in &cleanup.forgotten {
@@ -341,6 +359,7 @@ pub fn erase_with(
     let mut cleanup = Cleanup::default();
     cleanup.forgotten.insert(who.reference);
     let mut update = vec![];
+    let mut revoke_codes = vec![];
     let mut required = false;
     let mut lifted = BTreeSet::new();
     tx.visit(RECORDS, |key, row| {
@@ -349,6 +368,7 @@ pub fn erase_with(
             return Ok(());
         }
         if key.0 == who.network && record.original.subject == who.reference {
+            revoke_codes.push(key);
             // A legal hold is independent of the enforcement deadline.
             let preservation = protection(key)?;
             let proposed = match current(record).filter(|r| mandatory(r, now)) {
@@ -382,6 +402,9 @@ pub fn erase_with(
         }
         Ok(())
     })?;
+    for key in revoke_codes {
+        web::forget(tx, key)?;
+    }
     let replacement = AccountId::generate();
     for key in update {
         let mut row = tx.get(RECORDS, &key)?.ok_or_else(missing)?;

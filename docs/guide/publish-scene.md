@@ -3,8 +3,28 @@
 Players will see a six-second welcome scene when they join. Each player
 gets their own moving camera, message and particles.
 
-**You need** an **Administrator** or **Owner** account and a terminal.
+**You need** an **Administrator** or **Owner** account.
 Open **Content** in Studio. Choose **Install built-in types** if offered.
+
+## Create the scene in Studio
+
+1. Choose **New** → **More kinds** → **Scene**. Name it **Welcome aboard!**
+   and press **Create scene**. It starts as a six-second title that players
+   can skip. Change **Length** in steps of 0.05 seconds.
+2. Under **Add to the timeline**, choose **Move the camera**. The first
+   position is two blocks east and two blocks up from the player.
+   Choose **Repeat at a later time**. At 1 second, set X, Y and Z to
+   1, 3 and 2, turn to 135 degrees and tilt to 20 degrees.
+3. Repeat once more. At 5 seconds set the position to −3, 2 and 0,
+   turn to 270 degrees and tilt to 10 degrees.
+4. Add **Scatter particles** at 1 second and **Fade to black** at 4.75
+   seconds. Use the timeline buttons to return to any track and time.
+   Open **More options** to reorder tracks or change the starting point.
+5. Continue to [Start a scene automatically](#start-a-scene-automatically).
+
+## From a terminal instead
+
+The next two sections show how to create a similar scene from a file.
 
 ## Write the scene
 
@@ -43,13 +63,13 @@ are in degrees.
 From source, run commands in the `atoll` folder. Replace the first `atoll`
 with `cargo run --locked -p atoll --`.
 
-1. Replace `your-sign-in-name` and sign in.
+1. Sign in with your own name.
 
    ```sh
-   atoll auth login --handle your-sign-in-name
+   atoll auth login
    ```
 
-2. Run `atoll ops call network.list`. Copy the network ID for `<network>` below.
+2. Run `atoll ops call network.directory`. Copy the network ID for `<network>` below.
 3. Create a draft. Keep the `draft_id` and `edit_version` from the reply.
 
    ```sh
@@ -76,25 +96,23 @@ with `cargo run --locked -p atoll --`.
    atoll ops call kraken.draft.add --review --scope '{"network":"<network>"}' --input @scene.json
    ```
 
-6. In Studio, open **Content** and choose the scene. You can now change it in
-   the form.
+6. In Studio, open **Content** and choose the scene to edit its timeline.
 
 ## Start a scene automatically
 
-1. In the scene form, open **More options** → **Add starts**.
-2. In the new section, choose **More options** → **Add arrival**.
-3. Set **Arrival (optional)** to `always` for the first test.
-4. Wait for **Saved** before publishing.
+1. Open **More options** → **When it starts**.
+2. Set **When the player arrives** to **On every visit** for the first test.
+3. Wait for **Saved** before publishing.
 
 | Setting | When the scene plays |
 |---|---|
-| **Arrival**, `always` | Each time the player arrives and loads the pack |
-| **Arrival**, `once` | Once per player for this scene |
-| **Enter** | When the player enters the map region with the given ID |
-| **Interval** | At random times between two limits on the server clock, for idle viewers |
+| **On every visit** | Each time the player arrives and loads the pack |
+| **Only on the first visit** | Once per player for this scene |
+| **Choose a map or region** | When the player enters the selected region. You can also limit starts to one map version |
+| **Play at intervals for idle players** | At random times between two limits on the server clock |
 
-Automatic scenes must be `skippable` under **Cancellation** and last
-at most 400 ticks (about 20 seconds). Players can sneak to stop one.
+For automatic scenes, set **Who can skip it** to **Players can sneak to
+skip** and keep **Length** at 20 seconds or less.
 
 ## Publish and watch it
 
@@ -109,7 +127,7 @@ a scene playing.
 
 If nothing happens, try `/pictures on` and rejoin. The command
 `/pictures off` turns off automatic scenes for you on this server.
-Check that you published the arrival setting and chose `always`
+Check that you published the arrival setting and chose **On every visit**
 if you have already seen the scene.
 
 [Play or stop a scene](../development/scenes.md#play-or-stop-a-scene)

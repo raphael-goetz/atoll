@@ -311,7 +311,10 @@ pub(super) fn use_refresh(
             let client = client();
             let result = async {
                 if !std::mem::take(&mut *initial.write()) {
-                    publish_catalog(catalog, live, client.discover().await?);
+                    let session = client.discover_session().await?;
+                    let operations =
+                        crate::auth::studio_catalog(session.operations, session.can_erase);
+                    publish_catalog(catalog, live, operations);
                 }
                 let allowed =
                     network.is_some() && crate::insights::offers(&catalog.peek(), "network.join");

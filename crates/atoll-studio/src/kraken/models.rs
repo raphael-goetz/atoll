@@ -60,9 +60,20 @@ async fn load_mob(cms: Cms, id: String) -> Result<MobEntry, ApiError> {
             items.insert(id, key.to_owned());
         }
     }
+    let model = load_project(cms, rig).await;
+    Ok(MobEntry {
+        id,
+        key: super::names::words(entry["key"].as_str().unwrap_or_default()),
+        mob: Shared::new(mob),
+        items: Shared::new(items),
+        model,
+    })
+}
+
+pub(super) async fn load_project(cms: Cms, rig: Rig) -> Upload {
     let client = (cms.session.client)();
     let path = rig.model.path.to_string();
-    let model = match client.asset_bytes(&rig.model.hash.to_string()).await {
+    match client.asset_bytes(&rig.model.hash.to_string()).await {
         Ok(bytes) => {
             let bound = rig.textures.iter();
             let bound = bound.map(|(slot, asset)| (slot.clone(), asset.hash.to_string()));
@@ -75,14 +86,7 @@ async fn load_mob(cms: Cms, id: String) -> Result<MobEntry, ApiError> {
                 findings: Vec::new(),
             },
         ),
-    };
-    Ok(MobEntry {
-        id,
-        key: super::names::words(entry["key"].as_str().unwrap_or_default()),
-        mob: Shared::new(mob),
-        items: Shared::new(items),
-        model,
-    })
+    }
 }
 
 fn number(value: &str, field: &str) -> Result<u64, String> {
@@ -298,6 +302,35 @@ fn findings(loaded: &content::model::Loaded, mob: Option<&Shared<Mob>>) -> Vec<F
     let mut all = mob.map_or_else(Vec::new, |mob| mob::problems(&mob.0, loaded));
     all.extend(loaded.findings());
     all
+}
+
+/// Use the same posed mesh and plan/confirm flow on the entry page. Changing
+/// a stat updates the outlines without fetching the model or losing the pose.
+#[component]
+pub(super) fn EntryModel(
+    loaded: Shared<content::model::Loaded>,
+    #[props(!optional)] mob: Option<Shared<Mob>>,
+    published: Option<(String, String)>,
+) -> Element {
+    let timeline = use_signal(Timeline::default);
+    let selected = use_signal(|| 0usize);
+    let planned = use_signal(|| None::<Order>);
+    let pending = use_signal(|| false);
+    let cms = use_context::<Cms>();
+    let can_spawn = content::use_allowed(cms.session.catalog, &["mob.spawn"]);
+    let issues = findings(&loaded.0, mob.as_ref());
+    rsx! {
+        Workbench { loaded, mob, selected, timeline }
+        for issue in issues {
+            p { class:"ui-field-help", "{issue.message}" }
+        }
+        if let Some(target) = published && can_spawn() {
+            content::OnDemand { id:"ce-game-preview", label:"Spawn it in the game",
+                disabled:pending() || planned.read().is_some(),
+                PreviewInGame { clip:timeline.read().clip.clone(), mob:Some(target), planned, pending }
+            }
+        }
+    }
 }
 
 #[component]

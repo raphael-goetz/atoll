@@ -9,7 +9,7 @@ use std::{
 
 use atoll_ops::{
     Context, Principal, PrincipalKind,
-    auth::{ChangePassword, Contract, Login, Logout},
+    auth::{ChangePassword, Contract, Login, Logout, NetworkDirectory},
     control::{NODE_ARTIFACT, NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT},
 };
 use atoll_types::{ApiError, ErrorCode, OperationId, Scope, TokenId};
@@ -404,9 +404,15 @@ async fn authenticate(
         .map_err(|_| invalid("Invalid scope"))?;
     let secret = secret.to_owned();
     let auth = api.auth.clone();
+    let own_directory =
+        kind == PrincipalKind::Api && scope.is_none() && operation == Some(NetworkDirectory::NAME);
     *attempt = Attempt::Credential;
     tokio::task::spawn_blocking(move || {
-        let principal = auth.authenticate_request(&secret, kind, scope, trace, true)?;
+        let principal = if own_directory {
+            auth.authenticate_directory(&secret, trace)?
+        } else {
+            auth.authenticate_request(&secret, kind, scope, trace, true)?
+        };
         Ok::<_, ApiError>(auth.context(principal))
     })
     .await

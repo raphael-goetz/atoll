@@ -317,8 +317,10 @@ pub struct UseCooldown {
 }
 
 impl Item {
-    /// Pieces in one full stack, as the installed item has it.
-    pub(crate) fn stack_limit(&self) -> u8 {
+    /// Pieces in one full stack of this item. Editors can use the same limit
+    /// as the compiled registry before a pack exists. Validate the item
+    /// separately to reject an unknown material or invalid components.
+    pub fn stack_limit(&self) -> u8 {
         let components = &self.components;
         components.max_stack_size.unwrap_or_else(|| {
             if components.durability.is_some() {

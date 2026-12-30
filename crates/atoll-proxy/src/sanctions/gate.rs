@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use atoll_moderation::{edge::EdgeDecision, policy};
+use atoll_moderation::policy;
 use atoll_types::{
     GroupId, InstanceId, OperationId, PlayerId, Timestamp,
     moderation::{Check, CheckContext, PolicyDecision, SanctionKind},
@@ -21,7 +21,7 @@ use tokio::{
 };
 
 use super::{
-    Edge, Failure, Request,
+    Edge, Failure, Refusal, Request,
     authority::support::Shown,
     door::{self, Entry},
     muted,
@@ -177,9 +177,9 @@ impl Edge {
                 let german = door::is_german(&locale);
                 context.locale = locale;
                 // Whoever is banned reads that, invited or not.
-                return Err(match verify(shared, &context).await {
+                return Err(match verify_for(shared, &context, known).await {
                     Ok(()) | Err(ProxyError::Unverified) => {
-                        ProxyError::Restricted(door::text(&door, german, Timestamp::now()))
+                        ProxyError::Restricted(door::text(&door, german, Timestamp::now()).into())
                     }
                     Err(error) => error,
                 });
@@ -315,7 +315,7 @@ impl Identity {
     pub(crate) fn monitor(
         &self,
         warnings: mpsc::Sender<String>,
-    ) -> impl Future<Output = Result<(String, Option<Timestamp>), ProxyError>> + use<> {
+    ) -> impl Future<Output = Result<(Refusal, Option<Timestamp>), ProxyError>> + use<> {
         let mut current = self.live.subscribe();
         let mut changes = self.shared.events.subscribe();
         let cache = self.shared.local.clone();
@@ -324,6 +324,7 @@ impl Identity {
             loop {
                 let mut context = current.borrow_and_update().clone();
                 let epoch = context.epoch;
+                let subject = context.subject;
                 // Without a server yet, a rule about some server or group is
                 // not a reason. The destination's own check decides on that.
                 let placed = context.server.is_some();
@@ -367,12 +368,12 @@ impl Identity {
                     })
                 };
                 if current.borrow().epoch == epoch && ended {
-                    return Ok((reason(&decision), issued));
+                    return Ok((Refusal::policy(&decision, Some(subject)), issued));
                 }
                 if current.borrow().epoch == epoch
                     && let Some(door) = home
                 {
-                    return Ok((door::text(&door, german, Timestamp::now()), None));
+                    return Ok((door::text(&door, german, Timestamp::now()).into(), None));
                 }
                 for effect in decision.policy.effects {
                     if effect.kind == SanctionKind::Warn {
@@ -865,11 +866,22 @@ impl Gate {
             // The mute of somebody else behind the same address is theirs.
             return Ok(Some(own.unwrap_or_else(|| UNAVAILABLE.into())));
         }
-        Ok(Some(reason(&decision)))
+        Ok(Some(Refusal::policy(&decision, None).message))
     }
 }
 
 pub(super) async fn verify(shared: &Shared, context: &CheckContext) -> Result<(), ProxyError> {
+    // A previous binding can explain a refusal during an outage. Only a
+    // current registration or the authority's fresh door reply proves who
+    // may see a code.
+    verify_for(shared, context, context.epoch.map(|_| context.subject)).await
+}
+
+async fn verify_for(
+    shared: &Shared,
+    context: &CheckContext,
+    verified: Option<PlayerRef>,
+) -> Result<(), ProxyError> {
     if context.group.is_none() || context.server.is_none() {
         return Err(unavailable());
     }
@@ -889,24 +901,10 @@ pub(super) async fn verify(shared: &Shared, context: &CheckContext) -> Result<()
         if decision.unverified && !incomplete && effects.iter().all(|effect| !effect.blocks) {
             return Err(ProxyError::Unverified);
         }
-        return Err(ProxyError::Restricted(reason(&decision)));
+        return Err(ProxyError::Restricted(Refusal::policy(&decision, verified)));
     }
     if local.catching_up() {
         return Err(ProxyError::Unverified);
     }
     Ok(())
-}
-
-fn reason(decision: &EdgeDecision) -> String {
-    let PolicyDecision { effects, .. } = &decision.policy;
-    let messages: Vec<_> = effects
-        .iter()
-        .filter(|e| e.blocks || e.kind == SanctionKind::Warn)
-        .map(|e| e.message.as_str())
-        .collect();
-    if messages.is_empty() {
-        UNVERIFIED.into()
-    } else {
-        messages.join("\n")
-    }
 }

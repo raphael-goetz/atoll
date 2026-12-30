@@ -6,17 +6,20 @@
 //! The caller supplies the clock and the cutoff.
 
 use atoll_store::{ReadTransaction, WriteTransaction};
-use atoll_types::{AccountId, ApiError, AppealId, NetworkId, Timestamp};
+use atoll_types::{
+    AccountId, ApiError, AppealId, ErrorCode, NetworkId, Timestamp, sanctions::Explain,
+};
 use serde_json::{Value, json};
 
-use super::{APPEALS, Appeal, BY_SANCTION};
+use super::{APPEALED, APPEALS, Appeal, BY_SANCTION};
+use crate::decisions;
 pub use crate::decisions::privacy::{ErasureAction, Protection, Subject};
 
 /// Stable appeal key used for retention exceptions.
 pub type Key = (NetworkId, AppealId);
 
-/// Appeal records and the per-sanction index.
-pub const TABLES: &[&str] = &[APPEALS.name, BY_SANCTION.name];
+/// Appeal records, the per-sanction index and what remains of deleted appeals.
+pub const TABLES: &[&str] = &[APPEALS.name, BY_SANCTION.name, APPEALED.name];
 
 /// Results to record with an erasure.
 #[derive(Default)]
@@ -89,6 +92,16 @@ fn delete(tx: &mut impl WriteTransaction, key: Key, version: u64) -> Result<(), 
         } else {
             tx.put(BY_SANCTION, &index, &ids, Some(row.version))?;
         }
+    }
+    let sanction = Explain {
+        id: appeal.sanction,
+    };
+    match decisions::explain(tx, key.0, sanction) {
+        Ok(_) => {
+            tx.put(APPEALED, &index, &appeal.via, None)?;
+        }
+        Err(error) if error.code == ErrorCode::NotFound => {}
+        Err(error) => return Err(error),
     }
     Ok(())
 }

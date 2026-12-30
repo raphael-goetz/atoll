@@ -62,12 +62,12 @@ with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
 `cargo run --locked -p atoll -- up`. Keep any options that follow.
 
 [Sign in](terminal.md#sign-in-and-run-an-operation). Run one command at a time.
-Use `network.list` to replace `<network>` and `node.list` to replace `<node>`.
+Use `network.directory` to replace `<network>` and `node.list` to replace `<node>`.
 These example limits reserve half a core and 256 MiB from eight cores and
 12 GiB. That leaves 7.5 cores and 12,032 MiB for servers.
 
 ```sh
-atoll ops call network.list
+atoll ops call network.directory
 atoll ops call node.list --input '{"network_id":"<network>"}'
 atoll ops call network.resources.set --review --input '{
   "network_id":"<network>",

@@ -33,6 +33,18 @@ uses. A Blockbench file with embedded textures already carries its pictures.
 
 ## Upload a model on its own
 
+To create a model for a mob, open **Content** → **New** → **More kinds** →
+**Model**. Give it a name, choose or upload a Blockbench project and press
+**Create model**. Select a clip on the timeline to see it move.
+
+Choose a texture by name and pick a PNG to replace it on this model.
+**Use the project’s picture** removes that replacement. If you change
+projects, check for saved pictures the new file no longer uses. Remove
+those before publishing so the pack can be built.
+
+To inspect a file and add it to the library without creating a model yet,
+use the model editor.
+
 1. Open **Content** → **More actions** → **Model editor**.
 2. Select your `.bbmodel` under **Blockbench project**.
 3. Check how the model looks and which parts Studio found.
@@ -42,8 +54,35 @@ uses. A Blockbench file with embedded textures already carries its pictures.
 
 1. Open **Content** → **New** → **More kinds** → **Sound**.
 2. Enter a name and choose your Ogg Vorbis file under **Sound file**.
-3. Choose **Create sound**. To play it at a location, add a
-   **Sound placement** too. See [Sounds](../development/sounds.md).
+3. Choose **Create sound**. Press **Play recording** to hear the current
+   volume and pitch. Press **Stop** and play again after a change. Preview
+   needs a browser that can decode Ogg Vorbis and caps volume at 100%.
+4. Set the hearing distance in blocks. For subtitles, enter a translation
+   key from the pack. Leave it blank for no subtitle.
+
+Under **More options**, add recordings or link another sound. Give a
+recording a weight of 2 to play it twice as often as one with 1. Open a
+linked sound to preview its own recordings.
+
+## Play a sound in a place
+
+1. In **Content**, choose **New** → **More kinds** → **Sound in a place**.
+   Name it, choose a sound or add a recording, then choose a server or map.
+   You can also choose the game's bell, chime, cave sounds or thunder.
+   Players already have those sounds.
+2. Press **Create sound in a place**. Use **Choose on the map** or enter X,
+   Y and Z in blocks. Check the starting point before publishing. The
+   overhead picture, when available, shows the map. The circle below it
+   shows the hearing range separately.
+3. Set **Radius** between 1 and 256 blocks. Use mono for a sound that fades
+   with distance. **World** limits it to one dimension. **Who hears it** can
+   also select a box, a biome or the whole place.
+4. For a game sound, check **Longest recording**. Studio starts with a
+   three-second estimate. Set it to the length at your chosen pitch so
+   the sound has time to finish before it repeats.
+5. Open **More options** to choose how often it plays, the volume control
+   players use and the time between starts. See [Sounds](../development/sounds.md)
+   for how servers and maps share these settings.
 
 ## Replace a file
 
@@ -75,10 +114,9 @@ A network has 512 MiB including pending assets and up to 4,096 library paths.
 From source, run commands in the `atoll` folder. Replace the first `atoll`
 with `cargo run --locked -p atoll --`.
 
-1. Replace `your-sign-in-name` and run `atoll auth login --handle your-sign-in-name`.
-   Without `--handle`, you sign in as `owner`.
-2. Run `atoll ops call network.list`. Copy the network ID for `net_...`
-   below. If you cannot list networks, ask the owner for the ID.
+1. Run `atoll auth login` and enter your sign-in name.
+2. Run `atoll ops call network.directory`. Find your network by name
+   and replace `net_...` below with its ID.
 3. Use your own file and library path in this example.
 
    ```sh

@@ -17,6 +17,18 @@ use crate::{Palette, integrations::settings::InstallationClient, passwords, work
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct SignedIn(pub Option<String>);
 
+/// Studio asks the same person to plan and confirm erasure. The raw API
+/// catalog also includes operations that need a separate reviewer.
+pub(super) fn studio_catalog(
+    mut operations: Vec<OperationDescriptor>,
+    can_erase: bool,
+) -> Vec<OperationDescriptor> {
+    if !can_erase {
+        operations.retain(|op| op.name != "privacy.erase");
+    }
+    operations
+}
+
 // The HttpOnly cookie is shared across tabs. A replacement must also drop
 // the other tabs' old principal, sockets, operation reviews and private data.
 #[cfg(target_arch = "wasm32")]
@@ -98,7 +110,6 @@ pub(super) fn Gate(
     network: Option<NetworkId>,
 ) -> Element {
     let mut catalog = use_signal(Vec::<OperationDescriptor>::new);
-    let mut reach = use_signal(Vec::<NetworkId>::new);
     let mut account = use_context::<Signal<SignedIn>>();
     let mut access = use_signal(ReadState::<()>::default);
     let mut reason = use_signal(|| None::<ErrorCode>);
@@ -121,8 +132,7 @@ pub(super) fn Gate(
                         typed.set(Zeroizing::new(String::new()));
                     }
                     choose.set(session.choose_password);
-                    catalog.set(session.operations);
-                    reach.set(session.networks);
+                    catalog.set(studio_catalog(session.operations, session.can_erase));
                     notice.set(None);
                     access.set(ReadState::Ready(()));
                 }
@@ -204,7 +214,7 @@ pub(super) fn Gate(
                 } }
         },
         ReadState::Ready(()) | ReadState::Stale { .. } => rsx! {
-            Workspace { client, installation, network, reach, catalog, on_expired: move |_| {
+            Workspace { client, installation, network, catalog, on_expired: move |_| {
                 catalog.write().clear();
                 notice.set(Some("Your session has ended. Sign in to continue.".into()));
                 // Look once more before asking for a sign-in: a request that was

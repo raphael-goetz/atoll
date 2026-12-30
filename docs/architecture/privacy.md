@@ -23,14 +23,17 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Routes, connection times and epochs | `players.live`, `players.sessions`, proxy and server memory | Delivery, transfer and reconnect | Current route until disconnect or revocation, previous epoch for the current move on the same proxy, closed sessions for `history` | `players`, connection teardown |
 | Order of the player list: start of the last visit and its end | `players.recent`, `players.visits` | Show a page of players without reading everybody's sessions | As long as a session is kept, replaced at the next visit | `players` |
 | Verified external identities, including Discord and staff | `players.links`, `external`, `accounts`, `pending`, `linked_sessions`, `staff_codes`, `discord_codes` | Ownership and login | Links until unlink, offers, staff codes and assertions 5 minutes, Discord codes 10 minutes | `players`, legacy unverified links removed by migration |
-| Staff handles, names, roles, password hashes and the end of a temporary password, session fingerprints and indexes | `auth.accounts`, `handles`, `passwords`, `bootstrap`, `directory`, `credentials`, `by_hash`, `inventory` | Sign-in, authorization and recovery | Account lifetime, a password that somebody else made works for 7 days, interactive sessions expire after 30 minutes idle or 12 hours total | `accounts`, `delegations` |
+| Staff handles, names, roles, password hashes and the end of a temporary password, session fingerprints and indexes | `auth.accounts`, `handles`, `passwords`, `bootstrap`, `directory`, `staff_recipients`, `credentials`, `by_hash`, `inventory` | Sign-in, authorization and recovery | Account lifetime, a password that somebody else made works for 7 days, interactive sessions expire after 30 minutes idle or 12 hours total | `accounts`, `delegations` |
 | Scoped automation credentials and last use | `auth.credentials`, `auth.inventory`, `auth.by_hash` | Act with an account's delegated authority | Credential deadline, revocation or account erasure | `delegations`, `accounts` |
 | Staff observation target, return position and state | `moderation.observations` | Return the observer safely after a switch or restart | Until restoration, finished records follow `history`. Erasing a target initiates restoration | `players` |
 | Blocks, requests, friendships, parties, preferences, presence, session address selectors | `social.players`, `parties`, `deadlines`, `session_selectors` | Visibility, invitations and reconnect | Relationships until changed, invitations 60 seconds, reconnect grace 120 seconds, selectors for the session | `social` |
 | Seats, tickets, queue positions, admission, reservations and match membership | `control.seats`, `control.queues`, proxy routing cache | Capacity, transfer and reconnect | Ticket, queue and match deadlines. Disconnect or reconcile occupied or uncertain seats before erasing. Replay digests and generation totals carry no player ID | `admission` |
 | Reports, reporters, assignees, decisions, visibility, chat digests, delivery outcomes, snapshots, staff notes and quotas | `moderation.cases`, `cases.open`, `cases.quota` | Investigation and evidence integrity | Open cases reviewed, snapshots for `evidence` after resolution, notes for `staff_notes`, resolved cases for `audit` | `cases` |
 | Sanctions, reversals, exemptions, enforcement lookups and delivery cursors | `moderation.sanctions`, `policy`, `index`, `count`, `subjects`, `current`, `changes`, `range_subjects`, enforcement bindings, deferred erasures and edge projections | Apply an active restriction across proxies and servers | Active or scheduled restrictions survive with a review, ended actions follow `audit`. Edge caches reconcile against authority | `sanctions` |
+| Ban code nonce, keyed digest, filing count and reverse lookup | `moderation.ban_codes`, `moderation.ban_code_hashes` | Reissue the same code and limit access to one ban | Until expiry or 24 hours after lift, then swept. Erasure revokes the code even under a hold | `sanctions` |
+| Appeal form IP address or IPv6 /64 and arrival time | Bounded queues in the host process | Limit page loads and code attempts | 60-second windows, cleaned on requests and every minute | Listener shutdown or window cleanup |
 | Appeal statements, responses, reviewers and outcomes | `moderation.appeals`, `moderation.appeals.sanction` | Review a decision | Until decision or appellant erasure, then `audit` from decision unless erased | `appeals` |
+| Whether a deleted appeal came from the game, a linked session or a ban code | `moderation.appeals.past` | Keep the limit of appeals per ban | As long as the sanction, without any text or name | `appeals` |
 | Messages, audiences, delivery and filter results | Listener RAM, `chat.erasures` | Dispatch, participant reports and restricted evidence capture | Per-channel window up to 24 hours, private capture off by default. Erasure notice for 25 hours | `chat`, listener policy refresh |
 | Reply targets, duplicate fingerprints, sender quotas and delivery metadata without bodies | Proxy chat pipeline and connection memory | Direct replies, abuse limits and delivery checks | Reply target for the session, duplicate check up to 60 seconds, quotas until refill, last 256 outcomes for at most 24 hours. Erasure clears the player's entries on refresh | `chat`, listener policy refresh |
 | Tickets, posts, assignments, delivery and waiting indexes, notes and quotas | `support.*` and active connection memory | Continue a support conversation and hand it over | `messages` per post, `staff_notes` per note, `support` from end or last activity. Connection state ends on disconnect | `support` |
@@ -460,9 +463,14 @@ capture disabled until an authorized channel change enables it again.
 ## Appeals
 
 The `appeals` source owns appeal records and their per-sanction index.
-The appellant gets their statement and outcome. The staff response and other
-participants stay private. A
-decided appeal follows the `audit` period counted from the decision. A
+The appellant's export includes their statement and outcome. It omits
+the staff response and other participants. On networks with web appeals,
+anyone with a valid code can read the player-facing reason and reply
+for that ban. A lift leaves only an end notice and any lift reply for
+24 hours. The `sanctions` source owns the two code indexes and excludes
+them from exports. Erasure deletes both entries for the subject, even
+if enforcement continues. The next verified refusal can issue a fresh code.
+A decided appeal follows the `audit` period counted from the decision. A
 pending appeal is settled when the appellant is erased. A hold can keep
 the statement and settlement date without a staff verdict. See
 [appeal retention](appeals.md#retention-and-erasure).

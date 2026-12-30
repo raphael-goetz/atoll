@@ -14,8 +14,8 @@ A newer run on the same ref cancels the previous one.
 
 An engine change touches the root `Cargo.toml` or `Cargo.lock`, anything under
 `vendor/`, the workflow `ci.yml` itself, or any crate except `atoll-mapview`,
-`atoll-site`, `atoll-studio`, `atoll-tide`, `atoll-ui` and `atoll-voyage`.
-No package of the Engine job builds these six.
+`atoll-site`, `atoll-studio`, `atoll-tide` and `atoll-voyage`.
+No package of the Engine job builds these five.
 Markdown is excluded here too. A test in `xtask` fails when a crate is left out
 that the job builds.
 

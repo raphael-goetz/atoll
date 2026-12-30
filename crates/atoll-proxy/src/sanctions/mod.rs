@@ -9,6 +9,7 @@ mod gate;
 pub(crate) mod menus;
 mod muted;
 pub(crate) mod observe;
+mod refusal;
 mod replica;
 pub(crate) mod social;
 pub(crate) mod support;
@@ -40,6 +41,7 @@ mod relay;
 pub(crate) use authority::relay::{Envelope, Outgoing, Page as RelayPage, Receipt};
 pub(crate) use gate::{Gate, Identity, UNVERIFIED, worded};
 pub(crate) use network::Network;
+pub use refusal::Refusal;
 use replica::Shared;
 
 /// Connection settings for a single authorized network. Never log the token
@@ -154,6 +156,16 @@ impl Edge {
 }
 
 impl Proxy {
+    /// Add private appeal instructions to ban disconnects on the embedded
+    /// listener. Offline profiles never prove ownership of a ban.
+    #[must_use]
+    pub fn with_web_appeals(mut self, issuer: atoll_moderation::appeals::web::Issuer) -> Self {
+        if self.config.online_mode {
+            self.web_appeals = Some(issuer);
+        }
+        self
+    }
+
     /// Open the local cache and attempt reconciliation before the first login.
     /// An unavailable authority leaves a degraded listener with its last
     /// durable policy. Local storage and configuration errors stop startup.

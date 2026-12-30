@@ -21,9 +21,9 @@ impl Definition {
 
     /// Offer an entry that a save just made.
     pub(super) fn learn(&mut self, family: &str, id: &str, name: &str) {
-        self.staged.insert(id.to_owned());
         let rows = self.targets.entry(family.to_owned()).or_default();
         if !rows.iter().any(|row| row.id == id) {
+            self.staged.insert(id.to_owned());
             rows.push(Choice::new(id, name));
         }
     }
@@ -214,14 +214,36 @@ fn resolve<'a>(
                     .find(|branch| tag(branch) == value["kind"].as_str())
                     .unwrap_or(first);
             } else {
-                // A text span uses oneOf to require either text or a translation.
-                // The shared color and style properties live on the object itself.
-                if schema["properties"]["text"].is_object()
-                    && schema["properties"]["translate"].is_object()
-                {
+                // A text span and a HUD use alternatives to require at least
+                // one field. Their editable fields live on the object itself.
+                if schema["properties"].is_object() {
                     break;
                 }
-                schema = first;
+                // A kit slot can name equipment through a local enum. A HUD
+                // number can instead name a value supplied by the game.
+                schema = choices
+                    .iter()
+                    .find(|branch| {
+                        let target = branch["$ref"]
+                            .as_str()
+                            .and_then(|path| path.strip_prefix('#'))
+                            .and_then(|path| root.pointer(path))
+                            .unwrap_or(branch);
+                        // The branch can allow fewer names than its type has.
+                        let options = [*branch, target]
+                            .into_iter()
+                            .find_map(|schema| schema["enum"].as_array());
+                        if let Some(options) = options {
+                            return options.contains(value);
+                        }
+                        match target["type"].as_str() {
+                            Some("string") => value.is_string(),
+                            Some("integer" | "number") => value.is_number(),
+                            Some("boolean") => value.is_boolean(),
+                            _ => false,
+                        }
+                    })
+                    .unwrap_or(first);
             }
         } else {
             break;
@@ -1591,6 +1613,53 @@ pub(super) fn Node(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_hud_with_a_named_number_keeps_the_whole_form_and_checks_the_right_branch() {
+        let schema = atoll_kraken::builtin::BindingCatalog::default()
+            .schemas()
+            .into_iter()
+            .find(|s| s.id == "atoll.hud")
+            .unwrap()
+            .json_schema;
+        let def = Definition {
+            schema: json!({"json_schema":schema}),
+            ..Definition::default()
+        };
+        let mut payload =
+            json!({"width":182, "elements":[{"parts":[{"kind":"number","value":"coins"}]}]});
+        let root = &def.schema["json_schema"];
+        assert_eq!(resolve(root, root, &payload).0, root);
+        assert!(validate(&def, &payload).is_empty());
+        payload["width"] = json!(0);
+        assert!(validate(&def, &payload).contains_key("/width"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_kit_slot_accepts_both_inventory_numbers_and_named_equipment() {
+        let schema = atoll_kraken::builtin::BindingCatalog::default()
+            .schemas()
+            .into_iter()
+            .find(|s| s.id == "atoll.kit")
+            .unwrap()
+            .json_schema;
+        let def = Definition {
+            schema: json!({"json_schema":schema}),
+            ..Definition::default()
+        };
+        let refused = |slot: &Value| {
+            validate(&def, &json!({"entries":[{"slot":slot}]})).contains_key("/entries/0/slot")
+        };
+        for slot in [json!(0), json!(35), json!("head"), json!("off_hand")] {
+            assert!(!refused(&slot), "{slot}");
+        }
+        // The main hand holds what the chosen hotbar slot holds.
+        for slot in [json!(36), json!("main_hand"), json!("unknown")] {
+            assert!(refused(&slot), "{slot}");
+        }
+    }
 
     #[test]
     fn empty_additions_wait_while_other_edits_save_and_undo() {

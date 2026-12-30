@@ -4,7 +4,7 @@
 //! grant) also edit and remove entries here. The editor sets network-wide
 //! scope; narrower scopes stay available through `moderation.staff.set`.
 
-use super::accounts::{Account, AccountField, name, use_accounts};
+use super::accounts::{AccountField, Recipient, recipient_name, recipients};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Checkbox, EmptyKind, EmptyState, Spinner, Tag,
     TagTone, TextField, TextKind,
@@ -53,6 +53,17 @@ pub(crate) struct Directory {
     revision: u64,
 }
 
+impl Directory {
+    // Keep an existing entry's rank even when the form was filled by
+    // selecting its account directly instead of pressing Edit.
+    fn rank(&self, account: &str) -> u16 {
+        self.entries
+            .iter()
+            .find(|entry| entry.account == account.trim())
+            .map_or(self.role_default.rank, |entry| entry.limits.rank)
+    }
+}
+
 fn duration(secs: u64) -> String {
     if secs == u64::MAX {
         "no limit".into()
@@ -90,7 +101,6 @@ fn summary(limits: &Limits) -> String {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Draft {
     account: String,
-    rank: String,
     hours: String,
     /// Exact seconds of the entry being edited, until someone edits the hours.
     kept_secs: Option<u64>,
@@ -122,7 +132,6 @@ impl Draft {
 pub(crate) fn draft_of(entry: &Entry) -> Draft {
     Draft {
         account: entry.account.clone(),
-        rank: entry.limits.rank.to_string(),
         hours: (entry.limits.max_duration_secs / 3_600).max(1).to_string(),
         kept_secs: Some(entry.limits.max_duration_secs),
         kinds: entry
@@ -135,18 +144,11 @@ pub(crate) fn draft_of(entry: &Entry) -> Draft {
 }
 
 /// Turn the form into `moderation.staff.set` input, or say which field is wrong.
-pub(crate) fn input(draft: &Draft, revision: u64) -> Result<Value, &'static str> {
+pub(crate) fn input(draft: &Draft, directory: &Directory) -> Result<Value, &'static str> {
     let account = draft.account.trim();
     if !account.starts_with("acc_") {
-        return Err("Enter the staff account ID (it starts with acc_).");
+        return Err("Choose a moderator.");
     }
-    let rank: u16 = draft
-        .rank
-        .trim()
-        .parse()
-        .ok()
-        .filter(|rank| (1..1000).contains(rank))
-        .ok_or("Enter a rank from 1 to 999.")?;
     let max_duration_secs = match draft.kept_secs {
         Some(secs) => secs,
         None => draft
@@ -170,9 +172,9 @@ pub(crate) fn input(draft: &Draft, revision: u64) -> Result<Value, &'static str>
     }
     Ok(json!({
         "account_id": account,
-        "expected_revision": revision,
+        "expected_revision": directory.revision,
         "limits": {
-            "rank": rank,
+            "rank": directory.rank(account),
             "max_duration_secs": max_duration_secs,
             "scopes": ["network"],
             "address_ranges": draft.address_ranges,
@@ -194,16 +196,24 @@ pub(crate) fn StaffDirectory() -> Element {
 #[component]
 fn DirectoryEditor() -> Element {
     let session = use_context::<Session>();
-    let accounts = use_accounts();
     let manage = session.catalog.read().iter().any(|op| op.name == SET);
     let client = session.client;
-    let mut data =
-        use_resource(move || async move { read::<Directory>(&client(), LIST, &json!({})).await });
+    let mut data = use_resource(move || async move {
+        let client = client();
+        let directory = read::<Directory>(&client, LIST, &json!({})).await?;
+        let accounts = recipients(&client, "moderation.staff.candidates").await?;
+        Ok::<_, atoll_types::ApiError>((directory, accounts))
+    });
     let mut change = use_signal(|| None::<Proposal>);
-    let labels = accounts.clone();
+    let view = data.read();
+    let labels = view
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .map(|(_, people)| people.clone())
+        .unwrap_or_default();
     let mut propose = move |remove: bool, account: String, input: Value| {
         let mut scope = session.scope();
-        scope.target = name(&labels, &account);
+        scope.target = recipient_name(&labels, &account);
         change.set(Some(Proposal {
             title: if remove {
                 "Remove staff entry".into()
@@ -217,7 +227,6 @@ fn DirectoryEditor() -> Element {
         }));
     };
     let mut save_entry = propose.clone();
-    let view = data.read();
     rsx! {
         match &*view {
             None => rsx! { Spinner { label: "Reading the staff directory…" } },
@@ -225,8 +234,8 @@ fn DirectoryEditor() -> Element {
                 Alert { title: "Staff directory unavailable", tone: AlertTone::Warning, body: failure(e) }
                 Button { label: "Try again", on_press: move |_| data.restart() }
             },
-            Some(Ok(directory)) => rsx! {
-                Panel { directory: directory.clone(), accounts, manage, busy: change().is_some(),
+            Some(Ok((directory, accounts))) => rsx! {
+                Panel { directory: directory.clone(), accounts:accounts.clone(), manage, busy: change().is_some(),
                     on_set: move |input: Value| {
                         let account = input["account_id"].as_str().unwrap_or_default().to_owned();
                         save_entry(false, account, input);
@@ -240,7 +249,7 @@ fn DirectoryEditor() -> Element {
         if let Some(proposal) = change() {
             Change { explanation: if proposal.destructive {
                     "Remove these limits. The limits for the staff member’s role will apply."
-                } else { "Save the selected rank, actions and duration for this staff member." },
+                } else { "Save the actions and duration for this staff member." },
                 proposal,
                 on_close: move |_| change.set(None),
                 on_applied: move |_| data.restart() }
@@ -252,7 +261,7 @@ fn DirectoryEditor() -> Element {
 #[component]
 pub(crate) fn Panel(
     directory: Directory,
-    #[props(default)] accounts: Vec<Account>,
+    #[props(default)] accounts: Vec<Recipient>,
     manage: bool,
     busy: bool,
     on_set: EventHandler<Value>,
@@ -260,10 +269,15 @@ pub(crate) fn Panel(
 ) -> Element {
     let mut draft = use_signal(Draft::default);
     let mut invalid = use_signal(|| None::<&'static str>);
-    let revision = directory.revision;
+    let snapshot = directory.clone();
+    let eligible = accounts.iter().any(|a| a.id == draft.read().account);
     let save = move |event: FormEvent| {
         event.prevent_default();
-        match input(&draft(), revision) {
+        if !eligible {
+            invalid.set(Some("Choose a moderator."));
+            return;
+        }
+        match input(&draft(), &snapshot) {
             Ok(value) => {
                 invalid.set(None);
                 on_set.call(value);
@@ -276,16 +290,16 @@ pub(crate) fn Panel(
             h3 { "Moderation staff directory" }
             div { class: "ui-stack studio-staff-directory",
                 p { class: "ui-caption",
-                    "Roles decide who moderates. Set limits here on rank, duration, actions and where they apply."
+                    "Roles decide who moderates. Set limits here on actions and duration."
                 }
                 ul { class: "ui-stack", aria_label: "Limits without an entry",
                     li { class: "ui-row",
                         Tag { label: "Role default", tone: TagTone::Neutral }
-                        span { "Rank {directory.role_default.rank} · {summary(&directory.role_default)} · staff with a moderator role and no entry" }
+                        span { "{summary(&directory.role_default)} · staff with a moderator role and no entry" }
                     }
                     li { class: "ui-row",
                         Tag { label: "Manager", tone: TagTone::Blue }
-                        span { "Rank {directory.manager.rank} · {summary(&directory.manager)} · accounts that may manage this directory" }
+                        span { "{summary(&directory.manager)} · accounts that may manage this directory" }
                     }
                 }
                 if directory.entries.is_empty() {
@@ -295,9 +309,9 @@ pub(crate) fn Panel(
                     ul { class: "ui-stack", aria_label: "Staff entries",
                         for entry in directory.entries.iter() {
                             li { class: "ui-row", key: "{entry.account}",
-                                Tag { label: format!("Rank {}", entry.limits.rank), tone: TagTone::Green }
-                                strong { "{name(&accounts, &entry.account)}" }
+                                strong { "{recipient_name(&accounts, &entry.account)}" }
                                 details { summary { "Technical details" }
+                                    p { "Rank {entry.limits.rank}" }
                                     atoll_ui::page::CopyField { label: "Account ID", value: entry.account.clone(), compact: true }
                                 }
                                 span { "{summary(&entry.limits)}" }
@@ -305,7 +319,7 @@ pub(crate) fn Panel(
                                     span { class: "ui-caption", "{entry.characters.len()} bound characters" }
                                 }
                                 if manage {
-                                    if entry.limits.scopes.iter().all(|s| s == "network") {
+                                    if accounts.iter().any(|a| a.id == entry.account) && entry.limits.scopes.iter().all(|s| s == "network") {
                                         Button { label: "Edit", disabled: busy, variant: ButtonVariant::Secondary,
                                             on_press: {
                                                 let entry = entry.clone();
@@ -322,14 +336,17 @@ pub(crate) fn Panel(
                         }
                     }
                 }
-                if manage {
+                if manage && accounts.is_empty() {
+                    p { "No other moderator has access to this network." }
+                } else if manage {
                     form { class: "ui-stack", aria_label: "Set a staff entry",
                         onsubmit: save,
                         h3 { "Set an entry" }
                         AccountField { id: "staff-account", accounts, value: draft().account, disabled: busy,
                             on_edit: move |v| draft.write().account = v }
-                        TextField { id: "staff-rank", label: "Rank (1 to 999)", kind: TextKind::Number,
-                            value: draft().rank, disabled: busy, on_edit: move |v| draft.write().rank = v }
+                        details { summary { "Technical details" }
+                            p { "Rank {directory.rank(&draft().account)} · role default {directory.role_default.rank} · manager {directory.manager.rank}" }
+                        }
                         TextField { id: "staff-hours", label: "Longest mute or ban (hours)", kind: TextKind::Number,
                             value: draft().hours, hint: draft().hours_hint(), disabled: busy,
                             on_edit: move |v| draft.write().edit_hours(v) }
@@ -342,7 +359,7 @@ pub(crate) fn Panel(
                         if let Some(message) = invalid() {
                             p { class: "ui-caption", role: "alert", "{message}" }
                         }
-                        Button { label: "Review entry", submit: true, disabled: busy }
+                        Button { label: "Review entry", submit: true, disabled: busy || !eligible }
                         p { class: "ui-caption",
                             "Nobody changes their own entry or grants more than they hold, except address ranges, which nobody has by default. You review the change before it applies."
                         }
@@ -360,7 +377,11 @@ mod tests {
 
     #[component]
     fn Fixture(directory: Directory, manage: bool) -> Element {
-        rsx! { Panel { directory, manage, busy: false, on_set: |_| {}, on_remove: |_| {} } }
+        let accounts = vec![Recipient {
+            id: "acc_01TEST".into(),
+            display_name: "Watch".into(),
+        }];
+        rsx! { Panel { directory, accounts, manage, busy: false, on_set: |_| {}, on_remove: |_| {} } }
     }
 
     fn directory() -> Directory {
@@ -390,6 +411,9 @@ mod tests {
         assert!(html.contains("Up to 30 days · all kinds"));
         assert!(html.contains("no limit"));
         assert!(html.contains("Set an entry"));
+        assert!(html.contains("Watch") && !html.contains("Staff account ID"));
+        assert!(!html.contains("staff-rank") && !html.contains("Rank (1 to 999)"));
+        assert!(html.contains("Technical details") && html.contains("Rank 5"));
         assert!(html.contains("Remove"));
         assert!(html.contains("Edit"));
         assert!(html.contains("type=\"submit\""));
@@ -407,13 +431,12 @@ mod tests {
     fn the_form_names_the_wrong_field() {
         let mut draft = Draft {
             account: "acc_01TEST".into(),
-            rank: "5".into(),
             hours: "2".into(),
             kept_secs: None,
             kinds: "warn, mute".into(),
             address_ranges: false,
         };
-        let value = input(&draft, 3).unwrap();
+        let value = input(&draft, &directory()).unwrap();
         assert_eq!(value["limits"]["max_duration_secs"], 7200);
         assert_eq!(value["limits"]["kinds"], json!(["warn", "mute"]));
         assert_eq!(value["expected_revision"], 3);
@@ -423,13 +446,20 @@ mod tests {
             ..draft.clone()
         };
         assert_eq!(draft_of(&directory().entries[0]), kept);
-        draft.rank = "1000".into();
-        assert_eq!(input(&draft, 3).unwrap_err(), "Enter a rank from 1 to 999.");
-        draft.rank = "5".into();
+        assert_eq!(value["limits"]["rank"], 5);
+        draft.account = "acc_OTHER".into();
+        assert_eq!(input(&draft, &directory()).unwrap()["limits"]["rank"], 1);
         draft.kinds = "jail".into();
-        assert!(input(&draft, 3).unwrap_err().starts_with("Kinds are"));
+        assert!(
+            input(&draft, &directory())
+                .unwrap_err()
+                .starts_with("Kinds are")
+        );
         draft.kinds.clear();
-        assert_eq!(input(&draft, 3).unwrap()["limits"]["kinds"], Value::Null);
+        assert_eq!(
+            input(&draft, &directory()).unwrap()["limits"]["kinds"],
+            Value::Null
+        );
     }
 
     #[test]
@@ -443,10 +473,9 @@ mod tests {
             let mut entry = directory().entries[0].clone();
             entry.limits.max_duration_secs = secs;
             let mut draft = draft_of(&entry);
-            draft.rank = "6".into();
-            let sent = input(&draft, 3).unwrap();
+            let sent = input(&draft, &directory()).unwrap();
             assert_eq!(sent["limits"]["max_duration_secs"], secs);
-            assert_eq!(sent["limits"]["rank"], 6);
+            assert_eq!(sent["limits"]["rank"], 5);
             match (draft.hours_hint(), hint) {
                 (Some(shown), Some(expected)) => assert!(shown.contains(expected), "{shown}"),
                 (shown, expected) => assert_eq!(shown.as_deref(), expected),
@@ -454,7 +483,7 @@ mod tests {
             // Typing the value on display counts as an edit.
             draft.edit_hours("1".into());
             assert_eq!(draft.hours_hint(), None);
-            let sent = input(&draft, 3).unwrap();
+            let sent = input(&draft, &directory()).unwrap();
             assert_eq!(sent["limits"]["max_duration_secs"], 3_600);
         }
     }

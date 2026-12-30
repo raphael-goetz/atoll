@@ -70,7 +70,7 @@ Replace the first `atoll` in each command below with `"$ATOLL"`, as in
    `ATOLL` points to the program itself, using its full path.
 6. Check the requested permissions and secret names first. A normal staff
    push applies the change without pausing for review. Replace `<id>` with
-   your network ID from `atoll ops call network.list`.
+   your network ID from `atoll ops call network.directory`.
 
    ```sh
    atoll game push . --key hill --scope '{"network":"<id>"}'
@@ -369,9 +369,9 @@ You can reload a running `dev` server if the world and server runtime stay the s
 6. Repeat the second command until its `sequence` matches the first.
 
 ```sh
-atoll ops call game.reload --review --scope '{"network":"<id>"}' --input \
+atoll ops call game.reload --review --input \
   '{"network_id":"<id>","group_id":"<group>","instance_id":"<instance>","generation":1,"key":"hill"}'
-atoll ops call dev.profile.get --scope '{"network":"<id>"}' --input \
+atoll ops call dev.profile.get --input \
   '{"network_id":"<id>","group_id":"<group>","instance_id":"<instance>","generation":1}'
 ```
 

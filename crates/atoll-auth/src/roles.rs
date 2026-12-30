@@ -36,6 +36,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
         let capabilities = [
             "system.read",
             "network.read",
+            "network.discover",
             "auth.tokens",
             "jobs.read",
             "jobs.cancel",
@@ -288,12 +289,15 @@ pub(crate) fn role_in_scope(
     name: &str,
     scope: Option<&Scope>,
 ) -> Result<Role, ApiError> {
-    let mut role = role(state, name)?;
+    Ok(at_scope(role(state, name)?, scope))
+}
+
+pub(crate) fn at_scope(mut role: Role, scope: Option<&Scope>) -> Role {
     if scope.is_some() {
         role.capabilities
             .retain(|grant| !grant.starts_with("backups."));
     }
-    Ok(role)
+    role
 }
 
 pub(crate) fn grants(
@@ -314,6 +318,12 @@ pub(crate) fn grants(
             }
             !(scoped && (grant.starts_with("auth.") || grant.starts_with("audit.")))
         }));
+    }
+    // Older custom roles already included this access through network.read.
+    // Compare like for like when delegating a built-in role or replacing
+    // somebody's password, without changing the saved role.
+    if effective.contains("network.read") {
+        effective.insert("network.discover".into());
     }
     Ok(effective)
 }
@@ -494,6 +504,30 @@ mod tests {
             ] {
                 assert!(!valid_grant(bad));
             }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_custom_role_with_the_original_viewer_grants_can_still_give_viewer()
+    -> atoll_store::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let mut custom = BUILTINS["viewer"].clone();
+        custom.name = "reader".into();
+        custom.capabilities.remove("network.discover");
+        store.write(|tx| {
+            insert(tx, &custom)?;
+            Ok(())
+        })?;
+        store.read(|tx| {
+            let assignment = Assignment {
+                role: custom.name.clone(),
+                scope: None,
+            };
+            let held = grants(tx, &[assignment], None)?;
+            assert_eq!(held, BUILTINS["viewer"].capabilities);
+            assert_eq!(role(tx, &custom.name)?, custom);
             Ok(())
         })
     }

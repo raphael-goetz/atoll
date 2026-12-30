@@ -12,7 +12,7 @@ use atoll_auth::{
     players::{PlayerSession, Subject},
     registry,
 };
-use atoll_moderation::cases;
+use atoll_moderation::{cases, support};
 use atoll_ops::{Call, Context, Mode, Plan, Principal, PrincipalKind, Registry};
 use atoll_store::{Storage, Store, Table, WriteTransaction};
 use atoll_types::{
@@ -217,6 +217,91 @@ async fn duties_are_separately_assignable_and_support_is_network_scoped() {
             let result = f.query(&ctx, name, json!({})).await;
             assert!(matches!(result, Err(e) if e.code == ErrorCode::Forbidden));
         }
+    }
+}
+
+#[tokio::test]
+async fn a_conversation_only_goes_to_somebody_who_can_answer_it() {
+    let f = Fixture::new().await;
+    let global = f.staff(&f.owner, None);
+    let owner = f.staff(&f.owner, Some(f.network));
+    let ticket = f
+        .store
+        .write(|tx| {
+            let (player, key) = (PlayerRef::generate(), OperationId::generate());
+            let now = Timestamp::now();
+            let sent = support::send(tx, f.network, player, key, "Help", support::Via::Game, now)?;
+            Ok(sent.ticket)
+        })
+        .unwrap();
+    let password = OperationId::generate().to_string();
+    let newcomer = json!({"handle":"newcomer", "display_name":"Newcomer", "password":password});
+    let id = change(&f.registry, &global, "account.create", newcomer).await;
+    let role = json!({"account_id":id, "scope":Scope::Network(f.network), "role":"supporter"});
+    change(&f.registry, &global, "role.assign", role).await;
+    // Until the newcomer has chosen a password, neither the list nor the
+    // operation takes the account.
+    let offered = async || {
+        let people: Vec<Value> = f.read(&owner, "support.responders", json!({})).await;
+        people.iter().any(|person| person["id"] == id)
+    };
+    let assign = json!({"id":ticket, "expected_revision":1, "assignee":id});
+    assert!(!offered().await);
+    let plan = Call {
+        input: assign.clone(),
+        mode: Mode::Plan,
+        plan_id: None,
+    };
+    let refused = f
+        .registry
+        .dispatch(&owner.fresh(), "support.assign", plan)
+        .await;
+    assert!(matches!(refused, Err(e) if e.code == ErrorCode::InvalidInput));
+    f.auth.reset_password("newcomer", &password).unwrap();
+    assert!(offered().await);
+    let receipt = change(&f.registry, &owner, "support.assign", assign).await;
+    assert_eq!(receipt["assignee"], id);
+}
+
+#[tokio::test]
+async fn whoever_only_issues_sanctions_gets_limits_but_no_cases() {
+    let f = Fixture::new().await;
+    let global = f.staff(&f.owner, None);
+    let owner = f.staff(&f.owner, Some(f.network));
+    let subject = Subject {
+        network: f.network,
+        player: "00000000-0000-4000-8000-000000000007".parse().unwrap(),
+    };
+    f.login(subject, "Diver");
+    let player: PlayerRef = f
+        .read(&owner, "player.lookup", json!({"name":"Diver"}))
+        .await;
+    let open = json!({"subject":player, "reason":"Check the pier"});
+    let case = change(&f.registry, &owner, "moderation.case.open", open).await;
+    let reassign = |id: &Value| Call {
+        input: json!({"id":case["case_id"], "expected_revision":1, "assignee":id}),
+        mode: Mode::Plan,
+        plan_id: None,
+    };
+    for (handle, role, cases) in [
+        ("warden", "duty.sanctions", false),
+        ("watch", "moderator", true),
+    ] {
+        let password = OperationId::generate().to_string();
+        let account = json!({"handle":handle, "display_name":"Staff", "password":password});
+        let id = change(&f.registry, &global, "account.create", account).await;
+        let grant = json!({"account_id":id, "scope":Scope::Network(f.network), "role":role});
+        change(&f.registry, &global, "role.assign", grant).await;
+        f.auth.reset_password(handle, &password).unwrap();
+        let people: Vec<Value> = f
+            .read(&owner, "moderation.staff.candidates", json!({}))
+            .await;
+        assert!(people.iter().any(|person| person["id"] == id), "{handle}");
+        let given = f
+            .registry
+            .dispatch(&owner.fresh(), "moderation.case.reassign", reassign(&id))
+            .await;
+        assert_eq!(given.is_ok(), cases, "{handle}");
     }
 }
 

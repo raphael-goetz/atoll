@@ -284,6 +284,17 @@ async fn a_banned_player_appeals_on_the_web_and_only_an_independent_reviewer_lif
     );
     let decide = json!({"id": appeal, "expected_revision": 4, "outcome": "lift",
         "reason": "Shared device", "response": "The ban is lifted"});
+    // Permission to reuse a code cannot bypass the linked account's own rules.
+    let mut again = decide.clone();
+    again["outcome"] = json!("uphold");
+    again["allow_another"] = json!(true);
+    assert_eq!(
+        host.plan(&by_reviewer, "moderation.appeal.decide", again)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidInput
+    );
     // The issuer can neither propose the decision nor confirm it.
     assert_eq!(
         host.plan(&by_issuer, "moderation.appeal.decide", decide.clone())
@@ -296,6 +307,7 @@ async fn a_banned_player_appeals_on_the_web_and_only_an_independent_reviewer_lif
         .plan(&by_reviewer, "moderation.appeal.decide", decide.clone())
         .await
         .unwrap();
+    assert!(plan.impact.changes.get("allow_another").is_none());
     let by_issuer_approval = by_reviewer
         .fresh()
         .with_approval(&plan, &by_issuer.principal);

@@ -2,7 +2,7 @@
 //! workspace has an exact network scope. All other reads use the scoped client.
 
 use atoll_client::Client;
-use atoll_types::{ErrorCode, NetworkId, OperationDescriptor, Scope};
+use atoll_types::{ErrorCode, NetworkId, OperationDescriptor};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, EmptyKind, EmptyState, Glyph, Modal, ModalKind,
     ReadState, Skeleton, TextField,
@@ -34,49 +34,38 @@ pub(super) fn multiple(directory: &Directory) -> bool {
     matches!(directory, Directory::Ready(items) | Directory::Stale { data: items, .. } if items.len() > 1)
 }
 
-async fn visible_networks(client: Client) -> Result<Vec<Network>, ErrorCode> {
-    control::list(&client, "network.list", serde_json::json!({}))
-        .await
-        .map_err(|error| error.code)
+/// The networks in the header's menu. A single network needs no choice, unless
+/// the open one has left the list. An old list cannot show that.
+pub(super) fn offered(network: Option<NetworkId>, directory: &Directory) -> &[Network] {
+    match directory {
+        Directory::Ready(items) | Directory::Stale { data: items, .. } if items.len() > 1 => items,
+        Directory::Ready(items)
+            if network.is_some_and(|id| items.iter().all(|item| item.id != id)) =>
+        {
+            items
+        }
+        _ => &[],
+    }
 }
 
-/// A role for single networks may not list them all. Each of its own tells
-/// only its name, so nobody learns that there are others.
-async fn own_networks(all: &Client, reach: Vec<NetworkId>) -> Result<Vec<Network>, ErrorCode> {
-    let mut found = Vec::new();
-    for id in reach {
-        match visible_networks(all.clone().with_scope(Scope::Network(id))).await {
-            // The role may have ended a moment ago.
-            Err(ErrorCode::Forbidden) => {}
-            answer => found.extend(answer?),
-        }
-    }
-    (!found.is_empty())
-        .then_some(found)
-        .ok_or(ErrorCode::Forbidden)
+async fn visible_networks(client: Client) -> Result<Vec<Network>, ErrorCode> {
+    control::list(&client, "network.directory", serde_json::json!({}))
+        .await
+        .map_err(|error| error.code)
 }
 
 pub(super) fn use_directory(
     installation: Signal<Client>,
     catalog: Signal<Vec<OperationDescriptor>>,
-    reach: Signal<Vec<NetworkId>>,
     expired: EventHandler<()>,
 ) -> (Signal<Directory>, UseFuture) {
     let mut networks = use_signal(Directory::default);
     let mut updated = use_signal(String::new);
     let mut load = use_future(move || async move {
         loop {
-            let can_list = catalog.peek().iter().any(|op| op.name == "network.list");
-            let all = if can_list {
-                visible_networks(installation()).await
-            } else {
-                Err(ErrorCode::Forbidden)
-            };
-            let result = match all {
-                Err(ErrorCode::Forbidden) => own_networks(&installation(), reach()).await,
-                all => all,
-            };
-            let state = match result {
+            // The active network's catalog cannot speak for other networks.
+            // Refresh the complete authorized list even after a role changes.
+            let state = match visible_networks(installation()).await {
                 Ok(items) if items.is_empty() => Directory::Empty,
                 Ok(mut items) => {
                     items.sort_by(|a, b| a.name.cmp(&b.name));
@@ -88,9 +77,7 @@ pub(super) fn use_directory(
                     return;
                 }
                 Err(ErrorCode::Forbidden) => Directory::Failed {
-                    message:
-                        "Your role can’t list networks. Enter a network ID from your operator."
-                            .into(),
+                    message: "Ask whoever invited you to check your network access.".into(),
                 },
                 Err(_) => match networks.peek().clone() {
                     Directory::Ready(data) | Directory::Stale { data, .. } => Directory::Stale {
@@ -110,7 +97,10 @@ pub(super) fn use_directory(
         }
     });
     // Refresh on the same permission changes that update the console.
-    let can_list = catalog.read().iter().any(|op| op.name == "network.list");
+    let can_list = catalog
+        .read()
+        .iter()
+        .any(|op| op.name == "network.directory");
     let mut allowed = use_signal(|| can_list);
     use_effect(use_reactive((&can_list,), move |(current,)| {
         if *allowed.peek() != current {
@@ -145,7 +135,8 @@ fn header_name(network: Option<NetworkId>, directory: &Directory) -> Option<Stri
     Some(label(selected, directory))
 }
 
-/// Keep one named network as plain text. The manual ID fallback lives in Settings.
+/// Keep one named network as plain text, unless it is no longer the open one.
+/// The manual ID fallback lives in Settings.
 #[component]
 pub(super) fn Menu(disabled: bool, expanded: Signal<bool>) -> Element {
     let session = use_context::<Session>();
@@ -154,10 +145,10 @@ pub(super) fn Menu(disabled: bool, expanded: Signal<bool>) -> Element {
     let Some(name) = header_name(session.network, &directory) else {
         return rsx! {};
     };
-    let items = match &*directory {
-        Directory::Ready(items) | Directory::Stale { data: items, .. } if items.len() > 1 => items,
-        _ => return rsx! { span { title: "{name}", "{name}" } },
-    };
+    let items = offered(session.network, &directory);
+    if items.is_empty() {
+        return rsx! { span { title: "{name}", "{name}" } };
+    }
     rsx! {
         atoll_ui::Popover { id: "studio-networks", label: name, title: "Switch network", disabled, expanded,
             for item in items {
@@ -289,6 +280,27 @@ mod tests {
             header_name(None, &Directory::Ready(vec![named])).as_deref(),
             Some("Harbor")
         );
+    }
+
+    #[test]
+    fn the_last_network_is_offered_only_when_the_open_one_is_gone() {
+        let [open, other] = ["Harbor", "Lagoon"].map(|name| Network {
+            id: NetworkId::generate(),
+            name: name.into(),
+        });
+        let id = Some(open.id);
+        let both = Directory::Ready(vec![open.clone(), other.clone()]);
+        assert_eq!(offered(id, &both).len(), 2);
+        assert!(offered(id, &Directory::Ready(vec![open])).is_empty());
+        let left = vec![other];
+        assert_eq!(offered(id, &Directory::Ready(left.clone())), left);
+        // Without an open network the workspace opens the only one itself.
+        assert!(offered(None, &Directory::Ready(left.clone())).is_empty());
+        let stale = Directory::Stale {
+            data: left,
+            last_updated: String::new(),
+        };
+        assert!(offered(id, &stale).is_empty());
     }
 
     #[test]

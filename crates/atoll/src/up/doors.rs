@@ -127,6 +127,8 @@ impl Doors {
         };
         for name in [
             "listen-api",
+            "listen-appeals",
+            "appeal-origin",
             "game-ports",
             "studio-dir",
             "lobby-pack",

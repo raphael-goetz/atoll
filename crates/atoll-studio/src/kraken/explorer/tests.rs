@@ -26,6 +26,25 @@ fn entry(id: &str, key: &str, draft: &str) -> Entry {
     }
 }
 
+#[test]
+fn menu_openers_are_live_figures_with_a_link_to_this_menu() {
+    let mut pin = entry("guide", "hub:guide", "").pin;
+    pin.dependencies.push(Edge {
+        id: "games".into(),
+        schema: "atoll.menu".into(),
+    });
+    for family in ["atoll.npc", "atoll.hologram"] {
+        pin.schema = family.into();
+        assert!(catalog::uses(&pin, "games", "atoll.menu"));
+        assert!(!catalog::uses(&pin, "shop", "atoll.menu"));
+        pin.tombstone = true;
+        assert!(!catalog::uses(&pin, "games", "atoll.menu"));
+        pin.tombstone = false;
+    }
+    pin.schema = "atoll.menu".into();
+    assert!(!catalog::uses(&pin, "games", "atoll.menu"));
+}
+
 fn catalog() -> Catalog {
     let mut pending = entry("a", "hub:torch", "draft");
     pending.pin.dependencies.push(Edge {

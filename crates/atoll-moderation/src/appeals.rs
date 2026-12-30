@@ -1,12 +1,13 @@
-//! Appeals against sanctions. Only the sanctioned player files an appeal,
-//! from a linked web session or in game. Each appeal joins the case that
+//! Appeals against sanctions. Players file through a linked session, in game,
+//! or with a [ban code](web). Each appeal joins the case that
 //! owns the sanction: filing reopens the case and staff claim it with the
 //! ordinary case claim. An independent reviewer decides it. A reduction or
 //! a lift is an ordinary sanction decision through [decisions::commit], so
 //! edge replicas apply it from the network journal without a reconnect.
 //!
-//! Limits: one pending appeal per sanction, at most [MAX_APPEALS] per
-//! sanction, and a new appeal only [COOLDOWN] after the previous decision.
+//! One pending appeal per sanction. Linked sessions and game commands use
+//! [MAX_APPEALS] and [COOLDOWN]. A code permits one filing and, only with
+//! the reviewer's permission, one follow-up.
 //! Both parties of the issuance (requester and confirming staff member) are
 //! excluded from claiming and deciding, whatever their role. A sanction
 //! proposed by an agent or an automation always has a confirming staff
@@ -31,12 +32,17 @@ use crate::{
 };
 
 pub mod privacy;
+pub mod web;
 
 pub(crate) const APPEALS: Table<(NetworkId, AppealId), Appeal> =
     Table::new("moderation.appeals", 1);
 // Appeals per sanction in filing order.
 const BY_SANCTION: Table<(NetworkId, SanctionId), Vec<AppealId>> =
     Table::new("moderation.appeals.sanction", 1);
+// How a sanction was appealed whose appeal is deleted. Without this it would
+// look as if nobody had appealed it yet. The row goes with the sanction.
+pub(crate) const APPEALED: Table<(NetworkId, SanctionId), Via> =
+    Table::new("moderation.appeals.past", 1);
 
 /// Maximum statement length in characters.
 pub const MAX_STATEMENT: usize = 1024;
@@ -55,6 +61,8 @@ pub enum Via {
     Web,
     /// The in-game `/appeal` command, which works while muted or confined.
     Game,
+    /// Someone with the ban code. No proof of the sender's identity.
+    Code,
 }
 
 /// What the reviewer decided for the sanction.
@@ -88,6 +96,9 @@ pub struct Verdict {
     pub response: String,
     /// Subject revision of the sanction change, absent for an uphold.
     pub sanction_revision: Option<u64>,
+    /// The reviewer invited a second filing with the same code.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_another: bool,
 }
 
 /// One appeal. Statements and responses are personal data owned by
@@ -106,6 +117,9 @@ pub struct Appeal {
     pub statement: String,
     /// Filing channel.
     pub via: Via,
+    /// Filed with the reviewer's one additional permission.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub second_web_appeal: bool,
     /// Filing time.
     pub filed_at: Timestamp,
     /// Staff accounts that may never claim or decide this appeal.
@@ -297,6 +311,7 @@ fn issuers(sanction: &Sanction) -> Vec<AccountId> {
 fn refusal(
     sanction: &Sanction,
     appeals: &[Appeal],
+    filed_by_code: bool,
     now: Timestamp,
 ) -> Option<(ErrorCode, &'static str)> {
     if current(sanction).is_none() {
@@ -306,6 +321,12 @@ fn refusal(
         return Some((
             ErrorCode::Conflict,
             "An appeal for this sanction is pending",
+        ));
+    }
+    if filed_by_code {
+        return Some((
+            ErrorCode::RateLimited,
+            "Check the ban code to see whether the team invited another appeal",
         ));
     }
     if appeals.len() >= MAX_APPEALS {
@@ -343,7 +364,8 @@ pub fn eligible(
         Err(error) => return Err(error),
     };
     let appeals = for_sanction(tx, network, sanction)?;
-    if let Some((code, message)) = refusal(&record, &appeals, now) {
+    let filed_by_code = web::filed(tx, network, &record, &appeals)?;
+    if let Some((code, message)) = refusal(&record, &appeals, filed_by_code, now) {
         return Err(ApiError::new(code, message));
     }
     Ok((statement, record))
@@ -360,8 +382,25 @@ pub fn file(
     via: Via,
     now: Timestamp,
 ) -> Result<PlayerAppeal, ApiError> {
+    if via == Via::Code {
+        return Err(invalid("Use the code from the ban message"));
+    }
     let (statement, record) = eligible(tx, network, subject, sanction, statement, now)?;
-    let excluded = issuers(&record);
+    record_filing(tx, network, &record, statement, via, false, now)
+}
+
+fn record_filing(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    record: &Sanction,
+    statement: String,
+    via: Via,
+    second_web_appeal: bool,
+    now: Timestamp,
+) -> Result<PlayerAppeal, ApiError> {
+    let subject = record.original.subject;
+    let sanction = record.original.id;
+    let excluded = issuers(record);
     let key = (network, record.case_id);
     let row = tx.get(CASES, &key)?;
     let version = row.as_ref().map_or(Some(0), |row| Some(row.version));
@@ -393,6 +432,7 @@ pub fn file(
         subject,
         statement,
         via,
+        second_web_appeal,
         filed_at: now,
         excluded,
         settled_by_erasure: None,
@@ -404,6 +444,7 @@ pub fn file(
         EventKind::AppealFiled {
             appeal: appeal.id,
             sanction,
+            via: Some(via),
         },
     )?;
     cases::save(tx, network, &case, version, now)?;
@@ -434,6 +475,7 @@ pub fn standing(
                 continue;
             }
             let appeals = for_sanction(tx, network, sanction.original.id)?;
+            let filed_by_code = web::filed(tx, network, &sanction, &appeals)?;
             let terms = current(&sanction);
             found.push(Standing {
                 sanction: sanction.original.id,
@@ -444,7 +486,7 @@ pub fn standing(
                     t.starts_at <= now && t.expires_at.is_none_or(|end| end > now)
                 }),
                 explanation: sanction.original.explanation.clone(),
-                appealable: refusal(&sanction, &appeals, now).is_none(),
+                appealable: refusal(&sanction, &appeals, filed_by_code, now).is_none(),
                 appeals: appeals.iter().map(PlayerAppeal::from).collect(),
             });
         }
@@ -518,6 +560,25 @@ pub struct Review {
     pub subject_revision: u64,
     /// Whether the sanction change needs the permanent-action grant.
     pub permanent: bool,
+    /// Whether the restriction has already run out.
+    pub ended: bool,
+}
+
+impl Review {
+    /// Validate the invitation during planning and again before committing.
+    /// The code of a ban that has ended accepts no second appeal.
+    pub fn check_retry(&self, outcome: Outcome) -> Result<(), ApiError> {
+        if self.appeal.via != Via::Code
+            || self.appeal.second_web_appeal
+            || self.ended
+            || outcome == Outcome::Lift
+        {
+            return Err(invalid(
+                "Only the first web appeal can get another try, and only if the ban continues",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Owned sanction change derived from an outcome, absent for an uphold.
@@ -601,8 +662,10 @@ pub fn inspect_by(
     let subject_revision = feed::revision(tx, network, appeal.subject)?;
     let change = amendment(&appeal, input, subject_revision);
     let assessment = decisions::assess(tx, network, actor, change.change(), now)?;
+    let end = assessment.before.and_then(|terms| terms.expires_at);
     Ok(Review {
         permanent: assessment.permanent && input.outcome != Outcome::Uphold,
+        ended: end.is_some_and(|end| end <= now),
         appeal,
         case_revision: case.revision,
         subject_revision,
@@ -641,15 +704,31 @@ pub fn decide_by(
     input: &Decide,
     now: Timestamp,
 ) -> Result<Decided, ApiError> {
+    decide_by_with_retry(tx, network, confirmation, managers, input, now, false)
+}
+
+/// Decide an appeal and optionally invite the code holder to file once more.
+pub fn decide_by_with_retry(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    confirmation: Confirmation,
+    managers: Managers,
+    input: &Decide,
+    now: Timestamp,
+    allow_another: bool,
+) -> Result<Decided, ApiError> {
     let requester = Actor {
         account: confirmation.requester,
         manages: managers.requester,
     };
     let review = inspect_by(tx, network, requester, input, now)?;
-    let mut appeal = review.appeal;
-    if appeal.excluded.contains(&confirmation.reviewer) {
+    if review.appeal.excluded.contains(&confirmation.reviewer) {
         return Err(not_independent());
     }
+    if allow_another {
+        review.check_retry(input.outcome)?;
+    }
+    let mut appeal = review.appeal;
     let change = amendment(&appeal, input, review.subject_revision);
     let (amendment, revision) = if input.outcome == Outcome::Uphold {
         // The reviewer needs the same authority over the sanction.
@@ -684,6 +763,7 @@ pub fn decide_by(
         decided_at: now,
         response,
         sanction_revision: revision,
+        allow_another,
     });
     tx.put(APPEALS, &(network, appeal.id), &appeal, None)?;
     let key = (network, appeal.case_id);

@@ -36,7 +36,7 @@ with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
 |---|---|---|
 | `Nobody can sign in to Studio yet` | The folder has no owner. Atoll started without a terminal or with `--json`. | Check `--data-dir` first. For a fresh install, stop Atoll and restart in a terminal without `--json`. For a service, run the printed `atoll auth bootstrap` command while stopped. |
 | <a id="i-forgot-my-password"></a>Nobody can sign in, or a password no longer works | It was forgotten, or it came from an invitation and its 7 days are over. | See [If you forgot your password](invite-helpers.md#i-forgot-my-password). |
-| Studio opens almost empty and asks for a network ID | Your role is for one network, and the address does not name it. | Ask for the [address with the network in it](invite-helpers.md#your-role-is-for-one-network). |
+| My network is missing in Studio | Your account may be missing a role for that network. | Check your sign-in name in the account menu and ask whoever invited you to [check your network access](invite-helpers.md#your-role-is-for-one-network). |
 | `Choose your own password first` | You signed in with a password that somebody else made. | Open Studio, sign in and choose your own. Then run `atoll auth login` again. |
 | `You are not signed in to …` | No session is saved for this host, or it has ended. | Run `atoll auth login`. A session ends after 30 minutes without use or 12 hours in total. |
 | `Staff approval required` | The change needs a staff member to confirm its exact plan. | Follow the next step in the message. Staff can use `atoll ops call <operation> --review`; `atoll ops call plan.list` shows plans that wait for them. |

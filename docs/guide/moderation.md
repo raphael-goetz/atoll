@@ -32,7 +32,7 @@ conversations](support.md) but cannot answer them. For that, they also need the
 role **Support**.
 
 <a id="your-role-is-for-one-network"></a>
-If Studio asks you for a network, use the [full invitation address](invite-helpers.md#your-role-is-for-one-network).
+If you moderate several networks, choose one in the header.
 
 ## Warn, mute, kick or ban
 
@@ -112,8 +112,9 @@ Find your reports under **Mine**.
 ## Decide an appeal
 
 A player with a mute can appeal in the game with `/appeal` and a reason, such as
-`/appeal I did not spam`. Appeals are in the **Inbox** too. A banned player
-cannot appeal through Atoll yet, so tell them another way to reach you.
+`/appeal I did not spam`. Appeals are in the **Inbox** too. To
+[let banned players appeal](ban-appeals.md), enable a separate web page.
+Keep another contact method available for anyone who cannot get a code.
 
 1. Open the appeal. Only someone outside the original decision can decide it.
 2. Under **Your answer**, choose **Keep the mute**, **Take back the mute**
@@ -123,21 +124,29 @@ cannot appeal through Atoll yet, so tell them another way to reach you.
 5. Write an **Answer to the player**.
 6. Review and confirm your choice.
 
-The player can check the answer with `/appeal status`.
+The player can check the answer with `/appeal status`. For an appeal
+sent with a code, anyone with the code can read the answer. Leave out
+names and team notes.
 
 ## Change what a moderator may do
 
 1. As an **Owner** or **Administrator**, open **Settings** → **Team** →
    **Staff and limits**.
-2. Choose a staff member other than yourself.
-3. Set **Rank (1 to 999)**. Use 1 for the default rank.
-4. Set **Longest mute or ban (hours)**.
-5. Under **Kinds**, type allowed actions, such as `warn, mute`. Other
+2. Under **Staff member**, choose somebody else by name. The list
+   includes everybody who can mute or ban in this network, also with only
+   the **Sanctions** role. New staff must choose their own password first.
+3. Set **Longest mute or ban (hours)**.
+4. Under **Kinds**, type allowed actions, such as `warn, mute`. Other
    choices are `kick`, `ban` and `confine`. Leaving it empty allows all kinds.
-6. Leave **May act on address ranges** off unless this person should be
+5. Leave **May act on address ranges** off unless this person should be
    able to ban a whole range of IP addresses.
-7. Choose **Review entry**.
-8. Check the limits and choose **Save staff entry**.
+6. Choose **Review entry**.
+7. Check the limits and choose **Save staff entry**.
+
+Studio keeps an existing rank and uses the role default for a new entry.
+You can see the rank under **Technical details**.
+If a display name matches a sign-in name or looks like an email address,
+you see **Staff member**. A short code distinguishes identical names.
 
 [Staff directory](../architecture/cases.md#staff-directory) has all the rules.
 
@@ -163,7 +172,7 @@ From source, run commands in the `atoll` folder. Replace the first `atoll`
 with `cargo run --locked -p atoll --`.
 
 1. As **Owner**, **Administrator** or **Developer**, [sign in at the terminal](terminal.md#sign-in-and-run-an-operation).
-2. Run `atoll ops call network.list` or ask the owner for the network ID.
+2. Run `atoll ops call network.directory` and copy the network ID.
 3. Replace `<id>` with that ID and read the current rules. Look for
    `revision` at the top level of the reply.
 

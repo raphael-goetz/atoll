@@ -3,9 +3,9 @@
 You'll get a private archive to send to a player or erase the data
 Atoll can remove. Some evidence and older backups can remain.
 
-**You need** an **Owner** account to complete either task in Studio.
-For export alone, **Privacy** plus **Support** or **Moderator** lets
-someone open the player's details and make the archive. For a character
+**Only an Owner can erase personal data in Studio.** An Owner can also
+export it. For export alone, **Privacy** plus **Support** or **Moderator**
+lets someone open the player's details and make the archive. For a character
 linked to a staff sign-in, privacy access must cover **All networks**.
 
 First verify that the request comes from the person who plays the

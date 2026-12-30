@@ -274,9 +274,9 @@ fn decode<T: DeserializeOwned>(v: Value) -> Result<T, ApiError> {
     })
 }
 
-pub(super) type Versions = BTreeMap<String, BTreeSet<u32>>;
+pub(in crate::kraken) type Versions = BTreeMap<String, BTreeSet<u32>>;
 
-pub(super) async fn versions(cms: Cms) -> Result<Versions, ApiError> {
+pub(in crate::kraken) async fn versions(cms: Cms) -> Result<Versions, ApiError> {
     let mut families = Versions::new();
     for row in cms.pages("schema.list", json!({})).await? {
         let schema: String = decode(row["schema"].clone())?;
@@ -349,12 +349,46 @@ fn placed_sound(pin: &Pin) -> Option<&str> {
         .map(|edge| edge.id.as_str())
 }
 
-pub(super) async fn sound_sources(cms: Cms, id: &str) -> Result<Vec<(String, View)>, ApiError> {
+pub(in crate::kraken) async fn message_sources(
+    cms: Cms,
+    id: &str,
+) -> Result<Vec<(String, View)>, ApiError> {
+    sources(cms, id, "atoll.message").await
+}
+
+pub(super) fn uses(pin: &Pin, id: &str, family: &str) -> bool {
+    if family == "atoll.sound" {
+        return placed_sound(pin) == Some(id);
+    }
+    !pin.tombstone
+        && (family != "atoll.menu" || matches!(pin.schema.as_str(), "atoll.npc" | "atoll.hologram"))
+        && pin
+            .dependencies
+            .iter()
+            .any(|edge| edge.id == id && edge.schema == family)
+}
+
+/// Keep live and proposed links separate, even when both pins have the
+/// same ID. A delegated change must open in review.
+pub(super) async fn sources(
+    cms: Cms,
+    id: &str,
+    family: &str,
+) -> Result<Vec<(String, View)>, ApiError> {
     let inventory = Inventory::load(cms).await?;
     let mut links = Vec::new();
     let mut add = |pin: &Pin, draft: &str, delegated: bool| {
-        if placed_sound(pin) == Some(id) {
-            let mut name = words(&pin.key);
+        if uses(pin, id, family) {
+            let key = words(&pin.key);
+            let mut name = match family {
+                "atoll.sound" => key,
+                "atoll.message" => match pin.schema.as_str() {
+                    "atoll.network_settings" => format!("Maintenance · {key}"),
+                    "atoll.game" => format!("Game · {key}"),
+                    _ => format!("{} · {key}", words(&pin.schema)),
+                },
+                _ => format!("{key} · {}", kind_name(&pin.schema)),
+            };
             if !draft.is_empty() {
                 name.push_str(" · Changed, not published");
             }

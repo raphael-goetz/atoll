@@ -578,6 +578,21 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
     host.registry
         .run_maintenance(&host.store, before_expiry)
         .unwrap();
+    // A network by invitation refuses the player before there is a new profile.
+    // It still finds the ban, and asking does not use the identity up.
+    let access = "network.access.set";
+    host.change(&staff, access, json!({"access": "invited"}))
+        .await;
+    for _ in 0..2 {
+        let refusal = host
+            .auth
+            .door_refusal(f.game.subject(), "Returning")
+            .unwrap()
+            .unwrap();
+        assert_eq!(refusal.known, Some(f.reference));
+    }
+    host.change(&staff, access, json!({"access": "everyone"}))
+        .await;
     // A verified return under a new name must still resolve to the protected
     // enforcement identity, even after the former profile and links are gone.
     host.auth

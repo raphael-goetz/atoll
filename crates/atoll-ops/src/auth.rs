@@ -4,7 +4,7 @@
 use std::{collections::BTreeSet, marker::PhantomData};
 
 use atoll_store::{ReadTransaction, WriteTx};
-use atoll_types::{AccountId, ApiError, ErrorCode, Page, Timestamp, TokenId};
+use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, Page, Timestamp, TokenId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -273,7 +273,51 @@ macro_rules! empty {
         pub struct $name {}
     )*};
 }
-empty!(Logout, ListAccounts, ListRoles, ListTokens);
+empty!(
+    Logout,
+    ListAccounts,
+    ListTokens,
+    NetworkDirectory,
+    SupportResponders,
+    ModerationCandidates
+);
+
+/// A staff member eligible for the selected action in this network.
+#[derive(Serialize, JsonSchema)]
+pub struct StaffChoice {
+    /// Opaque reference for the assignment or limits form.
+    pub id: AccountId,
+    /// Staff-facing name.
+    pub display_name: String,
+}
+
+/// Inspect roles or ask which ones you can give.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListRoles {
+    /// Omit to inspect every role. Otherwise each role shows the rights that
+    /// it gives there.
+    pub assignable: Option<RoleSelection>,
+}
+
+/// Where and to whom a role would be given.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoleSelection {
+    /// Omit for a role across the installation.
+    pub network: Option<NetworkId>,
+    /// Omit for a new invitation.
+    pub account_id: Option<AccountId>,
+}
+
+/// A choice in the caller's network directory. Budgets require a scoped read.
+#[derive(Serialize, JsonSchema)]
+pub struct NetworkName {
+    /// Opaque ID for selecting this network.
+    pub id: NetworkId,
+    /// Name chosen by the operator.
+    pub name: String,
+}
 
 /// Input and output contract of a registered identity operation.
 pub trait Contract: DeserializeOwned + JsonSchema + Send + 'static {
@@ -372,6 +416,30 @@ contract!(
     "Let a disabled staff account sign in again with a temporary password",
     SENSITIVE,
     CONFIRM
+);
+contract!(
+    SupportResponders,
+    Vec<StaffChoice>,
+    "support.responders",
+    "support.assign",
+    Read,
+    "List staff who can answer conversations in this network"
+);
+contract!(
+    ModerationCandidates,
+    Vec<StaffChoice>,
+    "moderation.staff.candidates",
+    "moderation.staff",
+    Read,
+    "List other staff who can issue sanctions in this network, to set their limits"
+);
+contract!(
+    NetworkDirectory,
+    Vec<NetworkName>,
+    "network.directory",
+    "network.discover",
+    Read,
+    "List only the IDs and names of networks this credential can read"
 );
 contract!(
     ListAccounts,
@@ -494,6 +562,11 @@ contract!(
 pub trait Query<I: Contract>: Send + Sync + 'static {
     /// Read authorized data on a blocking worker.
     fn query(&self, ctx: &Context, input: I) -> Result<I::Output, ApiError>;
+
+    /// Recheck result-dependent permissions in the final audit transaction.
+    fn read_check(_: &I::Output) -> Option<crate::ReadCheck> {
+        None
+    }
 }
 
 /// Domain implementation of a management mutation.
@@ -529,6 +602,10 @@ impl<S: 'static, I: Contract> Operation for Handler<S, I> {
 }
 
 impl<S: Query<I>, I: Contract> ReadOperation for Handler<S, I> {
+    fn read_check(output: &I::Output) -> Option<crate::ReadCheck> {
+        S::read_check(output)
+    }
+
     async fn execute(&self, ctx: &Context, input: I) -> Result<I::Output, ApiError> {
         let ctx = ctx.clone();
         tokio::task::spawn_blocking(move || ctx.service::<S>()?.query(&ctx, input))
@@ -566,6 +643,9 @@ impl<S: Change<I>, I: Contract> Mutation for Handler<S, I> {
 pub fn register<S>(registry: &mut Registry) -> Result<(), RegistrationError>
 where
     S: Query<ListAccounts>
+        + Query<NetworkDirectory>
+        + Query<SupportResponders>
+        + Query<ModerationCandidates>
         + Query<ListRoles>
         + Query<ListTokens>
         + Query<AuditQuery>
@@ -583,6 +663,9 @@ where
         + Change<RevokeToken>,
 {
     registry.register_read(Handler::<S, ListAccounts>(PhantomData))?;
+    registry.register_read_hidden(Handler::<S, NetworkDirectory>(PhantomData), None)?;
+    registry.register_read_hidden(Handler::<S, SupportResponders>(PhantomData), None)?;
+    registry.register_read_hidden(Handler::<S, ModerationCandidates>(PhantomData), None)?;
     registry.register_read(Handler::<S, ListRoles>(PhantomData))?;
     registry.register_read(Handler::<S, ListTokens>(PhantomData))?;
     registry.register_read(Handler::<S, AuditQuery>(PhantomData))?;

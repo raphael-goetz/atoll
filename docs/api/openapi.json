@@ -64118,6 +64118,10 @@
         "additionalProperties": false,
         "description": "A reviewer's decision on one appeal.",
         "properties": {
+          "allow_another": {
+            "description": "Let the code holder appeal once more after keeping or shortening the ban.\nOnly available on the first appeal sent with a code. Off by default.",
+            "type": "boolean"
+          },
           "expected_revision": {
             "description": "Case revision you last observed. A stale value returns a conflict.",
             "format": "uint64",
@@ -64496,6 +64500,10 @@
           "Verdict": {
             "description": "A recorded decision.",
             "properties": {
+              "allow_another": {
+                "description": "The reviewer invited a second filing with the same code.",
+                "type": "boolean"
+              },
               "confirmed_by": {
                 "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/AccountId",
                 "description": "Staff member who confirmed the decision."
@@ -64548,6 +64556,11 @@
                 "const": "game",
                 "description": "The in-game `/appeal` command, which works while muted or confined.",
                 "type": "string"
+              },
+              {
+                "const": "code",
+                "description": "Someone with the ban code. No proof of the sender's identity.",
+                "type": "string"
               }
             ]
           }
@@ -64576,6 +64589,10 @@
           "sanction": {
             "$ref": "#/components/schemas/moderation.appeal.get.Output/$defs/SanctionId",
             "description": "Appealed sanction."
+          },
+          "second_web_appeal": {
+            "description": "Filed with the reviewer's one additional permission.",
+            "type": "boolean"
           },
           "settled_by_erasure": {
             "anyOf": [
@@ -64678,6 +64695,10 @@
               "sanction": {
                 "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/SanctionId",
                 "description": "Appealed sanction."
+              },
+              "second_web_appeal": {
+                "description": "Filed with the reviewer's one additional permission.",
+                "type": "boolean"
               },
               "settled_by_erasure": {
                 "anyOf": [
@@ -64789,6 +64810,10 @@
           "Verdict": {
             "description": "A recorded decision.",
             "properties": {
+              "allow_another": {
+                "description": "The reviewer invited a second filing with the same code.",
+                "type": "boolean"
+              },
               "confirmed_by": {
                 "$ref": "#/components/schemas/moderation.appeal.list.Output/$defs/AccountId",
                 "description": "Staff member who confirmed the decision."
@@ -64840,6 +64865,11 @@
               {
                 "const": "game",
                 "description": "The in-game `/appeal` command, which works while muted or confined.",
+                "type": "string"
+              },
+              {
+                "const": "code",
+                "description": "Someone with the ban code. No proof of the sender's identity.",
                 "type": "string"
               }
             ]
@@ -66634,6 +66664,17 @@
                       "sanction": {
                         "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/SanctionId",
                         "description": "Appealed sanction."
+                      },
+                      "via": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.claim.Output/$defs/Via"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Older timeline entries did not record the filing channel."
                       }
                     },
                     "required": [
@@ -67073,6 +67114,26 @@
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
+          },
+          "Via": {
+            "description": "Where the player filed the appeal.",
+            "oneOf": [
+              {
+                "const": "web",
+                "description": "A linked web session, which works while banned.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "The in-game `/appeal` command, which works while muted or confined.",
+                "type": "string"
+              },
+              {
+                "const": "code",
+                "description": "Someone with the ban code. No proof of the sender's identity.",
+                "type": "string"
+              }
+            ]
           }
         },
         "description": "Staff view. Preserved evidence requires the separate evidence duty.",
@@ -67689,6 +67750,17 @@
                       "sanction": {
                         "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/SanctionId",
                         "description": "Appealed sanction."
+                      },
+                      "via": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.comment.Output/$defs/Via"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Older timeline entries did not record the filing channel."
                       }
                     },
                     "required": [
@@ -68128,6 +68200,26 @@
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
+          },
+          "Via": {
+            "description": "Where the player filed the appeal.",
+            "oneOf": [
+              {
+                "const": "web",
+                "description": "A linked web session, which works while banned.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "The in-game `/appeal` command, which works while muted or confined.",
+                "type": "string"
+              },
+              {
+                "const": "code",
+                "description": "Someone with the ban code. No proof of the sender's identity.",
+                "type": "string"
+              }
+            ]
           }
         },
         "description": "Staff view. Preserved evidence requires the separate evidence duty.",
@@ -68658,6 +68750,17 @@
                       "sanction": {
                         "$ref": "#/components/schemas/moderation.case.get.Output/$defs/SanctionId",
                         "description": "Appealed sanction."
+                      },
+                      "via": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.get.Output/$defs/Via"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Older timeline entries did not record the filing channel."
                       }
                     },
                     "required": [
@@ -69097,6 +69200,26 @@
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
+          },
+          "Via": {
+            "description": "Where the player filed the appeal.",
+            "oneOf": [
+              {
+                "const": "web",
+                "description": "A linked web session, which works while banned.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "The in-game `/appeal` command, which works while muted or confined.",
+                "type": "string"
+              },
+              {
+                "const": "code",
+                "description": "Someone with the ban code. No proof of the sender's identity.",
+                "type": "string"
+              }
+            ]
           }
         },
         "description": "Staff view. Preserved evidence requires the separate evidence duty.",
@@ -69708,6 +69831,17 @@
                       "sanction": {
                         "$ref": "#/components/schemas/moderation.case.list.Output/$defs/SanctionId",
                         "description": "Appealed sanction."
+                      },
+                      "via": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.list.Output/$defs/Via"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Older timeline entries did not record the filing channel."
                       }
                     },
                     "required": [
@@ -70147,6 +70281,26 @@
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
+          },
+          "Via": {
+            "description": "Where the player filed the appeal.",
+            "oneOf": [
+              {
+                "const": "web",
+                "description": "A linked web session, which works while banned.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "The in-game `/appeal` command, which works while muted or confined.",
+                "type": "string"
+              },
+              {
+                "const": "code",
+                "description": "Someone with the ban code. No proof of the sender's identity.",
+                "type": "string"
+              }
+            ]
           }
         },
         "items": {
@@ -71008,6 +71162,17 @@
                       "sanction": {
                         "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/SanctionId",
                         "description": "Appealed sanction."
+                      },
+                      "via": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.case.resolve.Output/$defs/Via"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Older timeline entries did not record the filing channel."
                       }
                     },
                     "required": [
@@ -71447,6 +71612,26 @@
             "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
             "format": "date-time",
             "type": "string"
+          },
+          "Via": {
+            "description": "Where the player filed the appeal.",
+            "oneOf": [
+              {
+                "const": "web",
+                "description": "A linked web session, which works while banned.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "The in-game `/appeal` command, which works while muted or confined.",
+                "type": "string"
+              },
+              {
+                "const": "code",
+                "description": "Someone with the ban code. No proof of the sender's identity.",
+                "type": "string"
+              }
+            ]
           }
         },
         "description": "Staff view. Preserved evidence requires the separate evidence duty.",
@@ -71473,6 +71658,43 @@
         ],
         "title": "CaseView",
         "type": "object"
+      },
+      "moderation.staff.candidates.Input": {
+        "additionalProperties": false,
+        "description": "No arguments for ModerationCandidates.",
+        "title": "ModerationCandidates",
+        "type": "object"
+      },
+      "moderation.staff.candidates.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "StaffChoice": {
+            "description": "A staff member eligible for the selected action in this network.",
+            "properties": {
+              "display_name": {
+                "description": "Staff-facing name.",
+                "type": "string"
+              },
+              "id": {
+                "$ref": "#/components/schemas/moderation.staff.candidates.Output/$defs/AccountId",
+                "description": "Opaque reference for the assignment or limits form."
+              }
+            },
+            "required": [
+              "id",
+              "display_name"
+            ],
+            "type": "object"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/moderation.staff.candidates.Output/$defs/StaffChoice"
+        },
+        "title": "Array_of_StaffChoice",
+        "type": "array"
       },
       "moderation.staff.list.Input": {
         "additionalProperties": false,
@@ -72508,6 +72730,43 @@
         ],
         "title": "Network",
         "type": "object"
+      },
+      "network.directory.Input": {
+        "additionalProperties": false,
+        "description": "No arguments for NetworkDirectory.",
+        "title": "NetworkDirectory",
+        "type": "object"
+      },
+      "network.directory.Output": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkName": {
+            "description": "A choice in the caller's network directory. Budgets require a scoped read.",
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/network.directory.Output/$defs/NetworkId",
+                "description": "Opaque ID for selecting this network."
+              },
+              "name": {
+                "description": "Name chosen by the operator.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/network.directory.Output/$defs/NetworkName"
+        },
+        "title": "Array_of_NetworkName",
+        "type": "array"
       },
       "network.guest.add.Input": {
         "additionalProperties": false,
@@ -85458,8 +85717,60 @@
         "type": "string"
       },
       "role.list.Input": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "RoleSelection": {
+            "additionalProperties": false,
+            "description": "Where and to whom a role would be given.",
+            "properties": {
+              "account_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/role.list.Input/$defs/AccountId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Omit for a new invitation."
+              },
+              "network": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/role.list.Input/$defs/NetworkId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Omit for a role across the installation."
+              }
+            },
+            "type": "object"
+          }
+        },
         "additionalProperties": false,
-        "description": "No arguments for ListRoles.",
+        "description": "Inspect roles or ask which ones you can give.",
+        "properties": {
+          "assignable": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/role.list.Input/$defs/RoleSelection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Omit to inspect every role. Otherwise each role shows the rights that\nit gives there."
+          }
+        },
         "title": "ListRoles",
         "type": "object"
       },
@@ -93839,6 +94150,43 @@
         ],
         "title": "SupportReceipt",
         "type": "object"
+      },
+      "support.responders.Input": {
+        "additionalProperties": false,
+        "description": "No arguments for SupportResponders.",
+        "title": "SupportResponders",
+        "type": "object"
+      },
+      "support.responders.Output": {
+        "$defs": {
+          "AccountId": {
+            "pattern": "^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "StaffChoice": {
+            "description": "A staff member eligible for the selected action in this network.",
+            "properties": {
+              "display_name": {
+                "description": "Staff-facing name.",
+                "type": "string"
+              },
+              "id": {
+                "$ref": "#/components/schemas/support.responders.Output/$defs/AccountId",
+                "description": "Opaque reference for the assignment or limits form."
+              }
+            },
+            "required": [
+              "id",
+              "display_name"
+            ],
+            "type": "object"
+          }
+        },
+        "items": {
+          "$ref": "#/components/schemas/support.responders.Output/$defs/StaffChoice"
+        },
+        "title": "Array_of_StaffChoice",
+        "type": "array"
       },
       "support.send.Input": {
         "$defs": {
@@ -112466,7 +112814,7 @@
     },
     "/v1/operations/kraken.consumer.list": {
       "post": {
-        "description": "Inspect the servers and proxies that follow an environment with the content release each one runs and its last rejection. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Inspect the servers and proxies that follow an environment with the content release each one runs and its last rejection. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.consumer.list",
         "parameters": [
           {
@@ -112552,7 +112900,7 @@
     },
     "/v1/operations/kraken.draft.add": {
       "post": {
-        "description": "Stage a new entry against a registered schema and return its ID. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Stage a new entry against a registered schema and return its ID. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.add",
         "parameters": [
           {
@@ -112685,7 +113033,7 @@
     },
     "/v1/operations/kraken.draft.create": {
       "post": {
-        "description": "Open an attributed draft with optional source, assumptions and questions. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Open an attributed draft with optional source, assumptions and questions. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.create",
         "parameters": [
           {
@@ -112818,7 +113166,7 @@
     },
     "/v1/operations/kraken.draft.diff": {
       "post": {
-        "description": "Page through changed keys, field paths and revision digests. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Page through changed keys, field paths and revision digests. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.diff",
         "parameters": [
           {
@@ -112904,7 +113252,7 @@
     },
     "/v1/operations/kraken.draft.discard": {
       "post": {
-        "description": "Close your draft and retain the audit history. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Close your draft and retain the audit history. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.discard",
         "parameters": [
           {
@@ -113037,7 +113385,7 @@
     },
     "/v1/operations/kraken.draft.entry": {
       "post": {
-        "description": "Inspect an entry and its dependencies in a proposed change. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Inspect an entry and its dependencies in a proposed change. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.entry",
         "parameters": [
           {
@@ -113123,7 +113471,7 @@
     },
     "/v1/operations/kraken.draft.get": {
       "post": {
-        "description": "Inspect attribution, assumptions, questions, target and review status. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Inspect attribution, assumptions, questions, target and review status. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.get",
         "parameters": [
           {
@@ -113209,7 +113557,7 @@
     },
     "/v1/operations/kraken.draft.list": {
       "post": {
-        "description": "List proposals, authors, changed entries and review states in one environment. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "List proposals, authors, changed entries and review states in one environment. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.list",
         "parameters": [
           {
@@ -113295,7 +113643,7 @@
     },
     "/v1/operations/kraken.draft.patch": {
       "post": {
-        "description": "Set or remove fields by JSON Pointer, or move an entry to a later schema version, and validate the resulting draft. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Set or remove fields by JSON Pointer, or move an entry to a later schema version, and validate the resulting draft. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.patch",
         "parameters": [
           {
@@ -113428,7 +113776,7 @@
     },
     "/v1/operations/kraken.draft.preview": {
       "post": {
-        "description": "Render a proposed presentation for one locale and sample bindings. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Render a proposed presentation for one locale and sample bindings. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.preview",
         "parameters": [
           {
@@ -113514,7 +113862,7 @@
     },
     "/v1/operations/kraken.draft.rename": {
       "post": {
-        "description": "Stage a key change while preserving the content ID. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Stage a key change while preserving the content ID. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.rename",
         "parameters": [
           {
@@ -113647,7 +113995,7 @@
     },
     "/v1/operations/kraken.draft.tombstone": {
       "post": {
-        "description": "Propose permanent retirement for confirmed publication. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Propose permanent retirement for confirmed publication. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.tombstone",
         "parameters": [
           {
@@ -113780,7 +114128,7 @@
     },
     "/v1/operations/kraken.draft.validate": {
       "post": {
-        "description": "Validate the draft graph, target and retained build outputs. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Validate the draft graph, target and retained build outputs. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.draft.validate",
         "parameters": [
           {
@@ -113866,7 +114214,7 @@
     },
     "/v1/operations/kraken.entry.get": {
       "post": {
-        "description": "Read a visible entry by ID and optional exact revision. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Read a visible entry by ID and optional exact revision. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.entry.get",
         "parameters": [
           {
@@ -113952,7 +114300,7 @@
     },
     "/v1/operations/kraken.entry.history": {
       "post": {
-        "description": "List an entry's revisions, newest first. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "List an entry's revisions, newest first. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.entry.history",
         "parameters": [
           {
@@ -114038,7 +114386,7 @@
     },
     "/v1/operations/kraken.entry.restore": {
       "post": {
-        "description": "Stage a prior payload as a forward revision in your draft. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Stage a prior payload as a forward revision in your draft. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.entry.restore",
         "parameters": [
           {
@@ -114171,7 +114519,7 @@
     },
     "/v1/operations/kraken.entry.search": {
       "post": {
-        "description": "Search visible entries by type, key, text and referenced ID. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Search visible entries by type, key, text and referenced ID. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.entry.search",
         "parameters": [
           {
@@ -114254,7 +114602,7 @@
     },
     "/v1/operations/kraken.environment.configure": {
       "post": {
-        "description": "Set how many approvals an environment needs before publication and whether authors may approve their own changes. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Set how many approvals an environment needs before publication and whether authors may approve their own changes. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.environment.configure",
         "parameters": [
           {
@@ -114387,7 +114735,7 @@
     },
     "/v1/operations/kraken.environment.get": {
       "post": {
-        "description": "Inspect a deployment head, runtime profile and review policy. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Inspect a deployment head, runtime profile and review policy. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.environment.get",
         "parameters": [
           {
@@ -114473,7 +114821,7 @@
     },
     "/v1/operations/kraken.environment.list": {
       "post": {
-        "description": "List the environments of a network with their review policies and current content releases. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "List the environments of a network with their review policies and current content releases. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.environment.list",
         "parameters": [
           {
@@ -114556,7 +114904,7 @@
     },
     "/v1/operations/kraken.history.audit": {
       "post": {
-        "description": "Read redacted Kraken mutation evidence in reverse commit order. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Read redacted Kraken mutation evidence in reverse commit order. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.history.audit",
         "parameters": [
           {
@@ -114944,7 +115292,7 @@
     },
     "/v1/operations/kraken.release.diff": {
       "post": {
-        "description": "Compare a retained content release with another one or a draft, with bounded semantic detail. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Compare a retained content release with another one or a draft, with bounded semantic detail. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.diff",
         "parameters": [
           {
@@ -115030,7 +115378,7 @@
     },
     "/v1/operations/kraken.release.diff_summary": {
       "post": {
-        "description": "Count changes to fields, schemas, dependencies, assets and activation requirements. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Count changes to fields, schemas, dependencies, assets and activation requirements. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.diff_summary",
         "parameters": [
           {
@@ -115116,7 +115464,7 @@
     },
     "/v1/operations/kraken.release.get": {
       "post": {
-        "description": "Read the authorized manifest of an immutable content release. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Read the authorized manifest of an immutable content release. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.get",
         "parameters": [
           {
@@ -115202,7 +115550,7 @@
     },
     "/v1/operations/kraken.release.history": {
       "post": {
-        "description": "List retained content releases of one environment, newest first. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "List retained content releases of one environment, newest first. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.history",
         "parameters": [
           {
@@ -115288,7 +115636,7 @@
     },
     "/v1/operations/kraken.release.promote": {
       "post": {
-        "description": "Submit a locked transfer for destination review as staff with confirmation for production. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Submit a locked transfer for destination review as staff with confirmation for production. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.promote",
         "parameters": [
           {
@@ -115421,7 +115769,7 @@
     },
     "/v1/operations/kraken.release.publish": {
       "post": {
-        "description": "Publish the approved candidate as a new content release as staff, with human confirmation for production or retirement. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Publish the approved candidate as a new content release as staff, with human confirmation for production or retirement. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.publish",
         "parameters": [
           {
@@ -115554,7 +115902,7 @@
     },
     "/v1/operations/kraken.release.restore": {
       "post": {
-        "description": "Submit retained pins for review as a new generation of the original environment. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Submit retained pins for review as a new generation of the original environment. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.release.restore",
         "parameters": [
           {
@@ -115687,7 +116035,7 @@
     },
     "/v1/operations/kraken.retention.apply": {
       "post": {
-        "description": "Reclaim the inspected history after rechecking all pins and consumer assignments. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Reclaim the inspected history after rechecking all pins and consumer assignments. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.retention.apply",
         "parameters": [
           {
@@ -115820,7 +116168,7 @@
     },
     "/v1/operations/kraken.retention.plan": {
       "post": {
-        "description": "Inspect exact removals under a network retention policy. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Inspect exact removals under a network retention policy. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.retention.plan",
         "parameters": [
           {
@@ -115906,7 +116254,7 @@
     },
     "/v1/operations/kraken.review.approve": {
       "post": {
-        "description": "Record a staff vote on an exact submission. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Record a staff vote on an exact submission. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.review.approve",
         "parameters": [
           {
@@ -116039,7 +116387,7 @@
     },
     "/v1/operations/kraken.review.comment": {
       "post": {
-        "description": "Append discussion on the current candidate without voting. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Append discussion on the current candidate without voting. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.review.comment",
         "parameters": [
           {
@@ -116172,7 +116520,7 @@
     },
     "/v1/operations/kraken.review.list": {
       "post": {
-        "description": "Read comments and decisions across review rounds. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Read comments and decisions across review rounds. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.review.list",
         "parameters": [
           {
@@ -116258,7 +116606,7 @@
     },
     "/v1/operations/kraken.review.request": {
       "post": {
-        "description": "Freeze the exact draft, dependencies and environment for review. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Freeze the exact draft, dependencies and environment for review. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.review.request",
         "parameters": [
           {
@@ -116391,7 +116739,7 @@
     },
     "/v1/operations/kraken.review.request_changes": {
       "post": {
-        "description": "Block the submitted candidate and explain the required changes. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Block the submitted candidate and explain the required changes. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.review.request_changes",
         "parameters": [
           {
@@ -116524,7 +116872,7 @@
     },
     "/v1/operations/kraken.rollout.finish": {
       "post": {
-        "description": "Cancel an unpublished gate, withdraw a published release before its start time, or widen delivery of a successful or recovered release. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Cancel an unpublished gate, withdraw a published release before its start time, or widen delivery of a successful or recovered release. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.rollout.finish",
         "parameters": [
           {
@@ -116657,7 +117005,7 @@
     },
     "/v1/operations/kraken.rollout.get": {
       "post": {
-        "description": "Inspect a guarded rollout, its rejections and recovery, and when and why it ends by itself. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Inspect a guarded rollout, its rejections and recovery, and when and why it ends by itself. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.rollout.get",
         "parameters": [
           {
@@ -116743,7 +117091,7 @@
     },
     "/v1/operations/kraken.rollout.schedule": {
       "post": {
-        "description": "Gate an approved candidate and authorize automatic recovery to its verified parent. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Gate an approved candidate and authorize automatic recovery to its verified parent. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.rollout.schedule",
         "parameters": [
           {
@@ -116876,7 +117224,7 @@
     },
     "/v1/operations/kraken.schema.check": {
       "post": {
-        "description": "Check a proposed definition against existing entries without registering it. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Check a proposed definition against existing entries without registering it. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.check",
         "parameters": [
           {
@@ -116962,7 +117310,7 @@
     },
     "/v1/operations/kraken.schema.describe": {
       "post": {
-        "description": "Describe editor fields, bindings, migrations and typed references. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Describe editor fields, bindings, migrations and typed references. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.describe",
         "parameters": [
           {
@@ -117045,7 +117393,7 @@
     },
     "/v1/operations/kraken.schema.get": {
       "post": {
-        "description": "Read an exact validation schema and editor metadata. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Read an exact validation schema and editor metadata. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.get",
         "parameters": [
           {
@@ -117131,7 +117479,7 @@
     },
     "/v1/operations/kraken.schema.install_builtins": {
       "post": {
-        "description": "Install every missing built-in content type as staff. Installed types stay in place, and the answer names those that differ from this build. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Install every missing built-in content type as staff. Installed types stay in place, and the answer names those that differ from this build. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.install_builtins",
         "parameters": [
           {
@@ -117261,7 +117609,7 @@
     },
     "/v1/operations/kraken.schema.install_gameplay": {
       "post": {
-        "description": "Install only the game, map, kit, reward and network settings types as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Install only the game, map, kit, reward and network settings types as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.install_gameplay",
         "parameters": [
           {
@@ -117391,7 +117739,7 @@
     },
     "/v1/operations/kraken.schema.install_interactions": {
       "post": {
-        "description": "Install only the menu, NPC and hologram types with the default action catalog as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Install only the menu, NPC and hologram types with the default action catalog as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.install_interactions",
         "parameters": [
           {
@@ -117521,7 +117869,7 @@
     },
     "/v1/operations/kraken.schema.install_packs": {
       "post": {
-        "description": "Install only the item, block, font, HUD, rig, mob, sound, scene and furniture types as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Install only the item, block, font, HUD, rig, mob, sound, scene and furniture types as staff. kraken.schema.install_builtins includes them. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.install_packs",
         "parameters": [
           {
@@ -117651,7 +117999,7 @@
     },
     "/v1/operations/kraken.schema.list": {
       "post": {
-        "description": "List schema IDs and versions in this network. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "List schema IDs and versions in this network. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.list",
         "parameters": [
           {
@@ -117734,7 +118082,7 @@
     },
     "/v1/operations/kraken.schema.register": {
       "post": {
-        "description": "Register an immutable custom schema version as staff after checking all live entries. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.list>\"}, or --scope with the same JSON on the command line.",
+        "description": "Register an immutable custom schema version as staff after checking all live entries. Works on one network and needs its scope: X-Atoll-Scope header {\"network\":\"<ID from network.directory>\"}, or --scope with the same JSON on the command line.",
         "operationId": "kraken.schema.register",
         "parameters": [
           {
@@ -124494,6 +124842,89 @@
         "x-version": 1
       }
     },
+    "/v1/operations/moderation.staff.candidates": {
+      "post": {
+        "description": "List other staff who can issue sanctions in this network, to set their limits",
+        "operationId": "moderation.staff.candidates",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/moderation.staff.candidates.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/moderation.staff.candidates.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List other staff who can issue sanctions in this network, to set their limits",
+        "x-capability": "moderation.staff",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/moderation.staff.list": {
       "post": {
         "description": "Explicit entries with rank, maximum duration, scopes, kinds and bound characters, plus the limits that apply without an entry: role_default for accounts with moderation.sanction, manager for accounts with moderation.staff.",
@@ -125272,6 +125703,89 @@
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/network.directory": {
+      "post": {
+        "description": "List only the IDs and names of networks this credential can read",
+        "operationId": "network.directory",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/network.directory.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/network.directory.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List only the IDs and names of networks this credential can read",
+        "x-capability": "network.discover",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },
@@ -135979,6 +136493,89 @@
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/support.responders": {
+      "post": {
+        "description": "List staff who can answer conversations in this network",
+        "operationId": "support.responders",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/support.responders.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/support.responders.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List staff who can answer conversations in this network",
+        "x-capability": "support.assign",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },

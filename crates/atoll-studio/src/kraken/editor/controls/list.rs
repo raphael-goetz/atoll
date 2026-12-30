@@ -17,6 +17,20 @@ pub(in crate::kraken::editor) fn moved(rows: &[Value], from: usize, to: usize) -
     rows
 }
 
+/// Where the selection lands when one row is taken out and optionally
+/// put back. Equal rows can still represent different moments or sounds.
+fn after_move(selected: usize, from: usize, to: Option<usize>) -> Option<usize> {
+    if selected == from {
+        return to;
+    }
+    let remaining = selected - usize::from(from < selected);
+    Some(remaining + usize::from(to.is_some_and(|to| to <= remaining)))
+}
+
+/// Keep an editor outside the list on the same row. Only removing the
+/// selected row sends `None`.
+pub(in crate::kraken::editor) type Follow = (usize, Callback<Option<usize>>);
+
 /// `path` leads to a list. `row` draws one thing, `names` say what they are.
 #[component]
 pub(in crate::kraken::editor) fn Rows(
@@ -34,6 +48,7 @@ pub(in crate::kraken::editor) fn Rows(
     #[props(default)] fresh: Value,
     /// Removes a thing when more has to go than its row.
     on_remove: Option<Callback<usize>>,
+    follow: Option<Follow>,
 ) -> Element {
     let mut body = form.body;
     let mut lifted = use_signal(|| None::<usize>);
@@ -48,7 +63,14 @@ pub(in crate::kraken::editor) fn Rows(
     };
     let shift = {
         let rows = rows.clone();
-        use_callback(move |(from, to): (usize, usize)| change.call(moved(&rows, from, to)))
+        use_callback(move |(from, to): (usize, usize)| {
+            if from < rows.len() && to < rows.len() {
+                if let Some((selected, choose)) = follow {
+                    choose.call(after_move(selected, from, Some(to)));
+                }
+                change.call(moved(&rows, from, to));
+            }
+        })
     };
     rsx! {
         div { id:"{id}", class:"k-stack ce-rows",
@@ -82,7 +104,15 @@ pub(in crate::kraken::editor) fn Rows(
                                 variant:ButtonVariant::Quiet, size:ControlSize::Small,
                                 on_press:{
                                     let mut rows = rows.clone();
-                                    move |_| if let Some(remove) = on_remove { remove.call(index); } else if index < rows.len() { rows.remove(index); change.call(rows.clone()); }
+                                    move |_| if let Some(remove) = on_remove {
+                                        remove.call(index);
+                                    } else if index < rows.len() {
+                                        if let Some((selected, choose)) = follow {
+                                            choose.call(after_move(selected, index, None));
+                                        }
+                                        rows.remove(index);
+                                        change.call(rows.clone());
+                                    }
                                 } }
                         }
                     }
@@ -103,6 +133,23 @@ pub(in crate::kraken::editor) fn Rows(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_selection_follows_the_row_even_when_another_moves_across_it() {
+        let rows = [json!("bell"), json!("thunder"), json!("chime")];
+        for (selected, row) in rows.iter().enumerate() {
+            for from in 0..rows.len() {
+                for to in 0..rows.len() {
+                    let at = after_move(selected, from, Some(to)).unwrap();
+                    assert_eq!(&moved(&rows, from, to)[at], row);
+                }
+                let mut left = rows.to_vec();
+                left.remove(from);
+                let current = after_move(selected, from, None).map(|at| &left[at]);
+                assert_eq!(current, (from != selected).then_some(row));
+            }
+        }
+    }
 
     #[test]
     fn a_moved_thing_lands_where_it_was_dropped() {

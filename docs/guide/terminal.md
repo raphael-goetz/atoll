@@ -12,8 +12,9 @@ with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
 
 ## Sign in and run an operation
 
-1. Open a second terminal and sign in. The default name is `owner`. For
-   another account, add `--handle` followed by your sign-in name.
+1. Open a second terminal and sign in. Type your sign-in name or press
+   Enter for `owner`. Pass `--handle` and your name to skip this question.
+   When you pipe a password, the name defaults to `owner`.
 
    ```sh
    atoll auth login
@@ -22,11 +23,10 @@ with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
 2. Check the server in the prompt before entering your password. Nothing
    appears while you type. If Studio gave you a temporary password, choose
    your own in Studio first.
-3. List your networks and copy the ID starting with `net_`. If your role
-   covers only one network, ask whoever invited you for its ID.
+3. Find your network by name and copy its ID starting with `net_`.
 
    ```sh
-   atoll ops call network.list
+   atoll ops call network.directory
    ```
 
 4. Replace `<id>` with that ID, keeping the quotes. This selects the network
@@ -40,6 +40,14 @@ with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
 port and the exact hostnames of games and other routes under `hosts`.
 If Atoll has no known proxy, the address can be missing. Only people with
 `network.write` see private addresses and the commands for friends.
+
+When a command takes a `network_id` at the top level of its input,
+`atoll ops call` uses that network as its scope. An explicit `--scope`
+always wins. For example, to list the servers in your network, run
+
+```sh
+atoll ops call group.list --input '{"network_id":"<id>"}'
+```
 
 ## Find other commands
 

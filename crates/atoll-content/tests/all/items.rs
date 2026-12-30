@@ -190,9 +190,11 @@ fn effective_stack_limit_comes_from_the_material_or_damage_rule() {
     ] {
         let mut set = fixture();
         let item = token(&mut set);
+        assert_eq!(item.stack_limit(), 8);
         item.components.max_stack_size = None;
         item.components.durability = durability;
         item.material = format!("minecraft:{base}").parse().unwrap();
+        assert_eq!(item.stack_limit(), limit);
         let items = compile(&set);
         let stack = items.stack(id(2), limit, "en").unwrap();
         assert_eq!(stack.patch.max_stack_size, Some(limit));

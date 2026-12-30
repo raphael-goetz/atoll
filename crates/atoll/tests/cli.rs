@@ -841,8 +841,21 @@ async fn authenticated_stdio_and_hosted_profiles_keep_stdout_protocol_only() {
 mod clients;
 #[path = "cli/erasure.rs"]
 mod erasure;
+#[path = "cli/networks.rs"]
+mod networks;
 #[path = "cli/uploads.rs"]
 mod uploads;
+
+async fn change(client: &atoll_client::Client, name: &str, input: Value) -> Value {
+    let plan = client.plan(name, &input).await.unwrap();
+    client
+        .clone()
+        .confirm(&plan.digest)
+        .apply::<Value>(name, &input, plan.plan_id, None)
+        .await
+        .unwrap()
+        .output
+}
 
 #[test]
 fn node_run_requires_a_private_identity_without_accepting_tokens_in_argv() {

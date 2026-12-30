@@ -46,7 +46,7 @@ From source, run commands in the `atoll` folder. Replace the first `atoll`
 with `cargo run --locked -p atoll --`.
 
 [Sign in](terminal.md#sign-in-and-run-an-operation). Replace `<network>`
-with the ID from `atoll ops call network.list`. For `<group>`, use **Server ID**
+with the ID from `atoll ops call network.directory`. For `<group>`, use **Server ID**
 under **Technical details** on the server page. If hidden, turn on
 **Account** → **Show technical details**.
 

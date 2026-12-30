@@ -15,6 +15,7 @@ pub(crate) const TABLES: &[&str] = &[
     HANDLES.name,
     PASSWORDS.name,
     DIRECTORY.name,
+    super::recipients::TABLE,
     OWNER.name,
     CREDENTIAL_TABLE,
     BY_HASH_TABLE,
@@ -67,6 +68,7 @@ pub(crate) fn erase(tx: &mut WriteTx, id: AccountId, replay: bool) -> Result<(),
     crate::players::privacy::erase_account_challenges(tx, id)?;
     tx.delete(PASSWORDS, &id, None)?;
     if let Some(row) = tx.get(ACCOUNTS, &id)? {
+        super::recipients::forget(tx, &row.value)?;
         let handle = row.value.handle;
         if tx
             .get(HANDLES, &handle)?

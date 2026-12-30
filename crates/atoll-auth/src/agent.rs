@@ -32,7 +32,14 @@ pub(super) fn delegable(grant: &str) -> bool {
         || roles::private_target(grant)
         || matches!(
             grant,
-            MAPS_AUDIT | "cms.audit" | "ops.production" | "plans.approve" | "discord.manage"
+            // Directory access follows the live network.read ceiling of a
+            // personal API token. It cannot be delegated on its own.
+            MAPS_AUDIT
+                | "cms.audit"
+                | "ops.production"
+                | "plans.approve"
+                | "discord.manage"
+                | "network.discover"
         ))
 }
 
