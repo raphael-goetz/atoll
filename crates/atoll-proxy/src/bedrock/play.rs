@@ -76,6 +76,23 @@ async fn encode(packet: &[u8]) -> Result<Vec<u8>, ProxyError> {
     .map_err(refusal)
 }
 
+// Client acknowledgements keep their full configuration deadline. Once a
+// move is acknowledged, reserve half the remaining time for recovery. Use an
+// absolute deadline so unrelated traffic cannot keep a stalled world alive.
+async fn destination_progress<T>(
+    deadline: Option<Instant>,
+    operation: impl Future<Output = Result<T, ProxyError>>,
+) -> Result<T, ProxyError> {
+    let Some(until) = deadline else {
+        return operation.await;
+    };
+    tokio::select! {
+        biased;
+        () = tokio::time::sleep_until(until) => Err(ProxyError::Backend),
+        result = operation => result,
+    }
+}
+
 /// A reservation is still provisional here. Do not disturb the old world
 /// until the new server has authenticated and supplied a matching StartGame.
 pub(crate) struct Game {
@@ -386,7 +403,12 @@ impl Client {
         Ok(())
     }
 
-    pub(crate) async fn configure(&mut self, backend: Option<&mut Peer>) -> Result<(), ProxyError> {
+    pub(crate) async fn configure(
+        &mut self,
+        backend: Option<&mut Peer>,
+        limit: Duration,
+    ) -> Result<(), ProxyError> {
+        let end = Instant::now() + limit;
         self.resumed = self.playing();
         let entity = self.passport.entity as u64;
         let game = match backend {
@@ -400,16 +422,19 @@ impl Client {
                 .map_err(|_| ProxyError::Backend)?;
         }
         let spawn = game.spawn.ok_or(ProxyError::Backend)?;
+        let mut progress = None;
         if self.resumed {
             self.switch(spawn).await?;
-            game.send(&world::request_radius(self.radius)?).await?;
+            let now = Instant::now();
+            progress = Some(now + end.saturating_duration_since(now) / 2);
+            destination_progress(progress, game.send(&world::request_radius(self.radius)?)).await?;
         }
         // Only initialization may cross before the common arrival proof and
         // seat commit. The client's dimension ACK is its load signal on moves.
         let mut spawned = false;
         loop {
             tokio::select! {
-                packet = game.receive() => {
+                packet = destination_progress(progress, game.receive()) => {
                     let packet = packet?;
                     self.deliver(&packet).await?;
                     if !self.resumed && self.playing() && self.passport.tables.get().is_none() {
@@ -418,7 +443,7 @@ impl Client {
                     }
                     if world::spawned(&packet) {
                         if self.resumed {
-                            return game.send(&world::initialize(entity)?).await;
+                            return destination_progress(progress, game.send(&world::initialize(entity)?)).await;
                         }
                         spawned = true;
                         self.attempt().mark("spawn", "Minecraft did not confirm it had loaded the world.");
@@ -434,7 +459,7 @@ impl Client {
                         if !spawned {
                             self.attempt().mark("radius", "The game server did not finish loading the spawn.");
                         }
-                        game.send(&packet).await?;
+                        destination_progress(progress, game.send(&packet)).await?;
                     }
                 }
             }
@@ -508,10 +533,37 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn silent_destination_after_dimension_ack_requests_fallback() -> anyhow::Result<()> {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let mut game = prepare_destination(Some(0), 1, TABLES, Some(send)).await??;
+        let mut backend = receive.await?;
+        game.opening.clear();
+        game.send(&world::request_radius(8)?).await?;
+        assert_eq!(world::radius(&backend.receive().await?), Some(8));
+        let end = Instant::now() + Duration::from_millis(10);
+        let result = timeout(
+            Duration::from_secs(2),
+            destination_progress(Some(end), game.receive()),
+        )
+        .await?;
+        assert!(matches!(result, Err(ProxyError::Backend)));
+        Ok(())
+    }
+
     async fn destination(
         offset: Option<u64>,
         dimension: i32,
         tables: Tables,
+    ) -> io::Result<io::Result<Game>> {
+        prepare_destination(offset, dimension, tables, None).await
+    }
+
+    async fn prepare_destination(
+        offset: Option<u64>,
+        dimension: i32,
+        tables: Tables,
+        keep: Option<tokio::sync::oneshot::Sender<Link<TcpStream>>>,
     ) -> io::Result<io::Result<Game>> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let socket = TcpStream::connect(listener.local_addr()?).await?;
@@ -566,6 +618,9 @@ mod tests {
                         break;
                     }
                 }
+            }
+            if let Some(send) = keep {
+                let _ = send.send(link);
             }
             io::Result::Ok(())
         };
