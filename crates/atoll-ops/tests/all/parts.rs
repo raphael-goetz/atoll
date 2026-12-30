@@ -1102,11 +1102,15 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
             json!({"environment":"dev","name":"Check upgrade"}),
         )
         .await?;
-    let draft = cms.save_draft(
-        serde_json::from_value(pending["draft_id"].clone())?,
-        0,
-        &[DraftEdit::Pin(quest.reference())],
-    )?;
+    // The operation opened a managed draft. Keep its ownership and audit
+    // intact while staging the old quest for the migration check.
+    n.change(
+        "kraken.draft.patch",
+        json!({"draft_id":pending["draft_id"],"expected":0,"id":quest.id,
+            "edits":[{"path":"","value":quest.payload}]}),
+    )
+    .await?;
+    let draft = cms.draft(serde_json::from_value(pending["draft_id"].clone())?)?;
     let error = cms.submit_draft(draft.id, draft.edit_version).unwrap_err();
     assert_eq!(error.details["migration"], "trail.add_region");
     // This unsuccessful submission still owns a pin until its author closes it.
