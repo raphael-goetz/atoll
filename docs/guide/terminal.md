@@ -102,6 +102,14 @@ The choice follows those IDs through updates. If the new version no longer
 fits, choose another inner recipe or use `--reset` in place of `--with <inner>`
 before updating.
 
+If **Settings → Parts** says a part could not finish a delivery, inspect
+its rights and check the version you installed. After correcting the
+problem, try the interaction again. Atoll retries failed rounds, release
+changes and part events on startup or when the installed set changes.
+Each part can hold 64 failed events. When that list fills, delivery to
+that part stops at the next failure until it can resume. Alarms retry
+automatically. A saved receipt prevents a second payout.
+
 ## See what runs
 
 On the computer running Atoll, use
