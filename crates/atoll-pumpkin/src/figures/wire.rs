@@ -27,17 +27,7 @@ use uuid::Uuid;
 use super::{Body, Dialogue, DialogueToken, FigureError, FigureSpec, Open, PREFIX, Session, Shown};
 use crate::actors::{Entries, encode};
 
-pub(super) fn connected(player: &Player) -> bool {
-    if let Some(client) = player.client.bedrock() {
-        return !client.is_closed()
-            && client
-                .ever_loaded
-                .load(std::sync::atomic::Ordering::Relaxed);
-    }
-    crate::scenes::connected(player)
-}
-
-pub(super) fn send(player: &Player, packets: impl IntoIterator<Item = Bytes>) {
+pub(crate) fn send(player: &Player, packets: impl IntoIterator<Item = Bytes>) {
     if let Some(client) = player.client.bedrock() {
         for packet in packets {
             if !client.try_enqueue_packet_data(packet) {

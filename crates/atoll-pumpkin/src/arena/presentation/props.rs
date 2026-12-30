@@ -18,8 +18,13 @@ use pumpkin_data::{item::Item, item_stack::ItemStack};
 use pumpkin_util::math::position::BlockPos;
 use uuid::Uuid;
 
-use super::{Delivery, Services, connected};
-use crate::{actors, figures::send, items::Installed};
+use super::{Delivery, Services};
+use crate::{
+    actors::{self, bedrock},
+    arrival::connected,
+    figures::send_display as send,
+    items::Installed,
+};
 
 // Bots identify slots without receiving guest handles or a separate channel.
 // The remaining random bytes distinguish every incarnation of a slot.
@@ -194,6 +199,15 @@ struct Pair {
     packed: Option<bool>,
 }
 
+fn withdraw(player: &Player, entity: i32) {
+    let packet = if player.client.bedrock().is_some() {
+        bedrock::remove(entity)
+    } else {
+        actors::remove(&[entity])
+    };
+    send(player, packet);
+}
+
 struct Display {
     entity: i32,
     uuid: Uuid,
@@ -298,7 +312,7 @@ impl Display {
             if eligible(world, &player) {
                 return true;
             }
-            send(&player, actors::remove(&[entity]));
+            withdraw(&player, entity);
             false
         });
         if let Some((id, entity)) = self.viewer {
@@ -334,11 +348,25 @@ impl Display {
         if existing.is_some_and(|pair| pair.packed == Some(packed)) {
             return;
         }
-        let cost = if existing.is_some() { 1 } else { 2 };
-        if !packets.reserve(cost) {
+        if let Some(client) = player.client.bedrock() {
+            let Some(stack) = self.appearance.stack_for(packed) else {
+                return;
+            };
+            let Some(batch) =
+                bedrock::prop(client, self.entity, &self.body, &stack, existing.is_some())
+            else {
+                return;
+            };
+            if !packets.reserve(batch.len()) {
+                return;
+            }
+            if existing.is_none() {
+                self.unpair(id);
+            }
+            send(player, batch);
+        } else if !packets.reserve(if existing.is_some() { 1 } else { 2 }) {
             return;
-        }
-        if existing.is_some() {
+        } else if existing.is_some() {
             let Some(metadata) = self.appearance.refresh_packet(self.entity, packed) else {
                 return;
             };
@@ -405,8 +433,18 @@ impl Display {
         self.body.yaw = yaw;
         self.body.pitch = pitch;
         self.appearance.initial = Default::default();
+        let native = OnceCell::new();
         for player in viewers {
-            send(&player, [packet.clone()]);
+            if player.client.bedrock().is_some() {
+                send(
+                    &player,
+                    native
+                        .get_or_init(|| bedrock::glide(self.entity, &self.body))
+                        .clone(),
+                );
+            } else {
+                send(&player, [packet.clone()]);
+            }
         }
         true
     }
@@ -417,19 +455,23 @@ impl Display {
             .remove(&id)
             .and_then(|pair| pair.player.upgrade())
         {
-            send(&player, actors::remove(&[self.entity]));
+            withdraw(&player, self.entity);
         }
     }
 }
 
 impl Drop for Display {
     fn drop(&mut self) {
-        let Some(packet) = actors::remove(&[self.entity]) else {
-            return;
-        };
+        let java = OnceCell::new();
+        let native = OnceCell::new();
         for pair in self.paired.values() {
             if let Some(player) = pair.player.upgrade() {
-                send(&player, [packet.clone()]);
+                let packet = if player.client.bedrock().is_some() {
+                    native.get_or_init(|| bedrock::remove(self.entity))
+                } else {
+                    java.get_or_init(|| actors::remove(&[self.entity]))
+                };
+                send(&player, packet.clone());
             }
         }
     }

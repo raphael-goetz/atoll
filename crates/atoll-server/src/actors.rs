@@ -114,6 +114,7 @@ pub(crate) fn resolve(
     let rig = content.mobs.rigs.get(&id).context("missing actor rig")?;
     let graph = Rig::new(rig.graph.clone()).context("invalid actor display graph")?;
     let mut spec = ActorSpec::new(Arc::new(graph), rig.motion.clips.clone(), position);
+    spec.model = Some((id, 0.));
     spec.release = Some(release);
     Ok(spec)
 }

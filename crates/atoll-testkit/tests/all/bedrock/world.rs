@@ -112,7 +112,7 @@ impl Pair {
         Ok(())
     }
 
-    async fn block(&mut self, pos: [i32; 3], name: &str) -> Result<()> {
+    pub(super) async fn block(&mut self, pos: [i32; 3], name: &str) -> Result<()> {
         self.java
             .wait_for(
                 |event| {

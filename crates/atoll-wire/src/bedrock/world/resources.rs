@@ -1,5 +1,6 @@
 //! Negotiated definitions shared by the edge waiting room and managed worlds.
 //! Only the authenticated private connection can supply this document.
+use atoll_types::ContentId;
 use pumpkin_nbt::{Nbt, compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::{
     bedrock::client::{BlockProperty, ItemData},
@@ -94,7 +95,7 @@ struct Index {
     entries: BTreeMap<String, Entry>,
     items: BTreeMap<String, Value>,
     blocks: BTreeMap<String, Block>,
-    entities: BTreeMap<String, Actor>,
+    entities: BTreeMap<ContentId, Actor>,
 }
 #[derive(Deserialize)]
 struct Entry {
@@ -107,10 +108,15 @@ struct Block {
     components: Value,
     permutations: Vec<Value>,
 }
+/// Client entity and clips registered by this connection's pack.
 #[derive(Deserialize)]
-struct Actor {
-    identifier: String,
+pub struct Actor {
+    /// Full identifier from the client entity description.
+    pub identifier: String,
     runtime_id: u32,
+    /// Authored name to animation resource.
+    #[serde(default)]
+    pub animations: BTreeMap<String, String>,
 }
 
 /// Parsed once per network index. No ZIP or player data is retained.
@@ -121,6 +127,7 @@ pub struct Registry {
     properties: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     placement: BTreeMap<String, u32>,
     actors: Option<Vec<u8>>,
+    entities: BTreeMap<ContentId, Actor>,
 }
 
 impl Registry {
@@ -180,6 +187,7 @@ impl Registry {
             let mut packet = vec![119];
             packet.extend(nbt(&json!({"idlist":actors}))?);
             result.actors = Some(packet);
+            result.entities = index.entities;
         }
         Ok(result)
     }
@@ -202,6 +210,11 @@ impl Registry {
     /// Complete AvailableActorIdentifiers packet, if the release adds actors.
     pub fn actors(&self) -> Option<&[u8]> {
         self.actors.as_deref()
+    }
+
+    /// Resolve a released rig, furniture kind or creature by permanent ID.
+    pub fn actor(&self, id: ContentId) -> Option<&Actor> {
+        self.entities.get(&id)
     }
     /// Resolve an authoritative content identity, never an item supplied by a client.
     pub fn item(&self, id: &str) -> Option<i16> {

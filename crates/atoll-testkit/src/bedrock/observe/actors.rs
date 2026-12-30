@@ -24,6 +24,10 @@ pub struct Entity {
     pub position: [f64; 3],
     /// Head facing, in degrees.
     pub head_yaw: f32,
+    /// Width and height of the advertised interaction box, in blocks.
+    pub size: [f32; 2],
+    /// The body is hidden. Worn gear may still be visible.
+    pub invisible: bool,
     /// The skin in the list when this player spawned.
     pub skin: Option<SkinShape>,
     /// Latest motion in blocks per tick.
@@ -48,12 +52,18 @@ impl State {
                 let velocity = input.vec3()?;
                 let [_, _, head_yaw] = input.vec3()?;
                 let item = Item::read(input)?;
+                input.signed()?; // game type
+                let mut size = [0.; 2];
+                let mut invisible = false;
+                metadata(input, &mut size, &mut invisible)?;
                 self.entities.insert(
                     id,
                     Entity {
                         unique_id: i64::from(id),
                         kind: "minecraft:player".into(),
                         head_yaw,
+                        size,
+                        invisible,
                         skin: self.skins.get(&uuid).copied(),
                         name,
                         position,
@@ -82,13 +92,17 @@ impl State {
                         input.take(12)?;
                     }
                 }
-                let name = metadata_name(input)?.unwrap_or_default();
+                let mut size = [0.; 2];
+                let mut invisible = false;
+                let name = metadata(input, &mut size, &mut invisible)?.unwrap_or_default();
                 self.entities.insert(
                     actor,
                     Entity {
                         unique_id,
                         kind,
                         head_yaw,
+                        size,
+                        invisible,
                         skin: None,
                         name,
                         position,
@@ -149,10 +163,10 @@ impl State {
             }
             39 => {
                 let id = runtime_id(input)?;
-                if let Some(entity) = self.entities.get_mut(&id)
-                    && let Some(name) = metadata_name(input)?
-                {
-                    entity.name = name;
+                if let Some(entity) = self.entities.get_mut(&id) {
+                    if let Some(name) = metadata(input, &mut entity.size, &mut entity.invisible)? {
+                        entity.name = name;
+                    }
                     Event::Entity(id)
                 } else {
                     return Ok(None);
@@ -194,6 +208,19 @@ impl State {
                     }
                 }
                 Event::Players
+            }
+            158 => {
+                let clip = input.string()?;
+                input.bytes()?; // next state
+                input.bytes()?; // stop expression
+                input.i32()?; // expression version
+                input.bytes()?; // controller
+                input.f32()?; // blend-out
+                let mut targets = Vec::new();
+                for _ in 0..input.var()? {
+                    targets.push(runtime_id(input)?);
+                }
+                Event::Animation { clip, targets }
             }
             161 => {
                 if input.byte()? != 0 {
@@ -307,7 +334,11 @@ impl State {
     }
 }
 
-fn metadata_name(input: &mut Reader<'_>) -> Result<Option<String>> {
+fn metadata(
+    input: &mut Reader<'_>,
+    size: &mut [f32; 2],
+    invisible: &mut bool,
+) -> Result<Option<String>> {
     let mut name = None;
     for _ in 0..input.var()? {
         let key = input.var()?;
@@ -325,6 +356,8 @@ fn metadata_name(input: &mut Reader<'_>) -> Result<Option<String>> {
             2 => {
                 input.signed()?;
             }
+            3 if key == 53 => size[0] = input.f32()?,
+            3 if key == 54 => size[1] = input.f32()?,
             3 => {
                 input.f32()?;
             }
@@ -336,6 +369,7 @@ fn metadata_name(input: &mut Reader<'_>) -> Result<Option<String>> {
             6 => {
                 block_pos(input)?;
             }
+            7 if key == 0 => *invisible = input.signed_long()? & (1 << 5) != 0,
             7 => {
                 input.signed_long()?;
             }
@@ -355,7 +389,9 @@ fn skin_shape(input: &mut Reader<'_>) -> Result<SkinShape> {
     let size = [input.u32()?, input.u32()?];
     let colored = input
         .bytes()?
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .any(|p| p[0] != p[1] || p[1] != p[2]);
     for _ in 0..input.var()? {
         input.take(8)?;

@@ -47,7 +47,9 @@ use uuid::Uuid;
 
 use crate::{
     EngineError, RunningEngine,
-    actors::{ActorError, ActorId, ActorSpec, Actors, HitboxEvent, Interaction, Subscription},
+    actors::{
+        ActorError, ActorId, ActorSpec, Actors, HitboxEvent, Interaction, Reaction, Subscription,
+    },
     items::ItemRuntime,
 };
 use body::Body;
@@ -119,6 +121,15 @@ pub struct MobKind {
 }
 
 impl MobKind {
+    fn caption(&self, health: f32) -> String {
+        let name = self.key.path().replace(['_', '/'], " ");
+        format!(
+            "{name}  {}/{} ♥",
+            health.ceil(),
+            self.definition.stats.max_health.ceil()
+        )
+    }
+
     /// Bind a definition. `bones` holds the UUID of each named bone.
     pub fn new(
         id: ContentId,
@@ -677,12 +688,14 @@ impl Inner {
         }
         let definition = &kind.definition;
         let mut spec = ActorSpec::new(Arc::clone(&kind.rig), kind.clips.clone(), row.position);
+        spec.model = Some((kind.id, 0.));
         spec.yaw = body::rig_yaw(row.yaw);
         spec.release = state.release;
         spec.hitboxes.clone_from(&kind.hitboxes);
-        let actor = self.actors.spawn(spec)?;
-        self.animate(kind, actor, false);
         let stats = &definition.stats;
+        let health = row.health.min(stats.max_health);
+        let actor = self.actors.spawn_creature(spec, kind.caption(health))?;
+        self.animate(kind, actor, false);
         state.mobs.insert(
             MobId(row.id),
             Live {
@@ -697,7 +710,7 @@ impl Inner {
                     &kind.key.path().replace(['_', '/'], " "),
                 ),
                 brain: Brain::default(),
-                health: Health::new(row.health.min(stats.max_health), stats.hurt_cooldown_ticks),
+                health: Health::new(health, stats.hurt_cooldown_ticks),
                 home: row.home,
                 natural: row.natural,
                 walking: false,
@@ -813,6 +826,11 @@ impl Inner {
             match live.health.hit(strength(&near.player) * factor, tick) {
                 Outcome::Absorbed => state.totals.absorbed += 1,
                 Outcome::Hurt => {
+                    self.actors.react(
+                        live.actor,
+                        Reaction::Hurt,
+                        Some(live.kind.caption(live.health.current())),
+                    );
                     state.totals.wounds += 1;
                     effects.push(Effect::Sound(Sound::EntityGenericHurt, position));
                 }
@@ -820,7 +838,8 @@ impl Inner {
                     state.totals.wounds += 1;
                     state.totals.deaths += 1;
                     if let Some(dead) = state.mobs.remove(&id) {
-                        self.actors.remove(dead.actor);
+                        self.actors
+                            .react(dead.actor, Reaction::Death, Some(dead.kind.caption(0.)));
                         effects.push(Effect::Sound(Sound::EntityGenericDeath, position));
                         if let Some(drops) = state.drops.get(&dead.kind.id) {
                             effects.push(Effect::Drops(
@@ -896,6 +915,7 @@ impl Inner {
                     .strike
                     .and_then(|id| players.iter().find(|p| p.player.gameprofile.id == id));
                 if let Some(target) = target {
+                    self.actors.react(live.actor, Reaction::Attack, None);
                     let damage = live.kind.definition.stats.attack_damage;
                     let attacker = live.body.attacker();
                     effects.push(Effect::Strike(Arc::clone(&target.player), damage, attacker));
