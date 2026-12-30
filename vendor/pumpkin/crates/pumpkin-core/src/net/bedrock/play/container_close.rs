@@ -42,7 +42,7 @@ impl BedrockClient {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .map(NetworkItemStackDescriptor::from)
+            .map(|stack| self.item_descriptor(stack))
             .collect();
         self.try_enqueue_client_packet(&CInventoryContent {
             container_id: VarUInt(0), // player inventory

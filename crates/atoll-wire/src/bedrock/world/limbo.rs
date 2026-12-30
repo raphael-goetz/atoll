@@ -68,34 +68,58 @@ pub fn limbo_spawn(entity: u64) -> Spawn {
 /// Initialize the waiting room when no other server has supplied a world yet.
 /// A returning player uses the dimension change path instead.
 pub fn limbo(entity: u64) -> io::Result<Vec<Vec<u8>>> {
-    static ITEMS: LazyLock<io::Result<Vec<u8>>> = LazyLock::new(|| {
-        encode(&CItemRegistry {
-            items: BedrockItem::ALL_BEDROCK_ITEMS
-                .iter()
-                .map(|item| ItemData {
-                    item_name: item.registry_key.into(),
-                    item_id: item.id,
-                    is_component_based: item.component_based,
-                    item_version: VarInt(match item.version {
-                        BedrockItemVersion::Legacy => 0,
-                        BedrockItemVersion::DataDriven => 1,
-                        BedrockItemVersion::None => 2,
-                    }),
-                    component_data: item.definition_components.into(),
-                })
-                .collect(),
-        })
-    });
-    let items = ITEMS.as_ref().map_err(|e| io::Error::from(e.kind()))?;
-    Ok(vec![
+    limbo_with(entity, None)
+}
+
+/// Open a waiting room with the same definitions as the selected server.
+pub fn limbo_with(
+    entity: u64,
+    registry: Option<&super::resources::Registry>,
+) -> io::Result<Vec<Vec<u8>>> {
+    fn item_packet(registry: Option<&super::resources::Registry>) -> io::Result<Vec<u8>> {
+        let mut items = BedrockItem::ALL_BEDROCK_ITEMS
+            .iter()
+            .map(|item| ItemData {
+                item_name: item.registry_key.into(),
+                item_id: item.id,
+                is_component_based: item.component_based,
+                item_version: VarInt(match item.version {
+                    BedrockItemVersion::Legacy => 0,
+                    BedrockItemVersion::DataDriven => 1,
+                    BedrockItemVersion::None => 2,
+                }),
+                component_data: item.definition_components.into(),
+            })
+            .collect();
+        if let Some(registry) = registry {
+            registry.items(&mut items);
+        }
+        encode(&CItemRegistry { items })
+    }
+    static ITEMS: LazyLock<io::Result<Vec<u8>>> = LazyLock::new(|| item_packet(None));
+    let mut start = start_game(limbo_spawn(entity))?;
+    let items = if let Some(registry) = registry {
+        registry.blocks(&mut start.block_properties);
+        item_packet(Some(registry))?
+    } else {
+        ITEMS
+            .as_ref()
+            .map_err(|e| io::Error::from(e.kind()))?
+            .clone()
+    };
+    let mut packets = vec![
         encode(&CJigsawStructureData)?,
         encode(&CVoxelShapes)?,
-        encode(&start_game(limbo_spawn(entity))?)?,
+        encode(&start)?,
         encode(&CCreakingPropertySchema)?,
         encode(&CBiomeDefinitionList)?,
-        items.clone(),
-        flight(entity)?,
-    ])
+        items,
+    ];
+    if let Some(actors) = registry.and_then(super::resources::Registry::actors) {
+        packets.push(actors.to_vec());
+    }
+    packets.push(flight(entity)?);
+    Ok(packets)
 }
 
 pub(super) fn flight(entity: u64) -> io::Result<Vec<u8>> {

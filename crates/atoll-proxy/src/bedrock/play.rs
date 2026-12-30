@@ -16,7 +16,11 @@ use tokio::{
 };
 
 use super::{Passport, dismiss, refusal};
-use crate::{ProxyError, transport::Peer};
+use crate::{
+    ProxyError,
+    packs::bedrock::{Companion, Decision},
+    transport::Peer,
+};
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -25,8 +29,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) struct Game {
     link: Link<TcpStream>,
     opening: VecDeque<Vec<u8>>,
-    // Absent only for a signed request to start a fresh world. Such a target
-    // still goes through the normal live admission and move guard checks.
+    // A first visit with a pack stops before spawn until the public reply.
+    pub(crate) pending: Option<Arc<Companion>>,
     spawn: Option<world::Spawn>,
     tables: Tables,
 }
@@ -37,6 +41,7 @@ impl Game {
         secret: &[u8],
         claim: &Claim,
         passport: &Passport,
+        resources: Option<Arc<Companion>>,
     ) -> io::Result<Self> {
         socket.set_nodelay(true)?;
         let identity = &passport.identity;
@@ -54,21 +59,40 @@ impl Game {
             entity: passport.entity,
             dimension: (dimension >= 0).then_some(dimension),
             tables: passport.tables.get().copied().unwrap_or(TABLES),
+            resources: resources.as_ref().map(|r| r.pin),
         };
         let mut link = Link::connect(socket, secret, &header).await?;
         let tables = link.receive_tables().await?;
-        if !header.compatible_with(tables) {
-            return Ok(Self {
-                link,
-                opening: VecDeque::new(),
-                spawn: None,
-                tables,
-            });
+        let mut game = Self {
+            link,
+            opening: VecDeque::new(),
+            spawn: None,
+            tables,
+            pending: None,
+        };
+        if header.compatible_with(tables)
+            && (dimension < 0
+                || resources
+                    .as_ref()
+                    .is_none_or(|r| r.reusable(passport.resources.get())))
+        {
+            game.pending = resources;
+            if dimension >= 0 || game.pending.is_none() {
+                game.open(passport).await?;
+            }
         }
-        let mut opening = VecDeque::new();
+        Ok(game)
+    }
+
+    async fn open(&mut self, passport: &Passport) -> io::Result<()> {
+        if let Some(pack) = self.pending.take() {
+            pack.supply(&mut self.link, passport.resources.get())
+                .await?;
+        }
+        let opening = &mut self.opening;
         let mut bytes = 0;
         loop {
-            let packet = link.receive().await?;
+            let packet = self.link.receive().await?;
             bytes += packet.len();
             if opening.len() >= 64 || bytes > 8 << 20 || world::disconnected(&packet) {
                 return Err(io::ErrorKind::InvalidData.into());
@@ -79,18 +103,14 @@ impl Game {
                 if spawn.entity != passport.entity as u64 {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
-                return Ok(Self {
-                    link,
-                    opening,
-                    spawn: Some(spawn),
-                    tables,
-                });
+                self.spawn = Some(spawn);
+                return Ok(());
             }
         }
     }
 
     pub(crate) fn needs_rejoin(&self) -> bool {
-        self.spawn.is_none()
+        self.spawn.is_none() && self.pending.is_none()
     }
 
     pub(crate) async fn receive(&mut self) -> Result<Vec<u8>, ProxyError> {
@@ -163,6 +183,14 @@ impl Client {
         &self.passport.identity.language
     }
 
+    pub(crate) fn install_pack(&self, decision: Decision) {
+        self.passport.resources.get_or_init(|| decision);
+    }
+
+    pub(crate) fn player_id(&self) -> uuid::Uuid {
+        self.passport.identity.player.0
+    }
+
     pub(crate) async fn dismiss(&mut self, reason: &str) -> Result<(), ProxyError> {
         if !self.dismissed {
             self.dismissed = true;
@@ -219,7 +247,7 @@ impl Client {
         Ok(())
     }
 
-    pub(super) async fn packs(&mut self) -> Result<(), ProxyError> {
+    pub(crate) async fn packs(&mut self) -> Result<(), ProxyError> {
         for packet in world::login()? {
             self.send(&packet).await?;
         }
@@ -280,6 +308,11 @@ impl Client {
             Some(_) => return Err(ProxyError::Backend),
             None => return self.limbo(entity).await,
         };
+        if game.pending.is_some() {
+            game.open(&self.passport)
+                .await
+                .map_err(|_| ProxyError::Backend)?;
+        }
         let spawn = game.spawn.ok_or(ProxyError::Backend)?;
         if self.resumed {
             self.switch(spawn).await?;
@@ -320,10 +353,13 @@ impl Client {
         if self.resumed {
             self.switch(world::limbo_spawn(entity)).await?;
         } else {
-            for packet in world::limbo(entity)? {
+            let registry = self.passport.resources.get().and_then(Decision::registry);
+            for packet in world::limbo_with(entity, registry)? {
                 self.deliver(&packet).await?;
             }
-            self.passport.tables.get_or_init(|| TABLES);
+            self.passport.tables.get_or_init(|| {
+                TABLES.with_resources(self.passport.resources.get().map(|d| d.pack.pin))
+            });
             while world::radius(&self.receive().await?).is_none() {}
         }
         for packet in world::limbo_chunks()? {
@@ -375,6 +411,7 @@ mod tests {
             dimension: AtomicI32::new(dimension),
             entity: 1 << 30,
             tables: TABLES.into(),
+            resources: Default::default(),
             returns: Arc::default(),
             receipt: Default::default(),
         };
@@ -410,7 +447,7 @@ mod tests {
             }
             io::Result::Ok(())
         };
-        let edge = Game::prepare(socket, &secret, &claim, &passport);
+        let edge = Game::prepare(socket, &secret, &claim, &passport, None);
         let (sent, prepared) = tokio::join!(engine, edge);
         sent?;
         Ok(prepared)

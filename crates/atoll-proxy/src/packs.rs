@@ -1,6 +1,8 @@
 //! Per-connection pack delivery. Only the socket owner runs the state machine,
 //! including during backend preparation and changes of packet table.
 
+pub(crate) mod bedrock;
+
 use std::{
     collections::{HashSet, VecDeque},
     future::pending,
@@ -38,8 +40,8 @@ use crate::{
 pub struct PackConfig {
     host: PackHost,
     scope: String,
-    base: PublicBaseUrl,
-    recent: Mutex<VecDeque<CatalogEntry>>,
+    base: Option<PublicBaseUrl>,
+    recent: Mutex<VecDeque<Arc<CatalogEntry>>>,
     /// Port of a pack listener on this machine that other computers reach. Each
     /// player then downloads from the host name they typed to join instead of
     /// from the shared public URL.
@@ -59,10 +61,11 @@ pub struct PackConfig {
 }
 
 // Coalesce concurrent lobby lookups. Publication is immutable for a given
-// scope, target and release. Never cache UUIDs, errors, or archive bytes.
+// scope, target and release. Never cache session state, errors or ZIP bytes.
 struct CatalogEntry {
     release: ReleaseId,
-    published: Arc<OnceCell<Option<HostedRelease>>>,
+    published: OnceCell<Option<HostedRelease>>,
+    companion: OnceCell<Option<Arc<bedrock::Companion>>>,
 }
 
 impl PackConfig {
@@ -72,7 +75,7 @@ impl PackConfig {
         Self {
             host,
             scope: scope.into(),
-            base,
+            base: Some(base),
             recent: Mutex::default(),
             player_port: None,
             lobby_pack: None,
@@ -83,13 +86,25 @@ impl PackConfig {
         }
     }
 
+    /// Serve the Bedrock companion on the game connection only. Without a
+    /// reachable web address no Java pack URL can be advertised.
+    pub fn game_port(host: PackHost, scope: impl Into<String>) -> Self {
+        let mut config = Self::new(host, scope, PublicBaseUrl::default());
+        config.base = None;
+        config
+    }
+
     /// The download address of one connection. The name comes from a stranger,
     /// so the result stays with that connection and is never cached here.
-    pub(crate) fn base_for(&self, typed: &str, player: IpAddr, arrived: IpAddr) -> PublicBaseUrl {
-        self.player_port.map_or_else(
-            || self.base.clone(),
-            |port| PublicBaseUrl::for_player(typed, player, arrived, port),
-        )
+    pub(crate) fn base_for(
+        &self,
+        typed: &str,
+        player: IpAddr,
+        arrived: IpAddr,
+    ) -> Option<PublicBaseUrl> {
+        self.player_port
+            .map(|port| PublicBaseUrl::for_player(typed, player, arrived, port))
+            .or_else(|| self.base.clone())
     }
 
     fn pin(&self, backend: &crate::Backend) -> Result<Option<ReleaseId>, ProxyError> {
@@ -108,31 +123,32 @@ impl PackConfig {
     }
 
     // None means that the release has no pack to offer.
-    async fn lookup(
+    async fn published(
         self: &Arc<Self>,
         release: ReleaseId,
-        base: &PublicBaseUrl,
-    ) -> Result<Option<Delivery>, ProxyError> {
+    ) -> Result<Option<Arc<CatalogEntry>>, ProxyError> {
         let entry = {
             let mut recent = self
                 .recent
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(entry) = recent.iter().find(|entry| entry.release == release) {
-                entry.published.clone()
+                entry.clone()
             } else {
-                let published = Arc::new(OnceCell::new());
+                let entry = Arc::new(CatalogEntry {
+                    release,
+                    published: OnceCell::new(),
+                    companion: OnceCell::new(),
+                });
                 if recent.len() >= 16 {
                     recent.pop_front();
                 }
-                recent.push_back(CatalogEntry {
-                    release,
-                    published: published.clone(),
-                });
-                published
+                recent.push_back(entry.clone());
+                entry
             }
         };
         let published = entry
+            .published
             .get_or_try_init(|| async {
                 let config = self.clone();
                 tokio::task::spawn_blocking(move || {
@@ -151,7 +167,21 @@ impl PackConfig {
                 .map_err(|_| ProxyError::PackUnavailable)
             })
             .await?;
-        Ok(published.as_ref().map(|pack| pack.delivery(base)))
+        Ok(published.is_some().then_some(entry))
+    }
+
+    async fn lookup(
+        self: &Arc<Self>,
+        release: ReleaseId,
+        base: &PublicBaseUrl,
+    ) -> Result<Option<Delivery>, ProxyError> {
+        Ok(self.published(release).await?.and_then(|entry| {
+            entry
+                .published
+                .get()?
+                .as_ref()
+                .map(|pack| pack.delivery(base))
+        }))
     }
 }
 
@@ -246,7 +276,7 @@ impl Viewer {
     ) -> Option<Box<Self>> {
         let config = proxy.packs.clone()?;
         Some(Box::new(Self {
-            base: base.unwrap_or_else(|| config.base.clone()),
+            base: base.or_else(|| config.base.clone())?,
             config,
             player,
             start: Instant::now(),

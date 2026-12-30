@@ -463,6 +463,8 @@ pub struct World {
     pub entity_tracker: entity_tracker::EntityTracker,
     /// Optional host veto over individual cells, installed before players join.
     pub block_guard: std::sync::OnceLock<Arc<dyn BlockWriteGuard>>,
+    /// Optional per-viewer mapping for host-owned block cells.
+    pub bedrock_blocks: std::sync::OnceLock<Arc<dyn BedrockBlockView>>,
     /// Optional host policy local to this world and its lifetime.
     pub player_policy: std::sync::OnceLock<Arc<dyn player_policy::PlayerPolicy>>,
 }
@@ -472,6 +474,27 @@ pub struct World {
 /// neighbour updates and client sync. Returning `false` leaves the cell unchanged.
 pub trait BlockWriteGuard: Send + Sync {
     fn permit(&self, position: &BlockPos, old: BlockStateId, new: BlockStateId) -> bool;
+}
+
+/// Read under the section lock. Return only host-owned cells with the
+/// physical state expected at the time of the logical write.
+pub trait BedrockBlockView: Send + Sync {
+    /// Hardness for the logical cell, only when it matches the physical state.
+    fn hardness(&self, position: &BlockPos, state: BlockStateId) -> Option<f32>;
+
+    fn block(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        position: &BlockPos,
+        state: BlockStateId,
+    ) -> Option<u32>;
+
+    fn chunk(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        x: i32,
+        z: i32,
+    ) -> Vec<(BlockPos, BlockStateId, u32)>;
 }
 
 #[derive(Clone, Copy)]
@@ -711,6 +734,7 @@ impl World {
             static_chunks: Default::default(),
             entity_tracker: entity_tracker::EntityTracker::new(),
             block_guard: std::sync::OnceLock::new(),
+            bedrock_blocks: std::sync::OnceLock::new(),
             player_policy: std::sync::OnceLock::new(),
         }
     }
@@ -3420,10 +3444,30 @@ impl World {
                     },
                     &mut before_enqueue,
                 );
-                self.broadcast_to_chunk_bedrock(
-                    chunk_pos,
-                    &pumpkin_protocol::bedrock::client::CUpdateBlock::new(block_pos, be_block_id),
-                );
+                if self.bedrock_blocks.get().is_none() {
+                    self.broadcast_to_chunk_bedrock(
+                        chunk_pos,
+                        &pumpkin_protocol::bedrock::client::CUpdateBlock::new(
+                            block_pos,
+                            be_block_id,
+                        ),
+                    );
+                } else {
+                    for p in self.players.load().iter() {
+                        if let Some(client) = p.client.bedrock()
+                            && p.watched_section
+                                .load()
+                                .is_within_distance(chunk_pos.x, chunk_pos.y)
+                        {
+                            let id = self.bedrock_block_id(client, &block_pos, block_state_id);
+                            client.try_enqueue_client_packet(
+                                &pumpkin_protocol::bedrock::client::CUpdateBlock::new(
+                                    block_pos, id,
+                                ),
+                            );
+                        }
+                    }
+                }
                 if let Some(block_entity) = self.get_block_entity(&block_pos)
                     && let Some(nbt) = block_entity.update_packet_nbt()
                 {
@@ -3454,15 +3498,10 @@ impl World {
 
                 let mut bedrock_packets = Vec::new();
                 for (block_pos, block_state_id) in &updates {
-                    let be_block_id = BlockState::to_be_network_id(*block_state_id);
-                    let update_packet = pumpkin_protocol::bedrock::client::CUpdateBlock::new(
-                        *block_pos,
-                        be_block_id,
-                    );
                     let actor_packet = self
                         .bedrock_block_entity_data(*block_state_id, *block_pos)
                         .map(|data| CBlockActorData::new(*block_pos, data));
-                    bedrock_packets.push((update_packet, actor_packet));
+                    bedrock_packets.push((*block_pos, *block_state_id, actor_packet));
                 }
 
                 let mut bedrock_recipients = Vec::new();
@@ -3473,8 +3512,11 @@ impl World {
                 }
 
                 for be_client in bedrock_recipients {
-                    for (update_packet, actor_packet) in &bedrock_packets {
-                        if let Ok(data) = be_client.serialize_packet(update_packet) {
+                    for (pos, state, actor_packet) in &bedrock_packets {
+                        let id = self.bedrock_block_id(be_client, pos, *state);
+                        let update_packet =
+                            pumpkin_protocol::bedrock::client::CUpdateBlock::new(*pos, id);
+                        if let Ok(data) = be_client.serialize_packet(&update_packet) {
                             be_client.try_enqueue_packet(data);
                         }
                         if let Some(actor_packet) = actor_packet
@@ -4965,7 +5007,7 @@ impl World {
             return;
         };
 
-        let start_game = CStartGame {
+        let mut start_game = CStartGame {
             entity_id: VarLong(runtime_id as _),
             runtime_entity_id: VarULong(runtime_id),
             player_gamemode: player.gamemode.load().into(),
@@ -5024,6 +5066,9 @@ impl World {
                 owner_id: String::new(),
             },
         };
+        if let Some(resources) = client.resources.get() {
+            resources.blocks(&mut start_game.block_properties);
+        }
         client.send_packet(&CJigsawStructureData).await;
         client.send_packet(&CVoxelShapes).await;
         if let Ok(data) = client.serialize_packet(&start_game) {
@@ -5038,7 +5083,7 @@ impl World {
             client.send_game_packet(data).await;
         }
 
-        let item_registry = CItemRegistry {
+        let mut item_registry = CItemRegistry {
             items: BedrockItem::ALL_BEDROCK_ITEMS
                 .iter()
                 .map(|b| ItemData {
@@ -5054,7 +5099,13 @@ impl World {
                 })
                 .collect::<Vec<_>>(),
         };
+        if let Some(resources) = client.resources.get() {
+            resources.items(&mut item_registry.items);
+        }
         if let Ok(data) = client.serialize_packet(&item_registry) {
+            client.send_game_packet(data).await;
+        }
+        if let Some(data) = client.resources.get().and_then(|r| r.actor_identifiers()) {
             client.send_game_packet(data).await;
         }
 
@@ -5569,7 +5620,10 @@ impl World {
 
                 let be_mob_equipment = pumpkin_protocol::bedrock::client::CMobEquipment {
                     target_runtime_id: (existing_player.entity_id() as u64).into(),
-                    item: (&held_item).into(),
+                    item: player.client.bedrock().map_or_else(
+                        || (&held_item).into(),
+                        |client| client.item_descriptor(&held_item),
+                    ),
                     slot: 0,
                     selected_slot: 0,
                     container_id: 0,
@@ -5715,28 +5769,19 @@ impl World {
             .collect();
         let je_packet = CSetEquipment::new(from.entity_id().into(), equipment);
 
-        let be_mob_equipment = pumpkin_protocol::bedrock::client::CMobEquipment {
-            target_runtime_id: (from.entity_id() as u64).into(),
-            item: (&held_item).into(),
-            slot: 0,
-            selected_slot: 0,
-            container_id: 0,
-        };
-        let be_offhand_equipment = pumpkin_protocol::bedrock::client::CMobEquipment {
-            target_runtime_id: (from.entity_id() as u64).into(),
-            item: (&from.inventory.get_slot(
+        self.send_to_tracking_players(from.get_entity(), &je_packet);
+        if let Some(tracked) = self.entity_tracker.get_tracked_entity(from.entity_id()) {
+            let offhand = from.inventory.get_slot(
                 pumpkin_inventory::player::player_inventory::PlayerInventory::OFF_HAND_SLOT,
-            ))
-                .into(),
-            slot: 0,
-            selected_slot: 0,
-            container_id: 119,
-        };
-        let be_armor_equipment = from.living_entity.bedrock_armor_packet(&[]);
-
-        self.send_to_tracking_players_editioned(from.get_entity(), &je_packet, &be_mob_equipment);
-        self.send_to_tracking_players_bedrock(from.get_entity(), &be_offhand_equipment);
-        self.send_to_tracking_players_bedrock(from.get_entity(), &be_armor_equipment);
+            );
+            tracked.send_equipment_to_viewers(|c| {
+                from.living_entity.bedrock_hand_for(c, &held_item, 0)
+            });
+            tracked.send_equipment_to_viewers(|c| {
+                from.living_entity.bedrock_hand_for(c, &offhand, 119)
+            });
+            tracked.send_equipment_to_viewers(|c| from.living_entity.bedrock_armor_for(c, &[]));
+        }
     }
 
     pub fn send_world_info(&self, player: &Arc<Player>) {
@@ -5879,7 +5924,7 @@ impl World {
             return;
         }
 
-        let (player_list, add_player) = subject.bedrock_spawn_packets();
+        let (player_list, mut add_player) = subject.bedrock_spawn_packets();
         let remove = CRemoveActor::new(VarLong(subject.entity_id().into()));
 
         let Some(tracked) = self.entity_tracker.get_tracked_entity(subject.entity_id()) else {
@@ -5889,6 +5934,7 @@ impl World {
             if tracked.is_seen_by(&recipient.gameprofile.id)
                 && let ClientPlatform::Bedrock(client) = recipient.client.as_ref()
             {
+                add_player.carried_item = client.item_descriptor(&subject.inventory.held_item());
                 client.send_packet(&remove).await;
                 client.send_packet(&player_list).await;
                 client.send_packet(&add_player).await;
@@ -10727,6 +10773,18 @@ impl World {
         });
 
         Self::broadcast_java_players(packet, recipients);
+    }
+
+    pub(crate) fn bedrock_block_id(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        position: &BlockPos,
+        state: BlockStateId,
+    ) -> u32 {
+        self.bedrock_blocks
+            .get()
+            .and_then(|view| view.block(client, position, state))
+            .unwrap_or_else(|| BlockState::to_be_network_id(state))
     }
 
     pub fn broadcast_to_chunk_bedrock<P: BClientPacket>(

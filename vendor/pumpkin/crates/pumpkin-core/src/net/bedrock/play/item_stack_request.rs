@@ -56,6 +56,12 @@ impl BedrockClient {
                 }
 
                 for action in request.actions {
+                    if self.forwarded_entity_id().is_some()
+                        && !authoritative_move(player, &*screen_handler, &action)
+                    {
+                        result = 1;
+                        break;
+                    }
                     match action {
                         ItemStackRequestAction::CraftCreative {
                             creative_item_id,
@@ -124,8 +130,15 @@ impl BedrockClient {
                                 if dest_stack.is_empty() {
                                     dest_stack = source_stack.copy_with_count(count);
                                 } else if dest_stack.are_items_and_components_equal(&source_stack) {
-                                    dest_stack.item_count =
-                                        dest_stack.item_count.saturating_add(count);
+                                    if count
+                                        > dest_stack
+                                            .get_max_stack_size()
+                                            .saturating_sub(dest_stack.item_count)
+                                    {
+                                        result = 1;
+                                        break;
+                                    }
+                                    dest_stack.item_count += count;
                                 } else {
                                     tracing::debug!(
                                         "Destination stack is not compatible with source stack"
@@ -134,7 +147,17 @@ impl BedrockClient {
                                     break;
                                 }
 
-                                if let Some(dest_screen_slot) = map_bedrock_container_slot(
+                                if self.forwarded_entity_id().is_some() {
+                                    if !accepts_stack(
+                                        player,
+                                        &*screen_handler,
+                                        &destination,
+                                        &dest_stack,
+                                    ) {
+                                        result = 1;
+                                        break;
+                                    }
+                                } else if let Some(dest_screen_slot) = map_bedrock_container_slot(
                                     &*screen_handler,
                                     destination.container_name.container_name,
                                     destination.slot_id,
@@ -283,6 +306,13 @@ impl BedrockClient {
                             let stack2 =
                                 get_slot_stack(&*screen_handler, &slot2, created_item.as_ref());
 
+                            if self.forwarded_entity_id().is_some()
+                                && (!accepts_stack(player, &*screen_handler, &slot1, &stack2)
+                                    || !accepts_stack(player, &*screen_handler, &slot2, &stack1))
+                            {
+                                result = 1;
+                                break;
+                            }
                             update_slot_stack(player, &mut *screen_handler, &slot1, stack2.clone());
                             update_slot_stack(player, &mut *screen_handler, &slot2, stack1.clone());
 
@@ -881,9 +911,30 @@ impl BedrockClient {
         };
 
         // Send Bedrock specific responses and updates
+        let correct = responses.iter().any(|r| r.result != 0);
+        let equipment = self.forwarded_entity_id().is_some()
+            && (correct
+                || responses.iter().flat_map(|r| &r.containers).any(|info| {
+                    matches!(
+                        info.full_container_name.container_name,
+                        ContainerName::Armor | ContainerName::Offhand
+                    )
+                }));
         self.try_enqueue_client_packet(&CItemStackResponse { responses });
+        if equipment {
+            // An acknowledgement contains a number and a count, but no
+            // descriptor. Send the actual item even after a predicted swap.
+            for index in 36..=PlayerInventory::OFF_HAND_SLOT {
+                if let Some(target) = bedrock_player_inventory_slot(index) {
+                    send_bedrock_inventory_slot(self, target, &player.inventory().get_slot(index));
+                }
+            }
+        }
+        if correct && self.forwarded_entity_id().is_some() {
+            player.sync_inventory_to_client();
+        }
 
-        if inventory_updated {
+        if inventory_updated || (correct && self.forwarded_entity_id().is_some()) {
             player.update_bedrock_shield_sneaking();
             let slots = player
                 .inventory()
@@ -891,7 +942,7 @@ impl BedrockClient {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
-                .map(NetworkItemStackDescriptor::from)
+                .map(|stack| self.item_descriptor(stack))
                 .collect();
             self.try_enqueue_client_packet(&CInventoryContent {
                 container_id: VarUInt(0),
@@ -903,6 +954,126 @@ impl BedrockClient {
                 storage_item: NetworkItemStackDescriptor::default(),
             });
         }
+    }
+}
+
+/// Check the actual inventory slot, not the label supplied by the device.
+fn accepts_stack(
+    player: &Player,
+    screen: &dyn ScreenHandler,
+    destination: &ItemStackRequestSlotInfo,
+    stack: &ItemStack,
+) -> bool {
+    let name = destination.container_name.container_name;
+    if name == ContainerName::Cursor {
+        return true;
+    }
+    let Some(index) = map_bedrock_container_slot(screen, name, destination.slot_id) else {
+        return false;
+    };
+    let Some(slot) = screen.get_behaviour().slots.get(index) else {
+        return false;
+    };
+    if stack.is_empty() {
+        return true;
+    }
+    if !slot.can_insert(stack) || stack.item_count > slot.get_max_item_count_for_stack(stack) {
+        return false;
+    }
+    if screen.window_type().is_none()
+        && (5..9).contains(&index)
+        && let Some(equip) = stack.get_data_component::<EquippableImpl>()
+    {
+        return crate::item::hooks::allow(
+            player,
+            &crate::item::hooks::ItemAction::Equip(equip.slot.clone()),
+            stack,
+        );
+    }
+    true
+}
+
+fn authoritative_move(
+    player: &Player,
+    screen: &dyn ScreenHandler,
+    action: &pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction,
+) -> bool {
+    use pumpkin_inventory::Inventory;
+    use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction as A;
+    let world = player.world();
+    let policy = world.player_policy.get();
+    let locks = policy.map_or(0, |p| p.locked_slots(player));
+    let inventory: Arc<dyn Inventory> = player.inventory.clone();
+    let server = world.server.upgrade();
+    let check = |slot: &ItemStackRequestSlotInfo, take: bool| {
+        let name = slot.container_name.container_name;
+        if name == ContainerName::HotBar && slot.slot_id >= 9 {
+            return false;
+        }
+        if !matches!(
+            name,
+            ContainerName::Inventory
+                | ContainerName::HotBar
+                | ContainerName::CombinedHotBarAndInventory
+                | ContainerName::Armor
+                | ContainerName::Offhand
+                | ContainerName::Cursor
+        ) {
+            return true;
+        }
+        if name != ContainerName::Cursor {
+            let Some(actual) = map_bedrock_container_slot(screen, name, slot.slot_id)
+                .and_then(|i| screen.get_behaviour().slots.get(i))
+            else {
+                return false;
+            };
+            if (take && !actual.can_take_items(player))
+                || (Arc::ptr_eq(&actual.get_inventory(), &inventory)
+                    && actual.get_index() <= 40
+                    && locks & (1 << actual.get_index()) != 0)
+            {
+                return false;
+            }
+        }
+        let stack = get_slot_stack(screen, slot, None);
+        let id = if stack.is_empty() { 0 } else { stack.uid.get() };
+        id == slot.stack_id
+            && server
+                .as_ref()
+                .and_then(|s| s.item_hook.get())
+                .is_none_or(|hook| hook.allow_move(&stack))
+    };
+    // Hotbar and inventory addresses can refer to the very same slot.
+    let distinct = |a: &ItemStackRequestSlotInfo, b: &ItemStackRequestSlotInfo| {
+        let address = |s: &ItemStackRequestSlotInfo| {
+            map_bedrock_container_slot(screen, s.container_name.container_name, s.slot_id)
+        };
+        match (address(a), address(b)) {
+            (Some(i), Some(j)) => i != j,
+            _ => a.container_name.container_name != b.container_name.container_name,
+        }
+    };
+    match action {
+        A::Take {
+            source,
+            destination,
+            ..
+        }
+        | A::Place {
+            source,
+            destination,
+            ..
+        } => distinct(source, destination) && check(source, true) && check(destination, false),
+        A::Swap { slot1, slot2 } => {
+            distinct(slot1, slot2) && check(slot1, true) && check(slot2, true)
+        }
+        A::Drop { source, .. } => policy.is_none_or(|p| p.allow_drops()) && check(source, true),
+        A::Consume { source, .. } => check(source, true),
+        A::Destroy { source, .. } => {
+            player.gamemode.load() == GameMode::Creative && check(source, true)
+        }
+        A::CraftCreative { .. } => player.gamemode.load() == GameMode::Creative,
+        _ => true,
     }
 }
 

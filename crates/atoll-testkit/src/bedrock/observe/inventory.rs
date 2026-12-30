@@ -15,6 +15,10 @@ pub struct Item {
     pub net_id: Option<i32>,
     /// Runtime block state for placeable items.
     pub block_id: u32,
+    /// Display name supplied by the server, including Bedrock formatting.
+    pub display_name: Option<String>,
+    /// Additional text lines in display order.
+    pub lore: Vec<String>,
     /// Complete encoded descriptor, including optional user data.
     pub raw: Vec<u8>,
 }
@@ -27,7 +31,7 @@ impl Item {
         let aux = input.var()?;
         let net_id = input.bool()?.then(|| input.signed()).transpose()?;
         let block_id = input.var()?;
-        input.bytes()?;
+        let (display_name, lore) = display(input.bytes()?)?;
         let raw = start[..start.len() - input.remaining().len()].to_vec();
         Ok(Self {
             id,
@@ -35,9 +39,49 @@ impl Item {
             aux,
             net_id,
             block_id,
+            display_name,
+            lore,
             raw,
         })
     }
+}
+
+fn display(extra: &[u8]) -> Result<(Option<String>, Vec<String>)> {
+    let mut name = None;
+    let mut lore = Vec::new();
+    if let Some(bytes) = extra.strip_prefix(&[255, 255, 1, 10, 0]) {
+        let mut input = Reader::new(bytes);
+        loop {
+            let tag = input.byte()?;
+            if tag == 0 {
+                break;
+            }
+            if input.bytes()? != b"display" || tag != 10 {
+                skip_value(&mut input, tag, 1)?;
+                continue;
+            }
+            loop {
+                let field = input.byte()?;
+                if field == 0 {
+                    break;
+                }
+                match (field, input.bytes()?) {
+                    (8, b"Name") => name = Some(input.string()?),
+                    (9, b"Lore") => {
+                        let element = input.byte()?;
+                        for _ in 0..input.signed()? {
+                            if element != 8 || lore.len() >= 256 {
+                                return Err(Error::Invalid("invalid item lore"));
+                            }
+                            lore.push(input.string()?);
+                        }
+                    }
+                    _ => skip_value(&mut input, field, 2)?,
+                }
+            }
+        }
+    }
+    Ok((name, lore))
 }
 
 /// A shaped or shapeless entry in the server's recipe book.
@@ -273,6 +317,91 @@ fn recipe(input: &mut Reader<'_>, shaped: bool) -> Result<(u32, Recipe)> {
             outputs,
         },
     ))
+}
+
+// Continue from the weather fields of the StartGame sent by our engine.
+pub(super) fn blocks(input: &mut Reader<'_>) -> Result<BTreeMap<String, Vec<u8>>> {
+    input.take(3)?;
+    input.signed()?;
+    input.signed()?;
+    input.take(2)?;
+    for _ in 0..input.var()? {
+        input.bytes()?;
+        input.bool()?;
+        match input.var()? {
+            0 => {}
+            1 => {
+                input.bool()?;
+            }
+            2 => {
+                input.var()?;
+            }
+            3 => {
+                input.f32()?;
+            }
+            _ => return Err(Error::Invalid("unknown game rule")),
+        }
+    }
+    for _ in 0..input.u32()? {
+        input.bytes()?;
+        input.bool()?;
+    }
+    input.take(18)?; // toggled, chest, map, permission, distance and ten flags
+    input.bytes()?; // game version
+    input.take(9)?;
+    input.bytes()?;
+    input.bytes()?;
+    input.take(3)?;
+    input.signed()?;
+    input.bool()?;
+    input.bytes()?;
+    input.bytes()?;
+    input.bytes()?;
+    input.bool()?;
+    input.signed()?;
+    input.take(9)?;
+    input.signed()?;
+    let mut blocks = BTreeMap::new();
+    for _ in 0..input.var()? {
+        let name = input.string()?;
+        let start = input.remaining();
+        skip_nbt(input)?;
+        blocks.insert(
+            name,
+            start[..start.len() - input.remaining().len()].to_vec(),
+        );
+    }
+    Ok(blocks)
+}
+
+pub(super) fn actor_names(input: &mut Reader<'_>) -> Result<BTreeMap<i32, String>> {
+    if input.byte()? != 10
+        || !input.bytes()?.is_empty()
+        || input.byte()? != 9
+        || input.bytes()? != b"idlist"
+        || input.byte()? != 10
+    {
+        return Err(Error::Invalid("invalid actor list"));
+    }
+    let mut actors = BTreeMap::new();
+    for _ in 0..input.signed()? {
+        let (mut name, mut id) = (None, None);
+        loop {
+            let tag = input.byte()?;
+            if tag == 0 {
+                break;
+            }
+            match (tag, input.bytes()?) {
+                (8, b"id") => name = Some(input.string()?),
+                (3, b"rid") => id = Some(input.signed()?),
+                _ => skip_value(input, tag, 1)?,
+            }
+        }
+        if let (Some(id), Some(name)) = (id, name) {
+            actors.insert(id, name);
+        }
+    }
+    Ok(actors)
 }
 
 // Definition components have no byte length. Traverse network NBT without

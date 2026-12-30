@@ -73,6 +73,33 @@ use crate::{
 use pumpkin_data::BlockDirection;
 use tracing::{debug, info};
 
+impl BedrockClient {
+    /// Apply the viewer's definitions only to server-owned stacks. Keep the
+    /// authoritative count and stack ID when sending a correction or move.
+    pub(crate) fn item_descriptor(&self, stack: &ItemStack) -> NetworkItemStackDescriptor {
+        let Some(item) = self.resources.get().and_then(|r| r.item(stack)) else {
+            return stack.into();
+        };
+        let mut extra_data = if item.nbt_data.is_empty() {
+            vec![0, 0]
+        } else {
+            let mut data = vec![255, 255, 1];
+            data.extend(item.nbt_data.write_bedrock());
+            data
+        };
+        // Empty can-place and can-destroy lists.
+        extra_data.extend_from_slice(&[0; 8]);
+        NetworkItemStackDescriptor {
+            id: item.id,
+            stack_size: u16::from(stack.item_count),
+            aux_value: item.aux_value,
+            block_runtime_id: VarUInt(item.block_runtime_id.0 as u32),
+            extra_data,
+            net_id: Some(stack.uid),
+        }
+    }
+}
+
 const MIN_PREDICTED_BREAK_PROGRESS: f32 = 0.65;
 
 fn descriptor_to_stack(desc: &NetworkItemDescriptor) -> ItemStack {
@@ -195,7 +222,7 @@ pub(crate) fn send_bedrock_inventory_slot(
     if container_name == ContainerName::Offhand {
         bedrock.try_enqueue_client_packet(&CInventoryContent {
             container_id: VarUInt(container_id),
-            slots: vec![NetworkItemStackDescriptor::from(stack)],
+            slots: vec![bedrock.item_descriptor(stack)],
             full_container_name: FullContainerName {
                 container_name,
                 dynamic_id: None,
@@ -213,7 +240,7 @@ pub(crate) fn send_bedrock_inventory_slot(
             dynamic_id: None,
         }),
         storage_item: None,
-        item: NetworkItemStackDescriptor::from(stack),
+        item: bedrock.item_descriptor(stack),
     });
 }
 

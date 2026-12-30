@@ -177,6 +177,22 @@ impl Bot {
         self.send(30, packet).await
     }
 
+    /// Replay a previously observed main hand after an inventory change.
+    /// The server should correct the hand without using or replacing it.
+    pub async fn use_previous_hand(&self, previous: &super::Item) -> Result<()> {
+        let packet = {
+            let mut snapshot = self.state().clone();
+            let slot = usize::from(snapshot.selected);
+            *snapshot
+                .containers
+                .get_mut(&0)
+                .and_then(|items| items.get_mut(slot))
+                .ok_or(Error::Invalid("no selected slot"))? = previous.clone();
+            item_use(&snapshot, None, false)
+        };
+        self.send(30, packet).await
+    }
+
     /// Release the selected item, for example after drawing a bow.
     pub async fn release_item(&self) -> Result<()> {
         let mut packet = vec![0, 0, 4, 0, 0];

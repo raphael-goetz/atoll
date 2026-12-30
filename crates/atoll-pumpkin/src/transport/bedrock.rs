@@ -152,7 +152,8 @@ impl Accepted {
             data,
         } = self;
         let deadline = Instant::now() + limit;
-        let compatible = header.compatible_with(TABLES);
+        let tables = TABLES.with_resources(header.resources);
+        let compatible = header.compatible_with(tables);
         let (packets, outgoing) = mpsc::channel(8);
         let client = Arc::new(BedrockClient::new(
             id,
@@ -189,8 +190,11 @@ impl Accepted {
             // Even a signed table change must not send a player back to a
             // destination that already knows it would refuse this account.
             if !client.can_complete_login(&profile, server).await
-                || link.send_tables(TABLES).await.is_err()
+                || link.send_tables(tables).await.is_err()
                 || !compatible
+                || crate::bedrock_resources::install(&mut link, header.resources, &client)
+                    .await
+                    .is_err()
             {
                 return None;
             }
@@ -340,6 +344,7 @@ mod tests {
             spectator: true,
             dimension: None,
             tables: TABLES,
+            resources: None,
         };
         let (sender, receiver) = tokio::join!(
             Link::connect(client, &key, &data),
@@ -408,6 +413,7 @@ mod tests {
                 spectator: false,
                 dimension: Some(0),
                 tables: atoll_wire::bedrock::link::Tables::new([1; 32], [2; 32]),
+                resources: None,
             };
             let (mut proxy, incoming) = tokio::try_join!(
                 Link::connect(client, &key, &header),

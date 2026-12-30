@@ -89,6 +89,11 @@ pub(crate) fn usable(gate: &PackGate, release: ReleaseId) -> bool {
 
 /// Login refresh runs before admission to the server's player list.
 pub(super) fn on_connection(server: &Server, player: &Player) -> Option<Arc<PackGate>> {
+    if let Some(client) = player.client.bedrock() {
+        return (!server.stop_token.is_cancelled() && !player.client.closed())
+            .then(|| crate::bedrock_resources::gate(client))
+            .flatten();
+    }
     let client = player.client.java()?;
     if server.stop_token.is_cancelled() || client.is_closed() {
         return None;

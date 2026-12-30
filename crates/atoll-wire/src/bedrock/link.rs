@@ -28,6 +28,23 @@ pub struct Tables {
 }
 
 impl Tables {
+    /// Bind both halves to the same index and its companion archive.
+    pub fn with_resources(self, pin: Option<super::world::resources::Pin>) -> Self {
+        use sha2::Digest;
+        let Some(pin) = pin else {
+            return self;
+        };
+        let bind = |base: [u8; 32]| -> [u8; 32] {
+            Sha256::new()
+                .chain_update(base)
+                .chain_update(pin.index)
+                .chain_update(pin.archive)
+                .finalize()
+                .into()
+        };
+        Self::new(bind(self.blocks), bind(self.items))
+    }
+
     /// Fingerprints of the exact block and item numbering sent at first spawn.
     pub const fn new(blocks: [u8; 32], items: [u8; 32]) -> Self {
         Self { blocks, items }
@@ -70,6 +87,9 @@ pub struct Header {
     pub dimension: Option<i32>,
     /// Identifies the block and item numbering established at first join.
     pub tables: Tables,
+    /// Immutable destination pack and index, selected by the authenticated proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<super::world::resources::Pin>,
 }
 
 impl Header {
@@ -324,6 +344,7 @@ mod tests {
             spectator: false,
             dimension: Some(0),
             tables: TABLES,
+            resources: None,
         })
     }
 

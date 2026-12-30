@@ -115,6 +115,41 @@ impl BedrockClient {
             );
         }
 
+        // A touch can arrive with movement instead of a separate inventory
+        // transaction. This form only names the selected main-hand slot.
+        if self.forwarded_entity_id().is_some()
+            && let Some(input) = packet.item_interaction
+        {
+            use pumpkin_protocol::bedrock::server::inventory_transaction::{
+                HandSlot, UseItemTransactionData,
+            };
+            let use_item = input.transaction;
+            self.handle_inventory_action(
+                player,
+                SInventoryTransaction {
+                    legacy_request_id: input.legacy_request_id,
+                    legacy_set_item_slots: input.legacy_slots,
+                    has_value: false,
+                    actions: input.actions,
+                    transaction_type: VarUInt(2),
+                    transaction_data: TransactionData::UseItem(UseItemTransactionData {
+                        action_type: use_item.action_type,
+                        trigger_type: use_item.trigger_type,
+                        block_position: use_item.block_position,
+                        block_face: use_item.block_face,
+                        hot_bar_slot: use_item.hot_bar_slot,
+                        hand: HandSlot::Mainhand,
+                        item_in_hand: use_item.item_in_hand,
+                        player_position: use_item.player_position,
+                        click_position: use_item.click_position,
+                        block_runtime_id: use_item.block_runtime_id,
+                        client_prediction: use_item.client_prediction,
+                        client_cooldown_state: use_item.client_cooldown_state,
+                    }),
+                },
+            );
+        }
+
         // Inventory moves can ride inside the input packet, like the standalone request
         if let Some(request) = packet.item_stack_request {
             self.handle_item_stack_request(

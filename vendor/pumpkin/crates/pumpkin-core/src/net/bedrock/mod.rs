@@ -209,7 +209,22 @@ impl BedrockLink {
     }
 }
 
+/// Additional definitions for this player's negotiated resource pack.
+pub trait BedrockResources: Send + Sync + std::any::Any {
+    fn blocks(&self, entries: &mut Vec<pumpkin_protocol::bedrock::client::BlockProperty>);
+    fn items(&self, entries: &mut Vec<pumpkin_protocol::bedrock::client::ItemData>);
+    fn actor_identifiers(&self) -> Option<Bytes>;
+    fn item(
+        &self,
+        _stack: &pumpkin_data::item_stack::ItemStack,
+    ) -> Option<pumpkin_protocol::bedrock::network_item::ItemStackWrapper> {
+        None
+    }
+}
+
 pub struct BedrockClient {
+    /// Set once before joining the world, absent on ordinary connections.
+    pub resources: std::sync::OnceLock<Arc<dyn BedrockResources>>,
     pub id: u64,
     /// Sub-client slot (`Main` for the primary player, `SubClient0..=2` for split-screen players).
     pub sub_client_id: SubClient,
@@ -303,6 +318,7 @@ impl BedrockClient {
         let rt_handle = tokio::runtime::Handle::current();
         Self {
             id,
+            resources: Default::default(),
             sub_client_id: SubClient::Main,
             parent: None,
             sub_clients: std::sync::Mutex::new(HashMap::new()),
@@ -372,6 +388,7 @@ impl BedrockClient {
         );
         Arc::new(Self {
             id,
+            resources: Default::default(),
             sub_client_id,
             parent: Some(Arc::downgrade(self)),
             sub_clients: std::sync::Mutex::new(HashMap::new()),
@@ -799,17 +816,22 @@ impl BedrockClient {
             && self.client_cache_supported.load(Ordering::Relaxed);
 
         let world = player.world();
+        let viewer = player.client.bedrock().cloned();
         let (tx, rx) = tokio::sync::oneshot::channel();
         server.compute_pool.spawn(move || {
             let mut encoded_payloads = Vec::with_capacity(valid_chunks.len());
             let mut new_blobs = Vec::new();
             for chunk in valid_chunks {
                 let block_actors = world.bedrock_chunk_block_actors(&chunk);
-                match CLevelChunk::encode_chunk(
+                match CLevelChunk::encode_for(
                     &chunk,
                     bedrock_dimension,
                     cache_enabled,
                     &block_actors,
+                    || match (viewer.as_ref(), world.bedrock_blocks.get()) {
+                        (Some(client), Some(view)) => view.chunk(client, chunk.x, chunk.z),
+                        _ => Vec::new(),
+                    },
                 ) {
                     Ok((payload, blobs)) => {
                         encoded_payloads.push((Vector2::new(chunk.x, chunk.z), Some(payload)));

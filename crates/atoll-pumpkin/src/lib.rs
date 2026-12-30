@@ -3,6 +3,7 @@
 pub mod actors;
 mod arena;
 mod arrival;
+mod bedrock_resources;
 mod blocks;
 mod build;
 mod capabilities;
