@@ -348,6 +348,23 @@ fn cycles(
                     *line,
                     "This replacement creates a cycle between recipes",
                 ));
+            } else if let Some((owner, line)) = dependencies.iter().find_map(|dep| {
+                dep.manifest
+                    .replace
+                    .iter()
+                    .find(|(_, r)| r.recipe == id)
+                    .map(|(line, _)| (&dep.manifest.id, *line))
+            }) {
+                errors.push(Problem::new(
+                    &format!("{owner}/part.toml"),
+                    line,
+                    format!("This replacement creates a cycle between recipes through {id}"),
+                ));
+            } else {
+                errors.push(Problem::manifest(
+                    1,
+                    format!("Remove the cycle between recipes through {id}"),
+                ));
             }
         }
     }

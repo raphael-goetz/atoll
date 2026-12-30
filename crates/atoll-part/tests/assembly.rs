@@ -40,3 +40,43 @@ fn separate_pages_cannot_share_a_route_through_different_dependencies() {
         "{errors:?}"
     );
 }
+
+#[test]
+fn two_independent_replacements_cannot_close_a_cycle_inside_dependencies() {
+    let base = folder(
+        "base",
+        r#"rights=["messages.send"]
+provide=[{kind="recipe",id="demo.a",file="a.json"},{kind="recipe",id="demo.b",file="b.json"}]"#,
+    );
+    for file in ["a.json", "b.json"] {
+        fs::write(base.path().join(file),r#"{"version":1,"inputs":{"message":"atoll.text"},"outputs":{},
+            "steps":[{"id":"send","uses":"atoll.notify"}],"connections":[{"id":"text","from":"input.message","to":"send.message"}]}"#).unwrap();
+    }
+    let base = check(base.path()).unwrap();
+    let replace = |part: &str, first: &str, second: &str| {
+        let dir = folder(
+            part,
+            &format!(
+                "require=[{{id='demo.base',version='*'}}]\n[[replace]]\nrecipe='demo.{first}'\nstep='send'\nwith='demo.{second}'"
+            ),
+        );
+        check_with(dir.path(), std::slice::from_ref(&base)).unwrap()
+    };
+    let left = replace("left", "a", "b");
+    let right = replace("right", "b", "a");
+    let root = folder(
+        "root",
+        "require=[{id='demo.left',version='*'},{id='demo.right',version='*'}]",
+    );
+    let errors = check_with(root.path(), &[base, left, right]).unwrap_err();
+    for id in ["left", "right"] {
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.file == format!("demo.{id}/part.toml")
+                    && e.line > 1
+                    && e.message.contains("cycle")),
+            "{errors:?}"
+        );
+    }
+}
