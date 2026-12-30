@@ -20,6 +20,7 @@ mod map_picture;
 mod maps;
 mod networks;
 mod overview;
+mod parts;
 mod passwords;
 mod player;
 mod players_board;
