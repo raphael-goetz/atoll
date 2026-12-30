@@ -122,6 +122,90 @@ fn sixteen_cooperative_turns_and_the_full_lamp_wave_fit_the_host_budget() {
     crowded_round(true);
 }
 
+#[test]
+fn eight_last_second_hides_and_the_light_fit_a_single_delivery_batch() {
+    let mut guest = manor();
+    for (name, value) in [
+        ("house", "2"),
+        ("quota", "50"),
+        ("keys", "1"),
+        ("turn_seconds", "1"),
+    ] {
+        guest.settings.insert(name.into(), value.into());
+    }
+    let locks = (0..16)
+        .map(|x| format!("{x} 65 2 N"))
+        .collect::<Vec<_>>()
+        .join(";");
+    guest.settings.insert("lock".into(), locks);
+    let host = host();
+    let name = guest.game.clone();
+    host.activate(guest, &ghost_guest::bytes().unwrap())
+        .unwrap();
+    let mut game = host.create_match(1, 1, &name).unwrap();
+    let players = roster(&mut game, 16);
+    let catalog = release();
+    game.set_world(catalog.clone());
+    through(&mut game, 20);
+    let catalog = &catalog;
+    let vanish = |slot| {
+        players[8..]
+            .iter()
+            .map(move |&player| MatchInput::ItemUsed {
+                player,
+                item: catalog.0["ghost_house:vanish"].clone(),
+                slot,
+            })
+    };
+    assert_eq!(game.inputs(vanish(2)).len(), 8);
+    through(&mut game, 400);
+    for (x, &player) in players[..8].iter().enumerate() {
+        game.set_position(player, [x as f64 + 0.5, 64., 0.5]);
+        assert!(game.input(MatchInput::BlockUsed {
+            player,
+            pos: [x as i32, 65, 2]
+        }));
+        assert!(game.input(MatchInput::ItemUsed {
+            player,
+            item: catalog.0["ghost_house:key"].clone(),
+            slot: 8,
+        }));
+    }
+    through(&mut game, 419);
+    // Do not drain effects between the inputs and the decisive guest tick.
+    assert_eq!(game.inputs(vanish(0)).len(), 8);
+    game.tick();
+    let mut batch = game.take_effects();
+    let hides = |batch: &[Effect], value: bool| {
+        batch
+            .iter()
+            .filter(|e| {
+                matches!(e, Effect::Player(PlayerAction::Hide { hidden, .. }) if *hidden == value)
+            })
+            .count()
+    };
+    assert_eq!(hides(&batch, true), 8);
+    for &player in &players {
+        assert!(batch.contains(&Effect::Player(PlayerAction::Effect {
+            player,
+            kind: Status::Darkness,
+            ticks: 0,
+            level: 1,
+        })));
+    }
+    batch.extend(through(&mut game, 422));
+    assert_eq!(hides(&batch, false), 8);
+    for player in players {
+        assert!(
+            game.loadout(player)
+                .unwrap()
+                .slots
+                .iter()
+                .any(|e| e.slot == 1 && e.item == catalog.0["ghost_house:candlestick"])
+        );
+    }
+}
+
 fn crowded_round(cooperative: bool) {
     let mut guest = manor();
     let players = if cooperative { 16 } else { 13 };
