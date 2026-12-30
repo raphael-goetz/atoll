@@ -76,6 +76,14 @@ async fn encode(packet: &[u8]) -> Result<Vec<u8>, ProxyError> {
     .map_err(refusal)
 }
 
+// A signed frame can still be too large for the public batch or its fragment
+// count. Never let a packet the client cannot receive change its cleanup state.
+async fn frame_world(view: &mut world::World, packet: &[u8]) -> Result<Vec<u8>, ProxyError> {
+    let batch = encode(packet).await.map_err(|_| ProxyError::Backend)?;
+    view.observe(packet).map_err(|_| ProxyError::Backend)?;
+    Ok(batch)
+}
+
 // Client acknowledgements keep their full configuration deadline. Once a
 // move is acknowledged, reserve half the remaining time for recovery. Use an
 // absolute deadline so unrelated traffic cannot keep a stalled world alive.
@@ -330,6 +338,10 @@ impl Client {
 
     pub(crate) async fn send(&self, packet: &[u8]) -> Result<(), ProxyError> {
         let batch = encode(packet).await?;
+        self.send_batch(batch).await
+    }
+
+    async fn send_batch(&self, batch: Vec<u8>) -> Result<(), ProxyError> {
         timeout(WRITE_TIMEOUT, self.socket.send(batch.into()))
             .await
             .map_err(|_| ProxyError::Timeout)??;
@@ -385,13 +397,11 @@ impl Client {
             }
             return Err(ProxyError::Backend);
         }
-        if self.resumed && world::initial_only(packet)? {
+        if self.resumed && world::initial_only(packet).map_err(|_| ProxyError::Backend)? {
             return Ok(());
         }
-        self.world
-            .observe(packet)
-            .map_err(|_| ProxyError::Backend)?;
-        self.send(packet).await?;
+        let batch = frame_world(&mut self.world, packet).await?;
+        self.send_batch(batch).await?;
         self.remember_dimension();
         Ok(())
     }
@@ -521,6 +531,27 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+
+    #[tokio::test]
+    async fn unframeable_world_requests_fallback_without_committing_the_spawn() -> anyhow::Result<()>
+    {
+        let mut view = world::World::default();
+        let start = world::limbo(1 << 30)?
+            .into_iter()
+            .find(|packet| matches!(world::start(packet), Ok(Some(_))))
+            .ok_or(ProxyError::Backend)?;
+        let mut oversized = start.clone();
+        oversized.resize(8 << 20, 0);
+        assert!(world::start(&oversized)?.is_some());
+        assert!(matches!(
+            frame_world(&mut view, &oversized).await,
+            Err(ProxyError::Backend)
+        ));
+        assert!(view.spawn().is_none());
+        frame_world(&mut view, &start).await?;
+        assert_eq!(view.spawn(), world::start(&start)?);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn compressed_input_survives_interrupted_worker_admission() -> anyhow::Result<()> {
