@@ -509,9 +509,9 @@ async fn scaffolding_keeps_the_texture_an_author_chose_for_a_bundled_path() {
     let f = Fixture::new().await;
     let input = json!({"template":"ghost-house","key":"hall","name":"Hall"});
     f.change("game.scaffold", input.clone()).await;
-    let path = "ghost_house:textures/item/runner.png";
+    let path = "ghost_house:textures/item/sprint.png";
     let replacement =
-        include_bytes!("../../../atoll-game-sdk/examples/ghost-house/look/textures/item/shade.png");
+        include_bytes!("../../../atoll-game-sdk/examples/ghost-house/look/textures/item/leap.png");
     let upload = f.upload(replacement).await;
     let entry = f
         .change(
