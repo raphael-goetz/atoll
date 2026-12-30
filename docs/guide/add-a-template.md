@@ -1,35 +1,31 @@
 # Add a game template
 
-You'll add **Sprint** to Studio's **New game** dialog by copying Parkour and making a fall cancel the current run.
+You'll turn Parkour into **Sprint**, a new template in **Games → New game**.
+If you fall, you start the run over.
 
-**You need** [Atoll's source and Rust](../../CONTRIBUTING.md#build-and-test) with the
-[game target](../../rust-toolchain.toml) `wasm32-wasip2`. Work from the repository root.
+**You need** [Rust and a copy of Atoll](first-change.md) with
+[`wasm32-wasip2`](../../rust-toolchain.toml). Work from the repository root.
+Use a test network for the last step.
 
 ## Do you need a template?
 
-A template gives every network a starting point for a game. Adding one takes a new Atoll build.
-
 | What you want | Where to start |
 | --- | --- |
-| Different numbers or another map | [Make a game in Studio](make-a-game.md) and move the markers that shape its map. |
-| Your own rules for your network | [Write a game in Rust and upload it](game-rules.md) without changing Atoll. |
-| A choice that ships with Atoll | Follow this page. |
-
-A template pairs a compiled game (a WebAssembly component) with a form for numbers,
-teams, kits and rewards. It builds a map from named places and tells bots how to play.
-Studio needs a picture and a test report. The guide needs a line on how to win.
+| Different numbers or another map | [Change the rules in Studio](make-a-game.md#change-the-rules-later). |
+| New rules for your network | [Write a game in Rust and upload it](game-rules.md). |
+| A choice that ships with Atoll | Follow this page and rebuild Atoll. |
 
 ## 1. Copy Parkour
 
-Copy [Parkour](../../crates/atoll-game-sdk/examples/parkour.rs) in the game SDK, the Rust crate for game authors.
+Start with [Parkour in the game SDK](../../crates/atoll-game-sdk/examples/parkour.rs).
 
 ```sh
 cp crates/atoll-game-sdk/examples/parkour.rs crates/atoll-game-sdk/examples/sprint.rs
 ```
 
-In the copy, rename `Parkour` to `Sprint` throughout, including in `export_game!`.
-In `Sprint::step`, after counting the fall, replace the lines from `let back = reached`
-through the end of `ctx.send`. Keep the `runner.run` expression below them.
+Rename `Parkour` to `Sprint` throughout the copy, including in `export_game!`.
+In `Sprint::step`, replace `let back = reached` through the end of `ctx.send`.
+Keep the `runner.run` below it.
 
 ```rust
 if let Err(error) = ctx.teleport(player, self.spawn) {
@@ -43,9 +39,10 @@ if let Err(error) = ctx.teleport(player, self.spawn) {
 }
 ```
 
-Leaving the start zone begins a fresh run. The round clock keeps going. Update the opening
-comment and drop `{n}` from the description of `text.fall`. Add this after Parkour in
-the [SDK manifest](../../crates/atoll-game-sdk/Cargo.toml) or Cargo looks for a `main` function.
+Leave the start zone to race again. The round clock keeps going.
+Update the opening comment and remove `{n}` from the description of `text.fall`.
+Add this after Parkour in [Cargo.toml](../../crates/atoll-game-sdk/Cargo.toml)
+or Cargo looks for a `main` function.
 
 ```toml
 [[example]]
@@ -66,10 +63,10 @@ Work in [template.rs](../../crates/atoll-ops/src/games/template.rs) through step
 
 | Where | What to add |
 | --- | --- |
-| `enum Template` | Add `Sprint,` after `GhostHouse,` with a `///` comment explaining the rule. |
-| `Template::ALL` | Append `Self::Sprint`. Use `[Self; 5]`. The tests expect Ghost House at index 3. |
+| `enum Template` | `Sprint,` after `GhostHouse,` with a `///` comment about falls. |
+| `Template::ALL` | Append `Self::Sprint`. Use `[Self; 5]`. Keep Ghost House at index 3. |
 | `name` | `Self::Sprint => "sprint",` |
-| First match in `info` | `Self::Sprint => ("Sprint", "Race without falling or start your run over."),` Studio shows the first sentence. |
+| First match in `info` | `Self::Sprint => ("Sprint", "Race to the finish without falling."),` |
 
 In `numbers`, change `Self::Parkour =>` to `Self::Parkour | Self::Sprint =>`.
 Replace the `runs` entry. The tuple gives the minimum, maximum and default.
@@ -79,24 +76,14 @@ number("runs", Objective, "Runs per player",
     (1, 10, if self == Self::Sprint { 1 } else { 2 })),
 ```
 
-| Saved name | Allowed values and Sprint default | What you see under **Rules** |
-| --- | --- | --- |
-| `runs` | 1 to 10, default 1 | **Runs per player** counts completed runs. |
-| `time_limit` | 200 to 72,000 ticks, default 12,000 | **Time on the course** starts at 10 min. |
-| `progress` | 0 to 1,200 ticks, default 20 | **More rules → Time between clock updates** starts at 1 s. Zero turns updates off. |
+Under **Rules**, **Runs per player** counts completed runs. Keep Parkour's
+`time_limit` and `progress`. [Studio](../../crates/atoll-studio/src/games/duration.rs)
+shows those times as 10 minutes and 1 second.
 
-The group (`Phase` or `Objective`) chooses the section. [`Unit::at`](../../crates/atoll-studio/src/games/duration.rs) recognizes times
-by name (20 ticks per second). [`rare`](../../crates/atoll-studio/src/games/rules.rs) puts new names under **More rules**.
-When [building the game definition](../../crates/atoll-ops/src/games/definition.rs), `settings` saves integers
-with limits. `guest_settings` turns them into strings for `Game::new`.
+Share Parkour's arms in `phases` and `capabilities` too. Leave `has_teams`
+and `kits` alone. A missing permission can cause `HostError::Denied`.
+If Rust reports `non-exhaustive patterns`, check the matches in steps 3 and 4.
 
-Leave `has_teams` and `kits` alone. Sprint gets eight places, no teams, no starting
-equipment and a ten-token `win` reward. Servers don't pay out rewards. Share Parkour's
-arms in `phases` (waiting, running, finished) and `capabilities` (messages, teleport,
-stats, results and positions). A missing permission can cause `HostError::Denied`.
-
-Without Sprint in `ALL`, both `game.template.list` and `atoll game new` skip it.
-Rust reports `non-exhaustive patterns` until you finish the match arms.
 **It worked if Sprint defaults to one run and Parkour still defaults to two.**
 
 ## 3. Give the race a map
@@ -111,24 +98,22 @@ let is_zone = zones.contains(&name.as_str())
 ```
 
 A marker names a point (`spawn`) or a box (`start`, checkpoints and `finish`).
-`("checkpoint_1".to_owned(), zone([10, 64, 0], [12, 68, 2]))` puts iron at
-height 63, one block below the lower corner. `world` lays stone under the start,
-oak steps between boxes and gold under the finish. `stage` saves the generated world.
-There's no map file to copy. Changing the seed alone won't move this course.
+`world` builds the course from these markers. There's no map file to copy.
 
-Move platforms under **Rules → More rules → Map markers**. For Sprint's own defaults,
-give it a separate arm in `info`. For different blocks, split its arm in the second match in `world`.
-Keep all spawns on the start floor and number up to 16 checkpoints from 1 without gaps.
+Move platforms under **Rules → More rules → Map markers**. Keep spawns on
+the start floor. Number up to 16 checkpoints from 1 without gaps. To change
+the defaults, give Sprint its own arm in `info`. For different blocks,
+split the second match in `world`.
 
-Missing the change in `resolve` gives `this template has no such marker` on submit.
+If you see `this template has no such marker`, check `resolve`.
+
 **It worked if `guest_settings` turns `spawn_1` into `spawn`, `checkpoint_1` into
 `checkpoint.1` and sets `fall_y` to 61 for this course.**
 
 ## 4. Make a bot win and fall
 
-In `scenario_for`, add this arm before Parkour. Reuse its winning route.
-One bot crosses every checkpoint in order and finishes as many runs as the
-form asks for. `Expect::Winner { name: None }` accepts any winner.
+In `scenario_for`, add this arm before Parkour. Keep its winning route
+through every checkpoint. Change what happens on the second try.
 
 ```rust
 Self::Sprint => {
@@ -146,15 +131,15 @@ Self::Sprint => {
 }
 ```
 
-In the second round the bot falls after checkpoint one, reaches it again
-and lets time run out. [`Hear`](game-rules.md#write-a-bot-script) waits for
-matching text after the last match. Change the messages and the script together.
-If you raise a platform, keep the fall below `fall_y`. Leave time for every run.
-Ten runs with 16 checkpoints exceed the limit of 256 steps per path.
+The bot falls after checkpoint one, reaches it again and lets time run out.
+[`Hear`](game-rules.md#write-a-bot-script) waits for matching text. Change
+the messages and script together. Keep the fall below `fall_y` and leave
+time for every run. Each path allows 256 steps.
 
-A game can pass **Startup** and fail **Playability** with `nobody won`.
-[The test](../../crates/atoll/src/games/probe.rs) also fails if steps remain or a timer outlives its round.
-Publishing requires [all five checks](make-a-game.md#the-five-levels) for that version.
+If **Playability** says `nobody won`, check the route and clock.
+[The test](../../crates/atoll/src/games/probe.rs) also fails on unfinished
+steps or timers that outlive the round.
+
 **It worked if the bot wins in simulation and on the test server, the second
 simulation ends without a winner and both simulations replay identically.**
 
@@ -162,22 +147,21 @@ simulation ends without a winner and both simulations replay identically.**
 
 | Where | What to add | If you miss it |
 | --- | --- | --- |
-| [`TEMPLATES`](../../xtask/src/games.rs) | Append `"sprint"` after `"ghost-house"`. Use `[&str; 5]`. | A fresh source build says `This build carries no game templates` when you make Sprint. |
-| [build.rs](../../crates/atoll/build.rs) | Append `"sprint"` in the `embed-games` loop. | An archive says `A game template is damaged`. |
-| [`create`](../../crates/atoll/src/games/project.rs) | After Parkour add `Template::Sprint => include_str!("../../../atoll-game-sdk/examples/sprint.rs"),` | Rust catches a missing arm. Check that the starter contains Sprint's source. |
+| [`TEMPLATES`](../../xtask/src/games.rs) | Append `"sprint"` after `"ghost-house"`. Use `[&str; 5]`. | `This build carries no game templates` |
+| [build.rs](../../crates/atoll/build.rs) | Append `"sprint"` in the `embed-games` loop. | `A game template is damaged` in an archive. |
+| [`create`](../../crates/atoll/src/games/project.rs) | After Parkour add `Template::Sprint => include_str!("../../../atoll-game-sdk/examples/sprint.rs"),` | Rust reports a missing arm. |
 | [assets.toml](../../packaging/assets.toml) | Append `"sprint.wasm"` to the `game-components` patterns. | [`the_repository_inventory_covers_the_layout_and_lists_open_reviews`](../../xtask/src/inventory.rs) reports `sprint.wasm (no entry in packaging/assets.toml)`. |
 
-Sprint needs no extra files. For custom sounds or pictures, follow the
+For optional sounds and pictures, follow the
 [Ghost House bundle](../../crates/atoll-game-sdk/examples/ghost-house/look/README.md#use-in-a-release)
-in `examples/sprint/look/`. Without `entries.json` Atoll skips the bundle.
-Keep the origin and license with the files and update the inventory notices.
+in `examples/sprint/look/`. Include `entries.json`, origin, license and inventory notices.
 
 **It worked if step 8 puts `export_game!(Sprint)` in `../race/src/lib.rs` and the fall test in `../race/game.json`.**
 
 ## 6. Put Sprint in Studio
 
 1. In [`place`](../../crates/atoll-studio/src/games.rs) insert `"sprint" => 1,` after Parkour.
-   Raise the remaining ranks by one, including `_`. Otherwise Sprint follows Ring.
+   Raise the remaining ranks by one, including `_`.
 2. In [`Art`](../../crates/atoll-studio/src/games/picture.rs), add two arrows
    and a flag before `"ghost-house"`. The fallback shows Parkour's steps.
 
@@ -200,8 +184,7 @@ Keep the origin and license with the files and update the inventory notices.
    ```
 
 4. Add `"sprint" => "clock",` beside Parkour in [`Details::open`](../../crates/atoll-studio/src/kraken/editor/kinds/menu/games.rs).
-   The [menu editor](../../crates/atoll-studio/src/kraken/editor/kinds/grid.rs) already draws a clock.
-   No test catches generic report text or a lobby menu that falls back to paper.
+   Check the clock and report text by hand. Tests miss those details.
 
 **It worked if Sprint is second, Parkour stays selected and the test report explains the fall.**
 
@@ -209,11 +192,11 @@ Keep the origin and license with the files and update the inventory notices.
 
 | Test | What to add |
 | --- | --- |
-| [`every_template_makes_a_definition_without_problems`](../../crates/atoll-ops/tests/all/games.rs) | After the `fall_y` check, add the assertions below. The test counts `ALL` and uses a fake result. |
+| [`every_template_makes_a_definition_without_problems`](../../crates/atoll-ops/tests/all/games.rs) | After the `fall_y` check, add the assertions below. |
 | [`a_new_game_starts_with_the_template_for_one_and_ends_with_the_example`](../../crates/atoll-studio/src/games/tests.rs) | Add `"sprint"` at the end of `names` and second in `order`. |
-| [`the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back`](../../crates/atoll-studio/src/route_tests/games.rs) | Insert `("Sprint", false),` after `("Parkour", true),`. If `left == right` fails, compare the card names and their order. |
-| [`different_templates_and_two_houses_have_distinct_fallback_pictures`](../../crates/atoll-studio/src/games/picture.rs) | Append `"sprint"` to the input for `drawings` to catch a repeated picture. |
-| [`the_four_templates_keep_their_declared_units_and_fractions`](../../crates/atoll-studio/src/games/duration.rs) | Drop `the_four_` and add `("progress", 20, "1 s"),`. This checks units only. |
+| [`the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back`](../../crates/atoll-studio/src/route_tests/games.rs) | Insert `("Sprint", false),` after `("Parkour", true),`. |
+| [`different_templates_and_two_houses_have_distinct_fallback_pictures`](../../crates/atoll-studio/src/games/picture.rs) | Append `"sprint"` to the input for `drawings`. |
+| [`the_four_templates_keep_their_declared_units_and_fractions`](../../crates/atoll-studio/src/games/duration.rs) | Drop `the_four_` and add `("progress", 20, "1 s"),`. |
 
 ```rust
 let defaults = Template::Sprint.info().values;
@@ -223,7 +206,8 @@ assert_eq!(trials[4].manifest.settings["runs"], "1");
 
 In [the CLI test](../../crates/atoll/tests/games.rs) named in step 8, add
 `let sprint = guests.parkour.with_file_name("sprint.wasm");` after `let guests = guests();`
-and `("sprint", &sprint, "finish"),` after Parkour. Otherwise the test skips Sprint.
+and `("sprint", &sprint, "finish"),` after Parkour.
+
 **It worked if the CLI test plays Sprint, then rejects an unreachable finish.**
 
 ## 8. Try it
@@ -239,12 +223,11 @@ cargo test --locked -p atoll --test games a_project_plays_its_suite_locally_and_
 ATOLL_BLESS_OPENAPI=1 cargo test -p atoll-api --test openapi openapi_snapshot
 ```
 
-Look for `target/games/sprint.wasm` and `sprint.blake3` beside it. The last command
-updates [the OpenAPI snapshot](../api/openapi.json) to avoid `OpenAPI drift`.
-Check that the diff only adds Sprint.
+Look for `target/games/sprint.wasm` and `sprint.blake3`. Check that the
+[OpenAPI diff](test-a-change.md#review-a-changed-snapshot) only adds Sprint.
 
-[Rebuild Studio and start Atoll](quickstart.md#start-from-source). Choose **Games → New game → Sprint**
-and [make a game](make-a-game.md#name-it-and-test-it).
+[Rebuild Studio and start Atoll](first-change.md#build-studio-and-start-a-test-network).
+Choose **Games → New game → Sprint** and [make a game](make-a-game.md#name-it-and-test-it).
 
 **It worked if the card says “1 to 16 players”, Rules shows one run and Studio says “Tests passed, ready to open”.**
 
@@ -258,3 +241,7 @@ and [make a game](make-a-game.md#name-it-and-test-it).
   `sdk-examples`. Commit that change too. `cargo xtask source-inventory` checks
   the committed files and reports `source entry … changed` for an old ID.
 - Run the [contribution checks](../../CONTRIBUTING.md#build-and-test) and `cargo xtask docs`.
+
+## Next
+
+[Give games a new ability](add-a-game-ability.md) to read a block's light level.
