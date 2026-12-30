@@ -152,6 +152,9 @@ fn reference_target(value: &Value) -> Option<String> {
 /// A mutation with a side-effect-free preview and a short transactional commit.
 /// Both methods run on a blocking worker. Stage external work through the outbox.
 pub trait Mutation: Operation {
+    /// External preparation must not start for a missing plan or a retry.
+    /// The writer still makes the definitive decision after preparation.
+    const CHECK_BEFORE_PREPARE: bool = false;
     /// Protect low-entropy inputs against offline guessing from plan fingerprints.
     const SENSITIVE_INPUT: bool = false;
     /// Key the fingerprint of the request as for a sensitive input. Set it when
@@ -813,6 +816,27 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
     )?;
 
     if let Some(plan_id) = call.plan_id {
+        if O::CHECK_BEFORE_PREPARE {
+            let key = (
+                ctx.principal.id.clone(),
+                ctx.principal.scope.clone(),
+                ctx.request_id,
+            );
+            let replay = services.store.read(|tx| {
+                if tx.get(RECEIPTS, &key)?.is_some() {
+                    return Ok(true);
+                }
+                let pending = tx.get(PLANS, &plan_id)?.ok_or_else(conflict)?.value;
+                if pending.request != request || pending.expires_at <= Timestamp::now() {
+                    return Err(conflict().into());
+                }
+                check_token(ctx, pending.approval.as_deref(), plan_id, &request)?;
+                Ok(false)
+            })?;
+            if replay {
+                return services.apply(op, ctx, input, plan_id, request);
+            }
+        }
         let prepared = op.prepare(ctx, &input)?;
         return services.apply(op, &prepared, input, plan_id, request);
     }

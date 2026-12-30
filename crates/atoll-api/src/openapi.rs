@@ -96,7 +96,7 @@ fn upload_route(part: bool) -> Value {
             .push(json!({"name":"upload","in":"path","required":true,"schema":{"type":"string"}}));
         params.push(json!({"name":"offset","in":"query","required":true,"schema":{"type":"integer","minimum":0}}));
     } else {
-        params.push(json!({"name":"kind","in":"query","required":true,"schema":{"type":"string","enum":["asset","world"]}}));
+        params.push(json!({"name":"kind","in":"query","required":true,"schema":{"type":"string","enum":["asset","world","part"]}}));
         params.push(json!({"name":"name","in":"query","schema":{"type":"string","maxLength":255}}));
     }
     let ok = if part { "200" } else { "201" };

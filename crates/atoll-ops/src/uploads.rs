@@ -28,6 +28,7 @@ use crate::{
     Registry, Risk, WriteServices, assets::Finding,
 };
 
+pub(crate) mod parts;
 pub mod privacy;
 #[cfg(test)]
 mod tests;
@@ -84,6 +85,8 @@ impl Default for UploadLimits {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UploadKind {
+    /// A bounded part folder staged for installation or update.
+    Part,
     /// A texture, model, Blockbench project, sound or font for the asset library.
     Asset,
     /// A ZIP of one Java world, staged for `map.import`.
@@ -94,6 +97,7 @@ impl UploadKind {
     /// Grant that allows this kind of upload.
     pub fn capability(self) -> &'static str {
         match self {
+            Self::Part => "parts.manage",
             Self::Asset => "content.write",
             Self::World => "maps.write",
         }
@@ -101,6 +105,7 @@ impl UploadKind {
 
     fn limit(self, limits: &UploadLimits) -> u64 {
         match self {
+            Self::Part => atoll_part::BUNDLE_LIMIT,
             Self::Asset => limits.asset_bytes,
             Self::World => limits.world_bytes,
         }
@@ -108,6 +113,7 @@ impl UploadKind {
 
     fn quota(self, limits: &UploadLimits) -> u64 {
         match self {
+            Self::Part => limits.asset_quota,
             Self::Asset => limits.asset_quota,
             Self::World => limits.world_quota,
         }
@@ -128,6 +134,9 @@ struct Done {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Pending {
+    // Only the trusted fetcher may attest the origin of a folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    git: Option<atoll_part::Git>,
     scope: String,
     kind: UploadKind,
     name: Option<String>,
@@ -366,10 +375,12 @@ pub fn authorize(principal: &Principal, kind: UploadKind) -> Result<(), ApiError
             "Operation not permitted",
         ));
     }
-    if kind == UploadKind::Asset && !principal.scope.starts_with("network:") {
+    if matches!(kind, UploadKind::Asset | UploadKind::Part)
+        && !principal.scope.starts_with("network:")
+    {
         return Err(ApiError::new(
             ErrorCode::Forbidden,
-            "Select a network before uploading assets",
+            "Select a network before uploading files",
         )
         .with_guidance(crate::context::NETWORK_ADVICE));
     }
@@ -570,6 +581,7 @@ impl Uploads {
         let now = Timestamp::now();
         let expires = now.checked_add(self.limits().ttl).ok_or_else(unavailable)?;
         let pending = Pending {
+            git: None,
             scope: scope.clone(),
             kind,
             name,
@@ -929,7 +941,7 @@ fn store(ctx: &Context) -> Result<Store, ApiError> {
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct BeginInput {
-    /// `asset` for the asset library, `world` for a world ZIP.
+    /// `asset` for the asset library, `world` for a world ZIP, `part` for a part folder.
     kind: UploadKind,
     /// Exact total size in bytes.
     size: u64,
@@ -968,7 +980,7 @@ impl Operation for Begin {
     type Input = BeginInput;
     type Output = UploadState;
     const NAME: &'static str = "upload.begin";
-    const SUMMARY: &'static str = "Open a chunked upload of an asset file or a world ZIP";
+    const SUMMARY: &'static str = "Open a chunked upload for an asset, world or part";
     const DESCRIPTION: &'static str = "Declare the exact size, then send chunks with upload.append and complete with upload.finish. Assets need content.write and a network scope, worlds need maps.write. By default an upload expires after an hour of inactivity or 24 hours after opening, whichever comes first.";
     const CAPABILITY: &'static str = "content.read";
     const RISK: Risk = Risk::Write;
@@ -991,7 +1003,7 @@ impl Operation for Finish {
     type Output = UploadReceipt;
     const NAME: &'static str = "upload.finish";
     const SUMMARY: &'static str = "Complete a chunked upload and return its digest";
-    const DESCRIPTION: &'static str = "An asset upload stays pinned for asset.register. A world ZIP is checked and staged at once; pass the returned map_upload to map.import.";
+    const DESCRIPTION: &'static str = "Use an asset upload with asset.register and a part folder with part.install or part.update. For a world ZIP, pass the returned map_upload to map.import.";
     const CAPABILITY: &'static str = "content.read";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;
@@ -1094,6 +1106,7 @@ impl Mutation for Begin {
         let uploads = Uploads::from_context(ctx);
         let now = Timestamp::now();
         let pending = Pending {
+            git: None,
             scope: ctx.principal.scope.clone(),
             kind: input.kind,
             name: input.name,
@@ -1279,7 +1292,7 @@ impl Mutation for Finish {
             // Map staging writes on its own; it cannot run inside the commit.
             let map = match row.kind {
                 UploadKind::World => Some(stage_world(&store, &ctx.principal, blob)?),
-                UploadKind::Asset => None,
+                UploadKind::Asset | UploadKind::Part => None,
             };
             Ok((blob, row.received, map))
         })();

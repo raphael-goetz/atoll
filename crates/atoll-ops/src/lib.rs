@@ -42,6 +42,7 @@ pub mod moderation_staff;
 mod mutation;
 mod octopus;
 mod packs;
+pub mod parts;
 pub(crate) mod plans;
 mod player_console;
 mod previews;
@@ -356,6 +357,7 @@ impl Registry {
         backups::register(&mut registry)?;
         secrets::register(&mut registry)?;
         uploads::register(&mut registry)?;
+        parts::register(&mut registry)?;
         assets::register(&mut registry)?;
         build::register(&mut registry)?;
         assist::register(&mut registry)?;
