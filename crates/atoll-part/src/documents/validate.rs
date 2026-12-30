@@ -1,3 +1,5 @@
+mod references;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use jsonschema::{Retrieve, Uri};
@@ -114,7 +116,7 @@ pub(crate) fn documents(
         let id = item.id.as_str();
         match &item.kind {
             Kind::Type {} | Kind::State { .. } | Kind::Event { .. } => {
-                let Some(t) = json::<Definition>(&item.file, data, errors) else {
+                let Some(mut t) = json::<Definition>(&item.file, data, errors) else {
                     continue;
                 };
                 let mut report = issue(item, data, errors);
@@ -142,21 +144,18 @@ pub(crate) fn documents(
                         );
                     }
                 }
-                for (path, target) in &t.references {
-                    if !qualified(target)
-                        || (!target.starts_with("atoll.")
-                            && !matches!(exports.get(target.as_str()), Some(Kind::Type {})))
-                        || !t.field(path).is_some_and(|field| {
-                            field["type"] == "string"
-                                || (field["type"] == "array" && field["items"]["type"] == "string")
-                        })
-                    {
-                        report(
-                            path,
-                            "Point to a string ID or list of IDs. Use * for each array member and name the target type",
-                        );
-                    }
-                }
+                t.normalize_references(
+                    |target| {
+                        matches!(exports.get(target), Some(Kind::Type {}))
+                            || crate::catalogue().is_ok_and(|names| {
+                                names.get(target).is_some_and(|h| {
+                                    h.kind == crate::HostKind::Type
+                                        && h.right.as_ref().is_none_or(|r| part.rights.contains(r))
+                                })
+                            })
+                    },
+                    &mut report,
+                );
                 types.insert(id, t);
             }
             Kind::Operation {} => {
@@ -257,7 +256,7 @@ pub(crate) fn documents(
                             continue;
                         };
                         if field.picker.is_some()
-                            && field.picker.as_ref() != t.references.get(&field.path)
+                            && field.picker.as_deref() != t.reference_target(&field.path)
                         {
                             report(
                                 &field.path,
