@@ -271,7 +271,7 @@ pub fn AppShell(
     rsx! {
         div { class: "ui-shell", "data-collapsed": "{collapsed}",
             SkipLink {}
-            TopBar { key: "{route}", id: "ui-bar-studio", sidebar_id: "ui-primary", scope, connection, ancestors, current: title.clone(), collapsed: collapsed(), tools,
+            TopBar { id: "ui-bar-studio", sidebar_id: "ui-primary", scope, connection, ancestors, current: title.clone(), collapsed: collapsed(), tools,
                 groups: groups.clone(), settings: settings.clone(), route: route.clone(), descriptions, wordmark,
                 scrolled: scrolled(), on_collapse: move |_| collapsed.toggle(), on_menu: |_| {},
                 on_search: move |_| palette.set(true), on_action }
