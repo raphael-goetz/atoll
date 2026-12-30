@@ -7,6 +7,13 @@ The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 
 ## Landed on 30 December
 
+- **Open to everybody**. The [repository](https://github.com/raphael-goetz/atoll) is public with its whole
+  history. The [landing page and the guide](https://raphael-goetz.github.io/atoll/) are online, and a change
+  on `main` that they show [rebuilds them on GitHub](development/ci.md#release-and-docs-workflows).
+- **A first visit from a fresh copy**. The quickstart was followed step by step up to a game that bots had
+  tested. What got in the way is repaired. Pictures of maps under an open sky are bright. `atoll up` prints
+  only what somebody has to know. **Parkour** comes first in **New game**. An unknown address in Studio
+  shows a page that says so. A staff note stays with the report it was begun on.
 - **Reviewed once more before publication**, area by area. About 150 mistakes were repaired, most with a test
   of their own. An independent second look at the repairs found eight new mistakes, which were repaired too.
   Not every file was read, and the review of storage and backups ended early.
@@ -54,7 +61,7 @@ Check CI separately on the public revision.
 - **Moderation with one question**. A kick, a mute and a ban are one dialog each. A mute can cover every chat,
   and the player reads where, how long and why. Bans and mutes have a list with a way back. Messages, reports
   and appeals share one inbox. [Moderation](guide/moderation.md).
-- **A landing page, not online**. `cargo xtask site` builds a page with a moving block world, small demos to
+- **A landing page**. `cargo xtask site` builds a page with a moving block world, small demos to
   try, the measurements and a press kit. With `--publish` it checks the operator's details, adds the imprint
   and the privacy notice in English and German, and writes a zip file for any static host.
   [The landing page](development/site.md).

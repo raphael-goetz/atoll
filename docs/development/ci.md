@@ -38,14 +38,14 @@ check the pins and the permissions used by pull requests.
 
 ## Rust version
 
-CI runs a fixed Rust version, currently 1.100.1. The files `ci.yml`, `docs.yml`
-and `release.yml` in `.github/workflows` set it in two places: the
+CI runs a fixed Rust version, currently 1.100.1. The files `ci.yml`, `docs.yml`,
+`release.yml` and `site.yml` in `.github/workflows` set it in two places: the
 workflow-level variable `RUSTUP_TOOLCHAIN` and the `toolchain` input of
 every `dtolnay/rust-toolchain` step. The variable takes precedence over
 `rust-toolchain.toml`, so rustup does not read that file in CI and each step
 also lists the components and targets. Keep those lists in line with the file.
 
-New stable releases bring new lints. Update all three workflow files and
+New stable releases bring new lints. Update all four workflow files and
 fix the new Clippy findings in one change. Local work follows
 `rust-toolchain.toml`, which selects
 stable, so `rustc --version` can differ from the CI version.
@@ -270,6 +270,11 @@ before publishing.
 - [Docs](../../.github/workflows/docs.yml) runs `cargo xtask docs` on changes
   to Markdown, `docs/`, `xtask/` or `packaging/` and uploads the rendered book
   as an artifact.
-- Neither workflow changes the jobs above. `cargo test -p xtask` parses both
+- [Site](../../.github/workflows/site.yml) builds the landing page and the guide
+  when a change on `main` touches them and puts them online with GitHub Pages.
+  It runs only where the repository variable `PUBLISH_SITE` is `true`. The build
+  can read the repository, and only the second job can publish the pages.
+  [Set it up](site.md#let-github-build-and-upload-it).
+- None of these workflows changes the jobs above. `cargo test -p xtask` parses their
   files, the systemd units, the Dockerfiles and the compose example, so a
   syntax error fails the fast checks.
