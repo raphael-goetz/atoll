@@ -3,7 +3,11 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use atoll_store::{ReadTransaction, Result};
 use atoll_types::{ContentId, NetworkId};
 
-use crate::{RevisionMetadata, RevisionRef, schema::field_error, storage};
+use crate::{
+    RevisionMetadata, RevisionRef,
+    schema::{ReferenceProblems, field_error},
+    storage,
+};
 
 /// Fill only unpinned references from the same authoring snapshot. Inherited
 /// and explicitly selected versions take precedence over newer authoring heads.
@@ -36,14 +40,13 @@ pub(crate) fn resolve(
     let mut graph = BTreeMap::new();
     while let Some(row) = pending.pop() {
         for edge in &row.dependencies {
-            if known.insert(edge.id) {
-                let invalid = || field_error(row.id, &edge.path, "reference a live release entry");
-                if removed.contains(&edge.id) {
-                    return Err(invalid().into());
-                }
-                let target = storage::lookup(tx, network, edge.id, None)?
-                    .filter(|target| !target.tombstone)
-                    .ok_or_else(invalid)?;
+            // Leave a missing target out. Once all pins are known the same
+            // check can name every occurrence, even a repeated reference.
+            if known.insert(edge.id)
+                && !removed.contains(&edge.id)
+                && let Some(target) =
+                    storage::lookup(tx, network, edge.id, None)?.filter(|target| !target.tombstone)
+            {
                 pending.push(target);
             }
         }
@@ -58,6 +61,18 @@ pub(crate) fn resolve(
 pub(crate) fn validate_graph<P>(
     graph: &BTreeMap<ContentId, crate::ContentRevision<P>>,
 ) -> Result<()> {
+    let mut issues = ReferenceProblems::default();
+    for row in graph.values() {
+        for edge in &row.dependencies {
+            if graph
+                .get(&edge.id)
+                .is_none_or(|target| target.tombstone || target.schema != edge.schema)
+            {
+                issues.unresolved(row.id, edge);
+            }
+        }
+    }
+    issues.finish()?;
     let mut keys = HashSet::with_capacity(graph.len());
     let mut complete = HashSet::new();
     let mut visiting = HashSet::new();
@@ -77,17 +92,15 @@ pub(crate) fn validate_graph<P>(
                 stack.pop();
                 continue;
             };
-            let error = |message| field_error(*id, &edge.path, message);
-            let target = graph
-                .get(&edge.id)
-                .filter(|target| target.schema == edge.schema)
-                .ok_or_else(|| error("reference an entry of the declared schema"))?;
             if complete.contains(&edge.id) {
                 continue;
             }
             if !visiting.insert(edge.id) {
-                return Err(error("remove the cyclic content reference").into());
+                return Err(
+                    field_error(*id, &edge.path, "remove the cyclic content reference").into(),
+                );
             }
+            let target = &graph[&edge.id];
             stack.push((edge.id, target.dependencies.iter()));
         }
     }
@@ -143,13 +156,26 @@ mod tests {
         assert_eq!(error.details, json!({"id":branch.id,"path":"/links/1"}));
 
         let error = resolve_pins(&cms, &[root.reference()], &[leaf.id]).unwrap_err();
-        assert_eq!(error.details, json!({"id":branch.id,"path":"/links/0"}));
+        assert_eq!(
+            error.details["field_paths"],
+            json!(["/links/0", "/links/1"])
+        );
 
+        let blocked = cms.delete(leaf.id, 2).unwrap_err();
+        assert_eq!(blocked.code, ErrorCode::Conflict);
+        cms.update(branch.id, 1, 1, json!({}))?;
         let tombstone = cms.delete(leaf.id, 2)?;
-        let error = resolve_pins(&cms, &[root.reference()], &[]).unwrap_err();
-        assert_eq!(error.details, json!({"id":branch.id,"path":"/links/0"}));
+        let error = resolve_pins(&cms, &[root.reference(), branch.reference()], &[]).unwrap_err();
+        assert_eq!(
+            error.details["field_paths"],
+            json!(["/links/0", "/links/1"])
+        );
         assert!(resolve_pins(&cms, &[tombstone.reference()], &[]).is_err());
-        let pinned = resolve_pins(&cms, &[root.reference(), leaf.reference()], &[])?;
+        let pinned = resolve_pins(
+            &cms,
+            &[root.reference(), branch.reference(), leaf.reference()],
+            &[],
+        )?;
         assert_eq!(pinned[&leaf.id].reference(), leaf.reference());
         Ok(())
     }

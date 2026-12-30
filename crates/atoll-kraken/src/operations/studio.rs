@@ -383,7 +383,17 @@ fn check_page(
         // As in Schema::validate, these historical payloads have already
         // passed author authorization. This scan does not edit any entry.
         let result = schema
-            .validate_with(validator, row.id, &payload, &|_| true)
+            .validate_with(validator, row.id, &payload, &|_| true, |edges, issues| {
+                Ok(storage::check_edges(
+                    tx,
+                    cms.network,
+                    row.id,
+                    true,
+                    edges,
+                    &BTreeMap::new(),
+                    issues,
+                )?)
+            })
             .and_then(|edges| {
                 row.dependencies = edges;
                 row.parent = Some(row.revision);

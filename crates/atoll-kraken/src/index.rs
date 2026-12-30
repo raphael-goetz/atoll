@@ -1,4 +1,5 @@
-//! Current members in order of entry into a schema or namespace. Each list
+//! Current members in order of entry into a schema, namespace or reverse
+//! reference list. Each list
 //! has one header at the `None` key, with the tail in `prev` and head in `next`.
 //! Updating that row on every membership change invalidates old cursors,
 //! including when an item leaves a namespace and later returns to its tail.
@@ -15,6 +16,8 @@ pub enum ListFilter {
     Schema(String),
     /// Members of this namespace across all schemas.
     Namespace(String),
+    /// Live heads that refer to this permanent ID, once per source entry.
+    References(ContentId),
 }
 
 #[derive(Default, Deserialize, Serialize)]

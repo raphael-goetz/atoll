@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet, hash_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry};
 
 use atoll_store::{BlobId, ReadTransaction, Result, Table, WriteTransaction};
 use atoll_types::{ApiError, ContentId, Cursor, ErrorCode, NetworkId, Page};
@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::{
     ContentKey, ListFilter, RevisionMetadata, Schema, index,
-    schema::{field_error, invalid},
+    schema::{ReferenceProblems, invalid},
 };
 
 pub(crate) const SCHEMAS: Table<(NetworkId, String, u32), Schema> = Table::new("kraken.schemas", 1);
@@ -126,13 +126,35 @@ pub(crate) fn check_dependencies(
     entry: &RevisionMetadata,
     proposed: &BTreeMap<ContentId, RevisionMetadata>,
 ) -> Result<()> {
+    let mut issues = ReferenceProblems::default();
+    check_edges(
+        tx,
+        network,
+        entry.id,
+        entry.parent.is_some(),
+        &entry.dependencies,
+        proposed,
+        &mut issues,
+    )?;
+    Ok(issues.finish()?)
+}
+
+pub(crate) fn check_edges(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    source: ContentId,
+    updating: bool,
+    edges: &[crate::Dependency],
+    proposed: &BTreeMap<ContentId, RevisionMetadata>,
+    issues: &mut ReferenceProblems,
+) -> Result<()> {
     let mut visited = HashMap::new();
-    for edge in &entry.dependencies {
-        let error = |message| field_error(entry.id, &edge.path, message);
+    for edge in edges {
         let mut pending = vec![edge.id];
         while let Some(id) = pending.pop() {
-            if id == entry.id {
-                return Err(error("remove the cyclic content reference").into());
+            if id == source {
+                issues.add(source, &edge.path, "would create a cycle");
+                break;
             }
             let live_schema = match visited.entry(id) {
                 Entry::Occupied(slot) => slot.into_mut(),
@@ -140,20 +162,97 @@ pub(crate) fn check_dependencies(
                     let target = match proposed.get(&id) {
                         Some(row) => Some(row.clone()),
                         None => lookup(tx, network, id, None)?,
-                    }
-                    .ok_or_else(|| error("reference an existing entry in this network"))?;
+                    };
                     // A newly minted ID cannot already have incoming edges.
-                    if (entry.parent.is_some() || !proposed.is_empty()) && !target.tombstone {
-                        pending.extend(target.dependencies.into_iter().map(|d| d.id));
-                    }
-                    slot.insert((!target.tombstone).then_some(target.schema))
+                    slot.insert(target.filter(|target| !target.tombstone).map(|target| {
+                        if updating || !proposed.is_empty() {
+                            pending.extend(target.dependencies.into_iter().map(|d| d.id));
+                        }
+                        target.schema
+                    }))
                 }
             };
             // Validate every direct occurrence even when another field has
             // already reached this target with a different required type.
             if id == edge.id && live_schema.as_deref() != Some(&edge.schema) {
-                return Err(error("reference a live entry of the declared schema").into());
+                issues.unresolved(source, edge);
+                break;
             }
+        }
+    }
+    Ok(())
+}
+
+// One reverse membership per pair regardless of how often the author
+// selected the same target. Reordering an array changes no memberships.
+pub(crate) fn index_references(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    old: Option<&RevisionMetadata>,
+    entry: &RevisionMetadata,
+) -> Result<()> {
+    let targets = |row: &RevisionMetadata| {
+        row.dependencies
+            .iter()
+            .map(|edge| edge.id)
+            .collect::<BTreeSet<_>>()
+    };
+    let before = old.map(targets).unwrap_or_default();
+    let after = if entry.tombstone {
+        BTreeSet::new()
+    } else {
+        targets(entry)
+    };
+    for &id in before.difference(&after) {
+        index::remove(tx, network, &ListFilter::References(id), entry.id)?;
+    }
+    for &id in after.difference(&before) {
+        index::insert(tx, network, &ListFilter::References(id), entry.id)?;
+    }
+    Ok(())
+}
+
+// Inspect the whole overlay before the writer starts materializing it. An
+// edit can unlink a target and retire it together in either insertion order.
+pub(crate) fn check_retirement(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    target: ContentId,
+    proposed: &BTreeMap<ContentId, RevisionMetadata>,
+) -> Result<()> {
+    let check = |row: &RevisionMetadata| -> crate::Result<()> {
+        if row.tombstone || row.id == target {
+            return Ok(());
+        }
+        let mut issues = ReferenceProblems::default();
+        for edge in row.dependencies.iter().filter(|edge| edge.id == target) {
+            issues.add(row.id, &edge.path, "still uses this entry");
+        }
+        issues.finish().map_err(|mut error| {
+            error.code = ErrorCode::Conflict;
+            error.message = format!(
+                "Remove the link from {} before retiring this entry. {}",
+                row.key, error.message
+            );
+            error
+        })
+    };
+    for row in proposed.values() {
+        check(row)?;
+    }
+    // At most proposed.len() heads can have a different set of references.
+    // One further member is enough to witness an unchanged dependency.
+    let incoming = index::page(
+        tx,
+        network,
+        &ListFilter::References(target),
+        proposed.len() + 1,
+        None,
+    )?;
+    for id in incoming.items {
+        if !proposed.contains_key(&id) {
+            let row = lookup(tx, network, id, None)?.ok_or_else(missing_revision)?;
+            check(&row)?;
         }
     }
     Ok(())
@@ -221,10 +320,18 @@ pub(crate) fn append_proposed(
         entry.parent.unwrap_or(0),
         head.as_ref().map_or(0, |row| row.value),
     )?;
-    if head.is_none() {
+    let previous = if let Some(head) = &head {
+        let previous = lookup(tx, network, id, Some(head.value))?.ok_or_else(missing_revision)?;
+        if previous.tombstone {
+            return Err(ApiError::new(ErrorCode::Conflict, "content is retired").into());
+        }
+        Some(previous)
+    } else {
         crate::retention::track(tx, network, crate::retention::Item::Content(id))?;
-    } else if lookup(tx, network, id, None)?.is_some_and(|row| row.tombstone) {
-        return Err(ApiError::new(ErrorCode::Conflict, "content is retired").into());
+        None
+    };
+    if entry.tombstone {
+        check_retirement(tx, network, id, proposed)?;
     }
     if matches!(change, Change::Created | Change::Updated)
         || (!entry.tombstone && !proposed.is_empty())
@@ -233,6 +340,7 @@ pub(crate) fn append_proposed(
         retain(tx, network, entry.digest)?;
     }
 
+    index_references(tx, network, previous.as_ref(), entry)?;
     let schema = ListFilter::Schema(entry.schema.clone());
     let namespace = ListFilter::Namespace(entry.key.namespace().to_owned());
     let topic = match change {

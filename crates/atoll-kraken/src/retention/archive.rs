@@ -350,6 +350,7 @@ impl HistoryArchive {
             tx.put(storage::HEADS, &(n, id), &head.revision, Some(0))?;
             tx.put(storage::KEYS, &(n, head.key.clone()), &id, Some(0))?;
             if !head.tombstone {
+                storage::index_references(tx, n, None, head)?;
                 index::insert(tx, n, &ListFilter::Schema(head.schema.clone()), id)?;
                 index::insert(
                     tx,

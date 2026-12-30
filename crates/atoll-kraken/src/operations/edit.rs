@@ -345,8 +345,23 @@ fn stage(
     }
     let bytes = canonical_json(&payload).map_err(atoll_store::Error::from)?;
     let normalized = serde_json::from_slice(&bytes).map_err(atoll_store::Error::from)?;
-    row.dependencies =
-        def.validate_as(id, &normalized, &|permission| cms.editor_allows(permission))?;
+    row.dependencies = def.validate_with(
+        &def.validator()?,
+        id,
+        &normalized,
+        &|permission| cms.editor_allows(permission),
+        |edges, issues| {
+            Ok(storage::check_edges(
+                tx,
+                n,
+                id,
+                parent.is_some(),
+                edges,
+                &rows,
+                issues,
+            )?)
+        },
+    )?;
     if !matches!(edit, Edit::Rename(_) | Edit::Tombstone) {
         cms.check_operations(id, &row.schema, &normalized)?;
     }
@@ -354,7 +369,9 @@ fn stage(
         cms.check_game_update(head, &def, &normalized)?;
     }
     row.digest = BlobId::digest(&bytes);
-    if !row.tombstone {
+    if row.tombstone {
+        storage::check_retirement(tx, n, row.id, &rows)?;
+    } else {
         storage::check_dependencies(tx, n, &row, &rows)?;
     }
     let observed = json!((&before, &rows, head, def, row.digest));
