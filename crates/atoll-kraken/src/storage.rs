@@ -174,7 +174,9 @@ pub(crate) fn check_edges(
             };
             // Validate every direct occurrence even when another field has
             // already reached this target with a different required type.
-            if id == edge.id && live_schema.as_deref() != Some(&edge.schema) {
+            if live_schema.is_none()
+                || (id == edge.id && live_schema.as_deref() != Some(&edge.schema))
+            {
                 issues.unresolved(source, edge);
                 break;
             }

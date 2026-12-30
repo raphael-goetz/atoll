@@ -75,6 +75,39 @@ fn nested_lists_expand_exact_escaped_paths_in_row_order() -> TestResult {
 }
 
 #[test]
+fn a_large_list_of_malformed_ids_keeps_diagnostics_bounded() {
+    let mut schema = Schema::new("course", 1, json!({"type":"array"}));
+    schema.references.insert("/*".into(), "map".into());
+    let payload = json!(vec!["bad"; 300]);
+    let failure = schema
+        .validate(ContentId::generate(), &payload)
+        .unwrap_err();
+    assert_eq!(failure.field_paths().len(), 256);
+    assert!(failure.message.contains("44 more"));
+    assert!(failure.message.len() <= 64 * 1024);
+}
+
+#[test]
+fn mandatory_fields_are_named_and_a_reference_can_itself_be_called_id() -> TestResult {
+    let id = ContentId::generate();
+    let target = ContentId::generate();
+    let mut schema = route();
+    schema
+        .references
+        .insert("/steps/*/id".into(), "place".into());
+    schema.json_schema["$defs"]["step"]["if"] = json!({"required":["finish"]});
+    schema.json_schema["$defs"]["step"]["then"] = json!({"required":["place"]});
+    let rows = json!({"steps":[{"id":target, "map":target},{"id":target, "map":target}]});
+    assert_eq!(schema.validate(id, &rows)?.len(), 4);
+    let bad = json!({"steps":[{"id":target},{"id":target, "map":target, "finish":true}]});
+    let error = schema.validate(id, &bad).unwrap_err();
+    assert_eq!(error.details["keyword"], "reference");
+    assert!(error.message.contains("Step 1, the map"));
+    assert!(error.message.contains("Step 2, the place"));
+    Ok(())
+}
+
+#[test]
 fn one_save_names_malformed_missing_and_wrong_family_fields_without_target_details() -> TestResult {
     let dir = tempfile::tempdir()?;
     let cms = network(&dir)?;

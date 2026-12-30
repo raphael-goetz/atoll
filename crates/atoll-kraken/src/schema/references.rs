@@ -11,14 +11,26 @@ mod tests;
 pub(crate) struct ReferenceProblems {
     fields: Vec<(ContentId, String)>,
     message: String,
+    omitted: usize,
 }
 
 impl ReferenceProblems {
     pub(crate) fn add(&mut self, id: ContentId, path: &str, reason: &str) {
+        // A short, malformed array must not amplify a long schema name
+        // into an arbitrarily large reply. Keep the part checker's budget.
+        let path = &path[..path.floor_char_boundary(1024)];
+        let reason = &reason[..reason.floor_char_boundary(1024)];
+        let label = location(path);
+        if self.fields.len() >= 256
+            || self.message.len() + label.len() + reason.len() + 80 > 64 * 1024
+        {
+            self.omitted += 1;
+            return;
+        }
         if !self.fields.is_empty() {
             self.message.push(' ');
         }
-        self.message.push_str(&location(path));
+        self.message.push_str(&label);
         self.message.push(' ');
         self.message.push_str(reason);
         self.message.push('.');
@@ -33,12 +45,18 @@ impl ReferenceProblems {
         );
     }
 
-    pub(crate) fn finish(self) -> Result<()> {
+    pub(crate) fn finish(mut self) -> Result<()> {
         let Some((id, path)) = self.fields.first() else {
             return Ok(());
         };
+        if self.omitted > 0 {
+            self.message.push_str(&format!(
+                " Fix these fields and check again for {} more.",
+                self.omitted
+            ));
+        }
         let mut error = ApiError::new(ErrorCode::InvalidInput, self.message);
-        error.details = json!({"id": id, "path": path});
+        error.details = json!({"id": id, "path": path, "keyword":"reference"});
         if self.fields.len() > 1 {
             error.details["field_paths"] =
                 json!(self.fields.iter().map(|(_, p)| p).collect::<Vec<_>>());
@@ -87,31 +105,72 @@ fn location(path: &str) -> String {
 
 struct Expansion<'a> {
     id: ContentId,
-    definition: &'a Value,
+    definition: &'a Schema,
+    payload: &'a Value,
     edges: Vec<Dependency>,
     issues: ReferenceProblems,
     checked_lists: HashSet<String>,
 }
 
 impl Schema {
+    fn reference_at(&self, payload: &Value, path: &str) -> Option<&str> {
+        if let Some(family) = self.references.get(path) {
+            return Some(family);
+        }
+        let mut pattern = String::new();
+        let mut parent = payload;
+        for field in path.split('/').skip(1) {
+            pattern.push('/');
+            pattern.push_str(if parent.is_array() { "*" } else { field });
+            parent = parent.pointer(&format!("/{field}")).unwrap_or(&Value::Null);
+        }
+        self.references.get(&pattern).map(String::as_str)
+    }
+
     /// Expand each `*` in a reference pointer over one array, preserving
     /// payload order and escaping. A terminal list of IDs also accepts the
     /// pointer of the list itself. Absent optional fields add no edges.
-    pub(crate) fn declared_references(
+    pub(super) fn declared_references(
         &self,
         id: ContentId,
         payload: &Value,
+        invalid_shape: Option<&Validator>,
         check_remaining: impl FnOnce(&[Dependency], &mut ReferenceProblems) -> Result<()>,
     ) -> Result<Vec<Dependency>> {
+        if self.references.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut result = Expansion {
             id,
-            definition: &self.json_schema,
+            definition: self,
+            payload,
             edges: Vec::new(),
             issues: ReferenceProblems::default(),
             checked_lists: HashSet::new(),
         };
         for (pattern, family) in &self.references {
             result.walk(payload, &self.json_schema, pattern, "", family)?;
+        }
+        // Only JSON Schema can tell whether a missing field is mandatory,
+        // including a conditional requirement on one particular row.
+        if let Some(validator) = invalid_shape {
+            for error in validator.iter_errors(payload) {
+                if let ValidationErrorKind::Required {
+                    property: Value::String(name),
+                } = error.kind()
+                {
+                    let path = format!(
+                        "{}/{}",
+                        error.instance_path(),
+                        name.replace('~', "~0").replace('/', "~1")
+                    );
+                    if let Some(family) = self.reference_at(payload, &path) {
+                        result
+                            .issues
+                            .add(id, &path, &format!("needs an entry of type {family}"));
+                    }
+                }
+            }
         }
         // A malformed ID stops the save before the transactional graph
         // check. Also report valid IDs pointing to missing or wrong entries.
@@ -159,7 +218,8 @@ impl Expansion<'_> {
             return Ok(());
         };
         let (part, rest) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-        let schema = local(self.definition, schema);
+        let root = &self.definition.json_schema;
+        let schema = local(root, schema);
         if part == "*" {
             let Some(values) = value.as_array() else {
                 return Err(field_error(
@@ -168,12 +228,16 @@ impl Expansion<'_> {
                     "use a list for a repeated reference",
                 ));
             };
-            let item = local(self.definition, &schema["items"]);
+            let item = local(root, &schema["items"]);
             let keyed = item["required"]
                 .as_array()
                 .is_some_and(|fields| fields.iter().any(|name| name == "id"))
-                && local(self.definition, &item["properties"]["id"])["type"] == "string"
-                && self.checked_lists.insert(path.to_owned());
+                && local(root, &item["properties"]["id"])["type"] == "string"
+                && self.checked_lists.insert(path.to_owned())
+                && self
+                    .definition
+                    .reference_at(self.payload, &format!("{path}/0/id"))
+                    .is_none();
             let mut ids = HashSet::new();
             for (i, row) in values.iter().enumerate() {
                 let path = format!("{path}/{i}");

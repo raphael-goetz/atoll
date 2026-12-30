@@ -68,7 +68,11 @@ pub(crate) fn validate_graph<P>(
                 .get(&edge.id)
                 .is_none_or(|target| target.tombstone || target.schema != edge.schema)
             {
-                issues.unresolved(row.id, edge);
+                issues.add(
+                    row.id,
+                    &edge.path,
+                    &format!("in {} needs a live entry of type {}", row.key, edge.schema),
+                );
             }
         }
     }
@@ -153,7 +157,10 @@ mod tests {
         // Even a repeated edge to an already visited target must match its type.
         graph.get_mut(&branch.id).unwrap().dependencies[1].schema = "item".into();
         let error = atoll_types::ApiError::from(validate_graph(&graph).unwrap_err());
-        assert_eq!(error.details, json!({"id":branch.id,"path":"/links/1"}));
+        assert_eq!(
+            error.details,
+            json!({"id":branch.id,"path":"/links/1","keyword":"reference"})
+        );
 
         let error = resolve_pins(&cms, &[root.reference()], &[leaf.id]).unwrap_err();
         assert_eq!(

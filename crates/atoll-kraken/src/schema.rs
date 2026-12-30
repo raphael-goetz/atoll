@@ -65,6 +65,9 @@ pub struct Schema {
 
 impl Schema {
     /// Define a type without migration, reference or editor annotations.
+    /// Add entries to [Self::references] to bind IDs to families. A `*`
+    /// component crosses one array, as in `/steps/*/map`. Saved revisions
+    /// contain exact paths such as `/steps/2/map` for every occurrence.
     pub fn new(id: impl Into<String>, version: u32, json_schema: Value) -> Self {
         Self {
             id: id.into(),
@@ -257,8 +260,14 @@ impl Schema {
         allows: &dyn Fn(&str) -> bool,
         check_remaining: impl FnOnce(&[Dependency], &mut ReferenceProblems) -> Result<()>,
     ) -> Result<Vec<Dependency>> {
-        let declared = self.declared_references(id, payload, check_remaining)?;
-        Self::validate_payload(validator, payload).map_err(|mut error| {
+        let shape = Self::validate_payload(validator, payload);
+        let declared = self.declared_references(
+            id,
+            payload,
+            shape.is_err().then_some(validator),
+            check_remaining,
+        )?;
+        shape.map_err(|mut error| {
             error.details["id"] = json!(id);
             error
         })?;
