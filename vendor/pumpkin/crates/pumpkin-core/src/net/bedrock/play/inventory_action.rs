@@ -32,11 +32,11 @@ impl BedrockClient {
 
     #[allow(clippy::too_many_lines, clippy::collapsible_if, clippy::unreachable)]
     pub fn handle_inventory_action(&self, player: &Arc<Player>, packet: SInventoryTransaction) {
-        // Forwarded clients use the server's stack-request path. Legacy
-        // changes are predictions, never instructions to create a stack.
+        // A host can also supply item definitions to a direct connection.
+        // Its custom stacks need the same authoritative checks and use hooks.
         let mut packet = packet;
-        let forwarded = self.forwarded_entity_id().is_some();
-        if forwarded {
+        let managed = self.forwarded_entity_id().is_some() || self.resources.get().is_some();
+        if managed {
             if !packet.actions.is_empty() || !packet.legacy_set_item_slots.is_empty() {
                 packet.actions.clear();
                 packet.legacy_set_item_slots.clear();
@@ -241,7 +241,7 @@ impl BedrockClient {
                         HandSlot::Mainhand => Hand::Right,
                         HandSlot::Offhand => Hand::Left,
                     };
-                    if forwarded {
+                    if managed {
                         if data.block_face > 5 {
                             return;
                         }
@@ -463,7 +463,7 @@ impl BedrockClient {
                         HandSlot::Offhand => Hand::Left,
                     };
                     let mut held = player.inventory().get_stack_in_hand(hand);
-                    if forwarded
+                    if managed
                         && (!crate::item::hooks::allow(
                             player,
                             &crate::item::hooks::ItemAction::Use(hand),
@@ -493,7 +493,7 @@ impl BedrockClient {
                         hand,
                     );
 
-                    if forwarded && world.level.static_world.is_some() {
+                    if managed && world.level.static_world.is_some() {
                         server.plugin_manager.fire_blocking(&server, event);
                         return;
                     }
@@ -599,7 +599,7 @@ impl BedrockClient {
                 }
             }
             TransactionData::UseItemOnEntity(data) => {
-                if forwarded && player.gamemode.load() == GameMode::Spectator {
+                if managed && player.gamemode.load() == GameMode::Spectator {
                     return;
                 }
                 let action = match data.action_type.0 {
@@ -656,12 +656,12 @@ impl BedrockClient {
 
                 match event.action {
                     ActionType::Interact | ActionType::InteractAt => {
-                        let hand = if forwarded && data.hand == HandSlot::Offhand {
+                        let hand = if managed && data.hand == HandSlot::Offhand {
                             Hand::Left
                         } else {
                             Hand::Right
                         };
-                        if forwarded {
+                        if managed {
                             use crate::plugin::player::player_interact_at_entity::PlayerInteractAtEntityEvent;
                             let pos = data.click_position;
                             if !pos.x.is_finite() || !pos.y.is_finite() || !pos.z.is_finite() {
@@ -683,7 +683,7 @@ impl BedrockClient {
                             }
                         }
                         let mut stack = player.inventory().get_stack_in_hand(hand);
-                        if forwarded {
+                        if managed {
                             use pumpkin_data::entity::EntityType;
                             let kind = event.target.get_entity().entity_type;
                             let slot = if hand == Hand::Right {
@@ -741,7 +741,7 @@ impl BedrockClient {
                                 );
                             }
                         }
-                        if !forwarded
+                        if !managed
                             || player
                                 .inventory()
                                 .get_stack_in_hand(hand)
