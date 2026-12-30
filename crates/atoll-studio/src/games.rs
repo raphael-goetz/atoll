@@ -427,7 +427,7 @@ fn GameCard(
     let href = Route::games(session.network, Some(row.key.clone())).to_string();
     let picture = match game {
         Some(game) => rsx! { CardPicture { game:game.clone(),alternate } },
-        None => rsx! { Picture { template:row.template.clone(),alternate } },
+        None => rsx! { span { class:"games-picture", aria_hidden:"true" } },
     };
     let state = rsx! { div { class:"games-card-state",
         if let Some((mood,text)) = status { StateText { mood,text } }
@@ -440,11 +440,8 @@ fn GameCard(
 #[component]
 fn CardPicture(game: Game, alternate: bool) -> Element {
     let pin = use_map(&game);
-    let map = pin
-        .read()
-        .as_ref()
-        .and_then(|r| r.as_ref().ok())
-        .cloned()
-        .flatten();
-    rsx! { Picture { template:game.template,pin:map,alternate } }
+    match &*pin.read() {
+        Some(Ok(map)) => rsx! { Picture { template:game.template,pin:map.clone(),alternate } },
+        _ => rsx! { span { class:"games-picture", aria_hidden:"true" } },
+    }
 }

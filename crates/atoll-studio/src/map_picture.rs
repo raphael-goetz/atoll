@@ -1,5 +1,5 @@
-//! A scoped, revision-pinned map preview. Keep the fallback until a complete
-//! canvas can replace it. The caller owns all copy and layout around the image.
+//! A scoped, revision-pinned map preview. A pending canvas reserves its
+//! space without first displaying artwork for a different scene.
 use atoll_types::ApiError;
 use dioxus::prelude::*;
 
@@ -201,15 +201,21 @@ async fn load(
         live::wait_until_visible().await;
         match read::<Previews>(&(session.client)(), "tiles.status", &input).await {
             Ok(status) => {
+                let mut available = false;
                 for preset in status
                     .presets(revision)
                     .filter(|p| !overhead || *p == "overhead")
                 {
+                    available = true;
                     if let Some(ground) = draw(map, revision, id, preset, session).await {
                         return Ok((preset, ground));
                     }
                 }
-                return Err(Picture::Unavailable);
+                return Err(if available {
+                    Picture::Unavailable
+                } else {
+                    Picture::Manual
+                });
             }
             Err(error) if error.code == ErrorCode::Unauthorized => {
                 session.expired.call(());
@@ -235,6 +241,9 @@ pub(crate) fn MapPicture(
     map: String,
     revision: String,
     fallback: Option<Element>,
+    /// The fallback describes progress instead of drawing another picture.
+    #[props(default)]
+    explain: bool,
     #[props(default)] overhead: bool,
     #[props(default)] generation: u64,
     state: Option<Signal<Picture>>,
@@ -263,7 +272,7 @@ pub(crate) fn MapPicture(
     rsx! {
         for version in [generation] {
             Canvas { key:"{map}/{revision}/{overhead}/{version}", map:map.clone(), revision:revision.clone(),
-                overhead, state, fallback:fallback.clone() }
+                overhead, state, explain, fallback:fallback.clone() }
         }
     }
 }
@@ -273,10 +282,12 @@ fn Canvas(
     map: String,
     revision: String,
     overhead: bool,
+    explain: bool,
     state: Option<Signal<Picture>>,
     fallback: Option<Element>,
 ) -> Element {
     let loaded = use_signal(|| None::<(&'static str, String)>);
+    let missing = use_signal(|| false);
     let preview = loaded.read();
     let top = preview
         .as_ref()
@@ -295,18 +306,20 @@ fn Canvas(
                 #[cfg(target_arch="wasm32")]
                 {
                     let mut loaded=loaded;
+                    let mut missing=missing;
                     let (map,revision,id)=(map.clone(),revision.clone(),id.clone());
                     spawn(async move {
                         let outcome=load(&map,&revision,&id,overhead,session).await;
                         if let Some(mut state)=state {
                             state.set(outcome.as_ref().map_or_else(|e|*e, |_| Picture::Ready));
                         }
+                        missing.set(matches!(outcome, Err(Picture::Large | Picture::Failed | Picture::Manual)));
                         loaded.set(outcome.ok());
                     });
                 }
             }
         }
-        if preview.is_none() { {fallback} }
+        if preview.is_none() && (missing() || explain) { {fallback} }
     }
 }
 
@@ -400,13 +413,13 @@ mod tests {
     }
 
     #[test]
-    fn missing_pictures_only_show_the_selected_fallback_and_reject_invalid_segments() {
+    fn pending_pictures_reserve_the_canvas_without_drawing_a_substitute() {
         let html = dioxus::ssr::render_element(rsx! {
             MapPicture { map:"house",revision:"one",fallback:rsx! { "House drawing" } }
             MapPicture { map:"house",revision:"one" }
             MapPicture { map:"../outside",revision:"one",fallback:rsx! { "No map" } }
         });
-        assert_eq!(html.matches("House drawing").count(), 1);
+        assert!(!html.contains("House drawing"));
         assert!(html.contains("No map") && !html.contains("outside"));
         assert_eq!(html.matches("<canvas").count(), 2);
         assert!(!html.contains("<img") && !html.contains("data:image"));

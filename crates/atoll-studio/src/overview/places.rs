@@ -1,4 +1,4 @@
-//! Each destination has a single link, with a scene while its map loads.
+//! Each destination has one link and a scene when there is no map preview.
 
 use std::collections::BTreeSet;
 

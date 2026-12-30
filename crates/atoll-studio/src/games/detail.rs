@@ -772,7 +772,9 @@ fn GameMap(game: Game, focus_map: bool) -> Element {
                     Trouble { title:"Couldn’t load the map",body:read_message(error),on_retry:move |_| pin.restart() }
                     atoll_ui::page::PageLink { href:Route::maps(session.network).to_string(), "Look in Maps" }
                 },
-                None => rsx! { Waiting { what:"the map" } },
+                None => rsx! { span { class:"games-picture", role:"status",
+                    span { class:"ui-sr-only", "Loading the map" }
+                } },
             }
         }
     }
