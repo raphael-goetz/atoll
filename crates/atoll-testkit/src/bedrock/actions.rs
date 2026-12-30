@@ -38,6 +38,10 @@ pub(super) fn respawn_action(entity_id: i32) -> Vec<u8> {
     player_action(entity_id, 7, [0; 3], 0)
 }
 
+pub(super) fn dimension_ack(entity_id: i32) -> Vec<u8> {
+    player_action(entity_id, 14, [0; 3], 0)
+}
+
 fn form_reply(id: u32, answer: Option<&serde_json::Value>) -> Result<Vec<u8>> {
     let mut packet = Vec::new();
     packet.var(id);
@@ -286,6 +290,11 @@ mod tests {
         assert_eq!(&packet[24..28], &65.62_f32.to_le_bytes());
         assert_eq!(&packet[36..40], &1_f32.to_le_bytes());
         assert_eq!(&packet[44..], &[0; 3]);
+    }
+
+    #[test]
+    fn a_dimension_change_acknowledges_the_current_actor() {
+        assert_eq!(dimension_ack(128), [128, 1, 28, 0, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]

@@ -206,6 +206,9 @@ impl Session {
                     actions::teleport_ack(state.position, state.yaw, state.pitch, tick),
                 ));
             }
+            Some(Event::Position(_)) if id == 61 => {
+                reply = Some((36, actions::dimension_ack(state.entity_id)));
+            }
             Some(Event::Respawn { state: 0, .. }) if self.options.auto_respawn => {
                 reply = Some((45, actions::respawn_ready(state.entity_id)));
             }
