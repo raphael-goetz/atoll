@@ -20,6 +20,7 @@ mod refresh;
 mod rename;
 mod rounds;
 mod rules;
+mod source;
 mod story;
 mod update;
 mod versions;
@@ -39,7 +40,7 @@ use crate::{Route, actions::Action, instances::read, live, workspace::Session};
 use actions::{Confirmation, use_changes};
 pub(super) use chain::provide as provide_updates;
 use form::Template;
-use model::{Counts, Game, Row};
+use model::{Game, Row};
 use picture::{Picture, use_map};
 use population::{Population, use_population};
 
@@ -358,7 +359,7 @@ fn Gallery() -> Element {
                                     let siblings = list[..i].iter().filter(|r| r.template == row.template).count();
                                     let duplicates = list[..i].iter().filter(|r| r.name == row.name).count();
                                     let title = if duplicates==0 { row.name.clone() } else { format!("{} · {}",row.name,duplicates+1) };
-                                    let removed = matches!(&*choices,Some(Ok(templates)) if !templates.iter().any(|t| t.template==row.template));
+                                    let removed = choices.as_ref().map(|result| matches!(result,Ok(templates) if !templates.iter().any(|t| t.template==row.template)));
                                     rsx! {
                                         GameCard { key:"{row.key}",row:row.clone(),title,minute,people,removed,alternate:siblings%2==1 }
                                     }
@@ -390,7 +391,7 @@ fn GameCard(
     title: String,
     minute: Memo<u64>,
     people: Resource<Result<std::rc::Rc<Population>, ApiError>>,
-    removed: bool,
+    removed: Option<bool>,
     alternate: bool,
 ) -> Element {
     let session = use_context::<Session>();
@@ -407,31 +408,32 @@ fn GameCard(
     );
     let detail = loaded.read();
     let game = detail.as_ref().and_then(|r| r.as_ref().ok());
-    let failed = matches!(&*detail, Some(Err(_)));
-    let status = if removed {
-        Some((Mood::Bad, "Template removed".into()))
-    } else if failed {
-        Some((Mood::Bad, "Can’t read the game files".into()))
-    } else if let Some(game) = game
-        && matches!(&*people.read(), Some(Ok(_)))
-    {
-        let counts = people
-            .read()
-            .as_ref()
-            .and_then(|r| r.as_ref().ok())
-            .map_or(Counts::default(), |p| p.counts(game));
-        Some(game.state(counts, servers(), None))
-    } else {
-        None
+    let (mood, text) = match (removed, &*detail, &*people.read()) {
+        (Some(true), _, _) => (Mood::Bad, "Template removed".into()),
+        (Some(false), Some(Err(_)), _) => (Mood::Bad, "Can’t read the game files".into()),
+        (Some(false), Some(Ok(game)), Some(Ok(counts))) => {
+            game.state(counts.counts(game), servers(), None)
+        }
+        (Some(false), Some(Ok(_)), Some(Err(_))) => {
+            (Mood::Idle, "Player counts unavailable".into())
+        }
+        _ => {
+            // Hold the grid slot while other games finish out of order.
+            return rsx! {
+                article { class:"ui-thing", visibility:"hidden", aria_hidden:"true",
+                    div { class:"ui-thing-picture" }
+                    h2 { "\u{a0}" }
+                    div { class:"games-card-state" }
+                }
+            };
+        }
     };
     let href = Route::games(session.network, Some(row.key.clone())).to_string();
     let picture = match game {
         Some(game) => rsx! { CardPicture { game:game.clone(),alternate } },
         None => rsx! { span { class:"games-picture", aria_hidden:"true" } },
     };
-    let state = rsx! { div { class:"games-card-state",
-        if let Some((mood,text)) = status { StateText { mood,text } }
-    } };
+    let state = rsx! { div { class:"games-card-state", StateText { mood,text } } };
     rsx! {
         ThingCard { title,href,picture,state,top_level:true }
     }
@@ -440,9 +442,10 @@ fn GameCard(
 #[component]
 fn CardPicture(game: Game, alternate: bool) -> Element {
     let pin = use_map(&game);
+    let fade = use_hook(|| pin.peek().is_none());
     match &*pin.read() {
         Some(Ok(map)) if map.is_some() || game.entry("map").is_none() => {
-            rsx! { Picture { template:game.template,pin:map.clone(),alternate } }
+            rsx! { Picture { template:game.template,pin:map.clone(),alternate,fade } }
         }
         _ => rsx! { span { class:"games-picture", aria_hidden:"true" } },
     }

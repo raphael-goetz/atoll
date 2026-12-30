@@ -6,17 +6,17 @@
     {
       "id": "house",
       "ask": "What is this place?",
-      "answer": "A house that locks from the inside. Everybody gets a key. Every key has its own lock, and something in there would like you to stay."
+      "answer": "A house that locks from the inside. The haunted have keys. The ghosts have sickles."
     },
     {
       "id": "out",
-      "ask": "How do I get out?",
-      "answer": "Find the lock in your colour, use the key and stand still until it has turned. When enough locks are open, the lamps come on and the gate opens. Then run."
+      "ask": "How do I turn a key?",
+      "answer": "Follow the ticking. Right-click a vault with a key in slot 9. Stand still and keep looking at it."
     },
     {
       "id": "ghost",
       "ask": "And the ghost?",
-      "answer": "It hears running. It does not hear sneaking. When your heart is louder than your steps, it is too late for running."
+      "answer": "Run while the house is dark. When the lamps come on, hunt the ghost with your candlestick."
     },
     {
       "id": "wait",
@@ -26,7 +26,7 @@
   ],
   "graves": [
     ["HERE LIES THE FASTEST OF US.", "<italic>It heard every step.</italic>"],
-    ["SHE LET GO OF THE KEY TOO SOON.", "<italic>Three seconds are long.</italic>"],
+    ["SHE LOOKED AWAY TOO SOON.", "<italic>Three seconds are long.</italic>"],
     ["HE HID SO WELL THAT NOBODY FOUND HIM.", "<italic>Neither did the door.</italic>"],
     ["THEY RAN TOGETHER.", "<italic>They lie together.</italic>"],
     ["<italic>Your name goes here.</italic>"]

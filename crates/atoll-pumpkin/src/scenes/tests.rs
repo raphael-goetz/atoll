@@ -29,6 +29,14 @@ pub(crate) fn viewer_in(
     server: &Arc<Server>,
     world: &Arc<pumpkin_core::world::World>,
 ) -> Result<(Arc<Player>, DuplexStream)> {
+    viewer_named_in(server, world, "Viewer")
+}
+
+pub(crate) fn viewer_named_in(
+    server: &Arc<Server>,
+    world: &Arc<pumpkin_core::world::World>,
+    name: &str,
+) -> Result<(Arc<Player>, DuplexStream)> {
     let (transport, peer) = tokio::io::duplex(1 << 20);
     let (read, write) = tokio::io::split(transport);
     let pending = PendingConnection::from_transport(
@@ -41,7 +49,7 @@ pub(crate) fn viewer_in(
     );
     let profile = GameProfile {
         id: Uuid::new_v4(),
-        name: "Viewer".into(),
+        name: name.into(),
         properties: Default::default(),
         profile_actions: None,
     };

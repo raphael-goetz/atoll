@@ -213,12 +213,35 @@ fn ScopedWorkspace(
     let mut changes_open = use_signal(|| false);
     let route = use_route::<Route>();
     let overview = matches!(route, Route::Overview { .. });
-    let heartbeat = use_signal(live::Heartbeat::default);
+    let heartbeat = use_context_provider(|| Signal::new(live::Heartbeat::default()));
     let on_expired = use_callback(move |()| {
         memory.clear();
         on_expired.call(());
     });
     let mut refresh = live::use_refresh(memory, client, catalog, live, on_expired, heartbeat);
+    // One focus notification per workspace. Recheck discovery before the
+    // heartbeat asks mounted readers to validate their map access again.
+    #[cfg(target_arch = "wasm32")]
+    {
+        use web_sys::wasm_bindgen::{JsCast, closure::Closure};
+        let focus = use_hook(move || {
+            let window = web_sys::window()?;
+            let listener = Closure::<dyn FnMut()>::new(move || refresh.restart());
+            window
+                .add_event_listener_with_callback("focus", listener.as_ref().unchecked_ref())
+                .ok()?;
+            Some(std::rc::Rc::new((window, listener)))
+        });
+        use_drop(move || {
+            if let Some(binding) = focus {
+                let (window, listener) = binding.as_ref();
+                let _ = window.remove_event_listener_with_callback(
+                    "focus",
+                    listener.as_ref().unchecked_ref(),
+                );
+            }
+        });
+    }
     crate::insights::use_filters();
     navigation::use_last_tab(&route);
     let switch_network = use_callback(move |()| switcher.set(true));

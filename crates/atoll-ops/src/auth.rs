@@ -34,6 +34,7 @@ pub fn credential_delegable(grant: &str) -> bool {
             // Directory access follows the live network.read ceiling of a
             // personal API token. It cannot be delegated on its own.
             crate::build::MAPS_AUDIT
+                | crate::context::PICTURE_SETTINGS
                 | "cms.audit"
                 | "ops.production"
                 | "plans.approve"

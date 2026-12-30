@@ -3,6 +3,117 @@
 use super::*;
 use atoll_wire::menus::ClickMode;
 
+#[tokio::test]
+async fn ghost_house_tests_and_opens_the_saved_map_even_after_another_save() -> Result<()> {
+    let guests = atoll_game_host::testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))
+        .map_err(anyhow::Error::msg)?;
+    let home = tempfile::tempdir()?;
+    let games = home.path().join("target/games");
+    fs::create_dir_all(&games)?;
+    let bytes = ghost_guest::bytes()?;
+    fs::write(games.join("ghost-house.wasm"), &bytes)?;
+    fs::write(
+        games.join("ghost-house.blake3"),
+        blake3::hash(&bytes).to_hex().as_bytes(),
+    )?;
+    let dir = tempfile::tempdir()?;
+    let password = bootstrap(dir.path(), true).await?;
+    let (network, ready, _fixture) =
+        game_network(dir.path(), home.path(), 18_330..18_350, &guests).await?;
+    let staff = ready
+        .studio(&password)
+        .await?
+        .with_scope(Scope::Network(ready.network_id));
+
+    // The builder's seed changes doorways and furniture. The game below
+    // uses a different seed for the draw, so its template terrain differs.
+    let mut game = json!({"template":"ghost-house", "key":"house", "name":"House", "seed":2});
+    let built = change(&staff, "game.scaffold", game.clone()).await?;
+    game["seed"] = json!(1);
+    let maps = staff
+        .read::<Vec<Value>>("map.list", &json!({}))
+        .await?
+        .output;
+    let original = maps
+        .iter()
+        .find(|row| row["branches"]["main"] == built["manifest"]["world"])
+        .context("missing generated map")?;
+    let copy = change(
+        &staff,
+        "map.clone",
+        json!({
+            "map":original["id"], "branch":"main", "name":"Country house"
+        }),
+    )
+    .await?;
+    let branch = json!({"map":copy["id"], "branch":"main"});
+    let saved = staff.read::<Value>("map.metadata", &branch).await?.output;
+    let mut map: atoll_world::MapMetadata = serde_json::from_value(saved["metadata"].clone())?;
+    // Older manors have more optional fixtures than a custom map supports.
+    let keep = |id: &str| {
+        !id.rsplit_once('_').is_some_and(|(kind, index)| {
+            matches!(kind, "candle" | "door") && index.parse::<usize>().is_ok_and(|n| n > 24)
+        })
+    };
+    map.markers.retain(|id, _| keep(id));
+    map.objectives.retain(|id, _| keep(id));
+    map.markers
+        .get_mut("lock_1")
+        .context("missing key block")?
+        .label = "Study".into();
+    let edit = |base: &Value, map: &atoll_world::MapMetadata| json!({"map":copy["id"], "branch":"main", "revision":base, "metadata":map});
+    let pin = change(
+        &staff,
+        "map.metadata.update",
+        edit(&saved["revision"], &map),
+    )
+    .await?["revision"]
+        .clone();
+    ensure!(pin.is_string() && pin != built["manifest"]["world"]);
+    let template = change(&staff, "game.scaffold", game.clone()).await?;
+    ensure!(template["manifest"]["world"] != built["manifest"]["world"]);
+    game["map"] = branch.clone();
+    let written = change(&staff, "game.scaffold", game).await?;
+    ensure!(written["manifest"]["world"] == pin);
+
+    // A now-incomplete source must not change the test or what players get.
+    map.markers.remove("lock_1");
+    let next = change(&staff, "map.metadata.update", edit(&pin, &map)).await?;
+    ensure!(next["revision"] != pin);
+    let key = json!({"key":"house"});
+    let view = staff.read::<Value>("game.get", &key).await?.output;
+    ensure!(view["source_map"]["newer"] == true && view["source_map"]["revision"] == pin);
+    let report = report_for_game(&staff, "house").await?;
+    ensure!(levels(&report) == [true; 5], "{report}");
+    ensure!(report["report"]["candidate"]["world"] == pin);
+    let published = change(&staff, "game.publish", key.clone()).await?;
+    let release = published["release_id"]
+        .as_str()
+        .context("missing release")?;
+    ready.serving_release(&staff, release).await?;
+    ensure!(staff.plan("game.launch", &key).await?.impact.changes["world"] == pin);
+    let launched = placed(&staff, "game.launch", key).await?;
+    ensure!(launched["release_id"] == release);
+    let arena = Ready {
+        group_id: serde_json::from_value(launched["group_id"].clone())?,
+        ..ready
+    };
+    let serving = arena
+        .until(&staff, "the saved map to open", |row, _| {
+            row["phase"] == "ready" && row["runtime"]["release"] == release
+        })
+        .await?;
+    ensure!(
+        serving["runtime"]["map"] == pin,
+        "the arena reported map {} instead of {pin}",
+        serving["runtime"]["map"]
+    );
+    ensure!(
+        staff.read::<Value>("map.metadata", &branch).await?.output["revision"] == next["revision"]
+    );
+    network.shutdown().await
+}
+
 pub(super) struct Lobby {
     pub(super) ready: Ready,
     pub(super) staff: Client,

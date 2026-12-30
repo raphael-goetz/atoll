@@ -1,4 +1,4 @@
-//! Both sides play the generated manor through the network's game.test job.
+//! Play generated and imported houses through the network's game.test job.
 
 use super::*;
 use atoll_wire::{
@@ -12,7 +12,7 @@ use atoll_wire::{
 use tokio::sync::broadcast::error::RecvError;
 
 #[tokio::test]
-async fn ghost_house_bots_escape_and_lose_in_the_manor() -> Result<()> {
+async fn ghost_house_bots_defeat_the_house_and_lose_in_the_manor() -> Result<()> {
     run_manor(Visit::Solo).await
 }
 
@@ -33,12 +33,98 @@ async fn ghost_lobby_opens_the_gate_and_brings_a_solo_player_back_to_the_road() 
 }
 
 #[tokio::test]
-async fn ghost_lobby_two_visitors_choose_a_side_or_wait_for_the_draw() -> Result<()> {
+async fn ghost_lobby_two_visitors_draw_opposite_sides_and_choose_kits() -> Result<()> {
     run_manor(Visit::ForecourtPair).await
+}
+
+#[tokio::test]
+#[ignore = "Set ATOLL_TEST_MAP_DIR to a directory with world.zip and places.json"]
+async fn ghost_house_publishes_an_imported_map_with_the_stock_bots() -> Result<()> {
+    run_manor(Visit::Imported).await
+}
+
+async fn import_house(staff: &Client) -> Result<Value> {
+    let dir =
+        PathBuf::from(std::env::var_os("ATOLL_TEST_MAP_DIR").context("missing map directory")?);
+    let bytes = fs::read(dir.join("world.zip"))?;
+    let metadata: atoll_world::MapMetadata =
+        serde_json::from_slice(&fs::read(dir.join("places.json"))?)?;
+    let upload: Value = staff.upload("world", Some("world.zip"), bytes).await?;
+    let job = change(
+        staff,
+        "map.import",
+        json!({
+            "name": "Test estate", "category": "Ghost House", "upload": upload["map_upload"]
+        }),
+    )
+    .await?;
+    timeout(WAIT * 3, async {
+        loop {
+            let state = staff
+                .read::<Value>("job.get", &json!({"job_id":job["job_id"]}))
+                .await?
+                .output;
+            match state["state"].as_str() {
+                Some("committed") => return Ok::<(), anyhow::Error>(()),
+                Some("running" | "queued") => sleep(Duration::from_millis(250)).await,
+                _ => anyhow::bail!("Map import stopped: {}", state["diagnostic"]),
+            }
+        }
+    })
+    .await??;
+    let maps = staff
+        .read::<Vec<Value>>("map.list", &json!({}))
+        .await?
+        .output;
+    let map = maps
+        .iter()
+        .find(|row| row["name"] == "Test estate")
+        .context("missing imported map")?;
+    let branch = json!({"map":map["id"], "branch":"main"});
+    // Imported Anvil regions need a native save. Preview the space at the
+    // first start without changing it, then wait for Build to save and close.
+    let [x, y, z] = metadata
+        .spawns
+        .get("haunted_1")
+        .context("missing haunted start")?
+        .position
+        .xyz
+        .map(|v| v.floor() as i32);
+    ensure!((-63..=318).contains(&y), "start outside the Overworld");
+    let preview = staff
+        .dry_run(
+            "build.edit",
+            &json!({
+                "map":map["id"], "branch":"main",
+                "edit":{"action":"clear","area":{"from":[x,y,z],"to":[x,y+1,z]}}
+            }),
+        )
+        .await?;
+    ensure!(
+        preview.changes["effect"]["blocks"] == 0,
+        "blocked haunted start"
+    );
+    let revision = timeout(WAIT * 4, async {
+        loop {
+            let saved = staff.read::<Value>("map.metadata", &branch).await?.output;
+            if saved["revision"] != map["branches"]["main"] {
+                let edit = json!({"map":map["id"],"branch":"main","revision":saved["revision"],"metadata":metadata});
+                match change(staff, "map.metadata.update", edit).await {
+                    Ok(updated) => return Ok::<_, anyhow::Error>(updated["revision"].clone()),
+                    Err(error) if error.downcast_ref::<ApiError>().is_some_and(|e|
+                        e.code == ErrorCode::Conflict && e.details["build_session"] == "main") => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    }).await.context("waiting for the native save")??;
+    Ok(json!({"map":map["id"],"branch":"main","revision":revision}))
 }
 
 #[derive(PartialEq)]
 enum Visit {
+    Imported,
     Solo,
     PublishedSolo,
     Pair,
@@ -59,9 +145,10 @@ async fn run_manor(visit: Visit) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let password = bootstrap(dir.path(), true).await?;
     let range = free_ports(match visit {
-        Visit::Forecourt => 24_560..24_570,
-        Visit::ForecourtPair => 24_570..24_580,
-        _ => 24_480..24_500,
+        Visit::Solo | Visit::PublishedSolo | Visit::Imported => 18_310..18_315,
+        Visit::Pair => 18_315..18_320,
+        Visit::Forecourt => 18_320..18_325,
+        Visit::ForecourtPair => 18_325..18_330,
     })?;
     let (mut command, fixture) = up(dir.path(), true, true)?;
     if fixture.is_none() && !cfg!(feature = "embed-studio") {
@@ -79,14 +166,13 @@ async fn run_manor(visit: Visit) -> Result<()> {
     let mut input = json!({"template":"ghost-house", "key":"manor", "name":"Ghost House"});
     match visit {
         Visit::Solo | Visit::Forecourt => {
-            input["values"] = json!({"numbers":{
-                "hide_seconds":20, "end_seconds":4, "keys":0, "reconnect_seconds":2
-            }});
+            input["values"] = json!({"numbers":{"hide_seconds":10}});
         }
+        Visit::Imported => input["map"] = import_house(&staff).await?,
         Visit::PublishedSolo => {}
         Visit::Pair | Visit::ForecourtPair => {
             input["values"] = json!({"players":2,"numbers":{
-                "house":0, "hide_seconds":20, "end_seconds":4, "turns":1
+                "house":0, "hide_seconds":10, "keys":1
             }});
         }
     }
@@ -94,10 +180,10 @@ async fn run_manor(visit: Visit) -> Result<()> {
     if matches!(visit, Visit::Pair) {
         let scenario = &written["manifest"]["scenario"];
         ensure!(scenario["players"] == 2, "{scenario}");
-        // Both bots wait through the wish and the gift choice on either route.
+        // Either bot can be drawn. Both wait for the ghost to be released.
         for route in ["steps", "failure"] {
             ensure!(
-                scenario[route][0] == json!({"act":{"do":"hear","text":"The hunt begins"}}),
+                scenario[route][0] == json!({"act":{"do":"hear","text":"The night begins"}}),
                 "{scenario}"
             );
         }
@@ -111,6 +197,14 @@ async fn run_manor(visit: Visit) -> Result<()> {
         play.contains("haunted won") && play.contains("ghost won"),
         "{report}"
     );
+    if matches!(visit, Visit::Imported) {
+        ensure!(written["source_map"]["revision"] == written["manifest"]["world"]);
+        ensure!(report["report"]["candidate"]["world"] == written["manifest"]["world"]);
+        ensure!(report["report"]["suite"] == "template");
+        eprintln!("Imported house playability: {play}");
+        change(&staff, "game.publish", json!({"key":"manor"})).await?;
+        return network.shutdown().await;
+    }
     if matches!(visit, Visit::Forecourt | Visit::ForecourtPair) {
         open_forecourt(&ready, &staff, visit).await?;
         return network.shutdown().await;
@@ -118,7 +212,7 @@ async fn run_manor(visit: Visit) -> Result<()> {
     if matches!(visit, Visit::Pair) {
         let timeline = report["timeline"].as_array().context("missing timeline")?;
         for bot in ["Bot1", "Bot2"] {
-            let prompt = format!("title to {bot}: Haunt or be haunted?");
+            let prompt = format!("title to {bot}: The doors close");
             ensure!(
                 timeline
                     .iter()
@@ -214,27 +308,21 @@ async fn publish_manor(staff: &Client, ready: &Ready) -> Result<(String, Vec<Val
     ))
 }
 
-fn released_item(event: &BotEvent, hotbar: u8) -> bool {
-    let custom = |stack: &SlotStack| {
-        stack.material == "minecraft:paper"
-            && stack.component("minecraft:custom_data").is_some()
-            && stack.component("minecraft:item_model").is_some()
-    };
+fn hotbar_item(event: &BotEvent, hotbar: u8) -> Option<&SlotStack> {
     match event {
         BotEvent::Item(ItemPacket::Slot {
             window: 0,
             slot,
             stack: Some(stack),
-        }) => *slot == 36 + i16::from(hotbar) && custom(stack),
+        }) if *slot == 36 + i16::from(hotbar) => Some(stack),
         BotEvent::Item(ItemPacket::Inventory {
             slot,
             stack: Some(stack),
-        }) => *slot == i32::from(hotbar) && custom(stack),
-        BotEvent::Item(ItemPacket::Content { window: 0, slots }) => slots
-            .get(36 + usize::from(hotbar))
-            .and_then(Option::as_ref)
-            .is_some_and(custom),
-        _ => false,
+        }) if *slot == i32::from(hotbar) => Some(stack),
+        BotEvent::Item(ItemPacket::Content { window: 0, slots }) => {
+            slots.get(36 + usize::from(hotbar)).and_then(Option::as_ref)
+        }
+        _ => None,
     }
 }
 
@@ -252,35 +340,39 @@ async fn play_alone(ready: &Ready, staff: &Client, layers: &[Value]) -> Result<(
         },
     )
     .await?;
-    let (mut waiting, mut title, mut subtitle, mut turns) = (false, false, false, false);
+    let (mut title, mut role, mut key) = (false, false, false);
     let mut offered = vec![false; layers.len()];
-    let mut key = layers.is_empty();
+    let published_key = !layers.is_empty()
+        && include_str!("../../../atoll-game-sdk/examples/ghost-house/look/entries.json")
+            .contains("\"ghost_house:key\"");
     solo.wait_for(
         |event| {
-            key |= released_item(event, 8);
+            key |= hotbar_item(event, 8).is_some_and(|stack| {
+                stack.count == 4
+                    && if published_key {
+                        stack.component("minecraft:custom_data").is_some()
+                            && stack.component("minecraft:item_model").is_some()
+                    } else {
+                        stack.material == "minecraft:tripwire_hook"
+                    }
+            });
             match event {
                 BotEvent::PackPush { pack, .. } => {
                     for (i, layer) in layers.iter().enumerate() {
                         offered[i] |= layer["url"] == pack.url && layer["sha1"] == pack.sha1;
                     }
                 }
-                BotEvent::SystemMessage(text) => waiting |= text.contains("3 seconds for others"),
-                BotEvent::Hud(HudPacket::Title(text)) => title |= text == "You are alone",
-                BotEvent::Hud(HudPacket::Subtitle(text)) => subtitle |= text == "The house is not",
-                BotEvent::Hud(
-                    HudPacket::BossAdded { title, .. } | HudPacket::BossTitle { title, .. },
-                ) => {
-                    turns |= title.contains("Turns 0/3");
-                }
+                BotEvent::SystemMessage(text) => role |= text.contains("You are haunted"),
+                BotEvent::Hud(HudPacket::Title(text)) => title |= text == "The doors close",
                 _ => {}
             }
-            waiting && title && subtitle && turns && key && offered.iter().all(|&v| v)
+            title && role && key && offered.iter().all(|&v| v)
         },
         WAIT * 3,
     )
     .await
     .with_context(|| {
-        format!("solo opening: waiting={waiting} title={title} subtitle={subtitle} turns={turns} key={key} packs={offered:?}")
+        format!("solo opening: title={title} role={role} key={key} packs={offered:?}")
     })?;
     if !layers.is_empty() {
         finish_visit(&mut solo, ready, staff).await?;
@@ -289,35 +381,40 @@ async fn play_alone(ready: &Ready, staff: &Client, layers: &[Value]) -> Result<(
     Ok(())
 }
 
-// The suite above plays the full escape route. Here a first-time visitor
-// uses the default Trail, then stays in the hall until caught or timed out.
+// The suite above wins the fight. Here a first-time visitor uses the
+// randomly assigned power, then stays in the hall until caught or timed out.
 async fn finish_visit(solo: &mut Bot, ready: &Ready, staff: &Client) -> Result<()> {
     solo.wait_for(
         |event| {
-            matches!(event, BotEvent::SystemMessage(text)
-        if text.contains("The hunt begins"))
+            matches!(event, BotEvent::Hud(
+                HudPacket::BossAdded { title, .. } | HudPacket::BossTitle { title, .. }
+            ) if title == "Keys 0 of 3")
         },
         WAIT * 3,
     )
     .await
-    .context("waiting for the hunt")?;
+    .context("waiting for the key counter")?;
     solo.select_hotbar(0).await?;
     solo.use_item(0, 1).await?;
     solo.wait_for(
         |event| {
-            matches!(event,
-        BotEvent::Item(ItemPacket::Cooldown { ticks, .. }) if *ticks > 0)
+            // A published power may share a carrier with the key. Its
+            // cooldown is then shown above the hotbar only.
+            matches!(event, BotEvent::Item(ItemPacket::Cooldown { ticks, .. }) if *ticks > 0)
+                || matches!(event, BotEvent::Hud(HudPacket::ActionBar(text))
+                    if text.rsplit_once(" · ").and_then(|(_, s)| s.strip_suffix('s'))
+                        .and_then(|s| s.parse::<u32>().ok()).is_some_and(|s| s > 0))
         },
         WAIT,
     )
     .await
-    .context("using the released Trail item")?;
+    .context("using the assigned power")?;
     let mut roll = false;
     let mut verdict = false;
     solo.wait_for(
         |event| {
             match event {
-                BotEvent::SystemMessage(text) => roll |= text.contains("Turns · none"),
+                BotEvent::SystemMessage(text) => roll |= text.contains("Keys · Walker (0)"),
                 BotEvent::Hud(HudPacket::Title(text)) => verdict |= text == "The house wins",
                 _ => {}
             }
@@ -431,19 +528,22 @@ async fn visit_forecourt(ready: &Ready, staff: &Client, game: GroupId) -> Result
     .context("reading the third grave")?;
     bot.move_to(2.5, 64., 44.5).await?;
     bot.look(180., 0.).await?;
-    for (question, answer) in [
-        ("What is this place?", "A house that locks from the inside."),
-        ("How do I get out?", "Find the lock in your colour"),
-        (
-            "And the ghost?",
-            "It hears running. It does not hear sneaking.",
-        ),
-        ("I am not ready", "Nobody is."),
-    ] {
-        ask(&mut bot, caretaker, question).await?;
+    let lobby: Value = serde_json::from_str(include_str!(
+        "../../../atoll-game-sdk/examples/ghost-house/look/lobby.json"
+    ))?;
+    let questions = lobby["questions"].as_array().context("missing questions")?;
+    ensure!(questions.len() == 4);
+    for question in questions {
+        ask(
+            &mut bot,
+            caretaker,
+            question["ask"].as_str().context("missing question")?,
+        )
+        .await?;
         let reply = dialogue(&mut bot).await?;
         ensure!(
-            reply.text.starts_with(answer) && reply.buttons.is_empty(),
+            reply.text == question["answer"].as_str().context("missing answer")?
+                && reply.buttons.is_empty(),
             "{reply:?}"
         );
     }
@@ -491,7 +591,7 @@ async fn visit_forecourt(ready: &Ready, staff: &Client, game: GroupId) -> Result
     .await
     .context("waiting for a ticket in the launched game")??;
     bot.wait_for(
-        |event| matches!(event, BotEvent::Hud(HudPacket::Title(text)) if text == "You are alone"),
+        |event| matches!(event, BotEvent::Hud(HudPacket::Title(text)) if text == "The doors close"),
         WAIT * 3,
     )
     .await
@@ -524,60 +624,55 @@ async fn visit_together(ready: &Ready) -> Result<()> {
         Ok(bot)
     }
 
-    async fn draw(bot: &mut Bot, volunteer: bool) -> Result<()> {
-        let mut prompt = false;
-        let (mut haunt, mut be_haunted) = (false, false);
+    async fn draw(bot: &mut Bot) -> Result<bool> {
+        let mut ghost = None;
+        let mut choices = [false; 4];
         bot.wait_for(
             |event| {
-                prompt |= matches!(event, BotEvent::Hud(HudPacket::Title(text))
-                    if text == "Haunt or be haunted?");
-                haunt |= released_item(event, 0);
-                be_haunted |= released_item(event, 1);
-                prompt && haunt && be_haunted
+                if let BotEvent::SystemMessage(text) = event {
+                    if text.contains("You are a ghost") {
+                        ghost = Some(true);
+                    } else if text.contains("You are haunted") {
+                        ghost = Some(false);
+                    }
+                }
+                for (i, seen) in choices.iter_mut().enumerate() {
+                    *seen |= hotbar_item(event, i as u8).is_some();
+                }
+                ghost.is_some() && choices.iter().all(|&seen| seen)
             },
             WAIT * 3,
         )
         .await
-        .context("waiting for the two-player wish kit and prompt")?;
-        if volunteer {
-            bot.select_hotbar(0).await?;
-            bot.use_item(0, 1).await?;
-            bot.wait_for(
-                |event| {
-                    matches!(event, BotEvent::SystemMessage(text)
-                    if text.contains("Your wish · Haunt."))
-                },
-                WAIT,
-            )
-            .await
-            .context("choosing to haunt")?;
-        }
-        // The second player makes no wish. Wait through the full choice
-        // window and the gift phase using the game's own messages.
-        let role = if volunteer {
-            "You are a ghost."
+        .context("waiting for a role and four powers")?;
+        let ghost = ghost.context("missing role")?;
+        let power = if ghost {
+            "Agility · Dash"
         } else {
-            "You are haunted."
+            "Agility · Sprint"
         };
+        bot.select_hotbar(0).await?;
+        bot.use_item(0, 1).await?;
         bot.wait_for(
-            |event| matches!(event, BotEvent::SystemMessage(text) if text.contains(role)),
+            |event| matches!(event, BotEvent::Hud(HudPacket::ActionBar(text)) if text == power),
             WAIT,
         )
         .await
-        .with_context(|| format!("waiting for the role message {role}"))?;
+        .context("choosing the first power")?;
         bot.wait_for(
-            |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("The hunt begins")),
+            |event| matches!(event, BotEvent::Hud(HudPacket::Title(text)) if text == "The night begins"),
             WAIT * 3,
         )
         .await
-        .context("waiting for the two-player hunt")?;
-        Ok(())
+        .context("waiting for the two-player night")?;
+        Ok(ghost)
     }
     let (mut first, mut other) = tokio::try_join!(
         through_gate(ready, "First", 2.5),
         through_gate(ready, "Other", 1.5),
     )?;
-    tokio::try_join!(draw(&mut first, true), draw(&mut other, false))?;
+    let (a, b) = tokio::try_join!(draw(&mut first), draw(&mut other))?;
+    ensure!(a != b, "the house drew two players on the same side");
     first.disconnect().await?;
     other.disconnect().await?;
     Ok(())

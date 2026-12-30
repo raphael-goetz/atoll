@@ -31,6 +31,14 @@ pub enum VanillaSource {
         /// Local filesystem path, never a URL.
         path: PathBuf,
     },
+    /// Validated installation choice. Reject a replacement until an operator
+    /// reviews it again, including a different file for the same game version.
+    Pinned {
+        /// Local filesystem path.
+        path: PathBuf,
+        /// Bytes approved when saving the setting.
+        digest: BlobId,
+    },
     /// Obtain the pinned release via Mojang's official HTTPS version index.
     Mojang {
         /// Must explicitly be true before either network or cache access.
@@ -46,8 +54,13 @@ pub enum VanillaError {
     #[error("Mojang client downloads require explicit Minecraft EULA acceptance")]
     EulaRequired,
     /// The local client archive could not be read.
-    #[error("cannot read the configured client archive")]
+    #[error(
+        "Choose a readable Minecraft Java Edition {GAME_VERSION} client JAR of at most 96 MiB."
+    )]
     Local,
+    /// Replaced after the operator chose the file.
+    #[error("The Minecraft client file has changed. Choose it again in Settings.")]
+    Replaced,
     /// Network, TLS, response status or deadline failure.
     #[error("cannot download the pinned client from Mojang")]
     Download,
@@ -105,6 +118,12 @@ struct CachedClient {
 }
 
 impl VanillaSource {
+    /// Validate and identify the same bytes, so a change at an existing path
+    /// can refresh the pictures. This never downloads or stores anything.
+    pub fn check_local(path: &std::path::Path) -> Result<BlobId> {
+        read_client(path).map(|bytes| BlobId::digest(&bytes))
+    }
+
     /// Blocking worker only. Do not initialize a TLS runtime on a cache hit.
     pub(crate) fn load(&self, store: &Store) -> Result<Option<Vec<u8>>> {
         let deadline = Instant::now() + Duration::from_secs(18);
@@ -133,16 +152,13 @@ impl VanillaSource {
     ) -> Result<Option<Vec<u8>>> {
         match self {
             Self::Disabled => return Ok(None),
-            Self::Local { path } => {
-                let info = path.metadata().map_err(|_| VanillaError::Local)?;
-                if !info.is_file() {
-                    return Err(VanillaError::Local);
+            Self::Local { path } => return read_client(path).map(Some),
+            Self::Pinned { path, digest } => {
+                let bytes = read_client(path)?;
+                if BlobId::digest(&bytes) != *digest {
+                    return Err(VanillaError::Replaced);
                 }
-                if info.len() > MAX_JAR {
-                    return Err(VanillaError::TooLarge);
-                }
-                let file = File::open(path).map_err(|_| VanillaError::Local)?;
-                return bounded(file, info.len(), VanillaError::Local).map(Some);
+                return Ok(Some(bytes));
             }
             Self::Mojang {
                 accept_minecraft_eula: false,
@@ -208,6 +224,69 @@ impl VanillaSource {
     }
 }
 
+fn read_client(path: &std::path::Path) -> Result<Vec<u8>> {
+    // Follow launcher links, but inspect the handle we actually read. Opening
+    // a pipe must not tie up the renderer waiting for a writer on Unix.
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{Mode, OFlags, open};
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY;
+        File::from(open(path, flags, Mode::empty()).map_err(|_| VanillaError::Local)?)
+    };
+    #[cfg(not(unix))]
+    let file = File::open(path).map_err(|_| VanillaError::Local)?;
+    let info = file.metadata().map_err(|_| VanillaError::Local)?;
+    if !info.is_file() || info.len() > MAX_JAR {
+        return Err(VanillaError::Local);
+    }
+    let bytes = bounded(file, info.len(), VanillaError::Local).map_err(|_| VanillaError::Local)?;
+    if bytes.len() as u64 != info.len() || client_resources(&bytes).is_none() {
+        return Err(VanillaError::Local);
+    }
+    Ok(bytes)
+}
+
+// Check one ordinary block all the way from its state to a readable sprite.
+// The client uses weighted variants, including a mirrored stone model.
+fn client_resources(bytes: &[u8]) -> Option<()> {
+    use crate::resources::archive;
+    use serde_json::Value;
+
+    let mut zip = archive::open(bytes).ok()?;
+    let mut document = |name| -> Option<Value> {
+        let file = zip.by_name(name).ok()?;
+        serde_json::from_slice(&bounded(file, 64 << 10, VanillaError::Local).ok()?).ok()
+    };
+    let version = document("version.json")?;
+    if version["id"] != GAME_VERSION {
+        return None;
+    }
+    let state = document("assets/minecraft/blockstates/stone.json")?;
+    let variant = &state["variants"][""];
+    let models = variant
+        .as_array()
+        .map_or_else(|| std::slice::from_ref(variant), Vec::as_slice);
+    if !models.iter().any(|entry| {
+        matches!(
+            entry["model"].as_str(),
+            Some("minecraft:block/stone" | "block/stone")
+        )
+    }) {
+        return None;
+    }
+    let model = document("assets/minecraft/models/block/stone.json")?;
+    let texture = model["textures"]["all"].as_str()?;
+    let block = texture
+        .strip_prefix("minecraft:")
+        .unwrap_or(texture)
+        .strip_prefix("block/")?;
+    let file = zip
+        .by_name(&format!("assets/minecraft/textures/block/{block}.png"))
+        .ok()?;
+    archive::decode_sprite(&bounded(file, 2 << 20, VanillaError::Local).ok()?)?;
+    Some(())
+}
+
 fn verify(bytes: &[u8], size: u64, sha1: &str) -> Result<()> {
     if bytes.len() as u64 != size || hex::encode(Sha1::digest(bytes)) != sha1 {
         return Err(VanillaError::Integrity);
@@ -266,6 +345,32 @@ mod tests {
     }
 
     #[test]
+    fn picture_source_rejects_metadata_only_and_conceals_why_a_file_is_unusable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.jar");
+        let message = || VanillaSource::check_local(&path).unwrap_err().to_string();
+        let missing = message();
+        let mut writer = zip::ZipWriter::new(File::create(&path).unwrap());
+        writer
+            .start_file("version.json", zip::write::SimpleFileOptions::DEFAULT)
+            .unwrap();
+        serde_json::to_writer(&mut writer, &json!({"id":GAME_VERSION})).unwrap();
+        drop(writer.finish().unwrap());
+        assert_eq!(message(), missing);
+        std::fs::write(&path, b"not a zip").unwrap();
+        assert_eq!(message(), missing);
+        File::create(&path).unwrap().set_len(MAX_JAR + 1).unwrap();
+        assert_eq!(message(), missing);
+        assert_eq!(
+            VanillaSource::check_local(dir.path())
+                .unwrap_err()
+                .to_string(),
+            missing
+        );
+        assert!(missing.contains(GAME_VERSION));
+    }
+
+    #[test]
     fn disabled_local_and_unaccepted_sources_stay_offline() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -277,13 +382,90 @@ mod tests {
             Err(VanillaError::EulaRequired)
         ));
         let path = dir.path().join("test.jar");
-        std::fs::write(&path, ARCHIVE).unwrap();
+        assert!(matches!(
+            VanillaSource::check_local(&path),
+            Err(VanillaError::Local)
+        ));
+        let archive = |version: &str, with_sprite: bool| {
+            let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+            writer
+                .start_file("version.json", zip::write::SimpleFileOptions::DEFAULT)
+                .unwrap();
+            serde_json::to_writer(&mut writer, &json!({"id":version})).unwrap();
+            for (name, value) in [
+                (
+                    "assets/minecraft/blockstates/stone.json",
+                    json!({"variants":{"":[{"model":"minecraft:block/stone"}]}}),
+                ),
+                (
+                    "assets/minecraft/models/block/stone.json",
+                    json!({"textures":{"all":"minecraft:block/stone"}}),
+                ),
+            ] {
+                writer
+                    .start_file(name, zip::write::SimpleFileOptions::DEFAULT)
+                    .unwrap();
+                serde_json::to_writer(&mut writer, &value).unwrap();
+            }
+            if !with_sprite {
+                return writer.finish().unwrap().into_inner();
+            }
+            writer
+                .start_file(
+                    "assets/minecraft/textures/block/stone.png",
+                    zip::write::SimpleFileOptions::DEFAULT,
+                )
+                .unwrap();
+            let mut png = png::Encoder::new(&mut writer, 1, 1).write_header().unwrap();
+            png.write_image_data(&[127]).unwrap();
+            png.finish().unwrap();
+            writer.finish().unwrap().into_inner()
+        };
+        std::fs::write(&path, archive("unrelated", true)).unwrap();
+        assert!(matches!(
+            VanillaSource::check_local(&path),
+            Err(VanillaError::Local)
+        ));
+        std::fs::write(&path, archive(GAME_VERSION, false)).unwrap();
+        assert!(matches!(
+            VanillaSource::check_local(&path),
+            Err(VanillaError::Local)
+        ));
+        let client = archive(GAME_VERSION, true);
+        std::fs::write(&path, &client).unwrap();
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("moved.jar");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert_eq!(
+                VanillaSource::check_local(&link).unwrap(),
+                BlobId::digest(&client)
+            );
+            let pipe = dir.path().join("pipe");
+            rustix::fs::mkfifoat(rustix::fs::CWD, &pipe, rustix::fs::Mode::RUSR).unwrap();
+            assert!(matches!(
+                VanillaSource::check_local(&pipe),
+                Err(VanillaError::Local)
+            ));
+        }
+        let changed = VanillaSource::Pinned {
+            path: path.clone(),
+            digest: BlobId::digest(b"previous"),
+        };
+        assert!(matches!(
+            changed.load_with(&store, offline),
+            Err(VanillaError::Replaced)
+        ));
+        assert_eq!(
+            VanillaSource::check_local(&path).unwrap(),
+            BlobId::digest(&client)
+        );
         assert_eq!(
             VanillaSource::Local { path }
                 .load_with(&store, offline)
                 .unwrap()
                 .as_deref(),
-            Some(ARCHIVE)
+            Some(client.as_slice())
         );
         assert!(matches!(
             bounded(ARCHIVE, 3, VanillaError::Local),

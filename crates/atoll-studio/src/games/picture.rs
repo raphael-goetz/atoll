@@ -113,6 +113,7 @@ pub(super) fn Picture(
     template: Option<String>,
     pin: Option<Pin>,
     #[props(default)] alternate: bool,
+    #[props(default)] fade: bool,
 ) -> Element {
     let explain = template.is_none();
     let fallback = match template {
@@ -123,7 +124,7 @@ pub(super) fn Picture(
         },
     };
     rsx! {
-        span { class:"games-picture",aria_hidden:"true",
+        span { class:"games-picture",aria_hidden:"true","data-fade":fade.then_some("true"),
             if let Some(pin)=pin {
                 crate::map_picture::MapPicture { map:pin.map.to_string(),revision:pin.revision.to_string(),fallback, explain }
             } else { {fallback} }

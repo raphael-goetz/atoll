@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Plan, PlanId};
 
+/// The picture source is shared by every map on this installation.
+pub(crate) const PICTURE_SETTINGS: &str = "maps.pictures.manage";
+
 /// Credential audience, assigned by the trusted host.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -156,7 +159,8 @@ impl Principal {
         if self.id.trim().is_empty()
             || self.scope.trim().is_empty()
             || !self.capabilities.contains(capability)
-            || (self.scope != "local" && capability.starts_with("backups."))
+            || (self.scope != "local"
+                && (capability.starts_with("backups.") || capability == PICTURE_SETTINGS))
         {
             return Err(ApiError::new(
                 ErrorCode::Forbidden,

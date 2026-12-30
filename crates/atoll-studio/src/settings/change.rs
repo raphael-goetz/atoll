@@ -105,7 +105,7 @@ pub(crate) fn Save(
                 Modal { id: "settings-planning", title: "Checking the change", on_dismiss: dismiss,
                     if let Some(Err(error)) = other {
                         p { role: "alert",
-                            if change.op == "backup.configure" || change.op.starts_with("part.") { {change_refusal(change.op,error)} }
+                            if matches!(change.op, "backup.configure" | super::pictures::CONFIGURE) || change.op.starts_with("part.") { {change_refusal(change.op,error)} }
                             else if error.details["reason"] == "password_known" {
                                 "Somebody who doesn’t have this role still knows the password of this person, and could use it. Give the person a new password yourself first, then the role."
                             } else { {failure(error)} }
@@ -192,6 +192,7 @@ pub(crate) fn Save(
                                     "token.rotate" => "Replaced the token.",
                                     "backup.create" => "Requested a backup.",
                                     "backup.configure" => "Saved backup settings.",
+                                    super::pictures::CONFIGURE => "Saved map picture settings.",
                                     "webhook.replay" => "Requested another delivery.",
                                     "webhook.create" => "Added a destination.",
                                     "webhook.update" => "Updated the destination.",
@@ -229,7 +230,7 @@ pub(crate) fn Save(
                             if let Some(mut unsure) = unsure { unsure.set(true); }
                             uncertain.set(Some(failure(&e)));
                         }
-                        Err(e) => refused.set(Some(if change.op == "backup.configure" || change.op.starts_with("part.") { change_refusal(change.op,&e) } else { failure(&e) })),
+                        Err(e) => refused.set(Some(if matches!(change.op, "backup.configure" | super::pictures::CONFIGURE) || change.op.starts_with("part.") { change_refusal(change.op,&e) } else { failure(&e) })),
                     }
                 });
             }

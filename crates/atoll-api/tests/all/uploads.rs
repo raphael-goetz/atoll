@@ -914,3 +914,5 @@ async fn raw_parts_report_progress_and_refuse_gaps() {
     assert_eq!(asset["file_name"], "big.png");
     assert_eq!(asset["size"], texture.len());
 }
+
+mod pictures;

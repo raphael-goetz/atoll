@@ -172,7 +172,7 @@ pub(super) fn Review(draft: String) -> Element {
         }
         (None, None) => {
             return rsx! {
-                PageHead { title: "Publish", back: back(cms) }
+                PageHead { title: "Publish", back: back(cms), summary: rsx! {} }
                 atoll_ui::page::Waiting { what: "changes to publish" }
             };
         }

@@ -13,6 +13,7 @@ use super::{
     form::{self, Field, Form, Kind, Problem, Section, Template},
     model::Game,
     new::{LIGHT_HINT, light_choices},
+    source::{ChooseMap, Pick, Selection},
 };
 use crate::{maps, workspace::Session};
 
@@ -39,6 +40,21 @@ impl Edit {
             }
     }
 
+    fn select_map(&mut self, (choice, _, players): Pick) {
+        // A field still holds text after an edit. Leave invalid text in
+        // place for the usual field error instead of silently replacing it.
+        if let (Selection::Saved(_), Some(range)) = (&choice, players)
+            && let Some(n) = self.form.number("/values/players").as_u64()
+        {
+            if n > u64::from(range.max) {
+                self.form.set_places(range.max);
+            } else if n < u64::from(range.min) {
+                self.form.set_places(range.min);
+            }
+        }
+        self.form.map = choice;
+    }
+
     /// Whether somebody else saved this game since the editing began.
     pub(super) fn outdated(&self, latest: &Game) -> bool {
         latest.form() != self.base.form()
@@ -63,16 +79,17 @@ fn rare(field: &Field) -> bool {
             | "rounds"
             | "runs"
             | "hide_seconds"
-            | "hunt_minutes"
-            | "escape_seconds"
+            | "night_minutes"
+            | "lights_seconds"
+            | "turn_seconds"
             | "ghosts"
             | "house"
             | "keys"
-            | "turns"
-            | "colours"
             | "quota"
-            | "weapon"
-            | "base_health"
+            | "darkness"
+            | "ghost_damage"
+            | "ghost_health"
+            | "rest_percent"
     )
 }
 
@@ -93,17 +110,15 @@ fn parts(form: &Form, template: &Template, more: bool) -> Vec<Section> {
 fn options(path: &str) -> Option<(&'static str, &'static [&'static str])> {
     match path.strip_prefix("/values/numbers/")? {
         "ghosts" => Some(("Ghosts", &["Atoll decides", "1", "2", "3"])),
-        "turns" => Some((
-            "Turns per haunted player",
+        "keys" => Some((
+            "Keys per haunted player",
             &["Atoll decides", "1", "2", "3", "4"],
         )),
         "house" => Some((
             "When the house hunts",
             &["Never", "Only when playing alone", "Always"],
         )),
-        "keys" => Some(("Where keys start", &["Hidden", "Carried"])),
-        "weapon" => Some(("Ghost weapon", &["Sword", "Axe", "Scythe"])),
-        "face" => Some(("Show a face when caught", &["No", "Yes"])),
+        "darkness" => Some(("Darkness", &["Off", "On"])),
         _ => None,
     }
 }
@@ -147,7 +162,7 @@ fn choice_hint(field: &Field, default: &str, choices: &[&str]) -> String {
         ("/values/numbers/ghosts", "0") => {
             "By default, Atoll picks one ghost per eight players.".into()
         }
-        ("/values/numbers/turns", "0") => {
+        ("/values/numbers/keys", "0") => {
             "By default, Atoll chooses based on the group size.".into()
         }
         _ => default
@@ -509,6 +524,13 @@ pub(super) fn Rules(
             for message in loose {
                 p { role:"alert", class:"games-error", "{message}" }
             }
+            if writable {
+                ChooseMap { template:template.clone(), selected:current.form.map.clone(), source:latest.source_map.clone(),
+                    on_change:move |pick| {
+                        marks.edited("/map");
+                        edit.write().select_map(pick);
+                    } }
+            }
             Sections { edit, template:template.clone(), more:false, writable, marks, latest:latest.clone() }
             for show_more in [show_more] {
               Details { key:"{show_more}", label:"More rules", open:show_more,
@@ -518,7 +540,9 @@ pub(super) fn Rules(
                         Setting { field_id:"game-seed", changed:current.form.seed!=saved.seed,
                             custom:current.form.seed!="1",writable,on_reset:move |_| edit.write().form.seed="1".into(),
                             TextField { id:"game-seed", label:"Seed", value:current.form.seed.clone(), read_only:!writable,
-                                hint:if current.form.template=="ghost-house" { "Default is 1. The seed determines the house and where players start." } else { "Default is 1. Changing it can redraw the map." },error:marks.error("/seed"),
+                                hint:if matches!(&current.form.map,Selection::Saved(_)) { "Default is 1. This changes the test seed and keeps your map." }
+                                    else if current.form.template=="ghost-house" { "Default is 1. The seed determines the house and where players start." }
+                                    else { "Default is 1. Changing it can redraw the map." },error:marks.error("/seed"),
                                 on_validate:move |_| marks.left("/seed"),
                                 on_edit:move |value| { marks.edited("/seed"); edit.write().form.seed=value; } }
                         }
@@ -582,6 +606,29 @@ mod tests {
         };
         assert!(!has_reward(false));
         assert!(has_reward(true));
+    }
+
+    #[test]
+    fn map_limits_use_the_player_count_typed_in_rules() {
+        use crate::games::source::Players;
+        use serde_json::json;
+
+        let mut game = game();
+        game.template = "ghost-house".into();
+        game.values = json!({"players":16});
+        let pin =
+            serde_json::from_value(json!({"map":"hall","branch":"main","revision":"one"})).unwrap();
+        let pick: Pick = (
+            Selection::Saved(pin),
+            "Hall".into(),
+            Some(Players { min: 2, max: 8 }),
+        );
+        for (typed, shown) in [("6", "6"), ("1", "2"), ("12", "8"), ("many", "many")] {
+            let mut edit = Edit::from_game(&game);
+            edit.form.set("/values/players", typed.into());
+            edit.select_map(pick.clone());
+            assert_eq!(edit.form.text("/values/players"), shown);
+        }
     }
 
     #[test]

@@ -706,13 +706,23 @@ fn Results(
     // The copy dialog only gets fresh names. Remembered portraits are
     // display hints for this exact revision, local to the results table.
     let mut portraits = faces();
-    if loading().is_none() {
+    if loading.state().cloned() == UseResourceState::Pending {
         for row in &data.entries {
-            let key = row.portrait();
-            if !portraits.contains_key(&key)
-                && let Some(face) = portrait_read(cms, row).last().value
+            if !f.includes(&row.pin.schema)
+                || !needs_body(row)
+                || data.nested.contains(&row.selection())
             {
-                portraits.insert(key, face);
+                continue;
+            }
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                portraits.entry(row.portrait())
+            {
+                // Search and sort use the same name as the card. A storage
+                // key can have a suffix that isn't part of that name.
+                let Some(face) = portrait_read(cms, row).last().value else {
+                    return rsx! { p {class:"ui-loading",role:"status","Looking for names…"} };
+                };
+                slot.insert(face);
             }
         }
     }

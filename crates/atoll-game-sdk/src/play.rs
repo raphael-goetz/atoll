@@ -264,6 +264,15 @@ impl Ctx {
         )
     }
 
+    /// Push upward and prevent fall damage on the resulting landing (`condition`).
+    /// Velocity is in blocks per tick and must have a positive vertical component.
+    pub fn leap(&self, player: PlayerId, velocity: Vec3) -> Result<(), HostError> {
+        call!(
+            host::condition::leap(player, velocity),
+            self.mock.record(Action::Leap(player, velocity))
+        )
+    }
+
     /// Hold a player still or release them (`condition`).
     pub fn hold(&self, player: PlayerId, still: bool) -> Result<(), HostError> {
         call!(
@@ -306,6 +315,16 @@ impl Ctx {
         call!(
             host::combat::allow(from, to, damage),
             self.mock.record(Action::AllowDamage(from, to, damage))
+        )
+    }
+
+    /// Require a main-hand item to damage other players or count swings (`combat`).
+    /// Pass a vanilla item name, a released item ID or `None` to clear the rule.
+    pub fn require_weapon(&self, player: PlayerId, item: Option<&str>) -> Result<(), HostError> {
+        call!(
+            host::combat::require_weapon(player, item),
+            self.mock
+                .record(Action::RequireWeapon(player, item.map(str::to_owned)))
         )
     }
 
@@ -356,6 +375,14 @@ impl Ctx {
                 .copied()
                 .ok_or(HostError::InvalidArgument)
         )
+    }
+
+    /// Whether a standing player fits here on a safe, loaded floor (`world-view`).
+    pub fn can_stand(&self, at: Vec3) -> Result<bool, HostError> {
+        call!(host::world_view::can_stand(at), {
+            let _ = at;
+            Ok(!self.mock.unsafe_ground)
+        })
     }
 
     /// The direction a player faces (`world-view`).
@@ -491,6 +518,8 @@ mod native {
         Heal(PlayerId, f32),
         /// [`Ctx::push`]
         Push(PlayerId, Vec3),
+        /// [`Ctx::leap`]
+        Leap(PlayerId, Vec3),
         /// [`Ctx::hold`]
         Hold(PlayerId, bool),
         /// [`Ctx::hide`]
@@ -501,6 +530,8 @@ mod native {
         Side(PlayerId, u8),
         /// [`Ctx::allow_damage`]
         AllowDamage(u8, u8, bool),
+        /// [`Ctx::require_weapon`]
+        RequireWeapon(PlayerId, Option<String>),
         /// [`Ctx::intercept`]
         Intercept(bool),
         /// [`Ctx::watch`]
@@ -558,6 +589,8 @@ mod native {
         pub motion: BTreeMap<PlayerId, (bool, bool, u32)>,
         /// Obstruct every [`Ctx::line_clear`] ray.
         pub obstructed: bool,
+        /// Return false for [`Ctx::can_stand`] queries.
+        pub unsafe_ground: bool,
         /// Answer for [`Ctx::arrow_crossed`].
         pub arrow_crossed: bool,
         /// Snapshot returned by [`Ctx::health`].

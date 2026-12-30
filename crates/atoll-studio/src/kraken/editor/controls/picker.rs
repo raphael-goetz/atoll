@@ -26,8 +26,15 @@ pub(in crate::kraken::editor) fn name_of(form: &Form, family: &str, id: &str) ->
         return Some("Made with the next save".to_owned());
     }
     let choice = form.def.targets.get(family)?.iter().find(|c| c.id == id)?;
-    let face = try_consume_context::<Faces>().and_then(|faces| faces.0.read().get(id).cloned());
-    Some(face.map_or_else(|| choice.label.clone(), |face| face.title))
+    if let Some(faces) = try_consume_context::<Faces>() {
+        if let Some(face) = faces.0.read().get(id) {
+            return Some(face.title.clone());
+        }
+        if family == "atoll.item" && faces.pending(id) {
+            return Some("\u{a0}".into());
+        }
+    }
+    Some(choice.label.clone())
 }
 
 /// A mob or a sound placement can be made before there are any models or
@@ -125,18 +132,18 @@ pub(in crate::kraken::editor) fn EntryPicker(
     let mut body = form.body;
     let mut open = use_signal(|| false);
     let value = super::super::text(&at(&form, &path));
-    let known = name_of(&form, &family, &value);
     // Never start a lookup for an ID outside the visible family, or show
     // a picture that a different picker cached for it.
-    use_names(
-        &form,
-        known.as_ref().map(|_| value.clone()).into_iter().collect(),
-    );
-    let faces = use_context::<Faces>().0;
+    let visible = name_of(&form, &family, &value).is_some();
+    use_names(&form, visible.then(|| value.clone()).into_iter().collect());
+    let faces = use_context::<Faces>();
+    // The lookup marks what it waits for, so read the name after it.
+    let known = name_of(&form, &family, &value);
     let face = known
         .as_ref()
-        .and_then(|_| faces.read().get(&value).cloned());
+        .and_then(|_| faces.0.read().get(&value).cloned());
     let title = match known {
+        Some(_) if faces.pending(&value) => "\u{a0}".into(),
         Some(name) => name,
         None if value.is_empty() => format!("Choose {}", article(&family)),
         None => "Gone. Choose another one".into(),
@@ -193,14 +200,17 @@ pub(in crate::kraken::editor) fn Choosing(
 ) -> Element {
     let mut search = use_signal(String::new);
     let mut naming = use_signal(|| None::<String>);
-    let faces = use_context::<Faces>().0;
+    let faces = use_context::<Faces>();
     let rows = form.def.targets.get(&family).cloned().unwrap_or_default();
     use_names(&form, rows.iter().map(|row| row.id.clone()).collect());
     let wanted = search().trim().to_lowercase();
-    let mut found = rows
+    // A later name may sort first. Keep a choice from moving under a press.
+    let pending = rows.iter().any(|row| faces.pending(&row.id));
+    let choices = if pending { &[][..] } else { rows.as_slice() };
+    let mut found = choices
         .iter()
         .map(|row| {
-            let face = faces.read().get(&row.id).cloned();
+            let face = faces.0.read().get(&row.id).cloned();
             let name = face
                 .as_ref()
                 .map_or_else(|| row.label.clone(), |face| face.title.clone());
@@ -235,6 +245,8 @@ pub(in crate::kraken::editor) fn Choosing(
                 }
                 if rows.is_empty() {
                     p { "There is no {kind} yet." }
+                } else if pending {
+                    p { class:"ui-loading", role:"status", "Looking for names…" }
                 } else if found.is_empty() {
                     p { role:"status", "Nothing has this name." }
                 }

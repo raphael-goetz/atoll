@@ -16,6 +16,8 @@ use atoll_types::{ApiError, ErrorCode};
 
 const CUSTOM: Table<str, Role> = Table::new("auth.roles", 1);
 const NAMES: Table<(), BTreeSet<String>> = Table::new("auth.role_names", 1);
+// Only an installation owner or administrator may choose a file on this host.
+pub(crate) const PICTURE_SETTINGS: &str = "maps.pictures.manage";
 
 /// Retired. Its account issued the API token that confirmed Discord links
 /// before a signed interaction proved them. Existing assignments still name it.
@@ -166,6 +168,7 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "maps.write",
             "maps.release",
             MAPS_AUDIT,
+            PICTURE_SETTINGS,
             "webhooks.read",
             "webhooks.manage",
             "webhooks.replay",
@@ -236,7 +239,7 @@ pub(crate) fn role(state: &impl ReadTransaction, name: &str) -> Result<Role, Api
         .map(|r| r.value)
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown role"))?;
     role.capabilities
-        .retain(|grant| !RETIRED.contains(&grant.as_str()));
+        .retain(|grant| grant != PICTURE_SETTINGS && !RETIRED.contains(&grant.as_str()));
     Ok(role)
 }
 
@@ -261,7 +264,10 @@ pub(crate) fn validate_new(state: &impl ReadTransaction, role: &Role) -> Result<
     if role.name.len() > 64
         || !role.name.split('-').all(valid_segment)
         || role.capabilities.len() > 256
-        || role.capabilities.iter().any(|grant| private_target(grant))
+        || role
+            .capabilities
+            .iter()
+            .any(|grant| private_target(grant) || grant == PICTURE_SETTINGS)
         || !role.capabilities.iter().all(|grant| valid_grant(grant))
     {
         return Err(ApiError::new(
@@ -284,7 +290,7 @@ pub(crate) fn insert(tx: &mut WriteTx, role: &Role) -> Result<(), ApiError> {
     Ok(())
 }
 
-// The archive spans every network and the control database. Apply this
+// Backups and the map picture source span every network. Apply this
 // restriction both to the role being delegated and to the caller's grants.
 pub(crate) fn role_in_scope(
     state: &impl ReadTransaction,
@@ -297,7 +303,7 @@ pub(crate) fn role_in_scope(
 pub(crate) fn at_scope(mut role: Role, scope: Option<&Scope>) -> Role {
     if scope.is_some() {
         role.capabilities
-            .retain(|grant| !grant.starts_with("backups."));
+            .retain(|grant| !grant.starts_with("backups.") && grant != PICTURE_SETTINGS);
     }
     role
 }
@@ -535,6 +541,34 @@ mod tests {
     }
 
     #[test]
+    fn only_installation_owners_and_admins_choose_map_picture_files() -> atoll_store::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        for (&name, role) in BUILTINS.iter() {
+            assert_eq!(
+                role.capabilities.contains(PICTURE_SETTINGS),
+                matches!(name, "admin" | "owner"),
+                "{name}"
+            );
+        }
+        let custom = Role {
+            name: "artist".into(),
+            capabilities: [PICTURE_SETTINGS.into(), "maps.read".into()].into(),
+        };
+        store.write(|tx| {
+            assert!(validate_new(tx, &custom).is_err());
+            // A previously unknown string in an old role cannot gain power on upgrade.
+            tx.put(CUSTOM, &custom.name, &custom, Some(0))?;
+            assert!(
+                !role(tx, &custom.name)?
+                    .capabilities
+                    .contains(PICTURE_SETTINGS)
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
     fn scoped_roles_cannot_confer_global_administration() -> atoll_store::Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path())?;
@@ -551,12 +585,14 @@ mod tests {
                 let allowed = grants(tx, &scoped, Some(&scope))?;
                 assert!(allowed.contains("network.write"));
                 assert!(allowed.contains(MAPS_AUDIT));
+                assert!(!allowed.contains(PICTURE_SETTINGS));
                 assert!(!allowed.iter().any(|grant| grant.starts_with("backups.")));
                 let owner = [Assignment {
                     role: "owner".into(),
                     scope: None,
                 }];
                 assert!(grants(tx, &owner, None)?.contains("backups.manage"));
+                assert!(!grants(tx, &owner, Some(&scope))?.contains(PICTURE_SETTINGS));
                 assert!(
                     !grants(tx, &owner, Some(&scope))?
                         .iter()

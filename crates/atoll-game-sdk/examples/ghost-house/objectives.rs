@@ -1,238 +1,380 @@
-//! A click belongs to the player named by the host. A plate can accept
-//! several keys of the same colour, but every key counts only once.
+//! A block click and the accompanying main-hand item use arrive separately.
+//! Reserve a vault when both arrive and check aim until it opens.
 
 use super::{
-    Life, Manor, Phase, Round, Seat, Settings, abilities, assets, check, combat,
-    combat::Score,
-    gear::{Gear, KEY_SLOT},
-    manor::distance2,
-    rules::{COLOURS, Gate},
+    Gear, Phase, Round, SECOND, Seat, abilities, assets, check, combat, gear::KEY_SLOT,
+    manor::distance2, rules::Opening,
 };
-use atoll_game_sdk::{Ctx, Dust, ItemUse, Vec3};
+use atoll_game_sdk::{BlockPos, Ctx, Dust, ItemUse, Prop, Sound, Vec3};
 
-// Test the exposed surface, never the centre of a solid block. The same
-// ray governs hints, pickup, the first click and every tick of a turn.
-fn visible(ctx: &Ctx, s: &Seat) -> Option<Vec3> {
-    if s.sampled_at != Some(ctx.tick()) {
-        return None;
-    }
-    let eye = Vec3 {
-        y: s.pos.y + 1.62,
-        ..s.pos
-    };
-    let mut at = s.target();
-    if distance2(s.pos, at) > 36.0 {
-        return None;
-    }
-    if s.found {
-        let (dx, dz) = (eye.x - at.x, eye.z - at.z);
-        let [x, z] = s.lock_face.unwrap_or_else(|| {
-            if dx.abs() > dz.abs() {
-                [dx.signum(), 0.]
-            } else {
-                [0., dz.signum()]
-            }
-        });
-        if dx * x + dz * z < 0.5 {
-            return None;
-        }
-        at.x += x * 0.68;
-        at.z += z * 0.68;
-    } else {
-        at.y += 0.15;
-    }
-    ctx.line_clear(eye, at).unwrap_or(false).then_some(at)
+pub(super) struct Vault {
+    pub(super) at: Vec3,
+    face: [f64; 2],
+    original: Option<u32>,
+    // Closed, turning, open. Keep the IDs after resolving the map's facing.
+    states: [u32; 3],
+    shown: usize,
+    pub(super) open: bool,
 }
 
-fn lock_view(ctx: &Ctx, s: &Seat) -> Option<Vec3> {
-    let look = ctx.look(s.id).ok()?;
-    if !s.aiming(look) {
-        return None;
-    }
-    visible(ctx, s).map(|_| look)
-}
-
-pub(super) fn take(ctx: &Ctx, s: &mut Seat, gear: &Gear) {
-    if !s.near_key() || visible(ctx, s).is_none() {
-        return;
-    }
-    s.found = true;
-    if !gear.equip(ctx, s, Phase::Hunt) {
-        s.found = false;
-        return;
-    }
-    s.picked_at = Some(ctx.tick());
-    s.pickups += 1;
-    check(
-        ctx,
-        ctx.sound(
-            Some(s.id),
-            atoll_game_sdk::Sound::new(assets::sound(assets::PICKUP, gear.released())),
-        ),
-    );
-    combat::stat(ctx, s.id, "keys", 1);
-    combat::score(ctx, s.id, Score::Keys, s.pickups as i32);
-    check(
-        ctx,
-        ctx.send(
-            s.id,
-            "Key found · Use slot 9 and keep looking at your lock.",
-        ),
-    );
-}
-
-pub(super) fn use_item(
-    ctx: &Ctx,
-    round: &mut Round,
-    settings: &Settings,
-    gear: &Gear,
-    used: &ItemUse,
-) {
-    let Some(i) = round.seat(used.player) else {
-        return;
-    };
-    let s = &mut round.seats[i];
-    if !s.active()
-        || s.camp.fading()
-        || !s.equipped
-        || round.phase == Phase::End
-        || ctx.tick() < s.resume_at
+fn write(pos: BlockPos, state: u32) -> bool {
+    #[cfg(target_arch = "wasm32")]
     {
-        return;
+        atoll_game_sdk::blocks::set_block(pos, state).is_ok()
     }
-    if round.phase == Phase::Hiding {
-        if !s.ghost
-            && s.kind.is_none()
-            && ctx.tick() < round.choice_end
-            && let Some(kind) = abilities::Kind::pick(used, gear)
-        {
-            s.kind = Some(kind);
-            s.equipped = gear.equip(ctx, s, round.phase);
-        }
-        return;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (pos, state);
+        true
     }
-    // The host samples movement, then dispatches clicks before the next
-    // tick callback. Validate pickup, aim and ability origin at that sample.
-    if !s.sample_position(ctx) {
-        return;
-    }
-    if round.lights && !s.ghost && used.slot == 2 && used.item == assets::BOW {
-        // The host reports the start of a draw, but not its release.
-        // Count draws conservatively so returning cannot refill arrows.
-        s.bow_uses = s.bow_uses.saturating_add(1);
-        return;
-    }
-    if round.lights && s.kind == Some(abilities::Kind::Locksmith) {
-        return;
-    }
-    if round.phase == Phase::Hunt && !s.ghost {
-        if used.slot == KEY_SLOT && used.item == gear.item(assets::KEY[s.colour]) && s.has_key() {
-            if let Some(look) = lock_view(ctx, s) {
-                s.start_opening(ctx.tick(), settings.open, look);
-            } else {
-                s.missed_until = ctx.tick() + 2 * super::SECOND;
-            }
-            return;
-        }
-        s.opening = None;
-        // A single click on a block can also deliver an item event.
-        if s.picked_at == Some(ctx.tick()) {
-            return;
-        }
-        if s.near_key()
-            && used.slot == 0
-            && s.kind
-                .is_some_and(|kind| gear.item(kind.item()) == used.item)
-        {
-            take(ctx, s, gear);
-            return;
-        }
-    }
-    abilities::use_item(ctx, &mut round.seats, used, gear);
 }
 
-pub(super) fn progress(ctx: &Ctx, round: &mut Round, manor: &Manor) -> u16 {
-    // The bell closes the hunt before any turn on this tick can score.
-    if round.phase == Phase::Hunt && ctx.tick() >= round.deadline {
-        let mut late = false;
-        for s in &mut round.seats {
-            if s.opening.take().is_some() && s.active() {
-                late = true;
-                check(ctx, ctx.send(s.id, "Too late. The lock has sealed."));
-            }
+fn eye(pos: Vec3) -> Vec3 {
+    Vec3 {
+        y: pos.y + 1.62,
+        ..pos
+    }
+}
+
+impl Vault {
+    pub(super) fn placed(&self) -> bool {
+        self.original.is_some()
+    }
+
+    pub(super) fn new(at: Vec3, face: [f64; 2]) -> Self {
+        Self {
+            at,
+            face,
+            original: None,
+            states: [0; 3],
+            shown: 0,
+            open: false,
         }
-        if late {
-            check(
-                ctx,
-                ctx.sound(None, atoll_game_sdk::Sound::new(assets::SLAM)),
+    }
+    pub(super) fn block(&self) -> BlockPos {
+        BlockPos {
+            x: self.at.x.floor() as i32,
+            y: self.at.y.floor() as i32,
+            z: self.at.z.floor() as i32,
+        }
+    }
+    fn place(&mut self, ctx: &Ctx) {
+        let pos = self.block();
+        let Ok(old) = ctx.block(pos) else { return };
+        let facing = match self.face {
+            [1., _] => "east",
+            [-1., _] => "west",
+            [_, 1.] => "south",
+            _ => "north",
+        };
+        for (i, state) in ["inactive", "unlocking", "ejecting"]
+            .into_iter()
+            .enumerate()
+        {
+            let name = format!(
+                "minecraft:vault[facing={facing},ominous={},vault_state={state}]",
+                i != 2
             );
+            let Ok(id) = ctx.block_state(&name) else {
+                return;
+            };
+            self.states[i] = id;
         }
-        return 0;
+        if write(pos, self.states[0]) {
+            self.original = Some(old);
+        }
     }
-    let mut changed = 0_u16;
-    for (i, s) in round
-        .seats
-        .iter_mut()
-        .enumerate()
-        .filter(|(_, s)| s.active() && !s.ghost)
-    {
-        match round.phase {
-            Phase::Hunt if s.opening.is_some() && s.work_lock(ctx.tick(), lock_view(ctx, s)) => {
-                combat::score(ctx, s.id, Score::Locks, s.completed as i32);
-                round.route.advance(s, manor);
-                changed |= 1 << i;
-            }
-            Phase::Escape if s.sampled_at != Some(ctx.tick()) => {}
-            Phase::Escape if !manor.at_exit(s.pos) => s.gate = Gate::Outside,
-            Phase::Escape if s.gate != Gate::Outside => {
-                if s.gate == Gate::AlreadyInside
-                    && ctx
-                        .send(s.id, "Step back out of the exit, then go through.")
-                        .is_ok()
-                {
-                    s.gate = Gate::Warned;
-                }
-            }
-            Phase::Escape => {
-                s.life = Life::Escaped;
-                combat::stat(ctx, s.id, "escapes", 1);
-                combat::score(ctx, s.id, Score::Escapes, 1);
-                // Record every escape now, then batch spectator changes.
-                s.pending_body = true;
-                changed |= 1 << i;
-            }
-            _ => {}
+    fn show(&mut self, state: usize) {
+        if self.shown != state && write(self.block(), self.states[state]) {
+            self.shown = state;
         }
+    }
+    fn surface(&self) -> Vec3 {
+        Vec3 {
+            x: self.at.x + self.face[0] * 0.55,
+            z: self.at.z + self.face[1] * 0.55,
+            ..self.at
+        }
+    }
+    fn visible(&self, ctx: &Ctx, from: Vec3) -> bool {
+        let side = (from.x - self.at.x) * self.face[0] + (from.z - self.at.z) * self.face[1];
+        side >= 0.5 && ctx.line_clear(from, self.surface()).unwrap_or(false)
+    }
+    fn aimed(&self, ctx: &Ctx, s: &Seat) -> bool {
+        let p = eye(s.pos);
+        let Ok(v) = ctx.look(s.id) else { return false };
+        let d2 = distance2(self.at, p);
+        let dot = (self.at.x - p.x) * v.x + (self.at.y - p.y) * v.y + (self.at.z - p.z) * v.z;
+        d2 <= 12.25 && dot > 0. && d2 - dot * dot <= 0.55 * 0.55 && self.visible(ctx, p)
+    }
+}
+
+// Read at most four original blocks and twelve state IDs per tick. Rotate
+// even when a chunk is unavailable so other floors can still be prepared.
+pub(super) fn place(ctx: &Ctx, r: &mut Round) {
+    let count = r.vaults.len();
+    let first = r.cursor;
+    r.cursor = (first + 4) % count;
+    for offset in 0..4.min(count) {
+        let v = &mut r.vaults[(first + offset) % count];
+        if v.original.is_none() {
+            v.place(ctx);
+        }
+    }
+}
+
+pub(super) fn reset(r: &mut Round) -> bool {
+    for v in r
+        .vaults
+        .iter_mut()
+        .filter(|v| v.original.is_some())
+        .take(16)
+    {
+        if let Some(old) = v.original
+            && write(v.block(), old)
+        {
+            v.original = None;
+        }
+    }
+    r.vaults.iter().all(|v| v.original.is_none())
+}
+
+pub(super) fn click(ctx: &Ctx, r: &mut Round, used: &ItemUse, gear: &Gear) {
+    let Some(i) = r.seat(used.player) else { return };
+    let now = ctx.tick();
+    let Some((index, tick)) = r.seats[i].clicked.take() else {
+        return;
+    };
+    if r.phase != Phase::Night
+        || now >= r.deadline
+        || now > tick + 1
+        || used.slot != KEY_SLOT
+        || used.item != gear.item(assets::KEY)
+        || r.seats
+            .iter()
+            .any(|s| s.opening.is_some_and(|o| o.index == index))
+    {
+        return;
+    }
+    let v = &mut r.vaults[index];
+    let s = &mut r.seats[i];
+    if v.open
+        || v.original.is_none()
+        || !s.active()
+        || s.keys == 0
+        || !s.equipped
+        || s.opening.is_some()
+        || !s.sample_position(ctx)
+        || !v.aimed(ctx, s)
+    {
+        return;
+    }
+    abilities::reveal(ctx, s);
+    s.opening = Some(Opening {
+        index,
+        from: s.pos,
+        due: now + r.settings.turn,
+    });
+    v.show(1);
+    for ghost in r.seats.iter_mut().filter(|s| s.ghost && s.active()) {
+        let distance = distance2(v.at, ghost.pos).sqrt().round();
+        let dy = v.at.y - eye(ghost.pos).y;
+        let floor = if dy > 2. {
+            "above"
+        } else if dy < -2. {
+            "below"
+        } else {
+            "this floor"
+        };
+        ghost.alert_until = now + 2 * SECOND;
+        check(
+            ctx,
+            ctx.action_bar(
+                Some(ghost.id),
+                &format!("Key · {distance} blocks · {floor}"),
+            ),
+        );
+        check(
+            ctx,
+            ctx.sound(
+                Some(ghost.id),
+                Sound::new(assets::sound(assets::LOCK, gear.released())).at(v.at),
+            ),
+        );
+    }
+}
+
+// Cancellations (including a departing player) leave no reservation behind.
+// Simultaneous completions count together before the phase decision.
+pub(super) fn progress(ctx: &Ctx, r: &mut Round) -> bool {
+    let now = ctx.tick();
+    let mut turning = 0_u32;
+    let mut changed = false;
+    for s in &mut r.seats {
+        let Some(o) = s.opening else { continue };
+        let v = &mut r.vaults[o.index];
+        if now >= r.deadline || !s.active() || distance2(s.pos, o.from) > 0.25 || !v.aimed(ctx, s) {
+            s.opening = None;
+        } else if now < o.due {
+            turning |= 1 << o.index;
+        } else {
+            s.opening = None;
+            s.keys -= 1;
+            s.completed += 1;
+            s.equipped = false;
+            v.open = true;
+            changed = true;
+            combat::stat(ctx, s.id, "locks", 1);
+        }
+    }
+    if r.turned() < r.target {
+        for (i, v) in r.vaults.iter_mut().enumerate() {
+            v.show(if v.open {
+                2
+            } else {
+                usize::from(turning & (1 << i) != 0)
+            });
+        }
+    }
+    if changed {
+        check(ctx, ctx.broadcast("Key turned"));
     }
     changed
 }
 
-// Stagger by seat, not by player handle. Fresh handles after a reconnect
-// cannot put all fifteen glints in the same frame.
-pub(super) fn glint(ctx: &Ctx, s: &Seat) -> bool {
-    if s.ghost || s.opened {
-        return false;
+// Leave space for every player's weapon, health and vision on the last
+// turn. Finish any simultaneous vault changes on subsequent ticks.
+pub(super) fn show_open(r: &mut Round) {
+    for v in r
+        .vaults
+        .iter_mut()
+        .filter(|v| v.shown != 2 * usize::from(v.open))
+        .take(4)
+    {
+        v.show(2 * usize::from(v.open));
     }
-    let Some(at) = visible(ctx, s) else {
-        return false;
-    };
-    let mut dust = Dust::point(at, 4, COLOURS[s.colour].1);
-    dust.spread = 0.13;
-    check(ctx, ctx.particles(Some(s.id), dust));
-    true
 }
 
-pub(super) fn block(ctx: &Ctx, s: &mut Seat, gear: &Gear, at: atoll_game_sdk::BlockPos) {
-    if !s.active() || s.ghost || !s.equipped || ctx.tick() < s.resume_at || !s.sample_position(ctx)
-    {
+// The nearest closed vault ticks through a wall. Only an exposed keyhole
+// sparkles. Rotate the samples across seats to leave room for active turns.
+pub(super) fn hint(ctx: &Ctx, r: &Round, i: usize) {
+    let s = &r.seats[i];
+    if s.keys == 0 || s.opening.is_some() {
         return;
     }
-    let top = Vec3 {
-        x: f64::from(at.x) + 0.5,
-        y: f64::from(at.y) + 1.0,
-        z: f64::from(at.z) + 0.5,
+    let p = eye(s.pos);
+    let Some(v) = r
+        .vaults
+        .iter()
+        .filter(|v| !v.open && v.original.is_some())
+        .min_by(|a, b| distance2(a.at, p).total_cmp(&distance2(b.at, p)))
+    else {
+        return;
     };
-    if distance2(s.key_at, top) <= 1.0 {
-        take(ctx, s, gear);
+    let d = distance2(v.at, p);
+    if d <= 64. && ctx.tick() % SECOND == i as u64 % SECOND {
+        let mut tick = Sound::new("minecraft:block.note_block.hat").at(v.at);
+        tick.volume = 0.3;
+        check(ctx, ctx.sound(Some(s.id), tick));
+    }
+    if d <= 16. && v.visible(ctx, p) {
+        let mut dust = Dust::point(v.surface(), 3, 0xffdb77);
+        dust.spread = 0.11;
+        check(ctx, ctx.particles(Some(s.id), dust));
+    }
+}
+
+// Pick up a whole pile once. The seat that died keeps its last safe position,
+// so the ledger needs at most one pile per player, even after a chain of deaths.
+pub(super) fn pickup(ctx: &Ctx, r: &mut Round, gear: &Gear) {
+    for i in 0..r.seats.len() {
+        if r.seats[i].dropped == 0 {
+            continue;
+        }
+        let pos = r.seats[i].pos;
+        if let Some(j) = r
+            .seats
+            .iter()
+            .position(|s| s.active() && !s.ghost && s.resume_at == 0 && distance2(s.pos, pos) <= 1.)
+        {
+            let count = std::mem::take(&mut r.seats[i].dropped);
+            let s = &mut r.seats[j];
+            s.keys += count;
+            s.equipped = gear.equip(ctx, s, r.phase);
+            check(
+                ctx,
+                ctx.sound(
+                    Some(s.id),
+                    Sound::new(assets::sound(assets::PICKUP, gear.released())),
+                ),
+            );
+        }
+    }
+}
+
+// Slots 0 and 1 belong to the house. Share the remaining private displays
+// fairly. Show everyone their nearest pile before assigning second choices.
+// Gold sparks remain visible even if more than 30 viewer/pile pairs exist.
+pub(super) fn drops(ctx: &Ctx, r: &mut Round, gear: &Gear) {
+    let visible = !r.lights && r.phase != Phase::End && r.seats.iter().any(|s| s.dropped > 0);
+    if !visible && r.drops.iter().all(Option::is_none) {
+        return;
+    }
+    let mut desired = [None; 30];
+    if visible {
+        let viewers = r.seats.iter().filter(|s| s.active() && !s.ghost);
+        let stride = viewers.clone().count();
+        let mut piles = Vec::new();
+        for (i, s) in viewers.enumerate() {
+            piles.clear();
+            piles.extend(
+                r.seats
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.dropped > 0)
+                    .map(|(j, p)| (distance2(s.pos, p.pos).to_bits(), j)),
+            );
+            piles.sort_unstable();
+            for (rank, &(_, j)) in piles.iter().enumerate() {
+                if let Some(slot) = desired.get_mut(i + rank * stride) {
+                    *slot = Some((s.id, j));
+                }
+                if ctx.tick() % 16 == i as u64 {
+                    let pos = r.seats[j].pos;
+                    let at = Vec3 {
+                        y: pos.y + 0.65,
+                        ..pos
+                    };
+                    check(ctx, ctx.particles(Some(s.id), Dust::point(at, 3, 0xffdb77)));
+                }
+            }
+        }
+    }
+    for (i, (old, next)) in r
+        .drops
+        .iter_mut()
+        .zip(desired)
+        .enumerate()
+        .filter(|(_, (old, next))| **old != *next)
+        .take(6)
+    {
+        let slot = 2 + i as u8;
+        let request = if let Some((viewer, j)) = next {
+            let at = r.seats[j].pos;
+            let mut prop = Prop::new(
+                gear.item(assets::KEY),
+                Vec3 {
+                    y: at.y + 0.65,
+                    ..at
+                },
+            );
+            prop.full_bright = true;
+            ctx.show_prop(slot, Some(viewer), prop)
+        } else {
+            ctx.remove_prop(slot)
+        };
+        if request.is_ok() {
+            *old = next;
+        }
     }
 }

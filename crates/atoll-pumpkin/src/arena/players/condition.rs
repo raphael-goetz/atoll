@@ -60,6 +60,7 @@ impl Applied {
 #[derive(Default)]
 pub(super) struct Condition {
     effects: BTreeMap<Status, Applied>,
+    leap: Option<Vector3<f64>>,
     health: Option<(f32, f32)>,
     refill: bool,
     movement: Option<bool>,
@@ -67,6 +68,49 @@ pub(super) struct Condition {
 }
 
 impl Condition {
+    pub(super) fn leap(&mut self, player: &Player) {
+        // Pumpkin charges only the part of a fall below the impulse's
+        // origin. The bottom of this dimension covers every possible
+        // landing. The fall calculation itself consumes the impulse.
+        let mut origin = player.position();
+        origin.y = f64::from(player.world().dimension.min_y);
+        player
+            .living_entity
+            .set_ignore_fall_damage_from_current_impulse(true, origin);
+        self.leap = Some(origin);
+    }
+
+    pub(super) fn end_leap(&mut self, player: &Player) {
+        let living = &player.living_entity;
+        if self
+            .leap
+            .take()
+            .is_some_and(|origin| living.current_impulse_impact_pos.load() == Some(origin))
+        {
+            living.reset_current_impulse_context();
+        }
+    }
+
+    fn check_leap(&mut self, player: &Player) {
+        let Some(origin) = self.leap else { return };
+        let living = &player.living_entity;
+        if living.current_impulse_impact_pos.load() != Some(origin) {
+            self.leap = None;
+        } else if living.entity.is_in_liquid()
+            || living.climbing.load(Relaxed)
+            || player.is_spectator()
+        {
+            self.end_leap(player);
+        } else if !living.entity.on_ground.load(Relaxed) {
+            // Until takeoff, tolerate late ground packets for the usual
+            // impulse grace period. In flight, even a harmless landing
+            // should consume the protection immediately.
+            living.set_ignore_fall_damage_from_current_impulse(false, origin);
+        } else if !living.is_in_post_impulse_grace_time() {
+            self.end_leap(player);
+        }
+    }
+
     pub(super) fn save_health(&mut self, player: &Player) {
         self.health.get_or_insert_with(|| {
             let living = &player.living_entity;
@@ -78,6 +122,7 @@ impl Condition {
     }
 
     pub(super) fn down(&mut self, player: &Player) {
+        self.end_leap(player);
         self.save_health(player);
         self.after_death();
         self.movement
@@ -104,7 +149,8 @@ impl Condition {
             .extract_if(.., |_, applied| applied.owner.strong_count() == 0)
     }
 
-    pub(super) fn restore(self, player: &Player) {
+    pub(super) fn restore(mut self, player: &Player) {
+        self.end_leap(player);
         for (kind, effect) in self.effects {
             effect.release(player, kind);
         }
@@ -193,6 +239,7 @@ impl GamePlayers {
             let Some(actor) = state.get_mut(player) else {
                 return;
             };
+            actor.condition.check_leap(player);
             (
                 actor.condition.expired().collect(),
                 actor

@@ -16,11 +16,18 @@ mod tests;
 
 pub(crate) const SYSTEM: &str = "system:map-preview";
 const MAX_CHUNKS: usize = 1_024;
-type Target = (String, MapId, BlobId);
 // Keep the last attempt even after job history is pruned, as long as the map
 // revision has a picture. These identifiers do not pin any blobs. A deliberate
 // manual retry may replace a terminal job.
 const ATTEMPTS: Table<Target, jobs::JobId> = Table::new("ops.map_preview_attempts", 1);
+
+const ATTEMPTED_WITH: Table<Target, Stamp> = Table::new("ops.map_attempt_generation", 1);
+
+pub(super) fn attempt(tx: &impl ReadTransaction, key: &Target) -> atoll_store::Result<Option<u64>> {
+    Ok(tx
+        .get(ATTEMPTED_WITH, key)?
+        .and_then(|row| row.value.generation()))
+}
 
 struct Automatic;
 
@@ -51,6 +58,7 @@ pub(super) fn admit(
 ) -> Result<(), ApiError> {
     let key = (ctx.principal.scope.clone(), input.map, input.revision);
     let automatic = requested(ctx);
+    let policy = settings::policy(tx)?;
     if jobs::has_staged_input(tx, Render::NAME, &key.0, |value| {
         serde_json::from_value::<RenderInput>(value.clone())
             .is_ok_and(|prior| prior.map == input.map && prior.revision == input.revision)
@@ -58,7 +66,7 @@ pub(super) fn admit(
         return Err(conflict());
     }
     if let Some(previous) = tx.get(ATTEMPTS, &key)?
-        && (automatic || active(tx, previous.value)?)
+        && ((automatic && attempt(tx, &key)? == Some(policy.round)) || active(tx, previous.value)?)
     {
         return Err(conflict());
     }
@@ -66,31 +74,39 @@ pub(super) fn admit(
         && (RenderService::from_context(ctx)
             .pressure
             .load(Ordering::Acquire)
-            || tx.get(BUILDS, &key)?.is_some()
+            || (tx.get(BUILDS, &key)?.is_some() && current(tx, &key, policy.generation)?)
             || jobs::unfinished(tx, SYSTEM, Render::NAME, Timestamp::now())? > 0
             || busy(tx)?)
     {
         return Err(conflict());
     }
     tx.put(ATTEMPTS, &key, &id, None)?;
+    tx.put(ATTEMPTED_WITH, &key, &Stamp::new(policy.round), None)?;
     Ok(())
 }
 
-// The caller has already checked the live main head and the reader's access.
-pub(super) fn pending(
+// The caller has checked that this is a readable head or retained build.
+pub(super) fn state(
     tx: &impl ReadTransaction,
     key: &Target,
     maps: &MapStore,
-) -> Result<ApiError, ApiError> {
+) -> Result<&'static str, ApiError> {
+    let policy = settings::policy(tx)?;
+    let round = attempt(tx, key)?;
     let state = match tx.get(ATTEMPTS, key)? {
-        Some(job) if !active(tx, job.value)? => "failed",
-        Some(_) => "working",
-        None if !small(maps, key.2)? => "large",
-        None => "working",
+        Some(job) if round.is_some_and(|n| n >= policy.generation) && active(tx, job.value)? => {
+            "working"
+        }
+        Some(_) if round == Some(policy.round) => "failed",
+        _ if !small(maps, key.2)? => "large",
+        _ if maps.is_archived(tx, &key.0, key.1)?
+            || (policy.generation == 0 && MapStore::main_head(tx, &key.0, key.1)? != key.2) =>
+        {
+            "manual"
+        }
+        _ => "working",
     };
-    let mut error = missing();
-    error.details = serde_json::json!({"preview": state});
-    Ok(error)
+    Ok(state)
 }
 
 fn small(maps: &MapStore, revision: BlobId) -> Result<bool, ApiError> {
@@ -139,16 +155,47 @@ fn candidate(store: &Store, skipped: &mut HashSet<BlobId>) -> Result<Option<Targ
     let targets = store.read(|tx| {
         let mut targets = Vec::new();
         if jobs::unfinished(tx, SYSTEM, Render::NAME, Timestamp::now())? == 0 {
+            let policy = settings::policy(tx)?;
+            let generation = policy.generation;
+            let mut heads = HashMap::new();
+            let ready = |key: &Target| -> atoll_store::Result<bool> {
+                if skipped.contains(&key.2) {
+                    return Ok(false);
+                }
+                let Some(previous) = tx.get(ATTEMPTS, key)? else {
+                    return Ok(true);
+                };
+                // A manual render may still hold this target under the old
+                // setting. Give the next map a turn until that job releases it.
+                Ok(attempt(tx, key)? != Some(policy.round) && !active(tx, previous.value)?)
+            };
             MapStore::visit_main_heads(tx, |scope, map, revision| {
+                if generation > 0 {
+                    heads.insert((scope.clone(), map), revision);
+                }
                 let key = (scope, map, revision);
-                if !skipped.contains(&revision)
-                    && tx.get(BUILDS, &key)?.is_none()
-                    && tx.get(ATTEMPTS, &key)?.is_none()
+                if ready(&key)?
+                    && (tx.get(BUILDS, &key)?.is_none() || !current(tx, &key, generation)?)
                 {
                     targets.push(key);
                 }
                 Ok(())
             })?;
+            // Current cards take priority. Refresh retained comparisons only
+            // for maps which still have an active main branch.
+            if generation > 0 {
+                tx.visit(BUILDS, |key, _| {
+                    if heads
+                        .get(&(key.0.clone(), key.1))
+                        .is_some_and(|head| *head != key.2)
+                        && !current(tx, &key, generation)?
+                        && ready(&key)?
+                    {
+                        targets.push(key);
+                    }
+                    Ok(())
+                })?;
+            }
         }
         if !targets.is_empty() && busy(tx)? {
             targets.clear();
@@ -197,6 +244,8 @@ pub(super) fn maintain(store: &Store, _: Timestamp) -> Result<(), ApiError> {
                     tx.delete(BUILDS, &key, None)?;
                 }
                 tx.delete(ATTEMPTS, &key, None)?;
+                tx.delete(ATTEMPTED_WITH, &key, None)?;
+                tx.delete(BUILT_WITH, &key, None)?;
             }
             tx.visit(BUILDS, |_, row| {
                 for report in &row.value {

@@ -105,7 +105,7 @@ fn target(
 ) -> Result<Target, ApiError> {
     let network_id = super::network(ctx)?;
     let scope = boundary(ctx)?;
-    let game = record(tx, network_id, &input.key)?;
+    let game = record(ctx, tx, network_id, &input.key)?;
     let missing = || conflict("Open a Ghost House game with game.launch first");
     let live = game
         .live

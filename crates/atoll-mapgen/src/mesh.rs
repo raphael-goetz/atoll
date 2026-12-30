@@ -1,5 +1,8 @@
-//! Mesh three horizontal slices at a time. Only one block of each cardinal
-//! neighbor is sampled. Never expand a sparse interval between distant sections.
+//! Mesh three horizontal slices at a time with a one-block apron for face
+//! shading. Never expand a sparse interval between distant sections.
+mod shade;
+
+use shade::Shade;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -11,7 +14,7 @@ use atoll_world::{
 
 use crate::{
     Error, Pass, Result, TileId,
-    resources::{self, Model, Quad, Resources, Texture},
+    resources::{self, Model, Quad, Resources, Texture, Tints},
     wire::{self, Detail, Face, Material, Sample, Vertex},
 };
 
@@ -34,6 +37,7 @@ struct Builder {
     border: blake3::Hasher,
     left: usize,
     overflow: bool,
+    smooth: bool,
 }
 
 // A one-pixel replicated gutter prevents bilinear filtering across materials.
@@ -114,9 +118,10 @@ struct Neighborhood {
 struct Cell<'a> {
     state: Option<&'a BlockState>,
     model: Option<Arc<Model>>,
-    biome: &'a str,
+    biome: Tints,
     light: u8,
     stored_light: u8,
+    present: bool,
 }
 
 // Light at a full opaque block's own coordinate is often zero. Sample the
@@ -153,7 +158,7 @@ fn seed(x: i32, y: i32, z: i32) -> u64 {
         >> 16
 }
 
-fn air(block: &BlockState) -> bool {
+pub(super) fn air(block: &BlockState) -> bool {
     matches!(
         block.name.as_str(),
         "air"
@@ -170,6 +175,7 @@ impl Neighborhood {
         revision: BlobId,
         tile: &TileId,
         product: &mut Product,
+        vanilla: bool,
     ) -> Result<Self> {
         let mut heights = BTreeSet::new();
         let mut chunks = Vec::new();
@@ -177,7 +183,7 @@ impl Neighborhood {
         for dz in -1..=2 {
             for dx in -1..=2 {
                 let inside = (0..2).contains(&dx) && (0..2).contains(&dz);
-                if !(0..2).contains(&dx) && !(0..2).contains(&dz) {
+                if !vanilla && !(0..2).contains(&dx) && !(0..2).contains(&dz) {
                     continue;
                 }
                 let x = tile.x * 2 + dx;
@@ -194,6 +200,25 @@ impl Neighborhood {
                             return Err(Error::Budget);
                         }
                         data.nbt = Vec::new();
+                        if vanilla {
+                            for blocks in
+                                data.sections.values_mut().filter_map(|s| s.blocks.as_mut())
+                            {
+                                for state in &mut blocks.entries {
+                                    let before = state.properties.len();
+                                    state.complete_properties();
+                                    // Default properties were not charged as part of the
+                                    // source NBT. Include the map node and short strings.
+                                    let added = state.properties.len() - before;
+                                    if added > 0 {
+                                        retained += 640 + added * 64;
+                                        if retained > 64 << 20 {
+                                            return Err(Error::Budget);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if inside {
                             heights.extend(data.sections.iter().filter_map(|(&y, section)| {
                                 section
@@ -227,6 +252,15 @@ impl Neighborhood {
                 }
             }
         }
+        if vanilla && tile.dimension == "minecraft:overworld" && !heights.is_empty() {
+            let mut neighborhood: Vec<_> = chunks.iter_mut().map(|(_, data)| data).collect();
+            if ChunkData::fill_missing_overworld_light(&mut neighborhood).is_err() {
+                product.messages.insert(
+                    "Could not fill missing light in this tile. Using saved light where available."
+                        .into(),
+                );
+            }
+        }
         Ok(Self { chunks, heights })
     }
 
@@ -252,6 +286,7 @@ impl Neighborhood {
                     let x = (1 + dx * 16 + i32::from(bx)) as usize;
                     let z = (1 + dz * 16 + i32::from(bz)) as usize;
                     let cell = &mut cells[z * STRIDE + x];
+                    cell.present = true;
                     let index = (usize::from(by) * 16 + usize::from(bz)) * 16 + usize::from(bx);
                     let glow = sample_light(glow, index, 0);
                     cell.light = sample_light(sky, index, own) << 4 | glow;
@@ -263,7 +298,7 @@ impl Neighborhood {
                         continue;
                     };
                     cell.state = Some(state);
-                    cell.biome = section
+                    let biome = section
                         .biomes
                         .as_ref()
                         .or(section.noise_biomes.as_ref())
@@ -274,7 +309,11 @@ impl Neighborhood {
                         y,
                         chunk.position[1] * 16 + i32::from(bz),
                     );
-                    cell.model = Some(resources.block(state, hash));
+                    let model = resources.block(state, hash);
+                    if model.quads.iter().any(|q| q.tinted || q.water) {
+                        cell.biome = resources.tints(biome, &state.name, palette(biome));
+                    }
+                    cell.model = Some(model);
                 }
             }
         }
@@ -293,9 +332,20 @@ fn tint(biome: &str, water: bool) -> [u8; 3] {
     if water { water_color } else { plants }
 }
 
-fn colored(quad: &Quad, biome: &str) -> [u8; 3] {
-    if quad.tinted || quad.water {
-        tint(biome, quad.water)
+fn palette(biome: &str) -> Tints {
+    Tints {
+        plants: tint(biome, false),
+        water: tint(biome, true),
+    }
+}
+
+fn colored(quad: &Quad, biome: Tints) -> [u8; 3] {
+    if let Some(dye) = quad.dye {
+        dye
+    } else if quad.water {
+        biome.water
+    } else if quad.tinted {
+        biome.plants
     } else {
         [255; 3]
     }
@@ -307,7 +357,7 @@ fn face(
     placement: u16,
     origin: [f32; 3],
     tint: [u8; 3],
-    light: u8,
+    shades: [Shade; 4],
 ) -> Face {
     Face {
         material,
@@ -315,15 +365,15 @@ fn face(
         vertices: std::array::from_fn(|i| Vertex {
             position: std::array::from_fn(|axis| q.positions[i][axis] + origin[axis]),
             uv: q.uv[i],
-            tint,
-            light,
+            tint: shades[i].tint(tint),
+            light: shades[i].light,
         }),
     }
 }
 
 // Front-to-back compositing. A glass/water column retains the top height and
 // light while showing the solid bed beneath. Empty space never creates a floor.
-fn composite(sample: &mut Sample, top: f32, quad: &Quad, biome: &str, light: u8) {
+fn composite(sample: &mut Sample, top: f32, quad: &Quad, biome: Tints, light: u8) {
     let color = quad.texture.average;
     let a = u32::from(sample.rgba[3]);
     let b = (255 - a) * u32::from(color[3]) / 255;
@@ -394,7 +444,7 @@ impl Builder {
                 wire::TERRAIN,
                 origin,
                 [255; 3],
-                0xf0,
+                [Shade::flat(0xf0); 4],
             ));
         }
         Ok(())
@@ -405,8 +455,8 @@ impl Builder {
         quad: &Quad,
         origin: [f32; 3],
         placement: u16,
-        biome: &str,
-        light: u8,
+        biome: Tints,
+        shades: [Shade; 4],
         asset: &str,
     ) -> Result<()> {
         if self.overflow {
@@ -426,7 +476,7 @@ impl Builder {
             placement,
             origin,
             colored(quad, biome),
-            light,
+            shades,
         ));
         Ok(())
     }
@@ -486,12 +536,17 @@ impl Builder {
                             continue;
                         }
                     }
+                    let shades = if self.smooth {
+                        shade::corners(layers, index, quad, light)
+                    } else {
+                        [Shade::flat(light); 4]
+                    };
                     self.draw(
                         quad,
                         [(x - 1) as f32, y as f32, (z - 1) as f32],
                         wire::TERRAIN,
                         cell.biome,
-                        light,
+                        shades,
                         &state.name,
                     )?;
                 }
@@ -514,7 +569,7 @@ impl Builder {
         let [x, y, z] = p.position.xyz;
         let origin = [x.rem_euclid(32.) as f32, y as f32, z.rem_euclid(32.) as f32];
         for quad in &model.quads {
-            self.draw(quad, origin, slot, "", 0xf0, id)?;
+            self.draw(quad, origin, slot, palette(""), [Shade::flat(0xf0); 4], id)?;
             let index = (origin[2] as usize).min(31) * 32 + (origin[0] as usize).min(31);
             let sample = &mut self.product.columns[index];
             let height = origin[1] + top(quad);
@@ -522,7 +577,7 @@ impl Builder {
                 && (sample.flags & wire::OCCUPIED == 0 || height > sample.height)
             {
                 sample.rgba = [0; 4];
-                composite(sample, height, quad, "", 0xf0);
+                composite(sample, height, quad, palette(""), 0xf0);
             }
         }
         Ok(())
@@ -554,8 +609,10 @@ pub(crate) fn build(
         border: blake3::Hasher::new(),
         left: max_quads,
         overflow: false,
+        smooth: resources.vanilla_enabled(),
     };
-    let neighborhood = Neighborhood::load(maps, revision, tile, &mut builder.product)?;
+    let neighborhood =
+        Neighborhood::load(maps, revision, tile, &mut builder.product, builder.smooth)?;
     // Reserve room for a visible marker even if the last sprite exceeds the atlas.
     for quad in &resources::fallback().quads {
         builder

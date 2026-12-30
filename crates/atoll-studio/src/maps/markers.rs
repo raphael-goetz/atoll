@@ -3,6 +3,7 @@
 mod editor;
 mod model;
 mod overlay;
+mod places;
 
 use std::{collections::BTreeSet, rc::Rc};
 
@@ -22,11 +23,11 @@ use model::{Draft, Kind, Layers, Metadata, Position, Shape};
 pub(super) use overlay::Overlay;
 
 pub(super) const OPERATION: &str = "map.metadata.update";
-const KINDS: [Kind; 3] = [Kind::Marker, Kind::Spawn, Kind::Region];
+const KINDS: [Kind; 4] = [Kind::Marker, Kind::Spawn, Kind::Region, Kind::Objective];
 
 fn tone(kind: Kind) -> TagTone {
     match kind {
-        Kind::Marker => TagTone::Blue,
+        Kind::Marker | Kind::Objective => TagTone::Blue,
         Kind::Spawn => TagTone::Green,
         Kind::Region => TagTone::Amber,
     }
@@ -156,6 +157,16 @@ fn entries(layers: &Layers) -> Vec<Entry> {
             editable: true,
         });
     }
+    for (id, objective) in &layers.objectives {
+        list.push(Entry {
+            kind: Kind::Objective,
+            id: id.clone(),
+            name: id.clone(),
+            place: coordinate(&objective.position),
+            summary: format!("{} · {}", objective.kind, objective.position.dimension),
+            editable: true,
+        });
+    }
     for (id, region) in &layers.regions {
         let (place, shape, editable) = match &region.shape {
             Shape::Cuboid { bounds } => {
@@ -278,11 +289,11 @@ fn EntryList(
     };
     rsx! {
         if total > 8 {
-            TextField { id: "map-entry-search", label: "Find a marker, spawn or region", value: search(),
+            TextField { id: "map-entry-search", label: "Find a marker, spawn, objective or region", value: search(),
                 kind: TextKind::Search, on_edit: move |value| search.set(value) }
         }
         if total == 0 {
-            p { class: "ui-pane-meta", "No markers, spawns or regions in this revision." }
+            p { class: "ui-pane-meta", "No markers, spawns, objectives or regions in this revision." }
         } else if nothing {
             p { class: "ui-pane-meta", role: "status", "Nothing has this name." }
         } else {
@@ -397,13 +408,23 @@ impl Review {
 
 // The operation replaces a whole document. Preserve even the fields outside
 // the editor's typed projection, including teams, paths and model placements.
-fn input(selection: &Selection, original: &Value, layers: &Layers) -> Value {
-    let mut input = selection.input();
+fn merged_metadata(original: &Value, layers: &Layers) -> Value {
     let mut metadata = original.clone();
+    if let Some(players) = layers.players {
+        metadata["players"]["max"] = json!(players.max);
+    }
     metadata["markers"] = json!(layers.markers);
     metadata["spawns"] = json!(layers.spawns);
+    if original.get("objectives").is_some() || !layers.objectives.is_empty() {
+        metadata["objectives"] = json!(layers.objectives);
+    }
     metadata["regions"] = json!(layers.regions);
-    input["metadata"] = metadata;
+    metadata
+}
+
+fn input(selection: &Selection, original: &Value, layers: &Layers) -> Value {
+    let mut input = selection.input();
+    input["metadata"] = merged_metadata(original, layers);
     input
 }
 
@@ -451,8 +472,17 @@ fn reference(metadata: &Value, layers: &Layers, kind: Kind, id: &str) -> Option<
             return Some(format!("game field {name}"));
         }
     }
-    for (objective, item) in metadata["objectives"].as_object().into_iter().flatten() {
-        for (name, field) in item["fields"].as_object().into_iter().flatten() {
+    for (objective, item) in &layers.objectives {
+        if kind == Kind::Objective && objective == id {
+            continue;
+        }
+        for (name, field) in item
+            .extra
+            .get("fields")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
             if matches(field) {
                 return Some(format!("objective {objective}, field {name}"));
             }
@@ -475,6 +505,11 @@ fn changes(original: &Layers, staged: &Layers) -> Vec<String> {
     let before = json!(original);
     let after = json!(staged);
     let mut diff = Vec::new();
+    if staged.players != original.players
+        && let Some(players) = staged.players
+    {
+        diff.push(format!("Allow up to {} players", players.max));
+    }
     for kind in KINDS {
         let name = kind.collection();
         let old = &before[name];
@@ -709,13 +744,22 @@ pub(super) fn Inspector(
                 }
             } else if writable {
                 div { class: "ui-row",
-                    for kind in KINDS {
+                    for kind in [Kind::Marker, Kind::Spawn, Kind::Region] {
                         Button { key: "{kind.label()}", label: "Add {kind.label()}", disabled: locked, size: ControlSize::Small, icon: Glyph::Plus,
                             on_press: {
                                 let dimension = dimension.clone();
                                 move |_| editing.set(Some(Draft::new(kind, dimension.clone(), picked)))
                             },
                         }
+                    }
+                }
+            }
+            if writable && session.catalog.read().iter().any(|op| op.name == "game.template.list") {
+                places::Places { dimension:dimension.clone(), picked, original:metadata.clone(), layers, hidden:editing.read().is_some() || locked,
+                    on_add:move |draft| editing.set(Some(draft)),
+                    on_limit:move |max| {
+                        if let Some(range) = &mut layers.write().players {range.max=max;}
+                        preview.call("Player limit staged.");
                     }
                 }
             }

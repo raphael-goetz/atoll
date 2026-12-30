@@ -84,9 +84,20 @@ impl Store {
     }
 
     fn forget(&mut self, key: Option<&Key>) {
-        self.pending
-            .retain(|(old, _)| key.is_some_and(|k| old != k));
-        self.answers.retain(|a| key.is_some_and(|k| a.key != *k));
+        let keep = |old: &Key| {
+            key.is_some_and(|lost| {
+                // Both projections are derived from the same authorized report.
+                // Revoke their in-flight reads as well as the decoded pictures.
+                old != lost
+                    && !(lost.operation == "tiles.status"
+                        && old.operation == "tiles.thumbnail"
+                        && old.network == lost.network
+                        && old.input["map"] == lost.input["map"]
+                        && old.input["revision"] == lost.input["revision"])
+            })
+        };
+        self.pending.retain(|(old, _)| keep(old));
+        self.answers.retain(|a| keep(&a.key));
     }
 
     fn prune(&mut self, now: Timestamp) {
@@ -174,6 +185,17 @@ impl Memory {
         let mut store = self.0.write();
         store.forget(None);
         store.refused.clear();
+    }
+
+    /// A withdrawn private source also affects mounted canvases and pending
+    /// downloads. Wake the same workspace boundary as a change of access.
+    pub(crate) fn withdraw_pictures(mut self) {
+        let keep = |key: &Key| !matches!(key.operation, "tiles.status" | "tiles.thumbnail");
+        let mut store = self.0.write();
+        store.pending.retain(|(key, _)| keep(key));
+        store.answers.retain(|answer| keep(&answer.key));
+        drop(store);
+        self.1 += 1;
     }
 
     /// Discovery is the source of the signed-in account's effective rights.
@@ -309,12 +331,32 @@ impl Query {
         self.run_projected(load, |value| value).await
     }
 
+    /// Keep a single flag for a report, never the full tile list. A new
+    /// palette report can arrive before the first read after opt-out.
+    pub(crate) async fn picture<T: Clone + 'static>(
+        &self,
+        private: bool,
+        fetch: impl Future<Output = Result<T, ApiError>>,
+        has_atlas: impl Fn(&T) -> bool,
+    ) -> Result<T, ApiError> {
+        let was_private = private || self.last::<bool>().value == Some(true);
+        let result = self.run_projected(fetch, |value| has_atlas(&value)).await;
+        let withdrawn = match &result {
+            Ok(value) => !has_atlas(value),
+            Err(error) => error.code == ErrorCode::NotFound,
+        };
+        if was_private && withdrawn {
+            self.memory.withdraw_pictures();
+        }
+        result
+    }
+
     /// The caller receives the complete fresh answer. Only the display
     /// projection is allowed to outlive the mounted page.
-    pub(crate) async fn run_projected<T: Clone + 'static>(
+    pub(crate) async fn run_projected<T: Clone + 'static, P: Clone + 'static>(
         &self,
         load: impl Future<Output = Result<T, ApiError>>,
-        project: impl FnOnce(T) -> T,
+        project: impl FnOnce(T) -> P,
     ) -> Result<T, ApiError> {
         let mut memory = self.memory;
         let ticket = memory.0.write().begin(&self.key);
@@ -411,6 +453,67 @@ mod tests {
         assert!(first.await.is_err());
         assert!(second.await.is_err());
         assert_eq!(query.last::<&str>().value, Some("fresh"));
+    }
+
+    #[tokio::test]
+    async fn losing_a_map_report_forgets_both_cards_and_rejects_late_pixels() {
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        let status = dom.in_scope(ScopeId::APP, || {
+            Query::for_test("tiles.status", json!({"map":"a","revision":"one"}))
+        });
+        let card = |overhead| {
+            let mut query = status.clone();
+            query.key.operation = "tiles.thumbnail";
+            query.key.input["overhead"] = Value::Bool(overhead);
+            query
+        };
+        let (side, top) = (card(false), card(true));
+        let mut other = card(false);
+        other.key.input["map"] = json!("b");
+        for query in [&side, &top, &other] {
+            query.run(async { Ok("pixels") }).await.unwrap();
+        }
+        let late = side.run(delayed("late pixels"));
+        tokio::pin!(late);
+        assert!(late.as_mut().now_or_never().is_none());
+        let missing = ApiError::new(ErrorCode::NotFound, "Map preview not found");
+        assert!(status.run(async { Err::<bool, _>(missing) }).await.is_err());
+        assert!(side.last::<&str>().value.is_none());
+        assert!(top.last::<&str>().value.is_none());
+        assert!(late.await.is_err());
+        assert_eq!(other.last::<&str>().value, Some("pixels"));
+    }
+
+    #[tokio::test]
+    async fn a_stationary_view_and_a_late_download_are_retired_on_opt_out_or_denial() {
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        for update in [
+            Ok(false),
+            Err(ApiError::new(ErrorCode::Forbidden, "Access denied")),
+        ] {
+            let status = dom.in_scope(ScopeId::APP, || {
+                Query::for_test("tiles.status", json!({"map":"a","revision":"one"}))
+            });
+            let mut card = status.clone();
+            card.key.operation = "tiles.thumbnail";
+            status
+                .picture(false, async { Ok("atlas") }, |_| true)
+                .await
+                .unwrap();
+            assert_eq!(status.last::<bool>().value, Some(true));
+            card.run(async { Ok("cached") }).await.unwrap();
+            let late = card.run(delayed("late pixels"));
+            tokio::pin!(late);
+            assert!(late.as_mut().now_or_never().is_none());
+            let revision = || dom.in_scope(ScopeId::APP, || status.memory.revision());
+            let mounted = revision();
+            let _ = status.picture(true, async { update }, |real| *real).await;
+            assert_ne!(mounted, revision());
+            assert!(card.last::<&str>().value.is_none());
+            assert!(late.await.is_err());
+        }
     }
 
     fn key(input: u32) -> Key {

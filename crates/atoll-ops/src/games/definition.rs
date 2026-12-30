@@ -1,7 +1,10 @@
 //! From chosen values to Kraken entries, and from saved entries back to the
 //! exact thing that is tested, deployed and published.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 
 use atoll_kraken::{
     ContentKey, Kraken, ReleaseManifest, RevisionMetadata,
@@ -26,6 +29,8 @@ use super::{
     template::{Issue, Template, Values, kit_slot, kit_spec, refuse, seats},
 };
 
+mod terrain;
+pub(super) use terrain::{PinnedBlocks, pinned_blocks};
 mod trial_items;
 pub use trial_items::TrialItems;
 
@@ -83,7 +88,7 @@ pub struct Candidate {
     /// Digest of the settings and capabilities the component is started with.
     #[schemars(with = "String")]
     pub manifest: BlobId,
-    /// Digest of the bots' steps.
+    /// Digest of the bot script, including the world, rules and seed for a Ghost House template walk.
     #[schemars(with = "String")]
     pub scenario: BlobId,
     /// Server executable.
@@ -151,6 +156,55 @@ pub(super) fn version_label(component: BlobId) -> String {
     component.to_string().chars().take(16).collect()
 }
 
+/// Keep the description and terrain of one revision together. Only Ghost
+/// House walks the blocks. Other templates follow their named waypoints.
+pub(super) struct BotMap {
+    pub(super) metadata: MapMetadata,
+    pub(super) blocks: Option<PinnedBlocks>,
+}
+
+impl BotMap {
+    pub(super) fn load(
+        store: &Store,
+        template: Template,
+        world: BlobId,
+        metadata: MapMetadata,
+    ) -> Result<Self, ApiError> {
+        let blocks = (template == Template::GhostHouse)
+            .then(|| pinned_blocks(store, world))
+            .transpose()?;
+        Ok(Self { metadata, blocks })
+    }
+
+    fn scenario(
+        &self,
+        template: Template,
+        guest: &GuestManifest,
+        seed: u64,
+        pushed: Option<&Pushed>,
+    ) -> Result<Scenario, Issue> {
+        match pushed.and_then(|p| p.scenario.as_ref()) {
+            Some(script) => Ok(script.clone()),
+            None => template.scenario_for(&guest.settings, seed, self),
+        }
+    }
+}
+
+// Publish checks the game during preparation, preview and submission, and
+// deploy and reload check it again on apply. Keep at most one terrain in
+// memory for this action, even when a draft contains many games.
+struct Walk {
+    world: BlobId,
+    seed: u64,
+    settings: BTreeMap<String, String>,
+    map: Arc<BotMap>,
+    scenario: Scenario,
+}
+
+pub(super) fn with_walk(ctx: &crate::Context) -> crate::Context {
+    ctx.clone().with_service(OnceLock::<Walk>::new())
+}
+
 pub(super) struct Source<'a> {
     pub(super) template: Template,
     pub(super) key: &'a str,
@@ -159,7 +213,7 @@ pub(super) struct Source<'a> {
     pub(super) seed: u64,
     pub(super) component: BlobId,
     pub(super) world: BlobId,
-    pub(super) metadata: &'a MapMetadata,
+    pub(super) map: &'a BotMap,
     /// Capabilities and suite of a pushed build.
     pub(super) pushed: Option<&'a Pushed>,
 }
@@ -172,6 +226,7 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
         values,
         ..
     } = *source;
+    let metadata = &source.map.metadata;
     let mut entries: Vec<Entry> = Vec::new();
     let mut add = |path: String, schema, payload: Value| -> Result<ContentId, ApiError> {
         let key = content_key(key, &path)?;
@@ -264,8 +319,7 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
         map: GameMap {
             id: content_id(&map_key),
             revision: 1,
-            spawns: source
-                .metadata
+            spawns: metadata
                 .spawns
                 .iter()
                 .map(|(id, spawn)| {
@@ -278,14 +332,14 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
                     )
                 })
                 .collect(),
-            regions: source.metadata.regions.keys().cloned().collect(),
-            objectives: source.metadata.objectives.keys().cloned().collect(),
+            regions: metadata.regions.keys().cloned().collect(),
+            objectives: metadata.objectives.keys().cloned().collect(),
         },
         players: PlayerBounds {
             min: if template == Template::GhostHouse && values.numbers["house"] == 0 {
-                2
+                metadata.players.min.max(2)
             } else {
-                source.metadata.players.min
+                metadata.players.min
             },
             max: seats(values),
         },
@@ -310,13 +364,13 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
             .map_or_else(|| template.capabilities(), |p| p.capabilities.clone()),
         secrets: source.pushed.map(|p| p.secrets.clone()).unwrap_or_default(),
         settings: template
-            .guest_settings(&game, &specs, source.metadata)
+            .guest_settings(&game, &specs, metadata)
             .map_err(|issue| refuse(&[issue]))?,
     };
     let scenario = source
-        .pushed
-        .and_then(|p| p.scenario.clone())
-        .unwrap_or_else(|| template.scenario_for(&guest.settings, source.seed));
+        .map
+        .scenario(template, &guest, source.seed, source.pushed)
+        .map_err(|issue| refuse(&[issue]))?;
     let mut listed = entries
         .iter()
         .map(|entry| {
@@ -495,6 +549,9 @@ fn collect_from(
 
 /// A game that passed every check of its definition.
 pub(super) struct Definition {
+    /// A push can restore the stock walk and publish the checked snapshot.
+    pub(super) bot_map: Arc<BotMap>,
+    pub(super) source_map: Option<super::saved_map::Pin>,
     /// Optional resources of the game, including those brought by a template.
     pub(super) resources: BTreeMap<ContentId, BlobId>,
     /// Whether a Java pack carries anything for this game. A text needs none.
@@ -526,7 +583,7 @@ fn decode<T: DeserializeOwned>(row: &Row) -> Result<T, Issue> {
 /// entry and the field to repair.
 pub(super) fn resolve(
     tx: &impl ReadTransaction,
-    store: &Store,
+    ctx: &crate::Context,
     cms: &Kraken,
     record: &Record,
     key: &str,
@@ -572,11 +629,12 @@ pub(super) fn resolve(
     if !issues.is_empty() {
         return Ok(Err(issues));
     }
-    Ok(derive(store, record, key, game_row, rows, runtime)?.map_err(|issue| vec![issue]))
+    Ok(derive(ctx, tx, record, key, game_row, rows, runtime)?.map_err(|issue| vec![issue]))
 }
 
 fn derive(
-    store: &Store,
+    ctx: &crate::Context,
+    tx: &impl ReadTransaction,
     record: &Record,
     key: &str,
     game_row: &Row,
@@ -636,6 +694,13 @@ fn derive(
         Err(issue) => return Ok(Err(issue)),
     };
     let (component, world) = (blob(&game.component)?, blob(&map.manifest)?);
+    // A restore can refer to a different source than the current game.
+    // Check access before even a failed walk can name any of its places.
+    let source_map = record.source_for(world).cloned();
+    if let Some(pin) = &source_map {
+        pin.authorize(ctx, tx)?;
+    }
+    let store = &ctx.service::<crate::WriteServices>()?.store;
     let metadata = MapStore::new(store.clone()).metadata(world)?;
     let settings = match record.template.guest_settings(&game, &kits, &metadata) {
         Ok(settings) => settings,
@@ -652,20 +717,57 @@ fn derive(
         secrets: pushed.map(|p| p.secrets.clone()).unwrap_or_default(),
         settings,
     };
-    let scenario = pushed
-        .and_then(|pushed| pushed.scenario.clone())
-        .unwrap_or_else(|| record.template.scenario_for(&guest.settings, record.seed));
+    let suite = SuiteBy::of(pushed.and_then(|pushed| pushed.scenario.as_ref()));
+    let stock = record.template == Template::GhostHouse && suite == SuiteBy::Template;
+    let prepared = ctx.service::<OnceLock<Walk>>().ok().filter(|_| stock);
+    let (bot_map, scenario) = if let Some(walk) = prepared.and_then(OnceLock::get)
+        && walk.world == world
+        && walk.seed == record.seed
+        && walk.settings == guest.settings
+    {
+        (walk.map.clone(), walk.scenario.clone())
+    } else {
+        let map = Arc::new(BotMap::load(store, record.template, world, metadata)?);
+        let scenario = match map.scenario(record.template, &guest, record.seed, pushed) {
+            Ok(scenario) => scenario,
+            Err(issue) => return Ok(Err(at_game(issue))),
+        };
+        if let Some(slot) = prepared {
+            slot.get_or_init(|| Walk {
+                world,
+                seed: record.seed,
+                settings: guest.settings.clone(),
+                map: map.clone(),
+                scenario: scenario.clone(),
+            });
+        }
+        (map, scenario)
+    };
     if let Err(issues) = scenario.check(&guest.settings) {
         return Ok(Err(issues.into_iter().next().unwrap_or_else(|| {
             Issue::new("/scenario", "repair the scenario")
         })));
     }
+    // A changed walk invalidates evidence even on the same revision. A
+    // different world or rule can also change play without moving a waypoint.
+    let scenario_digest = if stock {
+        hash(&(
+            SUITE_VERSION,
+            record.template,
+            world,
+            &guest.settings,
+            record.seed,
+            &scenario,
+        ))?
+    } else {
+        hash(&scenario)?
+    };
     let candidate = Candidate {
         definition: definition_digest(rows)?,
         component,
         world,
         manifest: hash(&guest)?,
-        scenario: hash(&scenario)?,
+        scenario: scenario_digest,
         runtime: runtime.pin,
         runtime_version: runtime.version,
         suite: SUITE_VERSION.into(),
@@ -676,6 +778,8 @@ fn derive(
         Err(issue) => return Ok(Err(issue)),
     };
     Ok(Ok(Definition {
+        bot_map,
+        source_map,
         trial_items,
         resources: game
             .dependencies
@@ -692,7 +796,7 @@ fn derive(
         dynamic_light,
         digest: hash(&candidate)?,
         guest,
-        suite: SuiteBy::of(pushed.and_then(|pushed| pushed.scenario.as_ref())),
+        suite,
         scenario,
         candidate,
         players: game.players,
@@ -762,18 +866,20 @@ pub(crate) fn gate(
         .map(|active| active.content)
         .unwrap_or_default();
     for (key, id, record) in released(tx, super::network(ctx)?, &release.content)? {
+        let record = record.effective(cms)?;
         let rows = collect(store, cms, id, &release.content)?;
         if active.get(&id).is_some_and(|row| !row.tombstone)
             && definition_digest(&collect(store, cms, id, &active)?)? == definition_digest(&rows)?
         {
             continue;
         }
+        record.authorize(ctx, tx)?;
         let runtime = super::lab(ctx)?.runtime();
         let named = |mut error: ApiError| {
             error.message = format!("{key}: {}", error.message);
             error
         };
-        let now = resolve(tx, store, cms, &record, &key, &rows, runtime)?
+        let now = resolve(tx, ctx, cms, &record, &key, &rows, runtime)?
             .map_err(|issues| named(refuse(&issues)))?;
         evidence(&record, &now).map_err(named)?;
     }
@@ -814,9 +920,13 @@ pub(crate) fn note_publication(
             })
             .filter(|report| report.releasable())
             .map(|report| report.digest);
+        let source_map = verified
+            .and_then(|digest| record.candidate_sources.get(&digest.to_string()))
+            .cloned();
         record.published.insert(
             0,
             Published {
+                source_map,
                 definition,
                 release_id: release.release,
                 component,

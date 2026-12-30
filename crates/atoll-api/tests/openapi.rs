@@ -124,9 +124,16 @@ fn filtered_documents_exclude_restricted_paths_and_schema_components() {
     assert!(doc["components"]["securitySchemes"]["node"].is_null());
     let tile = "/v1/maps/{map}/{revision}/tiles/{report}/{key}";
     let thumbnail = "/v1/maps/{map}/{revision}/thumbnail";
+    let atlas = "/v1/maps/{map}/{revision}/atlas/{report}";
+    assert!(doc["paths"][atlas].is_null());
     assert!(doc["paths"][tile].is_null() && doc["paths"][thumbnail].is_null());
     let reader = Principal::new("reader", ["maps.read"]);
     let maps = document(registry.descriptors(&reader));
+    assert!(
+        maps["paths"][atlas]["get"]["responses"]["200"]["content"]["application/octet-stream"]
+            .is_object()
+    );
+    assert!(maps["paths"]["/v1/operations/map.pictures.configure"].is_null());
     assert!(maps["paths"][tile]["get"]["responses"]["304"].is_object());
     assert!(
         maps["paths"][thumbnail]["get"]["responses"]["200"]["content"]["image/png"].is_object()

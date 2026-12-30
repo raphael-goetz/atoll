@@ -119,6 +119,12 @@ fn mixed_version_chunks_select_biome_resolution_and_retain_unknown_tags() -> Res
             .ok_or(ChunkError::Absent)?;
         assert_eq!(block.name, "minecraft:oak_stairs");
         assert_eq!(block.properties["facing"], "west");
+        let mut complete = block.clone();
+        complete.complete_properties();
+        assert_eq!(complete.properties["facing"], "west");
+        assert_eq!(complete.properties["shape"], "straight");
+        assert_eq!(complete.properties["half"], "bottom");
+        assert!(!block.properties.contains_key("shape"));
         let biomes = section.biomes.as_ref().ok_or(ChunkError::Absent)?;
         assert_eq!(biomes.resolution(), resolution);
         assert_eq!(

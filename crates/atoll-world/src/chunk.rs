@@ -617,6 +617,12 @@ impl<T> Palette<T> {
 }
 
 impl BlockState {
+    /// Fill omitted properties from the pinned game's block catalog.
+    /// Leave explicit values and blocks outside the catalog unchanged.
+    pub fn complete_properties(&mut self) {
+        crate::blocks::complete(self);
+    }
+
     fn non_air(&self) -> bool {
         !matches!(
             self.name.as_str(),
