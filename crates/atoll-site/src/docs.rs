@@ -14,6 +14,7 @@ use dioxus::prelude::*;
 use serde_json::Value;
 
 use crate::{
+    assets::SHOTS,
     config::Publish,
     export::Files,
     home,
@@ -168,7 +169,16 @@ pub(crate) fn add(root: &Path, config: Option<&Publish>, files: &mut Files) -> R
             main,
         );
     }
-    files.insert("docs/docs.css".into(), style::CSS.as_bytes().to_vec());
+    // The style sheet overrules the width attribute. Repeat it here, so that a
+    // picture takes its whole place before it arrives.
+    let pictures: String = SHOTS
+        .iter()
+        .map(|(_, _, width, _)| format!(".prose img[width=\"{width}\"] {{ width:{width}px }}\n"))
+        .collect();
+    files.insert(
+        "docs/docs.css".into(),
+        format!("{}{pictures}", style::CSS).into_bytes(),
+    );
     files.insert("docs/search.json".into(), serde_json::to_vec(&index)?);
     Ok(())
 }
