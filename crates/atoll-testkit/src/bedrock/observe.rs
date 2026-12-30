@@ -358,10 +358,6 @@ impl State {
                 port: input.u16()?,
                 reload_world: input.bool()?,
             },
-            310 => {
-                self.form = None;
-                Event::Hud
-            }
             100 => {
                 let form = Form {
                     id: input.var()?,
