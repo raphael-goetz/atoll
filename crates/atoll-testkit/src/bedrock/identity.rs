@@ -116,18 +116,21 @@ impl Identity {
 
     pub(super) fn login(&self, addr: SocketAddr, options: &BotOptions) -> Result<Vec<u8>> {
         let auth = serde_json::to_vec(&json!({"AuthenticationType":2,"Token":self.token}))?;
-        let client = sign(
-            &self.key,
-            json!({"alg":"ES384"}),
-            json!({
-                "ClientRandomId":rand::random::<i64>(), "DeviceOS":7, "DeviceId":Uuid::new_v4().to_string(),
-                "GameVersion":"1.26.70", "LanguageCode":options.locale, "CurrentInputMode":1,
-                "DefaultInputMode":1, "UIProfile":0, "ServerAddress":addr.to_string(),
-                "MaxViewDistance":options.view_distance,"ThirdPartyName":options.name,
-                "SelfSignedId":self.uuid.to_string()
-            }),
-            false,
-        )?;
+        let mut data = json!({
+            "ClientRandomId":rand::random::<i64>(), "DeviceOS":7, "DeviceId":Uuid::new_v4().to_string(),
+            "GameVersion":"1.26.70", "LanguageCode":options.locale, "CurrentInputMode":1,
+            "DefaultInputMode":1, "UIProfile":0, "ServerAddress":addr.to_string(),
+            "MaxViewDistance":options.view_distance,"ThirdPartyName":options.name,
+            "SelfSignedId":self.uuid.to_string()
+        });
+        if let Some([r, g, b]) = options.skin_color {
+            data["SkinId"] = json!("atoll:fixture");
+            data["SkinImageWidth"] = json!(64);
+            data["SkinImageHeight"] = json!(64);
+            data["SkinData"] = json!(STANDARD.encode([r, g, b, 255].repeat(64 * 64)));
+            data["ArmSize"] = json!("wide");
+        }
+        let client = sign(&self.key, json!({"alg":"ES384"}), data, false)?;
         let mut body = options.protocol.to_be_bytes().to_vec();
         body.var((8 + auth.len() + client.len()) as u32);
         for part in [auth.as_slice(), client.as_bytes()] {

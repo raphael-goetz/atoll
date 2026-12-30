@@ -76,6 +76,19 @@ how the client draws them.
   [`chat_shifted_title_and_menu_use_their_own_published_pictures`](../../crates/atoll-testkit/tests/all/bedrock/screens/pictures.rs)
   checks use of that release's distinct glyphs and button image after login.
 
+- **See player skins in both directions** — **partial**.
+  [`java_skin_reaches_a_tracking_phone_and_a_later_arrival`](../../crates/atoll-testkit/tests/all/bedrock/things.rs)
+  supplies a synthetic Java skin after spawn. One phone observes a
+  [skin update](https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/player-skin-packet/),
+  the next sees the cached skin at spawn. The test also checks a classic
+  Bedrock skin between phones. Only 64 × 32 and 64 × 64 classic images
+  are accepted. Persona and premium skins keep the fallback.
+  **Missing** — Java sees the Bedrock player's identity with a default
+  appearance. A Bedrock image does not supply the [signed texture property](https://minecraft.wiki/w/Skin)
+  for a [Java player profile](../../vendor/pumpkin/crates/pumpkin-protocol/src/java/client/play/player_info_update.rs).
+  Atoll does not upload players' images to a signing service. The reverse
+  check needs a Java client receiving a matching signed texture.
+
 ## Connection plan
 
 The optional listener belongs to the proxy. The usual Bedrock port is 19132

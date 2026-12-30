@@ -16,6 +16,23 @@ const DEFAULT_SKIN_GEOMETRY: &[u8] = include_bytes!(concat!(
     "/../../assets/bedrock/player_geometry.json"
 ));
 
+/// Update the skin of a player already known by this connection (protocol 2259).
+/// The localized names are empty for a background profile load.
+#[packet(93)]
+pub struct CPlayerSkin {
+    pub uuid: Uuid,
+    pub skin: Skin,
+}
+
+impl PacketWrite for CPlayerSkin {
+    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        self.uuid.write(writer)?;
+        self.skin.write(writer)?;
+        "".write(writer)?;
+        "".write(writer)
+    }
+}
+
 /// Sent by the server to add or remove players from the in-game pause screen player list.
 #[packet(63)]
 pub struct CPlayerList {

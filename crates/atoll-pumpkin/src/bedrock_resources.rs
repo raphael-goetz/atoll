@@ -78,6 +78,29 @@ pub(super) fn tables(client: &BedrockClient) -> Option<Arc<Registry>> {
 
 #[cfg(feature = "bedrock-test")]
 impl crate::RunningEngine {
+    /// Complete a Java profile's pending appearance from a synthetic PNG.
+    /// No account lookup or external texture service is needed by a mixed test.
+    pub fn bedrock_test_java_skin(
+        &self,
+        id: atoll_types::PlayerId,
+        png: &[u8],
+        slim: bool,
+    ) -> io::Result<()> {
+        let player = self
+            .server
+            .get_player_by_uuid(id.0)
+            .filter(|player| player.client.java().is_some())
+            .ok_or(io::ErrorKind::NotFound)?;
+        let skin = pumpkin_core::entity::player::Player::skin_from_png(
+            png,
+            format!("atoll:fixture/{}", id.0),
+            slim,
+        )
+        .ok_or(io::ErrorKind::InvalidData)?;
+        player.update_bedrock_skin(skin);
+        Ok(())
+    }
+
     /// Supply the private pack index on a direct test connection, where there
     /// is no forwarding proxy. Never replace a live connection's tables.
     pub fn bedrock_test_index(

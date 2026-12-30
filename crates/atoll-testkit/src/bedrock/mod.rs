@@ -47,6 +47,8 @@ pub struct BotOptions {
     pub xuid: Option<u64>,
     /// Language reported by the test client.
     pub locale: String,
+    /// Send a synthetic 64 × 64 classic skin in this solid RGB colour.
+    pub skin_color: Option<[u8; 3]>,
     /// Override for testing version rejection.
     pub protocol: i32,
     /// Requested radius in chunks.
@@ -67,6 +69,7 @@ impl Default for BotOptions {
             name: "AtollBot".into(),
             xuid: None,
             locale: "en_US".into(),
+            skin_color: None,
             protocol: PROTOCOL_VERSION,
             view_distance: 4,
             connect_timeout: Duration::from_secs(30),
