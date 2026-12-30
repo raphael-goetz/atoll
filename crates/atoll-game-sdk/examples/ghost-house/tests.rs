@@ -345,6 +345,33 @@ fn the_clock_never_accepts_a_late_turn_or_a_second_verdict() {
     );
 }
 
+#[test]
+fn the_deal_caps_every_hand_before_counting_the_quota() {
+    let g = with_options(16, &[("keys", "4")]);
+    let r = state(&g);
+    assert_eq!(
+        r.seats.iter().filter(|s| s.keys == 2 && !s.ghost).count(),
+        14
+    );
+    assert_eq!((r.vaults.len(), r.target), (28, 21));
+    ledger(r);
+
+    let locks = (0..12)
+        .map(|i| format!("{i} 65 30 N"))
+        .collect::<Vec<_>>()
+        .join(";");
+    let mut g = Game::create(info(&[("lock", &locks)])).unwrap();
+    for id in 1..=16 {
+        g.player_joined(Player {
+            id,
+            name: format!("Guest{id}"),
+        });
+    }
+    g.round_started(1);
+    assert!(g.game().round.is_none());
+    assert!(g.mock().take().contains(&Action::FinishRound));
+}
+
 fn ledger(r: &Round) {
     assert_eq!(r.vaults.iter().filter(|v| v.open).count(), r.turned());
     assert_eq!(

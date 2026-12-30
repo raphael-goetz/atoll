@@ -19,8 +19,7 @@ use crate::games::{Act, Expect, Place, Scenario, Step};
 #[allow(dead_code, unreachable_pub)]
 #[path = "../../../../../atoll-game-sdk/src/rng.rs"]
 mod rng;
-#[path = "../../../../../atoll-game-sdk/examples/ghost-house/route.rs"]
-mod route;
+use super::route;
 
 type Tile = [i32; 3];
 type Terrain = HashMap<Tile, &'static str>;
@@ -156,7 +155,7 @@ pub(in crate::games::template) fn on_map<S: AsRef<str>>(
             .unwrap_or(fallback)
     };
     let solo = setting("house", 1) != 0;
-    let dealt = route::keys(setting("keys", 0), 1);
+    let dealt = route::keys(setting("keys", 0), 1, sites(map, "lock").len());
     let required = (dealt * setting("quota", 75).clamp(50, 100)).div_ceil(100);
     let turn_ticks = setting("turn_seconds", 3).clamp(1, 10) as u32 * 20;
     let health = setting("ghost_health", 16).clamp(20, 40);

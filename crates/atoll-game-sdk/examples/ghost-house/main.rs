@@ -153,6 +153,14 @@ impl Game for House {
             return;
         }
         self.waiting = false;
+        if !self.settings.fits(ctx.player_count(), &self.manor) {
+            check(
+                ctx,
+                ctx.broadcast("Add a key block for each haunted player or allow fewer players."),
+            );
+            check(ctx, ctx.finish_round());
+            return;
+        }
         let r = Round::start(ctx, self.settings, &self.manor);
         self.gear.prepared = false;
         self.haunting = Some(Haunting::new(ctx, &self.manor));

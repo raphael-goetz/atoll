@@ -1,6 +1,8 @@
 //! Ghost House reads the same numbered places on any pinned map.
 
 mod bots;
+#[path = "../../../../atoll-game-sdk/examples/ghost-house/route.rs"]
+mod route;
 
 #[allow(dead_code)]
 #[path = "../../../../atoll-game-sdk/examples/ghost-house/assets.rs"]
@@ -110,7 +112,27 @@ pub(super) fn settings(
         settings.insert(format!("kit.{side}"), kit.clone());
     }
     settings.insert("origin".into(), "0 0 0".into());
-    places(settings, map)
+    places(settings, map)?;
+    check_deal(settings, game.players.max, sites(map, "lock").len())
+}
+
+fn check_deal(settings: &Settings, players: u32, locks: usize) -> Result<(), Issue> {
+    let ghosts = settings
+        .get("ghosts")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    let house = settings
+        .get("house")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(1);
+    let haunted = route::haunted(players as usize, ghosts, house);
+    if haunted > locks {
+        return Err(Issue::new(
+            "/map/objectives",
+            format!("Add key blocks for all {haunted} haunted players or allow fewer players."),
+        ));
+    }
+    Ok(())
 }
 
 fn check_rules(settings: &Settings, players: u32) -> Result<(), Issue> {
@@ -382,6 +404,23 @@ mod tests {
         }
         assert_eq!(lamps.len(), 160);
         assert_eq!(lamps[159], "510 -20 12 minecraft:sea_lantern");
+    }
+
+    #[test]
+    fn every_haunted_player_needs_a_key_block() {
+        let mut settings = Settings::new();
+        assert!(
+            check_deal(&settings, 16, 12)
+                .unwrap_err()
+                .message
+                .contains("14 haunted")
+        );
+        check_deal(&settings, 16, 14).unwrap();
+        settings.insert("house".into(), "2".into());
+        assert!(check_deal(&settings, 16, 15).is_err());
+        settings.insert("house".into(), "1".into());
+        settings.insert("ghosts".into(), "3".into());
+        check_deal(&settings, 16, 13).unwrap();
     }
 
     #[test]

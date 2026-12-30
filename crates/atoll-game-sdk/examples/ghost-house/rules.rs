@@ -72,6 +72,10 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    pub(super) fn fits(self, players: usize, manor: &Manor) -> bool {
+        route::haunted(players, self.ghosts, self.house) <= manor.locks.len()
+    }
+
     pub(super) fn read(ctx: &Ctx) -> Self {
         let seconds =
             |name, default, min, max| ctx.setting_or::<u64>(name, default).clamp(min, max) * SECOND;
@@ -178,17 +182,12 @@ impl Round {
             .filter_map(|id| Some((id, ctx.name(id)?.to_owned())))
             .collect();
         let n = roster.len();
-        let house = settings.house == 2 || (n == 1 && settings.house == 1);
-        let ghosts = if house {
-            0
-        } else if settings.ghosts == 0 {
-            n.div_ceil(8)
-        } else {
-            settings.ghosts.min(n - 1)
-        };
-        let haunted = n - ghosts;
+        let haunted = route::haunted(n, settings.ghosts, settings.house);
+        let ghosts = n - haunted;
+        let house = ghosts == 0;
         let mut rng = ctx.rng();
-        let dealt = (route::keys(settings.keys, haunted) * haunted).min(manor.locks.len());
+        let each = route::keys(settings.keys, haunted, manor.locks.len());
+        let dealt = each * haunted;
         let target = (dealt * settings.quota).div_ceil(100);
         let order = route::draw(manor.locks.iter().map(|p| p.y.floor() as i32), |v| {
             rng.shuffle(v)
@@ -231,11 +230,7 @@ impl Round {
                         current: maximum,
                         maximum,
                     },
-                    keys: if ghost {
-                        0
-                    } else {
-                        dealt / haunted + usize::from(number < dealt % haunted)
-                    },
+                    keys: if ghost { 0 } else { each },
                     dropped: 0,
                     completed: 0,
                     clicked: None,
