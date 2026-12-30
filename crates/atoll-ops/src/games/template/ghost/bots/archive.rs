@@ -11,11 +11,14 @@ use atoll_store::{BlobId, Storage, Store, backup::checkpoint_digest};
 use atoll_world::{MapMetadata, MapStore};
 
 use super::{
-    super::{Settings, numbers, places, sites},
+    super::{Settings, sites},
     on_map,
     terrain::Grid,
 };
-use crate::games::{Act, Template, definition::pinned_blocks};
+use crate::games::{
+    Act, Template, Values,
+    definition::{BotMap, Source, generate, pinned_blocks},
+};
 
 #[test]
 #[ignore = "Set ATOLL_TEST_MAP_DIR to a directory with world.zip and places.json"]
@@ -56,14 +59,6 @@ fn imported_house_walks() {
     let revision = maps.stage_metadata(native, &metadata).unwrap().id();
     let map = maps.metadata(revision).unwrap();
     assert!(map == metadata);
-    let mut settings: Settings = numbers()
-        .into_iter()
-        .map(|field| (field.name.into(), field.default.to_string()))
-        .collect();
-    settings.insert("origin".into(), "0 0 0".into());
-    settings.insert("kit.haunted".into(), "haunted".into());
-    settings.insert("kit.ghost".into(), "ghost".into());
-    places(&mut settings, &map).unwrap();
 
     let tile = |point: [f64; 3]| point.map(|axis| axis.floor() as i32);
     let locks: BTreeMap<_, _> = sites(&map, "lock")
@@ -100,17 +95,40 @@ fn imported_house_walks() {
         .count();
     let floors = locks.values().map(|at| at[1]).collect::<BTreeSet<_>>();
     println!(
-        "{reachable}/{} locks reachable, {} floors, {} lamps, {} settings",
+        "{reachable}/{} locks reachable, {} floors, {} lamps",
         locks.len(),
         floors.len(),
-        sites(&map, "lamp").len(),
-        settings.len()
+        sites(&map, "lamp").len()
     );
     drop(grid);
     assert!(reachable >= 3);
-    for house in ["1", "0"] {
-        settings.insert("house".into(), house.into());
-        let suite = on_map(&settings, 1, &map, read).unwrap();
+    let map = BotMap {
+        metadata: map,
+        blocks: Some(blocks),
+    };
+    for house in [1, 0] {
+        let template = Template::GhostHouse;
+        let values = template
+            .resolve(&Values {
+                numbers: BTreeMap::from([("house".into(), house)]),
+                ..Values::default()
+            })
+            .unwrap();
+        let manifest = generate(&Source {
+            template,
+            key: "house",
+            name: "House",
+            values: &values,
+            seed: 1,
+            component: BlobId::digest(b"guest"),
+            world: revision,
+            map: &map,
+            pushed: None,
+        })
+        .unwrap()
+        .manifest;
+        let settings = manifest.guest.settings;
+        let suite = manifest.scenario;
         suite.check(&settings).unwrap();
         let mut stood = start;
         let mut clicked = BTreeSet::new();
