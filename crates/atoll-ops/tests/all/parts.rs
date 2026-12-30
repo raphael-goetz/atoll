@@ -191,6 +191,43 @@ async fn git_staging_checks_the_hosts_pending_upload_limit_before_fetching() {
 }
 
 #[tokio::test]
+async fn both_the_requester_and_the_confirmer_are_excluded_from_independent_review()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{Kraken, ReviewDecision};
+    let password = OperationId::generate().to_string();
+    let mut n = Network::provision(tempfile::tempdir()?, &password);
+    let other = n.second_operator(&password).await?;
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let mut env = cms.environment("dev")?;
+    env.settings.review.exclude_author = true;
+    env.settings.review.required_approvals = 1;
+    cms.configure_environment("dev", env.settings_version, env.settings)?;
+    let input = n.upload(&words("base", ""));
+    let plan = n.plan("part.install", &input).await;
+    let (ctx, call) = n.approve(&plan, input);
+    n.registry
+        .dispatch(
+            &ctx.with_approval(&plan, &other.principal),
+            "part.install",
+            call,
+        )
+        .await?;
+    let draft = editing_import(&n.store, n.network)?;
+    assert_eq!(draft.author.to_string(), other.principal.id);
+    assert_eq!(draft.content_author.to_string(), n.ctx.principal.id);
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    for account in [draft.author, draft.content_author] {
+        assert_eq!(
+            cms.review(draft.id, candidate.digest, account, ReviewDecision::Approve)
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn each_part_keeps_its_own_translation_review_and_a_new_vote_invalidates_confirmation()
 -> Result<(), Box<dyn std::error::Error>> {
     use atoll_kraken::{

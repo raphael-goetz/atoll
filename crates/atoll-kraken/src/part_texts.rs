@@ -374,7 +374,7 @@ impl PartTexts {
     /// A person must still review and publish the resulting development draft.
     /// Never discard an edited draft or retire an entry edited by the network.
     pub fn stage(&self, tx: &mut WriteTx, cms: &Kraken, who: Attribution) -> Result<Option<Draft>> {
-        self.stage_with_files(tx, cms, who, None)
+        self.stage_with_files(tx, cms, who, None, None)
     }
 
     /// Include a change to this part's pack files in the same review. An
@@ -385,6 +385,7 @@ impl PartTexts {
         cms: &Kraken,
         who: Attribution,
         files: Option<&BTreeMap<String, BlobId>>,
+        content_author: Option<atoll_types::AccountId>,
     ) -> Result<Option<Draft>> {
         let n = self.network;
         if cms.network != n {
@@ -469,6 +470,7 @@ impl PartTexts {
                 changes,
                 file_change.is_some(),
                 crate::parts::Import {
+                    content_author,
                     retire,
                     files: file_change,
                 },

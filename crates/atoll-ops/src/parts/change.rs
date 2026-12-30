@@ -696,7 +696,10 @@ impl Proposal {
         who.approvals.insert(reviewer);
         let cms = Kraken::new(ctx.service::<WriteServices>()?.store.clone(), self.network);
         let content = self.content.as_ref().ok_or_else(changed)?;
-        let mut drafts = content.install_many(tx, &cms, who)?;
+        // The confirming staff member manages the draft. The requester
+        // supplied the content and cannot give it an independent approval.
+        let requester = ctx.principal.id.parse().map_err(|_| changed())?;
+        let mut drafts = content.install_many(tx, &cms, who, Some(requester))?;
         if self.can_read {
             for (origin, texts) in &content.texts {
                 if !drafts.contains_key(origin)

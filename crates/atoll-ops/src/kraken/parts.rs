@@ -93,7 +93,7 @@ impl PartContent {
         cms: &Kraken,
         who: Attribution,
     ) -> Result<Option<Draft>, ApiError> {
-        Ok(self.install_many(tx, cms, who)?.into_values().next())
+        Ok(self.install_many(tx, cms, who, None)?.into_values().next())
     }
 
     pub(crate) fn install_many(
@@ -101,12 +101,15 @@ impl PartContent {
         tx: &mut WriteTx,
         cms: &Kraken,
         who: Attribution,
+        content_author: Option<atoll_types::AccountId>,
     ) -> Result<BTreeMap<String, Draft>, ApiError> {
         self.types.install(tx, cms, who.clone())?;
         let mut drafts = BTreeMap::new();
         for (origin, texts) in &self.texts {
             let files = self.files_changed(tx, origin)?.then_some(&self.files);
-            if let Some(draft) = texts.stage_with_files(tx, cms, who.clone(), files)? {
+            if let Some(draft) =
+                texts.stage_with_files(tx, cms, who.clone(), files, content_author)?
+            {
                 drafts.insert(origin.clone(), draft);
             }
         }

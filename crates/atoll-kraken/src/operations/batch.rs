@@ -310,7 +310,11 @@ impl DraftBatch {
         }
         let n = self.network;
         let mut rows = self.pending.clone();
-        let crate::parts::Import { retire, files } = import;
+        let crate::parts::Import {
+            retire,
+            files,
+            content_author,
+        } = import;
         let retiring = !retire.is_empty();
         for row in retire {
             rows.insert(row.id, row);
@@ -361,6 +365,9 @@ impl DraftBatch {
                     for &digest in change.files.values() {
                         storage::retain(tx, n, digest)?;
                     }
+                }
+                if let Some(requester) = content_author {
+                    item.content_author = requester;
                 }
                 item.part_files = files;
                 draft::insert(tx, n, &item)?;
