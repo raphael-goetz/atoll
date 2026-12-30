@@ -1,131 +1,77 @@
-# Add an operation
+# The operation registry
 
-Define the contract and handler together in `atoll-ops`. Here is a small read
-that returns the version with an optional product name. In the crate itself,
-import these traits from `crate`. For domain work, call a Rust service obtained
-with `ctx.service::<T>()?`.
+[Add an operation](../guide/add-an-operation.md) walks through a read and
+a write. [ADR-0005](../adr/0005-operation-registry.md) defines the client
+contract. The [registry tests](../../crates/atoll-ops/tests/all/registry.rs)
+cover discovery, authorization, retries and rollback.
 
-```rust
-use atoll_ops::{Context, Operation, ReadOperation, Registry, RegistrationError, Risk};
-use atoll_types::ApiError;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+## Contracts and discovery
 
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Options {
-    #[serde(default)]
-    labeled: bool,
-}
+[`Operation`](../../crates/atoll-ops/src/lib.rs) supplies the input and
+output types, stable dotted name, version, summary, description, required
+capability, risk and idempotence. `VERSION` starts at 1. Increment it for
+incompatible changes. Registration rejects duplicate names, including
+collisions after MCP replaces dots with underscores.
 
-#[derive(Serialize, JsonSchema)]
-struct Version { version: String }
+| Registration | Handler | Result |
+| --- | --- | --- |
+| `register_read` | `ReadOperation::execute` | Query output in any mode |
+| `register_mutation` | `Mutation::preview` and `apply` | Impact, plan or committed output |
+| `register_job` | [`JobOperation`](../../crates/atoll-ops/src/jobs/worker.rs) | Impact, plan or a durable `JobRef` |
 
-struct ShowVersion;
+[`atoll_auth::registry()`](../../crates/atoll-auth/src/lib.rs) extends
+`Registry::standard()` with control and identity operations. The trusted
+host supplies the caller, scope, request ID and services through
+[`Context`](../../crates/atoll-ops/src/context.rs). Handlers obtain
+services with `ctx.service::<T>()?`. Domain crates own decisions such as
+[scheduling](../../crates/atoll-control/README.md) and
+[sanctions](../../crates/atoll-moderation/README.md).
 
-impl Operation for ShowVersion {
-    type Input = Options;
-    type Output = Version;
-    const NAME: &'static str = "example.version";
-    const SUMMARY: &'static str = "Show the Atoll version";
-    const DESCRIPTION: &'static str = "Include the product name when labeled is true.";
-    const CAPABILITY: &'static str = "system.read";
-    const RISK: Risk = Risk::Read;
-    const IDEMPOTENT: bool = true;
-}
+`Registry::descriptors` filters by capability. Dispatch checks the grant
+again before decoding input. A read can require extra grants for returned
+fields with `read_grants`, recheck access to the result with `read_check`
+or filter individual rows with `read_rows`. See [chat access](chat.md#configure-and-inspect)
+for reads that require a live case grant.
 
-impl ReadOperation for ShowVersion {
-    async fn execute(&self, _: &Context, input: Options) -> Result<Version, ApiError> {
-        let prefix = if input.labeled { "Atoll " } else { "" };
-        Ok(Version { version: format!("{prefix}{}", env!("CARGO_PKG_VERSION")) })
-    }
-}
+The [CLI](../api/README.md#use-the-cli-or-rust-client) builds its short
+commands from the local context, which grants only `system.read`. Use
+`atoll ops call` for operations discovered on a host. Studio's
+[console](../../crates/atoll-studio/src/console.rs) and
+[MCP](ai.md#what-a-client-can-see) also filter which operations they offer.
+MCP places plain object fields beside `mode`. For maps, unions, scalar
+inputs or a field named `mode`, `plan_id`, `approval_token` or `cursor`,
+the [tool schema](../../crates/atoll-mcp/src/lib.rs) uses an `input` wrapper.
 
-fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
-    registry.register_read(ShowVersion)
-}
-```
-
-Call `register(&mut registry)?` in `Registry::standard` alongside `system.info`.
-The control host uses `atoll_auth::registry()` to add the identity contracts
-and [control-plane operations](../../crates/atoll-control/README.md).
-The control handlers in `atoll-ops` translate the principal's exact scope and
-delegate scheduling and lifecycle decisions to `atoll-control`. See
-[sanction decisions and enforcement](../../crates/atoll-moderation/README.md)
-for the network policy, human confirmation and edge integration, and
-[crates/atoll-auth/README.md](../../crates/atoll-auth/README.md)
-for bootstrap, credential exchange and scoped request construction.
-The [chat operations](chat.md#configure-and-inspect) describe which reads
-require a live case grant and how to publish a filter revision.
-Keep the dotted name stable and bump `VERSION` for incompatible changes. The
-registry filters discovery and checks the capability again before execution.
-`example.version` above is only an example and not part of Atoll. Every
-registered operation is reachable in the same three ways. These are the calls
-for `system.info`, which exists on every host. Compare them with the same
-principal after a rebuild.
-
-| Surface | Call after registration |
-| --- | --- |
-| CLI | `atoll system info` or `atoll ops call system.info --input '{}'` |
-| REST | `POST /v1/operations/system.info` with `{"input":{}}` on the host's `atoll_api::Api::router` |
-| MCP | Start `atoll mcp --profile build` with an [authenticated profile](ai.md) and call `system_info` with `{}` |
-
-Use `atoll ops describe system.info` to check both schemas. For nested inputs,
-`--input @file.json` reads a file and `--input -` reads stdin. The CLI calls a
-running host after `atoll auth login`, or with `--server` or `ATOLL_SERVER`;
-otherwise it answers from this machine.
-
-MCP arguments have one shape per tool, and the tool's input schema shows it.
-Operation fields go at the top level next to `mode`, for example
-`{"mode":"plan","group_id":"grp_...","replicas":2}`. The only exception is an
-operation whose own input is not a plain object or has a field named `mode`,
-`plan_id`, `approval_token` or `cursor`: all its fields go inside `input`. The
-other shape is refused with an error that shows the expected arguments.
-
-A rejected input names the field in `details.path`, and for a misspelled one
-the nearest valid name in `details.suggestion`. Attach the next step to a
-refusal with `ApiError::with_guidance` when the generic advice for its error
-category would send the caller the wrong way.
+[Input errors](../../crates/atoll-ops/src/decode.rs) report the published
+field path in `details.path` or `.` for the whole input. A close misspelling
+can produce `details.suggestion`. `ApiError::with_guidance` supplies a
+specific next step.
 
 ## Changes that require a plan
 
-Implement `Mutation` and use `register_mutation`. The control host supplies
-`WriteServices::new(store, audit_sink)` through `Context::with_service`.
-`Authenticator::context` installs the transactional audit sink and identity
-services. The local demo grants only `system.read`.
+[`Authenticator::context`](../../crates/atoll-auth/src/lib.rs) installs
+`WriteServices` with the store and transactional audit sink. The
+[mutation protocol](../../crates/atoll-ops/src/mutation.rs) uses the
+following boundaries.
 
-1. In `preview`, read from the supplied snapshot. Put revisions and dependency
-   pins in `Preview::observed` and public changes, warnings and recovery in
-   `impact`. Dry-run returns this impact. Plan adds an ID, digest and UTC expiry.
-2. Apply with the same input and the returned `plan_id`. The registry reruns
-   the preview inside a write transaction. A changed digest or expired plan
-   returns `conflict`. Protected plans require explicit staff confirmation
-   through `Context::with_approval`. The reviewer must have the operation grant
-   and, for production or destructive plans, `ops.production`. On a context
-   marked with `Context::with_agent_surface`, such as every MCP session, plan
-   also returns a single-plan `approval_token` and apply requires it through
-   `Context::with_approval_token`. The token is checked against the stored plan,
-   its normalized input and the caller in the commit transaction. Agent
-   surfaces also audit successful dry-runs and plans, with arguments redacted
-   by `audit::redact`.
-3. In `apply`, stage all changes in the supplied transaction. Audit, outbox,
-   plan consumption and the retry receipt commit together. Retry an uncertain
-   commit with the same scoped request ID and payload. Credential issuance
-   is single-use. Retrying it returns a conflict to avoid persisting secrets.
+| Mode | Checks and effects |
+| --- | --- |
+| `dry_run` (default) | Check grants and preview against a snapshot. Return public impact. |
+| `plan` | Bind the request, impact, private `observed` dependencies and expiration to a digest. Return the plan ID, digest, expiration and impact. |
+| `apply` | Check the same caller, scope, input and plan ID. Recheck authority, expiration, preview and approvals in the write transaction. A stale plan returns `conflict`. |
 
-See `crates/atoll-ops/tests/all/registry.rs` for a working
-mutation and `docs/adr/0005-operation-registry.md` for the
-shared client contract.
+The change, audit record, outbox event, plan consumption and retry receipt
+commit together. An authorized retry with the same scoped request ID and
+payload returns the receipt. A different change under that ID conflicts.
+One-time credentials can't be replayed.
 
-For an example with large immutable inputs, see the
-[map operations and upload flow](../../crates/atoll-world/README.md).
-The host validates the world and pins its immutable objects under a scoped
-upload ID. Applying a `map.import` plan queues a durable job and returns a
-`JobRef`. The worker verifies batches of objects outside the write transaction.
-Publication rechecks the initiating credential, scoped upload, source revision
-and collection fence. It consumes the upload in the same transaction as the
-new branch, job completion, audit and outbox record. Cancellation leaves the
-upload available for another plan.
+`Context::with_approval` binds a staff confirmation to the plan ID and
+digest. The reviewer needs the operation and related grants in that scope,
+plus `ops.production` for production or destructive changes.
+`Context::with_agent_surface` enables redacted auditing of successful
+previews and adds a single-plan `approval_token` to the plan response.
+Apply checks it through `Context::with_approval_token` even for a plan
+that also requires staff confirmation.
 
 The registry sorts JSON object keys recursively for fingerprints. Override
 `Mutation::normalized_input` to serialize typed defaults and aliases
@@ -141,6 +87,18 @@ caller may confirm. The host supplies `ReviewerAuthority`
 to verify the recorded staff session again in the apply transaction.
 See [agent review and ordered batches](ai.md#authority-and-review).
 
+### Map operations
+
+For large immutable inputs, see the
+[map operations and upload flow](../../crates/atoll-world/README.md).
+The host validates the world and pins its immutable objects under a scoped
+upload ID. Applying a `map.import` plan queues a durable job and returns a
+`JobRef`. The worker verifies batches of objects outside the write transaction.
+Publication rechecks the initiating credential, scoped upload, source revision
+and collection fence. It consumes the upload in the same transaction as the
+new branch, job completion, audit and outbox record. Cancellation leaves the
+upload available for another plan.
+
 The map catalog exposes reversible edits. `map.archive` retains all branch
 heads and can be undone. Deletion and shared blob collection are outside the
 registry. Any future destructive or production map operation must use the
@@ -148,26 +106,21 @@ corresponding risk classification for staff confirmation and `ops.production`.
 
 ## Queue long-running work
 
-Implement `Operation<Output = JobRef>` and `atoll_ops::jobs::JobOperation`.
-Use `Registry::register_job` instead of registering a synchronous mutation.
+A `JobOperation` returns a `JobRef` on apply. Its input must round-trip
+through Serde. Keep secrets out of the input and private checkpoint.
 
-1. Make the input round-trip through Serde. Keep secrets out of the input
-   and private checkpoint. Describe the final effects in `preview`, including
-   revisions, evidence and artifact pins in `observed`.
-2. Run one bounded, replayable computation in `step`. Return
-   `Step::Progress { percent, checkpoint }` to resume on another lease or
-   `Step::Ready(value)` to request publication. A worker can lose its lease
-   mid-step, so never publish or charge from this method.
-3. Use only the supplied transaction in `publish`. The worker fences stale
-   leases, rechecks authority and the preview, and commits the terminal row,
-   audit and outbox atomically. Stage external effects through the outbox.
+| Method | Contract |
+| --- | --- |
+| `preview` | Describe the final effects. Include revisions, evidence and artifact pins in `observed`. |
+| `step` | Return `Step::Progress { percent, checkpoint }` to resume or `Step::Ready(value)` to request publication. A lease can expire mid-step. Keep work bounded and replayable. Never publish or charge here. |
+| `publish` | Use the supplied transaction. The worker rejects stale leases, rechecks authority and the preview, then commits the terminal row, audit and outbox together. Stage external effects through the outbox. |
 
 The API host and standalone MCP process run `Registry::run_jobs` with
 `Authenticator::job_context` to restore the exact initiating credential
 without extending its lifetime. Signing out therefore ends such a job. An
-operation that sets `JobOperation::OUTLIVES_SESSION` finishes instead with the
-account that asked: its state and grants are read again at every check, and work
-started with a token still ends with the token. Use it only for work that is
+operation that sets `JobOperation::OUTLIVES_SESSION` can continue under the
+requesting account. Each check reads its state and grants again. Work
+started with a token still ends with the token. Use this flag only for work that is
 harmless without its requester. Today that is `moderation.assist.triage`, which
 stores an advisory note. A custom host must install its domain
 services on the restored context too. See the [resumable test operation](../../crates/atoll-ops/src/jobs/tests.rs)
@@ -204,7 +157,8 @@ go through the audit sink.
 
 ## Publishing changes
 
-The mutation transaction appends an `Applied` record with a server-generated
+The mutation transaction appends an [`Applied` record](../../crates/atoll-ops/src/mutation.rs)
+to `operation.applied` with a server-generated
 event ID, operation name, request ID and the exact authorized scope. Set
 `Mutation::PRIVATE_EVENTS` for changes visible only to the acting subject.
 Keep arguments, secrets and results out of the event. Scope resource access

@@ -47,8 +47,9 @@ For example, to change who may open a game, put the permission, scope, inputs,
 risk and result in **one operation** in [atoll-ops](crates/atoll-ops/).
 Studio, the CLI, HTTP and MCP should reach the same decision. For writes,
 test dry-run, plan and apply, including what happens if access changes between
-planning and applying. [Add an operation](docs/architecture/operations.md)
-walks through the registry.
+planning and applying. [Add an operation](docs/guide/add-an-operation.md)
+walks through a read and a write. See [the operation registry](docs/architecture/operations.md)
+for the contract.
 
 Only `atoll-wire` and `atoll-pumpkin` talk directly to Pumpkin. Discuss engine
 changes first. Keep each patch separate and record its files, reason and
