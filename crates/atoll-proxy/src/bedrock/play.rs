@@ -171,6 +171,16 @@ impl Client {
         Ok(())
     }
 
+    pub(crate) async fn rejoin(&mut self) -> Result<(), ProxyError> {
+        let endpoint = self.socket.advertised_addr();
+        let packet = world::transfer(&endpoint.ip().to_string(), endpoint.port())?;
+        self.send(&packet).await?;
+        self.dismissed = true;
+        // A fast client may close the old channel as soon as it sees Transfer.
+        // Session teardown keeps it alive briefly for a slower reader.
+        Ok(())
+    }
+
     pub(crate) async fn receive(&mut self) -> Result<Vec<u8>, ProxyError> {
         if self.pending.is_empty() {
             let batch = self
@@ -365,6 +375,8 @@ mod tests {
             dimension: AtomicI32::new(dimension),
             entity: 1 << 30,
             tables: TABLES.into(),
+            returns: Arc::default(),
+            receipt: Default::default(),
         };
         let claim = Claim {
             placement: None,

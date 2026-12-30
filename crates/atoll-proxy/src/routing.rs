@@ -41,7 +41,7 @@ pub(super) struct Assignment<'a> {
     pub(super) admission: Option<watch::Receiver<bool>>,
     pub(super) backend: Backend,
     pub(super) seat: Seat,
-    request: RouteRequest,
+    pub(super) request: RouteRequest,
 }
 
 /// How a held seat stands in the newest directory.
