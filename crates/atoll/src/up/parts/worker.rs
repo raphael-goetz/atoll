@@ -61,6 +61,22 @@ struct Consumer {
     slots: Arc<Semaphore>,
 }
 
+/// Build routes once per generation. Inactive providers and direct callers
+/// never occupy a worker, queue slot or semaphore permit.
+fn subscriptions(active: &ActiveSet) -> impl Iterator<Item = (&str, BTreeSet<Source>)> {
+    active.parts().filter_map(|part| {
+        let sources: BTreeSet<_> = part
+            .documents
+            .recipes
+            .values()
+            .filter(|r| r.scope == Execution::Network)
+            .filter_map(|r| r.on.as_ref())
+            .filter_map(|on| Source::subscription(&on.event, on.version))
+            .collect();
+        (!sources.is_empty()).then_some((part.manifest.id.as_str(), sources))
+    })
+}
+
 impl Consumer {
     // Checking the generation in this writer is essential even on a failed
     // delivery. An outgoing worker must never advance a new owner's cursor.
@@ -174,18 +190,7 @@ impl Host {
         let slots = Arc::new(Semaphore::new(4));
         let mut jobs = JoinSet::new();
         let mut routes = BTreeMap::<Source, Vec<watch::Sender<u64>>>::new();
-        for part in active.parts() {
-            let sources: BTreeSet<_> = part
-                .documents
-                .recipes
-                .values()
-                .filter(|r| r.scope == Execution::Network)
-                .filter_map(|r| r.on.as_ref())
-                .filter_map(|on| Source::subscription(&on.event, on.version))
-                .collect();
-            if sources.is_empty() {
-                continue;
-            }
+        for (part, sources) in subscriptions(&active) {
             let (send, recv) = watch::channel(tail);
             for source in &sources {
                 routes.entry(source.clone()).or_default().push(send.clone());
@@ -193,7 +198,7 @@ impl Host {
             let consumer = Arc::new(Consumer {
                 host: self.clone(),
                 active: active.clone(),
-                part: part.manifest.id.clone(),
+                part: part.to_owned(),
                 sources,
                 slots: slots.clone(),
             });
@@ -256,6 +261,34 @@ mod tests {
     use atoll_types::NetworkId;
     use serde_json::json;
     use std::path::Path;
+
+    #[test]
+    fn a_hundred_idle_parts_create_no_background_consumers() {
+        let parts = (0..100)
+            .map(|i| {
+                let header = format!(
+                    r#"
+format = 1
+id = "idle.provider_{i}"
+version = "1.0.0"
+host = "^1"
+provide = [{{id="idle.words_{i}", kind="texts", file="en.json"}}]
+"#
+                );
+                let files = BTreeMap::from([
+                    ("part.toml".into(), header.into_bytes()),
+                    ("en.json".into(), br#"{"hello":"Welcome"}"#.to_vec()),
+                ]);
+                atoll_part::check_files(files, &[], &[]).unwrap()
+            })
+            .collect();
+        let active = ActiveSet::from_checked(1, parts, &BTreeMap::new(), |_| {
+            panic!("unexpected file access")
+        })
+        .unwrap();
+        assert_eq!(active.parts().count(), 100);
+        assert_eq!(subscriptions(&active).count(), 0);
+    }
 
     #[test]
     fn only_durable_sources_have_routes_and_publications_keep_their_version() {
