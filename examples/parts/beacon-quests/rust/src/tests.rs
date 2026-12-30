@@ -1,5 +1,5 @@
 use super::*;
-use atoll_game_sdk::service::{Definition, Event, RoundProof};
+use atoll_game_sdk::service::{Caller, CallerKind, Definition, Evidence};
 
 fn fixture() -> Value {
     read(include_str!("../../tests/lighthouse.json")).unwrap()
@@ -11,21 +11,30 @@ fn delivery() -> Delivery {
     let pin = |kind: &str, id: &str, value: &Value| Definition {
         kind: kind.into(),
         id: id.into(),
+        schema: 1,
         revision: "3".into(),
         digest: "fixture".into(),
         value: value.to_string(),
     };
     Delivery {
+        caller: Caller {
+            kind: CallerKind::Player,
+            id: "visitor".into(),
+        },
+        accounts: vec![],
+        facts: vec![],
         function: "accept".into(),
         arguments: "{}".into(),
+        next_cursor: None,
         trigger: Event {
             id: "enrol".into(),
+            occurred_at: 1700000000000,
             kind: "atoll.interaction.accepted".into(),
             version: 1,
             subject: "visitor".into(),
             source: "lobby".into(),
             proof: None,
-            body: json!({"action":"accept","quest":"beacon"}).to_string(),
+            body: json!({"action":"accept","entry":"beacon"}).to_string(),
         },
         definitions: vec![
             pin("trail.quest", "beacon", quest),
@@ -41,13 +50,23 @@ fn delivery() -> Delivery {
             ),
         ],
         state: vec![Snapshot {
-            handle: "enrolment".into(),
+            handle: "progress-record".into(),
+            read: "progress".into(),
+            key: json!({"quest":"beacon","player":"visitor"}).to_string(),
+            entry: Some("beacon".into()),
+            enrolment: Some("first-enrolment".into()),
             kind: "trail.progress".into(),
             schema: 1,
             version: 0,
             value: None,
         }],
     }
+}
+
+fn overview(mut input: Delivery) -> Delivery {
+    input.function = "participation".into();
+    input.arguments = json!({"quest":"beacon"}).to_string();
+    input
 }
 
 fn apply(input: &mut Delivery, proposal: &Proposal) {
@@ -68,41 +87,80 @@ fn round() -> Delivery {
     input.function = "qualify".into();
     input.trigger = Event {
         id: "round".into(),
+        occurred_at: 1700000100000,
         kind: "atoll.round.confirmed".into(),
         version: 1,
         source: "arena".into(),
         subject: "visitor".into(),
-        proof: Some(RoundProof {
-            instance: "arena".into(),
-            generation: 2,
-            round: 7,
-            release: "pinned".into(),
+        proof: Some(Evidence {
+            kind: "atoll.round.result".into(),
+            version: 1,
+            body: json!({"game":"race","match":7,"instance":"arena","generation":2,"round":7,"release":"pinned"}).to_string(),
         }),
         body: json!({"map":fixture()["quest"]["steps"][0]["map"],"outcome":"win"}).to_string(),
     };
     input
 }
 
-#[test]
-fn one_conditional_payment_proposal_survives_transfer_and_redelivery() {
+fn at_beacon() -> Delivery {
     let mut input = round();
     input.arguments = Quests::handle(input.clone()).unwrap().output;
     input.function = "advance".into();
     let advance = Quests::handle(input.clone()).unwrap();
     apply(&mut input, &advance);
-    input.function = "turn-in".into();
+    input.function = "turn_in".into();
     input.trigger = delivery().trigger;
     input.trigger.id = "return".into();
+    input.trigger.occurred_at = 1700000200000;
     let target = &fixture()["quest"]["steps"][1];
     let mut action =
-        json!({"quest":"beacon","action":"turn-in","map":target["map"],"place":"wrong"});
+        json!({"entry":"beacon","action":"turn_in","map":target["map"],"place":"wrong"});
     input.trigger.body = action.to_string();
     assert!(Quests::handle(input.clone()).unwrap().changes.is_empty());
     action["place"] = target["place"].clone();
     input.trigger.body = action.to_string();
+    input
+}
+
+#[test]
+fn an_interaction_only_affects_the_named_entry() {
+    let mut input = delivery();
+    assert_eq!(Quests::handle(input.clone()).unwrap().changes.len(), 1);
+    input.trigger.body = json!({"action":"accept","entry":"other"}).to_string();
+    assert!(Quests::handle(input).unwrap().changes.is_empty());
+}
+
+#[test]
+fn payments_name_the_enrolment_even_when_the_reward_is_shared() {
+    let mut input = at_beacon();
+    for handle in ["first-enrolment", "another-enrolment"] {
+        input.state[0].enrolment = Some(handle.into());
+        let result = Quests::handle(input.clone()).unwrap();
+        let payments: Vec<_> = result
+            .effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Pay(payment) => Some(payment),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(payments.len(), 1);
+        assert_eq!(payments[0].enrolment, handle);
+        assert_eq!(payments[0].reward, fixture()["quest"]["reward"]);
+        assert_eq!(payments[0].slot, "completion");
+    }
+    let mut mixed = input.clone();
+    mixed.state[0].entry = Some("another-quest".into());
+    assert!(Quests::handle(mixed).is_err());
+    input.state[0].enrolment = None;
+    assert!(Quests::handle(input).is_err());
+}
+
+#[test]
+fn one_conditional_payment_proposal_survives_transfer_and_redelivery() {
+    let mut input = at_beacon();
     let proposal = Quests::handle(input.clone()).unwrap();
     assert_eq!(proposal, Quests::handle(input.clone()).unwrap());
-    assert_eq!(proposal.effects.iter().filter(|e| matches!(e,Effect::Pay(p) if p.slot=="completion" && p.reward==fixture()["quest"]["reward"])).count(),1);
     assert!(
         proposal.effects.iter().any(
             |e| matches!(e,Effect::Publish(event) if event.body == r#"{"outcome":"completed"}"#)
@@ -111,8 +169,7 @@ fn one_conditional_payment_proposal_survives_transfer_and_redelivery() {
     apply(&mut input, &proposal);
     let retry = Quests::handle(input.clone()).unwrap();
     assert!(retry.changes.is_empty() && retry.effects.is_empty());
-    input.function = "trail.participation".into();
-    let counts = Quests::handle(input).unwrap();
+    let counts = Quests::handle(overview(input)).unwrap();
     assert_eq!(read::<Value>(&counts.output).unwrap()["completed"], 1);
     assert!(counts.changes.is_empty() && counts.effects.is_empty());
 }
@@ -169,10 +226,8 @@ fn reordered_steps_find_the_same_id_and_reused_ids_fail() {
             read::<Value>(&Quests::handle(input.clone()).unwrap().output).unwrap()["eligible"],
             true
         );
-        input.function = "trail.participation".into();
-        let counts: Value = read(&Quests::handle(input.clone()).unwrap().output).unwrap();
+        let counts: Value = read(&Quests::handle(overview(input.clone())).unwrap().output).unwrap();
         assert_eq!(counts["steps"][0]["step"], order["expected_step"]);
-        input.function = "qualify".into();
     }
     quest["steps"][0]["id"] = quest["steps"][1]["id"].clone();
     input.definitions[0].value = quest.to_string();
@@ -184,11 +239,13 @@ fn leaving_is_distinct_from_waiting_and_cannot_advance() {
     let mut input = round();
     let confirmed = input.trigger.clone();
     let mut waiting = input.state[0].clone();
-    waiting.handle = "second-enrolment".into();
+    waiting.handle = "another-record".into();
+    waiting.key = json!({"quest":"beacon","player":"another"}).to_string();
+    waiting.enrolment = Some("second-enrolment".into());
     input.function = "abandon".into();
     input.trigger = delivery().trigger;
     input.trigger.id = "leave".into();
-    input.trigger.body = json!({"action":"abandon","quest":"beacon"}).to_string();
+    input.trigger.body = json!({"action":"abandon","entry":"beacon"}).to_string();
     let leave = Quests::handle(input.clone()).unwrap();
     apply(&mut input, &leave);
     assert!(Quests::handle(input.clone()).unwrap().changes.is_empty());
@@ -197,8 +254,7 @@ fn leaving_is_distinct_from_waiting_and_cannot_advance() {
     let result = Quests::handle(input.clone()).unwrap();
     assert_eq!(read::<Value>(&result.output).unwrap()["eligible"], false);
     input.state.push(waiting);
-    input.function = "trail.participation".into();
-    let report: Value = read(&Quests::handle(input).unwrap().output).unwrap();
+    let report: Value = read(&Quests::handle(overview(input)).unwrap().output).unwrap();
     assert_eq!(report["active"], 1);
     assert_eq!(
         report["steps"],
