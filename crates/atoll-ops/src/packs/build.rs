@@ -1946,6 +1946,18 @@ mod tests {
         let row = f.item("ticket");
         let next = f.follow(f.release(&[DraftEdit::Pin(row.reference())]));
         assert_ne!(next.packs, a.packs);
+        // A rollback restores the original connection table, but it must
+        // not release the intervening gem's number to the new ticket.
+        let index = |release| host.bedrock_index(&f.scope(), release).unwrap();
+        let original = index(first);
+        assert_eq!(index(restored), original);
+        let prior = index(second);
+        let current = index(next.release);
+        for (id, coin) in original.entries {
+            assert_eq!(current.entries[&id], coin);
+        }
+        let ticket = current.entries[&row.id].number;
+        assert!(prior.entries.values().all(|entry| entry.number != ticket));
     }
 
     #[test]
