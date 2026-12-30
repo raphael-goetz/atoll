@@ -469,7 +469,7 @@ fn ScopedWorkspace(
         if let Some(open) = assistant().filter(|_| assistant_available(network, &catalog.read())) {
             crate::assistant::AssistantDrawer { client, open, on_dismiss: move |_| assistant.set(Some(false)) }
         }
-        if switcher() && !networks::multiple(&networks.read()) {
+        if switcher() && networks::offered(network, &networks.read()).is_empty() {
             networks::Picker { network, on_dismiss: move |_| switcher.set(false), on_select: move |id| {
                 switcher.set(false);
                 if id != network { guard.open(route.with_network(id)); }

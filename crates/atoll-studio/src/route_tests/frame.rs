@@ -210,15 +210,15 @@ async fn a_role_in_one_network_opens_it_and_two_are_offered_by_name() {
         others.push(change(&owner, "network.create", input).await["id"].clone());
     }
     let viewer = member(&owner, &store, &base, network, "viewer").await;
-    let mount = || {
-        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path("/"));
+    let mount = |path: String| {
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
         let mut dom = VirtualDom::new(App)
             .with_root_context(history.clone())
             .with_root_context(viewer.clone());
         dom.rebuild_in_place();
         (dom, history)
     };
-    let (mut dom, history) = mount();
+    let (mut dom, history) = mount("/".into());
     let html = settle(&mut dom, "the only network of this person", |html| {
         html.contains("lagoon") && html.contains(">Servers<")
     })
@@ -237,7 +237,7 @@ async fn a_role_in_one_network_opens_it_and_two_are_offered_by_name() {
     let id = &accounts.iter().find(|a| a["handle"] == "viewer").unwrap()["id"];
     let second = json!({"account_id":id,"scope":{"network":others[0]},"role":"viewer"});
     change(&owner, "role.assign", second).await;
-    let (mut dom, _) = mount();
+    let (mut dom, _) = mount("/".into());
     settle(&mut dom, "a choice of networks", |html| {
         html.contains("studio-networks-trigger") && html.contains("Choose a network")
     })
@@ -249,15 +249,30 @@ async fn a_role_in_one_network_opens_it_and_two_are_offered_by_name() {
     }
     assert!(!html.contains("trench"));
     drop(dom);
-    // Keep the session, withdraw its original role and open the plain
-    // address again. A stale network choice must not win over the live list.
+    // The open network is withdrawn. Its page offers the one that is left.
+    let (mut dom, _) = mount(format!("/overview?network={network}"));
+    settle(&mut dom, "the open network", |html| {
+        html.contains("lagoon") && html.contains(">Servers<")
+    })
+    .await;
     change(
         &owner,
         "role.assign",
         json!({"account_id":id,"scope":{"network":network},"role":"viewer","remove":true}),
     )
     .await;
-    let (mut dom, history) = mount();
+    settle(&mut dom, "that the open network is gone", |html| {
+        html.contains("Current network")
+    })
+    .await;
+    interact(&mut dom, "studio-networks-trigger", None);
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("reef") && html.contains(others[0].as_str().unwrap()));
+    assert!(!html.contains("trench"));
+    drop(dom);
+    // Keep the session and open the plain address again. A stale network
+    // choice must not win over the live list.
+    let (mut dom, history) = mount("/".into());
     let html = settle(&mut dom, "the remaining network", |html| {
         html.contains("reef") && html.contains(">Servers<")
     })

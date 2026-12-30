@@ -34,6 +34,20 @@ pub(super) fn multiple(directory: &Directory) -> bool {
     matches!(directory, Directory::Ready(items) | Directory::Stale { data: items, .. } if items.len() > 1)
 }
 
+/// The networks in the header's menu. A single network needs no choice, unless
+/// the open one has left the list. An old list cannot show that.
+pub(super) fn offered(network: Option<NetworkId>, directory: &Directory) -> &[Network] {
+    match directory {
+        Directory::Ready(items) | Directory::Stale { data: items, .. } if items.len() > 1 => items,
+        Directory::Ready(items)
+            if network.is_some_and(|id| items.iter().all(|item| item.id != id)) =>
+        {
+            items
+        }
+        _ => &[],
+    }
+}
+
 async fn visible_networks(client: Client) -> Result<Vec<Network>, ErrorCode> {
     control::list(&client, "network.directory", serde_json::json!({}))
         .await
@@ -121,7 +135,8 @@ fn header_name(network: Option<NetworkId>, directory: &Directory) -> Option<Stri
     Some(label(selected, directory))
 }
 
-/// Keep one named network as plain text. The manual ID fallback lives in Settings.
+/// Keep one named network as plain text, unless it is no longer the open one.
+/// The manual ID fallback lives in Settings.
 #[component]
 pub(super) fn Menu(disabled: bool, expanded: Signal<bool>) -> Element {
     let session = use_context::<Session>();
@@ -130,10 +145,10 @@ pub(super) fn Menu(disabled: bool, expanded: Signal<bool>) -> Element {
     let Some(name) = header_name(session.network, &directory) else {
         return rsx! {};
     };
-    let items = match &*directory {
-        Directory::Ready(items) | Directory::Stale { data: items, .. } if items.len() > 1 => items,
-        _ => return rsx! { span { title: "{name}", "{name}" } },
-    };
+    let items = offered(session.network, &directory);
+    if items.is_empty() {
+        return rsx! { span { title: "{name}", "{name}" } };
+    }
     rsx! {
         atoll_ui::Popover { id: "studio-networks", label: name, title: "Switch network", disabled, expanded,
             for item in items {
@@ -265,6 +280,27 @@ mod tests {
             header_name(None, &Directory::Ready(vec![named])).as_deref(),
             Some("Harbor")
         );
+    }
+
+    #[test]
+    fn the_last_network_is_offered_only_when_the_open_one_is_gone() {
+        let [open, other] = ["Harbor", "Lagoon"].map(|name| Network {
+            id: NetworkId::generate(),
+            name: name.into(),
+        });
+        let id = Some(open.id);
+        let both = Directory::Ready(vec![open.clone(), other.clone()]);
+        assert_eq!(offered(id, &both).len(), 2);
+        assert!(offered(id, &Directory::Ready(vec![open])).is_empty());
+        let left = vec![other];
+        assert_eq!(offered(id, &Directory::Ready(left.clone())), left);
+        // Without an open network the workspace opens the only one itself.
+        assert!(offered(None, &Directory::Ready(left.clone())).is_empty());
+        let stale = Directory::Stale {
+            data: left,
+            last_updated: String::new(),
+        };
+        assert!(offered(id, &stale).is_empty());
     }
 
     #[test]
