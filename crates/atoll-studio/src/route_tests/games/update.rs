@@ -357,8 +357,12 @@ async fn one_dialog_takes_a_changed_rule_to_the_players() {
     let stage = Stage::open().await;
     let before = stage.rounds();
     let mut dom = stage.page(&stage.session, "rules");
-    let html = reach(&mut dom, "the rules", |html| ready(html, RUNS)).await;
-    assert!(html.contains("Open, ") && tag(&html, UPDATE).is_none());
+    // The form is usable before the player count and history have arrived.
+    let html = reach(&mut dom, "the rules and live status", |html| {
+        ready(html, RUNS) && html.contains("Open, ")
+    })
+    .await;
+    assert!(tag(&html, UPDATE).is_none());
 
     interact(&mut dom, RUNS, Some("3"));
     let html = ask(&mut dom, UPDATE).await;
@@ -984,18 +988,7 @@ async fn a_new_game_is_saved_and_tested_without_questions_and_opened_with_one() 
     let mut dom = stage.page(&stage.session, "rules");
     reach(&mut dom, "the rules", |html| ready(html, RUNS)).await;
     interact(&mut dom, RUNS, Some("4"));
-    // A page that was just opened refuses every change until it is connected.
-    // It says so and keeps what was typed, so a person presses again.
-    loop {
-        interact(&mut dom, "game-save", None);
-        if !dioxus::ssr::render(&dom).contains("Reconnect and check") {
-            break;
-        }
-        timeout(Duration::from_secs(60), dom.wait_for_work())
-            .await
-            .expect("the page never connected");
-        dom.render_immediate(&mut NoOpMutations);
-    }
+    interact(&mut dom, "game-save", None);
     let quiet = |html: &str| {
         assert!(!html.contains("class=\"ui-modal"), "{:?}", words(html));
     };
@@ -1015,8 +1008,10 @@ async fn a_new_game_is_saved_and_tested_without_questions_and_opened_with_one() 
     // A page only looks at the job again after a browser timer.
     stage.passed().await;
     let mut dom = stage.page(&stage.session, "overview");
-    let html = reach(&mut dom, "the passed test", |html| ready(html, "game-open")).await;
-    assert!(html.contains("Tests passed, ready to open"));
+    reach(&mut dom, "the passed test", |html| {
+        ready(html, "game-open") && html.contains("Tests passed, ready to open")
+    })
+    .await;
     assert_eq!(stage.rounds(), 1);
 
     let html = ask(&mut dom, "game-open").await;

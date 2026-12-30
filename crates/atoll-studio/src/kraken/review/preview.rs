@@ -288,7 +288,7 @@ fn LocalePreview(draft: String, id: String, locale: String, samples: Signal<Valu
         }
     });
     if result.state().cloned() != UseResourceState::Ready {
-        return rsx! { p { role: "status", "Rendering preview…" } };
+        return rsx! { p { class: "ui-loading", role: "status", "Rendering preview…" } };
     }
     match &*result.read() {
         Some(Ok(preview)) => rendered(preview),
@@ -405,7 +405,7 @@ pub(in crate::kraken) fn Preview(draft: String, id: String, entry: Value) -> Ele
             p { class: "ui-field-error", role: "alert", "{message}" }
             Button { label: "Retry preview", on_press: move |_| result.restart() }
         },
-        None => rsx! { p { role: "status", "Loading saved preview…" } },
+        None => rsx! { p { class: "ui-loading", role: "status", "Loading saved preview…" } },
     }
 }
 

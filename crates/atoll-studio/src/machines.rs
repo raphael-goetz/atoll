@@ -350,9 +350,11 @@ fn Inventory(network: NetworkId, selected: Option<String>) -> Element {
     let session = use_context::<Session>();
     let beside =
         use_memo(move || allowed(session, "group.list") && allowed(session, "instance.list"))();
-    let (data, mut refresh) = use_poll(15_000, move |client| async move {
-        directory(&client, network).await
-    });
+    let (data, mut refresh, verified) = crate::instances::polling::use_list(
+        session.query("node.list", json!({"network_id":network})),
+        15_000,
+        async move |client, _: &mut ()| directory(&client, network).await,
+    );
     let data = data.read();
     match (&data.value, &data.error) {
         (Some(directory), _)
@@ -366,7 +368,7 @@ fn Inventory(network: NetworkId, selected: Option<String>) -> Element {
             rsx! { crate::instances::ServersBeside { network } }
         }
         (Some(directory), _) => {
-            rsx! { Page { directory:directory.clone(), stale:data.stale_since(), selected, on_reload: move |_| refresh.restart() } }
+            rsx! { Page { directory:directory.clone(), stale:data.stale_since(), selected, verified:verified(), on_reload: move |_| refresh.restart() } }
         }
         (_, Some(error)) => {
             rsx! { Trouble { title:"Couldn’t load the machines",body:failure(error),on_retry:move |_|refresh.restart()} }
@@ -378,6 +380,7 @@ fn Inventory(network: NetworkId, selected: Option<String>) -> Element {
 #[component]
 fn Page(
     directory: Directory,
+    verified: bool,
     stale: Option<Timestamp>,
     selected: Option<String>,
     on_reload: EventHandler<()>,
@@ -400,7 +403,7 @@ fn Page(
     rsx! {
         div { class: "machines",
             div { class: "machine-work",
-                Settings { directory, stale, panel, selected, on_reload }
+                Settings { directory, stale, panel, selected, verified, on_reload }
                 if can_add && matches!(panel(), Some(Panel::Enrol)) {
                     Enrol { network, can_issue: allowed(session, "token.create"), on_close: move |_| panel.set(None) }
                 }
@@ -412,6 +415,7 @@ fn Page(
 #[component]
 fn Settings(
     directory: Directory,
+    verified: bool,
     stale: Option<Timestamp>,
     selected: Option<String>,
     mut panel: Signal<Option<Panel>>,
@@ -429,7 +433,7 @@ fn Settings(
             allowed(session, "game.get"),
         )
     })();
-    let connected = session.connected() && stale.is_none();
+    let connected = verified && session.connected() && stale.is_none();
     let on_edit = use_callback(move |request| panel.set(Some(Panel::Settings(request))));
     let on_add = use_callback(move |()| panel.set(Some(Panel::Enrol)));
     let back = BackLink {
@@ -451,10 +455,10 @@ fn Settings(
         div {
             PageHead { title:target.map_or("Machines", |m| m.name.as_str()).to_owned(), back,
                 actions:rsx! {
-                    if let Some(machine) = target {
+                    if let Some(machine) = target.filter(|_| verified) {
                         MachineActions { network, machine:machine.clone(), connected, on_edit, on_review:review,
                             overall:directory.overall_limit(), on_add }
-                    } else if allowed(session, "node.register") {
+                    } else if target.is_none() && allowed(session, "node.register") {
                         Button { label:"Add a machine", icon:Glyph::Plus, on_press:on_add }
                     }
                 }
@@ -465,7 +469,7 @@ fn Settings(
             if directory.machines.len() > 1 {
                 div { class: "machine-budget",
                     p { "Atoll can reserve up to {allowance} for all servers together." }
-                    if allowed(session, "network.resources.set") {
+                    if verified && allowed(session, "network.resources.set") {
                         Button { label: "Network limits", id: "network-limits",
                             on_press: move |_| panel.set(Some(Panel::Settings(Edit::Network(budget.clone())))) }
                     }
@@ -512,13 +516,20 @@ fn Machines(
     games: bool,
 ) -> Element {
     let session = use_context::<Session>();
-    let (servers, mut refresh) = use_poll(60_000, move |client| async move {
-        if show_servers {
-            servers(client, network, games).await
-        } else {
-            Ok(Servers::new())
-        }
-    });
+    let (servers, mut refresh, _) = crate::instances::polling::use_list(
+        session.query(
+            "instance.list",
+            json!({"network_id":network,"machines":show_servers,"games":games}),
+        ),
+        60_000,
+        async move |client, _: &mut ()| {
+            if show_servers {
+                servers(client, network, games).await
+            } else {
+                Ok(Servers::new())
+            }
+        },
+    );
     let servers = servers.read();
     rsx! {
         if let Some(at)=servers.stale_since() {
@@ -652,10 +663,13 @@ fn MachineActions(
 
 #[component]
 fn Readings(network: NetworkId, machine: Machine) -> Element {
+    let session = use_context::<Session>();
     let id = machine.id;
-    let (sample, mut refresh) = use_poll(15_000, move |client| async move {
-        latest(&client, network, id).await
-    });
+    let (sample, mut refresh, _) = crate::instances::polling::use_list(
+        session.query("node.health", json!({"network_id":network,"node_id":id})),
+        15_000,
+        async move |client, _: &mut ()| latest(&client, network, id).await,
+    );
     let allowance = machine.capacity.after(machine.headroom);
     let sample = sample.read();
     rsx! {

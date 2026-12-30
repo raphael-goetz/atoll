@@ -276,7 +276,7 @@ fn Delivery(environment: String, before: bool) -> Element {
                 }
             }
         } else if error.read().is_empty() {
-            p { role: "status", "Checking delivery…" }
+            p { class: "ui-loading", role: "status", "Checking delivery…" }
         }
     }
 }

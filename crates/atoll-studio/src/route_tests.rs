@@ -23,6 +23,7 @@ use super::*;
 
 mod content;
 mod editors;
+mod flow;
 mod frame;
 mod games;
 mod home;

@@ -309,6 +309,13 @@ pub(crate) const CSS: &str = r#"
 .ui-empty > :is(svg,p) {color:var(--muted)}
 .ui-empty p {max-inline-size:400px; margin:0}
 .ui-empty-island {block-size:auto}
+/* Opacity keeps the layout and the polite status announcement from the
+   first frame. A short wait needs no visible loading indicator. */
+.ui-skeleton,.ui-spinner,.ui-loading,.ui-page-wait {
+    animation:ui-show-loading 100ms ease-out 300ms backwards
+}
+.ui-page-wait .ui-skeleton { animation:none }
+@keyframes ui-show-loading { from { opacity:0 } to { opacity:1 } }
 .ui-skeleton {
     display:block; min-block-size:1em; background:var(--raised); position:relative; overflow:hidden
 }
@@ -318,6 +325,10 @@ pub(crate) const CSS: &str = r#"
 }
 @keyframes ui-skeleton-shimmer {from {transform:translateX(-100%)} to {transform:translateX(100%)}}
 @media (prefers-reduced-motion: reduce) {
+    /* Keep the delay, then reveal in one frame without a fade. */
+    .ui :is(.ui-skeleton,.ui-spinner,.ui-loading,.ui-page-wait) {
+        animation:ui-show-loading 0s 300ms backwards !important
+    }
     .ui-skeleton::after {animation:none; content:none}
 }
 .ui-data-examples {display:grid; min-inline-size:0; inline-size:100%; gap:var(--ui-gap,var(--space-4)); grid-template-columns:minmax(0,1fr)}

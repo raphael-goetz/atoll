@@ -1,5 +1,7 @@
 //! Fetch names only while search is in use. A result can open a page or
 //! review workflow. It never issues a mutation or puts a name in a URL.
+use std::rc::Rc;
+
 use super::*;
 use atoll_types::{ApiError, GroupId, players::PlayerRef};
 use serde::Deserialize;
@@ -17,23 +19,28 @@ struct Server {
     name: String,
 }
 
-#[derive(Deserialize, Clone, PartialEq)]
+#[derive(Deserialize, PartialEq)]
 struct Player {
     reference: PlayerRef,
     name: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Directory {
     players: Vec<Player>,
+    total: u32,
+}
+
+impl Directory {
+    fn capped(&self) -> bool {
+        self.total as usize > self.players.len()
+    }
 }
 
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Index {
     names: Vec<Command>,
-    players: Vec<Player>,
-    /// The names of everybody online were read, so a missing one is missing.
-    listed: bool,
+    directory: Option<Rc<Directory>>,
     /// The title of the page about the machines.
     machine: Option<String>,
     new_item: Option<Command>,
@@ -172,6 +179,16 @@ fn result<T>(session: Session, response: Result<T, ApiError>) -> Option<T> {
     }
 }
 
+async fn online(session: Session, query: &str) -> Option<Rc<Directory>> {
+    let mut input = json!({"limit":500});
+    if !query.is_empty() {
+        input["query"] = json!(query);
+    }
+    let answer = crate::instances::read(&(session.client)(), crate::staff::DIRECTORY, &input).await;
+    session.checked("search.players", &answer);
+    answer.ok().map(Rc::new)
+}
+
 async fn load(session: Session, network: NetworkId) -> Index {
     let client = (session.client)();
     let mut index = Index::default();
@@ -217,16 +234,8 @@ async fn load(session: Session, network: NetworkId) -> Index {
             ));
         }
     }
-    if allowed(session, crate::staff::DIRECTORY)
-        && let Some(listing) = result(
-            session,
-            client
-                .read::<Directory>(crate::staff::DIRECTORY, &json!({"limit":500}))
-                .await,
-        )
-    {
-        index.players = listing.output.players;
-        index.listed = true;
+    if allowed(session, crate::staff::DIRECTORY) {
+        index.directory = online(session, "").await;
     }
     if allowed(session, "node.list") {
         index.machine = result(session, crate::machines::title(&client, network).await);
@@ -256,7 +265,16 @@ async fn load(session: Session, network: NetworkId) -> Index {
     index
 }
 
-pub(super) fn use_index(session: Session, open: Signal<bool>) -> Index {
+pub(super) fn use_index(
+    session: Session,
+    open: Signal<bool>,
+    mut query: Signal<String>,
+) -> (Index, Option<String>) {
+    use_effect(move || {
+        if !open() && !query.peek().is_empty() {
+            query.set(String::new());
+        }
+    });
     let data = use_resource(move || async move {
         if open()
             && let Some(network) = session.network
@@ -266,12 +284,60 @@ pub(super) fn use_index(session: Session, open: Signal<bool>) -> Index {
             Index::default()
         }
     });
+    let name = use_memo(move || {
+        if !open() || session.network.is_none() || !allowed(session, crate::staff::DIRECTORY) {
+            return None;
+        }
+        let text = query.read();
+        let text = text.trim();
+        could_be_a_name(text).then(|| text.to_lowercase())
+    });
+    // Keep page and action discovery independent of typing. The directory
+    // filters names before applying its limit, including every prefix match.
+    let narrowed = use_resource(move || async move {
+        let prefix = name()?;
+        if !data.read().as_ref()?.directory.as_ref()?.capped() {
+            return None;
+        }
+        #[cfg(target_arch = "wasm32")]
+        live::wait(225).await;
+        let directory = online(session, &prefix).await;
+        Some((prefix, directory))
+    });
     let items = data.read();
-    if open() && !data.pending() {
+    let mut index = if open() && !data.pending() {
         items.clone().unwrap_or_default()
     } else {
         Index::default()
+    };
+    let Some(prefix) = name() else {
+        return (index, None);
+    };
+    let checking = "Checking online players…";
+    if data.pending() {
+        return (index, Some(checking.into()));
     }
+    if index.directory.as_deref().is_some_and(Directory::capped) {
+        // Hide partial or stale choices until this prefix has its own answer.
+        index.directory = None;
+        let results = narrowed.read();
+        let Some((_, directory)) = results
+            .as_ref()
+            .and_then(Option::as_ref)
+            .filter(|(key, _)| *key == prefix && !narrowed.pending())
+        else {
+            return (index, Some(checking.into()));
+        };
+        index.directory.clone_from(directory);
+    }
+    let status = match &index.directory {
+        None => Some("Couldn’t check online players. Try again.".into()),
+        Some(list) if list.capped() => {
+            Some("More players may match. Type more of the name.".into())
+        }
+        Some(_) => None,
+    };
+    (index, status)
 }
 
 impl Index {
@@ -330,8 +396,10 @@ impl Index {
                 item.label.clone_from(title);
             }
         }
-        if allowed(session, crate::staff::DIRECTORY) {
-            for (i, player) in self.players.iter().enumerate() {
+        if allowed(session, crate::staff::DIRECTORY)
+            && let Some(list) = &self.directory
+        {
+            for (i, player) in list.players.iter().enumerate() {
                 commands.push(Command {
                     id: format!("online-{i}"),
                     group: "Players".into(),
@@ -349,11 +417,12 @@ impl Index {
     /// The last line of a search that nobody online answers.
     pub(super) fn earlier(&self, session: Session, text: String) -> Option<Command> {
         let start = text.to_lowercase();
-        let known = self
+        let list = self.directory.as_ref()?;
+        let known = list
             .players
             .iter()
             .any(|player| player.name.to_lowercase().starts_with(&start));
-        let offered = self.listed
+        let offered = !list.capped()
             && !known
             && could_be_a_name(&text)
             && ["player.list", "player.lookup"]

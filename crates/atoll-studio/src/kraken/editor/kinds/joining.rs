@@ -56,7 +56,7 @@ fn ServerList(page: Page) -> Element {
             }
             if let Some(environment)=target{
                 p {"Joining starts from the published server list in {environment_label(environment)}. Change the name, second line and picture there."}
-                if page.saved.staged || cms.env!=environment{
+                if page.saved.staged || cms.environment()!=environment{
                     p {class:"ui-field-help","Opening Joining leaves this entry as it is. To edit this version, use technical details."}
                 }
                 Link {id:"kr-open-joining",to:route,"Settings → Joining"}

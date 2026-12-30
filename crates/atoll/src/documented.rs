@@ -11,6 +11,9 @@ use clap::{Command, error::ErrorKind};
 
 use crate::{command, remote};
 
+/// Values a guide has the reader add to the code before the command that uses them.
+const ADDED: [(&str, &str); 1] = [("docs/guide/add-a-template.md", "sprint")];
+
 fn markdown(root: &Path) -> Vec<PathBuf> {
     let mut found = vec![root.join("README.md")];
     let mut open: Vec<_> = ["guide", "architecture", "api", "development"]
@@ -205,7 +208,13 @@ fn documented_command_lines_exist() {
                 checked += 1;
                 if let Err(error) = check(&registry, &args, mention) {
                     let file = path.strip_prefix(&root).unwrap().display();
-                    wrong.push(format!("{file}: atoll {}\n{error}", args.join(" ")));
+                    let added = |(guide, value): (&str, &str)| {
+                        path.ends_with(guide)
+                            && error.starts_with(&format!("error: invalid value '{value}'"))
+                    };
+                    if !ADDED.into_iter().any(added) {
+                        wrong.push(format!("{file}: atoll {}\n{error}", args.join(" ")));
+                    }
                 }
             }
         }

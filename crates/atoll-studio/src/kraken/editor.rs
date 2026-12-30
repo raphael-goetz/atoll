@@ -752,8 +752,7 @@ impl Editing {
                 id: record.id,
                 draft: record.draft,
             };
-            cms.nav
-                .replace(view.route(Some(cms.network), &cms.environment()));
+            cms.nav.replace(view.route(Some(cms.network), cms.env));
         }
         Ok(())
     }
@@ -817,7 +816,7 @@ fn History(
                                         }
                                     },
                                     Some(Err(error)) => rsx! { p { class:"ui-field-error", "{error.message}" } Button { label:"Retry", on_press: move |_| selected.restart() } },
-                                    _ => rsx! { p { aria_busy:"true", "Loading version…" } }
+                                    _ => rsx! { p { class: "ui-loading", aria_busy:"true", "Loading version…" } }
                                 }
                             }
                         }
@@ -844,7 +843,7 @@ fn History(
         Some(Err(error)) => {
             rsx! { p { class:"ui-field-error", "{error.message}" } Button { label:"Retry", on_press:move |_| rows.restart() } }
         }
-        None => rsx! { p { aria_busy:"true", "Loading history…" } },
+        None => rsx! { p { class: "ui-loading", aria_busy:"true", "Loading history…" } },
     }
 }
 
@@ -882,7 +881,7 @@ fn MobPicture(model: String, draft: String) -> Element {
         }
     }));
     if rig.state().cloned() != UseResourceState::Ready {
-        return rsx! { p { role:"status", "Loading the model…" } };
+        return rsx! { p { class: "ui-loading", role:"status", "Loading the model…" } };
     }
     match rig() {
         Some(Ok(row))
@@ -1528,7 +1527,7 @@ fn Editor(doc: Document, history: bool) -> Element {
                     if !show_key { CopyField { label:"Key", value:saved.key.clone(), compact:true } }
                     if !new { CopyField { label:"Content ID", value:id.clone(), compact:true } }
                     p { "{family} · Type version {version}" }
-                    p { {super::environment_label(cms.env)} }
+                    p { {super::environment_label(&cms.env.read())} }
                     if let Some(head) = saved.head { p { "Version {head}" } }
                     if !draft.is_empty() {
                         CopyField { label:"Draft ID", value:draft.clone(), compact:true }

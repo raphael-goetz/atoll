@@ -11,10 +11,7 @@ use serde::Deserialize;
 use crate::{
     console,
     instances::read,
-    integrations::settings::{
-        host::DataFolder,
-        kept::{RefreshNotice, use_kept},
-    },
+    integrations::settings::{host::DataFolder, kept::RefreshNotice},
     workspace::Session,
 };
 
@@ -30,14 +27,19 @@ struct Info {
 
 #[component]
 pub(crate) fn AboutInstallation() -> Element {
+    let session = use_context::<Session>();
     let Session {
         catalog, client, ..
-    } = use_context::<Session>();
+    } = session;
     // The parent gates this component on system.info. Replacing the list
     // of operations must not restart the information request.
-    let (mut information, since) = use_kept(move || async move {
-        read::<Info>(&client(), "system.info", &serde_json::json!({})).await
-    });
+    let (mut information, since) = crate::live::reads::use_display(
+        move || session.query("system.info", serde_json::json!({})),
+        move || async move {
+            crate::live::wait_until_visible().await;
+            read::<Info>(&client(), "system.info", &serde_json::json!({})).await
+        },
+    );
     let view = information.read();
     rsx! {
         section { class: "ui-stack settings-block", aria_label:"Installation details",

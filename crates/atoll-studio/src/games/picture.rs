@@ -87,18 +87,25 @@ pub(super) fn use_map(game: &Game) -> Resource<Result<Option<Pin>, ApiError>> {
     let session = use_context::<Session>();
     let permitted =
         use_memo(move || allowed(session, "map.list") && allowed(session, "kraken.entry.get"));
-    let mut keep = super::refresh::use_last("the game map");
-    use_resource(use_reactive((game,), move |(game,)| async move {
-        if !permitted() {
-            return keep("hidden", Ok(None));
-        }
-        let revision = game
-            .candidate
-            .as_ref()
-            .and_then(|candidate| candidate["world"].as_str());
-        let result = resolve(&(session.client)(), &game).await.map(Some);
-        keep(revision.unwrap_or("unresolved"), result)
-    }))
+    let input = json!({"id":game.entry("map").map(|entry| &entry.id),
+        "draft_id":game.draft_id,"release_id":game.release_id,
+        "world":game.candidate.as_ref().map(|value| &value["world"])});
+    let operation = if game.draft_id.is_some() {
+        "kraken.draft.entry"
+    } else {
+        "kraken.entry.get"
+    };
+    super::refresh::use_display(
+        "the game map",
+        move || session.query(operation, input.clone()),
+        use_reactive((game,), move |(game,)| async move {
+            if !permitted() || game.entry("map").is_none() {
+                return Ok(None);
+            }
+            resolve(&(session.client)(), &game).await.map(Some)
+        }),
+    )
+    .0
 }
 
 #[component]
@@ -107,17 +114,18 @@ pub(super) fn Picture(
     pin: Option<Pin>,
     #[props(default)] alternate: bool,
 ) -> Element {
+    let explain = template.is_none();
     let fallback = match template {
         Some(template) => rsx! { Art {template,alternate} },
         None => rsx! {
-            span { class:"games-note", "The picture of this map is being made." }
-            span { "Open map" }
+            span { class:"games-note ui-loading", "The picture of this map is being made." }
+            span { class:"ui-loading", "Open map" }
         },
     };
     rsx! {
         span { class:"games-picture",aria_hidden:"true",
             if let Some(pin)=pin {
-                crate::map_picture::MapPicture { map:pin.map.to_string(),revision:pin.revision.to_string(),fallback }
+                crate::map_picture::MapPicture { map:pin.map.to_string(),revision:pin.revision.to_string(),fallback, explain }
             } else { {fallback} }
         }
     }
@@ -173,6 +181,17 @@ fn Art(template: String, alternate: bool) -> Element {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    #[test]
+    fn a_pinned_game_does_not_draw_template_art_before_its_canvas() {
+        let pin = Pin {
+            map: "island".parse().unwrap(),
+            branch: "main".parse().unwrap(),
+            revision: "one".parse().unwrap(),
+        };
+        let html = dioxus::ssr::render_element(rsx! { Picture { template:"parkour", pin } });
+        assert!(html.contains("<canvas") && !html.contains("<svg"));
+    }
+
     #[test]
     fn different_templates_and_two_houses_have_distinct_fallback_pictures() {
         let draw = |template: &str, alternate| {

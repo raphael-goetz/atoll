@@ -23,6 +23,8 @@ use atoll_types::PlayerId;
 use atoll_wire::DisplayData;
 use tokio::time::{sleep, timeout};
 
+use super::hitboxes::sample;
+
 pub(super) type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 pub(super) const WAIT: Duration = Duration::from_secs(5);
 const RANGE: f64 = 6.;
@@ -214,7 +216,7 @@ async fn scenario(server: &RunningEngine) -> Result {
         seen[&entities[1]].1.translation
     );
     // Only the near bot was paired.
-    let stats = actors.stats();
+    let stats = sample(server).await?;
     assert_eq!(
         (
             stats.actors,
@@ -240,7 +242,7 @@ async fn scenario(server: &RunningEngine) -> Result {
             updates += 1;
         }
     }
-    assert!(actors.stats().updates >= 10);
+    assert!(sample(server).await?.updates >= 10);
     assert_eq!(actors.state(id)?.as_deref(), Some("wave"));
 
     // The 0.25 s marker fires once per one-second pass.
@@ -266,7 +268,7 @@ async fn scenario(server: &RunningEngine) -> Result {
     assert!(actors.remove(id));
     removed(&mut near, &entities).await?;
     assert!(!actors.remove(id));
-    let stats = actors.stats();
+    let stats = sample(server).await?;
     assert_eq!((stats.actors, stats.displays), (0, 0));
     assert_eq!((stats.display_spawns, stats.removals), (4, 4));
     let metrics = server.tick_registry().render_prometheus();

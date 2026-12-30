@@ -249,7 +249,7 @@ pub(super) fn ModelView(
                     for issue in rejected.findings { p { class:"ui-field-help","{issue.message}" } }
                 },
                 Some(Upload::Empty)=>rsx! { p { "Choose a model to see it here." } },
-                _=>rsx! { p { role:"status","Loading the model…" } },
+                _=>rsx! { p { class: "ui-loading", role:"status","Loading the model…" } },
             }
             div { class:"ui-row",
                 Button { label:"Open model editor", shell_link:true,variant:ButtonVariant::Neutral,
