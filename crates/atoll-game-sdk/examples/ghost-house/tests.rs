@@ -67,10 +67,12 @@ pub(super) fn load(g: &mut Game) {
             i as u32 + 10,
         );
     }
+    // The native mock has no block writer. Supply the closed state the
+    // guest reads back after placement. The host suite checks delivery.
     for p in g.game().manor.locks.clone() {
         g.mock().blocks.insert(
             [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32],
-            42,
+            10,
         );
     }
 }

@@ -11,6 +11,7 @@ pub(super) struct Vault {
     pub(super) at: Vec3,
     face: [f64; 2],
     original: Option<u32>,
+    confirmed: bool,
     // Closed, turning, open. Keep the IDs after resolving the map's facing.
     states: [u32; 3],
     shown: usize,
@@ -38,7 +39,7 @@ fn eye(pos: Vec3) -> Vec3 {
 
 impl Vault {
     pub(super) fn placed(&self) -> bool {
-        self.original.is_some()
+        self.confirmed
     }
 
     pub(super) fn new(at: Vec3, face: [f64; 2]) -> Self {
@@ -46,6 +47,7 @@ impl Vault {
             at,
             face,
             original: None,
+            confirmed: false,
             states: [0; 3],
             shown: 0,
             open: false,
@@ -60,7 +62,18 @@ impl Vault {
     }
     fn place(&mut self, ctx: &Ctx) {
         let pos = self.block();
-        let Ok(old) = ctx.block(pos) else { return };
+        let Ok(current) = ctx.block(pos) else { return };
+        if self.original.is_none() && !self.resolve(ctx) {
+            return;
+        }
+        // Queuing the write does not mean the chunk stayed loaded for delivery.
+        // Keep the first sample for cleanup, including during an unconfirmed write.
+        self.confirmed = current == self.states[0];
+        if self.confirmed || write(pos, self.states[0]) {
+            self.original.get_or_insert(current);
+        }
+    }
+    fn resolve(&mut self, ctx: &Ctx) -> bool {
         let facing = match self.face {
             [1., _] => "east",
             [-1., _] => "west",
@@ -76,13 +89,11 @@ impl Vault {
                 i != 2
             );
             let Ok(id) = ctx.block_state(&name) else {
-                return;
+                return false;
             };
             self.states[i] = id;
         }
-        if write(pos, self.states[0]) {
-            self.original = Some(old);
-        }
+        true
     }
     fn show(&mut self, state: usize) {
         if self.shown != state && write(self.block(), self.states[state]) {
@@ -117,7 +128,7 @@ pub(super) fn place(ctx: &Ctx, r: &mut Round) {
     r.cursor = (first + 4) % count;
     for offset in 0..4.min(count) {
         let v = &mut r.vaults[(first + offset) % count];
-        if v.original.is_none() {
+        if !v.placed() {
             v.place(ctx);
         }
     }
@@ -134,6 +145,7 @@ pub(super) fn reset(r: &mut Round) -> bool {
             && write(v.block(), old)
         {
             v.original = None;
+            v.confirmed = false;
         }
     }
     r.vaults.iter().all(|v| v.original.is_none())
@@ -159,7 +171,7 @@ pub(super) fn click(ctx: &Ctx, r: &mut Round, used: &ItemUse, gear: &Gear) {
     let v = &mut r.vaults[index];
     let s = &mut r.seats[i];
     if v.open
-        || v.original.is_none()
+        || !v.placed()
         || !s.active()
         || s.keys == 0
         || !s.equipped
@@ -266,7 +278,7 @@ pub(super) fn hint(ctx: &Ctx, r: &Round, i: usize) {
     let Some(v) = r
         .vaults
         .iter()
-        .filter(|v| !v.open && v.original.is_some())
+        .filter(|v| !v.open && v.placed())
         .min_by(|a, b| distance2(a.at, p).total_cmp(&distance2(b.at, p)))
     else {
         return;
