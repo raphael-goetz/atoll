@@ -7,6 +7,7 @@ mod directory;
 pub(crate) mod host;
 pub(crate) mod joining;
 pub(crate) mod kept;
+mod pictures;
 pub(crate) mod private;
 mod team;
 
@@ -126,7 +127,12 @@ fn team_state(active: usize) -> String {
 }
 
 #[component]
-fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Element {
+fn Index(
+    client: Signal<Client>,
+    accounts: bool,
+    allowed: Vec<Section>,
+    can_manage_pictures: bool,
+) -> Element {
     let session = use_context::<Session>();
     let network = session.network;
     let local = session.client;
@@ -237,9 +243,12 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
                 Row { title:"Developer console", href:link(Section::Console),
                     detail:atoll_ui::format_quantity(count, "operation", "operations") }
             }
-            if allowed.is_empty() {
+            if allowed.is_empty() && !can_manage_pictures {
                 p { "Your account has no settings to manage here. You can change the look of Studio in the account menu." }
             }
+        }
+        if can_manage_pictures {
+            pictures::Pictures { client }
         }
     }
 }
@@ -339,7 +348,8 @@ pub(crate) fn Layout(
                     p { role:"alert", "Couldn’t check installation permissions." }
                     Button { label:"Try again", on_press:move |_|access.restart() }
                 } else if section == Section::Index {
-                    Index { client, accounts:offers(global,"account.list"), allowed }
+                    Index { client, accounts:offers(global,"account.list"), allowed,
+                        can_manage_pictures: pictures::available(global) }
                 } else if section == Section::Networks && (allowed.contains(&section) || system || backups) {
                     if allowed.contains(&Section::Networks) {
                         h2 { "Networks" }
