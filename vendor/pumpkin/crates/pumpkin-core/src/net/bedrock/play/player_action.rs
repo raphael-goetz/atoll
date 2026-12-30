@@ -184,7 +184,7 @@ impl BedrockClient {
             PlayerAction::AbortDestroyBlock => {
                 player.stop_mining();
             }
-            PlayerAction::DropItem => {
+            PlayerAction::DropItem if !player.is_spectator() => {
                 player.drop_held_item(false);
             }
             PlayerAction::StartGliding => {

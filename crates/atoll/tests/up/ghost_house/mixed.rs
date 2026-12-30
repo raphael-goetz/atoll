@@ -5,7 +5,7 @@ use super::*;
 use atoll_ops::games::{Act, BuildManifest};
 use atoll_testkit::{
     TestPlayer,
-    bedrock::{Bot as Phone, BotOptions as PhoneOptions},
+    bedrock::{Bot as Phone, BotOptions as PhoneOptions, Event as PhoneEvent},
 };
 use tokio::sync::broadcast::Receiver;
 
@@ -243,18 +243,24 @@ pub(super) async fn visit(
         .context("caught picture on Java")??;
     } else {
         java.select_hotbar(0).await?;
+        let mut pictures = bed.events().resubscribe();
         java.attack(bed.entity_id()).await?;
-        bed.wait_until(
-            |s| {
-                s.titles
-                    .title
-                    .chars()
-                    .any(|c| ('\u{e200}'..='\u{f8ff}').contains(&c))
-            },
-            WAIT,
-        )
+        // This fresh network's manor pack has one bitmap glyph, face/caught,
+        // allocated the first Bedrock picture slot. The catch lasts 16 ticks.
+        timeout(WAIT, async {
+            loop {
+                if let PhoneEvent::Title {
+                    text,
+                    times: Some([0, 16, 0]),
+                } = pictures.recv().await?
+                    && text.contains('\u{e200}')
+                {
+                    return anyhow::Ok(());
+                }
+            }
+        })
         .await
-        .context("caught picture on Bedrock")?;
+        .context("caught picture on Bedrock")??;
     }
     java_message(&mut events, &["The ghosts win"]).await?;
     bed.wait_until(

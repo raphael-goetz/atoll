@@ -225,7 +225,14 @@ pub enum Event {
     },
     /// A sound played.
     Sound(Sound),
-    /// Title, action bar, boss bar or scoreboard changed.
+    /// A new main title arrived, even when identical to the last one.
+    Title {
+        /// Text carried by this packet.
+        text: String,
+        /// Fade-in, stay and fade-out in ticks when the title arrived.
+        times: Option<[i32; 3]>,
+    },
+    /// Other title settings, action bar, boss bar or scoreboard changed.
     Hud,
 }
 

@@ -1,4 +1,6 @@
 //! Match commands use the same presentation adapter as released HUDs.
+mod spectator;
+
 use super::*;
 use atoll_pumpkin::{Distro, MatchId, MatchTemplate};
 use atoll_types::play::{Bar, BarColor, Presentation};

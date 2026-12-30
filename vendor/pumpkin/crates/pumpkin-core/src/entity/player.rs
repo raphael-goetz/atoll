@@ -1614,6 +1614,17 @@ impl Player {
         Some(player)
     }
 
+    async fn skin_until_close<T>(
+        client: &ClientPlatform,
+        fetch: impl Future<Output = Option<T>>,
+    ) -> Option<T> {
+        tokio::select! {
+            biased;
+            () = client.await_close_interrupt(), if !matches!(client, ClientPlatform::SimulatedPlayer(_)) => None,
+            result = tokio::time::timeout(Duration::from_secs(5), fetch) => result.ok().flatten(),
+        }
+    }
+
     fn skin_for_bedrock(&self) -> pumpkin_protocol::bedrock::client::Skin {
         let skin = self.bedrock_skin.get_or_init(|| {
             if let Some(skin) = self.login_skin() {
@@ -1630,12 +1641,12 @@ impl Player {
             if self.client.java().is_some() && !properties.is_empty() {
                 let server = self.world().server.clone();
                 let profile = self.gameprofile.id;
-                let connection = Arc::downgrade(&self.client);
+                let client = self.client.clone();
                 drop(self.spawn_task(async move {
-                    if let Some(loaded) = Self::fetch_skin(&properties).await
+                    if let Some(loaded) =
+                        Self::skin_until_close(&client, Self::fetch_skin(&properties)).await
                         && let Some(server) = server.upgrade()
                         && let Some(player) = server.get_player_by_uuid(profile)
-                        && let Some(client) = connection.upgrade()
                         && Arc::ptr_eq(&client, &player.client)
                     {
                         player.update_bedrock_skin(loaded);
@@ -6553,11 +6564,7 @@ impl Player {
                 // Only the world switch itself should advance the epoch. A
                 // concurrent movement during detach keeps its coordinates.
                 let expected = original_epoch.wrapping_add(1);
-                new_world.players.rcu(|current_list| {
-                    let mut new_list = (**current_list).clone();
-                    new_list.push(player.clone());
-                    new_list
-                });
+                new_world.insert_active_player(&player);
                 new_world.update_sleeping_player_list();
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
@@ -12612,6 +12619,35 @@ mod tests {
         let java_block = 4.5f64;
         let bedrock_block = 5.0f64;
         assert!(bedrock_block > java_block);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn java_departure_cancels_an_inflight_skin_download()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::dimension::Dimension;
+
+        let dir = tempfile::tempdir()?;
+        let server = test_support::server(&dir).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Walker")?;
+        let client = player.client.clone();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let task = player
+            .spawn_task(async move {
+                Player::skin_until_close(&client, async {
+                    let _ = started.send(());
+                    std::future::pending::<Option<()>>().await
+                })
+                .await
+            })
+            .ok_or("closed before download")?;
+        ready.await?;
+        let java = player.client.java().ok_or("Java client")?;
+        java.close();
+        tokio::time::timeout(Duration::from_secs(2), java.await_tasks()).await?;
+        assert!(task.await?.is_none());
+        Ok(())
     }
 
     #[test]

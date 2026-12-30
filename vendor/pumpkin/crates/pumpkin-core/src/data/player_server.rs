@@ -20,9 +20,30 @@ use tracing::{debug, error};
 /// A session already serializes final writes for one UUID. Only snapshots
 /// and shutdown need exclusive access across all UUIDs.
 #[derive(Default)]
-pub struct SaveBarrier(Arc<tokio::sync::RwLock<()>>);
+pub struct SaveBarrier(Arc<tokio::sync::RwLock<()>>, Arc<tokio::sync::Mutex<()>>);
 
 impl SaveBarrier {
+    // At most one periodic writer waits or runs. Tokio queues it ahead of
+    // later departures, without blocking the simulation thread.
+    fn queue_periodic(
+        &self,
+        runtime: &tokio::runtime::Handle,
+        save: impl FnOnce() + Send + 'static,
+    ) -> bool {
+        let Ok(pending) = self.1.clone().try_lock_owned() else {
+            return false;
+        };
+        let writes = self.0.clone();
+        runtime.spawn(async move {
+            let permit = writes.write_owned().await;
+            tokio::task::spawn_blocking(move || {
+                let _guards = (pending, permit);
+                save();
+            });
+        });
+        true
+    }
+
     pub async fn lock(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
         self.0.write().await
     }
@@ -139,7 +160,7 @@ impl ServerPlayerData {
     ///
     /// This function is called synchronously on the server tick loop to check
     /// if it is time to save player data.
-    pub fn tick(&self, server: &Server) {
+    pub fn tick(&self, server: &Arc<Server>) {
         let now = Instant::now();
 
         // Only save players periodically based on save_interval
@@ -147,38 +168,25 @@ impl ServerPlayerData {
         let should_save = now.duration_since(last_save) >= self.save_interval;
 
         if should_save && self.storage.is_save_enabled() {
-            let Ok(permit) = self.writes.0.clone().try_write_owned() else {
-                return;
-            };
-            let failed = self.failed.clone();
-            self.last_save.store(now);
-            // Snapshot all online players periodically across all worlds
-            let mut snapshots = Vec::new();
-            for world in server.worlds.load().iter() {
-                for player in world.players.load().iter() {
-                    if let Some(snapshot) = self.extract(player) {
-                        snapshots.push(snapshot);
-                    }
-                }
-            }
-
-            if snapshots.is_empty() {
-                return;
-            }
-
-            let storage = self.storage.clone();
-            // The tick runs on a simulation thread with no Tokio context, so use the
-            // server's runtime handle instead of `tokio::task::spawn_blocking`.
-            server.runtime.spawn_blocking(move || {
-                let _permit = permit;
-                for (uuid, nbt) in snapshots {
-                    if let Err(e) = storage.save_player_data(&uuid, nbt) {
-                        failed.store(true, Ordering::Release);
-                        error!(error = %e, "Failed to save player data");
+            let owner = server.clone();
+            if self.writes.queue_periodic(&server.runtime, move || {
+                // A departing player may have completed their final save while
+                // we waited. Only snapshot players still present under the permit.
+                let data = &owner.player_data_storage;
+                for world in owner.worlds.load().iter() {
+                    for player in world.players.load().iter() {
+                        if let Some((uuid, nbt)) = data.extract(player)
+                            && let Err(e) = data.storage.save_player_data(&uuid, nbt)
+                        {
+                            data.failed.store(true, Ordering::Release);
+                            error!(error = %e, "Failed to save player data");
+                        }
                     }
                 }
                 debug!("Periodic player data save completed");
-            });
+            }) {
+                self.last_save.store(now);
+            }
         }
     }
 
@@ -283,6 +291,26 @@ mod test {
     use std::time::Instant;
     use tempfile::tempdir;
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn due_snapshot_gets_a_turn_before_later_departures() {
+        let writes = super::SaveBarrier::default();
+        let slow = writes.departure().await;
+        let runtime = tokio::runtime::Handle::current();
+        let (done, saved) = tokio::sync::oneshot::channel();
+        assert!(writes.queue_periodic(&runtime, move || done.send(()).unwrap()));
+        assert!(!writes.queue_periodic(&runtime, || panic!("duplicate snapshot")));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while writes.0.try_read().is_ok() {
+                tokio::task::yield_now().await;
+            }
+            drop(slow);
+            let _later = writes.departure().await;
+            saved.await.unwrap();
+        })
+        .await
+        .expect("periodic save never took its turn");
+    }
 
     #[tokio::test]
     async fn independent_departures_do_not_delay_each_other_but_block_checkpoints() {

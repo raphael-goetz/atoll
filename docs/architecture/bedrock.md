@@ -133,6 +133,53 @@ how the client draws them.
   Atoll does not upload players' images to a signing service. The reverse
   check needs a Java client receiving a matching signed texture.
 
+## Mixed play checks
+
+These tests compare the packets and game results seen by two players.
+They cannot confirm how a device draws a frame or plays audio.
+
+- **Move items and use them with a click** —
+  [`moved_items_keep_their_identity_and_both_clients_use_the_same_item`](../../crates/atoll-testkit/tests/all/proxy/bedrock/resources.rs)
+  splits a stack, selects the moved token and checks the same use, interaction
+  and hit events for both players. A stale hand cannot trigger a use.
+- **Place and break blocks** —
+  [`turning_and_mining_a_light_changes_one_cell_for_both_players`](../../crates/atoll-testkit/tests/all/proxy/bedrock/resources.rs)
+  places a light in two orientations and mines it each time. Both players
+  see the same cell change and return to air. A late arrival sees the
+  first orientation in the chunk.
+- **Read the sidebar, bars and titles** —
+  [`live_lines_keep_their_ids_and_each_players_language`](../../crates/atoll-testkit/tests/all/bedrock/screens.rs)
+  checks the sidebar, action bar, boss bar, title and subtitle, including
+  translated text and cleanup.
+  [`a_round_updates_one_progress_bar_for_both_players`](../../crates/atoll-testkit/tests/all/bedrock/screens/game.rs)
+  follows a match bar through a progress change and removal.
+  [`chat_shifted_title_and_menu_use_their_own_published_pictures`](../../crates/atoll-testkit/tests/all/bedrock/screens/pictures.rs)
+  checks each edition's title glyph against its published pack.
+- **Hear sounds and music** —
+  [`sound_at_a_block_and_music_that_follows_and_stops`](../../crates/atoll-testkit/tests/all/bedrock/screens/sounds.rs)
+  checks a bell's position, volume and pitch, then music attached to each
+  listener and its stop packet.
+  [`the_published_music_category_stops_without_stopping_the_same_effect`](../../crates/atoll-testkit/tests/all/bedrock/screens/pictures.rs)
+  checks the same published sound on two channels.
+- **Play all four games and Ghost House in mixed rounds** —
+  [`capture_bedrock_holds_the_hill_and_both_hear_the_win`,
+  `ring_returns_both_players_between_bouts_and_scores_the_majority` and
+  `parkour_records_both_finishers_after_the_checkpoint`](../../crates/atoll/tests/games/bedrock/courses.rs),
+  [`skirmish_counts_a_bedrock_sword_hit_on_a_java_player`](../../crates/atoll/tests/games/bedrock.rs)
+  and [`ghost_house_java_ghost` and `ghost_house_bedrock_ghost`](../../crates/atoll/tests/games/bedrock/house.rs)
+  run the games in small arenas and check saved results. Both ghost draws
+  include the lights coming on at three of four keys.
+  [`bedrock_and_java_play_ghost_house_from_the_gate_to_the_result`](../../crates/atoll/tests/up/ghost_house.rs)
+  also covers the public route into a generated manor.
+- **Watch as a spectator** —
+  [`both_editions_can_watch_a_runner_and_return_to_play`](../../crates/atoll-testkit/tests/all/bedrock/screens/game/spectator.rs)
+  swaps the roles in one match. Each spectator sees the runner move and
+  disappears from the runner's view. The Bedrock spectator can fly and read
+  match announcements. A hit, item use, transfer and drop leave the round
+  and kit unchanged. The same transfer works after returning to play.
+  [`spectators_can_still_choose_a_menu_action_without_taking_the_icon`](../../crates/atoll-testkit/tests/all/bedrock/screens/menus.rs)
+  checks that both spectators can use a game menu.
+
 ## Connection plan
 
 The optional listener belongs to the proxy. The usual Bedrock port is 19132

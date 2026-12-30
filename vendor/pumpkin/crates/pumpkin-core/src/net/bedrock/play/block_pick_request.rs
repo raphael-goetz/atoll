@@ -4,7 +4,7 @@ use super::*;
 impl BedrockClient {
     #[allow(clippy::too_many_lines)]
     pub fn handle_block_pick_request(&self, player: &Arc<Player>, packet: &SBlockPickRequest) {
-        if !player.can_interact_with_block_at(&packet.position, 1.0) {
+        if player.is_spectator() || !player.can_interact_with_block_at(&packet.position, 1.0) {
             return;
         }
 

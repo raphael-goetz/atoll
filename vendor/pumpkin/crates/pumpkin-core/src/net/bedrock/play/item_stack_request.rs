@@ -13,6 +13,21 @@ use pumpkin_inventory::{
 use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestSlotInfo;
 
 impl BedrockClient {
+    /// Roll back each predicted change under its original request ID.
+    pub(super) fn reject_stack_requests(&self, ids: impl Iterator<Item = VarInt>) {
+        use pumpkin_protocol::bedrock::client::item_stack_response::{
+            CItemStackResponse, ItemStackResponseInfo,
+        };
+        let responses = ids
+            .map(|client_request_id| ItemStackResponseInfo {
+                result: 1,
+                client_request_id,
+                containers: Vec::new(),
+            })
+            .collect();
+        self.try_enqueue_client_packet(&CItemStackResponse { responses });
+    }
+
     #[allow(clippy::too_many_lines)]
     pub fn handle_item_stack_request(
         &self,
@@ -35,7 +50,13 @@ impl BedrockClient {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-            let mut responses = Vec::with_capacity(packet.requests.len());
+            // Spectators may inspect a chest, but cannot take or insert a
+            // stack. Only virtual menus opt in to clicks, as on Java.
+            if player.is_spectator() && !screen_handler.serves_spectators() {
+                drop(screen_handler);
+                self.reject_stack_requests(packet.requests.into_iter().map(|r| r.request_id));
+                return;
+            }
 
             if let Some(menu) = screen_handler.bedrock_menu() {
                 // A virtual slot never transfers a stack. Roll back the
@@ -59,18 +80,13 @@ impl BedrockClient {
                         }
                         _ => None,
                     };
-                    self.try_enqueue_client_packet(&CItemStackResponse {
-                        responses: vec![ItemStackResponseInfo {
-                            result: 1,
-                            client_request_id: request.request_id,
-                            containers: Vec::new(),
-                        }],
-                    });
+                    self.reject_stack_requests(std::iter::once(request.request_id));
                     menu.click(take);
                 }
                 return;
             }
 
+            let mut responses = Vec::with_capacity(packet.requests.len());
             for mut request in packet.requests {
                 let mut created_item: Option<ItemStack> = None;
                 let mut crafting_inputs_consumed = false;
