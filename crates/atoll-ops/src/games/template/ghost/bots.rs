@@ -2,6 +2,8 @@
 //! Plan the route once when making the suite. Both the simulation and the
 //! server then see the very same ordinary walk, use and attack steps.
 
+#[cfg(test)]
+mod archive;
 mod terrain;
 
 use std::collections::{BTreeSet, HashMap};
