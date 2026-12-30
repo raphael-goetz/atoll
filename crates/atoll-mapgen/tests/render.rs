@@ -812,7 +812,13 @@ fn render_local_corpus() -> Result {
     for root in env::split_paths(&paths) {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path())?;
-        let revision = MapStore::new(store.clone()).stage_directory(&root)?.id();
+        let maps = MapStore::new(store.clone());
+        let revision = if root.is_dir() {
+            maps.stage_directory(&root)?
+        } else {
+            maps.stage_zip(fs::File::open(&root)?)?
+        }
+        .id();
         let start = Instant::now();
         let report = render(&store, revision, &config)?;
         let elapsed = start.elapsed();
@@ -826,6 +832,17 @@ fn render_local_corpus() -> Result {
             target.join("thumbnail.png"),
             store.blobs().get(report.thumbnail)?,
         )?;
+        fs::write(
+            target.join("isometric.png"),
+            store
+                .blobs()
+                .get(report.isometric.ok_or("missing angle")?)?,
+        )?;
+        let atlas = store
+            .blobs()
+            .get(report.atlas.ok_or("missing private atlas")?)?;
+        assert_eq!(&atlas[..6], b"ATMA\x01\0");
+        let sprites = u16::from_le_bytes([atlas[6], atlas[7]]);
         let mut details: Vec<_> = report.tiles.iter().filter(|r| r.tile.level == 0).collect();
         details.sort_by_key(|r| std::cmp::Reverse(r.coverage.occupied));
         assert!(!details.is_empty(), "expected at least one detailed tile");
@@ -841,7 +858,8 @@ fn render_local_corpus() -> Result {
             *bytes += reference.bytes;
         }
         println!(
-            "world {worlds}, render {elapsed:.3?}, tiles and bytes per level {levels:?}, {} diagnostics",
+            "world {worlds}, render {elapsed:.3?}, tiles and bytes per level {levels:?}, {sprites} sprites in {} bytes, {} diagnostics",
+            atlas.len(),
             report.diagnostics.len()
         );
         worlds += 1;
