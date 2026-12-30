@@ -259,15 +259,19 @@ fn dependencies(display: &InstalledPart, next: &InstalledSet) -> Vec<String> {
     display
         .requires
         .iter()
-        .map(|name| match next.parts.get(name) {
-            Some(part) if display.enabled && part.enabled => {
-                format!("{name} {} ({})", part.version, part.release)
+        .map(|(name, pin)| {
+            let Some(pin) = pin else {
+                return format!("{name} (unresolved)");
+            };
+            let selected = format!("{name} {} ({})", pin.version, pin.release);
+            match next.parts.get(name) {
+                Some(part) if part.release == pin.release => selected,
+                Some(part) => format!(
+                    "{selected} pinned. Installed version {} ({})",
+                    part.version, part.release
+                ),
+                None => format!("{selected} pinned. Provider missing"),
             }
-            Some(part) => format!(
-                "{name} (installed version {}, {})",
-                part.version, part.release
-            ),
-            None => format!("{name} (missing)"),
         })
         .collect()
 }
@@ -385,7 +389,7 @@ impl Proposal {
         let mut providers = None;
         if !grant || matches!(action, Action::Update(_)) {
             for (name, part) in &next.parts {
-                if !part.requires.contains(&id) {
+                if !part.requires.contains_key(&id) {
                     continue;
                 }
                 if !grant && (part.enabled || matches!(action, Action::Remove(_))) {

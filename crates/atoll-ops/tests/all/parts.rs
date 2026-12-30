@@ -566,6 +566,42 @@ rights = ["auth.admin"]
 }
 
 #[tokio::test]
+async fn a_disabled_consumer_keeps_its_pin_in_the_removal_confirmation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let mut base = words("base", "");
+    n.change("part.install", n.upload(&base)).await?;
+    let consumer = words("consumer", r#"require = [{id="test.base",version="^1"}]"#);
+    n.change("part.install", n.upload(&consumer)).await?;
+    let provider = || {
+        n.store.read(|tx| {
+            Ok(tx.get(parts::SETS, &n.network)?.unwrap().value.parts["test.base"].release)
+        })
+    };
+    let original = provider()?;
+    n.change("part.disable", json!({"id":"test.consumer"}))
+        .await?;
+    version(&mut base, "1.1.0");
+    n.change(
+        "part.update",
+        json!({"id":"test.base","upload":n.upload(&base)["upload"]}),
+    )
+    .await?;
+    let current = provider()?;
+    assert_ne!(original, current);
+    let plan = n
+        .plan("part.remove", &json!({"id":"test.consumer","data":"keep"}))
+        .await;
+    assert_eq!(
+        plan.impact.changes["dependencies"],
+        json!([format!(
+            "test.base 1.0.0 ({original}) pinned. Installed version 1.1.0 ({current})"
+        )])
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn missing_dependencies_and_dependents_are_named_even_when_off() {
     let n = Network::new();
     let consumer = words("consumer", r#"require = [{id="test.base",version="^1"}]"#);

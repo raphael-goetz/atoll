@@ -131,7 +131,7 @@ pub(super) fn detail(id: &str, part: &InstalledPart) -> Detail {
     Detail {
         part: summary(id, part),
         rights: part.grants.iter().cloned().collect(),
-        requires: part.requires.iter().cloned().collect(),
+        requires: part.requires.keys().cloned().collect(),
         contributions: part
             .exports
             .iter()

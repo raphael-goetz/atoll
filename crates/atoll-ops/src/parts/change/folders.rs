@@ -20,7 +20,7 @@ fn consumers(set: &InstalledSet, root: &str) -> BTreeSet<String> {
     loop {
         let start = group.len();
         for (name, part) in &set.parts {
-            if !part.requires.is_disjoint(&group) {
+            if part.requires.keys().any(|id| group.contains(id)) {
                 group.insert(name.clone());
             }
         }
@@ -111,7 +111,7 @@ impl Folders {
             requires: manifest
                 .require
                 .iter()
-                .map(|(_, dep)| dep.id.clone())
+                .map(|(_, dep)| (dep.id.clone(), None))
                 .collect(),
             choices: before.map(|p| p.choices.clone()).unwrap_or_default(),
         };
@@ -194,8 +194,14 @@ impl Folders {
                 .lock
                 .dependencies
                 .values()
-                .map(|pin| pin.provider.clone())
-                .collect();
+                .map(|pin| {
+                    let selection = parts::DependencyPin {
+                        version: pin.version.to_string(),
+                        release: pin.digest.parse().map_err(|_| damaged())?,
+                    };
+                    Ok((pin.provider.clone(), Some(selection)))
+                })
+                .collect::<Result<_, ApiError>>()?;
         }
         Ok(checked)
     }

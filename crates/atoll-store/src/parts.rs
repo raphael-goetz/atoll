@@ -25,6 +25,15 @@ pub struct InstalledSet {
     pub parts: BTreeMap<String, InstalledPart>,
 }
 
+/// Exact selection made when the consumer's lock was computed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DependencyPin {
+    /// Resolved semantic version of the provider.
+    pub version: String,
+    /// Digest of its lock, including transitive dependencies.
+    pub release: BlobId,
+}
+
 /// Metadata needed to list a release or check a grant without opening blobs.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InstalledPart {
@@ -42,8 +51,9 @@ pub struct InstalledPart {
     pub grants: BTreeSet<String>,
     /// Public export name to its kind and checked file digest.
     pub exports: BTreeMap<String, (String, BlobId)>,
-    /// Required provider IDs, including resolved stand-ins.
-    pub requires: BTreeSet<String>,
+    /// Actual providers, including stand-ins. Only unresolved previews
+    /// have no pin. Switching off a consumer retains the original selection.
+    pub requires: BTreeMap<String, Option<DependencyPin>>,
     /// Operator choices by recipe ID, then step ID. Never edit the folder.
     pub choices: BTreeMap<String, BTreeMap<String, String>>,
 }
