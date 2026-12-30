@@ -259,9 +259,10 @@ cannot predict throughput under gameplay load.
 
 The normal test suite is offline. With private inputs and an output directory
 outside the checkout, set `ATOLL_WORLD_CORPUS` to a platform-separated list
-of world directories, `ATOLL_VANILLA_CLIENT_JAR` to the local client and
+of world directories or world ZIPs, `ATOLL_VANILLA_CLIENT_JAR` to the local client and
 `ATOLL_RENDER_OUT` to the destination. Run
 `cargo test -p atoll-mapgen --test render render_local_corpus -- --ignored --nocapture`.
-The first world writes `thumbnail.png` and up to four `hires-*.atmd` files
-directly there. Additional worlds use numbered subdirectories. Keep those
-outputs private and out of version control.
+For each world the test reports the sprite count and atlas size. The first
+world writes `thumbnail.png`, `isometric.png` and up to four `hires-*.atmd`
+files directly there. Additional worlds use numbered subdirectories. Keep
+those outputs private and out of version control.
