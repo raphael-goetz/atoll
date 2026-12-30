@@ -45,18 +45,35 @@ pub struct Call {
     pub constants: BTreeMap<String, String>,
 }
 
-/// Labels for all non-ready states. Stale data must stay visibly marked.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+/// Optional text overrides. Studio supplies each omitted label and keeps
+/// stale data visibly marked even when a page supplies its own text.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct States {
     /// Read in progress.
-    pub loading: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loading: Option<String>,
     /// No rows.
-    pub empty: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub empty: Option<String>,
     /// Last known result.
-    pub stale: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale: Option<String>,
     /// Failure with recovery advice.
-    pub error: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl States {
+    fn labels(&self) -> impl Iterator<Item = &str> {
+        [&self.loading, &self.empty, &self.stale, &self.error]
+            .into_iter()
+            .filter_map(Option::as_deref)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.labels().next().is_none()
+    }
 }
 
 /// A reusable description rendered by Studio on demand.
@@ -75,7 +92,8 @@ pub struct Page {
     pub area: Area,
     /// Named, individually authorized data sources.
     pub reads: BTreeMap<String, Call>,
-    /// Loading and recovery text.
+    /// Omit to use Studio's loading and recovery text.
+    #[serde(default, skip_serializing_if = "States::is_empty")]
     pub states: States,
     /// Reading order.
     pub blocks: Vec<Block>,
@@ -187,14 +205,10 @@ impl Page {
                 "Give the page a version, title and one lowercase address",
             );
         }
-        let s = &self.states;
-        if [&s.loading, &s.empty, &s.stale, &s.error]
-            .iter()
-            .any(|label| label.trim().is_empty())
-        {
+        if self.states.labels().any(|label| label.trim().is_empty()) {
             issue(
                 "states",
-                "Describe the loading, empty, stale and error states",
+                "Give each custom state a label or omit it to use Studio's text",
             );
         }
         // Keep the first render small and prevent a request per row.
