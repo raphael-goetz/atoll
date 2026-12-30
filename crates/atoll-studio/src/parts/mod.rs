@@ -1,5 +1,6 @@
 //! Installed pages and recipes. All labels and values are plain text.
 mod index;
+mod page;
 mod recipe;
 mod review;
 
@@ -10,6 +11,7 @@ use atoll_ui::{
 use dioxus::prelude::*;
 pub(crate) use index::{Index, Target, use_directory};
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 use crate::{Route, instances::read, live, workspace::Session};
 use index::{Directory, GET};
@@ -35,16 +37,24 @@ pub(crate) fn Open() -> Element {
     };
     let generation = index.generation;
     let input = item.request(generation);
+    let operations = match &item.target {
+        Target::Page { operations, .. } => operations.clone(),
+        Target::Recipe { .. } => BTreeSet::new(),
+    };
+    // Drop every private result immediately if this page loses a grant.
+    let key = format!("{route}/{operations:?}");
     rsx! {
         if let Some(last_success) = state.stale_since() {
             live::RefreshNotice { last_success, on_retry:directory.refresh }
         }
-        Document { key:"{route}", input, title:item.title.clone(), stale:state.error.is_some() }
+        for (input, operations) in [(input, operations)] {
+            Document { key:"{key}", input, operations, title:item.title.clone(), stale:state.error.is_some() }
+        }
     }
 }
 
 #[component]
-fn Document(input: Value, title: String, stale: bool) -> Element {
+fn Document(input: Value, operations: BTreeSet<String>, title: String, stale: bool) -> Element {
     let session = use_context::<Session>();
     let directory = use_context::<Directory>();
     let (mut data, since) =
@@ -69,8 +79,9 @@ fn Document(input: Value, title: String, stale: bool) -> Element {
                 if let Some(name) = loaded["recipe"].as_str() {
                     {recipe::render(title, name, loaded["generation"].as_u64().unwrap_or_default(),
                         value, stale || since().is_some() || loaded != &input)}
-                } else {
-                    PageHead { title }
+                } else if let Some(address) = loaded["address"].as_str() {
+                    {page::screen(address, loaded, value, operations,
+                        stale || since().is_some() || loaded != &input)}
                 }
             },
         }

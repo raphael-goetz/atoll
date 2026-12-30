@@ -117,7 +117,17 @@ impl Navigation {
         let mut current = String::new();
         for item in &index.items {
             let parent = place(&item.target);
-            let mut entry = page(&item.title, item.route(network), parent.icon());
+            let mut target = item.route(network);
+            // Carry the selected entry and draft from a list to its editor.
+            // Keep the address of the destination and the current network.
+            if let (Route::PartPage { address, .. }, Route::PartPage { .. }) = (&target, route) {
+                let name = address.clone();
+                target = route.clone();
+                if let Route::PartPage { address, .. } = &mut target {
+                    *address = name;
+                }
+            }
+            let mut entry = page(&item.title, target, parent.icon());
             if self.pages.iter().any(|other| other.name == entry.name) {
                 let id = match &item.target {
                     Target::Page { address, .. } => address,
