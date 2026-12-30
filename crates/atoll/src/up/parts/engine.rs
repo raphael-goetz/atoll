@@ -94,13 +94,17 @@ impl Prepared {
             self.effects
                 .accept(inputs, &self.reads, uses, &delivery, handles, proposal)
         };
-        let args = request.arguments.clone();
         if let Some(op) = operation {
-            let output = invoke(&op.uses, args)?;
+            let output = invoke(&op.uses, request.arguments.clone())?;
             effects::validate(&op.output, &output)?;
             Ok(output)
         } else {
-            recipe::run(active, &request.consumer, args, invoke)
+            recipe::run(
+                active,
+                &request.consumer,
+                recipe::arguments(active, request)?,
+                invoke,
+            )
         }
     }
 }

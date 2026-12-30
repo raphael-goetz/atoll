@@ -31,6 +31,19 @@ use super::{
 /// a participant once, including a player with no enrolled entries.
 fn family(active: &ActiveSet, consumer: &str) -> Result<Option<String>> {
     let mut selected: Option<String> = None;
+    let (owner, _) = active.contribution(consumer).ok_or_else(invalid)?;
+    let recipe = owner.documents.recipes.get(consumer).ok_or_else(invalid)?;
+    for ty in recipe.inputs.values() {
+        if active
+            .contribution(ty)
+            .is_some_and(|(_, item)| matches!(item.kind, Kind::Type {}))
+        {
+            if selected.as_ref().is_some_and(|old| old != ty) {
+                return Err(invalid());
+            }
+            selected = Some(ty.clone());
+        }
+    }
     for step in recipe::steps(active, consumer)? {
         if step == "atoll.notify"
             || active

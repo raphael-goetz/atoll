@@ -158,3 +158,53 @@ fn repeating_a_small_recipe_cannot_bypass_the_whole_delivery_limit() {
     let args = json!({"label":"x".repeat(MAX_WIRED_BYTES / 2)});
     assert!(run(&active, "demo.outer", args, |_, _| panic!("oversized wire")).is_err());
 }
+
+#[test]
+fn the_host_binds_entry_and_subject_even_when_the_body_names_others() {
+    use atoll_control::settlement::{Caller, Pins, Trigger};
+    use atoll_kraken::RevisionRef;
+    use atoll_types::{ContentId, NetworkId, ReleaseId};
+
+    let player = PlayerRef::generate();
+    let entry = ContentId::generate();
+    let mut request = DeliveryRequest {
+        network: NetworkId::generate(),
+        generation: 1,
+        consumer: "garden.score".into(),
+        trigger: Trigger {
+            id: "round".into(),
+            kind: "atoll.round.confirmed".into(),
+            version: 1,
+            source: "atoll.round".into(),
+            occurred_at: 10,
+            proof: None,
+            body: json!({"winner":PlayerRef::generate(),"season":ContentId::generate(),"outcome":"win"}),
+        },
+        caller: Caller::Part("atoll.round".into()),
+        subject: Some(player),
+        pins: Some(Pins {
+            release: ReleaseId::generate(),
+            root: RevisionRef {
+                id: entry,
+                revision: 1,
+            },
+            family: "garden.season".into(),
+        }),
+        arguments: json!({}),
+    };
+    let ports = Ports::from([
+        ("winner".into(), "atoll.player".into()),
+        ("season".into(), "garden.season".into()),
+        ("outcome".into(), "atoll.text".into()),
+        ("event".into(), "atoll.delivery".into()),
+    ]);
+    assert_eq!(
+        event_fields(&ports, &request).unwrap(),
+        json!({"winner":player,"season":entry,"event":null,"outcome":"win"})
+    );
+    request.subject = None;
+    assert!(event_fields(&ports, &request).is_err());
+    request.subject = Some(player);
+    request.pins = None;
+    assert!(event_fields(&ports, &request).is_err());
+}

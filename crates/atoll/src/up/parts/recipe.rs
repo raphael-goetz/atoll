@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use atoll_control::settlement::DeliveryRequest;
 use atoll_part::{
     ActiveSet, Function, Kind,
     recipe::{Execution, Ports, Recipe, Step},
@@ -55,6 +56,46 @@ fn recipe<'a>(active: &'a ActiveSet, id: &str) -> Option<&'a Recipe> {
     owner.documents.recipes.get(id)
 }
 
+/// A subscription has no client-supplied argument bag. Bind a selected
+/// definition and player from host context even if the body contains an
+/// identically named field. Scalar inputs can select public event fields.
+pub(super) fn arguments(active: &ActiveSet, request: &DeliveryRequest) -> Result<Value> {
+    let graph = recipe(active, &request.consumer).ok_or_else(invalid)?;
+    if request.arguments != serde_json::json!({}) {
+        return Err(invalid());
+    }
+    event_fields(&graph.inputs, request)
+}
+
+fn event_fields(ports: &Ports, request: &DeliveryRequest) -> Result<Value> {
+    let mut fields = Map::new();
+    for (name, ty) in ports {
+        let value = match ty.as_str() {
+            "atoll.delivery" => Value::Null,
+            "atoll.player" => serde_json::to_value(request.subject.ok_or_else(invalid)?)?,
+            "atoll.text" | "atoll.number" | "atoll.boolean" | "atoll.list" | "atoll.time" => {
+                request
+                    .trigger
+                    .body
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(invalid)?
+            }
+            "atoll.proposal" => return Err(invalid()),
+            _ => {
+                let pins = request
+                    .pins
+                    .as_ref()
+                    .filter(|p| ty == &p.family || ty == "atoll.entry")
+                    .ok_or_else(invalid)?;
+                serde_json::to_value(pins.root.id)?
+            }
+        };
+        fields.insert(name.clone(), value);
+    }
+    Ok(Value::Object(fields))
+}
+
 /// Preflight and execution share the same expansion, including operator
 /// choices on nested steps. Count each call even if two use the same name.
 pub(super) fn steps(active: &ActiveSet, id: &str) -> Result<Vec<String>> {
@@ -79,7 +120,7 @@ pub(super) fn run(
             "atoll.delivery" => {
                 fields.entry(name.clone()).or_insert(Value::Null);
             }
-            "atoll.player" | "atoll.proposal" => return Err(invalid()),
+            "atoll.proposal" => return Err(invalid()),
             _ => {}
         }
     }
