@@ -48,8 +48,7 @@ pub(super) fn compare(
     })
 }
 
-/// Decide once, against both complete, retained inputs. Unknown schema
-/// changes are deliberately conservative. A failed read is an error, never
+/// Decide once, against both complete, retained inputs. A failed read is an error, never
 /// permission to retire a working server.
 pub(super) fn replacement_reason(
     env: &Env<'_, impl ReadTransaction>,
@@ -209,6 +208,11 @@ fn incompatible(
                     RIG => "Only texture bindings can change on an existing rig.",
                     _ => "Only seat heights can change on existing furniture.",
                 }
+            }
+            // JSON definitions have no engine-owned state. A schema change
+            // still hits the version check above, like any native reader.
+            family if atoll_kraken::builtin::validation::native_version(family).is_none() => {
+                continue;
             }
             _ => "This content type needs a new server.",
         };
@@ -783,6 +787,7 @@ mod tests {
         for schema in [GAME, MAP, KIT, REWARD] {
             assert_eq!(reasons(schema, VERSION), [None, None, None], "{schema}");
         }
+        assert_eq!(reasons("test.steps", 4), [None, None, None]);
         // Nobody has checked what a server does with a later version.
         for (schema, version) in [
             (GAME, VERSION + 1),
