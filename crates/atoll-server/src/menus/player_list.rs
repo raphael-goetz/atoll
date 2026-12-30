@@ -1,68 +1,114 @@
-//! The player list uses the same view of the network and the same per-viewer
-//! bindings as an open menu. No new task, listener or source of player data.
-use super::{Commands, Instant, Menus, State, Timestamp, View, bindings, lock};
-use atoll_kraken::builtin::CompiledTabList;
+//! Sidebar and list captions use the same release, viewer bindings and
+//! refresh task as menus. Each template keeps its own evaluation interval.
+use super::{Commands, Instant, Menus, PlayerId, State, Timestamp, Values, View, bindings, lock};
+use atoll_kraken::builtin::{CompiledSidebar, CompiledTabList};
 use atoll_pumpkin::Huds;
 use std::time::Duration;
 
 #[derive(Default)]
 pub(super) struct Captions {
-    template: Option<CompiledTabList>,
+    list: Option<CompiledTabList>,
+    sidebar: Option<CompiledSidebar>,
     target: Option<Huds>,
-    due: Option<Instant>,
+    list_due: Option<Instant>,
+    sidebar_due: Option<Instant>,
+}
+
+fn first<T: Send + Sync + Clone + 'static>(view: &View) -> Option<T> {
+    // Each surface has a single owner. As for duplicate item bindings the
+    // lowest content ID wins, independent of manifest iteration order.
+    view.iter::<T>()
+        .min_by_key(|(id, _)| *id)
+        .map(|(_, template)| template.clone())
 }
 
 impl Captions {
     pub(super) fn load(&mut self, view: &View) {
-        // There is one native list. As for duplicate item bindings the
-        // lowest content ID wins, independent of manifest iteration order.
-        self.template = view
-            .iter::<CompiledTabList>()
-            .min_by_key(|(id, _)| *id)
-            .map(|(_, template)| template.clone());
-        self.due = self.template.as_ref().map(|_| Instant::now());
+        self.list = first(view);
+        self.sidebar = first(view);
+        self.list_due = self.list.as_ref().map(|_| Instant::now());
+        self.sidebar_due = self.sidebar.as_ref().map(|_| Instant::now());
     }
 
     pub(super) fn replace(&mut self, next: &mut Self) {
-        std::mem::swap(&mut self.template, &mut next.template);
         // An absent replacement still needs one refresh to withdraw old text.
-        if self.template.is_some() || next.template.is_some() {
-            self.due = Some(Instant::now());
+        // Preserve pending withdrawals even across two rapid activations.
+        std::mem::swap(&mut self.list, &mut next.list);
+        std::mem::swap(&mut self.sidebar, &mut next.sidebar);
+        if self.list.is_some() || self.list_due.is_some() {
+            self.list_due = Some(Instant::now());
+        }
+        if self.sidebar.is_some() || self.sidebar_due.is_some() {
+            self.sidebar_due = Some(Instant::now());
         }
     }
 }
 
 impl Commands {
-    pub(crate) fn bind_player_list(&self, huds: &Huds) {
+    pub(crate) fn bind_captions(&self, huds: &Huds) {
         if let Some((_, state)) = &self.runtime {
-            lock(state).list.target = Some(huds.clone());
+            lock(state).captions.target = Some(huds.clone());
         }
     }
 }
 
 impl State {
+    fn caption_values(
+        &self,
+        menus: &Menus,
+        at: Timestamp,
+        player: PlayerId,
+    ) -> Option<(String, Values)> {
+        let mut viewer = menus.viewer(player).ok()?;
+        let locale = viewer.locale.take().unwrap_or_else(|| "en".into());
+        Some((locale, bindings(viewer, at, player, self)))
+    }
+
     pub(super) fn refresh_captions(&mut self, menus: &Menus) {
         let now = Instant::now();
-        if self.list.due.is_none_or(|due| now < due) {
-            return;
-        }
-        let Some(huds) = &self.list.target else {
+        let Some(huds) = self.captions.target.clone() else {
             return;
         };
-        let template = self.list.template.as_ref();
-        let at = Timestamp::now();
-        let result = huds.update_player_lists(|player| {
-            let template = template?;
-            let viewer = menus.viewer(player).ok()?;
-            let locale = viewer.locale.clone().unwrap_or_else(|| "en".into());
-            let values = bindings(viewer, at, player, self);
-            let lines = template.captions(&locale, &values).ok()?;
-            Some(lines.map(|text| text.component))
-        });
-        if let Err(error) = result {
-            tracing::warn!(%error, "Player list update failed");
+        // Leave the first refresh due while waiting for the first viewer.
+        let later = |ticks: u16, occupied: bool| {
+            if occupied {
+                now + Duration::from_millis(u64::from(ticks) * 50)
+            } else {
+                now
+            }
+        };
+        if self.captions.list_due.is_some_and(|due| now >= due) {
+            let at = Timestamp::now();
+            let template = self.captions.list.as_ref();
+            let mut occupied = false;
+            let result = huds.update_player_lists(|player| {
+                occupied = true;
+                let (locale, values) = self.caption_values(menus, at, player)?;
+                let lines = template?.captions(&locale, &values).ok()?;
+                Some(lines.map(|text| text.component))
+            });
+            if let Err(error) = result {
+                tracing::warn!(%error, "Player list update failed");
+            }
+            self.captions.list_due = template.map(|t| later(t.refresh_ticks(), occupied));
         }
-        self.list.due =
-            template.map(|t| now + Duration::from_millis(u64::from(t.refresh_ticks()) * 50));
+        if self.captions.sidebar_due.is_some_and(|due| now >= due) {
+            let at = Timestamp::now();
+            let template = self.captions.sidebar.as_ref();
+            let mut occupied = false;
+            let result = huds.update_sidebars(|player| {
+                occupied = true;
+                let (locale, values) = self.caption_values(menus, at, player)?;
+                let board = template?.render(&locale, &values).ok()??;
+                Some((
+                    board.title.component,
+                    board.lines.into_iter().map(|line| line.component).collect(),
+                ))
+            });
+            if let Err(error) = result {
+                tracing::warn!(%error, "Sidebar update failed");
+            }
+            self.captions.sidebar_due = template.map(|t| later(t.refresh_ticks(), occupied));
+        }
     }
 }
