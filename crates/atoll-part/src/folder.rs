@@ -423,7 +423,9 @@ impl Scan {
             };
             let opened = File::from(opened);
             let meta = opened.metadata()?;
-            if meta.is_dir() {
+            if matches!(file.as_str(), "part.toml" | "part.lock") && !meta.is_file() {
+                self.reject(file, "Use a regular file at this reserved path");
+            } else if meta.is_dir() {
                 self.walk(&opened, &format!("{file}/"))?;
             } else if !meta.is_file() {
                 self.reject(file, "Use a regular file");

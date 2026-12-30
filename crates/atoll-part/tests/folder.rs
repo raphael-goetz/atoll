@@ -9,6 +9,22 @@ use atoll_part::check;
 const HEADER: &str = "format = 1\nid = 'demo.folder'\nversion = '1.0.0'\nhost = '^1'\n";
 
 #[test]
+fn a_directory_cannot_stand_in_for_the_lock_or_manifest() {
+    for name in ["part.lock", "part.toml"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        if name == "part.lock" {
+            fs::write(root.join("part.toml"), HEADER).unwrap();
+        }
+        fs::create_dir(root.join(name)).unwrap();
+        let errors = check(&root).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].file, name);
+        assert!(errors[0].message.contains("regular file"));
+    }
+}
+
+#[test]
 fn rejected_files_are_not_reported_as_missing() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
