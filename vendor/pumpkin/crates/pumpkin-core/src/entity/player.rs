@@ -1603,7 +1603,7 @@ impl Player {
             player_name: profile.name.clone(),
             target_runtime_id: VarULong(entity_id as u64),
             platform_chat_id: String::new(),
-            position: entity.pos.load().to_f32_lossy(),
+            position: self.bedrock_pos().to_f32_lossy(),
             velocity: entity.velocity.load().to_f32_lossy(),
             rotation: Vector2::new(entity.pitch.load(), entity.yaw.load()),
             y_head_rotation: entity.head_yaw.load(),

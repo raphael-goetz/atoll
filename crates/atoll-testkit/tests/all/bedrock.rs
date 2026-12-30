@@ -86,6 +86,18 @@ async fn join_chat_walk(server: &RunningEngine, address: SocketAddr) -> Result<(
     bed.wait_until(|s| s.terrain.block([x, y - 1, z]).is_some(), WAIT)
         .await
         .context("Bedrock spawn column")?;
+    let id = java.entity_id();
+    let feet = java.position();
+    bed.wait_until(
+        |s| {
+            s.entities
+                .get(&id)
+                .is_some_and(|p| world::near(p.position, feet))
+        },
+        WAIT,
+    )
+    .await
+    .context("Bedrock sees the Java player's feet before the first move")?;
     bed.chat("hello from the water").await?;
     both_read(&mut java, &mut bed, "hello from the water").await?;
     java.chat("hello from the shore").await?;

@@ -11,7 +11,7 @@ struct Pair {
     terrain: Terrain,
 }
 
-fn near(a: [f64; 3], b: [f64; 3]) -> bool {
+pub(super) fn near(a: [f64; 3], b: [f64; 3]) -> bool {
     a.into_iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01)
 }
 
