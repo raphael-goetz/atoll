@@ -7,10 +7,13 @@ a game and Minecraft Java Edition.
 ## Start a game
 
 1. Open **Games** → **New game** → **Ghost House**. Name it and set
-   **Game key** to `manor` under **More options**.
-2. Allow one player to start. Choose **Make the game** and review the plan.
-3. Wait for [the checks](make-a-game.md#the-five-levels). One bot turns
-   three keys and fights the house. The other stays in the hall and loses.
+   **Game key** to `manor` under **More options**. Leave **Template map**
+   selected or [use a map of your own](make-a-game.md#use-a-map-of-your-own).
+2. For solo play, choose a map that allows one player and set **Players
+   needed** to 1. Choose **Make the game** and review the plan.
+3. Wait for [the checks](make-a-game.md#the-five-levels). With the default
+   rules, a bot turns three keys and fights the house. In the second round
+   it stays at the start and loses.
 4. Choose **More actions** → **Try it yourself**. Join
    `game-manor.localhost` on the proxy port. Keep the hostname so the proxy
    can pick the room. See [launch commands](open-a-game.md#on-the-command-line)
@@ -79,22 +82,21 @@ Right-click slot 1 if haunted or slot 2 if a ghost.
 
 ## Map places
 
-Number each group from 1 without gaps. Use 4–16 `haunted_N` spawns in the
-hall and 3–12 distant `ghost_N` spawns. Give each objective the kind before
-the underscore.
-
-- Place 12–32 `lock_N` objectives in walls. Add a marker of the same name
-  where a player can stand in front of each vault. Each takes one key.
-  Allow at least one place per haunted player. Everyone on that side gets
-  the same number of keys. Fewer places mean fewer keys per player.
-- Place 1–160 `lamp_N` objectives at unlit lamps. The optional text field
-  `on` defaults to `minecraft:redstone_lamp[lit=true]`.
-- Add up to 24 `candle_N` and 24 `door_N` objectives. Add up to eight markers
-  each for `sound_outside_N`, `sound_upstairs_N` and `sound_cellar_N`.
+Follow the [table of places](make-a-game.md#places-for-ghost-house) for
+names, counts and where to stand. Allow at least one key block per haunted
+player. Everyone on that side gets the same number of keys. Fewer places
+can mean fewer keys per player.
 
 The [bot walk](../../crates/atoll-ops/src/games/template/ghost/bots.rs)
-uses the saved floors, stairs and doors. If too few key blocks are reachable,
-the check names the places to fix. A custom walk in `game.json` takes priority.
+uses the saved floors, stairs and doors. Studio plans it for you. If the
+bots cannot reach enough of the chosen key blocks, check the routes from
+`haunted_1` to the named markers. When the house never hunts, a second
+bot plays the ghost. An author’s custom [bot script](game-rules.md#write-a-bot-script)
+takes priority.
+
+Games made with the earlier Ghost House keep their running version. Their
+**Rules** tab is read-only. Make a new game to use these rules.
+
 To edit the [round](../../crates/atoll-game-sdk/examples/ghost-house/rules.rs),
 run `atoll game new manor --template ghost-house`.
 See [Write your own rules](game-rules.md) or

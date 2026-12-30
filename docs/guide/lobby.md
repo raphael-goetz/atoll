@@ -73,10 +73,10 @@ the control plane. Without it, these commands go to your servers.
 
 ## Open the Ghost House gate
 
-This optional [example in development](ghost-house.md) adds a night road
-to the manor when players join your network. The
-caretaker sends them to your game's waiting room. The five gravestones
-teach the rules to anyone who comes within four blocks.
+This optional [Ghost House](ghost-house.md) lobby adds a night road to the
+template manor. It uses the published game’s seed, even when you play on
+a map of your own. The caretaker sends players to your game's waiting room.
+The five gravestones teach the rules to anyone who comes within four blocks.
 
 ### Make the forecourt
 

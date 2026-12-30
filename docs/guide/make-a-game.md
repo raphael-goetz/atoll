@@ -24,7 +24,7 @@ These three cards show how many people can play. Parkour starts with one, Captur
 | **Parkour** | Run through the checkpoints in the shortest time. |
 | **Capture** | Hold the hill until your team reaches the points target. |
 | **Ring** | Push the other team out of the ring and win the most rounds. |
-| **Ghost House** | Turn keys to light the manor and fight the ghosts, or hunt the haunted. See the [example in development](ghost-house.md). |
+| **Ghost House** | Turn keys to light the manor and fight the ghosts, or hunt the haunted. See [how to play](ghost-house.md). |
 
 ## Use a map of your own
 
@@ -65,6 +65,14 @@ blocks above solid ground at every start and every standing marker beside
 a key block. Put each key block one step north, south, east or west of
 its marker, at foot or waist height. Use neutral starts and no teams.
 The map needs at least as many player starts as its maximum player count.
+Allow at least one key block for each [haunted player](ghost-house.md#settings).
+For example, with 16 players and the default two ghosts, you need 14 key blocks.
+With **When the house hunts** set to **Always**, all 16 need one.
+
+The checklist shows which places are ready. When you make or save the game,
+Atoll plans the bots’ walk on that exact map. If it names unreachable key
+blocks, check the floor, doors and stairs on the way to their markers.
+Save the repaired map and choose the new version in Studio.
 
 | Name | Kind | Count | Where to put it |
 | --- | --- | --- | --- |
