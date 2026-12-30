@@ -555,6 +555,14 @@ async fn on_a_bad_line(base: &str, token: &str) -> (Client, Seen, tokio::task::J
                  body: Bytes| async move {
                     let call: atoll_types::CallRequest = serde_json::from_slice(&body).unwrap();
                     let start = name == "group.reconcile";
+                    // Dropping the selected network can turn a background
+                    // read into a permission change and remount the page.
+                    let host = match headers.get("x-atoll-scope") {
+                        Some(scope) => {
+                            host.with_scope(serde_json::from_slice(scope.as_bytes()).unwrap())
+                        }
+                        None => host,
+                    };
                     let confirmed = headers
                         .get("x-atoll-confirm-plan")
                         .and_then(|digest| digest.to_str().ok());
