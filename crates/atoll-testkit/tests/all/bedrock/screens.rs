@@ -1,5 +1,6 @@
 //! Compare the actual packets delivered to two players in the same world.
 mod menus;
+mod pictures;
 mod scenes;
 mod sounds;
 
