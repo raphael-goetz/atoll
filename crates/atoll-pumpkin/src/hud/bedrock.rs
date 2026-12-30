@@ -1,5 +1,5 @@
 //! Stock surfaces. A handle keeps its score or bar ID across value changes.
-use super::{Player, SIDEBAR, Shown, TextComponent, bar_uuid};
+use super::{BosseventAction, Player, SIDEBAR, Shown, TextComponent, Uuid, bar_uuid};
 use crate::bedrock_resources::line;
 use pumpkin_core::net::bedrock::BedrockClient;
 use pumpkin_protocol::{
@@ -15,25 +15,35 @@ fn id(shown: &Shown) -> i64 {
     bar_uuid(&shown.handle).as_u128() as i64 | i64::MIN
 }
 
-pub(super) fn bar(client: &BedrockClient, player: &Player, shown: &Shown, fresh: bool) {
-    let boss = VarLong(id(shown));
-    let title = line(player, &shown.component);
-    let packet = if fresh {
-        CBossEvent::show(
-            boss,
+pub(super) fn boss(client: &BedrockClient, player: &Player, uuid: Uuid, action: BosseventAction) {
+    let boss = VarLong(uuid.as_u128() as i64 | i64::MIN);
+    // Java white is 6. Bedrock inserts a second purple before white.
+    let color_id = |color: i32| match color {
+        0..=5 => color as u8,
+        _ => BOSS_EVENT_COLOUR_WHITE,
+    };
+    let packet = match action {
+        BosseventAction::Add {
             title,
-            1.,
-            BOSS_EVENT_COLOUR_WHITE,
+            health,
+            color,
+            ..
+        } => CBossEvent::show(
+            boss,
+            line(player, &title),
+            health,
+            color_id(color.0),
             BOSS_EVENT_OVERLAY_PROGRESS,
-        )
-    } else {
-        CBossEvent::update_title(boss, title)
+        ),
+        BosseventAction::Remove => CBossEvent::hide(boss),
+        BosseventAction::UpdateTile(title) => CBossEvent::update_title(boss, line(player, &title)),
+        BosseventAction::UpdateHealth(progress) => CBossEvent::update_health(boss, progress),
+        BosseventAction::UpdateStyle { color, .. } => {
+            CBossEvent::update_properties(boss, color_id(color.0), BOSS_EVENT_OVERLAY_PROGRESS)
+        }
+        BosseventAction::UpdateFlags(_) => return,
     };
     client.try_enqueue_client_packet(&packet);
-}
-
-pub(super) fn hide_bar(client: &BedrockClient, shown: &Shown) {
-    client.try_enqueue_client_packet(&CBossEvent::hide(VarLong(id(shown))));
 }
 
 /// Stock Bedrock has no player-list caption slots. Keep both lines together

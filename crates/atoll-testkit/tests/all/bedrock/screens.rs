@@ -1,4 +1,5 @@
 //! Compare the actual packets delivered to two players in the same world.
+mod game;
 mod menus;
 mod pictures;
 mod player_list;

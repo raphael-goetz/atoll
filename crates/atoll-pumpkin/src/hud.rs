@@ -202,6 +202,16 @@ fn send(player: &Player, packet: &impl pumpkin_protocol::ClientPacket) {
     }
 }
 
+/// Both persistent HUDs and games own bars, including their lifetime. The
+/// recipient determines only how to display a particular change.
+pub(crate) fn boss(player: &Player, id: Uuid, action: BosseventAction) {
+    if let Some(client) = player.client.bedrock() {
+        bedrock::boss(client, player, id, action);
+    } else {
+        send(player, &CBossEvent::new(&id, action));
+    }
+}
+
 fn action_bar(player: &Player, line: &TextComponent) {
     if let Some(client) = player.client.bedrock() {
         bedrock::action(client, player, line);
@@ -392,23 +402,18 @@ impl Viewer {
         };
         match shown.surface {
             HudSurface::BossBar => {
-                if let Some(client) = player.client.bedrock() {
-                    bedrock::bar(client, player, &shown, fresh);
+                let action = if fresh {
+                    BosseventAction::Add {
+                        title: shown.component.clone(),
+                        health: 1.0,
+                        color: VarInt(BAR_COLOR),
+                        division: VarInt(0),
+                        flags: 0,
+                    }
                 } else {
-                    let uuid = bar_uuid(&shown.handle);
-                    let action = if fresh {
-                        BosseventAction::Add {
-                            title: shown.component.clone(),
-                            health: 1.0,
-                            color: VarInt(BAR_COLOR),
-                            division: VarInt(0),
-                            flags: 0,
-                        }
-                    } else {
-                        BosseventAction::UpdateTile(shown.component.clone())
-                    };
-                    send(player, &CBossEvent::new(&uuid, action));
-                }
+                    BosseventAction::UpdateTile(shown.component.clone())
+                };
+                boss(player, bar_uuid(&shown.handle), action);
             }
             HudSurface::Sidebar => self.sidebar_row(player, &shown),
             _ => {}
@@ -418,16 +423,7 @@ impl Viewer {
 
     fn hide(&mut self, player: &Player, shown: &Shown) {
         match shown.surface {
-            HudSurface::BossBar => {
-                if let Some(client) = player.client.bedrock() {
-                    bedrock::hide_bar(client, shown);
-                } else {
-                    send(
-                        player,
-                        &CBossEvent::new(&bar_uuid(&shown.handle), BosseventAction::Remove),
-                    );
-                }
-            }
+            HudSurface::BossBar => boss(player, bar_uuid(&shown.handle), BosseventAction::Remove),
             HudSurface::Sidebar => {
                 if let Some(client) = player.client.bedrock() {
                     bedrock::score(client, shown, None);
@@ -516,7 +512,7 @@ pub(crate) fn game_action(huds: Option<&Huds>, player: &Player, owner: Uuid, tex
                 .map(|s| s.component.clone());
         }
         viewer.sent.action_bar = line.clone().map(|text| (text, Instant::now()));
-        if viewer.scopes.is_empty() && viewer.shown.is_empty() {
+        if viewer.scopes.is_empty() && viewer.shown.is_empty() && viewer.sent.list.is_none() {
             viewers.remove(&id);
         }
     }
