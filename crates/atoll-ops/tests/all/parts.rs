@@ -28,12 +28,20 @@ impl Network {
     }
 
     fn open(dir: tempfile::TempDir) -> Self {
+        Self::provision(dir, &OperationId::generate().to_string())
+    }
+
+    fn provision(dir: tempfile::TempDir, password: &str) -> Self {
         let store = Store::open(dir.path()).unwrap();
-        let network = NetworkId::generate();
+        Authenticator::new(store.clone())
+            .bootstrap("owner", "Owner", password)
+            .unwrap();
+        Self::login(dir, store, NetworkId::generate(), password)
+    }
+
+    fn login(dir: tempfile::TempDir, store: Store, network: NetworkId, password: &str) -> Self {
         let auth = Authenticator::new(store.clone());
-        let password = OperationId::generate().to_string();
-        auth.bootstrap("owner", "Owner", &password).unwrap();
-        let session = auth.login("owner", &password, "test").unwrap();
+        let session = auth.login("owner", password, "test").unwrap();
         let staff = auth
             .authenticate(
                 &session.token,
@@ -881,12 +889,40 @@ async fn abrupt_exit_during_an_update_recovers_the_last_committed_files() {
 }
 
 #[tokio::test]
-async fn backup_reopens_offline_and_refuses_a_missing_part_file() {
+async fn backup_reopens_offline_and_refuses_a_missing_part_file()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::Kraken;
+    use atoll_pack::{
+        compiler::Target,
+        parts::{PartAssets, overlay},
+    };
     use atoll_store::backup::{BackupError, BackupOptions, RecoveryKey, Repository};
 
-    let n = Network::new();
-    let files = words("book", "");
-    n.change("part.install", n.upload(&files)).await.unwrap();
+    let password = OperationId::generate().to_string();
+    let n = Network::provision(tempfile::tempdir()?, &password);
+    let files = book();
+    n.change("part.install", n.upload(&files)).await?;
+    let draft = editing_import(&n.store, n.network)?;
+    let frozen = n
+        .change(
+            "kraken.review.request",
+            json!({"draft_id":draft.id,"expected":draft.edit_version}),
+        )
+        .await?;
+    n.change(
+        "kraken.release.publish",
+        json!({"draft_id":draft.id,"candidate":frozen["candidate"]}),
+    )
+    .await?;
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let live = cms.active_release("dev")?.unwrap();
+    let hello = cms.get_by_key(&"test.book:hello".parse()?, None)?.unwrap();
+    let bye = cms.get_by_key(&"test.book:bye".parse()?, None)?.unwrap();
+    let mut payload = hello.payload;
+    payload["text"]["translations"]["en"] = "Good morning".into();
+    let local = cms.update(hello.id, hello.revision, hello.schema_version, payload)?;
+    let network = n.network;
+    drop(cms);
     let backups = tempfile::tempdir().unwrap();
     let key = RecoveryKey::generate().unwrap();
     let repo = Repository::init(backups.path(), &key.recipient()).unwrap();
@@ -906,13 +942,45 @@ async fn backup_reopens_offline_and_refuses_a_missing_part_file() {
     let target = tempfile::tempdir().unwrap();
     let path = target.path().join("restored");
     repo.restore(Some(&backup.id), &key, &path).unwrap();
-    let restored = Store::open(path).unwrap();
-    let set = active(&restored, n.network).unwrap();
+    drop(n);
+    let restored = Network::login(target, Store::open(path)?, network, &password);
+    let set = active(&restored.store, network)?;
     assert_eq!(set.generation(), 1);
     assert_eq!(
         set.part("test.book").unwrap().file("en.json").unwrap(),
         files["en.json"]
     );
+    let store = &restored.store;
+    let cms = Kraken::new(store.clone(), network);
+    let pins = store.read(|tx| PartAssets::active(tx, network))?;
+    let name = "part/test.book/test/lang/en_us.json";
+    assert_eq!(pins[name], live.artifacts[&format!("file:{name}")]);
+    assert_eq!(cms.active_release("dev")?, Some(live.clone()));
+
+    // A real switch on the restored network must still know which
+    // translation a person changed and which one came from the folder.
+    restored
+        .change("part.disable", json!({"id":"test.book"}))
+        .await?;
+    let retirement = editing_import(store, network)?;
+    assert_eq!(retirement.changes.len(), 1);
+    assert_eq!(retirement.changes.get(&bye.id), Some(&None));
+    assert_eq!(cms.get(hello.id, None)?, Some(local.clone()));
+    assert!(store.read(|tx| PartAssets::active(tx, network))?.is_empty());
+    assert_eq!(cms.active_release("dev")?, Some(live));
+    let layer = overlay(store.blobs(), Target::Java26_4_1, &pins)?;
+    assert_eq!(
+        layer.files["assets/test/lang/en_us.json"],
+        files["label.json"]
+    );
+    restored
+        .change("part.enable", json!({"id":"test.book"}))
+        .await?;
+    assert_eq!(store.read(|tx| PartAssets::active(tx, network))?, pins);
+    assert_eq!(cms.get(hello.id, None)?, Some(local));
+    assert_eq!(cms.get(bye.id, None)?, Some(bye));
+    assert!(open_imports(store, network)?.is_empty());
+    Ok(())
 }
 
 include!("../support/reviewed_world.rs");
