@@ -1527,6 +1527,58 @@ fn open_imports(
 }
 
 #[tokio::test]
+async fn a_joint_pack_update_keeps_the_other_parts_translation_review()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{DraftStatus, Kraken};
+    use atoll_pack::parts::PartAssets;
+
+    let n = Network::new();
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let mut base = words("base", "");
+    let installed = n.change("part.install", n.upload(&base)).await?;
+    let draft = cms.draft(serde_json::from_value(installed["draft_id"].clone())?)?;
+    cms.submit_draft(draft.id, draft.edit_version)?;
+    let reviewed = cms.draft(draft.id)?;
+    let mut files = labels();
+    files
+        .get_mut("part.toml")
+        .unwrap()
+        .extend_from_slice(br#"require = [{id="test.base",version="^1"}]"#);
+    let installed = n.change("part.install", n.upload(&files)).await?;
+    let prior = serde_json::from_value(installed["draft_id"].clone())?;
+    version(&mut base, "1.1.0");
+    version(&mut files, "1.1.0");
+    files.insert(
+        "label.json".into(),
+        br#"{"test.caption":"Updated"}"#.to_vec(),
+    );
+    let input = json!({"id":"test.base","upload":n.upload(&base)["upload"],
+        "together":[n.upload(&files)["upload"]]});
+    let plan = n.plan("part.update", &input).await;
+    assert!(
+        !plan.impact.changes["affected"]
+            .to_string()
+            .contains(&draft.id.to_string())
+    );
+    let (ctx, call) = n.approve(&plan, input);
+    let receipt = n.registry.dispatch(&ctx, "part.update", call).await?;
+    assert_eq!(cms.draft(draft.id)?, reviewed);
+    assert_eq!(cms.draft(prior)?.status, DraftStatus::Discarded);
+    let pending = editing_import(&n.store, n.network)?;
+    assert!(pending.changes.is_empty());
+    let publication = receipt["publication"].as_str().unwrap();
+    for id in [pending.id, reviewed.id] {
+        assert!(publication.contains(&id.to_string()), "{publication}");
+    }
+    let live = n.store.read(|tx| PartAssets::active(tx, n.network))?;
+    assert_eq!(
+        live["part/test.labels/test/lang/en_us.json"],
+        BlobId::digest(&files["label.json"])
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn pack_only_reviews_name_every_change_and_refuse_an_empty_release()
 -> Result<(), Box<dyn std::error::Error>> {
     use atoll_kraken::Kraken;
