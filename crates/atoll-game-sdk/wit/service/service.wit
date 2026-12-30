@@ -38,6 +38,9 @@ interface handler {
     /// An absent value has version zero. Schema versions are independent.
     record snapshot {
         handle: string,
+        /// Opaque host identity for this enrolment, if any. Several records
+        /// may refer to the same enrolment. A record handle is not a payee.
+        enrolment: option<string>,
         kind: string,
         schema: u32,
         version: u64,
@@ -61,9 +64,11 @@ interface handler {
         value: option<string>,
     }
 
-    /// The host chooses the beneficiary and resolves the approved amount.
-    /// The receipt key uses the host enrolment and slot, never a revision.
+    /// The host accepts only an enrolment supplied in this delivery. It
+    /// derives the beneficiary and amount from the approved, pinned reward.
+    /// The unique receipt key is (network, enrolment, slot) across revisions.
     record payment {
+        enrolment: string,
         reward: string,
         slot: string,
     }

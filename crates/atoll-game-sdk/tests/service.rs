@@ -1,6 +1,16 @@
 //! Public service records, as constructed by a host or an in-memory test.
 
-use atoll_game_sdk::service::{Definition, Event, Evidence};
+use atoll_game_sdk::service::{Definition, Event, Evidence, Payment};
+
+#[test]
+fn payments_for_the_same_reward_and_slot_identify_their_enrolment() {
+    let pay = |enrolment: &str| Payment {
+        enrolment: enrolment.into(),
+        reward: "prize".into(),
+        slot: "finish".into(),
+    };
+    assert_ne!(pay("first"), pay("second"));
+}
 
 #[test]
 fn a_revision_selects_an_independent_schema_reader() {
