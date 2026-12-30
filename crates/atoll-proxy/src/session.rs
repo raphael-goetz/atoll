@@ -1324,11 +1324,12 @@ impl Play<'_> {
         }
         self.configure(registration).await?;
         if self.target.server.is_none() {
-            self.wait(Some(entrance), registration).await?;
-        } else if let Some(mut waiting) = self.waiting.take() {
+            return self.wait(Some(entrance), registration).await;
+        }
+        if let Some(mut waiting) = self.waiting.take() {
             waiting.confirmed();
         }
-        Ok(())
+        self.command_palette().await
     }
 
     async fn wait(
@@ -1345,6 +1346,7 @@ impl Play<'_> {
     }
 
     async fn begin_wait(&mut self) -> Result<(), ProxyError> {
+        self.command_palette().await?;
         if let Some(waiting) = &mut self.waiting {
             waiting
                 .begin(&mut self.client.link, self.client.state.locale())
@@ -1566,7 +1568,6 @@ impl Play<'_> {
             }
             server.assignment.seat.established();
         }
-        self.command_palette().await?;
         self.at(Step::Playing);
         Ok(())
     }

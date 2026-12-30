@@ -53,8 +53,12 @@ impl World {
     }
 
     async fn spawn(&self, secret: &str) -> Result<Link<TcpStream>> {
+        self.spawn_from(secret, None).await
+    }
+
+    async fn spawn_from(&self, secret: &str, dimension: Option<i32>) -> Result<Link<TcpStream>> {
         let (mut link, header, seat) = self.offer(secret).await?;
-        assert_eq!(header.dimension, None);
+        assert_eq!(header.dimension, dimension);
         let entity = header.entity as u64;
         for packet in world::limbo(entity)? {
             link.send(&packet).await?;
@@ -67,6 +71,36 @@ impl World {
         seat.loaded().await?;
         Ok(link)
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_is_suggested_only_until_the_waiting_player_arrives() -> Result {
+    let root = tempfile::tempdir()?;
+    let key = secret()?;
+    let lobby = World::new(true, TABLES).await?;
+    let (mut publish, directory) = DirectoryPublisher::new(Snapshot::new(1, Vec::new())?);
+    let seats = Authority::standalone();
+    let proxy = Proxy::new(
+        offline(),
+        key.clone(),
+        Arc::new(directory),
+        Arc::new(Sessions::default()),
+    )
+    .await?
+    .with_authority(seats.clone());
+    let (edge, address) = listen(proxy, root.path()).await?;
+    let bot = bedrock::Bot::connect(address, bedrock::BotOptions::named("Waiting")).await?;
+    bot.wait_until(|s| s.commands.contains_key("cancel"), WAIT)
+        .await?;
+    assert_eq!(seats.inspect_queues()?.queued, 1);
+    publish.replace(Snapshot::new(2, vec![lobby.backend.clone()])?)?;
+    let _link = timeout(WAIT, lobby.spawn_from(&key, Some(0))).await??;
+    until(|| edge.switches.occupied().len() == 1).await?;
+    bot.wait_until(|s| !s.commands.contains_key("cancel"), WAIT)
+        .await?;
+    until(|| seats.inspect_queues().is_ok_and(|q| q.tickets.is_empty())).await?;
+    bot.disconnect().await?;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
