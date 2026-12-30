@@ -441,14 +441,25 @@ fn keys_and_one_result_survive_random_departures_deaths_and_pickups() {
 
 #[test]
 fn the_last_turn_sends_every_survivors_final_health_within_one_callback() {
-    let mut g = with_options(16, &[("house", "2"), ("keys", "1"), ("quota", "100")]);
+    let mut g = with_options(16, &[("house", "2"), ("keys", "1"), ("quota", "90")]);
     begin_hunt(&mut g);
-    for i in 0..16 {
+    let victim = &state(&g).seats[15];
+    let (player, before) = (victim.id, victim.hp);
+    g.mock().health.insert(player, before);
+    for i in 0..15 {
         turn(&mut g, i, i);
     }
+    // The host sample still has full hearts when the damage lands.
+    g.on_input(InputEvent::Hit(HitInfo {
+        player,
+        attacker: None,
+        damage: 7.,
+    }));
+    assert_eq!(state(&g).seats[15].hp.current, 13.);
     g.mock().take();
     g.tick(state(&g).since + 60);
     assert_eq!(state(&g).phase, Phase::Lights);
+    assert_eq!(state(&g).seats[15].hp, before);
     let effects = g.mock().take();
     assert!(effects.len() <= 64);
     for s in &state(&g).seats {
