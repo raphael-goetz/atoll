@@ -127,7 +127,7 @@ interface handler {
     /// and recipient, up to the displayed price. Guests cannot mint approval.
     record transfer {
         name: string,
-        from: string,
+        %from: string,
         to: string,
         amount: u64,
     }
