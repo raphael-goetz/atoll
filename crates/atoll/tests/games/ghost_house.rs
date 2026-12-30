@@ -132,6 +132,62 @@ fn a_dropped_vault_write_is_retried_until_the_world_confirms_it() {
 }
 
 #[test]
+fn a_vault_behind_a_wall_ticks_but_the_nearest_visible_keyhole_sparkles() {
+    let mut guest = manor();
+    // Five players draw all twelve vaults. Two keyholes are close, but
+    // the wall to the south hides the nearer one from every listener.
+    let mut locks = String::from("0 65 2 N;3 65 0 W");
+    for x in 0..10 {
+        locks.push_str(&format!(";{x} 65 12 N"));
+    }
+    guest.settings.insert("lock".into(), locks);
+    let name = guest.game.clone();
+    let host = host();
+    host.activate(guest, &ghost_guest::bytes().unwrap())
+        .unwrap();
+    let mut game = host.create_match(1, 1, &name).unwrap();
+    let players = roster(&mut game, 5);
+    let catalog = Arc::new(Catalog::default());
+    catalog.apply(&[Effect::SetBlock {
+        pos: [0, 65, 1],
+        state: game_block_state("minecraft:stone").unwrap(),
+    }]);
+    game.set_world(catalog.clone());
+    advance(&mut game, 400, |batch| catalog.apply(batch));
+    for &id in &players {
+        game.set_position(id, [0.5, 64., 0.5]);
+    }
+    let effects = through(&mut game, 420);
+    let mut listeners = BTreeSet::new();
+    let mut viewers = BTreeSet::new();
+    for effect in effects {
+        match effect {
+            Effect::Present(Presentation::Play {
+                viewer: Some(id),
+                name,
+                at,
+                ..
+            }) if name == "minecraft:block.note_block.hat" => {
+                assert_eq!(at, Some([0.5, 65.5, 2.5]));
+                listeners.insert(id);
+            }
+            Effect::Present(Presentation::Dust {
+                viewer: Some(id),
+                color: 0xffdb77,
+                start,
+                ..
+            }) => {
+                assert_eq!(start, [3.5 - 0.55, 65.5, 0.5]);
+                viewers.insert(id);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(listeners.len(), 4);
+    assert_eq!(viewers, listeners);
+}
+
+#[test]
 fn the_last_departure_seals_one_result_before_the_queue_closes() {
     let guest = manor();
     let host = host();

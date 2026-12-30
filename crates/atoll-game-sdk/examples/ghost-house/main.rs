@@ -83,10 +83,9 @@ fn present(
         if now % cadence == i as u64 % cadence {
             screen::line(ctx, s, r);
         }
-        if r.phase == Phase::Night && now % 5 == i as u64 % 5 && spare >= 2 {
-            objectives::hint(ctx, r, i);
-            spare -= 2;
-        }
+    }
+    if r.phase == Phase::Night {
+        objectives::hints(ctx, r, &mut spare);
     }
     if let Some(at) = r.hunter.as_ref().and_then(|h| h.at) {
         players.push(Presence {

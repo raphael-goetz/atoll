@@ -300,32 +300,47 @@ pub(super) fn show_open(r: &mut Round) {
     }
 }
 
-// The nearest closed vault ticks through a wall. Only an exposed keyhole
-// sparkles. Rotate the samples across seats to leave room for active turns.
-pub(super) fn hint(ctx: &Ctx, r: &Round, i: usize) {
-    let s = &r.seats[i];
-    if s.keys == 0 || s.opening.is_some() {
-        return;
-    }
-    let p = eye(s.pos);
-    let Some(v) = r
-        .vaults
-        .iter()
-        .filter(|v| !v.open && v.placed())
-        .min_by(|a, b| distance2(a.at, p).total_cmp(&distance2(b.at, p)))
-    else {
-        return;
-    };
-    let d = distance2(v.at, p);
-    if d <= 64. && ctx.tick() % SECOND == i as u64 % SECOND {
-        let mut tick = Sound::new("minecraft:block.note_block.hat").at(v.at);
-        tick.volume = 0.3;
-        check(ctx, ctx.sound(Some(s.id), tick));
-    }
-    if d <= 16. && v.visible(ctx, p) {
-        let mut dust = Dust::point(v.surface(), 3, 0xffdb77);
-        dust.spread = 0.11;
-        check(ctx, ctx.particles(Some(s.id), dust));
+// Sample each seat every five ticks. Give the listener whose tick is due
+// first use of the remaining rays, so a crowded room cannot starve a seat.
+pub(super) fn hints(ctx: &Ctx, r: &Round, spare: &mut u8) {
+    let first = ctx.tick() % SECOND;
+    let mut nearby = Vec::new();
+    for offset in (0..SECOND).step_by(5) {
+        let i = ((first + offset) % SECOND) as usize;
+        let Some(s) = r.seats.get(i) else { continue };
+        if !s.active() || s.keys == 0 || s.opening.is_some() {
+            continue;
+        }
+        let p = eye(s.pos);
+        nearby.clear();
+        for v in r.vaults.iter().filter(|v| !v.open && v.placed()) {
+            let d = distance2(v.at, p);
+            if d <= 64. {
+                nearby.push((d, v));
+            }
+        }
+        nearby.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        if offset == 0
+            && let Some((_, v)) = nearby.first()
+        {
+            let mut tick = Sound::new("minecraft:block.note_block.hat").at(v.at);
+            tick.volume = 0.3;
+            check(ctx, ctx.sound(Some(s.id), tick));
+        }
+        // The nearest vault ticks through a wall. Keep looking for the
+        // nearest exposed keyhole even when the ticking one is hidden.
+        for &(d, v) in &nearby {
+            if d > 16. || *spare < 2 {
+                break;
+            }
+            *spare -= 2;
+            if v.visible(ctx, p) {
+                let mut dust = Dust::point(v.surface(), 3, 0xffdb77);
+                dust.spread = 0.11;
+                check(ctx, ctx.particles(Some(s.id), dust));
+                break;
+            }
+        }
     }
 }
 
