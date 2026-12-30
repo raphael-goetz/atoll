@@ -56,18 +56,23 @@ pub fn incoming(packet: &[u8]) -> Result<Incoming<'_>, WireError> {
         }
         _ => return Err(WireError::Invalid("expected chat or signed command")),
     };
-    if chat.body.encode_utf16().nth(256).is_some()
-        || chat
-            .body
+    validate(chat.body)?;
+    if chat.offset < 0 {
+        return Err(WireError::Invalid("negative chat acknowledgement"));
+    }
+    Ok(chat)
+}
+
+/// Both editions use the same text limits before entering the chat policy.
+pub(crate) fn validate(body: &str) -> Result<(), WireError> {
+    if body.encode_utf16().nth(256).is_some()
+        || body
             .chars()
             .any(|c| c == '§' || c < ' ' || c == '\u{7f}')
     {
         return Err(WireError::Invalid("invalid chat message"));
     }
-    if chat.offset < 0 {
-        return Err(WireError::Invalid("negative chat acknowledgement"));
-    }
-    Ok(chat)
+    Ok(())
 }
 
 /// Unsigned chat rendered with the engine's raw chat type, which shows only
