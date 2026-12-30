@@ -66672,7 +66672,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "An independent reviewer decided the appeal and closed the case.",
+                "description": "An independent reviewer decided the appeal. The last decision closes the case.",
                 "properties": {
                   "appeal_decided": {
                     "properties": {
@@ -67727,7 +67727,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "An independent reviewer decided the appeal and closed the case.",
+                "description": "An independent reviewer decided the appeal. The last decision closes the case.",
                 "properties": {
                   "appeal_decided": {
                     "properties": {
@@ -68696,7 +68696,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "An independent reviewer decided the appeal and closed the case.",
+                "description": "An independent reviewer decided the appeal. The last decision closes the case.",
                 "properties": {
                   "appeal_decided": {
                     "properties": {
@@ -69746,7 +69746,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "An independent reviewer decided the appeal and closed the case.",
+                "description": "An independent reviewer decided the appeal. The last decision closes the case.",
                 "properties": {
                   "appeal_decided": {
                     "properties": {
@@ -71046,7 +71046,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "An independent reviewer decided the appeal and closed the case.",
+                "description": "An independent reviewer decided the appeal. The last decision closes the case.",
                 "properties": {
                   "appeal_decided": {
                     "properties": {
@@ -92532,7 +92532,7 @@
               },
               {
                 "const": "delivered",
-                "description": "Shown to the player, or fetched by staff.",
+                "description": "Shown to the player or covered by the staff delivery marker.",
                 "type": "string"
               },
               {
@@ -92702,7 +92702,7 @@
                 "type": "integer"
               },
               "staff_delivered": {
-                "description": "Everything up to here was fetched by staff.",
+                "description": "Player messages up to this sequence count as delivered to staff.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -93106,7 +93106,7 @@
                 "type": "integer"
               },
               "staff_delivered": {
-                "description": "Everything up to here was fetched by staff.",
+                "description": "Player messages up to this sequence count as delivered to staff.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -122437,7 +122437,7 @@
     },
     "/v1/operations/moderation.appeal.decide": {
       "post": {
-        "description": "Claim the appeal's case first and supply its revision. Apply requires a staff-confirmed plan. Neither the requester nor the reviewer may have issued the sanction. A reduction or lift reaches every proxy through the sanction journal and closes the case.",
+        "description": "Claim the appeal's case first and supply its revision. Apply requires a staff-confirmed plan. Neither the requester nor the reviewer may have issued the sanction. A reduction or lift reaches every proxy through the sanction journal. The case closes after the last pending appeal is decided.",
         "operationId": "moderation.appeal.decide",
         "parameters": [
           {
@@ -134978,7 +134978,7 @@
     },
     "/v1/operations/support.get": {
       "post": {
-        "description": "Returns the state, its history and the messages in order. Fetching it from a staff session marks the player's messages as delivered to staff. API tokens, agents and the assistant get every message without its text, which needs a staff session. Staff notes are not included.",
+        "description": "Returns the state, its history and a page of messages in order. A staff session marks player messages as delivered through the newest message on the page. API tokens, agents and the assistant get messages without their text, which needs a staff session. Staff notes are not included.",
         "operationId": "support.get",
         "parameters": [
           {
@@ -137691,7 +137691,7 @@
     },
     "/v1/operations/upload.begin": {
       "post": {
-        "description": "Declare the exact size, then send chunks with upload.append and complete with upload.finish. Assets need content.write and a network scope, worlds need maps.write. An upload expires an hour after its last chunk.",
+        "description": "Declare the exact size, then send chunks with upload.append and complete with upload.finish. Assets need content.write and a network scope, worlds need maps.write. By default an upload expires after an hour of inactivity or 24 hours after opening, whichever comes first.",
         "operationId": "upload.begin",
         "parameters": [
           {
