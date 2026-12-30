@@ -27,6 +27,8 @@ interface handler {
     record definition {
         kind: string,
         id: string,
+        /// Select the reader by schema version, independently of revision.
+        schema: u32,
         revision: string,
         digest: string,
         value: string,
