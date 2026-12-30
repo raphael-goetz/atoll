@@ -52,15 +52,19 @@ leave the game and its running rounds alone. To take a newer version, open
 before opening the game. For a game that is already open, **Update for
 players** can save, test and publish the change together. To switch back,
 choose **Template map** instead. Opening an earlier game version also
-restores the map it used.
+restores the map it used. Discarding a draft restores the published choice.
+If someone has edited the game’s copy or started a review on it, the next
+update makes a fresh copy and leaves that work alone.
 
 ### Places for Ghost House
 
-Number each group from 1, for example `ghost_1`, `ghost_2` and `ghost_3`.
-Use separate blocks in the overworld, with X and Z each between −100 and
-100 and Y between 1 and 200. Leave two clear blocks above solid ground
-for every start. Use neutral starts and no teams. The map needs at least
-as many player starts as its maximum player count.
+Number each group from 1 without gaps, for example `ghost_1`, `ghost_2`
+and `ghost_3`. Use separate blocks in the Overworld, with X and Z between
+−29,999,984 and 29,999,984 and Y between −64 and 319. Leave two clear
+blocks above solid ground at every start and every standing marker beside
+a key block. Put each key block one step north, south, east or west of
+its marker, at foot or waist height. Use neutral starts and no teams.
+The map needs at least as many player starts as its maximum player count.
 
 | Name | Kind | Count | Where to put it |
 | --- | --- | --- | --- |
@@ -72,8 +76,9 @@ as many player starts as its maximum player count.
 | `door_N` | Objective of kind `door` | 0–24 | A door that can slam shut. |
 | `sound_outside_N`, `sound_upstairs_N`, `sound_cellar_N` | Marker | 0–8 each | Where noises come from outside, upstairs or in the cellar. |
 
-For a custom lamp, its optional text field `on` names the lit block state.
-The default is `minecraft:redstone_lamp[lit=true]`.
+For a custom lamp, its optional text field `on` names one lit block state
+without spaces, such as `minecraft:sea_lantern`. The default is
+`minecraft:redstone_lamp[lit=true]`.
 
 A match can load up to 8 MiB, 256 region files and 4,096 saved chunks and files. With map
 lighting, the stored overworld must fit in 24 by 24 chunks, including gaps.
