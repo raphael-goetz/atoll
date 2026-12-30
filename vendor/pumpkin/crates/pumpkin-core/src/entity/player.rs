@@ -4923,6 +4923,15 @@ impl Player {
         self.client_loaded.store(loaded, Ordering::Relaxed);
     }
 
+    /// A rebuilt client needs its vitals even if it respawned at full health
+    /// between two health ticks and the last sample still says full health.
+    pub(crate) fn begin_respawn_load(&self) {
+        self.set_client_loaded(false);
+        self.last_sent_health.store(-1, Ordering::Relaxed);
+        self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
+        self.last_sent_xp.store(-1, Ordering::Relaxed);
+    }
+
     /// Spawns a Bedrock player once five chunks are queued ahead of `PlayerSpawn`.
     fn try_bedrock_spawn(&self) {
         let ClientPlatform::Bedrock(bedrock_client) = self.client.as_ref() else {
@@ -6374,12 +6383,7 @@ impl Player {
                     return false;
                 };
                 self.reset_mining();
-                self.set_client_loaded(false);
-                // The client rebuilds its player on respawn, so health, hunger
-                // and experience go out again once the client has loaded.
-                self.last_sent_health.store(-1, Ordering::Relaxed);
-                self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
-                self.last_sent_xp.store(-1, Ordering::Relaxed);
+                self.begin_respawn_load();
                 self.leave_vehicle_and_passengers_for_world_change();
                 if missing_respawn_block {
                     self.try_send_client_packet(&CGameEvent::new(GameEvent::NoRespawnBlockAvailable, 0.0));

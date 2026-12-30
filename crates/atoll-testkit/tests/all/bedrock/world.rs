@@ -462,6 +462,20 @@ async fn bedrock_and_java_return_after_death() -> Result<()> {
             .context("Bedrock death")?;
         pair.java
             .wait_for(
+                |e| matches!(e, BotEvent::Player(PlayerPacket::Respawn { .. })),
+                WAIT,
+            )
+            .await
+            .context("Java respawn packet")?;
+        pair.bed
+            .wait_for(
+                |e| matches!(e, bedrock::Event::Respawn { state: 1, .. }),
+                WAIT,
+            )
+            .await
+            .context("Bedrock ready to spawn")?;
+        pair.java
+            .wait_for(
                 |e| matches!(e,BotEvent::Player(PlayerPacket::Health{health,..}) if *health==20.),
                 WAIT,
             )

@@ -6242,7 +6242,7 @@ impl World {
                 return;
             }
             // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
-            player.set_client_loaded(false);
+            player.begin_respawn_load();
             if !keep_inventory {
                 player.set_experience(0, 0.0, 0);
                 // The death drop pass deliberately left locked slots in place.
