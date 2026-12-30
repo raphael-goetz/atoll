@@ -238,6 +238,7 @@ fn Editor(
     let mut request = use_signal(|| None::<Change>);
     let review = request.read().is_some();
     let change = draft.read().change(&current);
+    let turning_off = draft.read().source == Source::Disabled;
     let can_review = !review && !stale && session.connected() && change.is_some();
     rsx! {
         {fields(&current, draft, review)}
@@ -253,7 +254,12 @@ fn Editor(
             Button { label: "Cancel", disabled: review, on_press: on_close }
         }
         if review {
-            Save { client, request, on_saved: move |_| on_close.call(()) }
+            Save { client, request, on_saved: move |_| {
+                if turning_off {
+                    session.memory.withdraw_pictures();
+                }
+                on_close.call(());
+            } }
         }
     }
 }

@@ -268,6 +268,12 @@ async fn read_page(client: &Client, selection: &Selection) -> Result<Rc<Page>, A
 }
 
 impl Page {
+    fn private(&self) -> bool {
+        self.report
+            .as_ref()
+            .is_some_and(|report| report.atlas.is_some())
+    }
+
     // Drop the private canvas if discovery withdraws access while it is open.
     fn can_show_textures(&self, session: Session) -> bool {
         self.report
@@ -359,9 +365,16 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
         let target = target.clone();
         async move {
             crate::live::wait_until_visible().await;
-            read_page(&(session.client)(), &target)
-                .await
-                .map_err(|e| failure(session, e))
+            crate::map_picture::watch(
+                session,
+                &target.map,
+                &target.revision,
+                false,
+                read_page(&(session.client)(), &target),
+                |page| page.private(),
+            )
+            .await
+            .map_err(|e| failure(session, e))
         }
     });
     let mut refreshing = use_signal(|| false);
@@ -382,10 +395,21 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
             let selection = selection.clone();
             spawn(async move {
                 crate::live::wait_until_visible().await;
-                match data.with_preview(&client, &selection).await {
+                match crate::map_picture::watch(
+                    session,
+                    &selection.map,
+                    &selection.revision,
+                    data.private(),
+                    data.with_preview(&client, &selection),
+                    |page| page.private(),
+                )
+                .await
+                {
                     Ok(updated) => {
                         missed.set(None);
-                        page.set(Some(Ok(updated)));
+                        if updated != data {
+                            page.set(Some(Ok(updated)));
+                        }
                     }
                     Err(err)
                         if matches!(
@@ -405,6 +429,7 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
             });
         }
     });
+    crate::map_picture::use_recheck(move || refresh.call(()));
     crate::actions::use_actions(if matches!(&*page.read(), Some(Ok(_))) {
         vec![
             crate::actions::Action::callback(

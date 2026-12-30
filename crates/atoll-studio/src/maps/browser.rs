@@ -52,6 +52,8 @@ async fn get(url: &str, session: Session, abort: &AbortController) -> Result<Res
     }
     if response.status() == 401 {
         session.expired.call(());
+    } else if response.status() == 403 {
+        session.memory.refused("map tiles");
     }
     Ok(response)
 }

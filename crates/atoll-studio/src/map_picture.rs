@@ -1,16 +1,45 @@
 //! A scoped, revision-pinned map preview. A pending canvas reserves its
 //! space without first displaying artwork for a different scene.
-use atoll_types::ApiError;
-use dioxus::prelude::*;
-
 #[cfg(target_arch = "wasm32")]
-use crate::{instances::read, live, workspace::Session};
+use crate::instances::read;
+use crate::{live, workspace::Session};
+use atoll_types::ApiError;
 #[cfg(target_arch = "wasm32")]
 use atoll_types::ErrorCode;
+use dioxus::prelude::*;
 #[cfg(any(target_arch = "wasm32", test))]
 use serde::Deserialize;
-#[cfg(any(target_arch = "wasm32", test))]
 use serde_json::json;
+
+/// Remember just the authorization of this report. Full tile lists live only
+/// in the viewer. A missing status retires both thumbnail projections.
+pub(crate) async fn watch<T: Clone + 'static>(
+    session: Session,
+    map: &str,
+    revision: &str,
+    private: bool,
+    fetch: impl Future<Output = Result<T, ApiError>>,
+    has_atlas: impl Fn(&T) -> bool,
+) -> Result<T, ApiError> {
+    session
+        .query("tiles.status", json!({"map":map,"revision":revision}))
+        .picture(private, fetch, has_atlas)
+        .await
+}
+
+/// Recheck visible pictures on Studio's existing discovery cycle. No
+/// per-card clock and no concurrent replay of a slow request.
+pub(crate) fn use_recheck(mut check: impl FnMut() + 'static) {
+    let heartbeat = try_consume_context::<Signal<live::Heartbeat>>();
+    let mut previous = use_signal(|| heartbeat.map(|beat| beat.peek().count));
+    use_effect(move || {
+        let count = heartbeat.map(|beat| beat.read().count);
+        if count != *previous.peek() {
+            previous.set(count);
+            check();
+        }
+    });
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Picture {
@@ -50,7 +79,7 @@ impl Picture {
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Previews {
     revision: String,
     isometric: Option<String>,
@@ -60,6 +89,8 @@ struct Previews {
     can_render: bool,
     #[cfg(target_arch = "wasm32")]
     refresh: Option<String>,
+    #[cfg(target_arch = "wasm32")]
+    atlas: Option<String>,
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -135,6 +166,7 @@ struct Thumbnail {
     bounds: Crop,
     preset: &'static str,
     digest: String,
+    private: bool,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -186,7 +218,7 @@ fn thumbnail(session: Session, map: &str, revision: &str, overhead: bool) -> liv
 async fn download(
     map: &str,
     revision: &str,
-    id: &str,
+    private: bool,
     preset: &'static str,
     digest: String,
     session: Session,
@@ -227,7 +259,7 @@ async fn download(
             thumbnail(session, map, revision, overhead).forget();
         }
     }
-    if !response.ok() {
+    if !response.ok() || response.headers().get("etag").ok()?? != format!("\"{digest}\"") {
         return None;
     }
     let blob: Blob = JsFuture::from(response.blob().ok()?)
@@ -246,7 +278,16 @@ async fn download(
         bitmap.close();
         return None;
     }
-    let (canvas, context) = canvas(id)?;
+    // Decode away from the visible canvas. Only a live memory ticket may
+    // paint these pixels, even if access changed while the bitmap decoded.
+    let canvas: web_sys::HtmlCanvasElement = win
+        .document()?
+        .create_element("canvas")
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    let context: web_sys::CanvasRenderingContext2d =
+        canvas.get_context("2d").ok()??.dyn_into().ok()?;
     canvas.set_width(width);
     canvas.set_height(height);
     let drawn = context.draw_image_with_image_bitmap(&bitmap, 0., 0.);
@@ -261,6 +302,7 @@ async fn download(
         bounds,
         preset,
         digest,
+        private,
     })
 }
 
@@ -275,6 +317,16 @@ async fn read_and_paint<T: Clone + 'static>(
     paint(&image, id)
 }
 
+#[derive(Clone, PartialEq)]
+struct Shown {
+    preset: &'static str,
+    ground: String,
+    #[cfg(target_arch = "wasm32")]
+    digest: String,
+    #[cfg(target_arch = "wasm32")]
+    private: bool,
+}
+
 #[cfg(target_arch = "wasm32")]
 async fn load(
     map: &str,
@@ -282,97 +334,82 @@ async fn load(
     id: &str,
     overhead: bool,
     session: Session,
-    mut shown: Signal<Option<(&'static str, String)>>,
-) -> Result<(&'static str, String, Picture), Picture> {
+    mut shown: Signal<Option<Shown>>,
+) -> Result<Picture, Picture> {
+    live::wait_until_visible().await;
     let input = json!({"map":map,"revision":revision});
-    let query = thumbnail(session, map, revision, overhead);
-    let mut delay = 4_000;
-    loop {
-        live::wait_until_visible().await;
-        match read::<Previews>(&(session.client)(), "tiles.status", &input).await {
-            Ok(status)
-                if status.refresh.as_deref() == Some("working") && shown.peek().is_some() => {}
-            Ok(status) => {
-                let refreshing = status.refresh.as_deref() == Some("working");
-                let mut available = false;
-                for preset in status
-                    .presets(revision)
-                    .filter(|p| !overhead || *p == "overhead")
-                {
-                    available = true;
-                    let digest = if preset == "overhead" {
-                        &status.thumbnail
-                    } else {
-                        &status.isometric
-                    };
-                    let Some(digest) = digest else {
-                        continue;
-                    };
-                    if let Some(view) = read_and_paint(
-                        &query,
-                        id,
-                        async {
-                            if let Some(saved) = query.last::<Thumbnail>().value
-                                && saved.preset == preset
-                                && &saved.digest == digest
-                            {
-                                return Ok(saved);
-                            }
-                            download(map, revision, id, preset, digest.clone(), session)
-                                .await
-                                .ok_or_else(|| {
-                                    ApiError::new(
-                                        ErrorCode::Unavailable,
-                                        "Could not load the map picture.",
-                                    )
-                                })
-                        },
-                        Thumbnail::paint,
-                    )
-                    .await
-                    {
-                        if refreshing {
-                            shown.set(Some(view));
-                            break;
-                        }
-                        return Ok((
-                            view.0,
-                            view.1,
-                            Picture::refresh(status.refresh.as_deref(), status.can_render),
-                        ));
-                    }
-                }
-                if !available {
-                    query.forget();
-                }
-                if !refreshing {
-                    return Err(if available {
-                        Picture::Unavailable
-                    } else {
-                        Picture::Manual(status.can_render)
-                    });
-                }
-            }
-            Err(error) if error.code == ErrorCode::Unauthorized => {
-                session.expired.call(());
-                return Err(Picture::Unavailable);
-            }
-            Err(error) if error.code == ErrorCode::NotFound => {
-                query.forget();
-                shown.set(None);
-                let state = Picture::missing(&error);
-                if state != Picture::Working {
-                    return Err(state);
-                }
-            }
-            Err(error) if error.code == ErrorCode::Forbidden => {
-                session.memory.refused("tiles.status");
-                return Err(Picture::Unavailable);
-            }
-            Err(_) => return Err(Picture::Unavailable),
+    let private = shown.peek().as_ref().is_some_and(|p| p.private);
+    let status = watch(
+        session,
+        map,
+        revision,
+        private,
+        read::<Previews>(&(session.client)(), "tiles.status", &input),
+        |status| status.atlas.is_some(),
+    )
+    .await
+    .map_err(|error| {
+        if error.code == ErrorCode::NotFound {
+            Picture::missing(&error)
+        } else {
+            Picture::Unavailable
         }
-        live::wait(delay).await;
-        delay = (delay * 2).min(60_000);
+    })?;
+    let private = status.atlas.is_some();
+    let state = Picture::refresh(status.refresh.as_deref(), status.can_render);
+    let query = thumbnail(session, map, revision, overhead);
+    let mut available = false;
+    for preset in status
+        .presets(revision)
+        .filter(|p| !overhead || *p == "overhead")
+    {
+        let digest = if preset == "overhead" {
+            &status.thumbnail
+        } else {
+            &status.isometric
+        };
+        let Some(digest) = digest else { continue };
+        available = true;
+        if shown.peek().as_ref().is_some_and(|view| {
+            view.preset == preset && view.digest == *digest && view.private == private
+        }) {
+            return Ok(state);
+        }
+        if let Some((preset, ground)) = read_and_paint(
+            &query,
+            id,
+            async {
+                if let Some(saved) = query.last::<Thumbnail>().value
+                    && saved.preset == preset
+                    && &saved.digest == digest
+                    && saved.private == private
+                {
+                    return Ok(saved);
+                }
+                download(map, revision, private, preset, digest.clone(), session)
+                    .await
+                    .ok_or_else(|| {
+                        ApiError::new(ErrorCode::Unavailable, "Could not load the map picture.")
+                    })
+            },
+            Thumbnail::paint,
+        )
+        .await
+        {
+            shown.set(Some(Shown {
+                preset,
+                ground,
+                digest: digest.clone(),
+                private,
+            }));
+            return Ok(state);
+        }
+    }
+    if available {
+        Err(Picture::Unavailable)
+    } else {
+        query.forget();
+        Err(Picture::Manual(status.can_render))
     }
 }
 
@@ -420,9 +457,9 @@ pub(crate) fn MapPicture(
     // A changed revision or projection must cancel a pending download
     // and mount a fresh canvas. Ordinary refreshes retain the same one.
     rsx! {
-        for version in [generation] {
-            Canvas { key:"{map}/{revision}/{overhead}/{version}", map:map.clone(), revision:revision.clone(),
-                overhead, state, explain, fallback:fallback.clone() }
+        for revision in [revision] {
+            Canvas { key:"{map}/{revision}/{overhead}", map:map.clone(), revision:revision.clone(),
+                overhead, generation, state, explain, fallback:fallback.clone() }
         }
     }
 }
@@ -433,46 +470,88 @@ fn Canvas(
     revision: String,
     overhead: bool,
     explain: bool,
+    generation: u64,
     state: Option<Signal<Picture>>,
     fallback: Option<Element>,
 ) -> Element {
-    let loaded = use_signal(|| None::<(&'static str, String)>);
+    let loaded = use_signal(|| None::<Shown>);
     let missing = use_signal(|| false);
     let preview = loaded.read();
     let top = preview
         .as_ref()
-        .map_or(overhead, |(preset, _)| *preset == "overhead");
+        .map_or(overhead, |view| view.preset == "overhead");
     let id = format!("map-thumb-{map}-{}", dioxus::core::current_scope_id().0);
     #[cfg(target_arch = "wasm32")]
     let session = use_context::<Session>();
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = (revision, state);
+    let _ = (revision, state, generation);
+    #[cfg(target_arch = "wasm32")]
+    let mut mounted = use_signal(|| false);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut busy = use_signal(|| false);
+        let check = use_callback({
+            let (map, revision, id) = (map.clone(), revision.clone(), id.clone());
+            move |()| {
+                if !*mounted.peek() || *busy.peek() {
+                    return;
+                }
+                busy.set(true);
+                let (map, revision, id) = (map.clone(), revision.clone(), id.clone());
+                let (mut loaded, mut missing) = (loaded, missing);
+                spawn(async move {
+                    let result = load(&map, &revision, &id, overhead, session, loaded).await;
+                    busy.set(false);
+                    if let Err(error) = result {
+                        if error == Picture::Unavailable
+                            && thumbnail(session, &map, &revision, overhead)
+                                .last::<Thumbnail>()
+                                .value
+                                .is_some()
+                        {
+                            return;
+                        }
+                        if let Some((canvas, _)) = canvas(&id) {
+                            canvas.set_width(0);
+                        }
+                        loaded.set(None);
+                    }
+                    let (Ok(picture) | Err(picture)) = result;
+                    missing.set(matches!(
+                        picture,
+                        Picture::Large(_) | Picture::Failed(_) | Picture::Manual(_)
+                    ));
+                    if let Some(mut state) = state {
+                        state.set(picture);
+                    }
+                });
+            }
+        });
+        use_recheck(move || check.call(()));
+        use_effect(use_reactive((&generation,), move |_| {
+            if mounted() {
+                check.call(());
+            }
+        }));
+    }
     rsx! {
         canvas { id:id.clone(),class:"ui-pixelated map-picture",role:"img",
             aria_label:if top {"Overhead preview"} else {"Isometric preview"},
             hidden:preview.is_none(), display:if preview.is_none() {"none"} else {"block"},
-            background_color:preview.as_ref().filter(|_|top).map(|(_,ground)|ground.clone()),
+            background_color:preview.as_ref().filter(|_|top).map(|view|view.ground.clone()),
             onmounted:move |_| {
                 #[cfg(target_arch="wasm32")]
                 {
-                    let mut loaded=loaded;
-                    let mut missing=missing;
-                    let (map,revision,id)=(map.clone(),revision.clone(),id.clone());
-                    let query=thumbnail(session,&map,&revision,overhead);
-                    if let Some(saved)=query.last::<Thumbnail>().value {
-                        loaded.set(saved.paint(&id));
+                    // Palette pixels may be shown immediately. Always recheck
+                    // access before repainting a remembered private picture.
+                    if let Some(saved)=thumbnail(session,&map,&revision,overhead).last::<Thumbnail>().value
+                        && !saved.private
+                        && let Some((preset,ground))=saved.paint(&id)
+                    {
+                        let mut loaded=loaded;
+                        loaded.set(Some(Shown{preset,ground,digest:saved.digest,private:false}));
                     }
-                    spawn(async move {
-                        let outcome=load(&map,&revision,&id,overhead,session,loaded).await;
-                        if outcome==Err(Picture::Unavailable) && query.last::<Thumbnail>().value.is_some() {
-                            return;
-                        }
-                        if let Some(mut state)=state {
-                            state.set(outcome.as_ref().map_or_else(|e|*e, |p| p.2));
-                        }
-                        missing.set(matches!(outcome, Err(Picture::Large(_) | Picture::Failed(_) | Picture::Manual(_))));
-                        loaded.set(outcome.ok().map(|(preset, ground, _)| (preset, ground)));
-                    });
+                    mounted.set(true);
                 }
             }
         }

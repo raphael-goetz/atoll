@@ -25,9 +25,22 @@ pub(crate) fn PickBlock(
         if let Some(revision) = revision {
             selection.revision = revision;
         }
-        let page = read_page(&client, &selection).await?;
+        let page = crate::map_picture::watch(
+            session,
+            &selection.map,
+            &selection.revision,
+            false,
+            read_page(&client, &selection),
+            |page| page.private(),
+        )
+        .await?;
         Ok::<_, ApiError>((selection, page))
     }));
+    crate::map_picture::use_recheck(move || {
+        if page.finished() {
+            page.restart();
+        }
+    });
     if !allowed(session, "map.metadata") || !allowed(session, "tiles.status") {
         return rsx! { p { "You need access to maps to choose a block." } };
     }

@@ -298,19 +298,12 @@ fn Card(
     let session = use_context::<Session>();
     let mut picture = use_signal(|| Picture::Working);
     let mut generation = use_signal(|| 0u64);
-    let mut previous = use_signal(|| reload);
-    use_effect(use_reactive((&reload,), move |(now,)| {
-        if now != *previous.peek() && *picture.peek() != Picture::Ready {
-            generation += 1;
-        }
-        previous.set(now);
-    }));
     let can_make = picture().can_make() && allowed(session, "map.render");
     rsx! {
         ThingCard { title:item.name.clone(), top_level:true,
             href:selection.route(session.network, None).to_string(),
             picture:rsx! {
-                Thumbnail { generation:generation(), isometric, map:item.id.clone(),
+                Thumbnail { generation:generation().wrapping_add(reload), isometric, map:item.id.clone(),
                     revision:selection.revision.clone(), state:picture }
             },
             state:rsx! {
