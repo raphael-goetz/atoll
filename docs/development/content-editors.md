@@ -14,9 +14,11 @@ stands behind the technical details of a kind with an editor.
 
 To add an editor:
 
-1. Write `kinds/<kind>.rs` with a `Kind` and add it to `KINDS` in `kinds.rs`.
-   Take the kind out of `WAITING` there. `kinds/hologram.rs` is the shortest
-   example.
+1. Write `kinds/<kind>.rs` with a `Kind`. Declare the module in
+   [kinds.rs](../../crates/atoll-studio/src/kraken/editor/kinds.rs) and add
+   its `Kind` to `KINDS`. Remove it from `WAITING` if listed there.
+   [item.rs](../../crates/atoll-studio/src/kraken/editor/kinds/item.rs)
+   shows how to reuse the form beside a preview.
 2. `page` draws the preview (`aside.ce-preview-column`) and the controls inside
    `Fields`, which locks them for people without the right to change them. The
    page around it saves, keeps, undoes, merges and shows technical details.
