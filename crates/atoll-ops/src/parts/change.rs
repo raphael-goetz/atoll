@@ -1,5 +1,7 @@
 //! Preview and apply share one decision. Only the generation, upload handle,
 //! content references and live grants need checking in the exclusive writer.
+mod folders;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_kraken::{
@@ -42,6 +44,9 @@ struct UpdateInput {
     id: String,
     /// Completed part folder upload or handle from part.fetch.
     upload: FileUploadId,
+    /// Optional uploads for installed consumers that need new folders in this switch.
+    #[serde(default)]
+    together: Vec<FileUploadId>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -213,6 +218,7 @@ struct Changes {
     denied: Vec<String>,
     affected: Vec<String>,
     blocked: Vec<String>,
+    coordinated: Vec<String>,
 }
 
 struct DisabledUpdate {
@@ -226,16 +232,78 @@ struct Proposal {
     next: InstalledSet,
     id: String,
     before: Option<InstalledPart>,
-    upload: Option<(FileUploadId, u64)>,
-    pins: BTreeMap<String, BlobId>,
+    uploads: folders::Handles,
+    pins: folders::Pins,
+    members: BTreeSet<String>,
     _hold: Option<BlobHold>,
     content: Option<PartContent>,
-    disabled_update: Option<DisabledUpdate>,
+    disabled_updates: Vec<DisabledUpdate>,
     changes: Changes,
     grant: bool,
     removed_types: Vec<String>,
     releases: Option<BlobId>,
     can_read: bool,
+}
+
+fn origin(display: &InstalledPart) -> String {
+    match &display.git {
+        Some((url, commit)) => format!("Verified Git repository {url} at {commit}"),
+        None if display.release == BlobId::digest(&[]) => {
+            "Uploaded folder awaiting checks".to_owned()
+        }
+        None => format!("Verified folder with lock digest {}", display.release),
+    }
+}
+
+fn dependencies(display: &InstalledPart, next: &InstalledSet) -> Vec<String> {
+    display
+        .requires
+        .iter()
+        .map(|name| match next.parts.get(name) {
+            Some(part) if display.enabled && part.enabled => {
+                format!("{name} {} ({})", part.version, part.release)
+            }
+            Some(part) => format!(
+                "{name} (installed version {}, {})",
+                part.version, part.release
+            ),
+            None => format!("{name} (missing)"),
+        })
+        .collect()
+}
+
+fn companion(
+    name: &str,
+    old: &InstalledPart,
+    part: &InstalledPart,
+    next: &InstalledSet,
+    uploaded: bool,
+) -> String {
+    let mut line = if uploaded {
+        format!("Update {name} from {} to {}", old.version, part.version)
+    } else {
+        format!(
+            "Update the lock of {name} {} using its installed files",
+            part.version
+        )
+    };
+    if !part.enabled {
+        line.push_str(" (stays off)");
+    }
+    line.push_str(&format!(". {}.", origin(part)));
+    if part.git.is_some() && part.release != BlobId::digest(&[]) {
+        line.push_str(&format!(" Lock {}.", part.release));
+    }
+    if !part.requires.is_empty() {
+        line.push_str(&format!(" Needs {}.", dependencies(part, next).join(", ")));
+    }
+    if !part.grants.is_empty() {
+        line.push_str(&format!(
+            " Requests {}.",
+            part.grants.iter().cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    line
 }
 
 fn replace(part: &mut InstalledPart, input: &ReplaceInput) -> Result<(), ApiError> {
@@ -275,30 +343,11 @@ impl Proposal {
     ) -> Result<Self, ApiError> {
         let network = network(ctx)?;
         let store = &ctx.service::<WriteServices>()?.store;
-        let (expected, mut next) = load(tx, network)?;
-        let mut upload = None;
-        let mut incoming = None;
-        let mut pins = BTreeMap::new();
-        let mut source = None;
-        let id = if let Some(handle) = action.upload() {
-            let (version, bytes, git) = uploads::parts::folder(ctx, tx, handle)?;
-            let files = atoll_part::decode_folder(&bytes).map_err(|e| invalid(e.to_string()))?;
-            let manifest = header(files.get("part.toml").ok_or_else(damaged)?)?;
-            if action.target().is_some_and(|id| manifest.id != id) {
-                return Err(invalid(format!(
-                    "This folder belongs to {}. Choose the installed part's folder",
-                    manifest.id
-                )));
-            }
-            upload = Some((handle, version));
-            source = git.map(|g| (g.url, g.commit));
-            let id = manifest.id.clone();
-            incoming = Some((manifest, files));
-            id
-        } else {
-            action.target().ok_or_else(missing)?.to_owned()
-        };
-        let before = next.parts.get(&id).cloned();
+        let (expected, previous) = load(tx, network)?;
+        let mut next = previous.clone();
+        let mut folders = folders::Folders::default();
+        let id = folders.stage(ctx, tx, &mut next, &action)?;
+        let before = previous.parts.get(&id).cloned();
         if action.target().is_some() && before.is_none() {
             return Err(missing());
         }
@@ -307,43 +356,7 @@ impl Proposal {
         }
         let mut changes = Changes::default();
         let grant = !matches!(action, Action::Remove(_) | Action::Disable(_));
-        if let Some((manifest, files)) = &incoming {
-            let mut exports = BTreeMap::new();
-            for (_, item) in &manifest.provide {
-                let file = files
-                    .get(&item.file)
-                    .ok_or_else(|| invalid(format!("Add the missing file {}", item.file)))?;
-                let fingerprint = digest(&(item, BlobId::digest(file)))?;
-                exports.insert(
-                    item.id.clone(),
-                    (view::kind(&item.kind).into(), fingerprint),
-                );
-            }
-            pins = files
-                .iter()
-                .filter(|(name, _)| name.as_str() != "part.lock")
-                .map(|(name, bytes)| (name.clone(), BlobId::digest(bytes)))
-                .collect();
-            let part = InstalledPart {
-                version: manifest.version.to_string(),
-                enabled: before.as_ref().is_none_or(|p| p.enabled),
-                release: BlobId::digest(&[]),
-                git: source,
-                issuer: String::new(),
-                grants: manifest.rights.clone(),
-                exports,
-                requires: manifest
-                    .require
-                    .iter()
-                    .map(|(_, dep)| dep.id.clone())
-                    .collect(),
-                choices: before
-                    .as_ref()
-                    .map(|p| p.choices.clone())
-                    .unwrap_or_default(),
-            };
-            next.parts.insert(id.clone(), part);
-        } else {
+        if folders.files.is_empty() {
             let part = next.parts.get_mut(&id).ok_or_else(missing)?;
             match &action {
                 Action::Enable(_) | Action::Disable(_) => {
@@ -369,10 +382,7 @@ impl Proposal {
             .checked_add(1)
             .ok_or(atoll_store::Error::Exhausted)?;
 
-        let mut hold = None;
         let mut providers = None;
-        let files = incoming.map(|(_, files)| files);
-        let stage = files.clone();
         if !grant || matches!(action, Action::Update(_)) {
             for (name, part) in &next.parts {
                 if !part.requires.contains(&id) {
@@ -391,58 +401,43 @@ impl Proposal {
             }
         }
         if changes.blocked.is_empty() {
-            let result = active::check(
-                store,
-                tx,
-                network,
-                &next,
-                files.map(|f| (id.as_str(), f)),
-                Some(ctx.deadline),
-            );
-            match result {
-                Ok(checked) => {
-                    if upload.is_some() {
-                        let found = checked
-                            .iter()
-                            .find(|p| p.lock.id == id)
-                            .ok_or_else(damaged)?;
-                        let part = next.parts.get_mut(&id).ok_or_else(missing)?;
-                        part.release = digest(&found.lock)?;
-                        part.requires = found
-                            .lock
-                            .dependencies
-                            .values()
-                            .map(|pin| pin.provider.clone())
-                            .collect();
-                        if before
-                            .as_ref()
-                            .is_some_and(|p| p.version == part.version && p.release != part.release)
-                        {
-                            changes
-                                .blocked
-                                .push("Give the changed folder a new version".into());
-                        }
-                    }
-                    providers = Some(checked);
-                }
+            match folders.resolve(ctx, tx, network, &previous, &mut next) {
+                Ok(checked) => providers = Some(checked),
                 Err(error) if error.code == ErrorCode::InvalidInput => {
                     changes.blocked.push(error.message)
                 }
                 Err(error) => return Err(error),
             }
         }
-        let after = next.parts.get(&id);
-        let display = after.or(before.as_ref()).ok_or_else(missing)?;
-        if grant {
-            changes.rights.clone_from(&display.grants);
-            for right in &display.grants {
-                if !active::permitted(ctx, display, right, None) {
-                    changes.denied.push(right.clone());
-                    changes.blocked.push(format!("You cannot grant {right}"));
+        let mut members = BTreeSet::from([id.clone()]);
+        members.extend(folders.pins.keys().cloned());
+        let mut removed_types = Vec::new();
+        for name in &members {
+            let old = previous.parts.get(name);
+            let new = next.parts.get(name);
+            let display = new.or(old).ok_or_else(missing)?;
+            if grant {
+                changes.rights.extend(display.grants.iter().cloned());
+                for right in &display.grants {
+                    if !active::permitted(ctx, display, right, None) {
+                        changes.denied.push(right.clone());
+                        changes
+                            .blocked
+                            .push(format!("You cannot grant {right} to {name}"));
+                    }
                 }
             }
+            removed_types.extend(changes.compare(old, new));
+            if name != &id {
+                changes.coordinated.push(companion(
+                    name,
+                    old.ok_or_else(missing)?,
+                    display,
+                    &next,
+                    folders.handles.contains_key(name),
+                ));
+            }
         }
-        let removed_types = changes.compare(before.as_ref(), after);
         let can_read = action.checks_entries() && ctx.principal.allows("content.read");
         let mut releases = None;
         if !removed_types.is_empty() {
@@ -457,62 +452,59 @@ impl Proposal {
             }
             changes.affected.extend(affected);
         }
-        if publish && let Some(files) = stage.as_ref().filter(|_| changes.blocked.is_empty()) {
-            let blobs = store.blobs();
-            hold = Some(
-                blobs
-                    .hold(pins.values().copied())
-                    .map_err(atoll_store::Error::from)?,
-            );
-            for (name, pin) in &pins {
-                ctx.check_deadline()?;
-                let bytes = files.get(name).ok_or_else(damaged)?;
-                let saved = blobs.put(bytes).map_err(|_| {
-                    ApiError::new(
-                        ErrorCode::Unavailable,
-                        "Could not save the checked files. Check free disk space and the blob store",
-                    )
-                })?;
-                if saved != *pin {
-                    return Err(damaged());
-                }
-            }
-        }
-        // Updating a disabled folder must not bypass migration checks just
-        // because the resolver omits it from the enabled set.
-        let disabled_update = if upload.is_some() && !display.enabled && changes.blocked.is_empty()
-        {
-            let incoming = providers
-                .as_ref()
-                .and_then(|parts| parts.iter().find(|p| p.lock.id == id))
-                .ok_or_else(damaged)?;
-            let files = stage.as_ref().ok_or_else(damaged)?;
-            let read = |_: &str, path: &str| files.get(path).cloned().ok_or_else(damaged);
-            let folder = [(&incoming.manifest, &incoming.lock)];
-            atoll_pack::parts::PartAssets::planned(folder, read)?;
-            Some(DisabledUpdate {
-                types: atoll_kraken::parts::PartTypes::prepare([(
-                    &incoming.manifest,
-                    &incoming.documents,
-                )])?,
-                texts: atoll_kraken::part_texts::PartTexts::prepare(network, &id, folder, read)?,
-            })
+        let hold = if publish && !folders.files.is_empty() && changes.blocked.is_empty() {
+            Some(folders.publish(ctx)?)
         } else {
             None
         };
+        // Disabled updates must go through the same migration checks even
+        // though their exports will not appear in the enabled set.
+        let mut disabled_updates = Vec::new();
+        if changes.blocked.is_empty() {
+            for (name, files) in &folders.files {
+                if next.parts[name].enabled {
+                    continue;
+                }
+                let incoming = providers
+                    .as_ref()
+                    .and_then(|parts| parts.iter().find(|p| p.lock.id == *name))
+                    .ok_or_else(damaged)?;
+                let read = |_: &str, path: &str| files.get(path).cloned().ok_or_else(damaged);
+                let folder = [(&incoming.manifest, &incoming.lock)];
+                atoll_pack::parts::PartAssets::planned(folder, read)?;
+                disabled_updates.push(DisabledUpdate {
+                    types: atoll_kraken::parts::PartTypes::prepare([(
+                        &incoming.manifest,
+                        &incoming.documents,
+                    )])?,
+                    texts: atoll_kraken::part_texts::PartTexts::prepare(
+                        network, name, folder, read,
+                    )?,
+                });
+            }
+        }
         let content = if changes.blocked.is_empty() {
             // A plan reads the checked upload directly. The applying call has
             // already pinned these bytes in the blob store.
-            let pending = stage
+            let pending = folders
+                .files
+                .into_values()
                 .filter(|_| !publish)
-                .into_iter()
                 .flat_map(|files| files.into_values())
                 .map(|bytes| (BlobId::digest(&bytes), bytes))
                 .collect();
             let active = active::assemble(store, &next, providers.ok_or_else(damaged)?, pending)?;
-            Some(PartContent::prepare(
+            // Lock-only changes keep their drafts intact.
+            let origins = std::iter::once(id.as_str()).chain(
+                folders
+                    .handles
+                    .keys()
+                    .filter(|name| *name != &id)
+                    .map(String::as_str),
+            );
+            Some(PartContent::prepare_many(
                 network,
-                &id,
+                origins,
                 publish.then(|| store.blobs()),
                 &active,
             )?)
@@ -525,11 +517,12 @@ impl Proposal {
             next,
             id,
             before,
-            upload,
-            pins,
+            uploads: folders.handles,
+            pins: folders.pins,
+            members,
             _hold: hold,
             content,
-            disabled_update,
+            disabled_updates,
             changes,
             grant,
             removed_types,
@@ -545,10 +538,10 @@ impl Proposal {
         {
             return Err(changed());
         }
-        if let Some((upload, version)) = self.upload
-            && uploads::observe(tx, &ctx.principal, upload)? != version
-        {
-            return Err(changed());
+        for &(upload, revision) in self.uploads.values() {
+            if uploads::observe(tx, &ctx.principal, upload)? != revision {
+                return Err(changed());
+            }
         }
         let after = self.next.parts.get(&self.id);
         let display = after.or(self.before.as_ref()).ok_or_else(missing)?;
@@ -557,7 +550,7 @@ impl Proposal {
         if let Some(heads) = self.releases {
             dependents::check(tx, &cms, heads)?;
         }
-        let turning_off = after.is_some_and(|p| !p.enabled && self.upload.is_none());
+        let turning_off = after.is_some_and(|p| !p.enabled && self.uploads.is_empty());
         if !self.removed_types.is_empty() {
             changes.open_drafts(
                 tx,
@@ -574,43 +567,44 @@ impl Proposal {
             content
                 .types
                 .check_install(tx, self.network, self.can_read)?;
-            content
-                .texts
-                .check_install(tx, &cms, content.files_changed(tx)?)?;
         }
-        if let Some(disabled) = &self.disabled_update {
+        for disabled in &self.disabled_updates {
             disabled
                 .types
                 .check_install(tx, self.network, self.can_read)?;
             disabled.texts.check_install(tx, &cms, false)?;
         }
-        let mut text_review = None;
-        if let Some(content) = &self.content
-            && let Some(row) = content.texts.superseded(tx, content.files_changed(tx)?)?
-        {
-            let draft = row.value;
-            text_review = Some((draft.id, row.version));
-            if draft.candidate.is_some() || !draft.reviews.is_empty() {
-                if self.can_read {
-                    let mut notice = format!(
-                        "Replacing content draft {} by {} closes its review",
-                        draft.id, draft.author
-                    );
-                    let reviewers = draft
-                        .reviews
-                        .iter()
-                        .map(|r| r.reviewer.to_string())
-                        .collect::<BTreeSet<_>>();
-                    if !reviewers.is_empty() {
-                        notice.push_str(" by ");
-                        notice.push_str(&reviewers.into_iter().collect::<Vec<_>>().join(", "));
+        let mut text_review = BTreeMap::new();
+        if let Some(content) = &self.content {
+            for (origin, texts) in &content.texts {
+                let files_changed = content.files_changed(tx, origin)?;
+                texts.check_install(tx, &cms, files_changed)?;
+                let Some(row) = texts.superseded(tx, files_changed)? else {
+                    continue;
+                };
+                let draft = row.value;
+                text_review.insert(origin, (draft.id, row.version));
+                if draft.candidate.is_some() || !draft.reviews.is_empty() {
+                    if self.can_read {
+                        let mut notice = format!(
+                            "Replacing content draft {} by {} for {origin} closes its review",
+                            draft.id, draft.author
+                        );
+                        let reviewers = draft
+                            .reviews
+                            .iter()
+                            .map(|r| r.reviewer.to_string())
+                            .collect::<BTreeSet<_>>();
+                        if !reviewers.is_empty() {
+                            notice.push_str(" by ");
+                            notice.push_str(&reviewers.into_iter().collect::<Vec<_>>().join(", "));
+                        }
+                        changes.affected.insert(0, notice);
+                    } else {
+                        changes.blocked.push(
+                            "Ask someone who can read content to confirm replacing the content review".into(),
+                        );
                     }
-                    changes.affected.insert(0, notice);
-                } else {
-                    changes.blocked.push(
-                        "Ask someone who can read content to confirm replacing the content review"
-                            .into(),
-                    );
                 }
             }
         }
@@ -619,37 +613,15 @@ impl Proposal {
         fields["network"] = json!(self.network);
         // Only a resolved folder has a verified lock. A blocked plan can
         // still explain a missing dependency without inventing a digest.
-        fields["origin"] = json!(match &display.git {
-            Some((url, commit)) => format!("Verified Git repository {url} at {commit}"),
-            None if display.release == BlobId::digest(&[]) =>
-                "Uploaded folder awaiting checks".to_owned(),
-            None => format!("Verified folder with lock digest {}", display.release),
-        });
-        fields["dependencies"] = json!(
-            display
-                .requires
-                .iter()
-                .map(|name| {
-                    match self.next.parts.get(name) {
-                        Some(part) if display.enabled && part.enabled => {
-                            format!("{name} {} ({})", part.version, part.release)
-                        }
-                        Some(part) => format!(
-                            "{name} (installed version {}, {})",
-                            part.version, part.release
-                        ),
-                        None => format!("{name} (missing)"),
-                    }
-                })
-                .collect::<Vec<_>>()
-        );
+        fields["origin"] = json!(origin(display));
+        fields["dependencies"] = json!(dependencies(display, &self.next));
         fields["previous_version"] = json!(self.before.as_ref().map(|p| &p.version));
         fields["generation"] = json!(current.generation);
         if !self.grant {
             fields["data"] = json!("Keep entries and saved progress");
         }
         if self.grant
-            && display.grants.contains("players.read")
+            && changes.rights.contains("players.read")
             && ctx.principal.kind() != crate::PrincipalKind::Staff
         {
             fields["staff_confirmation"] = json!(
@@ -658,12 +630,13 @@ impl Proposal {
         }
         Ok(Preview {
             observed: json!({
-                "revision":version,"upload":self.upload,"release":display.release,
+                "revision":version,"uploads":self.uploads,"release":display.release,
+                "coordinated":changes.coordinated,
                 "source":display.git,"publications":self.releases,"text_review":text_review
             }),
             impact: Impact {
                 changes: fields,
-                resources: vec![self.id.clone()],
+                resources: self.members.iter().cloned().collect(),
                 warnings: changes.blocked,
                 ..Default::default()
             },
@@ -680,24 +653,28 @@ impl Proposal {
         }
         let mut next = self.next.clone();
         if self.grant {
-            let part = next.parts.get_mut(&self.id).ok_or_else(missing)?;
             let reviewer = &ctx.service::<VerifiedReview>()?.reviewer;
-            if self.upload.is_some() {
-                part.issuer.clone_from(reviewer);
+            for name in &self.members {
+                let part = next.parts.get_mut(name).ok_or_else(missing)?;
+                if self.uploads.contains_key(name) {
+                    part.issuer.clone_from(reviewer);
+                }
+                active::approve(ctx, tx, self.network, part, reviewer)?;
             }
-            active::approve(ctx, tx, self.network, part, reviewer)?;
         }
         let part = next.parts.get(&self.id);
-        if let Some((upload, _)) = self.upload {
-            let release = part.ok_or_else(missing)?.release;
+        for (name, pins) in &self.pins {
+            let release = next.parts.get(name).ok_or_else(missing)?.release;
             let key = (self.network, release);
             match tx.get(FILES, &key)? {
-                Some(row) if row.value != self.pins => return Err(damaged()),
+                Some(row) if row.value != *pins => return Err(damaged()),
                 Some(_) => (),
                 None => {
-                    tx.put(FILES, &key, &self.pins, Some(0))?;
+                    tx.put(FILES, &key, pins, Some(0))?;
                 }
             }
+        }
+        for &(upload, _) in self.uploads.values() {
             uploads::consume(tx, &ctx.principal, upload)?;
         }
         let reviewer = ctx
@@ -711,15 +688,36 @@ impl Proposal {
         who.approvals.insert(reviewer);
         let cms = Kraken::new(ctx.service::<WriteServices>()?.store.clone(), self.network);
         let content = self.content.as_ref().ok_or_else(changed)?;
-        let draft = match content.install(tx, &cms, who)? {
-            Some(draft) => Some(draft),
-            None if self.can_read => content.texts.open_import(tx)?,
-            None => None,
-        };
-        let draft_id = draft.map(|draft| draft.id.to_string());
-        let provides_types =
-            part.is_some_and(|p| p.enabled && p.exports.values().any(|(kind, _)| kind == "type"));
+        let mut drafts = content.install_many(tx, &cms, who)?;
+        if self.can_read {
+            for (origin, texts) in &content.texts {
+                if !drafts.contains_key(origin)
+                    && let Some(draft) = texts.open_import(tx)?
+                {
+                    drafts.insert(origin.clone(), draft);
+                }
+            }
+        }
+        let draft_id = drafts
+            .get(&self.id)
+            .or_else(|| drafts.values().next())
+            .map(|draft| draft.id.to_string());
+        let provides_types = self.members.iter().any(|id| {
+            next.parts
+                .get(id)
+                .is_some_and(|p| p.enabled && p.exports.values().any(|(kind, _)| kind == "type"))
+        });
         let publication = match &draft_id {
+            _ if !drafts.is_empty() && self.uploads.len() > 1 => {
+                let imports = drafts
+                    .iter()
+                    .map(|(name, draft)| format!("{name} ({})", draft.id))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "Review and publish the Content imports for {imports} in development to release the pending changes."
+                )
+            }
             Some(id) => format!(
                 "Review and publish the Content import draft {id} in development to release the pending changes."
             ),

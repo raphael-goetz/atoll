@@ -276,6 +276,192 @@ async fn competing_plans_and_a_failed_audit_publish_only_one_whole_generation() 
 }
 
 #[tokio::test]
+async fn one_confirmed_update_switches_a_provider_and_its_whole_consumer_chain()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let mut base = words("base", "");
+    let v1 = words("consumer", r#"require = [{id="test.base",version="^1"}]"#);
+    let leaf = words("leaf", r#"require = [{id="test.consumer",version="^1"}]"#);
+    for files in [&base, &v1, &leaf] {
+        n.change("part.install", n.upload(files)).await?;
+    }
+    let old = active(&n.store, n.network)?;
+    let old_drafts = open_imports(&n.store, n.network)?;
+    assert_eq!(old_drafts.len(), 3);
+    version(&mut base, "2.0.0");
+    base.insert("en.json".into(), br#"{"hello":"New provider"}"#.to_vec());
+    let mut consumer = words("consumer", r#"require = [{id="test.base",version="^2"}]"#);
+    version(&mut consumer, "1.1.0");
+    consumer.insert("en.json".into(), br#"{"hello":"New consumer"}"#.to_vec());
+    let mut input = json!({"id":"test.base","upload":n.upload(&base)["upload"]});
+    let op = "part.update";
+    let blocked = n.plan(op, &input).await;
+    assert!(
+        blocked.impact.changes["blocked"]
+            .to_string()
+            .contains("test.base")
+    );
+    assert!(n.change(op, input.clone()).await.is_err());
+    input["together"] = json!([n.upload(&consumer)["upload"]]);
+    let plan = n.plan(op, &input).await;
+    assert_eq!(
+        plan.impact.resources,
+        ["test.base", "test.consumer", "test.leaf"]
+    );
+    let group = plan.impact.changes["coordinated"].to_string();
+    assert!(
+        group.contains("test.consumer from 1.0.0 to 1.1.0"),
+        "{group}"
+    );
+    assert!(group.contains("lock of test.leaf"), "{group}");
+    assert!(group.contains("test.base 2.0.0"), "{group}");
+    let (ctx, call) = n.approve(&plan, input);
+    let failure = ctx
+        .clone()
+        .with_service(WriteServices::new(n.store.clone(), Unavailable));
+    let before = n.store.read(|tx| tx.outbox_tail())?;
+    assert_eq!(
+        n.registry
+            .dispatch(&failure, op, call.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Unavailable
+    );
+    assert_eq!(n.store.read(|tx| tx.outbox_tail())?, before);
+    assert_eq!(n.generation(), old.generation());
+    assert_eq!(open_imports(&n.store, n.network)?, old_drafts);
+    assert_eq!(n.store.read(|tx| tx.scan(parts::FILES))?.len(), 3);
+
+    // Both handles can still be consumed. A replay returns the same receipt.
+    let receipt = n.registry.dispatch(&ctx, op, call.clone()).await?;
+    assert_eq!(n.registry.dispatch(&ctx, op, call).await?, receipt);
+    let new = active(&n.store, n.network)?;
+    assert_eq!(new.generation(), old.generation() + 1);
+    let drafts = open_imports(&n.store, n.network)?;
+    assert_eq!(drafts.len(), 3);
+    assert_eq!(drafts.iter().filter(|d| old_drafts.contains(d)).count(), 1);
+    for draft in drafts.iter().filter(|d| !old_drafts.contains(d)) {
+        assert!(
+            receipt["publication"]
+                .as_str()
+                .unwrap()
+                .contains(&draft.id.to_string())
+        );
+    }
+    for (name, files) in [
+        ("test.base", &base),
+        ("test.consumer", &consumer),
+        ("test.leaf", &leaf),
+    ] {
+        let current = new.part(name).unwrap();
+        let prior = old.part(name).unwrap();
+        assert_ne!(prior.lock, current.lock);
+        assert_eq!(current.file("en.json").unwrap(), files["en.json"]);
+        assert_eq!(prior.file("en.json").unwrap(), br#"{"hello":"Hello"}"#);
+        if name != "test.base" {
+            let pin = BlobId::digest(&serde_json::to_vec(&current.lock)?);
+            assert!(group.contains(&pin.to_string()), "{group}");
+        }
+    }
+    assert_eq!(n.store.read(|tx| tx.scan(parts::FILES))?.len(), 6);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_consumer_review_after_planning_invalidates_the_entire_switch()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let cms = atoll_kraken::Kraken::new(n.store.clone(), n.network);
+    let mut base = words("base", "");
+    let mut client = words("client", r#"require = [{id="test.base",version="^1"}]"#);
+    n.change("part.install", n.upload(&base)).await?;
+    let result = n.change("part.install", n.upload(&client)).await?;
+    let draft = cms.draft(serde_json::from_value(result["draft_id"].clone())?)?;
+    version(&mut base, "1.1.0");
+    version(&mut client, "1.1.0");
+    client.insert("en.json".into(), br#"{"hello":"Revised"}"#.to_vec());
+    let op = "part.update";
+    let mut input = json!({"id":"test.base","upload":n.upload(&base)["upload"]});
+    let automatic = n.plan(op, &input).await;
+    assert!(
+        automatic.impact.changes["coordinated"]
+            .to_string()
+            .contains("lock of test.client")
+    );
+    let handle = n.upload(&client)["upload"].clone();
+    input["together"] = json!([handle, handle]);
+    assert!(
+        n.refused_plan(op, input.clone())
+            .await
+            .message
+            .contains("test.client")
+    );
+    input["together"] = json!([n.upload(&words("other", ""))["upload"]]);
+    assert!(
+        n.refused_plan(op, input.clone())
+            .await
+            .message
+            .contains("test.other")
+    );
+    input["together"] = json!([handle]);
+    let plan = n.plan(op, &input).await;
+    let (ctx, call) = n.approve(&plan, input.clone());
+    cms.submit_draft(draft.id, draft.edit_version)?;
+    assert!(n.registry.dispatch(&ctx, op, call).await.is_err());
+    assert_eq!(n.generation(), 2);
+    let revised = n.plan(op, &input).await;
+    assert!(
+        revised.impact.changes["affected"]
+            .to_string()
+            .contains(&draft.id.to_string())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_supplied_lock_is_binding_even_in_a_group_and_an_off_part_stays_off()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let mut base = words("base", "");
+    let client = words("client", r#"require = [{id="test.base",version="^1"}]"#);
+    n.change("part.install", n.upload(&base)).await?;
+    n.change("part.install", n.upload(&client)).await?;
+    let old = active(&n.store, n.network)?;
+    let mut stale = client.clone();
+    stale.insert(
+        "part.lock".into(),
+        serde_json::to_vec(&old.part("test.client").unwrap().lock)?,
+    );
+    let target = json!({"id":"test.client"});
+    n.change("part.disable", target.clone()).await?;
+    version(&mut base, "1.1.0");
+    let mut input = json!({"id":"test.base","upload":n.upload(&base)["upload"],"together":[n.upload(&stale)["upload"]]});
+    let blocked = n.plan("part.update", &input).await;
+    assert!(
+        blocked.impact.changes["blocked"]
+            .to_string()
+            .contains("part.lock")
+    );
+    assert!(n.change("part.update", input.clone()).await.is_err());
+    assert_eq!(n.generation(), 3);
+    input["together"] = json!([n.upload(&client)["upload"]]);
+    let plan = n.plan("part.update", &input).await;
+    assert!(
+        plan.impact.changes["coordinated"]
+            .to_string()
+            .contains("stays off")
+    );
+    n.change("part.update", input).await?;
+    assert!(active(&n.store, n.network)?.part("test.client").is_none());
+    n.change("part.enable", target).await?;
+    let new = active(&n.store, n.network)?;
+    let pin = &new.part("test.client").unwrap().lock.dependencies["test.base"];
+    assert_eq!(pin.version.to_string(), "1.1.0");
+    Ok(())
+}
+
+#[tokio::test]
 async fn missing_dependencies_and_dependents_are_named_even_when_off() {
     let n = Network::new();
     let consumer = words("consumer", r#"require = [{id="test.base",version="^1"}]"#);

@@ -1,6 +1,6 @@
 //! Rebuild a checked network snapshot solely from immutable local objects.
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
@@ -91,20 +91,21 @@ fn get(store: &Store, id: BlobId) -> Result<Vec<u8>, ApiError> {
     Ok(bytes)
 }
 
-/// Check every edge with exactly the bytes to be used. Only the incoming
-/// folder is mutable. Existing consumers must still match their pinned locks.
+/// Rebuild every edge in dependency order. Only explicitly uploaded folders
+/// and consumers included in the review may change their lock.
 pub(super) fn check(
     store: &Store,
     tx: &impl ReadTransaction,
     network: NetworkId,
     set: &InstalledSet,
-    mut incoming: Option<(&str, Files)>,
+    incoming: &BTreeMap<String, Files>,
+    relock: &BTreeSet<String>,
     deadline: Option<std::time::Instant>,
 ) -> Result<Vec<Checked>, ApiError> {
     let mut headers = Vec::new();
     let mut stored = BTreeMap::new();
     for (id, part) in &set.parts {
-        let manifest = if let Some((_, files)) = incoming.as_ref().filter(|(name, _)| name == id) {
+        let manifest = if let Some(files) = incoming.get(id) {
             header(files.get("part.toml").ok_or_else(damaged)?)?
         } else if part.enabled {
             let pins = tx
@@ -141,9 +142,8 @@ pub(super) fn check(
             ));
         }
         let installed = set.parts.get(&id).ok_or_else(damaged)?;
-        let new = incoming.as_ref().is_some_and(|(name, _)| *name == id);
-        let files = if new {
-            incoming.take().ok_or_else(damaged)?.1
+        let files = if let Some(files) = incoming.get(&id) {
+            files.clone()
         } else {
             stored
                 .remove(&id)
@@ -154,7 +154,10 @@ pub(super) fn check(
         };
         let part =
             atoll_part::check_files(files, &checked, &choices(installed)).map_err(problems)?;
-        if !new && digest(&part.lock)? != installed.release {
+        if !incoming.contains_key(&id)
+            && !relock.contains(&id)
+            && digest(&part.lock)? != installed.release
+        {
             return Err(invalid(format!(
                 "{id} needs the previous version of a dependency. Update its lock first"
             )));
@@ -169,7 +172,15 @@ pub(super) fn check(
 pub fn active(store: &Store, network: NetworkId) -> Result<ActiveSet, ApiError> {
     let (set, checked) = store.read(|tx| {
         let (_, set) = load(tx, network)?;
-        let checked = check(store, tx, network, &set, None, None)?;
+        let checked = check(
+            store,
+            tx,
+            network,
+            &set,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            None,
+        )?;
         Ok((set, checked))
     })?;
     assemble(store, &set, checked, HashMap::new())
