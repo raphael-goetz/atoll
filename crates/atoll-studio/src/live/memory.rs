@@ -21,6 +21,7 @@ type Request<T> = Shared<LocalBoxFuture<'static, Result<T, ApiError>>>;
 
 struct Ahead {
     key: Key,
+    started: u64,
     request: Box<dyn Any>,
     claimed: bool,
 }
@@ -44,14 +45,38 @@ struct Store {
     answers: VecDeque<Answer>,
     ahead: Option<Ahead>,
     generation: u64,
+    cleared: u64,
+    removed: VecDeque<(Key, u64)>,
 }
 
 impl Store {
     fn forget(&mut self, key: Option<&Key>) {
         // A request from before the refusal must not restore a removed row.
         self.generation += 1;
-        self.ahead = None;
+        if key.is_none_or(|key| self.ahead.as_ref().is_some_and(|job| job.key == *key)) {
+            self.ahead = None;
+        }
+        if let Some(key) = key {
+            self.removed.retain(|(old, _)| old != key);
+            if self.removed.len() >= LIMIT
+                && let Some((_, version)) = self.removed.pop_front()
+            {
+                self.cleared = version;
+            }
+            self.removed.push_back((key.clone(), self.generation));
+        } else {
+            self.cleared = self.generation;
+            self.removed.clear();
+        }
         self.answers.retain(|a| key.is_some_and(|k| a.key != *k));
+    }
+
+    fn accepts(&self, key: &Key, started: u64) -> bool {
+        started >= self.cleared
+            && !self
+                .removed
+                .iter()
+                .any(|(removed, at)| *at > started && removed == key)
     }
 
     fn prune(&mut self, now: Timestamp) {
@@ -83,7 +108,7 @@ impl Store {
         now: Timestamp,
     ) {
         match result {
-            Ok(data) if generation == self.generation => {
+            Ok(data) if self.accepts(key, generation) => {
                 self.prune(now);
                 self.answers.retain(|a| a.key != *key || !a.data.is::<T>());
                 if self.answers.len() >= LIMIT {
@@ -176,6 +201,7 @@ impl Query {
             }
             store.ahead = Some(Ahead {
                 key: self.key.clone(),
+                started: store.generation,
                 request: Box::new(task.clone()),
                 claimed: false,
             });
@@ -183,8 +209,10 @@ impl Query {
         };
         let result = task.await;
         let mut store = memory.0.write();
-        if store.generation == generation
-            && let Some(ahead) = store.ahead.take()
+        if let Some(ahead) = store
+            .ahead
+            .take_if(|job| job.started == generation && job.key == self.key)
+            && store.accepts(&self.key, generation)
             && !ahead.claimed
             && result.is_ok()
             && let Some(answer) = store
@@ -370,6 +398,20 @@ mod tests {
             None
         );
         assert!(store.answers.is_empty());
+    }
+
+    #[test]
+    fn an_absent_preview_does_not_discard_unrelated_in_flight_lists() {
+        let now = Timestamp::now();
+        let mut store = Store::default();
+        store.forget(Some(&key(1)));
+        store.record(&key(2), 0, Ok(2u32), now);
+        assert_eq!(store.get::<u32>(&key(2), now).value, Some(2));
+        for n in 0..=LIMIT as u32 {
+            store.forget(Some(&key(n)));
+        }
+        assert!(store.removed.len() <= LIMIT);
+        assert!(!store.accepts(&key(0), 0));
     }
 
     #[test]
