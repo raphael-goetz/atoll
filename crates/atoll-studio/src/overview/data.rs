@@ -36,6 +36,9 @@ pub(super) struct Facts {
     pub previews: BTreeMap<TicketId, support::Preview>,
     pub reports: Option<Vec<CaseRow>>,
     pub report_details: reports::Summaries,
+    // The navigation badge needs two numbers away from Home, never rows.
+    pub waiting_count: Option<usize>,
+    pub report_count: Option<usize>,
     pub reviews: Option<Vec<Proposal>>,
     pub maps: Option<Vec<Map>>,
     pub backup: Option<Backup>,
@@ -56,6 +59,13 @@ pub(super) struct Facts {
 }
 
 impl Facts {
+    pub(super) fn leave_home(&mut self) {
+        self.waiting_count = self.support.take().map(|rows| rows.len());
+        self.report_count = self.reports.take().map(|rows| rows.len());
+        self.previews.clear();
+        self.report_details.clear();
+    }
+
     pub(super) fn stale_since(&self) -> Option<Timestamp> {
         self.failures
             .iter()
@@ -578,22 +588,29 @@ async fn network_reads(
         }
     }
     if pass.inbox() {
-        batch.add(
+        let tickets = control::list::<Ticket>(
+            client,
             "support.list",
-            "support",
-            control::list(
-                client,
+            json!({"show":"waiting_for_staff","limit":200}),
+        );
+        let reports = control::list::<CaseRow>(client, "insights.cases", empty.clone());
+        if whole {
+            batch.add("support.list", "support", tickets, |s| &mut s.support);
+            batch.add("insights.cases", "reports", reports, |s| &mut s.reports);
+        } else {
+            batch.add(
                 "support.list",
-                json!({"show":"waiting_for_staff","limit":200}),
-            ),
-            |s| &mut s.support,
-        );
-        batch.add(
-            "insights.cases",
-            "reports",
-            control::list(client, "insights.cases", empty.clone()),
-            |s| &mut s.reports,
-        );
+                "support",
+                async move { tickets.await.map(|rows| rows.len()) },
+                |s| &mut s.waiting_count,
+            );
+            batch.add(
+                "insights.cases",
+                "reports",
+                async move { reports.await.map(|rows| rows.len()) },
+                |s| &mut s.report_count,
+            );
+        }
     }
     if pass.places() {
         batch.add(

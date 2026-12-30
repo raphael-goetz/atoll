@@ -229,6 +229,14 @@ async fn chat_and_inbox_wait_for_authorization_on_every_visit() {
     assert!(first.contains("ui-page-wait"));
     assert!(!first.contains("Private request") && !first.contains(&format!("open-{ticket}")));
     loaded(&mut dom, "Private request").await;
+    let home = Route::overview(network);
+    visit(&mut dom, &home);
+    loaded(&mut dom, "Private request").await;
+    visit(&mut dom, &Route::groups(network));
+    loaded(&mut dom, "harbor").await;
+    let first = visit(&mut dom, &home);
+    assert!(!first.contains("Private request") && !first.contains(&ticket.to_string()));
+    loaded(&mut dom, "Private request").await;
     host.abort();
 }
 
