@@ -19,24 +19,26 @@ use crate::{Account, AccountState, Scope, Service, forbidden, roles};
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub(super) enum Duty {
+    /// Answer conversations.
     Support,
-    Moderation,
+    /// Issue sanctions, which the limits narrow. Handling a case needs more.
+    Sanctions,
 }
 
 impl Duty {
-    pub(super) fn held(self, grants: &BTreeSet<String>) -> bool {
-        let pair = match self {
-            Self::Support => ["support.read", "support.respond"],
-            Self::Moderation => ["moderation.read", "moderation.sanction"],
+    fn held(self, grants: &BTreeSet<String>) -> bool {
+        let needed: &[&str] = match self {
+            Self::Support => &["support.read", "support.respond"],
+            Self::Sanctions => &["moderation.sanction"],
         };
-        pair.iter().all(|grant| grants.contains(*grant))
+        needed.iter().all(|grant| grants.contains(*grant))
     }
 }
 
 type Key = ((Duty, Option<NetworkId>), AccountId);
 const INDEX: Table<Key, ()> = Table::new("auth.staff_recipients", 1);
 pub(super) const TABLE: &str = INDEX.name;
-const DUTIES: [Duty; 2] = [Duty::Support, Duty::Moderation];
+const DUTIES: [Duty; 2] = [Duty::Support, Duty::Sanctions];
 
 fn boundaries(person: &Account) -> BTreeSet<Option<NetworkId>> {
     let mut keys = BTreeSet::from([None]);
@@ -90,7 +92,7 @@ pub(super) fn save(tx: &mut WriteTx, person: &Account, version: u64) -> Result<(
 /// account. The cursor and each group of additions commit together.
 pub(crate) const FILL: StoreMigration = StoreMigration {
     id: "auth.staff-recipients-v1",
-    summary: "Index staff who can answer conversations or moderate in each network",
+    summary: "Index staff who can answer conversations or issue sanctions in each network",
     reversibility: Reversibility::RequiresRestore,
     batch: |tx, cursor| {
         let start: usize = cursor
@@ -148,7 +150,7 @@ fn candidate(
     id: AccountId,
 ) -> Result<Option<StaffChoice>, ApiError> {
     // Staff may take over a conversation but cannot set their own limits.
-    if actor == id && matches!(duty, Duty::Moderation) {
+    if actor == id && matches!(duty, Duty::Sanctions) {
         return Ok(None);
     }
     let Some(person) = eligible(tx, network, duty, id)? else {
@@ -223,11 +225,11 @@ impl Query<SupportResponders> for Service {
 
 impl Query<ModerationCandidates> for Service {
     fn query(&self, ctx: &Context, _: ModerationCandidates) -> Result<Vec<StaffChoice>, ApiError> {
-        choices(self, ctx, Duty::Moderation)
+        choices(self, ctx, Duty::Sanctions)
     }
 
     fn read_check(rows: &Vec<StaffChoice>) -> Option<ReadCheck> {
-        Some(checked(rows, Duty::Moderation))
+        Some(checked(rows, Duty::Sanctions))
     }
 }
 

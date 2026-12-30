@@ -78,9 +78,10 @@ address-range opt-in.
   network holds both grants there, so a creator has authority at once.
   `atoll up` writes no directory entry.
 - `moderation.staff.candidates` lets a staff session with `moderation.staff`
-  choose another active moderator by name. That person needs
-  `moderation.read` and `moderation.sanction` in this network and must have
-  chosen their own password.
+  choose whose limits to set by name. It lists other active accounts that
+  hold `moderation.sanction` in this network and have chosen their own
+  password. Handling a case needs `moderation.read` as well, so somebody with
+  only the `duty.sanctions` role is on this list and cannot be given a case.
 - `moderation.staff.list`, `moderation.staff.set` and `moderation.staff.remove`
   (grant `moderation.staff`) manage explicit entries. Changes need a staff
   session and human confirmation. Nobody changes their own entry, an entry's

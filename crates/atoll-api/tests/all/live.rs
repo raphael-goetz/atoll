@@ -1310,6 +1310,15 @@ async fn network_pickers_reveal_only_active_staff_with_the_requested_duty() {
     host.approved("role.assign", grant).await;
     denied(&local(&moderator), readers).await;
     assert_eq!(read(&owner, moderators).await.unwrap(), json!([]));
+    // Limits also apply to somebody who only issues sanctions. The Sanctions
+    // role does not read reports.
+    let (warden, password, _) = create("warden", "Gate", "duty.sanctions", here).await;
+    assert_eq!(read(&owner, moderators).await.unwrap(), json!([]));
+    activate("warden", &password);
+    assert_eq!(
+        read(&owner, moderators).await.unwrap(),
+        json!([{"id":warden,"display_name":"Gate"}])
+    );
     host.approved("account.disable", json!({"account_id":answerer}))
         .await;
     assert_eq!(read(&owner, readers).await.unwrap(), json!([myself]));

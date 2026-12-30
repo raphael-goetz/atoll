@@ -212,7 +212,7 @@ containing `@` or matching `You` or the sign-in name appears as `Staff member`.
 | Read | Caller needs | Listed staff need in this network |
 | --- | --- | --- |
 | `support.responders` | `support.assign` | `support.read` and `support.respond` |
-| `moderation.staff.candidates` | `moderation.staff` | `moderation.read` and `moderation.sanction` |
+| `moderation.staff.candidates` | `moderation.staff` | `moderation.sanction` |
 
 For staff with installation-wide `auth.admin`, `role.list` with `{}` still
 lists every role. Pass `{"assignable":{"network":"<id>"}}` to see which

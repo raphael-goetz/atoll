@@ -264,6 +264,48 @@ async fn a_conversation_only_goes_to_somebody_who_can_answer_it() {
 }
 
 #[tokio::test]
+async fn whoever_only_issues_sanctions_gets_limits_but_no_cases() {
+    let f = Fixture::new().await;
+    let global = f.staff(&f.owner, None);
+    let owner = f.staff(&f.owner, Some(f.network));
+    let subject = Subject {
+        network: f.network,
+        player: "00000000-0000-4000-8000-000000000007".parse().unwrap(),
+    };
+    f.login(subject, "Diver");
+    let player: PlayerRef = f
+        .read(&owner, "player.lookup", json!({"name":"Diver"}))
+        .await;
+    let open = json!({"subject":player, "reason":"Check the pier"});
+    let case = change(&f.registry, &owner, "moderation.case.open", open).await;
+    let reassign = |id: &Value| Call {
+        input: json!({"id":case["case_id"], "expected_revision":1, "assignee":id}),
+        mode: Mode::Plan,
+        plan_id: None,
+    };
+    for (handle, role, cases) in [
+        ("warden", "duty.sanctions", false),
+        ("watch", "moderator", true),
+    ] {
+        let password = OperationId::generate().to_string();
+        let account = json!({"handle":handle, "display_name":"Staff", "password":password});
+        let id = change(&f.registry, &global, "account.create", account).await;
+        let grant = json!({"account_id":id, "scope":Scope::Network(f.network), "role":role});
+        change(&f.registry, &global, "role.assign", grant).await;
+        f.auth.reset_password(handle, &password).unwrap();
+        let people: Vec<Value> = f
+            .read(&owner, "moderation.staff.candidates", json!({}))
+            .await;
+        assert!(people.iter().any(|person| person["id"] == id), "{handle}");
+        let given = f
+            .registry
+            .dispatch(&owner.fresh(), "moderation.case.reassign", reassign(&id))
+            .await;
+        assert_eq!(given.is_ok(), cases, "{handle}");
+    }
+}
+
+#[tokio::test]
 async fn names_can_move_between_profiles_but_references_cannot() {
     let f = Fixture::new().await;
     let owner = f.staff(&f.owner, Some(f.network));

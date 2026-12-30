@@ -221,34 +221,23 @@ impl atoll_ops::moderation_staff::StaffAccounts for crate::Authenticator {
     }
 
     fn moderates(&self, network: NetworkId, account: AccountId) -> Result<bool, ApiError> {
-        self.holds(network, account, recipients::Duty::Moderation)
+        Ok(self.store.read(|tx| {
+            let Some(row) = tx.get(ACCOUNTS, &account)? else {
+                return Ok(false);
+            };
+            let scope = Scope::Network(network);
+            let grants = roles::grants(tx, &row.value.assignments, Some(&scope))?;
+            // A temporary password does not take somebody's cases away.
+            Ok(row.value.state == AccountState::Active
+                && ["moderation.read", "moderation.sanction"]
+                    .iter()
+                    .all(|grant| grants.contains(*grant)))
+        })?)
     }
 
     fn supports(&self, network: NetworkId, account: AccountId) -> Result<bool, ApiError> {
         Ok(self.store.read(|tx| {
             Ok(recipients::eligible(tx, network, recipients::Duty::Support, account)?.is_some())
-        })?)
-    }
-}
-
-impl crate::Authenticator {
-    // Whether an active account holds all of these grants in the network now.
-    fn holds(
-        &self,
-        network: NetworkId,
-        account: AccountId,
-        duty: recipients::Duty,
-    ) -> Result<bool, ApiError> {
-        Ok(self.store.read(|tx| {
-            let Some(row) = tx.get(ACCOUNTS, &account)? else {
-                return Ok(false);
-            };
-            if row.value.state != AccountState::Active {
-                return Ok(false);
-            }
-            let scope = Scope::Network(network);
-            let grants = roles::grants(tx, &row.value.assignments, Some(&scope))?;
-            Ok(duty.held(&grants))
         })?)
     }
 }

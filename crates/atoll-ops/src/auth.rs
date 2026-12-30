@@ -430,7 +430,7 @@ contract!(
     "moderation.staff.candidates",
     "moderation.staff",
     Read,
-    "List other moderators for the limits form in this network"
+    "List other staff who can issue sanctions in this network, to set their limits"
 );
 contract!(
     NetworkDirectory,

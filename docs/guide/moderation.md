@@ -132,9 +132,9 @@ names and team notes.
 
 1. As an **Owner** or **Administrator**, open **Settings** → **Team** →
    **Staff and limits**.
-2. Under **Staff member**, choose another moderator by name. The list
-   includes only people who can handle reports and take action in this
-   network. New moderators must choose their own password first.
+2. Under **Staff member**, choose somebody else by name. The list
+   includes everybody who can mute or ban in this network, also with only
+   the **Sanctions** role. New staff must choose their own password first.
 3. Set **Longest mute or ban (hours)**.
 4. Under **Kinds**, type allowed actions, such as `warn, mute`. Other
    choices are `kick`, `ban` and `confine`. Leaving it empty allows all kinds.
