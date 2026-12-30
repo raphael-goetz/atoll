@@ -12,7 +12,10 @@ use std::{
 use atoll_content::EquipmentSlot;
 use atoll_control::DYNAMIC_LIGHT_CAPABILITY;
 use atoll_kraken::builtin::{Game, Kit, KitSlot, Setting, SettingInput};
-use atoll_types::{ApiError, ErrorCode};
+use atoll_types::{
+    ApiError, ErrorCode,
+    game::{PlaceKind, PlaceRequirement},
+};
 use atoll_world::{
     Cuboid, MapBounds, MapMetadata, Objective, Platform, PlayerLimits, Position, ProtectedRegion,
     RegionShape, Spawn, Team,
@@ -154,6 +157,8 @@ pub struct TemplateInfo {
     pub summary: &'static str,
     /// Whether two teams play.
     pub teams: bool,
+    /// Places a saved map needs. Empty when only the generated map is supported.
+    pub places: Vec<PlaceRequirement>,
     /// Numbers with their bounds.
     pub numbers: Vec<Number>,
     /// Every value as the template sets it.
@@ -303,6 +308,101 @@ impl Template {
         matches!(self, Self::Capture | Self::Ring)
     }
 
+    /// The map editor, game form and registry use this same contract.
+    pub fn map_places(self) -> Vec<PlaceRequirement> {
+        use PlaceKind::{Marker, Objective, Spawn};
+        if self != Self::GhostHouse {
+            return Vec::new();
+        }
+        [
+            (
+                "haunted",
+                Spawn,
+                4,
+                16,
+                "haunted start",
+                "Put the haunted where they can run and hide.",
+            ),
+            (
+                "ghost",
+                Spawn,
+                3,
+                12,
+                "ghost start",
+                "Start ghosts and the house far from the haunted.",
+            ),
+            (
+                "lock",
+                Objective,
+                12,
+                32,
+                "key block",
+                "Hide a key block and mark where a player can stand beside it.",
+            ),
+            (
+                "lamp",
+                Objective,
+                1,
+                160,
+                "lamp",
+                "Choose a lamp that is off when you save the map.",
+            ),
+            (
+                "candle",
+                Objective,
+                0,
+                24,
+                "candle",
+                "Choose a candle that goes out near a ghost.",
+            ),
+            (
+                "door",
+                Objective,
+                0,
+                24,
+                "door",
+                "Choose a door that can slam shut.",
+            ),
+            (
+                "sound_outside",
+                Marker,
+                0,
+                8,
+                "outdoor sound",
+                "Choose where players hear noises outside.",
+            ),
+            (
+                "sound_upstairs",
+                Marker,
+                0,
+                8,
+                "upstairs sound",
+                "Choose where players hear noises upstairs.",
+            ),
+            (
+                "sound_cellar",
+                Marker,
+                0,
+                8,
+                "cellar sound",
+                "Choose where players hear noises in the cellar.",
+            ),
+        ]
+        .into_iter()
+        .map(
+            |(name, kind, min, max, label, description)| PlaceRequirement {
+                name: name.into(),
+                label: label.into(),
+                description: description.into(),
+                kind,
+                min,
+                max,
+                paired: name == "lock",
+            },
+        )
+        .collect()
+    }
+
     /// The template and its form.
     pub fn info(self) -> TemplateInfo {
         let (title, summary) = match self {
@@ -392,6 +492,7 @@ impl Template {
             title,
             summary,
             teams: self.has_teams(),
+            places: self.map_places(),
             numbers,
             values,
         }
