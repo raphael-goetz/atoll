@@ -503,13 +503,8 @@ async fn turning_and_mining_a_light_changes_one_cell_for_both_players() -> Resul
                 .run_console_command(&format!("setblock {a} {b} {c} minecraft:stone strict"))
                 .await?;
         }
-        engine
-            .run_console_command(&format!(
-                "tp @a {} 100 {}",
-                f64::from(x) + 0.5,
-                f64::from(z) + 0.5
-            ))
-            .await?;
+        let platform = format!("tp @a {} 100 {}", f64::from(x) + 0.5, f64::from(z) + 0.5);
+        engine.run_console_command(&platform).await?;
         pair.java
             .wait_for(
                 |event| matches!(event, BotEvent::PositionSync { position, .. } if position[1] == 100.),
@@ -553,6 +548,29 @@ async fn turning_and_mining_a_light_changes_one_cell_for_both_players() -> Resul
             let carrier = engine.loaded_block_state(at).context("missing carrier")?;
             assert_ne!(carrier, 0);
             java_block(&mut pair.java, at, carrier).await?;
+            if count == 2 {
+                // This viewer missed the live edit. Only the subchunk palette
+                // can supply the oriented block now.
+                let late = bedrock::Bot::connect(
+                    visit.address,
+                    bedrock::BotOptions {
+                        packs: bedrock::PackPolicy::Cached,
+                        ..bedrock::BotOptions::named("Late")
+                    },
+                )
+                .await?;
+                engine.run_console_command(&platform).await?;
+                late.wait_until(|s| s.terrain.block(at) == Some(hash), WAIT)
+                    .await.context("the initial chunk carries the placed state")?;
+                late.disconnect().await?;
+            }
+            // Finishing without a matching start must correct the prediction
+            // to the custom state, including its orientation.
+            let before = pair.bed.state().terrain.block_update(at);
+            pair.bed.finish_break(at).await?;
+            pair.bed.wait_until(|s| s.terrain.block_update(at) > before, WAIT).await?;
+            assert_eq!(pair.bed.state().terrain.block(at), Some(hash));
+            assert_eq!(engine.loaded_block_state(at), Some(carrier));
             pair.bed.break_block(at, 0).await?;
             // Let the server's mining clock, including slow ticks on CI,
             // reach the authored bare-hand duration (0.5 * 30 ticks).

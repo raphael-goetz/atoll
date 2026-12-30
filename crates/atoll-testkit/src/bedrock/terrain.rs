@@ -17,6 +17,7 @@ pub struct Terrain {
     columns: HashMap<[i32; 2], Column>,
     centre: Option<[i32; 2]>,
     dimension: Option<i32>,
+    updates: u64,
 }
 
 impl std::fmt::Debug for Terrain {
@@ -35,7 +36,7 @@ type Sections = HashMap<(i8, u32), Storage>;
 struct Column {
     // None until a full column arrives. A full but empty column is all air.
     sections: Option<Arc<Sections>>,
-    changes: HashMap<([i32; 3], u32), u32>,
+    changes: HashMap<([i32; 3], u32), (u32, u64)>,
 }
 
 // Keep network palettes packed. The least significant bits of each little
@@ -104,6 +105,16 @@ impl Terrain {
         self.layer(pos, 0)
     }
 
+    /// Sequence of the last primary-layer update to this cell since its
+    /// column arrived. A prediction correction can repeat the same state.
+    pub fn block_update(&self, pos: [i32; 3]) -> Option<u64> {
+        self.columns
+            .get(&column(pos))?
+            .changes
+            .get(&(pos, 0))
+            .map(|&(_, number)| number)
+    }
+
     /// Secondary block runtime ID, for example water inside a waterlogged block.
     /// A water block by itself is in the [primary layer](Self::block).
     pub fn water_layer(&self, pos: [i32; 3]) -> Option<u32> {
@@ -112,7 +123,7 @@ impl Terrain {
 
     fn layer(&self, pos: [i32; 3], layer: u32) -> Option<u32> {
         let chunk = self.columns.get(&column(pos))?;
-        if let Some(&state) = chunk.changes.get(&(pos, layer)) {
+        if let Some(&(state, _)) = chunk.changes.get(&(pos, layer)) {
             return Some(state);
         }
         let sections = chunk.sections.as_ref()?;
@@ -142,7 +153,9 @@ impl Terrain {
                 let _flags = input.var()?;
                 let layer = input.var()?;
                 if layer <= 1 && i8::try_from(pos[1].div_euclid(16)).is_ok() {
-                    self.track(column(pos)).changes.insert((pos, layer), state);
+                    self.updates += 1;
+                    let update = (state, self.updates);
+                    self.track(column(pos)).changes.insert((pos, layer), update);
                 }
             }
             PUBLISHER_UPDATE => {
