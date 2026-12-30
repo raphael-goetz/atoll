@@ -164,7 +164,8 @@ Erasing an appellant settles any pending appeal and closes its case in the
 same transaction. This leaves enforcement unchanged. The appeal and index
 entry are removed unless a hold protects them. Erasure revokes the old
 code even when the ban must remain in force. A later verified refusal can
-issue a fresh code. A protected appeal records
+issue a fresh code. It shows the ban, but cannot file again if the ban was
+appealed before. A protected appeal records
 the settlement time without a staff verdict. Erasing a staff account replaces
 its attribution in decided appeals. An export
 lists the player's own statements and outcomes, and only the role and date
@@ -175,9 +176,10 @@ account, which follow [case retention](cases.md#retention-and-erasure).
 Code material is never exported. The public form does not log the code,
 address or text. Successful filings use the anonymous audit label
 `ban-code` and a hashed appeal reference. Expiring a decided appeal also
-removes its reply and invitation. The remaining counter cannot grant
-another filing, even through a linked session. See
-`a_sweep_does_not_grant_another_filing_and_erasure_revokes_the_code` and
+removes its reply and invitation. What remains cannot grant another
+filing, even through a linked session. See
+`a_sweep_does_not_grant_another_filing_and_erasure_revokes_the_code`,
+`a_new_code_after_an_erasure_does_not_grant_another_filing` and
 the [privacy callback test](../../crates/atoll-auth/src/privacy/sanctions.rs)
 `a_held_ban_neither_exports_nor_preserves_a_players_erased_code`.
 

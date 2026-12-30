@@ -1316,6 +1316,34 @@ mod web {
                 Ok(())
             })
             .unwrap();
+        erase(&net, player);
+        assert!(status(&net, &token, net.now).is_err());
+        assert!(!net.allowed(player, Check::Login, net.now));
+        assert_ne!(issue(&net, player, ban), token);
+        nothing_left(&net, player, ban);
+    }
+
+    #[test]
+    fn a_new_code_after_an_erasure_does_not_grant_another_filing() {
+        for invited in [None, Some(false), Some(true)] {
+            let net = Net::new();
+            let player = PlayerRef::generate();
+            let case = CaseId::generate();
+            let ban = net.sanction(player, SanctionKind::Ban, case);
+            let token = issue(&net, player, ban);
+            let first = file(&net, &token, "Please check", 1).unwrap();
+            if let Some(allow) = invited {
+                decide(&net, case, first, Outcome::Uphold, allow).unwrap();
+                assert_eq!(status(&net, &token, net.now).unwrap().can_file, allow);
+            }
+            erase(&net, player);
+            assert!(status(&net, &token, net.now).is_err());
+            nothing_left(&net, player, ban);
+        }
+    }
+
+    /// What the privacy registry does for a player who is still banned.
+    fn erase(net: &Net, player: PlayerRef) {
         let who = privacy::Subject {
             network: net.network,
             player: PlayerId(Default::default()),
@@ -1324,14 +1352,31 @@ mod web {
         };
         net.store
             .write(|tx| {
+                privacy::settle(tx, who, net.now)?;
+                privacy::erase(tx, who, |_| Ok(privacy::Protection::Ordinary))?;
                 atoll_moderation::privacy::erase(tx, who, net.now, |_| {
                     Ok(privacy::Protection::Ordinary)
                 })?;
                 Ok(())
             })
             .unwrap();
-        assert!(status(&net, &token, net.now).is_err());
-        assert!(!net.allowed(player, Check::Login, net.now));
-        assert_ne!(issue(&net, player, ban), token);
+    }
+
+    /// The code of the next refusal works, but nothing can be sent any more.
+    fn nothing_left(net: &Net, player: PlayerRef, ban: SanctionId) {
+        let token = issue(net, player, ban);
+        let view = status(net, &token, net.now).unwrap();
+        assert!(view.active && !view.can_file && !view.pending && view.answer.is_none());
+        for round in [1, 2] {
+            assert_eq!(
+                code(file(net, &token, "Again", round)),
+                Some(ErrorCode::Conflict)
+            );
+        }
+        let later = net.now.checked_add(COOLDOWN).unwrap();
+        assert_eq!(
+            code(net.file(player, ban, later)),
+            Some(ErrorCode::RateLimited)
+        );
     }
 }

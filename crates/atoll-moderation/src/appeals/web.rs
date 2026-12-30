@@ -30,8 +30,9 @@ const RECEIPT: Duration = Duration::from_secs(24 * 3600);
 struct Ticket {
     nonce: OperationId,
     digest: String,
-    // Outlives the statement on a long or permanent ban. Sweeping a verdict
-    // must not grant a new opportunity to fill the inbox.
+    // Filings with this very code. Outlives the statement on a long or
+    // permanent ban. A replacement after an erasure starts at zero, but
+    // [APPEALED] still tells that the ban was appealed.
     filings: u8,
 }
 
@@ -79,7 +80,8 @@ enum Issuance {
 }
 
 // A game or linked session must not turn a declined code appeal into a
-// fresh filing after its regular cooldown, even if the text was swept.
+// fresh filing after its regular cooldown, even if the text was swept or an
+// erasure has revoked the code.
 pub(super) fn filed(
     tx: &impl ReadTransaction,
     network: NetworkId,
@@ -89,8 +91,8 @@ pub(super) fn filed(
     Ok(sanction.original.kind == SanctionKind::Ban
         && (appeals.iter().any(|a| a.via == Via::Code)
             || tx
-                .get(TICKETS, &(network, sanction.original.id))?
-                .is_some_and(|row| row.value.filings > 0)))
+                .get(APPEALED, &(network, sanction.original.id))?
+                .is_some_and(|row| row.value == Via::Code)))
 }
 
 fn active(record: &Sanction, now: Timestamp) -> bool {
