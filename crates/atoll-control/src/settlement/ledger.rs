@@ -15,6 +15,8 @@ const BALANCES: Table<(NetworkId, Account), u64> = Table::new("control.part_bala
 // The key survives retention. An empty value is a spent receipt.
 const MOVEMENTS: Table<(NetworkId, BlobId), Option<Movement>> =
     Table::new("control.part_movements", 1);
+// The original receipt, not the guest's choice of reversal name, is unique.
+const REVERSALS: Table<(NetworkId, BlobId), BlobId> = Table::new("control.part_reversals", 1);
 
 /// A host-resolved owner. Never accept these identities from a proposal.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
@@ -77,6 +79,8 @@ pub fn balance(
 #[serde(rename_all = "snake_case")]
 enum Kind {
     Reward,
+    Transfer,
+    Reversal,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -88,6 +92,63 @@ struct Movement {
     to: Option<Owner>,
     currency: String,
     amount: u64,
+}
+
+/// One confirmed offer supplied by the host. This type has no wire decoder
+/// and cannot be supplied by a guest or by an operation's input body.
+#[derive(Clone)]
+pub struct Approval {
+    network: NetworkId,
+    part: String,
+    name: String,
+    payer: Owner,
+    recipient: Account,
+    maximum: u64,
+    confirmed_at_ms: u64,
+}
+
+impl Approval {
+    /// Mint only from the authenticated player's confirmation of the displayed
+    /// order, recipient, currency and maximum price. Valid for one minute.
+    pub fn confirmed(
+        network: NetworkId,
+        part: &str,
+        name: &str,
+        player: PlayerRef,
+        to: &Account,
+        maximum: u64,
+        confirmed_at_ms: u64,
+    ) -> Self {
+        Self {
+            network,
+            part: part.into(),
+            name: name.into(),
+            payer: Owner::Player(player.to_string()),
+            recipient: to.clone(),
+            maximum,
+            confirmed_at_ms,
+        }
+    }
+
+    fn allows(
+        &self,
+        ledger: &Ledger<'_>,
+        name: &str,
+        payer: &Owner,
+        to: &Account,
+        amount: u64,
+    ) -> bool {
+        self.network == ledger.network
+            && self.part == ledger.part
+            && self.name == name
+            && &self.payer == payer
+            && &self.recipient == to
+            && amount <= self.maximum
+            && ledger
+                .now_ms
+                .checked_sub(self.confirmed_at_ms)
+                .is_some_and(|age| age < 60_000)
+    }
 }
 
 /// Cumulative monetary allowance for one part across all steps in a delivery.
@@ -176,6 +237,98 @@ impl<'a> Ledger<'a> {
             .collect()
     }
 
+    fn named(&self, name: &str) -> Result<BlobId> {
+        check_name(name)?;
+        Ok(BlobId::digest(&serde_json::to_vec(&(
+            "movement",
+            self.network,
+            self.part,
+            name,
+        ))?))
+    }
+
+    /// Transfer between two resolved handles. The order name spends the
+    /// approval exactly once even if two deliveries race to consume it.
+    pub fn transfer(
+        &mut self,
+        tx: &mut WriteTx,
+        name: &str,
+        from: &Account,
+        to: &Account,
+        amount: u64,
+        approval: Option<&Approval>,
+    ) -> Result<String> {
+        if amount == 0 || from == to || from.currency != to.currency {
+            return Err(ApiError::new(
+                ErrorCode::InvalidInput,
+                "Move a positive amount between different accounts of the same currency",
+            )
+            .into());
+        }
+        if matches!(from.owner, Owner::Player(_))
+            && !approval.is_some_and(|a| a.allows(self, name, &from.owner, to, amount))
+        {
+            return Err(ApiError::new(
+                ErrorCode::Forbidden,
+                "Ask the player to confirm this order and price again",
+            )
+            .into());
+        }
+        self.post(
+            tx,
+            self.named(name)?,
+            Movement {
+                part: self.part.to_owned(),
+                at_ms: self.now_ms,
+                kind: Kind::Transfer,
+                from: Some(from.owner.clone()),
+                to: Some(to.owner.clone()),
+                currency: from.currency.clone(),
+                amount,
+            },
+        )
+    }
+
+    /// Undo one of this part's grants or transfers using the original amount
+    /// and endpoints. An erased endpoint closes the reversal window.
+    pub fn reverse(&mut self, tx: &mut WriteTx, name: &str, receipt: &str) -> Result<String> {
+        let denied = || ApiError::new(ErrorCode::Forbidden, "This part cannot reverse the payment");
+        let original: BlobId = receipt.parse().map_err(|_| denied())?;
+        let key = (self.network, original);
+        let movement = tx
+            .get(MOVEMENTS, &key)?
+            .and_then(|row| row.value)
+            .filter(|m| {
+                m.part == self.part
+                    && m.to.is_some()
+                    && match m.kind {
+                        Kind::Reward => m.from.is_none(),
+                        Kind::Transfer => m.from.is_some(),
+                        Kind::Reversal => false,
+                    }
+            })
+            .ok_or_else(denied)?;
+        if tx.get(REVERSALS, &key)?.is_some() {
+            return Err(crate::conflict("This payment was already reversed").into());
+        }
+        let reversal = self.named(name)?;
+        let answer = self.post(
+            tx,
+            reversal,
+            Movement {
+                part: movement.part,
+                at_ms: self.now_ms,
+                kind: Kind::Reversal,
+                from: movement.to,
+                to: movement.from,
+                currency: movement.currency,
+                amount: movement.amount,
+            },
+        )?;
+        tx.put(REVERSALS, &key, &reversal, Some(0))?;
+        Ok(answer)
+    }
+
     fn post(&mut self, tx: &mut WriteTx, receipt: BlobId, movement: Movement) -> Result<String> {
         let key = (self.network, receipt);
         if tx.get(MOVEMENTS, &key)?.is_some() {
@@ -187,16 +340,24 @@ impl<'a> Ledger<'a> {
                 "This payment exceeds the part's limit",
             )
         })?;
-        if let Some(owner) = &movement.to {
+        for (debit, owner) in [(true, &movement.from), (false, &movement.to)] {
+            let Some(owner) = owner else { continue };
             let account = Account {
                 owner: owner.clone(),
                 currency: movement.currency.clone(),
             };
             let prior = balance(tx, self.network, &account)?;
-            let amount = prior
-                .amount
-                .checked_add(movement.amount)
-                .ok_or_else(|| crate::conflict("This balance cannot hold the payment"))?;
+            let amount = if debit {
+                prior
+                    .amount
+                    .checked_sub(movement.amount)
+                    .ok_or_else(|| crate::conflict("The account has too little money"))?
+            } else {
+                prior
+                    .amount
+                    .checked_add(movement.amount)
+                    .ok_or_else(|| crate::conflict("This balance cannot hold the payment"))?
+            };
             tx.put(
                 BALANCES,
                 &(self.network, account),
