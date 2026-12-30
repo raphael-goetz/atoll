@@ -268,7 +268,8 @@ fn Stream(filter: Filter, hide_system: bool) -> Element {
         let filter = filter_copy.clone();
         let history = workspace.query(STREAM, filter.input(0));
         async move {
-            let refresh = async || {
+            let read = history.clone();
+            let refresh = async move || {
                 history
                     .run(async {
                         catch_up(&client(), &filter, evidence, reader).await?;
@@ -282,7 +283,6 @@ fn Stream(filter: Filter, hide_system: bool) -> Element {
                     })
                     .await
             };
-            let read = history.clone();
             let fail = move |error: ApiError,
                              mut reader: Signal<Reader>,
                              mut problem: Signal<Option<String>>| {

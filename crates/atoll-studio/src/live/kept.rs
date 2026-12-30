@@ -89,7 +89,7 @@ fn use_snapshot<T: 'static, F: Future<Output = Result<T, ApiError>> + 'static>(
     mut load: impl FnMut() -> F + 'static,
 ) -> (Signal<Kept<T>>, Resource<()>) {
     let mut kept = use_signal(initial);
-    let mut request = use_resource(move || {
+    let request = use_resource(move || {
         let pending = load();
         async move {
             let result = pending.await;

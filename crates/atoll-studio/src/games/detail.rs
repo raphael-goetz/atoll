@@ -114,11 +114,11 @@ pub(super) fn Detail(game_key: String, tab: String) -> Element {
                     PageHead { title:"Game",back:back(session.network) }
                     Trouble { title:"Couldn’t load the game templates",body:read_message(error),on_retry:move |_| templates.restart() }
                 },
-                (Some(game),Some(Ok(templates))) => {
+                (Some(game),Some(Ok(choices))) => {
                     let counts=people.read().as_ref().and_then(|r| r.as_ref().ok()).map_or(Counts::default(),|p|p.counts(game));
                     let version = verified().filter(|_| !templates.pending() && templates_delay().is_none());
                     rsx! {
-                        GamePage { game:game.clone(),template:game.template(templates).cloned(),
+                        GamePage { game:game.clone(),template:game.template(choices).cloned(),
                             tab, counts, refresh, version, counted:people.read().is_some() }
                     }
                 },

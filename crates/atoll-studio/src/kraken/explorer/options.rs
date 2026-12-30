@@ -55,7 +55,7 @@ pub(super) fn Install(on_done: EventHandler<String>) -> Element {
 #[component]
 pub(in crate::kraken) fn Types() -> Element {
     let cms = use_context::<Cms>();
-    let (list, retry) = use_kept(move || catalog::versions(cms));
+    let (list, retry) = crate::live::use_kept(move || catalog::versions(cms));
     let snapshot = list.read();
     let mut receipt = use_signal(|| None::<String>);
     let create = View::Designer {
