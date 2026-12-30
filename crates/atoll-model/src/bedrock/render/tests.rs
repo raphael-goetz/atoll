@@ -271,25 +271,37 @@ fn ghost_house_project_and_java_item_keep_the_eyes_lit() {
     let item = import_java_model(
         include_bytes!("../../../../atoll-game-sdk/examples/ghost-house/look/models/ghost.json"),
         &BTreeMap::new(),
-        |_| {
-            Some((
-                textures.keys().next()?.clone(),
-                Resolution {
-                    width: 128,
-                    height: 128,
-                },
-            ))
+        |resource| {
+            let name = resource.strip_prefix("ghost_house:item/")?;
+            let texture = project
+                .textures
+                .iter()
+                .find(|t| t.name.strip_suffix(".png") == Some(name))?;
+            Some((texture.hash.clone()?, texture.size?))
         },
     )
     .unwrap()
     .model;
+    assert_eq!(item.textures.len(), project.textures.len());
+    let mut eyes = 0;
+    for cube in project.bones.iter().flat_map(|bone| &bone.cubes) {
+        if cube.name == "Eye" {
+            eyes += 1;
+            assert_eq!(cube.light_emission, 13);
+        } else {
+            assert_eq!(cube.light_emission, 3);
+        }
+    }
+    assert_eq!(eyes, 2);
     let target = bedrock::bake(&project, "ghost", &textures).unwrap();
     assert!(target.emissive);
     assert_eq!(
         target.texture,
         bedrock::bake(&item, "ghost", &textures).unwrap().texture
     );
-    compare(&item, &textures, &target, 3.8);
+    // The hem extends ten units either side of the centre and sixteen down.
+    // Keep the whole turn in frame without putting half-unit edges on pixel centres.
+    compare(&item, &textures, &target, 3.73);
 }
 
 #[test]
