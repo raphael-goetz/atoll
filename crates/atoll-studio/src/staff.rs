@@ -60,6 +60,8 @@ pub(crate) fn chat_available(catalog: &[OperationDescriptor]) -> bool {
 
 #[derive(Clone, Deserialize, PartialEq)]
 pub(crate) struct Entry {
+    #[serde(default)]
+    pub edition: atoll_types::players::Edition,
     pub reference: PlayerRef,
     pub name: String,
     pub server: InstanceId,
@@ -72,6 +74,8 @@ pub(crate) struct Entry {
 pub(crate) struct Listing {
     pub players: Vec<Entry>,
     pub total: u32,
+    #[serde(default)]
+    pub bedrock: u32,
 }
 
 pub(crate) async fn listing(

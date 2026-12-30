@@ -156,4 +156,5 @@ check the Java Edition version and use the Minecraft address in the terminal.
 
 - [How Atoll fits together](how-it-fits.md) explains what runs on your computer.
 - [Let your friends in](friends.md) shows which address to share.
+- [Let Bedrock players join](let-bedrock-players-join.md) opens a separate port for phones, tablets and Windows.
 - [Install Atoll on a server](installation.md) keeps the game running when your computer is off.

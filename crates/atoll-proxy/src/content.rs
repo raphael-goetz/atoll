@@ -61,7 +61,7 @@ struct Presentation {
     motd: Option<CompiledMotd>,
     icon: Option<String>,
     /// The longest answer that fits, found by [`Self::fitted`].
-    fits: Option<ServerStatus>,
+    fits: Option<(ServerStatus, String)>,
     /// Whether this one is for a network that is closed for players.
     maintenance: bool,
     /// The one to show instead while the network is closed.
@@ -89,8 +89,25 @@ fn close(mut description: serde_json::Value, authored: bool) -> serde_json::Valu
 struct Answer {
     shown: Option<Arc<Presentation>>,
     at: Option<Instant>,
-    packet: Option<Arc<[u8]>>,
+    reply: Option<Reply>,
     warned: bool,
+}
+
+/// Both editions use one evaluation of the published server list. Bedrock
+/// takes the plain first line, without Java styles, favicon or version label.
+#[derive(Clone)]
+struct Reply {
+    java: Arc<[u8]>,
+    name: Arc<str>,
+}
+
+impl Reply {
+    fn encode((status, name): (ServerStatus, String)) -> Result<Self, &'static str> {
+        Ok(Self {
+            java: edge::status_packet(&status).map_err(|_| "encode")?.into(),
+            name: name.into(),
+        })
+    }
 }
 
 /// Current content for the listener. Cheap to clone. A ping evaluates it at
@@ -133,7 +150,7 @@ impl Presentation {
         online: u32,
         max: u32,
         now: Timestamp,
-    ) -> Result<Option<ServerStatus>, Problem> {
+    ) -> Result<Option<(ServerStatus, String)>, Problem> {
         let count = Value::Int(online.min(i32::MAX as u32).into());
         let clock = now.to_string();
         let values = Values::from([
@@ -151,7 +168,7 @@ impl Presentation {
         // A status request carries no language, so the entry's own default applies.
         if let Some(list) = &self.list {
             let view = list.render(list.default_locale(), &values)?;
-            return Ok(Some(ServerStatus {
+            let status = ServerStatus {
                 description: close(
                     view.motd.description(),
                     !self.maintenance || list.has_maintenance(),
@@ -160,20 +177,25 @@ impl Presentation {
                 version: Some(view.version_name).filter(|name| !name.is_empty()),
                 players: view.players.map(|p| (p.online, p.max)),
                 favicon: view.icon.and(self.icon.clone()),
-            }));
+            };
+            let [first, _] = view.motd.lines;
+            return Ok(Some((status, first.plain)));
         }
         let Some(motd) = &self.motd else {
             return Ok(None);
         };
-        Ok(Some(ServerStatus {
+        let view = motd.render(motd.default_locale(), &values)?;
+        let status = ServerStatus {
             description: close(
-                motd.render(motd.default_locale(), &values)?.description(),
+                view.description(),
                 !self.maintenance || motd.has_maintenance(),
             ),
             version: None,
             players: Some((online, max)),
             favicon: None,
-        }))
+        };
+        let [first, _] = view.lines;
+        Ok(Some((status, first.plain)))
     }
 
     /// Check the complete answer with the longest values that still render,
@@ -196,7 +218,7 @@ impl Presentation {
                 Ok(Some(status)) => Some((online, status)),
                 _ => None,
             });
-        let Some((online, mut status)) = found else {
+        let Some((online, (mut status, name))) = found else {
             tracing::warn!(
                 release,
                 "The server list entry of this release cannot be shown"
@@ -218,19 +240,19 @@ impl Presentation {
             self.icon = None;
             status.favicon = None;
         }
-        self.fits = Some(status);
+        self.fits = Some((status, name));
         self
     }
 
     /// The first answer of a release whose lines are too long right now. The
     /// texts are those of the activation check, the counts are the real ones.
-    fn first(&self, online: u32, max: u32) -> Option<Arc<[u8]>> {
-        let mut status = self.fits.clone()?;
+    fn first(&self, online: u32, max: u32) -> Option<Reply> {
+        let (mut status, name) = self.fits.clone()?;
         let authored = self.list.is_some();
         status.players = status
             .players
             .map(|(_, shown)| (online, if authored { shown } else { max }));
-        edge::status_packet(&status).ok().map(Arc::from)
+        Reply::encode((status, name)).ok()
     }
 }
 
@@ -244,6 +266,24 @@ impl LiveContent {
         at: Instant,
         now: Timestamp,
     ) -> Option<Arc<[u8]>> {
+        self.current(closed, online, max, at, now)
+            .map(|reply| reply.java)
+    }
+
+    pub(crate) fn bedrock_name(&self, online: u32, max: u32) -> Option<Arc<str>> {
+        self.current(false, online, max, Instant::now(), Timestamp::now())
+            .map(|reply| reply.name)
+            .filter(|name| !name.trim().is_empty())
+    }
+
+    fn current(
+        &self,
+        closed: bool,
+        online: u32,
+        max: u32,
+        at: Instant,
+        now: Timestamp,
+    ) -> Option<Reply> {
         let mut shown = self.shown.borrow().clone();
         if closed && let Some(other) = shown.closed.clone() {
             shown = other;
@@ -258,31 +298,26 @@ impl LiveContent {
             .at
             .is_some_and(|before| at.saturating_duration_since(before) < shown.refresh());
         if same && current {
-            return last.packet.clone();
+            return last.reply.clone();
         }
         if !same {
             last.warned = false;
         }
-        let packet: Result<Option<Arc<[u8]>>, &'static str> = shown
+        let packet = shown
             .status(online, max, now)
             .map_err(|_| "render")
-            .and_then(|status| {
-                status
-                    .map(|status| edge::status_packet(&status).map(Arc::from))
-                    .transpose()
-                    .map_err(|_| "encode")
-            });
+            .and_then(|status| status.map(Reply::encode).transpose());
         if packet.is_err() && !same {
-            last.packet = shown.first(online, max);
+            last.reply = shown.first(online, max);
         }
         match packet {
-            Ok(packet) => last.packet = packet,
+            Ok(packet) => last.reply = packet,
             Err(problem) if !last.warned => {
                 let release = shown.release.map(|id| id.to_string()).unwrap_or_default();
                 tracing::warn!(
                     release,
                     problem,
-                    configured_fallback = last.packet.is_none(),
+                    configured_fallback = last.reply.is_none(),
                     "Could not render the current server list entry"
                 );
                 last.warned = true;
@@ -291,7 +326,7 @@ impl LiveContent {
         }
         last.shown = Some(shown);
         last.at = Some(at);
-        last.packet.clone()
+        last.reply.clone()
     }
 }
 
@@ -836,6 +871,7 @@ mod tests {
             assert!(Arc::ptr_eq(&first, &next));
         }
         assert!(live.text(4, 1)?.contains("4 online"));
+        assert_eq!(live.content.bedrock_name(4, 20).as_deref(), Some("Harbor"));
         Ok(())
     }
 

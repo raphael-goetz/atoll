@@ -29,16 +29,16 @@ fn version_rejections_are_readable_before_and_after_settings() -> Result {
         settings(&request(PROTOCOL))?,
         [13, 0x8f, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1],
     );
-    for version in [2258, 2260] {
-        assert_eq!(settings(&request(version)), Err(LoginError::Version));
+    for (version, reason) in [(2258, LoginError::Older), (2260, LoginError::Newer)] {
+        assert_eq!(settings(&request(version)), Err(reason));
         let mut body = vec![1];
         body.extend(version.to_be_bytes());
         assert!(matches!(
             framing::login(&encode(&body)?),
-            Err(LoginError::Version)
+            Err(error) if error == reason
         ));
     }
-    let reason = LoginError::Version.to_string();
+    let reason = LoginError::Newer.to_string();
     for negotiated in [false, true] {
         let batch = disconnect(&reason, negotiated)?;
         let packet = if negotiated {

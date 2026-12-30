@@ -117,7 +117,7 @@ fn by_name(
     network: NetworkId,
     name: &str,
 ) -> Result<PlayerRef, ApiError> {
-    if name.len() > 16 || name.is_empty() {
+    if name.chars().nth(16).is_some() || name.is_empty() {
         return Err(unavailable());
     }
     let player = tx

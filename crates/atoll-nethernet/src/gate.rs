@@ -33,6 +33,7 @@ struct Address {
 /// Held from TCP accept through opening both data channels. Blocking workers
 /// retain a share so canceling an HTTP request can't free their budget early.
 pub(super) struct Permit {
+    pub(super) started: Instant,
     gate: Arc<Gate>,
     ip: IpAddr,
 }
@@ -71,6 +72,7 @@ impl Gate {
         entry.pending += 1;
         counts.pending += 1;
         Some(Arc::new(Permit {
+            started: now,
             gate: self.clone(),
             ip,
         }))

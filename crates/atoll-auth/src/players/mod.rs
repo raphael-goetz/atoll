@@ -63,6 +63,7 @@ use atoll_ops::{
 use atoll_store::{ReadTransaction, Storage, Table, WriteTransaction, WriteTx};
 use atoll_types::{
     AccountId, ApiError, ErrorCode, NetworkId, OperationId, PlayerId, Timestamp,
+    access::marked_name,
     players::{
         AccountLink, ExternalAccount, IdentityHistory, LinkId, Period, PlayerRef, Profile, Session,
     },
@@ -121,8 +122,14 @@ struct PlayerRecord {
 struct LiveSession {
     #[serde(flatten)]
     session: Session,
+    #[serde(default, skip_serializing_if = "java_connection")]
+    edition: atoll_types::players::Edition,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transferred_from: Option<atoll_types::players::SessionEpoch>,
+}
+
+fn java_connection(edition: &atoll_types::players::Edition) -> bool {
+    *edition == atoll_types::players::Edition::Java
 }
 
 // Declare every player table here. The privacy inventory is generated from
@@ -339,19 +346,6 @@ fn valid_profile_name(player: PlayerId, name: &str) -> bool {
         return marked_name(name, false);
     }
     atoll_types::access::is_player_name(name)
-}
-
-// Directory searches may start with the mark alone. Invitations and
-// profiles always require the actual name too.
-fn marked_name(name: &str, prefix: bool) -> bool {
-    name.strip_prefix(['.', '!', '~', '+', '-'])
-        .is_some_and(|tag| {
-            (prefix || !tag.is_empty())
-                && tag.chars().nth(15).is_none()
-                && tag
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '#'))
-        })
 }
 
 #[test]

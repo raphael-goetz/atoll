@@ -108,6 +108,10 @@ pub struct State {
     pub sounds: VecDeque<Sound>,
     /// Most recent 128 messages, including system and command feedback.
     pub chat: VecDeque<String>,
+    /// Command roots and argument names in a palette without fixed enums.
+    pub commands: BTreeMap<String, Vec<String>>,
+    /// Dynamic argument suggestions by the name of their soft enum.
+    pub command_choices: BTreeMap<String, Vec<String>>,
 }
 
 /// Observations in arrival order. Snapshot fields are updated before notification.
@@ -175,6 +179,8 @@ pub enum Event {
     },
     /// Player list membership changed.
     Players,
+    /// The server replaced its command palette.
+    Commands,
     /// Contents changed for this container ID.
     Inventory(u32),
     /// A batch of stack requests was answered, as (request ID, result code).
@@ -230,6 +236,47 @@ impl State {
                 })
             }
             9 | 74 | 86 | 88 | 106..=108 | 123 | 331 => return self.observe_hud(id, input),
+            76 => {
+                self.commands.clear();
+                self.command_choices.clear();
+                // Skip complex engine trees. The network palette uses
+                // built-in argument types and soft enums alone.
+                for _ in 0..5 {
+                    if input.var()? != 0 {
+                        return Ok(None);
+                    }
+                }
+                for _ in 0..input.var()? {
+                    let name = input.string()?;
+                    input.bytes()?; // description
+                    input.u16()?; // flags
+                    input.bytes()?; // permission
+                    input.i32()?; // alias
+                    for _ in 0..input.var()? {
+                        input.u32()?;
+                    }
+                    let mut arguments = Vec::new();
+                    for _ in 0..input.var()? {
+                        input.bool()?; // chaining
+                        for _ in 0..input.var()? {
+                            arguments.push(input.string()?);
+                            input.u32()?; // parse symbol
+                            input.bool()?; // optional
+                            input.byte()?; // options
+                        }
+                    }
+                    self.commands.insert(name, arguments);
+                }
+                for _ in 0..input.var()? {
+                    let name = input.string()?;
+                    let mut choices = Vec::new();
+                    for _ in 0..input.var()? {
+                        choices.push(input.string()?);
+                    }
+                    self.command_choices.insert(name, choices);
+                }
+                Event::Commands
+            }
             10 => {
                 let time = input.signed()?;
                 self.time = Some(time);

@@ -165,6 +165,10 @@ impl Client {
         self.world.spawn().is_some()
     }
 
+    pub(crate) fn attempt(&self) -> &atoll_nethernet::Attempt {
+        self.socket.attempt()
+    }
+
     pub(crate) fn take_cancel(&mut self) -> bool {
         std::mem::take(&mut self.cancel_requested)
     }
@@ -181,6 +185,11 @@ impl Client {
 
     pub(crate) fn locale(&self) -> &str {
         &self.passport.identity.language
+    }
+
+    pub(crate) fn verified_xuid(&self) -> Option<u64> {
+        let player = &self.passport.identity;
+        player.verified.then_some(player.xuid)
     }
 
     pub(crate) fn install_pack(&self, decision: Decision) {
@@ -251,14 +260,26 @@ impl Client {
         for packet in world::login()? {
             self.send(&packet).await?;
         }
+        self.attempt().mark(
+            "pack_offer",
+            "Minecraft did not accept the resource pack offer.",
+        );
         let mut stacked = false;
         loop {
             match world::pack_response(&self.receive().await?)? {
                 Some(false) if !stacked => {
                     self.send(&world::pack_stack()?).await?;
+                    self.attempt().mark(
+                        "pack_response",
+                        "Minecraft did not confirm the resource pack stack.",
+                    );
                     stacked = true;
                 }
-                Some(true) if stacked => return Ok(()),
+                Some(true) if stacked => {
+                    self.attempt()
+                        .mark("pack_confirmed", "The game server did not send the world.");
+                    return Ok(());
+                }
                 Some(_) => return Err(ProxyError::Denied),
                 None => {}
             }
@@ -272,6 +293,11 @@ impl Client {
     }
 
     pub(crate) async fn deliver(&mut self, packet: &[u8]) -> Result<(), ProxyError> {
+        // The proxy owns commands. The backend tree can advertise commands
+        // that are never forwarded, or overwrite the player's network palette.
+        if world::is_command_list(packet) {
+            return Ok(());
+        }
         if world::disconnected(packet) {
             return Err(ProxyError::Backend);
         }
@@ -326,22 +352,28 @@ impl Client {
                 packet = game.receive() => {
                     let packet = packet?;
                     self.deliver(&packet).await?;
-                    if !self.resumed && self.playing() {
+                    if !self.resumed && self.playing() && self.passport.tables.get().is_none() {
                         self.passport.tables.get_or_init(|| game.tables);
+                        self.attempt().mark("world", "Minecraft did not request chunks for the world.");
                     }
                     if world::spawned(&packet) {
                         if self.resumed {
                             return game.send(&world::initialize(entity)?).await;
                         }
                         spawned = true;
+                        self.attempt().mark("spawn", "Minecraft did not confirm it had loaded the world.");
                     }
                 }
                 packet = self.transition_input() => {
                     let packet = packet?;
                     if spawned && world::initialized(&packet, entity) {
+                        self.attempt().mark("initialized", "The game server did not confirm arrival.");
                         return game.send(&packet).await;
                     }
                     if world::radius(&packet).is_some() && self.playing() {
+                        if !spawned {
+                            self.attempt().mark("radius", "The game server did not finish loading the spawn.");
+                        }
                         game.send(&packet).await?;
                     }
                 }
@@ -360,13 +392,25 @@ impl Client {
             self.passport.tables.get_or_init(|| {
                 TABLES.with_resources(self.passport.resources.get().map(|d| d.pack.pin))
             });
+            self.attempt().mark(
+                "waiting_world",
+                "Minecraft did not request chunks for the waiting room.",
+            );
             while world::radius(&self.receive().await?).is_none() {}
+            self.attempt()
+                .mark("radius", "Could not send the waiting room.");
         }
         for packet in world::limbo_chunks()? {
             self.deliver(&packet).await?;
         }
         if !self.resumed {
+            self.attempt().mark(
+                "spawn",
+                "Minecraft did not confirm it had loaded the waiting room.",
+            );
             while !world::initialized(&self.receive().await?, entity) {}
+            self.attempt()
+                .mark("initialized", "The waiting room did not confirm arrival.");
         }
         Ok(())
     }

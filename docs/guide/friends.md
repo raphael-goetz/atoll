@@ -2,6 +2,9 @@
 
 Your friends can join from another computer. Studio stays private on yours.
 
+For friends on a phone, tablet or Windows Bedrock Edition,
+[turn on Bedrock](let-bedrock-players-join.md). The steps below are for Java.
+
 **You need** [a working lobby](quickstart.md) and a Minecraft Java Edition
 26.4.1 account for each player. For friends outside your home, you'll also
 need permission to change your router settings.

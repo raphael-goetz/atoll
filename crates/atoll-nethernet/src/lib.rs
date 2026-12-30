@@ -5,6 +5,7 @@
 //! authenticated UDP mux and owns no worlds, accounts or admission policy.
 //! See <https://mojang.github.io/bedrock-protocol-docs/guides/nether-net-onboarding-guide/>.
 
+mod attempt;
 mod gate;
 mod identity;
 mod session;
@@ -15,7 +16,7 @@ use std::{
     io,
     net::{IpAddr, SocketAddr, UdpSocket},
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, Weak},
     time::Duration,
 };
 
@@ -42,6 +43,7 @@ use webrtc::peer_connection::{
     transport::udp_mux::{UDPMux, UDPMuxDefault},
 };
 
+pub use attempt::{Attempt, Report, Reporter};
 use gate::{Gate, Permit};
 pub use session::Session;
 
@@ -90,12 +92,39 @@ pub struct Status {
 pub struct Listener {
     address: SocketAddr,
     state: Arc<State>,
+    retired: bool,
+    http: tokio::task::JoinHandle<()>,
+}
+
+// Peers hold the UDP port until their last WebRTC route has closed. A new
+// listener for the same address can share it without inheriting admission.
+struct Socket(Arc<UDPMuxDefault>);
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// One proxy's live UDP routes. Weak entries never keep a port open.
+#[derive(Default)]
+pub struct SocketPool {
+    sockets: Vec<(SocketAddr, Weak<Socket>)>,
+    reporter: Option<Reporter>,
+}
+
+impl SocketPool {
+    /// Observe actual joins on future listeners. Server list pings are excluded.
+    pub fn observe(&mut self, reporter: Reporter) {
+        self.reporter = Some(reporter);
+    }
 }
 
 struct State {
+    reporter: Option<Reporter>,
     config: Config,
     key: SigningKey,
-    mux: Arc<UDPMuxDefault>,
+    mux: Arc<Socket>,
     crypto: Arc<dyn RTCCryptoProvider>,
     incoming: Mutex<VecDeque<Pending>>,
     ready: Notify,
@@ -112,6 +141,11 @@ struct Pending {
 impl Listener {
     /// Reserve TCP and UDP together and load the persistent signing key.
     pub async fn bind(config: Config) -> io::Result<Self> {
+        Self::bind_in(config, &mut SocketPool::default()).await
+    }
+
+    /// Open a new signaling endpoint while older players can finish playing.
+    pub async fn bind_in(config: Config, pool: &mut SocketPool) -> io::Result<Self> {
         if !config.online && !config.address.ip().to_canonical().is_loopback() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -120,18 +154,32 @@ impl Listener {
         }
         let tcp = TcpListener::bind(config.address).await?;
         let address = tcp.local_addr()?;
-        let socket = UdpSocket::bind(address)?;
         let runtime = webrtc::runtime::default_runtime()
             .ok_or_else(|| io::Error::other("WebRTC runtime is unavailable"))?;
         let crypto = crypto::default_provider()
             .map_err(|_| io::Error::other("WebRTC crypto is unavailable"))?;
-        let mux = UDPMuxDefault::new(runtime, socket, crypto.clone())?;
         let path = config.identity_key.clone();
         let key = spawn_blocking(move || identity::load_key(&path))
             .await
             .map_err(io::Error::other)??;
+        pool.sockets.retain(|(_, socket)| socket.strong_count() > 0);
+        let mux = match pool
+            .sockets
+            .iter()
+            .find(|(bound, _)| *bound == address)
+            .and_then(|(_, socket)| socket.upgrade())
+        {
+            Some(socket) => socket,
+            None => {
+                let socket = UdpSocket::bind(address)?;
+                let mux = Arc::new(Socket(UDPMuxDefault::new(runtime, socket, crypto.clone())?));
+                pool.sockets.push((address, Arc::downgrade(&mux)));
+                mux
+            }
+        };
         let stop = CancellationToken::new();
         let state = Arc::new(State {
+            reporter: pool.reporter.clone(),
             config,
             key,
             mux,
@@ -141,8 +189,13 @@ impl Listener {
             drain: stop.child_token(),
             stop,
         });
-        tokio::spawn(serve(tcp, state.clone()));
-        Ok(Self { address, state })
+        let http = tokio::spawn(serve(tcp, state.clone()));
+        Ok(Self {
+            address,
+            state,
+            retired: false,
+            http,
+        })
     }
 
     /// The shared TCP and UDP address.
@@ -185,13 +238,22 @@ impl Listener {
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
     }
+
+    /// Close signaling and abandon incomplete offers. Return once TCP can be
+    /// rebound. Existing players release the shared UDP port on disconnect.
+    pub async fn retire(mut self) {
+        self.retired = true;
+        self.drain();
+        let _ = (&mut self.http).await;
+    }
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
         self.drain();
-        self.state.stop.cancel();
-        self.state.mux.close();
+        if !self.retired {
+            self.state.stop.cancel();
+        }
     }
 }
 
@@ -267,9 +329,26 @@ async fn handle(
             .strip_prefix("/v1/join/")
             .is_some_and(|id| !id.is_empty() && !id.contains('/'))
     {
-        match offer(state, permit, address, local, request.into_body()).await {
+        let attempt = Attempt::new(state.reporter.clone(), permit.started);
+        attempt.mark("request", "The connection offer did not finish.");
+        match offer(
+            state,
+            permit,
+            address,
+            local,
+            request.into_body(),
+            attempt.clone(),
+        )
+        .await
+        {
             Ok(answer) => reply(StatusCode::OK, "application/sdp", answer),
             Err(error) => {
+                attempt.finish(Some(match error {
+                    OfferError::Identity => "Could not verify the Bedrock connection offer.",
+                    OfferError::Description => "Minecraft sent an invalid connection offer.",
+                    OfferError::Sign => "The server could not sign its answer.",
+                    OfferError::Unavailable => "The server could not open a game connection.",
+                }));
                 let status = match error {
                     OfferError::Identity => StatusCode::UNAUTHORIZED,
                     OfferError::Description => StatusCode::BAD_REQUEST,
@@ -303,6 +382,7 @@ async fn offer(
     address: SocketAddr,
     local: SocketAddr,
     body: Incoming,
+    attempt: Attempt,
 ) -> Result<String, OfferError> {
     let bytes = Limited::new(body, MAX_OFFER_BYTES)
         .collect()
@@ -318,7 +398,15 @@ async fn offer(
     })
     .await
     .map_err(|_| OfferError::Unavailable)??;
-    let (session, answer) = Box::pin(Session::negotiate(&state, local, description, key)).await?;
+    attempt.mark("offer", "The server did not finish answering the offer.");
+    let (session, answer) = Box::pin(Session::negotiate(
+        &state,
+        local,
+        description,
+        key,
+        attempt.clone(),
+    ))
+    .await?;
     let signer = state.clone();
     let budget = permit.clone();
     let signed = spawn_blocking(move || {
@@ -327,6 +415,10 @@ async fn offer(
     })
     .await
     .map_err(|_| OfferError::Unavailable)??;
+    attempt.mark(
+        "answer",
+        "No connection followed the offer, so check UDP and the trust prompt.",
+    );
     tokio::spawn(wait_for_channels(
         state,
         Pending {
@@ -340,13 +432,20 @@ async fn offer(
 
 async fn wait_for_channels(state: Arc<State>, pending: Pending) {
     tokio::select! {
-        () = state.drain.cancelled() => return,
+        () = state.drain.cancelled() => {
+            pending.session.attempt().finish(Some("Bedrock access closed during the connection."));
+            return;
+        }
         result = timeout(CHANNEL_DEADLINE, pending.session.ready()) => {
             if !matches!(result, Ok(true)) {
                 return;
             }
         }
     }
+    pending.session.attempt().mark(
+        "connection",
+        "Minecraft did not send its network settings request.",
+    );
     let mut queue = state
         .incoming
         .lock()
