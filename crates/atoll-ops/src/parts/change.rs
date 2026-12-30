@@ -17,7 +17,7 @@ use serde_json::json;
 
 use super::{
     active::{self, changed, damaged, digest, header, load},
-    invalid, network,
+    dependents, invalid, network,
     view::{self, Target, missing},
 };
 use crate::{
@@ -222,6 +222,7 @@ struct Proposal {
     changes: Changes,
     grant: bool,
     removed_types: Vec<String>,
+    releases: Option<BlobId>,
     can_read: bool,
 }
 
@@ -359,14 +360,21 @@ impl Proposal {
         let mut hold = None;
         let files = incoming.map(|(_, files)| files);
         let stage = publish.then(|| files.clone()).flatten();
-        if !grant {
+        if !grant || matches!(action, Action::Update(_)) {
             for (name, part) in &next.parts {
-                if part.requires.contains(&id)
-                    && (part.enabled || matches!(action, Action::Remove(_)))
-                {
-                    changes.blocked.push(format!("{name} needs {id}"));
-                    changes.affected.push(name.clone());
+                if !part.requires.contains(&id) {
+                    continue;
                 }
+                if !grant && (part.enabled || matches!(action, Action::Remove(_))) {
+                    changes.blocked.push(format!("{name} needs {id}"));
+                }
+                changes.affected.push(format!("{name} depends on {id}"));
+                changes.affected.extend(
+                    part.exports
+                        .iter()
+                        .filter(|(_, (kind, _))| kind == "game")
+                        .map(|(game, _)| format!("Game {game} comes from {name}")),
+                );
             }
         }
         if changes.blocked.is_empty() {
@@ -421,6 +429,20 @@ impl Proposal {
             }
         }
         let removed_types = changes.compare(before.as_ref(), after);
+        let can_read = action.checks_entries() && ctx.principal.allows("content.read");
+        let mut releases = None;
+        if !removed_types.is_empty() {
+            let cms = Kraken::new(store.clone(), network);
+            let (heads, affected) = dependents::released(ctx, tx, &cms, &removed_types, can_read)?;
+            releases = Some(heads);
+            if !matches!(action, Action::Disable(_)) && !affected.is_empty() {
+                changes.blocked.push(format!(
+                    "{}. Publish a release without this dependency first",
+                    affected[0]
+                ));
+            }
+            changes.affected.extend(affected);
+        }
         if let Some(files) = stage.filter(|_| changes.blocked.is_empty()) {
             let blobs = store.blobs();
             hold = Some(
@@ -454,7 +476,8 @@ impl Proposal {
             changes,
             grant,
             removed_types,
-            can_read: action.checks_entries() && ctx.principal.allows("content.read"),
+            releases,
+            can_read,
         })
     }
 
@@ -474,6 +497,9 @@ impl Proposal {
         let display = after.or(self.before.as_ref()).ok_or_else(missing)?;
         let mut changes = self.changes.clone();
         let cms = Kraken::new(ctx.service::<WriteServices>()?.store.clone(), self.network);
+        if let Some(heads) = self.releases {
+            dependents::check(tx, &cms, heads)?;
+        }
         for family in &self.removed_types {
             changes.dependents(
                 tx,
@@ -499,7 +525,10 @@ impl Proposal {
             );
         }
         Ok(Preview {
-            observed: json!({"revision":version,"upload":self.upload,"release":display.release,"source":display.git}),
+            observed: json!({
+                "revision":version,"upload":self.upload,"release":display.release,
+                "source":display.git,"publications":self.releases
+            }),
             impact: Impact {
                 changes: fields,
                 resources: vec![self.id.clone()],

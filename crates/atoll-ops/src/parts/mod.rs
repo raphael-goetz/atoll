@@ -2,6 +2,7 @@
 //! generation. An installation needs only the already staged folder.
 mod active;
 mod change;
+mod dependents;
 mod git;
 mod view;
 

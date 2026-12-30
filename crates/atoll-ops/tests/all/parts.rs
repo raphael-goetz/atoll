@@ -307,3 +307,75 @@ async fn beacon_quests_rebases_local_choices_by_id_and_refuses_a_lost_step() {
     assert!(n.change("part.update", input).await.is_err());
     assert_eq!(n.generation(), 3);
 }
+
+#[tokio::test]
+async fn removal_checks_authored_heads_and_published_pins_after_retirement() {
+    use atoll_kraken::{DraftEdit, Kraken, Schema};
+    use atoll_types::AccountId;
+    let n = Network::new();
+    let folder = BTreeMap::from([
+        (
+            "part.toml".into(),
+            br#"
+            format = 1
+            id = "demo.rules"
+            version = "1.0.0"
+            host = "^1"
+            provide = [{kind="type", id="demo.rule", file="rule.json"}]
+        "#
+            .to_vec(),
+        ),
+        (
+            "rule.json".into(),
+            br#"{"version":1,"json_schema":{"type":"object"}}"#.to_vec(),
+        ),
+    ]);
+    n.change("part.install", n.upload(&folder)).await.unwrap();
+    let input = json!({"id":"demo.rules","data":"keep"});
+    let remove = "part.remove";
+    let stale = n.plan(remove, &input).await;
+
+    // Model the content owner's installed family through Kraken's public API.
+    let cms = Kraken::new(n.store.clone(), n.network);
+    cms.register_schema(Schema::new("demo.rule", 1, json!({"type":"object"})))
+        .unwrap();
+    let row = cms
+        .create("hub:entry".parse().unwrap(), "demo.rule", 1, json!({}))
+        .unwrap();
+    let (ctx, call) = n.approve(&stale, input.clone());
+    assert_eq!(
+        n.registry
+            .dispatch(&ctx, remove, call)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    let plan = n.plan(remove, &input).await;
+    assert!(
+        plan.impact.changes["blocked"]
+            .to_string()
+            .contains("hub:entry")
+    );
+
+    let author = AccountId::generate();
+    let publish = |edit| {
+        let draft = cms.create_draft("dev", "rules", author).unwrap();
+        let draft = cms
+            .save_draft(draft.id, draft.edit_version, &[edit])
+            .unwrap();
+        let candidate = cms.submit_draft(draft.id, draft.edit_version).unwrap();
+        cms.publish(candidate.draft, candidate.digest, author)
+            .unwrap();
+    };
+    publish(DraftEdit::Pin(row.reference()));
+    n.change("part.disable", json!({"id":"demo.rules"}))
+        .await
+        .unwrap();
+    cms.delete(row.id, row.revision).unwrap();
+    let error = n.change(remove, input.clone()).await.unwrap_err();
+    assert!(error.message.contains("hub:entry in dev"), "{error}");
+    publish(DraftEdit::Remove(row.id));
+    n.change(remove, input).await.unwrap();
+    assert_eq!(n.generation(), 3);
+}
