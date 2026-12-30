@@ -2,6 +2,11 @@ use std::collections::BTreeSet;
 
 use super::*;
 
+/// The browser program reads a docs page with this code before it takes the
+/// place of the open one.
+#[path = "../../../atoll-voyage/src/web/reader/chapter.rs"]
+mod chapter;
+
 fn chapters() -> Result<Vec<String>> {
     let source = fs::read_to_string(root().join("docs/SUMMARY.md"))?;
     Ok(source
@@ -148,6 +153,25 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
             );
         }
         assert!(html.contains("Improve this page") && html.contains("class=\"doc-pager\""));
+
+        // Every page can take the place of any other one.
+        let program = "../voyage/reader-1.js";
+        let online = html.replace(
+            "</body>",
+            &format!("<script type=\"module\" src=\"{program}\"></script></body>"),
+        );
+        let loaded = ["../site.css", "docs.css", program].map(str::to_owned);
+        let taken = chapter::read(&online, file.trim_end_matches(".html"), &loaded)
+            .unwrap_or_else(|| panic!("{file} is always loaded anew"));
+        assert_eq!(page::escape(&taken.title), title);
+        assert_eq!(page::escape(&taken.description), description);
+        assert_eq!(taken.canonical, Some(url));
+        assert!(html.contains(&format!(
+            "tabindex=\"-1\">{}</main>{}</div><div class=\"shore\">",
+            taken.main, taken.outline
+        )));
+        assert!(taken.main.contains(article) && taken.main.contains("class=\"improve\""));
+        assert!(taken.outline.contains(outline));
         assert!(html.contains(&format!(
             "{}/blob/main/docs/guide/{}.md",
             page::repository(Some(&config)),

@@ -123,9 +123,23 @@ pub(super) const CSS: &str = r#"
 .found-text { font-size:.875rem; color:var(--edge-strong) }
 .found mark { background:var(--tag-yellow); color:var(--on-tag-yellow) }
 
+/* Going to another page exchanges the content only. The header and the list
+   of all pages show their new state at once, without a fade of their own. */
+.topbar { view-transition-name:site-bar }
+@media (width >= 1024px) { .doc-side { view-transition-name:page-list } }
+::view-transition { pointer-events:none }
+::view-transition-old(root),::view-transition-new(root) { animation-duration:.14s }
+::view-transition-old(site-bar),::view-transition-old(page-list) { display:none }
+::view-transition-group(site-bar),::view-transition-new(site-bar),
+::view-transition-group(page-list),::view-transition-new(page-list) { animation:none }
+[data-fade] :is(main>*,.doc-toc) { animation:content-in .14s }
+@keyframes content-in { from { opacity:0 } }
+
 /* Guide chapters */
 .prose { font:400 1rem/1.75 var(--font-body); color:var(--edge-strong); overflow-wrap:anywhere; display:flow-root }
 .prose :is(h1,h2,h3,h4,h5,h6,.old-anchor) { scroll-margin-block-start:96px }
+/* The focus goes to a heading so that reading continues there. */
+.prose :is(h1,h2,h3,h4,h5,h6,.old-anchor):focus { outline:none }
 .prose :is(h1,h2,h3,h4,h5,h6):target,.prose :is(p,li,td):has(>.old-anchor:target) { background:var(--selected); outline:4px solid var(--selected) }
 .site .prose h1 { font-size:3.75rem; line-height:.97; margin-top:16px }
 .prose h1+p { font:var(--type-lead); color:var(--muted); text-wrap:pretty }

@@ -39,11 +39,13 @@ web-sys = { workspace = true, features = [
     "AudioBuffer", "AudioBufferSourceNode", "AudioContext", "AudioDestinationNode",
     "AudioNode", "AudioParam", "AudioScheduledSourceNode", "BaseAudioContext",
     "CanvasRenderingContext2d", "Clipboard", "Navigator", "CssStyleDeclaration", "Document", "DomRect",
-    "Element", "Event", "EventTarget", "GainNode", "HtmlCanvasElement",
+    "Element", "Event", "EventTarget", "FocusOptions", "GainNode", "History",
+    "HtmlAnchorElement", "HtmlCanvasElement",
     "HtmlElement", "HtmlImageElement", "HtmlInputElement", "ImageData",
     "IntersectionObserver", "IntersectionObserverInit", "IntersectionObserverEntry", "ResizeObserver", "KeyboardEvent",
     "Location", "MediaQueryList", "MouseEvent", "Node", "NodeList", "Performance",
-    "PointerEvent", "Response", "Selection", "Window", "console",
+    "PointerEvent", "Response", "ScrollBehavior", "ScrollIntoViewOptions",
+    "ScrollRestoration", "ScrollToOptions", "Selection", "Window", "console",
 ] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 png.workspace = true
