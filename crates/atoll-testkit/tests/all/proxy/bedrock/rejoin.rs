@@ -2,6 +2,8 @@
 //! stand in for servers built on either side of a numbering change.
 
 use atoll_control::handoff;
+use atoll_routing::seats::Limits;
+use atoll_types::GroupId;
 use atoll_wire::bedrock::{
     link::{Header, Link, TABLES, Tables},
     world,
@@ -22,6 +24,7 @@ impl World {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let id = InstanceId::generate();
         let backend = Backend {
+            group: Some(GroupId::generate()),
             instance: Some(id),
             includes_local: true,
             lobby,
@@ -74,7 +77,18 @@ async fn changed_tables_send_the_player_back_to_the_same_proxy_and_on_to_the_gam
     let game = World::new(false, Tables::new([1; 32], [2; 32])).await?;
     let (mut publish, directory) =
         DirectoryPublisher::new(Snapshot::new(1, vec![lobby.backend.clone()])?);
-    let seats = Authority::standalone();
+    let expire = Arc::new(AtomicBool::new(false));
+    let clock = expire.clone();
+    let limits = Limits::default();
+    let grace = Duration::from_secs(u64::from(limits.reconnect_seconds) + 1);
+    let seats = Authority::local(limits, move || {
+        let now = Timestamp::now();
+        if clock.load(Ordering::SeqCst) {
+            now.checked_add(grace).unwrap()
+        } else {
+            now
+        }
+    });
     let proxy = Proxy::new(
         offline(),
         key.clone(),
@@ -86,12 +100,9 @@ async fn changed_tables_send_the_player_back_to_the_same_proxy_and_on_to_the_gam
     let (edge, address) = listen(proxy, root.path()).await?;
     timeout(WAIT * 3, async {
         let options = bedrock::BotOptions::named("Visitor");
-        let (first, original) = tokio::join!(
-            bedrock::Bot::connect(address, options.clone()),
-            lobby.spawn(&key)
-        );
-        let mut first = first?;
-        let original = original?;
+        let join =
+            async { Result::<_>::Ok(bedrock::Bot::connect(address, options.clone()).await?) };
+        let (mut first, original) = tokio::try_join!(join, lobby.spawn(&key))?;
         until(|| edge.switches.occupied().len() == 1).await?;
         let player = edge.switches.occupied()[0].member.player;
         let old_entity = first.entity_id();
@@ -101,6 +112,7 @@ async fn changed_tables_send_the_player_back_to_the_same_proxy_and_on_to_the_gam
             vec![lobby.backend.clone(), game.backend.clone()],
         )?)?;
 
+        let start = Instant::now();
         let transfer = async {
             let (link, header, seat) = game.offer(&key).await?;
             assert_eq!(header.player, player);
@@ -130,24 +142,30 @@ async fn changed_tables_send_the_player_back_to_the_same_proxy_and_on_to_the_gam
                     .is_ok_and(|s| s.held == 0 && s.occupied == 0)
             })
             .await?;
-            let (second, admitted) = tokio::join!(
-                bedrock::Bot::connect(
+            let reconnect = async {
+                let bot = bedrock::Bot::connect(
                     address,
                     bedrock::BotOptions {
                         server_key: Some(pin),
                         ..options
-                    }
-                ),
-                game.spawn(&key),
-            );
-            Result::<_>::Ok((second?, admitted?))
+                    },
+                )
+                .await?;
+                eprintln!(
+                    "Bedrock table reload to destination spawn took {:.1?}",
+                    start.elapsed()
+                );
+                Result::<_>::Ok(bot)
+            };
+            tokio::try_join!(reconnect, game.spawn(&key))
         };
-        let (moved, joined) = tokio::join!(
-            edge.switches.switch(player.0, &game.backend.replica),
-            transfer
-        );
-        let (second, mut link) = joined?;
-        moved?;
+        let switch = async {
+            edge.switches
+                .switch(player.0, &game.backend.replica)
+                .await?;
+            Result::Ok(())
+        };
+        let ((), (second, mut link)) = tokio::try_join!(switch, transfer)?;
         let occupied = edge.switches.occupied();
         assert_eq!(occupied.len(), 1);
         assert_eq!(occupied[0].member.player, player);
@@ -160,12 +178,17 @@ async fn changed_tables_send_the_player_back_to_the_same_proxy_and_on_to_the_gam
             )
             .await?;
         second.disconnect().await?;
+        // A dropped play connection protects the final seat for reconnect.
+        // Only the explicit transfer above retires the old seat immediately.
         until(|| {
             seats
                 .inspect()
-                .is_ok_and(|s| s.held == 0 && s.occupied == 0)
+                .is_ok_and(|s| s.occupied == 0 && s.held == 1 && s.grants == 1)
         })
         .await?;
+        assert_eq!(seats.inspect()?.reservations[0].target, occupied[0].target);
+        expire.store(true, Ordering::SeqCst);
+        assert!(seats.inspect()?.reservations.is_empty());
         Result::Ok(())
     })
     .await?

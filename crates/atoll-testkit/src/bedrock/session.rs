@@ -140,8 +140,14 @@ impl Session {
                     source: Box::new(error),
                 },
             })?;
-            if let Some((id, data)) = response {
-                self.write(id, &data).await?;
+            if let Some((reply, data)) = response {
+                self.write(reply, &data).await?;
+                if id == 61 {
+                    let state = self.shared.read().unwrap_or_else(PoisonError::into_inner);
+                    let _ = self
+                        .events
+                        .send(Event::DimensionAcknowledged(state.dimension));
+                }
             }
         }
         Ok(())
@@ -167,10 +173,14 @@ impl Session {
             2 => match i32::from_be_bytes(input.array()?) {
                 0 => return Ok(Some((129, vec![0]))), // Request self-contained chunks.
                 3 if self.started => {
-                    let mut ready = Vec::new();
-                    ready.long(state.entity_id as u64);
-                    reply = Some((113, ready));
-                    self.spawned = true;
+                    // SetLocalPlayerAsInitialized belongs to the initial login.
+                    // Later worlds on this connection use ChangeDimensionAck.
+                    if !self.spawned {
+                        let mut ready = Vec::new();
+                        ready.long(state.entity_id as u64);
+                        reply = Some((113, ready));
+                        self.spawned = true;
+                    }
                     Some(Event::Spawned)
                 }
                 n => return Err(Error::Status(n)),
