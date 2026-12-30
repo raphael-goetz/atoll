@@ -1,20 +1,21 @@
 //! Skirmish: a team game that uses every part of the standard library.
 //!
 //! Two teams are balanced from the roster when a round starts and equipped
-//! with their team kit. After a warm-up timer, a `hit` signal with payload
-//! `<attacker> <victim>` (player handles) scores a point for the attacker if
-//! the teams allow the hit and the attacker's cooldown is ready. The first
-//! team to reach the target wins; when the time limit runs out, the leading
+//! with their team kit. After warm-up, a hit scores a point if the teams
+//! allow it and the attacker's cooldown is ready. The first team to reach
+//! the target wins. When the time limit runs out, the leading
 //! team wins or the round is a draw. Hits are counted as statistics and the
 //! result is committed through the host.
 //!
 //! Settings (all optional): `target` points (3), `cooldown` ticks between hits
 //! of one attacker (10), `warmup` ticks (2), `time_limit` ticks (1200), and the
 //! kits `kit.red` and `kit.blue` in the format of [`atoll_game_sdk::kits`].
-//! Capabilities: messages, timers, scores, kits, stats and results.
+//! Capabilities: messages, timers, scores, kits, stats and results. Grant
+//! `events` for live hits. A simulation can send the `hit` signal with
+//! `<attacker> <victim>` (player handles) instead.
 
 use atoll_game_sdk::{
-    Ctx, Game, PlayerId, RoundOutcome,
+    Ctx, Game, InputEvent, PlayerId, RoundOutcome,
     cooldowns::{Cooldowns, Countdown},
     error_name,
     kits::Kit,
@@ -170,6 +171,14 @@ impl Game for Skirmish {
         if self.live && self.clock.expired(ctx.tick()) {
             let leader = self.points.leading_team(&self.teams).map(str::to_owned);
             self.conclude(ctx, leader.as_deref(), "time");
+        }
+    }
+
+    fn input(&mut self, ctx: &Ctx, input: InputEvent) {
+        if let InputEvent::Hit(hit) = input
+            && let Some(attacker) = hit.attacker
+        {
+            self.hit(ctx, attacker, hit.player);
         }
     }
 

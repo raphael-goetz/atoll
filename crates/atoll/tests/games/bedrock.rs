@@ -228,3 +228,67 @@ async fn play(
         .context("shutdown")??;
     run
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skirmish_counts_a_bedrock_sword_hit_on_a_java_player() -> Result<()> {
+    use atoll_game_host::Capability;
+    use atoll_wire::player::PlayerPacket;
+
+    let bytes = fs::read(super::guests().skirmish)?;
+    let mut guest = GameManifest::new("skirmish", "1").with_setting("target", "1");
+    guest.capabilities.extend([
+        Capability::Messages,
+        Capability::Timers,
+        Capability::Scores,
+        Capability::Kits,
+        Capability::Stats,
+        Capability::Results,
+        Capability::Events,
+    ]);
+    play(guest, &bytes, None, async |arena, java, bed| {
+        both_hear(java, bed, "Fight!", "Fight!").await?;
+        let (id, west, east) = (arena.id, java.uuid(), bed.uuid());
+        let target = [4.5, 65., 5.5];
+        let attacker = [6.5, 65., 5.5];
+        let (_, placed) = arena
+            .engine
+            .commands()
+            .try_enqueue(move |ctx| {
+                ctx.teleport_in_match(id, west, target) && ctx.teleport_in_match(id, east, attacker)
+            })?
+            .wait()
+            .await?;
+        ensure!(placed);
+        java.wait_for(
+            |e| matches!(e,BotEvent::PositionSync{position,..} if *position==target),
+            WAIT,
+        )
+        .await?;
+        bed.wait_until(
+            |s| {
+                s.position == attacker
+                    && s.inventory().first().and_then(|i| s.item_name(i))
+                        == Some("minecraft:wooden_sword")
+            },
+            WAIT,
+        )
+        .await?;
+        bed.select_hotbar(0).await?;
+        bed.look(90., 0.).await?;
+        bed.attack(java.entity_id()).await?;
+        java.wait_for(
+            |e| matches!(e,BotEvent::Player(PlayerPacket::Health{health,..}) if *health<20.),
+            WAIT,
+        )
+        .await?;
+        let result = arena.result().await?;
+        ensure!(
+            result.winner.is_some()
+                && counted(&result, east, "hits", 1)
+                && counted(&result, west, "hits_taken", 1),
+            "{result:?}"
+        );
+        Ok(())
+    })
+    .await
+}
