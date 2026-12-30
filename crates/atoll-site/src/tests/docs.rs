@@ -37,7 +37,8 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
         .filter_map(|line| line.strip_prefix("# "))
         .filter(|heading| *heading != "Summary")
         .collect();
-    assert_eq!(parts.len(), 5);
+    assert_eq!(parts.len(), 6);
+    assert_eq!(parts.last(), Some(&"Change Atoll"));
     let mut titles = BTreeSet::new();
     let mut descriptions = BTreeSet::new();
     let mut pages = BTreeSet::new();
@@ -95,16 +96,26 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
         }
         if file == "index.html" {
             assert_eq!(html.matches("class=\"topic\"").count(), parts.len());
-            for label in [
-                "Learn Atoll",
-                "Your first evening",
-                "For developers",
-                "Rust SDK",
-                "Management API",
-                "Contributing",
-            ] {
+            for label in ["Learn Atoll", "Your first evening", "For developers"] {
                 assert!(html.contains(label));
             }
+            let developer = html
+                .split_once("class=\"dev-links\"")
+                .unwrap()
+                .1
+                .split_once("</section>")
+                .unwrap()
+                .0;
+            assert_eq!(
+                attributes(developer, "href=\"").collect::<Vec<_>>(),
+                [
+                    "code-tour.html",
+                    "first-change.html",
+                    "add-a-template.html",
+                    "game-rules.html",
+                    page::repository(Some(&config)),
+                ]
+            );
             for chapter in &chapters {
                 assert!(html.contains(&format!("href=\"{chapter}\"")), "{chapter}");
             }
