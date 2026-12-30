@@ -501,14 +501,14 @@ async fn switching_networks_and_signing_out_drop_the_entire_workspace_memory() {
     let mut dom = mount(client, Route::groups(Some(id)));
     loaded(&mut dom, "harbor").await;
     visit(&mut dom, &Route::kraken(Some(id)));
-    loaded(&mut dom, "k-shelf").await;
+    loaded(&mut dom, "Install built-in types").await;
     let (scope, first) = workspace(&dom);
     let places = first
         .query("kraken.environment.list", json!({}))
         .last::<Rc<[String]>>()
         .value
         .unwrap();
-    assert!(places.iter().any(|name| name == "dev"));
+    assert!(places.iter().any(|name| name == "preview"));
     let names = Rc::downgrade(&places);
     drop(places);
     assert!(!first.memory.empty_or_dropped());
