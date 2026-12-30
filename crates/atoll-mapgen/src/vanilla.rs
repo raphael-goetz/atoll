@@ -31,6 +31,14 @@ pub enum VanillaSource {
         /// Local filesystem path, never a URL.
         path: PathBuf,
     },
+    /// Validated installation choice. Reject a replacement until an operator
+    /// reviews it again, including a different file for the same game version.
+    Pinned {
+        /// Local filesystem path.
+        path: PathBuf,
+        /// Bytes approved when saving the setting.
+        digest: BlobId,
+    },
     /// Obtain the pinned release via Mojang's official HTTPS version index.
     Mojang {
         /// Must explicitly be true before either network or cache access.
@@ -48,6 +56,9 @@ pub enum VanillaError {
     /// The local client archive could not be read.
     #[error("Could not read the Minecraft client file. Check its location and permissions.")]
     Local,
+    /// Replaced after the operator chose the file.
+    #[error("The Minecraft client file has changed. Choose it again in Settings.")]
+    Replaced,
     /// The archive is missing the expected release metadata.
     #[error(
         "Choose the Minecraft Java Edition {GAME_VERSION} client JAR. This file is missing its version or is for a different version."
@@ -145,6 +156,13 @@ impl VanillaSource {
         match self {
             Self::Disabled => return Ok(None),
             Self::Local { path } => return read_client(path).map(Some),
+            Self::Pinned { path, digest } => {
+                let bytes = read_client(path)?;
+                if BlobId::digest(&bytes) != *digest {
+                    return Err(VanillaError::Replaced);
+                }
+                return Ok(Some(bytes));
+            }
             Self::Mojang {
                 accept_minecraft_eula: false,
             } => return Err(VanillaError::EulaRequired),
@@ -325,6 +343,14 @@ mod tests {
         ));
         let client = archive(GAME_VERSION);
         std::fs::write(&path, &client).unwrap();
+        let changed = VanillaSource::Pinned {
+            path: path.clone(),
+            digest: BlobId::digest(b"previous"),
+        };
+        assert!(matches!(
+            changed.load_with(&store, offline),
+            Err(VanillaError::Replaced)
+        ));
         assert_eq!(
             VanillaSource::check_local(&path).unwrap(),
             BlobId::digest(&client)
