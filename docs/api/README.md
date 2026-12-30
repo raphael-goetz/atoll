@@ -359,11 +359,27 @@ Review the additions, removals and affected entries. Resolve issues in `blocked`
 and plan again. The host checks the upload and active generation again on
 apply. It keeps earlier releases for readers that still use them.
 
+Updating a provider rechecks its enabled dependents, including indirect
+ones. A compatible part can keep its installed files and receive a new lock.
+To replace dependent folders in the same switch, pass their upload handles
+in the optional `together` array on `part.update`. Only parts that already
+depend on the selected provider qualify. Each can appear once. Keep the
+combined encoded uploads within 128 MiB. A supplied `part.lock` must match
+the proposed set. Parts that are off keep their pins unless included
+explicitly and stay off either way.
+
+Check `impact.changes.coordinated` for the other versions, origins, rights
+and dependency pins. Confirm with the same handles in the same order.
+The host consumes all uploads, saves the new locks and changes the network
+generation once in one transaction. A failed switch leaves the old set
+and its content reviews intact.
+
 The switch selects the enabled parts' type versions and pack files in
 the same transaction. The receipt gives the next step in `publication`.
-When it includes a `draft_id`, review and publish that part's **Content
-import** draft in development. A draft can change only pack files. Review
-shows the files to add, replace or remove.
+Review and publish each listed **Content import** draft in development.
+`draft_id` opens the selected part's draft, or the first pending import
+when only its dependents have drafts. A draft can change only pack files.
+Review shows the files to add, replace or remove.
 
 Switching off a part hides its types from new forms. New submissions omit
 its files. Existing reviews and releases keep their pinned files, even if
