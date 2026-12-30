@@ -1,33 +1,27 @@
 # Add a content type
 
-You'll add a kit tip to your copy of Studio and test that a server reads it after publication.
+You'll add **Kit tip** to Studio. When a menu gives a player a kit,
+the server will show the tip you published.
 
-**You need** a [source checkout and Rust](first-change.md). Work in the repository root.
-For the last step, set up a [menu that gives a kit](menu-buttons.md#give-a-kit) on a development network.
+**You need** [Rust and a copy of Atoll](first-change.md). Work from the
+repository root. For the last step, use an **Owner** account and a
+[menu that gives a kit](menu-buttons.md#give-a-kit) on a test network.
 
 ## Do you need a new type?
 
-Kraken is the code behind Studio's **Content** page. Each saved thing is an *entry*.
-Its *schema* defines the fields. Choose by what people need to edit together.
+In [Kraken](how-it-fits.md#make-a-map-or-an-item), Atoll's content system,
+each saved item is an **entry**. Its **schema** defines the fields.
 
 | What you want | Where to start |
 | --- | --- |
-| A setting that belongs to one kit, like its cooldown | Add a [field](#add-a-field-later) to [Kit](../../crates/atoll-kraken/src/builtin/equipment.rs). |
-| A form for your network, with no server behavior | Use [Own types](../development/kraken-studio.md#define-an-own-type) in Studio. |
-| A reminder you can publish once for all menu kits and pause independently | Add a built-in type. Follow the steps below. |
+| A setting for one kit, like its cooldown | Add a [field](#add-a-field-later) to [Kit](../../crates/atoll-kraken/src/builtin/equipment.rs). |
+| A form for your network without server behavior | Use [Own types](../development/kraken-studio.md#define-an-own-type) in Studio. |
+| A tip you can publish and pause for all menu kits | Add a built-in type below. |
 
-When a menu gives a kit, the player gets the items and a reminder. The tip links to
-a **Text** entry by permanent ID, so a rename keeps the link. [atoll-content](../../crates/atoll-content/src/rich_text/mod.rs) already renders the words.
-
-A *release* records the exact revisions for one destination, such as Development (`dev`).
-
-| Step | Crate and type |
-| --- | --- |
-| Save a draft | [atoll-kraken · Draft](../../crates/atoll-kraken/src/draft.rs) tracks edits. Saving leaves players on the previous release. |
-| Check | [atoll-kraken · Schema](../../crates/atoll-kraken/src/schema.rs) checks the fields. [Dependency](../../crates/atoll-kraken/src/model.rs) records each link for review. |
-| Publish | [atoll-kraken · Kraken::publish](../../crates/atoll-kraken/src/publish.rs) commits the reviewed [ReleaseManifest](../../crates/atoll-kraken/src/release.rs). |
-| Deliver | [atoll-ops · follow_content](../../crates/atoll-ops/src/follow.rs) moves a server group to the release. [atoll-node · Provisioned](../../crates/atoll-node/src/content.rs) checks the local copy on the machine that runs the server. |
-| Play | [atoll-server · Active](../../crates/atoll-server/src/content.rs) holds the `View` of that release. Read both the tip and its text from this view. |
+Link the tip to a **Text** entry by permanent ID so you can rename the text.
+When you [publish the draft](../../crates/atoll-kraken/src/publish.rs),
+[`follow_content`](../../crates/atoll-ops/src/follow.rs) moves the server
+group to the new release. Read both entries from that [release's view](../../crates/atoll-server/src/content.rs).
 
 ## Define the tip
 
@@ -55,8 +49,8 @@ A *release* records the exact revisions for one destination, such as Development
        schema: super::MESSAGE.into(),
    }]),
    ```
-4. In `resolved`, Kraken has checked the target's ID and type. Before `GAME` in `match id`,
-   reject texts with placeholders like `<player>`. A kit tip supplies no values for them.
+4. In `resolved`, before `GAME` in `match id`, reject texts with placeholders.
+   The tip can't fill in values like `<player>`.
    ```rust
    super::KIT_TIP => {
        let tip = decode::<super::KitTip>(payload)?;
@@ -74,7 +68,7 @@ A *release* records the exact revisions for one destination, such as Development
 ## Give Studio a picker and a preview
 
 1. In `crates/atoll-studio/src/kraken/`, create `editor/kinds/kit_tip.rs` beside
-   [item.rs](../../crates/atoll-studio/src/kraken/editor/kinds/item.rs). Follow its `Kind` pattern.
+   [item.rs](../../crates/atoll-studio/src/kraken/editor/kinds/item.rs).
    `Fields` locks controls for readers. The picker loads the text into the `Faces` cache.
    ```rust
    use super::{Kind, Page, no_check, no_name};
@@ -109,7 +103,7 @@ A *release* records the exact revisions for one destination, such as Development
 2. In [editor/kinds.rs](../../crates/atoll-studio/src/kraken/editor/kinds.rs) declare `mod kit_tip;`,
    add `kit_tip::KIND,` to `KINDS` and include `"atoll.kit_tip"` in the `Glyph::Chat` arm of `glyph`.
    In `start_for`, add `"atoll.kit_tip" => Some(json!({"message":null})),` to the seed match.
-   In `needs`, ask for the missing value before opening the editor.
+   In `needs`, ask for a text before opening the editor.
    ```rust
    "atoll.kit_tip" => &[Need::Entry {
        family: "atoll.message", path: "/message",
@@ -177,9 +171,9 @@ Leave the tip out of `in_pack`. Only the kit's items need a resource pack here.
    tip.migrations.insert(VERSION, "unchanged".into());
    schemas.push(tip);
    ```
-   A migration names an allowed upgrade. It runs no conversion. Supply the new data and
-   `version` in [kraken.draft.patch](../development/kraken-operations.md#access-and-setup).
-   If you reuse version 1, the installer lists the type under `differing` and keeps the old schema.
+   A migration allows the upgrade without converting the data. Supply the new data and `version` in
+   [kraken.draft.patch](../development/kraken-operations.md#access-and-setup).
+   If you reuse version 1, the installer reports `differing` and keeps the old schema.
 3. Add `super::KIT_TIP => super::KIT_TIP_VERSION,` in `newest` in `validation.rs`.
    Replace the single registration in `client.rs`. A missing version gives `unsupported runtime schema`.
    ```rust
@@ -188,8 +182,8 @@ Leave the tip out of `in_pack`. Only the kit's items need a resource pack here.
    }
    ```
    In [activation](../../crates/atoll-kraken/src/operations/diff.rs), put `(builtin::KIT_TIP, builtin::VERSION..=builtin::KIT_TIP_VERSION) |` before the `MENU` pattern.
-   `Live` lets the client switch between ticks. [Rollout](../../crates/atoll-control/src/rollout/reload.rs)
-   still replaces the server when a tip changes. The new type has no live rollout rule.
+   `Live` lets the client switch between ticks. Without a [rollout rule](../../crates/atoll-control/src/rollout/reload.rs),
+   a tip change still replaces the server.
 4. In `kit_tip.rs`, import `YesNo` from `controls`, add `"/paused"` to `shown` and
    add `YesNo { form, path:"/paused", label:"Pause this tip" }` after `EntryPicker`.
    Start the preview with `if payload["paused"] == true { "Tip paused" }`
@@ -249,12 +243,16 @@ Missing a field in the installed schema makes `fitting` fall back to the generic
 `the_table_names_every_reference_of_every_built_in_kind_and_no_other` catches a missing picker path.
 `only_explicit_schema_upgrades_preserve_both_generations` guards the migration rule.
 
-## See it
+## Try the menu
 
-1. [Rebuild and run from source](first-change.md). An **Owner** has all the [staff permissions](../development/kraken-operations.md#access-and-setup)
-   you need, including `content.read`, `cms.write` to edit, `cms.review` to install and `content.publish` to publish.
-2. Under **Content → New → More kinds**, make a **Text** saying “Try the compass.”
-3. Make a **Kit tip**, choose that text, then [publish to Development](publish-content.md#publish-it).
+1. [Rebuild Studio and restart Atoll](first-change.md#what-to-rebuild).
+   Open **Content** as **Owner**. Choose **Install built-in types** if offered.
+2. Under **New → More kinds**, make a **Text** saying “Try the compass.”
+3. Make a **Kit tip**, choose that text and [publish to Development](publish-content.md#publish-it).
    Check **Servers using this version** before clicking the kit button.
 
 **It worked if you see “Try the compass.” after “You received the kit.”**
+
+## Next
+
+[Send a pull request](../../CONTRIBUTING.md#send-a-pull-request) with the steps to try your change.
