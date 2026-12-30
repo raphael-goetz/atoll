@@ -272,8 +272,11 @@ async fn beacon_quests_rebases_local_choices_by_id_and_refuses_a_lost_step() {
     let mut files = atoll_part::read_folder(&path).unwrap();
     let id = "trail.beacon_quests";
     version(&mut files, "1.0.0");
-    let mut header = std::str::from_utf8(&files["part.toml"]).unwrap().to_owned();
-    header.push_str("\n[[provide]]\nkind='recipe'\nid='trail.other'\nfile='other.json'\n");
+    let header = std::str::from_utf8(&files["part.toml"]).unwrap().replacen(
+        "provide = [",
+        "provide = [\n{kind='recipe',id='trail.other',file='other.json'},",
+        1,
+    );
     files.insert("part.toml".into(), header.into_bytes());
     files.insert("other.json".into(), files["recipes/qualify.json"].clone());
     n.change("part.install", n.upload(&files)).await.unwrap();
@@ -299,7 +302,7 @@ async fn beacon_quests_rebases_local_choices_by_id_and_refuses_a_lost_step() {
     assert!(
         plan.impact.changes["blocked"]
             .to_string()
-            .contains("trail.advance.win")
+            .contains("Step trail.advance.win is missing")
     );
     assert!(n.change("part.update", input).await.is_err());
     assert_eq!(n.generation(), 3);
