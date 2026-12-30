@@ -228,11 +228,9 @@ impl<'a> Session<'a> {
             recent: Vec::new(),
             since: Instant::now(),
         };
-        if session.registration.bedrock.is_none() {
-            session
-                .play
-                .join_chat(&session.registration, &session.profile)?;
-        }
+        session
+            .play
+            .join_chat(&session.registration, &session.profile)?;
         Ok(session)
     }
 
@@ -1555,6 +1553,7 @@ impl Play<'_> {
             }
             server.assignment.seat.established();
         }
+        self.command_palette(&[]).await?;
         self.at(Step::Playing);
         Ok(())
     }
@@ -1589,7 +1588,7 @@ impl Play<'_> {
                 .map(|w| w.pulse);
             tokio::select! {
                 Some(notice)=self.notices.recv(), if mode==Relay::Playing => self.notify(notice).await?,
-                Some(packet) = crate::chat::Seat::recv(&mut self.chat), if mode != Relay::AwaitingProof => self.client.link.send(packet).await?,
+                Some(line) = crate::chat::Seat::recv(&mut self.chat), if mode != Relay::AwaitingProof => self.deliver_chat(line).await?,
                 Some(message) = async {
                     match &mut self.warnings {
                         Some(inbox) => inbox.recv().await,
@@ -1782,9 +1781,15 @@ impl Play<'_> {
     async fn handle_player(&mut self, packet: Vec<u8>, mode: &mut Relay) -> Result<(), ProxyError> {
         let preferences = self.client.state.full_chat();
         let native = matches!(self.client.link, Peer::Bedrock(_));
+        let mut native_chat = None;
         let kind = if native {
             if let Some(command) = world::command(&packet)? {
                 ClientPacket::Command(command.strip_prefix('/').unwrap_or(command))
+            } else if self.chat.is_some()
+                && let Some(body) = world::incoming_chat(&packet)?
+            {
+                native_chat = Some(body);
+                ClientPacket::Chat
             } else {
                 if let Some(server) = &mut self.target.server {
                     if world::play_input(&packet) {
@@ -1817,7 +1822,11 @@ impl Play<'_> {
         self.target.gate.set_locale(locale);
         // Consume the acknowledgement exactly once, even when a sanction
         // or a local command handler suppresses the rest of the packet.
-        let input = self.client.owned_input(kind, &packet)?;
+        let input = if native {
+            None
+        } else {
+            self.client.owned_input(kind, &packet)?
+        };
         if let Some(chat) = input
             && chat.offset > 0
             && let Some(server) = &mut self.target.server
@@ -1826,7 +1835,10 @@ impl Play<'_> {
         }
         // Owned chat applies the canonical sanction inside dispatch. This
         // keeps a rejection in the same history as every other outcome.
-        if self.chat_input(kind, input).await? {
+        if self
+            .chat_input(kind, native_chat.or_else(|| input.map(|chat| chat.body)))
+            .await?
+        {
             return Ok(());
         }
         if let Some(reply) = self.target.gate.appeal(kind).await {

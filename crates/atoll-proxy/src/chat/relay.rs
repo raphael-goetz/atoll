@@ -16,7 +16,7 @@ use atoll_types::{
 };
 use tokio::sync::mpsc;
 
-use super::{Access, GLOBAL, Hub, RECORDS, STAFF, View, label, render};
+use super::{Access, GLOBAL, Hub, RECORDS, STAFF, View, label};
 use crate::{
     Proxy,
     sanctions::{Envelope, Outgoing},
@@ -171,10 +171,8 @@ impl Hub {
             state
                 .pipeline
                 .receive(&message, &view, atoll_types::Timestamp::now(), |delivery| {
-                    let text = render(prefix, name, emote, &delivery.display.text);
                     members.get(&delivery.recipient).is_some_and(|member| {
-                        atoll_wire::chat::deliver(&text)
-                            .is_ok_and(|packet| member.outbox.try_send(packet).is_ok())
+                        member.deliver(prefix, name, None, emote, &delivery.display.text)
                     })
                 });
         if let Route::Direct(target) = message.route

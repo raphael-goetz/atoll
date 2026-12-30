@@ -167,6 +167,11 @@ impl Client {
         &self.passport.identity.language
     }
 
+    pub(crate) fn verified_xuid(&self) -> Option<u64> {
+        let player = &self.passport.identity;
+        player.verified.then_some(player.xuid)
+    }
+
     pub(crate) async fn dismiss(&mut self, reason: &str) -> Result<(), ProxyError> {
         if !self.dismissed {
             self.dismissed = true;
@@ -262,6 +267,11 @@ impl Client {
     }
 
     pub(crate) async fn deliver(&mut self, packet: &[u8]) -> Result<(), ProxyError> {
+        // The proxy owns commands. The backend tree can advertise commands
+        // that are never forwarded, or overwrite the player's network palette.
+        if world::is_command_list(packet) {
+            return Ok(());
+        }
         if world::disconnected(packet) {
             return Err(ProxyError::Backend);
         }

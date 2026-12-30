@@ -7,6 +7,9 @@ use atoll_testkit::bedrock::{
 use atoll_types::bedrock::BedrockView;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
+#[path = "bedrock_chat.rs"]
+mod chat;
+
 const GET: &str = "network.bedrock.get";
 const SET: &str = "network.bedrock.set";
 
@@ -73,7 +76,10 @@ async fn bedrock_switch_keeps_java_and_bedrock_players_connected() -> Result<()>
     let mut phone = Phone::connect(address, PhoneOptions::named("Visitor")).await?;
     let pin = phone.server_key();
     phone
-        .wait_until(|s| s.players.contains_key(&java.uuid()), WAIT)
+        .wait_until(
+            |s| s.players.contains_key(&java.uuid()) && s.commands.contains_key("msg"),
+            WAIT,
+        )
         .await?;
 
     change(&staff, SET, json!({"enabled":false})).await?;
@@ -107,6 +113,14 @@ async fn bedrock_switch_keeps_java_and_bedrock_players_connected() -> Result<()>
     phone
         .wait_until(|s| s.entities.contains_key(&other.entity_id()), WAIT)
         .await?;
+    // A visible entity can still be waiting for proof of arrival. The
+    // network sends its palette only after the seat has been established.
+    other
+        .wait_until(|s| s.commands.contains_key("msg"), WAIT)
+        .await?;
+    let view = staff.read::<BedrockView>(GET, &json!({})).await?.output;
+    assert_eq!(view.failures.len(), 1);
+    assert!(view.failures[0].reason.contains("newer"));
     other.disconnect().await?;
     phone.disconnect().await?;
     java.disconnect().await?;
