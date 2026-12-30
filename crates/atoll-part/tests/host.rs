@@ -97,3 +97,31 @@ provide=[
         assert!(inspect(&invalid).is_err());
     }
 }
+
+#[test]
+fn the_page_must_supply_every_required_operation_argument() {
+    use atoll_part::check;
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("part.toml"),"format=1\nid='demo.parts'\nversion='1.0.0'\nhost='^1'\nrights=['content.read']\n[[provide]]\nkind='page'\nid='demo.page'\nfile='page.json'").unwrap();
+    let page = r#"{"version":1,"title":"Preview","address":"preview",
+        "reads":{"entry":{"operation":"kraken.entry.get","arguments":{"id":"selection.id"}}},
+        "blocks":[{"id":"name","label":"Entry","widget":{"kind":"figure","read":"entry","field":"id"}}]}"#;
+    let inspect = |body: &str| {
+        fs::write(dir.path().join("page.json"), body).unwrap();
+        check(dir.path())
+    };
+    inspect(page).unwrap();
+    for invalid in [
+        page.replace(r#""id":"selection.id""#, ""),
+        page.replace(r#""id":"selection.id""#, r#""item":"selection.id""#),
+    ] {
+        let errors = inspect(&invalid).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.line == 2 && e.message.contains("required argument id")),
+            "{errors:?}"
+        );
+    }
+}
