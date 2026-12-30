@@ -310,10 +310,14 @@ fn footer(publish: Option<&Publish>, compact: bool, home: bool, prefix: &str) ->
             SectionLink::new("Licenses", format!("{prefix}licenses.html")),
         ];
         if let Some(config) = publish {
-            project.push(SectionLink::new(
-                "Contact",
-                format!("mailto:{}", config.email),
-            ));
+            // Without a mail program a mailto link does nothing. The imprint
+            // shows the address, and it is a link there as well.
+            let contact = if config.imprint.is_some() {
+                format!("{prefix}imprint.html#email")
+            } else {
+                format!("mailto:{}", config.email)
+            };
+            project.push(SectionLink::new("Contact", contact));
         }
         columns = vec![
             FooterColumn {

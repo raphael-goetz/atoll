@@ -650,6 +650,13 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
         assert!(imprint.contains(text));
     }
     let home = read("index.html")?;
+    // Contact leads to the address, which also helps without a mail program.
+    assert!(imprint.contains("<a id=\"email\" href=\"mailto:team@isles.test\">"));
+    assert!(home.contains("<a href=\"imprint.html#email\">Contact</a>"));
+    assert!(
+        read("docs/quickstart.html")?.contains("<a href=\"../imprint.html#email\">Contact</a>")
+    );
+    assert!(!home.contains("mailto:"));
     assert!(home.contains("href=\"https://join.isles.test/invite\""));
     assert!(home.contains("Works today") && home.contains("Test distribution"));
     assert!(!home.contains("Jetty Square"));
@@ -860,6 +867,7 @@ name = "Test Crew"
     assert!(!headers.contains("/atoll/"));
     let home = fs::read_to_string(dir.join("index.html"))?;
     assert!(!home.contains("imprint.html") && !home.contains("Join the test"));
+    assert!(home.contains("<a href=\"mailto:team@isles.test\">Contact</a>"));
     assert!(home.contains("href=\"#chart\"") && home.contains("Works today"));
     let privacy = fs::read_to_string(dir.join("privacy.html"))?;
     assert!(!privacy.contains("another service") && !privacy.contains("Jetty Square"));
