@@ -288,7 +288,14 @@ fn CameraToolbar(
 #[component]
 pub(super) fn Clip(mut camera: Signal<Camera>) -> Element {
     let view = camera();
-    let mut height = use_signal(|| view.clip.unwrap_or(view.target[1].floor()).to_string());
+    let clip = view.clip;
+    let mut height = use_signal(|| clip.unwrap_or(view.target[1].floor()).to_string());
+    // A bookmark brings its own height.
+    use_effect(use_reactive!(|clip| {
+        if let Some(y) = clip {
+            height.set(y.to_string());
+        }
+    }));
     let limit = height()
         .parse::<f64>()
         .ok()
@@ -303,7 +310,7 @@ pub(super) fn Clip(mut camera: Signal<Camera>) -> Element {
                 on_edit: move |text| height.set(text) }
             Button { label: "Apply height clip", disabled: limit.is_none(), size: ControlSize::Small,
                 on_press: move |_| camera.write().clip = limit }
-            if view.clip.is_some() {
+            if clip.is_some() {
                 Button { label: "Remove height clip", size: ControlSize::Small,
                     on_press: move |_| camera.write().clip = None }
             }

@@ -473,7 +473,7 @@ pub(super) fn Viewer(
                 }
                 if has_terrain {
                     div { hidden:active!=Some(Tool::Cut),
-                        camera::Clip { key:"{current.clip:?}", camera:view.camera }
+                        camera::Clip { camera:view.camera }
                     }
                 }
                 if compare {
