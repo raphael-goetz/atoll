@@ -914,6 +914,17 @@ impl world_view::Host for MatchState {
             .ok_or(HostError::InvalidArgument)
     }
 
+    fn can_stand(&mut self, at: Vec3) -> Checked<bool> {
+        self.group(Capability::WorldView)?;
+        let at = point(at)?;
+        Ok(self
+            .data
+            .play
+            .view
+            .as_ref()
+            .is_some_and(|view| view.can_stand(at)))
+    }
+
     fn look(&mut self, player: u32) -> Checked<Vec3> {
         self.group(Capability::WorldView)?;
         let player = self.member(player)?;
@@ -1746,6 +1757,9 @@ mod tests {
         fn state(&self, name: &str) -> Option<u16> {
             (name == "minecraft:stone").then_some(1)
         }
+        fn can_stand(&self, at: [f64; 3]) -> bool {
+            at == [3.5, 66., 0.5]
+        }
         fn block(&self, [x, y, z]: [i32; 3]) -> Option<(u16, bool)> {
             let wall = x == 3 && y == 65;
             (z >= 0).then_some((u16::from(wall), !wall))
@@ -1790,6 +1804,18 @@ mod tests {
                 assert_eq!(seen.ok(), Some(clear));
             }
         }
+    }
+
+    #[test]
+    fn a_landing_needs_a_valid_position_and_a_floor_confirmed_by_the_view() {
+        let mut game = interactive();
+        let landing =
+            |game: &mut MatchState, y| world_view::Host::can_stand(game, vector([3.5, y, 0.5]));
+        assert_eq!(landing(&mut game, 66.).ok(), Some(false));
+        game.data.play.view = Some(Arc::new(Hall));
+        assert_eq!(landing(&mut game, 66.).ok(), Some(true));
+        assert_eq!(landing(&mut game, 67.).ok(), Some(false));
+        assert!(landing(&mut game, f64::NAN).is_err());
     }
 
     #[test]

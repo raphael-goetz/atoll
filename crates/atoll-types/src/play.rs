@@ -561,6 +561,11 @@ pub trait WorldView: Send + Sync {
     fn arrow_crossed(&self, _centre: [f64; 3], _radius: f64) -> bool {
         false
     }
+    /// Whether a standing player fits on a safe, loaded floor. Views
+    /// without terrain information cannot confirm a landing.
+    fn can_stand(&self, _at: [f64; 3]) -> bool {
+        false
+    }
     /// State and whether a player's body can occupy this block. Missing is solid.
     fn block(&self, pos: [i32; 3]) -> Option<(u16, bool)>;
     /// Can the segment from `start` to `start + delta` miss every collision

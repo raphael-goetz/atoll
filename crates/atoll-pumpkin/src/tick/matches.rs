@@ -3,6 +3,7 @@
 //! reach a player or block of another.
 
 mod motion;
+mod standing;
 
 use std::sync::{Arc, Weak};
 
@@ -92,6 +93,12 @@ impl WorldView for Loaded {
 
     fn state(&self, name: &str) -> Option<u16> {
         game_block_state(name)
+    }
+
+    fn can_stand(&self, at: [f64; 3]) -> bool {
+        self.world
+            .upgrade()
+            .is_some_and(|world| standing::safe(at, |pos| world.get_block_state_id_if_loaded(pos)))
     }
 
     fn block(&self, [x, y, z]: [i32; 3]) -> Option<(u16, bool)> {

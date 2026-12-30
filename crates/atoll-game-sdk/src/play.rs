@@ -358,6 +358,14 @@ impl Ctx {
         )
     }
 
+    /// Whether a standing player fits here on a safe, loaded floor (`world-view`).
+    pub fn can_stand(&self, at: Vec3) -> Result<bool, HostError> {
+        call!(host::world_view::can_stand(at), {
+            let _ = at;
+            Ok(!self.mock.unsafe_ground)
+        })
+    }
+
     /// The direction a player faces (`world-view`).
     pub fn look(&self, player: PlayerId) -> Result<Vec3, HostError> {
         call!(
@@ -558,6 +566,8 @@ mod native {
         pub motion: BTreeMap<PlayerId, (bool, bool, u32)>,
         /// Obstruct every [`Ctx::line_clear`] ray.
         pub obstructed: bool,
+        /// Return false for [`Ctx::can_stand`] queries.
+        pub unsafe_ground: bool,
         /// Answer for [`Ctx::arrow_crossed`].
         pub arrow_crossed: bool,
         /// Snapshot returned by [`Ctx::health`].

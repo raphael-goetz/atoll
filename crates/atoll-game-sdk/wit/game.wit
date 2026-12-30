@@ -362,6 +362,9 @@ interface world-view {
     block: func(pos: block-pos) -> result<u32, host-error>;
     /// Resolve a vanilla state such as `minecraft:candle[candles=3,lit=true]`.
     state: func(name: string) -> result<u32, host-error>;
+    /// Loaded, supported footing with room for a standing player and no
+    /// damaging blocks or liquid at this position.
+    can-stand: func(at: vec3) -> result<bool, host-error>;
     /// Unit vector in the direction the player faces.
     look: func(player: player-id) -> result<vec3, host-error>;
     /// Sneaking, sprinting and the main-hand swing counter at the last
