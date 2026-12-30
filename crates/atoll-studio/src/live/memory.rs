@@ -1,0 +1,243 @@
+//! Display reads only. The keyed workspace owns both the answers and their
+//! lifetime. A form, permission check or plan always uses its ordinary loader.
+use std::{any::Any, collections::VecDeque, rc::Rc, time::Duration};
+
+use atoll_types::{ApiError, ErrorCode, NetworkId, Timestamp};
+use dioxus::prelude::*;
+use serde_json::Value;
+
+use super::Kept;
+use crate::workspace::Session;
+
+const LIMIT: usize = 96;
+const MAX_AGE: Duration = Duration::from_secs(120);
+
+#[derive(Clone, PartialEq)]
+struct Key {
+    network: Option<NetworkId>,
+    operation: &'static str,
+    input: Value,
+}
+
+struct Answer {
+    key: Key,
+    at: Timestamp,
+    data: Rc<dyn Any>,
+}
+
+#[derive(Default)]
+struct Store {
+    answers: VecDeque<Answer>,
+    generation: u64,
+}
+
+impl Store {
+    fn forget(&mut self, key: Option<&Key>) {
+        // A request from before the refusal must not restore a removed row.
+        self.generation += 1;
+        self.answers.retain(|a| key.is_some_and(|k| a.key != *k));
+    }
+
+    fn prune(&mut self, now: Timestamp) {
+        self.answers
+            .retain(|a| now.duration_since(a.at).is_some_and(|age| age < MAX_AGE));
+    }
+
+    fn get<T: Clone + 'static>(&mut self, key: &Key, now: Timestamp) -> Kept<T> {
+        self.prune(now);
+        let Some(answer) = self
+            .answers
+            .iter()
+            .find(|a| a.key == *key && a.data.is::<T>())
+        else {
+            return Kept::default();
+        };
+        Kept {
+            value: answer.data.downcast_ref::<T>().cloned(),
+            last_success: Some(answer.at),
+            error: None,
+        }
+    }
+
+    fn record<T: Clone + 'static>(
+        &mut self,
+        key: &Key,
+        generation: u64,
+        result: &Result<T, ApiError>,
+        now: Timestamp,
+    ) {
+        match result {
+            Ok(data) if generation == self.generation => {
+                self.prune(now);
+                self.answers.retain(|a| a.key != *key || !a.data.is::<T>());
+                if self.answers.len() >= LIMIT {
+                    self.answers.pop_front();
+                }
+                self.answers.push_back(Answer {
+                    key: key.clone(),
+                    at: now,
+                    data: Rc::new(data.clone()),
+                });
+            }
+            Err(error) if error.code == ErrorCode::Unauthorized => self.forget(None),
+            Err(error) if matches!(error.code, ErrorCode::Forbidden | ErrorCode::NotFound) => {
+                self.forget(Some(key))
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Non-reactive. Publishing a reading must not wake unrelated pages.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Memory(CopyValue<Store>);
+
+impl Memory {
+    pub(crate) fn new() -> Self {
+        Self(CopyValue::new(Store::default()))
+    }
+
+    pub(crate) fn clear(mut self) {
+        self.0.write().forget(None);
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct Query {
+    memory: Memory,
+    expired: EventHandler<()>,
+    key: Key,
+}
+
+impl Session {
+    /// For an aggregate, include every input that selects its rows or projection.
+    pub(crate) fn query(self, operation: &'static str, input: Value) -> Query {
+        Query {
+            memory: self.memory,
+            expired: self.expired,
+            key: Key {
+                network: self.network,
+                operation,
+                input,
+            },
+        }
+    }
+}
+
+impl Query {
+    pub(crate) fn last<T: Clone + 'static>(&self) -> Kept<T> {
+        let mut memory = self.memory;
+        memory.0.write().get(&self.key, Timestamp::now())
+    }
+
+    pub(crate) async fn run<T: Clone + 'static>(
+        &self,
+        load: impl Future<Output = Result<T, ApiError>>,
+    ) -> Result<T, ApiError> {
+        let mut memory = self.memory;
+        let generation = memory.0.read().generation;
+        let result = load.await;
+        memory
+            .0
+            .write()
+            .record(&self.key, generation, &result, Timestamp::now());
+        if result
+            .as_ref()
+            .is_err_and(|e| e.code == ErrorCode::Unauthorized)
+        {
+            self.expired.call(());
+        }
+        result
+    }
+}
+
+/// Seed the resource before its first read. Its task is still pending, so a
+/// caller can wait for a fresh result before opening an editor.
+pub(crate) fn use_seed<T: 'static>(
+    mut read: Resource<Result<T, ApiError>>,
+    initial: impl FnOnce() -> Option<T>,
+) {
+    use_hook(|| {
+        if let Some(value) = initial() {
+            read.set(Some(Ok(value)));
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn key(input: u32) -> Key {
+        Key {
+            network: None,
+            operation: "game.list",
+            input: json!({"page":input}),
+        }
+    }
+
+    #[test]
+    fn exact_scope_input_operation_age_and_capacity_bound_reuse() {
+        let mut store = Store::default();
+        let now = Timestamp::now();
+        for n in 0..=LIMIT as u32 {
+            store.record(&key(n), 0, &Ok(n), now);
+        }
+        let get = |store: &mut Store, key: Key, at| store.get::<u32>(&key, at).value;
+        assert_eq!(get(&mut store, key(0), now), None);
+        assert_eq!(get(&mut store, key(1), now), Some(1));
+        assert_eq!(
+            get(
+                &mut store,
+                Key {
+                    network: Some(NetworkId::generate()),
+                    ..key(1)
+                },
+                now
+            ),
+            None
+        );
+        assert_eq!(
+            get(
+                &mut store,
+                Key {
+                    operation: "map.list",
+                    ..key(1)
+                },
+                now
+            ),
+            None
+        );
+        assert_eq!(
+            get(&mut store, key(1), now.checked_add(MAX_AGE).unwrap()),
+            None
+        );
+        assert!(store.answers.is_empty());
+    }
+
+    #[test]
+    fn a_late_success_cannot_undo_a_denial_or_a_session_change() {
+        for code in [
+            ErrorCode::NotFound,
+            ErrorCode::Forbidden,
+            ErrorCode::Unauthorized,
+        ] {
+            let now = Timestamp::now();
+            let mut store = Store::default();
+            for n in 0..2 {
+                store.record(&key(n), 0, &Ok(n), now);
+            }
+            let fail = |code| Err::<u32, _>(ApiError::new(code, "Unavailable"));
+            store.record(&key(1), 0, &fail(ErrorCode::Unavailable), now);
+            assert_eq!(store.get::<u32>(&key(1), now).value, Some(1));
+            store.record(&key(1), 0, &fail(code), now);
+            store.record(&key(1), 0, &Ok(1u32), now);
+            assert!(store.get::<u32>(&key(1), now).value.is_none());
+            assert_eq!(
+                store.get::<u32>(&key(0), now).value.is_none(),
+                code == ErrorCode::Unauthorized
+            );
+        }
+    }
+}

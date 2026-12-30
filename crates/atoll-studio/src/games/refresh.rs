@@ -113,14 +113,17 @@ mod tests {
         assert_eq!(last.update("live", Ok(5)), Ok(5));
         let at = last.answer.last_success;
         assert_eq!(last.update("live", failure(ErrorCode::RateLimited)), Ok(5));
-        assert_eq!(last.update("live", failure(ErrorCode::NotFound)), Ok(5));
         assert_eq!(last.answer.stale_since(), at);
         assert_eq!(last.update("live", failure(ErrorCode::Unavailable)), Ok(5));
         assert!(
             last.update("private", failure(ErrorCode::Unavailable))
                 .is_err()
         );
-        for code in [ErrorCode::Unauthorized, ErrorCode::Forbidden] {
+        for code in [
+            ErrorCode::Unauthorized,
+            ErrorCode::Forbidden,
+            ErrorCode::NotFound,
+        ] {
             assert_eq!(last.update("live", Ok(7)), Ok(7));
             assert!(last.update("live", failure(code)).is_err());
             assert!(

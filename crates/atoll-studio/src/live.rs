@@ -10,9 +10,10 @@ use dioxus::prelude::*;
 use serde::Deserialize;
 
 mod kept;
+pub(crate) mod memory;
 /// Reads that a form or list keeps while a refresh fails.
 pub(crate) mod reads;
-pub(crate) use kept::{Kept, RefreshNotice, use_kept};
+pub(crate) use kept::{Kept, RefreshNotice, use_check, use_kept, use_listing};
 
 const HISTORY: usize = 50;
 const MAX_STREAMS: usize = 4;
@@ -33,11 +34,13 @@ impl Heartbeat {
 }
 
 fn publish_catalog(
+    memory: memory::Memory,
     mut catalog: Signal<Vec<OperationDescriptor>>,
     mut live: Signal<Live>,
     items: Vec<OperationDescriptor>,
 ) {
     if *catalog.peek() != items {
+        memory.clear();
         live.write().retain(&topics(&items));
         catalog.set(items);
     }
@@ -279,6 +282,7 @@ impl JoinRefresh {
 /// Refresh the catalog and join address once for the entire workspace. A
 /// retry drops the old task, including its outstanding reads.
 pub(super) fn use_refresh(
+    memory: memory::Memory,
     client: Signal<Client>,
     catalog: Signal<Vec<OperationDescriptor>>,
     mut live: Signal<Live>,
@@ -286,6 +290,7 @@ pub(super) fn use_refresh(
     mut heartbeat: Signal<Heartbeat>,
 ) -> UseFuture {
     let network = use_route::<crate::Route>().network().ok().flatten();
+    let account = use_context::<Signal<crate::auth::SignedIn>>();
     let mut address = use_context::<Signal<crate::workspace::JoinAddress>>();
     use_effect(move || {
         let value = live
@@ -312,9 +317,13 @@ pub(super) fn use_refresh(
             let result = async {
                 if !std::mem::take(&mut *initial.write()) {
                     let session = client.discover_session().await?;
+                    if session.handle.is_some() && session.handle != account.peek().0 {
+                        expired.call(());
+                        return Ok(());
+                    }
                     let operations =
                         crate::auth::studio_catalog(session.operations, session.can_erase);
-                    publish_catalog(catalog, live, operations);
+                    publish_catalog(memory, catalog, live, operations);
                 }
                 let allowed =
                     network.is_some() && crate::insights::offers(&catalog.peek(), "network.join");
@@ -365,7 +374,7 @@ pub(super) fn use_refresh(
                 }
                 Err(error) => {
                     if error.code == ErrorCode::Forbidden {
-                        publish_catalog(catalog, live, Vec::new());
+                        publish_catalog(memory, catalog, live, Vec::new());
                     }
                     let mut state = live.write();
                     state.latest.updated = heartbeat.peek().at.map(|at| at.to_string());
@@ -470,6 +479,7 @@ mod tests {
             .unwrap();
             let catalog = Signal::new(vec![item.clone()]);
             let live = Signal::new(Live::default());
+            let memory = memory::Memory::new();
             let mut clock = Signal::new(Heartbeat::default());
             let (page, mut reads) = ReactiveContext::new();
             let (badge, mut ticks) = ReactiveContext::new();
@@ -480,17 +490,17 @@ mod tests {
             badge.run_in(|| {
                 let _heartbeat = clock.read();
             });
-            publish_catalog(catalog, live, vec![item.clone()]);
+            publish_catalog(memory, catalog, live, vec![item.clone()]);
             clock.write().advance();
             assert_eq!(ticks.next().now_or_never(), Some(Some(())));
             assert_eq!(reads.next().now_or_never(), None);
             assert_eq!(clock.peek().count, 1);
             assert!(clock.peek().at.is_some());
             item.output_schema = serde_json::json!({"type":"array"});
-            publish_catalog(catalog, live, vec![item]);
+            publish_catalog(memory, catalog, live, vec![item]);
             assert_eq!(reads.next().now_or_never(), Some(Some(())));
             assert_eq!(catalog.peek()[0].output_schema["type"], "array");
-            publish_catalog(catalog, live, Vec::new());
+            publish_catalog(memory, catalog, live, Vec::new());
             assert!(catalog.peek().is_empty());
             rsx! {}
         }

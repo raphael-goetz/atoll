@@ -45,24 +45,7 @@ pub(crate) fn use_allowed(
     })
 }
 
-/// For checks that authorize an action, also expose the request state.
-/// Keep the previous answer readable but block the action until it is fresh.
-pub(crate) fn use_check<
-    T: 'static,
-    F: Future<Output = Result<T, atoll_types::ApiError>> + 'static,
->(
-    mut load: impl FnMut() -> F + 'static,
-) -> (Signal<crate::live::Kept<T>>, Resource<()>) {
-    let mut snapshot = use_signal(crate::live::Kept::default);
-    let request = use_resource(move || {
-        let response = load();
-        async move {
-            let result = response.await;
-            snapshot.write().update(result);
-        }
-    });
-    (snapshot, request)
-}
+pub(crate) use crate::live::use_check;
 
 /// Kraken family for furniture. Its model and boxes are under `shape`.
 pub(crate) const FURNITURE: &str = "atoll.furniture";

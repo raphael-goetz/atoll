@@ -33,7 +33,10 @@ impl<T> Kept<T> {
                 self.error = None;
             }
             Err(error) => {
-                if matches!(error.code, ErrorCode::Forbidden | ErrorCode::Unauthorized) {
+                if matches!(
+                    error.code,
+                    ErrorCode::Forbidden | ErrorCode::Unauthorized | ErrorCode::NotFound
+                ) {
                     self.value = None;
                     self.last_success = None;
                 }
@@ -52,9 +55,40 @@ impl<T> Kept<T> {
 /// Like use_resource, follows signals read by the loader. Retrying cancels
 /// the previous request, without cloning the value or unmounting its editor.
 pub(crate) fn use_kept<T: 'static, F: Future<Output = Result<T, ApiError>> + 'static>(
-    mut load: impl FnMut() -> F + 'static,
+    load: impl FnMut() -> F + 'static,
 ) -> (Signal<Kept<T>>, Callback<()>) {
-    let mut kept = use_signal(Kept::default);
+    let (kept, mut request) = use_check(load);
+    let retry = use_callback(move |()| request.restart());
+    (kept, retry)
+}
+
+/// Checks and mounted editors use an empty initial state on every visit.
+pub(crate) fn use_check<T: 'static, F: Future<Output = Result<T, ApiError>> + 'static>(
+    load: impl FnMut() -> F + 'static,
+) -> (Signal<Kept<T>>, Resource<()>) {
+    use_snapshot(Kept::default, load)
+}
+
+pub(crate) fn use_listing<T: Clone + 'static, F: Future<Output = Result<T, ApiError>> + 'static>(
+    query: super::memory::Query,
+    mut load: impl FnMut() -> F + 'static,
+) -> (Signal<Kept<T>>, Resource<()>) {
+    let first = query.clone();
+    use_snapshot(
+        move || first.last(),
+        move || {
+            let query = query.clone();
+            let read = load();
+            async move { query.run(read).await }
+        },
+    )
+}
+
+fn use_snapshot<T: 'static, F: Future<Output = Result<T, ApiError>> + 'static>(
+    initial: impl FnOnce() -> Kept<T>,
+    mut load: impl FnMut() -> F + 'static,
+) -> (Signal<Kept<T>>, Resource<()>) {
+    let mut kept = use_signal(initial);
     let mut request = use_resource(move || {
         let pending = load();
         async move {
@@ -62,8 +96,7 @@ pub(crate) fn use_kept<T: 'static, F: Future<Output = Result<T, ApiError>> + 'st
             kept.write().update(result);
         }
     });
-    let retry = use_callback(move |()| request.restart());
-    (kept, retry)
+    (kept, request)
 }
 
 #[component]
@@ -93,7 +126,11 @@ mod tests {
         let mut data = Kept::default();
         data.update(failure(ErrorCode::Unavailable));
         assert!(data.stale_since().is_none() && data.value.is_none());
-        for denied in [ErrorCode::Unauthorized, ErrorCode::Forbidden] {
+        for denied in [
+            ErrorCode::Unauthorized,
+            ErrorCode::Forbidden,
+            ErrorCode::NotFound,
+        ] {
             data.update(Ok("first".into()));
             let at = data.last_success.unwrap();
             for code in [
@@ -102,7 +139,6 @@ mod tests {
                 ErrorCode::RateLimited,
                 ErrorCode::Internal,
                 ErrorCode::InvalidInput,
-                ErrorCode::NotFound,
             ] {
                 data.update(failure(code));
                 assert_eq!(data.stale_since(), Some(at));

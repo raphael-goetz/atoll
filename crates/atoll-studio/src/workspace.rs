@@ -36,6 +36,7 @@ pub(crate) struct JoinAddress {
 
 #[derive(Clone, Copy)]
 pub(super) struct Session {
+    pub memory: live::memory::Memory,
     pub client: Signal<Client>,
     pub catalog: Signal<Vec<OperationDescriptor>>,
     pub network: Option<NetworkId>,
@@ -193,7 +194,12 @@ fn ScopedWorkspace(
     let route = use_route::<Route>();
     let overview = matches!(route, Route::Overview { .. });
     let heartbeat = use_signal(live::Heartbeat::default);
-    let mut refresh = live::use_refresh(client, catalog, live, on_expired, heartbeat);
+    let memory = use_hook(live::memory::Memory::new);
+    let on_expired = use_callback(move |()| {
+        memory.clear();
+        on_expired.call(());
+    });
+    let mut refresh = live::use_refresh(memory, client, catalog, live, on_expired, heartbeat);
     crate::insights::use_filters();
     navigation::use_last_tab(&route);
     let switch_network = use_callback(move |()| switcher.set(true));
@@ -204,6 +210,7 @@ fn ScopedWorkspace(
         reload_networks.restart();
     });
     let session = use_context_provider(|| Session {
+        memory,
         client,
         network,
         networks,

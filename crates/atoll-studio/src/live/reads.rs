@@ -54,10 +54,7 @@ impl<K: PartialEq, T: Clone> Last<K, T> {
         result: Result<T, ApiError>,
         now: Timestamp,
     ) -> Result<T, ApiError> {
-        // A missing individual record can mean it has been erased.
-        if self.key.as_ref() != Some(&key)
-            || matches!(&result, Err(error) if error.code == ErrorCode::NotFound)
-        {
+        if self.key.as_ref() != Some(&key) {
             self.snapshot = Kept::default();
             self.since = None;
         }
@@ -84,11 +81,39 @@ pub(crate) fn use_kept_by<
     F: Future<Output = Result<T, ApiError>> + 'static,
 >(
     key: impl Fn() -> K + 'static,
+    load: impl FnMut() -> F + 'static,
+) -> Read<T> {
+    use_read(key, Kept::default, load)
+}
+
+/// Reuse a list on mount, including its age if the first refresh fails.
+pub(crate) fn use_display<T: Clone + 'static, F: Future<Output = Result<T, ApiError>> + 'static>(
+    query: impl Fn() -> super::memory::Query + Copy + 'static,
+    mut load: impl FnMut() -> F + 'static,
+) -> Read<T> {
+    use_read(
+        query,
+        || query().last(),
+        move || {
+            let query = query();
+            let pending = load();
+            async move { query.run(pending).await }
+        },
+    )
+}
+
+fn use_read<
+    K: PartialEq + 'static,
+    T: Clone + 'static,
+    F: Future<Output = Result<T, ApiError>> + 'static,
+>(
+    key: impl Fn() -> K + 'static,
+    initial: impl FnOnce() -> Kept<T>,
     mut load: impl FnMut() -> F + 'static,
 ) -> Read<T> {
     let mut last = use_signal(|| Last {
-        key: None,
-        snapshot: Kept::default(),
+        key: Some(key()),
+        snapshot: initial(),
         since: None,
     });
     let mut delay = use_signal(|| None);
@@ -105,6 +130,7 @@ pub(crate) fn use_kept_by<
             visible
         }
     });
+    super::memory::use_seed(read, || last.peek().snapshot.value.clone());
     (read, delay)
 }
 
