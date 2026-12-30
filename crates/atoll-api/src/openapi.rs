@@ -1,7 +1,7 @@
 //! Generate the HTTP contract from exactly the descriptors visible to a caller.
 
 use atoll_ops::{
-    Descriptor,
+    Contract as OperationContract,
     auth::{ChangePassword, Contract, Login, Logout},
 };
 use atoll_types::{
@@ -16,9 +16,11 @@ use schemars::{
 };
 use serde_json::{Value, json};
 
-/// Render an OpenAPI 3.1 document. Pass `registry.descriptors(&principal)` at
+/// Render an OpenAPI 3.1 document. Use the current network catalogue at
 /// the HTTP boundary. Reserve the complete catalog for offline publication.
-pub fn document<'a>(descriptors: impl IntoIterator<Item = &'a Descriptor>) -> Value {
+pub fn document<'a, 's: 'a>(
+    descriptors: impl IntoIterator<Item = &'a OperationContract<'s>>,
+) -> Value {
     let mut components = components();
     let mut paths = paths();
     for op in descriptors {
@@ -367,7 +369,7 @@ fn pack_download(head: bool) -> Value {
     op
 }
 
-fn operation_access(op: &Descriptor) -> (Value, Vec<Value>) {
+fn operation_access(op: &OperationContract<'_>) -> (Value, Vec<Value>) {
     if crate::access::node_operation(op.name) {
         let scope = json!({
             "in": "header", "name": "x-atoll-scope", "required": true,
@@ -391,7 +393,7 @@ fn operation_access(op: &Descriptor) -> (Value, Vec<Value>) {
     (post_security(), parameters)
 }
 
-fn operation(schemas: &mut Value, op: &Descriptor) -> Value {
+fn operation(schemas: &mut Value, op: &OperationContract<'_>) -> Value {
     // A changed password gives the session a new secret, like a login.
     let login = [Login::NAME, ChangePassword::NAME].contains(&op.name);
     let (security, parameters) = operation_access(op);

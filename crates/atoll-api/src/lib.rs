@@ -280,7 +280,8 @@ async fn list(
     let Query(query) =
         query.map_err(|_| Failure::new(trace, invalid("Invalid discovery query")))?;
     tokio::task::spawn_blocking(move || {
-        let mut items: Vec<_> = api.registry.descriptors(&ctx.principal).collect();
+        let catalog = api.registry.catalog(&ctx)?;
+        let mut items = catalog.descriptors();
         let pages = Pages::new(
             &ctx.principal,
             "",
@@ -340,9 +341,14 @@ async fn openapi(
     Extension(ctx): Extension<Context>,
 ) -> Result<Json<Value>, Failure> {
     let trace = ctx.request_id;
-    tokio::task::spawn_blocking(move || Json(document(api.registry.descriptors(&ctx.principal))))
-        .await
-        .map_err(|_| Failure::new(trace, internal()))
+    tokio::task::spawn_blocking(move || {
+        let catalog = api.registry.catalog(&ctx)?;
+        let items = catalog.descriptors();
+        Ok::<_, ApiError>(Json(document(items.iter().map(|item| item.as_ref()))))
+    })
+    .await
+    .map_err(|_| Failure::new(trace, internal()))?
+    .map_err(|e| Failure::new(trace, e))
 }
 
 async fn csrf_token(
@@ -453,10 +459,7 @@ async fn invoke(
         }
         ctx = ctx.with_approval_token(token);
     }
-    let op = api
-        .registry
-        .descriptor(name)
-        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown operation"))?;
+    let mut summary = String::new();
     let mut pages = None;
     let call = Call {
         input: request.input,
@@ -466,6 +469,7 @@ async fn invoke(
     let mut output = api
         .registry
         .dispatch_with_input(&ctx, name, call, |descriptor, input| {
+            summary = descriptor.summary.to_owned();
             if descriptor.risk == Risk::Read {
                 let query = Pages::new(
                     &ctx.principal,
@@ -475,15 +479,15 @@ async fn invoke(
                     &api.limits,
                 )?;
                 query.prepare(descriptor, input)?;
-                pages = Some(query);
+                pages = Some((query, pages::domain_page(descriptor)));
             } else if request.cursor.is_some() {
                 return Err(invalid("Only reads accept a continuation"));
             }
             Ok(())
         })
         .await?;
-    let (next_cursor, result_ref) = if let Some(pages) = pages {
-        pages.finish(op, &mut output)?
+    let (next_cursor, result_ref) = if let Some((pages, domain)) = pages {
+        pages.finish(domain, &mut output)?
     } else {
         (None, None)
     };
@@ -519,7 +523,7 @@ async fn invoke(
     let mut response = Json(CallResponse {
         output,
         trace_id: ctx.request_id,
-        summary: op.summary.into(),
+        summary,
         next_cursor,
         result_ref,
     })
