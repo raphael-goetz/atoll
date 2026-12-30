@@ -495,7 +495,7 @@ impl CompiledPack {
         }
         match (&self.bedrock, &self.manifest.bedrock) {
             (None, None) => Ok(()),
-            (Some(pack), Some(meta)) => {
+            (Some(pack), Some(meta)) if meta.source_revision == self.manifest.source_revision => {
                 let data: Registry =
                     serde_json::from_slice(&self.registry).map_err(|_| integrity("/registry"))?;
                 pack.verify(meta, &data.content)

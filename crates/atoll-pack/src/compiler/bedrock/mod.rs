@@ -51,7 +51,7 @@ impl PackManifest {
     }
 }
 
-struct Builder<'a> {
+pub(super) struct Builder<'a> {
     index: BedrockIndex,
     files: Files,
     profile: &'a TargetProfile,
@@ -111,10 +111,10 @@ impl BedrockManifest {
     }
 }
 
-pub(super) fn generate(
-    source: &Renderer<'_>,
+pub(super) fn generate<'a>(
+    source: &Renderer<'a>,
     previous: &BedrockAllocations,
-) -> Result<(BedrockPack, BedrockManifest), Diagnostic> {
+) -> Result<(Builder<'a>, BedrockAllocations), Diagnostic> {
     let (allocations, index) = previous.plan(source.content)?;
     let mut out = Builder {
         index,
@@ -127,5 +127,5 @@ pub(super) fn generate(
     items::generate(&mut out, source)?;
     entities::generate(&mut out, source)?;
     hud::check(&mut out, source.content);
-    out.finish(allocations)
+    Ok((out, allocations))
 }

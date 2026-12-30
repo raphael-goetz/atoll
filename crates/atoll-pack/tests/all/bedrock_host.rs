@@ -151,7 +151,7 @@ fn only_changes_to_downloaded_resources_change_the_pack_id() {
         .unwrap()
     };
     let java = compile(&set, &blobs, CompileOptions::new(CURRENT)).unwrap();
-    let original = build(&set);
+    let mut original = build(&set);
     assert_eq!(original.registry, java.registry);
     assert_eq!(original.zip, java.zip);
     let id = |pack: &CompiledPack| pack.manifest.bedrock.as_ref().unwrap().uuid;
@@ -166,7 +166,17 @@ fn only_changes_to_downloaded_resources_change_the_pack_id() {
         original.bedrock.as_ref().unwrap().index,
         balance.bedrock.as_ref().unwrap().index
     );
-    assert_eq!(original.bedrock.unwrap().zip, balance.bedrock.unwrap().zip);
+    assert_eq!(
+        original.bedrock.as_ref().unwrap().zip,
+        balance.bedrock.as_ref().unwrap().zip
+    );
+    // Both editions still have the same IDs and client files. A stale
+    // server table would tell only one edition about the new stack size.
+    original.verify().unwrap();
+    balance.verify().unwrap();
+    original.bedrock = balance.bedrock;
+    original.manifest.bedrock = balance.manifest.bedrock;
+    assert!(original.verify().is_err());
     let Definition::Item(item) = &mut set.entries[0].definition else {
         panic!()
     };

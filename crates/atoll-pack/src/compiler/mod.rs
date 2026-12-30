@@ -382,7 +382,9 @@ fn compile_targets(
     let companion = previous.map(|last| (last, bedrock::generate(&output, last)));
     let mut pack = archive::package(output, &options, &selected, warnings)?;
     if let Some((last, result)) = companion {
-        match result {
+        match result.and_then(|(builder, allocations)| {
+            builder.finish(allocations, pack.manifest.source_revision)
+        }) {
             Ok((resources, meta)) => {
                 pack.warnings.extend(meta.diagnostics(content));
                 pack.bedrock = Some(resources);

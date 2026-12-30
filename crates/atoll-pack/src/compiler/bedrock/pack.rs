@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use atoll_content::{ContentId, ContentSet};
+use atoll_store::BlobId;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -13,6 +14,8 @@ use super::{
 /// Pinned resources for a connection. Changes to gameplay alone keep the UUID.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BedrockManifest {
+    /// Frozen inputs shared with the Java registry, including gameplay data.
+    pub source_revision: BlobId,
     /// Identifier inside the resource pack's manifest and in the offer.
     pub uuid: Uuid,
     /// SHA-256 of the entire ZIP for game-port delivery.
@@ -96,14 +99,16 @@ fn identity(files: &Files) -> Result<(Uuid, Vec<u8>), Diagnostic> {
 }
 
 impl Builder<'_> {
-    pub(super) fn finish(
+    pub(in crate::compiler) fn finish(
         mut self,
         allocations: BedrockAllocations,
+        source_revision: BlobId,
     ) -> Result<(BedrockPack, BedrockManifest), Diagnostic> {
         let (uuid, bytes) = identity(&self.files)?;
         self.put("manifest.json".into(), bytes)?;
         let (zip, files) = archive::write_zip(self.files)?;
         let meta = BedrockManifest {
+            source_revision,
             uuid,
             files,
             allocations,
