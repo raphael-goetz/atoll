@@ -421,6 +421,68 @@ async fn the_opening_world_registers_the_same_release_for_both_players() -> Resu
     .await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delayed_lobby_choice_cannot_select_the_games_first_button() -> Result {
+    use atoll_pumpkin::{MenuEventKind, MenuStack, MenuView};
+    let list = |title: &str| MenuView {
+        title: json!({"text":title}),
+        rows: 1,
+        slots: vec![MenuStack {
+            item: "minecraft:paper".into(),
+            index: 0,
+            count: 1,
+            model: None,
+            name: json!({"text":"Join"}),
+            action: Some(1),
+        }],
+    };
+    mixed(true, true, async |mut visit| {
+        visit.pair.together(visit.lobby).await?;
+        ready(&visit.lobby.engine, &visit.pair).await?;
+        seated(visit.edge, visit.seats, visit.lobby).await?;
+        let viewer = PlayerId(visit.pair.player);
+        let (lobby, _events) = visit.lobby.engine.install_menus();
+        lobby.open(viewer, &list("Lobby"))?;
+        visit
+            .pair
+            .bed
+            .wait_until(|s| s.form.is_some(), WAIT)
+            .await?;
+        let old = visit
+            .pair
+            .bed
+            .state()
+            .form
+            .as_ref()
+            .context("missing lobby form")?
+            .id;
+        visit.publish.replace(Snapshot::new(
+            2,
+            vec![visit.lobby.backend.clone(), visit.game.backend.clone()],
+        )?)?;
+        visit
+            .pair
+            .travel(visit.edge, visit.seats, visit.lobby, visit.game)
+            .await?;
+        ready(&visit.game.engine, &visit.pair).await?;
+        let phone = &visit.pair.bed;
+        assert!(phone.state().form.is_none());
+        let (game, mut events) = visit.game.engine.install_menus();
+        game.open(viewer, &list("Game"))?;
+        phone.wait_until(|s| s.form.is_some(), WAIT).await?;
+        let current = phone.state().form.as_ref().context("missing game form")?.id;
+        assert_ne!(old, current);
+        phone.answer_form(old, Some(&json!(0))).await?;
+        phone.answer_form(current, None).await?;
+        let first = timeout(WAIT, events.recv())
+            .await?
+            .context("no game form close")?;
+        assert_eq!((first.player, first.kind), (viewer, MenuEventKind::Closed));
+        Ok(())
+    })
+    .await
+}
+
 struct Uses(mpsc::UnboundedSender<ItemEvent>);
 impl ItemListener for Uses {
     fn on_item(&self, event: &ItemEvent) {
