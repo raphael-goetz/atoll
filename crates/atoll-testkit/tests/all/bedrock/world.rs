@@ -702,7 +702,6 @@ async fn bedrock_and_java_can_walk_inside_a_small_border() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "world/weather.rs only broadcasts weather changes to Java"]
 async fn bedrock_and_java_receive_rain_after_joining() -> Result<()> {
     scenario(async |server, address| {
         let mut pair = Pair::join(server, address).await?;
@@ -718,6 +717,36 @@ async fn bedrock_and_java_receive_rain_after_joining() -> Result<()> {
             .wait_until(|s| s.rain > 0., WAIT)
             .await
             .context("Bedrock rain")?;
+        server.run_console_command("weather thunder").await?;
+        pair.java
+            .wait_for(
+                |event| matches!(event, BotEvent::Weather { thunder: true, level } if *level > 0.),
+                WAIT,
+            )
+            .await
+            .context("Java thunder")?;
+        pair.bed
+            .wait_until(|s| s.thunder > 0., WAIT)
+            .await
+            .context("Bedrock thunder")?;
+        server.run_console_command("weather clear").await?;
+        let mut cleared = [false; 2];
+        pair.java
+            .wait_for(
+                |event| {
+                    if let BotEvent::Weather { thunder, level } = event {
+                        cleared[usize::from(*thunder)] = *level == 0.;
+                    }
+                    cleared == [true; 2]
+                },
+                WAIT,
+            )
+            .await
+            .context("Java clear sky")?;
+        pair.bed
+            .wait_until(|s| s.rain == 0. && s.thunder == 0., WAIT)
+            .await
+            .context("Bedrock clear sky")?;
         pair.leave().await
     })
     .await
