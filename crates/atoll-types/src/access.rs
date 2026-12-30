@@ -29,12 +29,25 @@ pub const GUEST_LIMIT: usize = 1000;
 /// The most names one call can add.
 pub const GUEST_BATCH: usize = 100;
 
-/// Whether this can be the name of a Minecraft account.
+/// Whether this can be the name of a Java account.
 pub fn is_player_name(name: &str) -> bool {
     (1..=16).contains(&name.len())
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+/// A marked Bedrock name, after the proxy has replaced spaces with underscores.
+/// A directory search can start with just the mark. An invitation cannot.
+pub fn marked_name(name: &str, prefix: bool) -> bool {
+    name.strip_prefix(['.', '!', '~', '+', '-'])
+        .is_some_and(|tag| {
+            (prefix || !tag.is_empty())
+                && tag.chars().nth(15).is_none()
+                && tag
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '#'))
+        })
 }
 
 /// Request of `network.access.set`.

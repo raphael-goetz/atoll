@@ -132,6 +132,9 @@ fn mount_lobby(server: &mut EngineConfig, map: &ArenaMap) -> Result<()> {
     if let Some(time) = atoll_world::lobby_time(&map.fields)? {
         lobby.time = time;
     }
+    if let Some(distance) = atoll_world::lobby_view_distance(&map.fields)? {
+        server.view_distance = distance;
+    }
     server.storage.source = Some(map.snapshot());
     // The map release checked ground and headroom at every start. Outside
     // the authored footprint clients may still request empty view chunks.
@@ -348,7 +351,7 @@ async fn serve(
     actors.menu = crate::menus::install(
         &engine,
         pinned.as_ref(),
-        staged.as_deref(),
+        staged.clone(),
         games.clone(),
         network,
         crate::menus::Site {
@@ -939,7 +942,17 @@ mod tests {
         for id in [Some(id), None] {
             let mut map = ArenaMap::load(root.path(), revision, id)?;
             let mut lobby = Distro::Lobby.settings();
+            lobby.view_distance = 3;
             mount_lobby(&mut lobby, &map)?;
+            assert_eq!(lobby.view_distance, 3);
+            let simulation = lobby.simulation_distance;
+            map.fields.insert(
+                "lobby_view_distance".into(),
+                atoll_world::GameField::Integer(8),
+            );
+            mount_lobby(&mut lobby, &map)?;
+            assert_eq!(lobby.view_distance, 8);
+            assert_eq!(lobby.simulation_distance, simulation);
             assert_eq!(lobby.storage.source, Some(map.snapshot()));
             let settings = lobby.lobby.context("missing lobby settings")?;
             assert_eq!((settings.spawn, settings.time), ([3, 64, 3], 18_000));

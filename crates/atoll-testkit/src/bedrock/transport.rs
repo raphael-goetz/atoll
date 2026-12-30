@@ -22,6 +22,69 @@ const SEGMENT: usize = 10_000;
 const SDP_LIMIT: usize = 1 << 20;
 type Channel = Arc<dyn DataChannel>;
 
+async fn body(mut response: reqwest::Response) -> Result<Vec<u8>> {
+    response.error_for_status_ref()?;
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > SDP_LIMIT - data.len() {
+            return Err(Error::Invalid("NetherNet response too large"));
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
+}
+
+/// The seven fields in a direct NetherNet server-list response.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerInfo {
+    /// Display name.
+    pub name: String,
+    /// Game version advertised by the server.
+    pub version: String,
+    /// Starting world.
+    pub level: String,
+    /// Bedrock protocol number.
+    pub protocol: i32,
+    /// Current number of players.
+    pub players: u32,
+    /// Configured capacity.
+    pub max_players: u32,
+    /// Game mode, such as 2 for adventure.
+    pub game_type: u32,
+}
+
+fn direct_client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
+}
+
+/// Read what a player can see before joining, without opening a game connection.
+pub async fn server_info(addr: SocketAddr) -> Result<ServerInfo> {
+    capabilities(&direct_client()?, addr).await
+}
+
+// Retail clients do not make an offer if the capability request fails.
+// Check the whole entry but let version-mismatch tests reach network settings.
+async fn capabilities(http: &reqwest::Client, addr: SocketAddr) -> Result<ServerInfo> {
+    let response = http.get(format!("http://{addr}/v1/join")).send().await?;
+    if !response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|kind| {
+            kind.split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+        })
+    {
+        return Err(Error::Invalid("invalid Bedrock server list content type"));
+    }
+    Ok(serde_json::from_slice(&body(response).await?)?)
+}
+
 #[derive(Default)]
 struct Gather(Notify);
 
@@ -74,6 +137,10 @@ impl Link {
         identity: &Identity,
         stage: &mut &'static str,
     ) -> Result<Self> {
+        *stage = "the server list entry";
+        let http = direct_client()?;
+        capabilities(&http, addr).await?;
+        *stage = "the local SDP offer";
         let local = if addr.ip().is_loopback() {
             addr.ip()
         } else if addr.is_ipv4() {
@@ -124,23 +191,13 @@ impl Link {
         let offer = identity.offer(&sdp)?;
         *stage = "the server's SDP answer";
         let url = format!("http://{addr}/v1/join/{}", rand::random::<u64>());
-        let mut response = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?
+        let response = http
             .post(url)
             .header("content-type", "application/sdp")
             .body(offer)
             .send()
-            .await?
-            .error_for_status()?;
-        let mut data = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            if chunk.len() > SDP_LIMIT - data.len() {
-                return Err(Error::Invalid("WebRTC answer too large"));
-            }
-            data.extend_from_slice(&chunk);
-        }
+            .await?;
+        let data = body(response).await?;
         let answer =
             std::str::from_utf8(&data).map_err(|_| Error::Invalid("invalid WebRTC answer"))?;
         let (sdp, server_key) = identity::answer(answer, options.server_key)?;

@@ -3,6 +3,7 @@
 //! reach a player or block of another.
 
 mod motion;
+mod standing;
 
 use std::sync::{Arc, Weak};
 
@@ -94,10 +95,20 @@ impl WorldView for Loaded {
         game_block_state(name)
     }
 
+    fn can_stand(&self, at: [f64; 3]) -> bool {
+        self.world
+            .upgrade()
+            .is_some_and(|world| standing::safe(at, |pos| world.get_block_state_id_if_loaded(pos)))
+    }
+
     fn block(&self, [x, y, z]: [i32; 3]) -> Option<(u16, bool)> {
         let world = self.world.upgrade()?;
         let id = world.get_block_state_id_if_loaded(&BlockPos::new(x, y, z))?;
         Some((id.as_u16(), game_passable(id.as_u16())))
+    }
+
+    fn sight_through(&self, state: u16, pos: [i32; 3], start: [f64; 3], delta: [f64; 3]) -> bool {
+        game_sight_through(state, pos, start, delta)
     }
 }
 
@@ -130,6 +141,23 @@ pub fn game_block_state(spec: &str) -> Option<u16> {
 pub fn game_passable(state: u16) -> bool {
     BlockStateId::new(state)
         .is_some_and(|id| id.to_state().get_block_collision_shapes().next().is_none())
+}
+
+/// Whether a sight segment from `start` to `start + delta` misses this block's shapes.
+pub fn game_sight_through(
+    state: u16,
+    [x, y, z]: [i32; 3],
+    [sx, sy, sz]: [f64; 3],
+    [dx, dy, dz]: [f64; 3],
+) -> bool {
+    let Some(id) = BlockStateId::new(state) else {
+        return false;
+    };
+    let local = Vector3::new(sx - f64::from(x), sy - f64::from(y), sz - f64::from(z));
+    let delta = Vector3::new(dx, dy, dz);
+    id.to_state()
+        .get_block_collision_shapes_at(&BlockPos::new(x, y, z))
+        .all(|shape| shape.ray_intersection(local, delta).is_none())
 }
 
 impl<'tick> TickContext<'tick> {
@@ -240,7 +268,7 @@ impl<'tick> TickContext<'tick> {
         let Some(player) = self
             .match_world(id)
             .and_then(|world| world.get_online_player_by_uuid(player))
-            .filter(|p| crate::scenes::connected(p) && !p.is_observing())
+            .filter(|p| crate::arrival::connected(p) && !p.is_observing())
         else {
             return false;
         };
@@ -312,6 +340,33 @@ impl<'tick> TickContext<'tick> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_doors_leave_a_clear_centre_but_the_panel_still_blocks_sight() {
+        let pos = [-4, 61, -12];
+        let across = [2.0, 0.0, 0.0];
+        for half in ["upper", "lower"] {
+            for hinge in ["left", "right"] {
+                let door = |open| {
+                    game_block_state(&format!(
+                        "minecraft:dark_oak_door[facing=east,half={half},hinge={hinge},open={open}]"
+                    ))
+                    .unwrap()
+                };
+                let centre = [-4.5, 61.5, -11.5];
+                assert!(game_sight_through(door(true), pos, centre, across));
+                assert!(!game_sight_through(door(false), pos, centre, across));
+                let inside = [-3.5, 61.5, -11.5];
+                assert!(game_sight_through(door(true), pos, inside, [0.0; 3]));
+                assert!(!game_sight_through(
+                    door(true),
+                    pos,
+                    [-3.5, 61.5, -12.5],
+                    [0.0, 0.0, 2.0],
+                ));
+            }
+        }
+    }
 
     #[test]
     fn game_queries_keep_unspecified_properties_and_refuse_invalid_selectors() {

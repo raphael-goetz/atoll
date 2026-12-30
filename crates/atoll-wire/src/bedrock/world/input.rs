@@ -95,7 +95,11 @@ pub fn command(packet: &[u8]) -> io::Result<Option<&str>> {
     };
     let request = SCommandRequest::read_slice(&mut data)?;
     match request.command {
-        Cow::Borrowed(command) if !request.is_internal && data.is_empty() => Ok(Some(command)),
+        Cow::Borrowed(command) if !request.is_internal && data.is_empty() => {
+            crate::chat::validate(command.strip_prefix('/').unwrap_or(command))
+                .map_err(|_| invalid())?;
+            Ok(Some(command))
+        }
         _ => Err(invalid()),
     }
 }

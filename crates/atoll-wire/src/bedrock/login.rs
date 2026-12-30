@@ -21,7 +21,7 @@ use pumpkin_util::version::BedrockMinecraftVersion;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub use framing::{decode, disconnect, encode, settings};
+pub use framing::{decode, disconnect, encode, requested_protocol, settings, settings_for};
 
 /// Bedrock 1.26.70 and 1.26.71 share this wire format.
 pub const PROTOCOL: i32 = BedrockMinecraftVersion::V_1_26_70.protocol_version();
@@ -38,6 +38,12 @@ pub enum LoginError {
     /// The client uses another packet set.
     #[error("Please use Minecraft Bedrock 26.70 or 26.71 to join this server.")]
     Version,
+    /// The client uses an earlier packet set.
+    #[error("Update Minecraft Bedrock to 26.70 or 26.71 to join this server.")]
+    Older,
+    /// The client uses a later packet set.
+    #[error("Your Minecraft Bedrock is newer than this server, which supports 26.70 and 26.71.")]
+    Newer,
     /// The packet sequence, framing or client data is invalid.
     #[error("The server could not read the Bedrock connection.")]
     Malformed,

@@ -465,7 +465,14 @@ mod tests {
             furniture: uses,
             ..Default::default()
         };
-        crate::menus::install(&engine, active, staged, None, Network::default(), site)?;
+        crate::menus::install(
+            &engine,
+            active,
+            staged.map(Arc::from),
+            None,
+            Network::default(),
+            site,
+        )?;
         Ok(engine)
     }
 

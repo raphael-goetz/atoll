@@ -92,6 +92,8 @@ pub(super) enum Request {
     Login {
         attempt: SessionEpoch,
         #[serde(default)]
+        edition: atoll_types::players::Edition,
+        #[serde(default)]
         shared: bool,
         player: PlayerId,
         name: String,
@@ -578,6 +580,7 @@ impl Host {
             Request::BeginLogin { player } => encode(self.begin_login(proxy, player)?)?,
             Request::Login {
                 attempt,
+                edition,
                 shared,
                 player,
                 name,
@@ -607,6 +610,9 @@ impl Host {
                         // Only the same listener can ask for that initial epoch.
                         if let Some(session) = current.filter(|s| s.session().epoch == attempt) {
                             owner(Some(session), proxy, attempt)?;
+                            if session.edition() != edition {
+                                return Err(StatusCode::FORBIDDEN);
+                            }
                             self.auth
                                 .check_login_attempt(session, &name)
                                 .map_err(status)?;
@@ -624,7 +630,7 @@ impl Host {
                                     skin: None,
                                 },
                                 destination(proxy, proxy),
-                                attempt,
+                                attempt.with_edition(edition),
                                 Arrival::New,
                             )
                             .map(|session| (session, None))
@@ -1377,6 +1383,7 @@ mod tests {
         let player = PlayerId(Uuid::from_u128(7));
         let tail = store.read(|tx| tx.outbox_tail()).unwrap();
         let login = Request::Login {
+            edition: Default::default(),
             attempt: host.begin_login(proxy, player).unwrap(),
             shared: false,
             player,
@@ -1439,6 +1446,7 @@ mod tests {
             |edge, request| host.respond(Principal::new("fixture", [READ]), edge, request, None);
         let current = || host.sessions.lock().unwrap()[&player].session().epoch;
         let login = |name: &str| Request::Login {
+            edition: Default::default(),
             attempt: host.begin_login(proxy, player).unwrap(),
             shared: false,
             player,

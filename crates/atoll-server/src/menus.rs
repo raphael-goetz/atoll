@@ -839,7 +839,7 @@ async fn give(
 pub(crate) fn install(
     engine: &RunningEngine,
     active: Option<&(View, ReleaseId)>,
-    staged: Option<&[u8]>,
+    staged: Option<Arc<[u8]>>,
     games: Option<Arc<MatchGames>>,
     network: Network,
     mut site: Site<'_>,
@@ -847,9 +847,9 @@ pub(crate) fn install(
     let Some((view, release)) = active else {
         return Ok(Commands::default());
     };
-    let mut state = definitions(view, *release, staged, network)?;
+    let mut state = definitions(view, *release, staged.as_deref(), network)?;
     let furniture = site.furniture.take();
-    let (cast, clicks) = cast::install(engine, view, *release, site)?;
+    let (cast, clicks) = cast::install(engine, view, *release, staged, site)?;
     state.cast = cast;
     Ok(start(engine, state, games, clicks, furniture))
 }
@@ -1354,7 +1354,7 @@ mod tests {
             ..Default::default()
         })
         .await?;
-        for (staged, known) in [(None, false), (Some(&*pack.registry), true)] {
+        for (staged, known) in [(None, false), (Some(Arc::from(pack.registry)), true)] {
             let commands = install(
                 &engine,
                 Some(&pinned),
@@ -1494,7 +1494,7 @@ mod tests {
         let mut commands = install(
             &engine,
             Some(&pinned),
-            Some(&*pack.registry),
+            Some(Arc::from(pack.registry.as_slice())),
             None,
             Network::default(),
             Site::default(),

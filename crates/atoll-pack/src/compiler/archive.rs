@@ -20,9 +20,10 @@ use super::{
 };
 
 // Increment when archive or registry generation changes independently of the
-// workspace version. Revision 6 changes atlas generation only, so revision 5
-// registries with measured glyphs and shader profiles remain compatible.
-const COMPILER_REVISION: u32 = 6;
+// workspace version. Revision 6 changed atlas generation. Revision 7 adds
+// optional skin images for native player profiles. Keep earlier artifacts
+// byte-identical when no such images are included.
+const COMPILER_REVISION: u32 = 7;
 
 // Step 33 records predate the versioned stack. Keep their allocations readable
 // for a rebuild, but only accept registries binding all downloads for hosting.
@@ -213,6 +214,10 @@ struct Registry {
     // Absent in registries without rigs and in those of earlier compilers.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     motions: BTreeMap<ContentId, RigMotion>,
+    // Only the figure runtime needs the pixels. Other registry readers skip
+    // this field, including every reader in a Java-only world.
+    #[serde(skip_deserializing, skip_serializing_if = "BTreeMap::is_empty")]
+    npc_skins: BTreeMap<String, String>,
     glyph_advances: GlyphAdvances,
     // Measured lengths by recording. Omitted without sounds, which keeps the
     // registry of every other release byte for byte.
@@ -311,6 +316,7 @@ pub(super) fn package(
     options: &CompileOptions<'_>,
     selected: &[&OptionalLayer],
     mut warnings: Vec<Diagnostic>,
+    with_skins: bool,
 ) -> Result<CompiledPack, Diagnostic> {
     warnings.extend(unplaced(&renderer)?);
     HudRegistry::compile(
@@ -321,6 +327,31 @@ pub(super) fn package(
     .map_err(|error| {
         Diagnostic::error(DiagnosticCode::InvalidAsset, "/entries", error.to_string())
     })?;
+    let mut npc_skins = BTreeMap::new();
+    let mut skin_budget = renderer.profile.max_bytes;
+    if with_skins {
+        for entry in &renderer.content.entries {
+            if let Definition::Npc(npc) = &entry.definition
+                && let Some(skin) = &npc.skin
+            {
+                let name = atoll_content::Npc::texture(skin);
+                let path = file(&name, "textures", ".png");
+                let png = renderer
+                    .files
+                    .get(&path)
+                    .ok_or_else(|| integrity("/npc_skins"))?;
+                if let std::collections::btree_map::Entry::Vacant(slot) = npc_skins.entry(name) {
+                    let Some(remaining) = skin_budget.checked_sub(2 * png.len() as u64) else {
+                        npc_skins.clear();
+                        warnings.push(skin_limit());
+                        break;
+                    };
+                    skin_budget = remaining;
+                    slot.insert(hex::encode(png));
+                }
+            }
+        }
+    }
     let split = renderer.split(selected)?;
     let (zip, members) = write_zip(renderer.files)?;
     let base = PackLayer::base(Artifact::new(&zip), delivery_hash(&zip), options.required);
@@ -375,7 +406,7 @@ pub(super) fn package(
         .iter()
         .map(|entry| (entry.id, entry.patch.clone()))
         .collect();
-    let data = Registry {
+    let mut data = Registry {
         content: snapshot,
         target: renderer.profile.clone(),
         allocations,
@@ -386,14 +417,25 @@ pub(super) fn package(
         recordings: renderer.recordings,
         shader_profiles,
         compiler_version: env!("CARGO_PKG_VERSION").into(),
-        compiler_revision: COMPILER_REVISION,
+        compiler_revision: if npc_skins.is_empty() {
+            6
+        } else {
+            COMPILER_REVISION
+        },
+        npc_skins,
         schema_version: SCHEMA_VERSION,
         packs: std::iter::once(base.clone())
             .chain(layers.iter().map(|layer| layer.delivery.clone()))
             .collect(),
         fallbacks,
     };
-    let registry = encode(&data)?;
+    let mut registry = encode(&data)?;
+    if !data.npc_skins.is_empty() && registry.len() as u64 > data.target.max_bytes {
+        warnings.push(skin_limit());
+        data.npc_skins.clear();
+        data.compiler_revision = 6;
+        registry = encode(&data)?;
+    }
     let manifest = PackManifest {
         bedrock: None,
         bedrock_omission: None,
@@ -603,7 +645,7 @@ impl PackManifest {
             || data.shader_profiles != self.shader_profiles
             || !self.valid_shaders(&data.content)
             || data.target != self.target
-            || !matches!(data.compiler_revision, 5 | COMPILER_REVISION)
+            || !matches!(data.compiler_revision, 5..=COMPILER_REVISION)
             || data.schema_version != SCHEMA_VERSION
             || data.compiler_version != self.compiler_version
             || data.compiler_revision != self.compiler_revision
@@ -666,6 +708,39 @@ impl PackManifest {
         }
         Ok((items, blocks, hud))
     }
+}
+
+fn skin_limit() -> Diagnostic {
+    Diagnostic {
+        severity: Severity::Warning,
+        code: DiagnosticCode::BedrockDifference,
+        path: "/entries".into(),
+        message: "NPC skins exceed the server registry limit. Bedrock will use the default look."
+            .into(),
+    }
+}
+
+/// Read the NPC textures of a verified private registry. Older and Java-only
+/// releases have no local images. Each texture name binds the exact PNG.
+pub fn release_npc_skins(registry: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, Diagnostic> {
+    #[derive(Deserialize)]
+    struct Images<'a> {
+        #[serde(default, borrow)]
+        npc_skins: BTreeMap<&'a str, &'a str>,
+    }
+    let invalid = || integrity("/registry/npc_skins");
+    let images: Images<'_> = serde_json::from_slice(registry).map_err(|_| invalid())?;
+    images
+        .npc_skins
+        .into_iter()
+        .map(|(name, encoded)| {
+            let png = hex::decode(encoded).map_err(|_| invalid())?;
+            if name != format!("atoll:npc/{}", BlobId::digest(&png)) {
+                return Err(invalid());
+            }
+            Ok((name.to_owned(), png))
+        })
+        .collect()
 }
 
 /// Load the gameplay registries from a release's private registry artifact

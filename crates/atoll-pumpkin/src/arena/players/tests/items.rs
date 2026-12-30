@@ -234,6 +234,54 @@ async fn a_closed_screen_cannot_restore_old_kit_or_death_items() -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn releasing_a_survivor_returns_the_inventory_from_before_the_first_kit() -> Result {
+    use pumpkin_inventory::screen_handler::ScreenHandler;
+
+    let f = Fixture::new().await?;
+    for release_one in [false, true] {
+        let bot = f.bot(4.)?;
+        let p = &bot.player;
+        p.inventory.set_selected_slot(3);
+        p.inventory.set_stack(3, ItemStack::new(7, &Item::APPLE));
+        p.inventory
+            .set_stack(39, ItemStack::new(1, &Item::IRON_HELMET));
+        p.inventory.set_stack(40, ItemStack::new(1, &Item::TORCH));
+        {
+            let screen = lock(&p.player_screen_handler);
+            screen.get_slot(1).set_stack(ItemStack::new(2, &Item::DIRT));
+        }
+        for item in [&Item::STICK, &Item::PAPER] {
+            assert!(f.game.equip(
+                &f.world,
+                bot.id(),
+                vec![(3, ItemStack::new(1, item)), (40, ItemStack::new(1, item))]
+            ));
+            f.game.tick(&f.world, Some((1, 0)));
+            assert_eq!(p.inventory.held_item().item, item);
+            assert!(p.inventory.get_stack(39).is_empty());
+        }
+        p.inventory.set_selected_slot(1);
+        p.inventory.set_stack(18, ItemStack::new(1, &Item::STICK));
+        {
+            let screen = lock(&p.player_screen_handler);
+            *lock(&screen.get_behaviour().cursor_stack) = ItemStack::new(1, &Item::PAPER);
+        }
+        f.game.clear(&f.world, release_one.then_some(bot.id()));
+        assert_eq!(p.inventory.held_item().item, &Item::APPLE);
+        assert_eq!(p.inventory.held_item().item_count, 7);
+        assert_eq!(p.inventory.get_stack(39).item, &Item::IRON_HELMET);
+        assert_eq!(p.inventory.off_hand_item().item, &Item::TORCH);
+        assert_eq!(p.inventory.count_item(&Item::DIRT), 2);
+        assert!(p.inventory.get_stack(18).is_empty());
+        assert!(p.take_screen_items().is_empty());
+        p.inventory.set_stack(18, ItemStack::new(1, &Item::APPLE));
+        f.game.clear(&f.world, None);
+        assert_eq!(p.inventory.get_stack(18).item, &Item::APPLE);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn locked_hotbar_and_equipment_survive_the_death_and_respawn_passes() -> Result {
     let f = Fixture::new().await?;
     let mut bot = f.bot(4.)?;

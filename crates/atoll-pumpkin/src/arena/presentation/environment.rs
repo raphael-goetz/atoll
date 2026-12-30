@@ -16,7 +16,7 @@ use pumpkin_protocol::{
 use pumpkin_util::math::vector3::Vector3;
 use uuid::Uuid;
 
-use crate::arena::lock;
+use crate::arena::{lock, round_blocks::RoundBlocks};
 
 /// The world policy reads these switches without locking game or HUD state.
 pub(in crate::arena) struct MatchRules {
@@ -24,6 +24,7 @@ pub(in crate::arena) struct MatchRules {
     pub(in crate::arena) drops: AtomicBool,
     pub(in crate::arena) placing: AtomicBool,
     pub(in crate::arena) breaking: AtomicBool,
+    pub(in crate::arena) blocks: std::sync::Arc<RoundBlocks>,
 }
 
 impl Default for MatchRules {
@@ -33,6 +34,7 @@ impl Default for MatchRules {
             drops: AtomicBool::new(true),
             placing: AtomicBool::new(true),
             breaking: AtomicBool::new(true),
+            blocks: Default::default(),
         }
     }
 }

@@ -16,6 +16,7 @@
 mod motion;
 mod players;
 pub(crate) mod presentation;
+mod round_blocks;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -281,7 +282,7 @@ impl Audience<'_> {
             .filter(|player| {
                 !player.is_observing()
                     && player.world().uuid == self.world.uuid
-                    && crate::scenes::connected(player)
+                    && crate::arrival::connected(player)
             })
             .cloned()
             .collect()
@@ -291,7 +292,7 @@ impl Audience<'_> {
         self.world.get_player_by_uuid(id).filter(|p| {
             !p.is_observing()
                 && p.world().uuid == self.world.uuid
-                && crate::scenes::connected(p)
+                && crate::arrival::connected(p)
                 && self
                     .sessions
                     .is_none_or(|sessions| sessions.get(&id) == Some(&p.entity_id()))
@@ -315,6 +316,7 @@ pub struct MatchActions<'tick> {
 
 impl MatchActions<'_> {
     pub(crate) fn begin_tick(&self, tick: u64) {
+        self.presentation.rules.blocks.retry(&self.world);
         self.presentation.begin_tick(tick);
     }
 
@@ -377,7 +379,7 @@ impl MatchActions<'_> {
         }
         let mut sent = 0;
         for player in recipients {
-            if crate::scenes::connected(&player) {
+            if crate::arrival::connected(&player) {
                 player.send_system_message(&text);
                 sent += 1;
             }
@@ -397,6 +399,15 @@ impl MatchActions<'_> {
 
     /// Send a scoped cue or change the match environment.
     pub fn present(&self, cue: atoll_types::play::Presentation) -> bool {
+        if let atoll_types::play::Presentation::Restrict(limits) = &cue
+            && self.delivery.is_some()
+            && self.live()
+        {
+            self.presentation
+                .rules
+                .blocks
+                .protect(&self.world, limits.no_placing && limits.no_breaking);
+        }
         self.presentation.apply(self.audience(), cue)
     }
 
@@ -408,22 +419,21 @@ impl MatchActions<'_> {
         inputs
     }
 
-    /// Drain inputs with the connection identities recorded by their hooks.
+    /// Sample the input queue, its connection identities and whether combat
+    /// remains. Leave events queued when the guest is still replaying a batch.
     pub fn capture(
         &self,
         owner: Option<(u32, u32)>,
-    ) -> (Vec<atoll_types::play::MatchInput>, BTreeMap<Uuid, i32>) {
-        let captured = self.players.capture(&self.world, owner, true);
+        ready: bool,
+    ) -> (
+        Vec<atoll_types::play::MatchInput>,
+        BTreeMap<Uuid, i32>,
+        bool,
+    ) {
+        let captured = self.players.capture(&self.world, owner, ready);
         // Pair late viewers after pending equipment and moves have been charged.
         self.presentation.tick(&self.world);
         captured
-    }
-
-    /// Advance the same clocks without draining another batch. Observations
-    /// stay with the same round and build until the guest catches up.
-    pub fn tick_deferred(&self, owner: Option<(u32, u32)>) {
-        self.players.poll(&self.world, owner, false);
-        self.presentation.tick(&self.world);
     }
 
     /// Connections actually seated as watchers by this game.
@@ -460,12 +470,16 @@ impl MatchActions<'_> {
     pub fn end_round(&self) {
         self.players.clear(&self.world, None);
         self.presentation.end_round(&self.world);
+        self.presentation.rules.blocks.restore(&self.world);
     }
 
     /// Release everything the game owns, including any closing cues.
     pub fn clear(&self, player: Option<Uuid>) {
         self.players.clear(&self.world, player);
         self.presentation.clear(&self.world, player);
+        if player.is_none() {
+            self.presentation.rules.blocks.restore(&self.world);
+        }
     }
 
     /// A departing player can still be in the world during a configuration

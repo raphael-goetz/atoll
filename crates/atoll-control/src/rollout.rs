@@ -1244,6 +1244,7 @@ impl BeginRollout {
 
     /// Keep the reviewed room and replica target with the proposed build.
     /// They become active together when the serving revision changes.
+    /// A development game can replace its room but not its scaling policy.
     pub fn preview_arena(
         &self,
         tx: &impl ReadTransaction,
@@ -1295,8 +1296,11 @@ impl BeginRollout {
         let mut s = Snapshot::load(tx, self.network_id)?;
         let group = s.desired.group(self.group_id)?.clone();
         if let Some(launch) = &launch {
-            if group.kind != GroupKind::Arena
-                || (launch.policy.is_some() && group.counter.is_some())
+            let room_only =
+                group.kind == GroupKind::Dev && launch.room.is_some() && launch.policy.is_none();
+            if !room_only
+                && (group.kind != GroupKind::Arena
+                    || (launch.policy.is_some() && group.counter.is_some()))
             {
                 return Err(conflict(
                     "Set the replica count on a plain arena or keep its scaling policy",
@@ -1468,7 +1472,9 @@ impl BeginRollout {
         start_batch(&mut s, &env, self.group_id, &mut rollout, &mut effects)?;
         effects.reserve_maps(&mut s, &env)?;
         if let Some(launch) = launch {
-            arena::remember(&mut s, &env, &group)?;
+            if group.kind == GroupKind::Arena {
+                arena::remember(&mut s, &env, &group)?;
+            }
             s.desired.arena_launches.insert(self.group_id, launch);
         }
         let mut queues = None;

@@ -6,8 +6,10 @@
 //! Timestamps serialize in UTC.
 
 pub mod access;
+pub mod bedrock;
 pub mod chat;
 mod error;
+pub mod game;
 mod id;
 pub mod insights;
 pub mod instances;

@@ -38,6 +38,12 @@ available. Corrupt input or inconsistent artifacts still fail verification.
 
 ## Client resources
 
+- NPCs use Bedrock's player model. When a dual release includes NPC skins,
+  revision 7 of the private server registry carries one PNG per texture name.
+  The server checks its hash and prepares the pixels off the tick when a
+  Bedrock visitor first comes within range. If the images would exceed the
+  registry size limit, the compiler warns and omits them. Older registries
+  and builds without these images use the default Bedrock look.
 - Creatures and furniture use client entities. The [model exporter](../../crates/atoll-model/src/bedrock)
   packs faces into an atlas and writes bones, pivots, cube rotations and clips.
   Multiple actors can use one rig. Movement selects clips by ground speed.

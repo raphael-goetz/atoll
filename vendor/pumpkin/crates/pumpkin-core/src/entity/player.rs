@@ -992,7 +992,18 @@ impl Player {
 
         let client = pumpkin_auth::client();
         let bytes = client.get(&url).send().await.ok()?.bytes().await.ok()?;
-        let (width, height, mut rgba) = decode_skin_png(&bytes)?;
+        Self::skin_from_png(&bytes, url, is_slim)
+    }
+
+    /// Build a Bedrock profile from a local skin without a network request.
+    /// Apply the same dimensions, opaque regions and geometry as a player skin.
+    #[must_use]
+    pub fn skin_from_png(
+        bytes: &[u8],
+        id: String,
+        is_slim: bool,
+    ) -> Option<pumpkin_protocol::bedrock::client::Skin> {
+        let (width, height, mut rgba) = decode_skin_png(bytes)?;
 
         let opaque_mask = BASE64_STANDARD
             .decode(if height == 32 {
@@ -1012,8 +1023,8 @@ impl Player {
         skin.image_width = width;
         skin.image_height = height;
         skin.skin_data = rgba;
-        skin.skin_id.clone_from(&url);
-        skin.full_id = url;
+        skin.skin_id.clone_from(&id);
+        skin.full_id = id;
         Some(skin)
     }
 
@@ -12492,6 +12503,13 @@ mod tests {
         assert_eq!(height, 64);
         assert_eq!(rgba.len(), 64 * 64 * 4);
         assert_eq!(rgba[0], 128);
+
+        let skin = super::Player::skin_from_png(&png_bytes, "local".into(), true).unwrap();
+        assert_eq!(skin.arm_size, "slim");
+        assert_eq!(skin.full_id, "local");
+        assert_eq!(skin.skin_id, skin.full_id);
+        assert!(skin.skin_data.chunks_exact(4).any(|p| p[3] == 255));
+        assert!(skin.skin_data.chunks_exact(4).any(|p| p[3] == 128));
 
         // Test invalid dimensions
         let mut invalid_bytes = Vec::new();

@@ -15,6 +15,7 @@ const EYES: u8 = 1;
 pub(super) struct Body {
     // Slots are always a prefix: no eyes without a body.
     slots: u8,
+    bright: bool,
     retiring: bool,
     previous: Option<Vec3>,
     next: u64,
@@ -34,19 +35,26 @@ impl Body {
         self.pitch = (-y).atan2(horizontal).to_degrees().clamp(-18., 18.) as f32;
     }
 
-    fn show(&mut self, ctx: &Ctx, at: Vec3) {
+    fn show(&mut self, ctx: &Ctx, at: Vec3, bright: bool) {
         let head = ctx.released_item(assets::HEAD).ok().flatten();
         let released = head.is_some();
         let mut prop = Prop::new(head.unwrap_or_else(|| assets::SKULL.into()), at);
         prop.transform = PropTransform::Head;
         prop.yaw = self.yaw;
         prop.pitch = self.pitch;
+        // The visibility API outlines players only. A display can use
+        // full brightness for the same three-second and one-second pulses.
+        prop.full_bright = bright;
         // Match the scale of a head slot. The shroud already has a 1.6x
         // display transform in the pack.
         if released {
             prop.scale = 0.625;
         }
         if ctx.show_prop(SHROUD, None, prop.clone()).is_err() {
+            return;
+        }
+        self.bright = bright;
+        if self.slots > 0 {
             return;
         }
         self.slots = 1;
@@ -84,9 +92,9 @@ impl Body {
         if self.retiring {
             self.remove(ctx);
         }
-        if before.is_none() || now >= self.next {
+        if before.is_none() || now >= self.next || self.bright != hunter.bright {
             self.next = now + u64::from(GLIDE);
-            self.face(at, hunter.goal());
+            self.face(at, hunter.goal);
             let head = Vec3 {
                 y: at.y + 1.62,
                 ..at
@@ -94,12 +102,17 @@ impl Body {
             // Never retry a refused appearance partway through a chase.
             // Only the very first position has passed the safe spawn test.
             if before.is_none() && self.slots == 0 {
-                self.show(ctx, head);
-            } else if (0..self.slots).any(|slot| {
-                ctx.glide_prop(slot, head, self.yaw, self.pitch, GLIDE)
-                    .is_err()
-            }) {
-                self.remove(ctx);
+                self.show(ctx, head, hunter.bright);
+            } else {
+                if self.slots != 0 && self.bright != hunter.bright {
+                    self.show(ctx, head, hunter.bright);
+                }
+                if (0..self.slots).any(|slot| {
+                    ctx.glide_prop(slot, head, self.yaw, self.pitch, GLIDE)
+                        .is_err()
+                }) {
+                    self.remove(ctx);
+                }
             }
         }
         if let Some(from) = before {

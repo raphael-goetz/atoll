@@ -16,14 +16,17 @@ use pumpkin_data::{
     item_stack::ItemStack,
     tag::{self, Taggable},
 };
-use pumpkin_inventory::screen_handler::InventoryPlayer;
+use pumpkin_inventory::{
+    inventory::{Clearable, Inventory as _},
+    screen_handler::InventoryPlayer,
+};
 use pumpkin_protocol::{
     VarInt,
     java::client::play::{CItemCooldown, CSetSelectedSlot},
 };
 use pumpkin_util::{Hand, math::position::BlockPos};
 
-use super::GamePlayers;
+use super::{GamePlayers, Kit};
 use crate::items::{game_item_name, game_stack};
 
 /// Slot changes are predicted locally while the server ignores interactions.
@@ -80,8 +83,30 @@ impl Cooldown {
     }
 }
 
+struct SavedInventory {
+    slots: Kit,
+    screen: Vec<ItemStack>,
+    selected: u8,
+}
+
+fn load(player: &Player, slots: Kit, screen: Vec<ItemStack>) {
+    player.inventory.clear();
+    for (slot, stack) in slots {
+        player.inventory.set_stack(slot, stack);
+    }
+    // The original screen may have closed while playing. Return those
+    // stacks as vanilla does on close, after putting back the fixed slots.
+    for stack in screen {
+        player.inventory.offer(stack, false, player);
+    }
+    if crate::arrival::connected(player) {
+        player.sync_inventory_to_client();
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Inventory {
+    original: Option<SavedInventory>,
     locked: u64,
     cooldowns: BTreeMap<String, Cooldown>,
     /// A vanilla block click may be followed by the same hand's air-use
@@ -119,6 +144,14 @@ impl Inventory {
     }
 
     pub(super) fn restore(self, player: &Player) {
+        if let Some(saved) = self.original {
+            drop(player.take_screen_items());
+            if player.inventory.get_selected_slot() != saved.selected {
+                player.inventory.set_selected_slot(saved.selected);
+                sync_selected(player);
+            }
+            load(player, saved.slots, saved.screen);
+        }
         for (group, cooldown) in self.cooldowns {
             cooldown.restore(player, group);
         }
@@ -136,6 +169,25 @@ impl Inventory {
 }
 
 impl GamePlayers {
+    // Both delivery paths hold the retirement lock. Take ownership only
+    // when the first kit actually arrives, never for a cancelled request.
+    pub(super) fn equip_now(&self, player: &Arc<Player>, kit: Kit) {
+        let screen = player.take_screen_items();
+        if self.state().actor(player).inventory.original.is_none() {
+            let slots = (0..player.inventory.size())
+                .map(|slot| (slot, player.inventory.remove_stack(slot)))
+                .filter(|(_, stack)| !stack.is_empty())
+                .collect();
+            let saved = SavedInventory {
+                slots,
+                screen,
+                selected: player.inventory.get_selected_slot(),
+            };
+            self.state().actor(player).inventory.original = Some(saved);
+        }
+        load(player, kit, Vec::new());
+    }
+
     pub(super) fn cooldown(&self, player: &Arc<Player>, name: &str, ticks: u32) -> bool {
         let release = self.presentation.get().and_then(|p| p.items());
         let Some(stack) = game_stack(release.as_deref(), name, 1) else {

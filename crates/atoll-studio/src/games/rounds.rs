@@ -1,6 +1,6 @@
 //! Durable player rounds. The control plane keeps development results apart
 //! from public bests and caps each list at the newest 256 rows.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use atoll_types::Timestamp;
 use atoll_ui::{
@@ -46,7 +46,6 @@ struct Stat {
     player: String,
     stat: String,
     since: Option<Timestamp>,
-    delta: i64,
 }
 
 impl Round {
@@ -74,18 +73,7 @@ impl Round {
         }
         match self.winner.as_deref() {
             None => "Draw".into(),
-            Some("haunted") => {
-                let escaped: i64 = self
-                    .stats
-                    .iter()
-                    .filter(|s| s.stat == "escapes")
-                    .fold(0_i64, |sum, s| sum.saturating_add(s.delta));
-                if escaped > 0 {
-                    format!("The haunted, {escaped} got out")
-                } else {
-                    "The haunted".into()
-                }
-            }
+            Some("haunted") => "The haunted".into(),
             Some("ghost") => "The ghost".into(),
             Some("red") => "Red team".into(),
             Some("blue") => "Blue team".into(),
@@ -116,7 +104,7 @@ fn stat_label(stat: &str, low: bool) -> String {
             }
             .into();
         }
-        "keys" => "keys collected",
+        "locks" => "keys turned",
         "outs" => "times knocked out",
         "ghost_rounds" => "rounds as a ghost",
         "haunted_rounds" => "rounds as a haunted player",
@@ -133,75 +121,30 @@ fn order(low: bool) -> &'static str {
 }
 
 #[derive(Clone, PartialEq)]
-enum Score {
-    FastestEscape(Vec<Best>),
-    Recorded { stat: String, low: bool },
+struct Score {
+    stat: String,
+    low: bool,
 }
 
 impl Score {
     fn choice(&self) -> Choice {
-        match self {
-            Self::FastestEscape(_) => Choice::new("escape", "Fastest escape"),
-            Self::Recorded { stat, low } => {
-                Choice::new(format!("{}-{stat}", order(*low)), stat_label(stat, *low))
-            }
-        }
+        Choice::new(
+            format!("{}-{}", order(self.low), self.stat),
+            stat_label(&self.stat, self.low),
+        )
     }
 }
 
-/// Ghost House stops counting survival seconds when a player escapes. A
-/// low survival time alone can also mean a death, so join the two counters
-/// for the same player in the same finished round. The bests operation
-/// handles individual counters across the entire retained history.
-fn scores(rows: &[ResultRow], ghost_house: bool) -> Vec<Score> {
-    let mut stats = BTreeSet::new();
-    let mut fastest = BTreeMap::<String, Best>::new();
-    for row in rows
+fn scores(rows: &[ResultRow]) -> Vec<Score> {
+    let stats = rows
         .iter()
-        .rev()
         .filter(|r| !r.development && r.record.outcome == "finished")
-    {
-        let mut totals = BTreeMap::<String, (i64, i64)>::new();
-        for stat in &row.record.stats {
-            stats.insert(stat.stat.as_str());
-            if ghost_house && matches!(stat.stat.as_str(), "escapes" | "seconds_survived") {
-                let (escapes, seconds) =
-                    totals.entry(stat.player.to_ascii_lowercase()).or_default();
-                let counter = if stat.stat == "escapes" {
-                    escapes
-                } else {
-                    seconds
-                };
-                *counter = counter.saturating_add(stat.delta);
-            }
-        }
-        for (player, (escapes, seconds)) in totals {
-            if escapes > 0 && seconds > 0 && fastest.get(&player).is_none_or(|b| seconds < b.value)
-            {
-                fastest.insert(
-                    player.clone(),
-                    Best {
-                        player,
-                        value: seconds,
-                        recorded_at: row.recorded_at.clone(),
-                    },
-                );
-            }
-        }
-    }
+        .flat_map(|row| row.record.stats.iter().map(|stat| stat.stat.as_str()))
+        .collect::<BTreeSet<_>>();
     let mut choices = Vec::new();
-    if !fastest.is_empty() {
-        let mut bests = fastest.into_values().collect::<Vec<_>>();
-        bests.sort_by(|a, b| {
-            a.value
-                .cmp(&b.value)
-                .then_with(|| a.recorded_at.cmp(&b.recorded_at))
-        });
-        choices.push(Score::FastestEscape(bests));
-    }
     let mut stats = stats.into_iter().collect::<Vec<_>>();
     stats.sort_by_key(|stat| match *stat {
-        "best_ticks" | "kills" | "captures" | "rounds_won" => 0,
+        "best_ticks" | "kills" | "locks" | "captures" | "rounds_won" => 0,
         "ghost_rounds" | "haunted_rounds" => 2,
         name if lowest(name) => 3,
         _ => 1,
@@ -209,7 +152,7 @@ fn scores(rows: &[ResultRow], ghost_house: bool) -> Vec<Score> {
     // Keep every previous ranking in one field, with each game's usual
     // personal bests first and the opposite ends of the rankings last.
     for reverse in [false, true] {
-        choices.extend(stats.iter().map(|&stat| Score::Recorded {
+        choices.extend(stats.iter().map(|&stat| Score {
             stat: stat.into(),
             low: lowest(stat) != reverse,
         }));
@@ -353,19 +296,15 @@ fn BestLists(game_key: String, scores: Vec<Score>, refresh: Signal<u64>, full: b
         .iter()
         .position(|choice| choice.id == *selected.read())
         .unwrap_or_default();
-    let Some(score) = scores.get(index) else {
+    let Some(Score { stat, low }) = scores.get(index) else {
         return rsx! {};
     };
     rsx! {
         section { class:"games-section",
             h2 { "Personal bests" }
             ScoreChoice { choices,index,full,on_select:move |value| selected.set(value) }
-            match score {
-                Score::FastestEscape(rows) => rsx! {
-                    p { class:"games-note", "Escape times come from the latest 256 rounds." }
-                    BestRows { stat:"seconds_survived", rows:rows.clone(),refresh }
-                },
-                Score::Recorded { stat, low } => rsx! { Standings { key:"{stat}/{low}", game_key, stat:stat.clone(),low:*low,refresh } },
+            for game_key in [game_key] {
+                Standings { key:"{game_key}/{stat}/{low}", game_key:game_key.clone(), stat:stat.clone(),low:*low,refresh }
             }
         }
     }
@@ -374,7 +313,6 @@ fn BestLists(game_key: String, scores: Vec<Score>, refresh: Signal<u64>, full: b
 #[component]
 pub(super) fn Rounds(
     game_key: String,
-    ghost_house: bool,
     show_all: bool,
     has_private: bool,
     refresh: Signal<u64>,
@@ -485,7 +423,7 @@ pub(super) fn Rounds(
                                 }
                             }
                             if !dev() && allowed(session,"game.results.best") {
-                                BestLists { game_key:game_key.clone(), scores:scores(rows,ghost_house), refresh,full }
+                                BestLists { game_key:game_key.clone(), scores:scores(rows), refresh,full }
                             }
                         }
                     }
@@ -520,43 +458,16 @@ mod tests {
     }
 
     #[test]
-    fn fastest_escape_counts_only_the_player_who_got_out_in_that_public_round() {
-        let public = result(json!([
-            {"player":"A","stat":"escapes","delta":1},
-            {"player":"a","stat":"seconds_survived","delta":42},
-            {"player":"a","stat":"seconds_survived","delta":30},
-            {"player":"b","stat":"seconds_survived","delta":4},
-            {"player":"b","stat":"deaths","delta":1},
-            {"player":"c","stat":"escapes","delta":1}
-        ]));
-        let mut private = result(json!([
-            {"player":"a","stat":"escapes","delta":1},
-            {"player":"a","stat":"seconds_survived","delta":10}
-        ]));
+    fn key_turns_appear_only_for_finished_public_rounds() {
+        let public = result(json!([{"player":"a","stat":"locks","delta":3}]));
+        let mut private = result(json!([{"player":"a","stat":"kills","delta":1}]));
         private.development = true;
-        let mut stopped = result(json!([
-            {"player":"b","stat":"escapes","delta":1},
-            {"player":"b","stat":"seconds_survived","delta":20}
-        ]));
+        let mut stopped = result(json!([{"player":"b","stat":"deaths","delta":1}]));
         stopped.record.outcome = "aborted".into();
-        let other = result(json!([
-            {"player":"c","stat":"seconds_survived","delta":7},
-            {"player":"a","stat":"escapes","delta":1},
-            {"player":"a","stat":"seconds_survived","delta":90}
-        ]));
-        let rows = [public, private, stopped, other];
-        let choices = scores(&rows, true);
-        assert_eq!(choices[0].choice().label, "Fastest escape");
-        let Score::FastestEscape(bests) = &choices[0] else {
-            panic!("missing escape ranking")
-        };
-        assert_eq!(bests.len(), 1);
-        assert_eq!(bests[0].player, "a");
-        assert_eq!(best_value("seconds_survived", bests[0].value), "1:12");
-        assert!(!matches!(
-            scores(&rows, false).first(),
-            Some(Score::FastestEscape(_))
-        ));
+        let choices = scores(&[public, private, stopped]);
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].choice().label, "Most keys turned");
+        assert_eq!(choices[1].choice().label, "Fewest keys turned");
     }
 
     #[test]
@@ -570,7 +481,7 @@ mod tests {
             rsx! { ScoreChoice { choices,index:0,full,on_select:|_|{} } }
         }
         let render = |rows: &[ResultRow], full| {
-            let choices: Vec<Choice> = scores(rows, false).iter().map(Score::choice).collect();
+            let choices: Vec<Choice> = scores(rows).iter().map(Score::choice).collect();
             dioxus::ssr::render_element(rsx! { ScoreFixture {choices,full} })
         };
         let ordinary = render(&rows, false);
@@ -588,7 +499,7 @@ mod tests {
             {"player":"a","stat":"deaths","delta":1},
             {"player":"b","stat":"kills","delta":1}
         ]))];
-        let choices = scores(&rows, true);
+        let choices = scores(&rows);
         assert_eq!(choices[0].choice().label, "Most kills");
         assert!(!lowest("kills"));
         assert_eq!(choices[1].choice().label, "Fewest deaths");
@@ -599,14 +510,11 @@ mod tests {
         assert_eq!(stat_label("best_ticks", false), "Slowest run");
         assert!(lowest("deaths"));
         assert!(lowest("best_ticks"));
-        let first = scores(
-            &[result(json!([
-                {"player":"a","stat":"deaths","delta":1},
-                {"player":"a","stat":"haunted_rounds","delta":1},
-                {"player":"a","stat":"seconds_survived","delta":218}
-            ]))],
-            true,
-        );
+        let first = scores(&[result(json!([
+            {"player":"a","stat":"deaths","delta":1},
+            {"player":"a","stat":"haunted_rounds","delta":1},
+            {"player":"a","stat":"seconds_survived","delta":218}
+        ]))]);
         assert_eq!(first[0].choice().label, "Longest survival");
         assert_eq!(best_value("seconds_survived", 218), "3:38");
     }
@@ -616,11 +524,11 @@ mod tests {
         let mut round: Round = serde_json::from_value(json!({
             "winner":"haunted","outcome":"finished","result_at":"2026-01-02T03:04:05Z",
             "placements":[{"player":"a"}],
-            "stats":[{"player":"a","stat":"escapes","delta":1,"since":"2026-01-02T02:56:23Z"},
-                     {"player":"b","stat":"escapes","delta":1}]
+            "stats":[{"player":"a","stat":"locks","delta":1,"since":"2026-01-02T02:56:23Z"},
+                     {"player":"b","stat":"locks","delta":1}]
         }))
         .unwrap();
-        assert_eq!(round.winner(), "The haunted, 2 got out");
+        assert_eq!(round.winner(), "The haunted");
         assert_eq!(round.players(), Some(2));
         assert_eq!(round.duration().as_deref(), Some("7:42"));
         round.stats.clear();

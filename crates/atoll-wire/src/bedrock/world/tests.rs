@@ -275,6 +275,7 @@ fn an_authenticated_link_only_carries_play_input() -> io::Result<()> {
     assert!(play_input(&keep_alive(7)?));
     let mut request = vec![SCommandRequest::PACKET_ID as u8];
     "/cancel".write(&mut request)?;
+    let origin = request.len();
     "player".write(&mut request)?;
     Uuid::nil().write(&mut request)?;
     "".write(&mut request)?;
@@ -283,6 +284,18 @@ fn an_authenticated_link_only_carries_play_input() -> io::Result<()> {
     "".write(&mut request)?;
     assert_eq!(command(&request)?, Some("/cancel"));
     assert!(!play_input(&request));
+    let tail = &request[origin..];
+    for (text, valid) in [
+        (format!("/g {}", "🎲".repeat(127)), true),
+        (format!("/g {}", "🎲".repeat(128)), false),
+        ("/msg Player first\nsecond".into(), false),
+        ("/me §aHello".into(), false),
+    ] {
+        let mut line = vec![SCommandRequest::PACKET_ID as u8];
+        text.as_str().write(&mut line)?;
+        line.extend_from_slice(tail);
+        assert_eq!(command(&line).is_ok(), valid);
+    }
     request.push(0);
     assert!(command(&request).is_err());
     Ok(())

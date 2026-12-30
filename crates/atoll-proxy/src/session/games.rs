@@ -612,11 +612,17 @@ impl Play<'_> {
             return Ok(());
         }
         self.games.greeted = true;
-        let line = hint(
-            &open,
-            &mut self.games,
-            self.client.state.locale().starts_with("de_"),
-        );
+        let german = self.german();
+        let line = hint(&open, &mut self.games, german);
+        if matches!(self.client.link, crate::transport::Peer::Bedrock(_)) {
+            let names: Vec<_> = open
+                .games
+                .iter()
+                .take(LISTED * 2)
+                .map(|game| game.key.as_str())
+                .collect();
+            self.command_palette(&names).await?;
+        }
         self.client.link.line(&line).await
     }
 }

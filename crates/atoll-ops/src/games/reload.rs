@@ -127,7 +127,7 @@ impl ReloadInput {
                         "Select this game's network",
                     ));
                 }
-                let known = record(tx, network_id, key)?;
+                let known = record(ctx, tx, network_id, key)?;
                 if !known
                     .servers
                     .is_some_and(|s| s.group_id == group_id && s.template_id == template_id)
@@ -279,6 +279,10 @@ impl Operation for Reload {
 }
 
 impl Mutation for Reload {
+    fn prepare(&self, ctx: &Context, _: &ReloadInput) -> Result<Context, ApiError> {
+        Ok(super::definition::with_walk(ctx))
+    }
+
     fn normalized_input(input: &ReloadInput, _: &Value) -> Result<Value, ApiError> {
         crate::encode(input)
     }

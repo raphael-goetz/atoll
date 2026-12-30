@@ -59,11 +59,12 @@ pub fn with_network_channels(mut config: Configuration) -> Configuration {
 
 struct Member {
     name: String,
+    xuid: Option<u64>,
     staff: bool,
     server: Option<String>,
     reply: Option<PlayerRef>,
     preference: Preference,
-    outbox: mpsc::Sender<Vec<u8>>,
+    outbox: mpsc::Sender<Line>,
 }
 
 struct State {
@@ -256,7 +257,7 @@ impl Proxy {
 pub(crate) struct Seat {
     hub: Arc<Hub>,
     reference: PlayerRef,
-    inbox: mpsc::Receiver<Vec<u8>>,
+    inbox: mpsc::Receiver<Line>,
 }
 
 impl Drop for Seat {
@@ -408,12 +409,37 @@ impl Audience for View<'_> {
     }
 }
 
-/// Client text for one approved display. An emote is `* name body`.
-fn render(prefix: &str, name: &str, emote: bool, body: &str) -> String {
-    if emote {
-        format!("{prefix}* {name} {body}")
-    } else {
-        format!("{prefix}<{name}> {body}")
+/// Keep the sender separate from the approved display. Each connection
+/// chooses its own player-chat encoding, including for relayed messages.
+pub(crate) enum Line {
+    Notice(String),
+    Player {
+        prefix: &'static str,
+        sender: String,
+        xuid: Option<u64>,
+        emote: bool,
+        body: String,
+    },
+}
+
+impl Member {
+    fn deliver(
+        &self,
+        prefix: &'static str,
+        sender: &str,
+        xuid: Option<u64>,
+        emote: bool,
+        body: &str,
+    ) -> bool {
+        self.outbox
+            .try_send(Line::Player {
+                prefix,
+                sender: sender.into(),
+                xuid,
+                emote,
+                body: body.into(),
+            })
+            .is_ok()
     }
 }
 
@@ -452,6 +478,7 @@ impl Hub {
         reference: PlayerRef,
         name: &str,
         staff: bool,
+        xuid: Option<u64>,
     ) -> Option<Seat> {
         let (outbox, inbox) = mpsc::channel(OUTBOX);
         let mut state = self.state.lock().ok()?;
@@ -462,6 +489,7 @@ impl Hub {
             reference,
             Member {
                 name: name.into(),
+                xuid,
                 staff,
                 server: None,
                 reply: None,
@@ -480,8 +508,7 @@ impl Hub {
     pub(crate) fn tell(&self, player: PlayerRef, text: &str) {
         if let Ok(state) = self.state.lock()
             && let Some(member) = state.members.get(&player)
-            && let Ok(packet) = atoll_wire::limbo::status(text)
-            && member.outbox.try_send(packet).is_err()
+            && member.outbox.try_send(Line::Notice(text.into())).is_err()
         {
             tracing::debug!("Staff notice dropped");
         }
@@ -523,6 +550,7 @@ impl Hub {
         }
         let author = members.get(&sender)?;
         let (name, server) = (author.name.clone(), author.server.clone());
+        let xuid = author.xuid;
         let remote = match &route {
             Route::Direct(target) if !members.contains_key(target) && *target != sender => {
                 Some(*target)
@@ -559,10 +587,8 @@ impl Hub {
             &view,
             Timestamp::now(),
             |delivery| {
-                let text = render(prefix, &name, emote, &delivery.display.text);
                 members.get(&delivery.recipient).is_some_and(|member| {
-                    atoll_wire::chat::deliver(&text)
-                        .is_ok_and(|packet| member.outbox.try_send(packet).is_ok())
+                    member.deliver(prefix, &name, xuid, emote, &delivery.display.text)
                 })
             },
             |approved| outbound.offer(links, proof, remote, &name, emote, approved),
@@ -587,7 +613,7 @@ impl Hub {
 }
 
 impl Seat {
-    pub(crate) async fn recv(seat: &mut Option<Self>) -> Option<Vec<u8>> {
+    pub(crate) async fn recv(seat: &mut Option<Self>) -> Option<Line> {
         match seat {
             Some(seat) => seat.inbox.recv().await,
             None => std::future::pending().await,
@@ -776,7 +802,7 @@ mod tests {
         let chat = ChatHandle::new(NetworkId::generate(), Configuration::default()).unwrap();
         let me = PlayerRef::generate();
         let other = PlayerRef::generate();
-        let _seat = chat.0.join(me, "Example", false).unwrap();
+        let _seat = chat.0.join(me, "Example", false, None).unwrap();
         let now = Timestamp::now();
         let mut state = chat.0.state.lock().unwrap();
         state.members.get_mut(&me).unwrap().reply = Some(other);

@@ -446,6 +446,80 @@ async fn copy_and_publish(environment: &str, destination: &str) {
 }
 
 #[tokio::test]
+async fn the_library_search_and_kit_never_draw_an_item_key_as_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (client, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&client, &store).await;
+    let staff = client.clone().with_scope(Scope::Network(network));
+    change(&staff, "kraken.schema.install_builtins", json!({})).await;
+    let draft = change(
+        &staff,
+        "kraken.draft.create",
+        json!({"environment":"dev","name":"Equipment"}),
+    )
+    .await;
+    let item = change(
+        &staff,
+        "kraken.draft.add",
+        json!({"draft_id":draft["draft_id"],"expected":0,
+            "key":"studio:game_menu_2","schema":"atoll.item","version":1,
+            "payload":{"display_name":[{"text":"Game menu"}],"material":"minecraft:paper"}
+        }),
+    )
+    .await;
+    let kit = change(
+        &staff,
+        "kraken.draft.add",
+        json!({"draft_id":draft["draft_id"],"expected":1,
+            "key":"studio:starter","schema":"atoll.kit","version":1,
+            "payload":{"inventory_slots":9,"entries":[{"id":"kitentry_01J00000000000000000000001",
+                "item":item["entry_id"],"slot":0,"quantity":3}]}
+        }),
+    )
+    .await;
+    let mount = |path: String| {
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+        let mut dom = VirtualDom::new(App)
+            .with_root_context(history)
+            .with_root_context(client.clone());
+        dom.rebuild_in_place();
+        dom
+    };
+    let mut dom = mount(Route::kraken(Some(network)).to_string());
+    settle(&mut dom, "the content search", |html| {
+        assert!(!html.contains("Game menu 2"));
+        html.contains("kr-find")
+    })
+    .await;
+    interact(&mut dom, "kr-find", Some("menu"));
+    settle(&mut dom, "the named item", |html| {
+        assert!(!html.contains("Game menu 2") && !html.contains("No matches"));
+        html.contains(">Game menu<")
+    })
+    .await;
+    drop(dom);
+    let mut dom = mount(format!(
+        "/operations/kraken?network={network}&screen=entry&entry={}&draft={}",
+        kit["entry_id"].as_str().unwrap(),
+        draft["draft_id"].as_str().unwrap()
+    ));
+    settle(&mut dom, "the item in the kit", |html| {
+        assert!(!html.contains("Game menu 2"));
+        html.split_once("aria-label=\"Items in this kit\"")
+            .is_some_and(|(_, table)| {
+                table
+                    .split_once("</table>")
+                    .unwrap()
+                    .0
+                    .contains("Game menu × 3")
+            })
+    })
+    .await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn searching_for_a_generated_stack_opens_the_kit_and_its_item_links() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

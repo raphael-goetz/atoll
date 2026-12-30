@@ -1,6 +1,7 @@
 //! Local decisions for one world incarnation. Engine hooks only consult this
 //! match's data. Input delivery and guest execution happen on later boundaries.
 
+mod collision;
 mod condition;
 mod items;
 mod view;
@@ -43,16 +44,18 @@ impl Session {
     fn online(self, world: &World) -> Option<Arc<Player>> {
         world
             .get_online_player_by_uuid(self.player)
-            .filter(|p| p.entity_id() == self.entity && crate::scenes::connected(p))
+            .filter(|p| p.entity_id() == self.entity && crate::arrival::connected(p))
     }
 }
 
 #[derive(Default)]
 struct Actor {
     swings: u32,
+    weapon: Option<String>,
     connection: Weak<Player>,
     start: Option<Pending<Vector3<f64>>>,
     kit: Option<Pending<Kit>>,
+    deferred: BTreeMap<Change, Pending<PlayerAction>>,
     team: u8,
     down: bool,
     condition: Condition,
@@ -61,6 +64,15 @@ struct Actor {
 }
 
 type Kit = Vec<(usize, ItemStack)>;
+
+// Only absolute changes can be coalesced and replayed safely. The finite
+// set of keys bounds pending work even if many batches arrive together.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Change {
+    Health,
+    Effect(atoll_types::play::Status),
+    Visibility,
+}
 
 // Keep the same revocable lease as the originating batch. The next
 // capture can precede the cleanup command for a just-ended round.
@@ -74,18 +86,6 @@ impl<T> Pending<T> {
         self.delivery
             .as_ref()
             .is_none_or(|lease| lease.strong_count() != 0)
-    }
-}
-
-fn equip_now(player: &Player, kit: Kit) {
-    use pumpkin_inventory::inventory::{Clearable, Inventory as _};
-    drop(player.take_screen_items());
-    player.inventory.clear();
-    for (slot, stack) in kit {
-        player.inventory.set_stack(slot, stack);
-    }
-    if crate::scenes::connected(player) {
-        player.sync_inventory_to_client();
     }
 }
 
@@ -112,13 +112,16 @@ const INPUTS_PER_TICK: usize = 16;
 const BACKLOG: usize = 64;
 const PLAYER_SHARE: usize = 8;
 
-/// Ordinary inputs share a bounded FIFO. Death notifications have their own
-/// lane, including deaths confirmed only after checking for a totem.
+/// The bounded queue favours hits when clicks would delay or displace one.
+/// Death notifications have reserved space, including after a totem check.
 #[derive(Default)]
 struct Inputs {
     owner: Option<(u32, u32)>,
     sequence: u64,
     sessions: BTreeMap<Uuid, i32>,
+    // Keep combat bound to the connection that took part in it. A replacement
+    // cannot act under these identities before the old observations drain.
+    departing: BTreeMap<Uuid, i32>,
     ordinary: VecDeque<(u64, Uuid, MatchInput)>,
     shares: BTreeMap<Uuid, usize>,
     pending_lethal: BTreeMap<Uuid, (u64, f32)>,
@@ -159,7 +162,8 @@ impl Inputs {
     }
 
     fn has_share(&self, player: Uuid) -> bool {
-        self.shares.get(&player).copied().unwrap_or_default() < PLAYER_SHARE
+        !self.departing.contains_key(&player)
+            && self.shares.get(&player).copied().unwrap_or_default() < PLAYER_SHARE
     }
 
     fn remove(&mut self, index: usize) -> Option<(u64, MatchInput)> {
@@ -179,22 +183,34 @@ impl Inputs {
         }
         self.sequence += 1;
         let producer = Self::producer(&event);
+        let hit = matches!(event, MatchInput::Hit { .. });
         if !self.has_share(producer) {
-            return;
-        }
-        if self.ordinary.len() == BACKLOG {
-            // Make room for a quieter player, but never displace another
-            // player's only pending click. Keep the oldest events first.
-            let current = self.shares.get(&producer).copied().unwrap_or_default();
-            let Some((&largest, _)) = self
-                .shares
-                .iter()
-                .max_by_key(|(_, n)| **n)
-                .filter(|(_, n)| **n > current + 1)
-            else {
+            // A hand can produce both a block click and an item use. Never
+            // let those fill the attacker's entire allowance at hit time.
+            if !hit || self.departing.contains_key(&producer) {
+                return;
+            }
+            let Some(index) = self.ordinary.iter().rposition(|(_, id, input)| {
+                *id == producer && !matches!(input, MatchInput::Hit { .. })
+            }) else {
                 return;
             };
-            let Some(index) = self.ordinary.iter().rposition(|(_, id, _)| *id == largest) else {
+            self.remove(index);
+        }
+        if self.ordinary.len() == BACKLOG {
+            // A quieter player can displace the busiest player's newest
+            // click. An accepted hit takes priority over any click.
+            let current = self.shares.get(&producer).copied().unwrap_or_default();
+            let Some((index, _)) = self
+                .ordinary
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, id, input))| {
+                    !matches!(input, MatchInput::Hit { .. })
+                        && (hit || self.shares[id] > current + 1)
+                })
+                .max_by_key(|(_, (_, id, _))| self.shares[id])
+            else {
                 return;
             };
             self.remove(index);
@@ -245,37 +261,60 @@ impl Inputs {
     }
 
     fn leave(&mut self, id: Uuid) {
-        self.sessions.remove(&id);
+        if let Some(entity) = self.sessions.remove(&id)
+            && self.in_combat(id)
+        {
+            self.departing.entry(id).or_insert(entity);
+        }
         self.pending_lethal.remove(&id);
-        self.ordinary.retain_mut(|(_, _, input)| match input {
-            MatchInput::ItemUsed { player, .. } | MatchInput::BlockUsed { player, .. } => {
-                *player != id
-            }
-            MatchInput::Hit {
-                player, attacker, ..
-            }
-            | MatchInput::Down { player, attacker } => {
-                if *attacker == Some(id) {
-                    *attacker = None;
-                }
-                *player != id
-            }
+        self.ordinary.retain(|(_, _, input)| {
+            !matches!(input,
+                MatchInput::ItemUsed { player, .. } | MatchInput::BlockUsed { player, .. }
+                if *player == id)
         });
         self.shares.clear();
         for (_, producer, _) in &self.ordinary {
             *self.shares.entry(*producer).or_default() += 1;
         }
-        self.downs.retain_mut(|down| {
-            if down.attacker == Some(id) {
-                down.attacker = None;
-            }
-            down.player != id
-        });
     }
 
-    fn drain_ordinary(&mut self, count: usize, batch: &mut Vec<MatchInput>) {
-        for _ in 0..count {
-            let Some((seq, event)) = self.remove(0) else {
+    fn in_combat(&self, id: Uuid) -> bool {
+        self.downs
+            .iter()
+            .any(|d| d.player == id || d.attacker == Some(id))
+            || self.ordinary.iter().any(|(_, _, event)| {
+                matches!(event, MatchInput::Hit { player, attacker, .. }
+                    if *player == id || *attacker == Some(id))
+            })
+    }
+
+    fn captured_sessions(&mut self) -> BTreeMap<Uuid, i32> {
+        let mut captured = self.sessions.clone();
+        for (id, entity) in std::mem::take(&mut self.departing) {
+            captured.insert(id, entity);
+            if self.in_combat(id) {
+                self.departing.insert(id, entity);
+            }
+        }
+        captured
+    }
+
+    fn combat_pending(&self) -> bool {
+        !self.downs.is_empty()
+            || self
+                .ordinary
+                .iter()
+                .any(|(_, _, input)| matches!(input, MatchInput::Hit { .. }))
+    }
+
+    fn drain_through(&mut self, after: u64, hits_only: bool, batch: &mut Vec<MatchInput>) {
+        while batch.len() < INPUTS_PER_TICK {
+            let Some(index) = self.ordinary.iter().position(|(seq, _, event)| {
+                *seq <= after && (!hits_only || matches!(event, MatchInput::Hit { .. }))
+            }) else {
+                break;
+            };
+            let Some((seq, event)) = self.remove(index) else {
                 break;
             };
             if let MatchInput::Hit { player, .. } = &event
@@ -312,8 +351,12 @@ impl Inputs {
             .sum::<usize>();
         let backlog = self.ordinary.len() + reserved > INPUTS_PER_TICK;
         while let Some(down) = self.downs.front() {
-            if batch.len() + cost(down) > INPUTS_PER_TICK {
-                break;
+            // Keep combat in capture order, even when it spans several
+            // boundaries. A confirmed lethal pair must stay together.
+            let size = cost(down);
+            self.drain_through(down.after, backlog, &mut batch);
+            if batch.len() + size > INPUTS_PER_TICK {
+                return batch;
             }
             let Some(Reserved {
                 after,
@@ -325,22 +368,14 @@ impl Inputs {
             else {
                 break;
             };
-            // Preserve capture order unless clicks would defer a downed player.
+            // An overtaken pre-death click cannot act after revival.
             if backlog {
-                // This notification overtakes ordinary input. Never deliver
-                // a pre-death action or hit as if it happened after revival.
                 let earlier = self.ordinary.partition_point(|(seq, ..)| *seq <= after);
                 for index in (0..earlier).rev() {
-                    let (_, producer, event) = &self.ordinary[index];
-                    if *producer == player
-                        || matches!(event, MatchInput::Hit { player: victim, .. } if *victim == player)
-                    {
+                    if self.ordinary[index].1 == player {
                         self.remove(index);
                     }
                 }
-            } else {
-                let earlier = self.ordinary.partition_point(|(seq, ..)| *seq <= after);
-                self.drain_ordinary(earlier, &mut batch);
             }
             if let Some(damage) = damage {
                 batch.push(MatchInput::Hit {
@@ -351,8 +386,10 @@ impl Inputs {
             }
             batch.push(MatchInput::Down { player, attacker });
         }
-        let count = self.ordinary.len().min(INPUTS_PER_TICK - batch.len());
-        self.drain_ordinary(count, &mut batch);
+        if backlog {
+            self.drain_through(self.sequence, true, &mut batch);
+        }
+        self.drain_through(self.sequence, false, &mut batch);
         batch
     }
 }
@@ -401,6 +438,11 @@ impl State {
     }
 
     fn permits(&self, victim: &Player, attacker: Option<&Player>) -> bool {
+        if self.inputs.departing.contains_key(&victim.gameprofile.id)
+            || attacker.is_some_and(|p| self.inputs.departing.contains_key(&p.gameprofile.id))
+        {
+            return false;
+        }
         let target = self.get(victim);
         if target.is_some_and(Actor::inactive) {
             return false;
@@ -426,6 +468,7 @@ pub(crate) struct GamePlayers {
     // A hit, use or tracker callback must never wait for an engine operation.
     retired: Mutex<bool>,
     state: Mutex<State>,
+    collisions: Mutex<collision::Collisions>,
     world: OnceLock<Uuid>,
     presentation: OnceLock<Arc<GamePresentation>>,
 }
@@ -440,7 +483,20 @@ impl GamePlayers {
         }
     }
 
+    fn weapon_allows(&self, player: &Player) -> bool {
+        // Drop the policy lock before reading the engine inventory. Capture
+        // the stack at the attack, before the next tick can change the kit.
+        let weapon = self.state().get(player).and_then(|a| a.weapon.clone());
+        weapon.is_none_or(|required| {
+            let held = player.inventory.held_item();
+            !held.is_empty() && crate::items::game_item_name(&held).as_ref() == Some(&required)
+        })
+    }
+
     pub(super) fn swing(&self, player: &Arc<Player>) {
+        if !self.weapon_allows(player) {
+            return;
+        }
         let mut state = self.state();
         if self.attached(player).is_some() && !state.get(player).is_some_and(Actor::inactive) {
             let actor = state.actor(player);
@@ -475,7 +531,7 @@ impl GamePlayers {
     }
 
     // Called with State locked. A concurrent departure either already removed
-    // the connection or will reclaim the actor and purge these observations.
+    // the connection or will reclaim the actor and retain its pending combat.
     fn attached(&self, player: &Player) -> Option<Arc<Player>> {
         let world = player.world();
         if self.world.get() != Some(&world.uuid) || player.is_observing() {
@@ -502,7 +558,7 @@ impl GamePlayers {
         world: &Arc<World>,
         owner: Option<(u32, u32)>,
         ready: bool,
-    ) -> (Vec<MatchInput>, BTreeMap<Uuid, i32>) {
+    ) -> (Vec<MatchInput>, BTreeMap<Uuid, i32>, bool) {
         let retired = lock(&self.retired);
         if *retired {
             return Default::default();
@@ -511,7 +567,7 @@ impl GamePlayers {
         // another round can start without an intervening idle boundary.
         let between_rounds = owner.is_none() || self.state().inputs.owner != owner;
         for player in world.players.load().iter() {
-            if !crate::scenes::connected(player) {
+            if !crate::arrival::connected(player) {
                 continue;
             }
             self.expire(player);
@@ -543,11 +599,12 @@ impl GamePlayers {
                     continue;
                 }
                 if let Some(kit) = kit {
-                    equip_now(player, kit.value);
+                    self.equip_now(player, kit.value);
                 }
                 if let Some(at) = start {
                     player.request_teleport(at.value, 0., 0.);
                 }
+                self.retry(world, player);
             }
         }
         let mut state = self.state();
@@ -556,11 +613,11 @@ impl GamePlayers {
             let sessions = if inputs.is_empty() {
                 BTreeMap::new()
             } else {
-                state.inputs.sessions.clone()
+                state.inputs.captured_sessions()
             };
-            (inputs, sessions)
+            (inputs, sessions, state.inputs.combat_pending())
         } else {
-            Default::default()
+            (Vec::new(), BTreeMap::new(), state.inputs.combat_pending())
         }
     }
 
@@ -569,7 +626,7 @@ impl GamePlayers {
         self.release(world, player);
         if player.is_none() && !*retired {
             for p in world.players.load().iter() {
-                if crate::scenes::connected(p)
+                if crate::arrival::connected(p)
                     && !p.is_observing()
                     && p.living_entity.is_dead_or_dying()
                 {
@@ -581,6 +638,26 @@ impl GamePlayers {
 
     fn reserve_delivery(&self, cost: usize) -> bool {
         self.presentation.get().is_some_and(|p| p.reserve(cost))
+    }
+
+    fn retry(&self, world: &World, player: &Player) {
+        let changes = self
+            .state()
+            .get_mut(player)
+            .map(|actor| std::mem::take(&mut actor.deferred))
+            .unwrap_or_default();
+        if changes.is_empty() {
+            return;
+        }
+        let sessions = BTreeMap::from([(player.gameprofile.id, player.entity_id())]);
+        for change in changes.into_values().filter(Pending::current) {
+            let audience = super::Audience {
+                world,
+                sessions: Some(&sessions),
+                delivery: change.delivery.as_ref(),
+            };
+            self.deliver(&audience, change.value, true);
+        }
     }
 
     fn awaiting_spawn(&self, player: &Player) -> bool {
@@ -609,16 +686,17 @@ impl GamePlayers {
         if *retired {
             return false;
         }
-        if self.awaiting_spawn(&player) {
+        let waiting = self.awaiting_spawn(&player);
+        if waiting || !self.reserve_delivery(1) {
             self.state().actor(&player).kit = Some(Pending {
                 value: kit,
                 delivery: world.delivery.cloned(),
             });
-            player.request_respawn();
-        } else if self.reserve_delivery(1) {
-            equip_now(&player, kit);
+            if waiting {
+                player.request_respawn();
+            }
         } else {
-            return false;
+            self.equip_now(&player, kit);
         }
         true
     }
@@ -648,6 +726,9 @@ impl GamePlayers {
             });
             player.request_respawn();
         } else if self.reserve_delivery(1) {
+            if let Some(actor) = self.state().get_mut(&player) {
+                actor.condition.end_leap(&player);
+            }
             player.request_teleport(at, 0., 0.);
         } else {
             return false;
@@ -669,6 +750,7 @@ impl GamePlayers {
     fn release_one(&self, world: &World, viewer: &Arc<Player>) {
         let (actor, affected) = self.state().take(Session::of(viewer));
         if let Some(actor) = actor {
+            self.sync_collisions(world);
             actor.restore(world, viewer);
         }
         for subject in affected {
@@ -692,6 +774,7 @@ impl GamePlayers {
             let mut state = self.state();
             std::mem::take(&mut *state).actors
         };
+        self.sync_collisions(world);
         // Release ownership before restoring. Engine transitions may themselves
         // synchronously check this policy, and a repeated cleanup must do nothing.
         // A transfer can already have removed the body from World::players
@@ -708,23 +791,65 @@ impl GamePlayers {
         world: impl Into<super::Audience<'a>>,
         action: PlayerAction,
     ) -> bool {
+        let retired = lock(&self.retired);
+        !*retired && self.deliver(&world.into(), action, false)
+    }
+
+    // Both the initial batch and capture hold the retirement guard.
+    fn deliver(&self, world: &super::Audience<'_>, action: PlayerAction, retry: bool) -> bool {
         use PlayerAction as A;
-        let world: &super::Audience<'_> = &world.into();
         let work = match &action {
             A::Hide { viewer: None, .. } | A::Watch { .. } | A::Revive { .. } => {
                 world.public().len().saturating_mul(8)
             }
             A::Hide { .. } | A::Glow { .. } => 8,
-            A::Allow { .. } | A::Side { .. } | A::Intercept { .. } | A::Lock { .. } => 0,
+            A::Allow { .. }
+            | A::Side { .. }
+            | A::RequireWeapon { .. }
+            | A::Intercept { .. }
+            | A::Lock { .. } => 0,
             _ => 1,
         };
-        let charged = self.reserve_delivery(work);
-        let retired = lock(&self.retired);
-        if *retired {
-            return false;
-        }
+        let change = match action {
+            A::Hide {
+                player,
+                viewer: None,
+                ..
+            } => Some((player, Change::Visibility)),
+            A::Effect { player, kind, .. } => Some((player, Change::Effect(kind))),
+            A::Health { player, .. } => Some((player, Change::Health)),
+            _ => None,
+        };
+        let charged = if !retry && matches!(change, Some((_, Change::Visibility))) {
+            self.presentation
+                .get()
+                .is_some_and(|p| p.reserve_visibility(work))
+        } else {
+            self.reserve_delivery(work)
+        };
         let online = |id| world.member(id);
-        if !charged {
+        if let Some((id, key)) = change {
+            let Some(player) = online(id) else {
+                return false;
+            };
+            let mut state = self.state();
+            if !charged {
+                if key == Change::Health && player.living_entity.is_dead_or_dying() {
+                    return false;
+                }
+                state.actor(&player).deferred.insert(
+                    key,
+                    Pending {
+                        value: action,
+                        delivery: world.delivery.cloned(),
+                    },
+                );
+                return true;
+            }
+            if let Some(actor) = state.get_mut(&player) {
+                actor.deferred.remove(&key);
+            }
+        } else if !charged {
             // Giving control back to a held body is mandatory cleanup. In
             // particular, a flood must not suppress the host's deadline.
             let (A::Watch { player, .. } | A::Revive { player, .. }) = &action else {
@@ -748,13 +873,22 @@ impl GamePlayers {
                     return false;
                 };
                 *cell = !damage;
+                drop(state);
+                self.sync_collisions(world);
             }
             PlayerAction::Intercept { enabled } => self.state().intercept = enabled,
+            PlayerAction::RequireWeapon { player, item } => {
+                let Some(player) = online(player) else {
+                    return false;
+                };
+                self.state().actor(&player).weapon = item;
+            }
             PlayerAction::Side { player, team } => {
                 let Some(player) = online(player).filter(|_| team < 16) else {
                     return false;
                 };
                 self.state().actor(&player).team = team;
+                self.sync_collisions(world);
             }
             PlayerAction::Effect {
                 player,
@@ -786,10 +920,20 @@ impl GamePlayers {
             PlayerAction::Push {
                 player,
                 velocity: [x, y, z],
+            }
+            | PlayerAction::Leap {
+                player,
+                velocity: [x, y, z],
             } => {
                 let Some(player) = online(player) else {
                     return false;
                 };
+                if matches!(action, A::Leap { .. }) {
+                    if player.living_entity.is_dead_or_dying() || y <= 0. {
+                        return false;
+                    }
+                    self.state().actor(&player).condition.leap(&player);
+                }
                 player.set_velocity(Vector3::new(x, y, z));
                 if y > 0.
                     && let Some(client) = player.client.java()
@@ -889,7 +1033,7 @@ impl PlayerPolicy for GamePlayers {
     }
 
     fn allow_damage(&self, victim: &Player, attacker: Option<&Player>) -> bool {
-        self.state().permits(victim, attacker)
+        attacker.is_none_or(|p| self.weapon_allows(p)) && self.state().permits(victim, attacker)
     }
 
     fn hit(&self, victim: &Player, attacker: Option<&Player>, damage: f32, lethal: bool) -> bool {
@@ -904,10 +1048,16 @@ impl PlayerPolicy for GamePlayers {
         let attacker = attacker
             .filter(|p| self.attached(p).is_some())
             .map(|p| state.inputs.remember(p));
+        if state.inputs.departing.contains_key(&player)
+            || attacker.is_some_and(|id| state.inputs.departing.contains_key(&id))
+        {
+            return false;
+        }
         if lethal && state.intercept {
             let actor = state.actor(&connection);
             if !actor.down {
                 actor.down = true;
+                actor.deferred.remove(&Change::Health);
                 actor.condition.down(victim);
                 state.inputs.reserve(player, attacker, damage);
                 drop(state);
@@ -923,6 +1073,8 @@ impl PlayerPolicy for GamePlayers {
     fn died(&self, victim: &Player, attacker: Option<&Player>) {
         let mut state = self.state();
         if let Some(actor) = state.get_mut(victim) {
+            actor.deferred.remove(&Change::Health);
+            actor.condition.end_leap(victim);
             actor.condition.after_death();
         }
         if state.inputs.owner.is_none() || self.attached(victim).is_none() {
@@ -932,7 +1084,10 @@ impl PlayerPolicy for GamePlayers {
         let attacker = attacker
             .filter(|p| self.attached(p).is_some())
             .map(|p| state.inputs.remember(p));
-        state.inputs.died(player, attacker);
+        if !state.inputs.departing.contains_key(&player) {
+            let attacker = attacker.filter(|id| !state.inputs.departing.contains_key(id));
+            state.inputs.died(player, attacker);
+        }
     }
 
     fn may_interact(&self, player: &Player) -> bool {

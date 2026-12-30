@@ -76,6 +76,7 @@ use tracing::{debug, info};
 impl BedrockClient {
     /// Apply the viewer's definitions only to server-owned stacks. Keep the
     /// authoritative count and stack ID when sending a correction or move.
+    #[must_use]
     pub fn item_descriptor(&self, stack: &ItemStack) -> NetworkItemStackDescriptor {
         let Some(item) = self.resources.get().and_then(|r| r.item(stack)) else {
             return stack.into();

@@ -43,6 +43,10 @@ impl WorldView for Blocks {
         let id = map.get(&pos).copied().unwrap_or(0);
         Some((id, atoll_pumpkin::game_passable(id)))
     }
+
+    fn sight_through(&self, state: u16, pos: [i32; 3], start: [f64; 3], delta: [f64; 3]) -> bool {
+        atoll_pumpkin::game_sight_through(state, pos, start, delta)
+    }
 }
 
 impl Blocks {
@@ -79,6 +83,7 @@ pub(super) struct Body {
     hidden: bool,
     hidden_from: BTreeSet<Uuid>,
     selected: u8,
+    weapon: Option<String>,
     bars: [Option<(String, Option<u64>)>; 4],
     cooldowns: BTreeMap<String, u64>,
 }
@@ -96,6 +101,7 @@ impl Default for Body {
             hidden: false,
             hidden_from: BTreeSet::new(),
             selected: 0,
+            weapon: None,
             bars: Default::default(),
             cooldowns: BTreeMap::new(),
         }
@@ -252,6 +258,9 @@ impl Arena {
             let body = &mut bot.body;
             match *action {
                 Action::Side { player, team } if player == bot.uuid => body.side = team,
+                Action::RequireWeapon { player, ref item } if player == bot.uuid => {
+                    body.weapon.clone_from(item);
+                }
                 Action::Watch { player, enabled } if player == bot.uuid => bot.watch(enabled),
                 Action::Revive { player, at } if player == bot.uuid => {
                     body.watching = None;
@@ -285,7 +294,7 @@ impl Arena {
                 Action::Heal { player, amount } if player == bot.uuid => {
                     body.health = (body.health + amount).min(body.maximum);
                 }
-                Action::Push { player, velocity }
+                Action::Push { player, velocity } | Action::Leap { player, velocity }
                     if player == bot.uuid && !body.held && !body.down =>
                 {
                     for (axis, by) in bot.at.iter_mut().zip(velocity) {
@@ -320,9 +329,15 @@ impl Arena {
         tick: u64,
     ) -> Vec<MatchInput> {
         let mut inputs = Vec::new();
+        let equipped = |player, slot| {
+            game.loadout(player)
+                .and_then(|kit| kit.slots.iter().find(|it| it.slot == slot))
+        };
         if let Act::Hit { target } = act {
             if let Some(index) = usize::from(*target).checked_sub(1) {
-                self.hits(bots, index, &mut inputs);
+                self.hits(bots, index, &mut inputs, |player, slot| {
+                    equipped(player, slot).map(|stack| stack.item.as_str())
+                });
             }
             return inputs;
         }
@@ -344,10 +359,7 @@ impl Arena {
                 }
                 _ => continue,
             };
-            let Some(stack) = game
-                .loadout(player)
-                .and_then(|kit| kit.slots.iter().find(|it| it.slot == slot))
-            else {
+            let Some(stack) = equipped(player, slot) else {
                 continue;
             };
             if bot
@@ -368,7 +380,13 @@ impl Arena {
 
     /// Each scripted hit deals one point. The real server calculates damage
     /// from the weapon, attack timing, armour and active effects.
-    fn hits(&self, bots: &mut [Bot], index: usize, inputs: &mut Vec<MatchInput>) {
+    fn hits<'a>(
+        &self,
+        bots: &mut [Bot],
+        index: usize,
+        inputs: &mut Vec<MatchInput>,
+        held: impl Fn(Uuid, u8) -> Option<&'a str>,
+    ) {
         let Some((before, after)) = bots.split_at_mut_checked(index) else {
             return;
         };
@@ -383,6 +401,11 @@ impl Arena {
         for bot in before.iter().chain(rest.iter()) {
             if !bot.chosen
                 || !bot.active()
+                || bot
+                    .body
+                    .weapon
+                    .as_deref()
+                    .is_some_and(|required| held(bot.uuid, bot.body.selected) != Some(required))
                 || victim.body.hidden_from.contains(&bot.uuid)
                 || self.denied[usize::from(bot.body.side)][side]
             {
@@ -643,6 +666,7 @@ pub(super) fn describe_action(bots: &[Bot], action: &Action) -> (MomentKind, Str
         } => format!("{} has {current}/{maximum} health", name(player)),
         Action::Heal { player, amount } => format!("{} heals {amount} points", name(player)),
         Action::Push { player, velocity } => format!("push {} by {velocity:?}", name(player)),
+        Action::Leap { player, velocity } => format!("{} leaps by {velocity:?}", name(player)),
         Action::Hold { player, still } => format!("hold {} {}", name(player), change(still)),
         Action::Hide {
             player,
@@ -665,6 +689,10 @@ pub(super) fn describe_action(bots: &[Bot], action: &Action) -> (MomentKind, Str
             change(glowing)
         ),
         Action::Side { player, team } => format!("{} joins side {team}", name(player)),
+        Action::RequireWeapon { player, ref item } => match item {
+            Some(item) => format!("{} must hold {item} to attack", name(player)),
+            None => format!("{} can attack with any item", name(player)),
+        },
         Action::Allow { from, to, damage } => {
             format!("damage from side {from} to {to} {}", change(damage))
         }
@@ -724,6 +752,16 @@ pub(super) fn describe_input(bots: &[Bot], input: &MatchInput) -> String {
 mod tests {
     use super::*;
     use atoll_game_host::play::{Bar, BarColor, Category, TitleCard};
+
+    #[test]
+    fn simulated_sight_clears_the_top_of_a_bottom_slab() {
+        let world = Blocks::default();
+        let slab = world.state("minecraft:stone_slab[type=bottom]").unwrap();
+        let pos = [0, 64, 0];
+        let across = [2.0, 0.0, 0.0];
+        assert!(world.sight_through(slab, pos, [-0.5, 64.75, 0.5], across));
+        assert!(!world.sight_through(slab, pos, [-0.5, 64.25, 0.5], across));
+    }
 
     #[test]
     fn only_eliminated_watchers_return_with_full_health() {
@@ -842,6 +880,29 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_must_select_its_weapon_before_the_hit() {
+        let mut bots = [Bot::new(0), Bot::new(1)];
+        bots[1].chosen = true;
+        let player = bots[1].uuid;
+        let mut arena = Arena::default();
+        arena.update(
+            &mut bots,
+            0,
+            &Action::RequireWeapon {
+                player,
+                item: Some("minecraft:stick".into()),
+            },
+        );
+        let mut inputs = Vec::new();
+        let held = |id, slot| (id == player && slot == 1).then_some("minecraft:stick");
+        arena.hits(&mut bots, 0, &mut inputs, held);
+        assert!(inputs.is_empty());
+        bots[1].body.selected = 1;
+        arena.hits(&mut bots, 0, &mut inputs, held);
+        assert_eq!(inputs.len(), 1);
+    }
+
+    #[test]
     fn a_scripted_hit_needs_a_visible_target_for_that_attacker() {
         let mut bots = [Bot::new(0), Bot::new(1), Bot::new(2)];
         let [player, first, second] = bots.each_ref().map(|bot| bot.uuid);
@@ -855,7 +916,7 @@ mod tests {
         let mut arena = Arena::default();
         let mut inputs = Vec::new();
         arena.update(&mut bots, 0, &hide(Some(first), true));
-        arena.hits(&mut bots, 0, &mut inputs);
+        arena.hits(&mut bots, 0, &mut inputs, |_, _| None);
         assert_eq!(
             inputs,
             [MatchInput::Hit {
@@ -866,13 +927,13 @@ mod tests {
         );
         inputs.clear();
         arena.update(&mut bots, 1, &hide(None, true));
-        arena.hits(&mut bots, 0, &mut inputs);
+        arena.hits(&mut bots, 0, &mut inputs, |_, _| None);
         assert!(inputs.is_empty());
         arena.update(&mut bots, 2, &hide(None, false));
         arena
             .apply(&mut bots, 2, &Effect::Clear(Some(first)))
             .unwrap();
-        arena.hits(&mut bots, 0, &mut inputs);
+        arena.hits(&mut bots, 0, &mut inputs, |_, _| None);
         assert_eq!(inputs.len(), 2);
     }
 
@@ -885,10 +946,10 @@ mod tests {
         bots[1].chosen = true;
         let mut inputs = Vec::new();
         let arena = Arena::default();
-        arena.hits(&mut bots, 0, &mut inputs);
+        arena.hits(&mut bots, 0, &mut inputs, |_, _| None);
         assert_eq!(bots[0].body.health, 0.);
         assert!(!bots[0].active() && !bots[0].body.down);
-        arena.hits(&mut bots, 0, &mut inputs);
+        arena.hits(&mut bots, 0, &mut inputs, |_, _| None);
         assert!(matches!(
             inputs.as_slice(),
             [MatchInput::Hit { .. }, MatchInput::Down { .. }]
@@ -945,7 +1006,7 @@ mod tests {
             },
         );
         arena.update(&mut bots, 0, &Action::Intercept { enabled: true });
-        arena.hits(&mut bots, 0, &mut inputs);
+        arena.hits(&mut bots, 0, &mut inputs, |_, _| None);
         assert!(inputs.is_empty());
         arena.update(
             &mut bots,
@@ -956,8 +1017,8 @@ mod tests {
                 damage: true,
             },
         );
-        arena.hits(&mut bots, 0, &mut inputs);
-        arena.hits(&mut bots, 0, &mut inputs);
+        arena.hits(&mut bots, 0, &mut inputs, |_, _| None);
+        arena.hits(&mut bots, 0, &mut inputs, |_, _| None);
         assert_eq!(
             inputs,
             [

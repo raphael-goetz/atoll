@@ -333,7 +333,8 @@ fn Dashboard(
         .iter()
         .find(|item| item.id == selected && selected != "network")
         .map(|item| item.label.clone());
-    let summary = activity_data.map(|data| rsx! { "{board::summary(data)}" });
+    let summary =
+        activity.then(|| rsx! { if let Some(data) = activity_data { "{board::summary(data)}" } });
     let actions = (activity && options.len() > 1).then(|| {
         rsx! {
             DropdownMenu {

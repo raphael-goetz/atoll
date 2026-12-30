@@ -69,6 +69,50 @@ pub(super) fn gate(client: &BedrockClient) -> Option<Arc<crate::PackGate>> {
     Some(installed(client)?.gate.clone())
 }
 
+pub(super) fn tables(client: &BedrockClient) -> Option<Arc<Registry>> {
+    Some(Arc::clone(&installed(client)?.registry))
+}
+
+#[cfg(feature = "bedrock-test")]
+impl crate::RunningEngine {
+    /// Supply the private pack index on a direct test connection, where there
+    /// is no forwarding proxy. Never replace a live connection's tables.
+    pub fn bedrock_test_index(
+        &self,
+        player: atoll_types::PlayerId,
+        index: &[u8],
+    ) -> io::Result<()> {
+        use atoll_wire::pack_gate::Layer;
+        use uuid::Uuid;
+
+        let player = self
+            .server
+            .get_player_by_uuid(player.0)
+            .ok_or(io::ErrorKind::NotFound)?;
+        let client = player.client.bedrock().ok_or(io::ErrorKind::InvalidInput)?;
+        client
+            .resources
+            .set(Arc::new(Installed {
+                _slot: Arc::default(),
+                registry: Arc::new(Registry::decode(index)?),
+                gate: Arc::new(crate::PackGate {
+                    session: Uuid::new_v4(),
+                    revision: 1,
+                    release: atoll_types::ReleaseId::generate(),
+                    ready: true,
+                    layers: vec![Layer {
+                        uuid: Uuid::new_v4(),
+                        name: "base".into(),
+                        required: true,
+                        usable: true,
+                    }],
+                }),
+                locale: Locale::EnUs,
+            }))
+            .map_err(|_| io::ErrorKind::AlreadyExists.into())
+    }
+}
+
 pub(super) fn registry(
     client: &BedrockClient,
     release: Option<atoll_types::ReleaseId>,

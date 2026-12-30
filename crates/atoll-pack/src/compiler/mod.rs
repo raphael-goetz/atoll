@@ -63,7 +63,7 @@ pub use allocation::Allocations;
 pub use archive::{
     Artifact, CompiledPack, FurnitureModel, LayerManifest, PackLayer, PackManifest, ReleaseMobs,
     ReleaseRig, RigMotion, release_furniture, release_hud_registry, release_mobs,
-    release_registries, release_sound_registry,
+    release_npc_skins, release_registries, release_sound_registry,
 };
 pub use carriers::carrier_state;
 pub use layers::{LayerAssets, OptionalLayer, ShaderProfile, VanillaFallback};
@@ -382,7 +382,8 @@ fn compile_targets(
     output.merge(options.overlays)?;
     warnings.append(&mut output.warnings);
     let companion = previous.map(|last| (last, bedrock::generate(&output, last)));
-    let mut pack = archive::package(output, &options, &selected, warnings)?;
+    let with_skins = companion.as_ref().is_some_and(|(_, result)| result.is_ok());
+    let mut pack = archive::package(output, &options, &selected, warnings, with_skins)?;
     if let Some((last, result)) = companion {
         match result.and_then(|(builder, allocations)| {
             builder.finish(allocations, pack.manifest.source_revision)

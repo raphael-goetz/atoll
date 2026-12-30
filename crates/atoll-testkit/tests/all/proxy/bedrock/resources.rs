@@ -23,7 +23,7 @@ fn content(store: &Store) -> Result<ContentSet> {
         "../../../../../atoll-game-sdk/examples/ghost-house/look/ghost.bbmodel"
     ))?;
     let pixels = store.blobs().put(include_bytes!(
-        "../../../../../atoll-game-sdk/examples/ghost-house/look/textures/item/runner.png"
+        "../../../../../atoll-game-sdk/examples/ghost-house/look/textures/item/key.png"
     ))?;
     let tune = store.blobs().put(include_bytes!(
         "../../../../../atoll-pack/tests/fixtures/short.ogg"
@@ -753,7 +753,7 @@ async fn failed_and_interrupted_downloads_release_their_own_seats() -> Result {
         let broken = pack_report(&mut visit.reports, Response::FailedDownload).await?;
         assert_ne!(broken.offer.session, gone.offer.session);
         seated(visit.edge, visit.seats, visit.lobby).await?;
-        visit.pair.walk(visit.lobby).await
+        visit.pair.walk(visit.lobby, 2.).await
     })
     .await
 }

@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::{Error, Result, Terrain, actions::EYE_HEIGHT, codec::Reader};
 
-pub use actors::Entity;
+pub use actors::{Entity, SkinShape};
 pub use camera::Camera;
 pub use hud::{Bar, Score, Sidebar, Sound, Titles};
 pub use inventory::{Item, Recipe};
@@ -78,6 +78,8 @@ pub struct State {
     pub armor: BTreeMap<i32, Vec<Item>>,
     /// Pause-screen player list. Players can be listed without being in view.
     pub players: BTreeMap<Uuid, String>,
+    /// Dimensions and arm shape advertised with each active list entry.
+    pub skins: BTreeMap<Uuid, SkinShape>,
     /// Current hotbar slot, starting at zero.
     pub selected: u8,
     /// Slots by window ID. Main inventory, offhand and armor use 0, 119 and 120.
@@ -116,6 +118,10 @@ pub struct State {
     pub stopped_sounds: VecDeque<Option<String>>,
     /// Most recent 128 messages, including system and command feedback.
     pub chat: VecDeque<String>,
+    /// Command roots and argument names in a palette without fixed enums.
+    pub commands: BTreeMap<String, Vec<String>>,
+    /// Dynamic argument suggestions by the name of their soft enum.
+    pub command_choices: BTreeMap<String, Vec<String>>,
 }
 
 /// Observations in arrival order. Snapshot fields are updated before notification.
@@ -167,6 +173,13 @@ pub enum Event {
     },
     /// An actor was added, changed or removed. Look up its ID in [`State::entities`].
     Entity(i32),
+    /// A named animation triggered on one or more actors.
+    Animation {
+        /// Full animation resource name from the pack.
+        clip: String,
+        /// Runtime IDs targeted by the animation.
+        targets: Vec<i32>,
+    },
     /// Animation or status such as hurt (2) or death (3).
     Actor {
         /// Runtime ID.
@@ -183,6 +196,8 @@ pub enum Event {
     },
     /// Player list membership changed.
     Players,
+    /// The server replaced its command palette.
+    Commands,
     /// Contents changed for this container ID.
     Inventory(u32),
     /// A batch of stack requests was answered, as (request ID, result code).
@@ -191,6 +206,8 @@ pub enum Event {
     Window(Option<Window>),
     /// A form was presented.
     Form(Form),
+    /// The server closed the form stack.
+    FormsClosed,
     /// The active hotbar slot changed.
     Selected(u8),
     /// Day time update.
@@ -240,6 +257,47 @@ impl State {
                 self.observe_camera(id, input)?;
                 return Ok(None);
             }
+            76 => {
+                self.commands.clear();
+                self.command_choices.clear();
+                // Skip complex engine trees. The network palette uses
+                // built-in argument types and soft enums alone.
+                for _ in 0..5 {
+                    if input.var()? != 0 {
+                        return Ok(None);
+                    }
+                }
+                for _ in 0..input.var()? {
+                    let name = input.string()?;
+                    input.bytes()?; // description
+                    input.u16()?; // flags
+                    input.bytes()?; // permission
+                    input.i32()?; // alias
+                    for _ in 0..input.var()? {
+                        input.u32()?;
+                    }
+                    let mut arguments = Vec::new();
+                    for _ in 0..input.var()? {
+                        input.bool()?; // chaining
+                        for _ in 0..input.var()? {
+                            arguments.push(input.string()?);
+                            input.u32()?; // parse symbol
+                            input.bool()?; // optional
+                            input.byte()?; // options
+                        }
+                    }
+                    self.commands.insert(name, arguments);
+                }
+                for _ in 0..input.var()? {
+                    let name = input.string()?;
+                    let mut choices = Vec::new();
+                    for _ in 0..input.var()? {
+                        choices.push(input.string()?);
+                    }
+                    self.command_choices.insert(name, choices);
+                }
+                Event::Commands
+            }
             10 => {
                 let time = input.signed()?;
                 self.time = Some(time);
@@ -249,7 +307,7 @@ impl State {
                 self.start_game(input)?;
                 Event::Position(self.position)
             }
-            12..=15 | 17..=19 | 27 | 29 | 31 | 32 | 39 | 40 | 63 | 111 | 161 => {
+            12..=15 | 17..=19 | 27 | 29 | 31 | 32 | 39 | 40 | 63 | 111 | 158 | 161 => {
                 return self.observe_actor(id, input);
             }
             25 => {
@@ -311,6 +369,10 @@ impl State {
                 };
                 self.form = Some(form.clone());
                 Event::Form(form)
+            }
+            310 => {
+                self.form = None;
+                Event::FormsClosed
             }
             _ => return Ok(None),
         };

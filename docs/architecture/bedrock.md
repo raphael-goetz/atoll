@@ -12,8 +12,8 @@ needs a test name and a path so another contributor can repeat it.
 | --- | --- | --- |
 | Join by address and sign in | — | — |
 | See the name, player count and picture on the server list | — | — |
-| Walk in the lobby and see a Java player who can see them too | — | — |
-| Visit a second server and return on the same connection | — | — |
+| Walk in the lobby and see a Java player who can see them too | ✅ | `bedrock_walks_past_java_and_returns_on_the_same_connection` in [`proxy/bedrock.rs`](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs) |
+| Visit a second server and return on the same connection | ✅ | `bedrock_walks_past_java_and_returns_on_the_same_connection` in [`proxy/bedrock.rs`](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs) |
 | Wait for a place, see the queue move and cancel | — | — |
 | Join a party and move together | — | — |
 | See figures and read signs | — | — |
@@ -53,7 +53,19 @@ without starting a game server.
 
 ## Listener
 
-The proxy leaves Bedrock off when `[proxy.bedrock]` is absent. Adding the
+For `atoll up`, use [Settings → Joining](../guide/let-bedrock-players-join.md).
+The network operations `network.bedrock.get` and `network.bedrock.set`
+share the `network.write` grant. Changes reach the proxy through committed
+events. The switch starts off. A checked host listens on IPv4 interfaces,
+an unchecked one on loopback. The backup includes `proxy/bedrock.key`.
+Closing access stops signalling. Existing sessions keep their own UDP
+routes until they leave. A reload that needs a fresh connection cannot
+start while the endpoint is closed.
+
+See the [join review](bedrock-join.md) for packet order, version differences,
+diagnostics and the checks that still need a retail client.
+
+A standalone proxy leaves Bedrock off when `[proxy.bedrock]` is absent. Adding the
 section selects a loopback listener by default. To accept public players,
 keep online mode on, set `listen` to the public bind address and forward
 both TCP and UDP on the same port. Set `external_ip` when the address
@@ -98,9 +110,24 @@ The waiting room uses the same entity number and registries as a game
 server. It supplies a small area of empty sky, exchanges live connection
 checks and uses the ordinary queue. For a first join it uses the configured
 lobby pack or the release shared by all listed lobbies. If no such release
-exists, it starts with built-in tables. The proxy handles its own commands
-and withholds ordinary chat until the Bedrock chat path can enforce the
-same rules as Java.
+exists, it starts with built-in tables.
+
+## Chat
+
+Both editions join the same chat service. The proxy accepts literal player
+text and external commands, discards any claimed sender or filter result
+and applies the same length limits, audience, filter, mute, quota and
+reporting rules. A listener without the chat service drops Bedrock chat.
+No player chat or command reaches the private game stream. The proxy
+sends the approved display as player text and sends notices separately.
+A local Xbox sender's verified ID accompanies the display. Java senders
+and messages relayed from another proxy have no Xbox ID attached.
+
+Minecraft receives a command list after the seat is established. Player
+arguments use the client's visible targets. Social actions and reachable
+game names use dynamic choices. The proxy still checks each submitted
+command. The live directory reports the edition and counts before
+pagination. Visit history does not retain edition.
 
 ## Joining a game server
 

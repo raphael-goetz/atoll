@@ -413,6 +413,13 @@ pub enum PlayerAction {
         /// Blocks per tick along each axis.
         velocity: [f64; 3],
     },
+    /// Launch a player upward without fall damage on that landing.
+    Leap {
+        /// Affected player.
+        player: Uuid,
+        /// Blocks per tick along each axis, with positive vertical speed.
+        velocity: [f64; 3],
+    },
     /// Acquire or release a movement lock.
     Hold {
         /// Affected player.
@@ -453,6 +460,13 @@ pub enum PlayerAction {
         to: u8,
         /// True permits damage subject to the engine's usual rules.
         damage: bool,
+    },
+    /// Restrict outgoing player damage and counted swings to one main-hand item.
+    RequireWeapon {
+        /// Player whose attacks are checked.
+        player: Uuid,
+        /// Vanilla item name or released item ID. None removes the restriction.
+        item: Option<String>,
     },
     /// Choose how lethal hits are handled for the whole match.
     Intercept {
@@ -561,6 +575,23 @@ pub trait WorldView: Send + Sync {
     fn arrow_crossed(&self, _centre: [f64; 3], _radius: f64) -> bool {
         false
     }
+    /// Whether a standing player fits on a safe, loaded floor. Views
+    /// without terrain information cannot confirm a landing.
+    fn can_stand(&self, _at: [f64; 3]) -> bool {
+        false
+    }
     /// State and whether a player's body can occupy this block. Missing is solid.
     fn block(&self, pos: [i32; 3]) -> Option<(u16, bool)>;
+    /// Can the segment from `start` to `start + delta` miss every collision
+    /// shape of this occupied cell? Both vectors use world coordinates.
+    /// Views without shape data treat occupied cells as full cubes.
+    fn sight_through(
+        &self,
+        _state: u16,
+        _pos: [i32; 3],
+        _start: [f64; 3],
+        _delta: [f64; 3],
+    ) -> bool {
+        false
+    }
 }
