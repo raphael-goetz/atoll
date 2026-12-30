@@ -6,6 +6,7 @@ use std::{error::Error, num::NonZero, time::Duration};
 mod collision;
 mod condition;
 mod items;
+mod round_blocks;
 mod view;
 use atoll_wire::hud::HudPacket;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};

@@ -16,6 +16,7 @@
 mod motion;
 mod players;
 pub(crate) mod presentation;
+mod round_blocks;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -315,6 +316,7 @@ pub struct MatchActions<'tick> {
 
 impl MatchActions<'_> {
     pub(crate) fn begin_tick(&self, tick: u64) {
+        self.presentation.rules.blocks.retry(&self.world);
         self.presentation.begin_tick(tick);
     }
 
@@ -397,6 +399,15 @@ impl MatchActions<'_> {
 
     /// Send a scoped cue or change the match environment.
     pub fn present(&self, cue: atoll_types::play::Presentation) -> bool {
+        if let atoll_types::play::Presentation::Restrict(limits) = &cue
+            && self.delivery.is_some()
+            && self.live()
+        {
+            self.presentation
+                .rules
+                .blocks
+                .protect(&self.world, limits.no_placing && limits.no_breaking);
+        }
         self.presentation.apply(self.audience(), cue)
     }
 
@@ -460,12 +471,16 @@ impl MatchActions<'_> {
     pub fn end_round(&self) {
         self.players.clear(&self.world, None);
         self.presentation.end_round(&self.world);
+        self.presentation.rules.blocks.restore(&self.world);
     }
 
     /// Release everything the game owns, including any closing cues.
     pub fn clear(&self, player: Option<Uuid>) {
         self.players.clear(&self.world, player);
         self.presentation.clear(&self.world, player);
+        if player.is_none() {
+            self.presentation.rules.blocks.restore(&self.world);
+        }
     }
 
     /// A departing player can still be in the world during a configuration
