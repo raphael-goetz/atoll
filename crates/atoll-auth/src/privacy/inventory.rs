@@ -78,7 +78,7 @@ const WRITERS: &[(&str, usize, &str)] = &[
     (
         "atoll-nethernet/src/identity.rs",
         1,
-        "Bedrock server identity",
+        "Bedrock listener identity key",
     ),
     ("atoll-node/src/access.rs", 2, "console"),
     ("atoll-node/src/artifacts.rs", 2, "instance configuration"),
@@ -147,8 +147,8 @@ const WRITERS: &[(&str, usize, &str)] = &[
 // The two recovery keys are downloads which the browser of an owner makes. The
 // host never receives them. {name}-{n} is a free folder that the setup of
 // backups suggests; the encrypted copies in it follow the rules of `backup`.
-// The proxy and the loopback test listener each store a server signing key.
-// Neither key contains player records.
+// bedrock.key identifies the proxy listener. The embedded test listener
+// keeps its own test-nethernet.der inside its engine data directory.
 const KINDS: &str = "
     atoll.redb backup.key atoll-backup.json assistant.key identity.key
     bedrock.key test-nethernet.der
