@@ -2,10 +2,16 @@
 //! connection, grants rights or executes a guest.
 //!
 //! Use [`parse`] and [`resolve`] on manifests for a proposed installation.
+//! Page and recipe descriptions are portable JSON with generated schemas.
 
+mod documents;
 mod manifest;
 mod resolve;
 
+pub mod page;
+pub mod recipe;
+
+pub use documents::{Definition, Documents, Operation, PublicEvent, Risk};
 pub use manifest::{Contribution, Dependency, Git, Kind, Manifest, Replacement, Scope, parse};
 pub use resolve::{Resolution, resolve};
 
