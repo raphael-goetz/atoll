@@ -311,7 +311,7 @@ impl Game for House {
         if hunting {
             pursuit::tick(ctx, r, &self.manor, &self.gear, &mut self.signals);
         }
-        let changed = r.phase == Phase::Night && objectives::progress(ctx, r);
+        let changed = r.phase == Phase::Night && objectives::progress(ctx, r, &mut spare);
         if r.advance(now) {
             match r.phase {
                 Phase::Night => {
@@ -375,7 +375,7 @@ impl Game for House {
             objectives::pickup(ctx, r, &self.gear);
         }
         if r.lights {
-            objectives::show_open(r);
+            objectives::show_open(ctx, r, &mut spare);
             combat::outlines(ctx, r, 14);
         }
         objectives::drops(ctx, r, &self.gear);
