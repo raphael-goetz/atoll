@@ -240,16 +240,6 @@ fn nothing_on_a_docs_page_moves_when_the_reader_arrives() -> Result<()> {
         let rule = format!(".prose img[width=\"{width}\"] {{ width:{width}px }}");
         assert!(css.contains(&rule), "{name}");
     }
-    for (name, bytes) in files.iter().filter(|(name, _)| name.starts_with("docs/")) {
-        let html = std::str::from_utf8(bytes)?;
-        for tag in html.split("<figure><img ").skip(1) {
-            let tag = tag.split_once('>').unwrap().0;
-            assert!(
-                tag.contains(" width=\"") && tag.contains(" height=\""),
-                "{name}"
-            );
-        }
-    }
     Ok(())
 }
 

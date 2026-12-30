@@ -736,6 +736,26 @@ fn nothing_on_the_home_page_moves_when_its_programs_arrive() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn every_picture_has_its_place_before_it_arrives() -> Result<()> {
+    let files = export::build(root(), None, Vec::new())?;
+    let css = std::str::from_utf8(&files["site.css"])?;
+    assert!(css.contains(".site :is(.still,canvas){position:absolute;"));
+    assert!(css.contains(".site .sea-still{position:absolute;"));
+    for (name, bytes) in files.iter().filter(|(name, _)| name.ends_with(".html")) {
+        for tag in std::str::from_utf8(bytes)?.split("<img ").skip(1) {
+            let tag = tag.split_once('>').unwrap().0;
+            assert!(
+                tag.contains("width=\"") && tag.contains("height=\"")
+                    || tag.contains("class=\"still\"")
+                    || tag.contains("class=\"sea-still\""),
+                "{name}: {tag}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Where the home page and the docs are, seen from a page of the test site.
 fn landmarks(name: &str) -> (&'static str, &'static str) {
     match name {
