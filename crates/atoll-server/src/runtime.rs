@@ -357,6 +357,9 @@ async fn serve(
             furniture,
         },
     )?;
+    if let Some(huds) = actors.hud.huds() {
+        actors.menu.bind_player_list(huds);
+    }
     // Placed sounds play while this handle lives, which includes the drain.
     let sounds = crate::sounds::install(
         &engine,
