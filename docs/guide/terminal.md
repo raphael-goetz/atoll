@@ -91,6 +91,28 @@ folder. For either command you can replace the folder with `--git <url>
 `--apply`, pass that handle with `--upload` in place of the folder or Git
 address. If the installed set changed, make a new plan.
 
+### Update dependent parts together
+
+When you update a part, Atoll checks everything switched on that uses it.
+Review the new locks for parts that can keep their files. If one needs
+a new version too, choose **Include a dependent part** in Studio or add
+`--also <folder>` or `--also-git <url> <commit>` in the terminal.
+Repeat for each new folder or commit. For example, to change a library
+and the game that uses it together, run
+
+```sh
+atoll part update demo.library ./library --also ./game --scope '{"network":"<id>"}' --review
+```
+
+Check the source, dependencies and rights of each part. One confirmation
+switches the whole group. If a folder includes `part.lock`, check it
+against the new versions first. For separate approval, use `--upload` for
+the main handle and repeat `--also-upload <handle>` for each handle in
+the plan's `together` list, in order. Review each pending Content import
+listed in the receipt before publishing it.
+
+### Switch off, remove or customize a part
+
 Use `part disable` and `part enable` with the ID to switch a part off and
 on. Entries and progress stay in place. To remove the part, use
 `part remove <part-id> --keep-data`. Move or retire entries that still need

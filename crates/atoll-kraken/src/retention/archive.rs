@@ -246,6 +246,19 @@ impl HistoryArchive {
             }
         }
         for item in &records.drafts {
+            if let Some(change) = &item.draft.part_files {
+                change.overlay(&mut BTreeMap::new())?;
+                if !matches!(
+                    item.draft.status,
+                    crate::DraftStatus::Discarded | crate::DraftStatus::Published(_)
+                ) && change
+                    .files
+                    .values()
+                    .any(|id| !self.blobs.contains_key(&id.to_string()))
+                {
+                    return Err(bad_archive());
+                }
+            }
             if item.edits.len() as u64 != item.draft.edit_version {
                 return Err(bad_archive());
             }

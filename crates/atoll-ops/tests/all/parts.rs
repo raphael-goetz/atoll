@@ -58,6 +58,33 @@ impl Network {
         }
     }
 
+    async fn second_operator(&mut self, password: &str) -> Result<Context, ApiError> {
+        let auth = Authenticator::new(self.store.clone());
+        let session = auth.login("owner", password, "test")?;
+        let installation =
+            auth.context(auth.authenticate(&session.token, PrincipalKind::Staff, None)?);
+        let owner = std::mem::replace(&mut self.ctx, installation);
+        let password = OperationId::generate().to_string();
+        let id = self
+            .change(
+                "account.create",
+                json!({
+                    "handle":"operator", "display_name":"Operator", "password":password
+                }),
+            )
+            .await?;
+        let scope = Scope::Network(self.network);
+        self.change(
+            "role.assign",
+            json!({"account_id":id,"scope":scope,"role":"admin"}),
+        )
+        .await?;
+        self.ctx = owner;
+        auth.reset_password("operator", &password)?;
+        let session = auth.login("operator", &password, "test")?;
+        Ok(auth.context(auth.authenticate(&session.token, PrincipalKind::Staff, Some(scope))?))
+    }
+
     fn upload(&self, files: &Files) -> Value {
         let bytes = atoll_part::encode_folder(files).unwrap();
         let receipt = Uploads::default()
@@ -197,11 +224,12 @@ async fn each_part_keeps_its_own_translation_review_and_a_new_vote_invalidates_c
         assert!(notice.contains(&who.to_string()), "{notice}");
     }
     let (ctx, call) = n.approve(&plan, input.clone());
-    let later = AccountId::generate();
+    // Keep the entire visible impact identical. Only the persisted draft
+    // revision can distinguish this comment from the approved snapshot.
     let changed = cms.review(
         id,
         candidate.digest,
-        later,
+        reviewer,
         ReviewDecision::Comment("Check the wording".into()),
     )?;
     assert_eq!(changed.edit_version, approved.edit_version);
@@ -213,11 +241,7 @@ async fn each_part_keeps_its_own_translation_review_and_a_new_vote_invalidates_c
     );
     assert_eq!(cms.draft(id)?, changed);
     let plan = n.plan("part.update", &input).await;
-    assert!(
-        plan.impact.changes["affected"]
-            .to_string()
-            .contains(&later.to_string())
-    );
+    assert_eq!(plan.impact.changes["affected"].to_string(), notice);
     let (ctx, call) = n.approve(&plan, input);
     n.registry.dispatch(&ctx, "part.update", call).await?;
     assert_eq!(cms.draft(id)?.status, atoll_kraken::DraftStatus::Discarded);
@@ -226,14 +250,16 @@ async fn each_part_keeps_its_own_translation_review_and_a_new_vote_invalidates_c
 
 #[tokio::test]
 async fn competing_plans_and_a_failed_audit_publish_only_one_whole_generation() {
-    let n = Network::new();
+    let password = OperationId::generate().to_string();
+    let mut n = Network::provision(tempfile::tempdir().unwrap(), &password);
+    let mut other = n.second_operator(&password).await.unwrap();
     let op = "part.install";
-    let inputs = [n.upload(&words("one", "")), n.upload(&words("two", ""))];
     let mut calls = Vec::new();
-    for input in inputs {
+    for name in ["one", "two"] {
+        let input = n.upload(&words(name, ""));
         let plan = n.plan(op, &input).await;
-        let (ctx, call) = n.approve(&plan, input);
-        calls.push((ctx, call));
+        calls.push(n.approve(&plan, input));
+        std::mem::swap(&mut n.ctx, &mut other);
     }
     let failure = calls[0]
         .0
@@ -273,6 +299,305 @@ async fn competing_plans_and_a_failed_audit_publish_only_one_whole_generation() 
     let part = set.part(winner["id"].as_str().unwrap()).unwrap();
     assert_eq!(part.file("en.json").unwrap(), br#"{"hello":"Hello"}"#);
     assert_eq!(n.store.read(|tx| tx.scan(parts::FILES)).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn one_confirmed_update_switches_a_provider_and_its_whole_consumer_chain()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let mut base = words("base", "");
+    let v1 = words("consumer", r#"require = [{id="test.base",version="^1"}]"#);
+    let leaf = words("leaf", r#"require = [{id="test.consumer",version="^1"}]"#);
+    for files in [&base, &v1, &leaf] {
+        n.change("part.install", n.upload(files)).await?;
+    }
+    let old = active(&n.store, n.network)?;
+    let old_drafts = open_imports(&n.store, n.network)?;
+    assert_eq!(old_drafts.len(), 3);
+    version(&mut base, "2.0.0");
+    base.insert("en.json".into(), br#"{"hello":"New provider"}"#.to_vec());
+    let mut consumer = words("consumer", r#"require = [{id="test.base",version="^2"}]"#);
+    version(&mut consumer, "1.1.0");
+    consumer.insert("en.json".into(), br#"{"hello":"New consumer"}"#.to_vec());
+    let mut input = json!({"id":"test.base","upload":n.upload(&base)["upload"]});
+    let op = "part.update";
+    let blocked = n.plan(op, &input).await;
+    assert!(
+        blocked.impact.changes["blocked"]
+            .to_string()
+            .contains("test.base")
+    );
+    assert!(n.change(op, input.clone()).await.is_err());
+    input["together"] = json!([n.upload(&consumer)["upload"]]);
+    let plan = n.plan(op, &input).await;
+    assert_eq!(
+        plan.impact.resources,
+        ["test.base", "test.consumer", "test.leaf"]
+    );
+    let group = plan.impact.changes["coordinated"].to_string();
+    assert!(
+        group.contains("test.consumer from 1.0.0 to 1.1.0"),
+        "{group}"
+    );
+    assert!(group.contains("lock of test.leaf"), "{group}");
+    assert!(group.contains("test.base 2.0.0"), "{group}");
+    let (ctx, call) = n.approve(&plan, input);
+    let failure = ctx
+        .clone()
+        .with_service(WriteServices::new(n.store.clone(), Unavailable));
+    let before = n.store.read(|tx| tx.outbox_tail())?;
+    assert_eq!(
+        n.registry
+            .dispatch(&failure, op, call.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Unavailable
+    );
+    assert_eq!(n.store.read(|tx| tx.outbox_tail())?, before);
+    assert_eq!(n.generation(), old.generation());
+    assert_eq!(open_imports(&n.store, n.network)?, old_drafts);
+    assert_eq!(n.store.read(|tx| tx.scan(parts::FILES))?.len(), 3);
+
+    // Both handles can still be consumed. A replay returns the same receipt.
+    let receipt = n.registry.dispatch(&ctx, op, call.clone()).await?;
+    assert_eq!(n.registry.dispatch(&ctx, op, call).await?, receipt);
+    let new = active(&n.store, n.network)?;
+    assert_eq!(new.generation(), old.generation() + 1);
+    let drafts = open_imports(&n.store, n.network)?;
+    assert_eq!(drafts.len(), 3);
+    assert_eq!(drafts.iter().filter(|d| old_drafts.contains(d)).count(), 1);
+    for draft in drafts.iter().filter(|d| !old_drafts.contains(d)) {
+        assert!(
+            receipt["publication"]
+                .as_str()
+                .unwrap()
+                .contains(&draft.id.to_string())
+        );
+    }
+    for (name, files) in [
+        ("test.base", &base),
+        ("test.consumer", &consumer),
+        ("test.leaf", &leaf),
+    ] {
+        let current = new.part(name).unwrap();
+        let prior = old.part(name).unwrap();
+        assert_ne!(prior.lock, current.lock);
+        assert_eq!(current.file("en.json").unwrap(), files["en.json"]);
+        assert_eq!(prior.file("en.json").unwrap(), br#"{"hello":"Hello"}"#);
+        if name != "test.base" {
+            let pin = BlobId::digest(&serde_json::to_vec(&current.lock)?);
+            assert!(group.contains(&pin.to_string()), "{group}");
+        }
+    }
+    assert_eq!(n.store.read(|tx| tx.scan(parts::FILES))?.len(), 6);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_consumer_review_after_planning_invalidates_the_entire_switch()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let cms = atoll_kraken::Kraken::new(n.store.clone(), n.network);
+    let mut base = words("base", "");
+    let mut client = words("client", r#"require = [{id="test.base",version="^1"}]"#);
+    n.change("part.install", n.upload(&base)).await?;
+    let result = n.change("part.install", n.upload(&client)).await?;
+    let draft = cms.draft(serde_json::from_value(result["draft_id"].clone())?)?;
+    version(&mut base, "1.1.0");
+    version(&mut client, "1.1.0");
+    client.insert("en.json".into(), br#"{"hello":"Revised"}"#.to_vec());
+    let op = "part.update";
+    let mut input = json!({"id":"test.base","upload":n.upload(&base)["upload"]});
+    let automatic = n.plan(op, &input).await;
+    assert!(
+        automatic.impact.changes["coordinated"]
+            .to_string()
+            .contains("lock of test.client")
+    );
+    let handle = n.upload(&client)["upload"].clone();
+    input["together"] = json!([handle, handle]);
+    assert!(
+        n.refused_plan(op, input.clone())
+            .await
+            .message
+            .contains("test.client")
+    );
+    input["together"] = json!([n.upload(&words("other", ""))["upload"]]);
+    assert!(
+        n.refused_plan(op, input.clone())
+            .await
+            .message
+            .contains("test.other")
+    );
+    input["together"] = json!([handle]);
+    let plan = n.plan(op, &input).await;
+    let (ctx, call) = n.approve(&plan, input.clone());
+    cms.submit_draft(draft.id, draft.edit_version)?;
+    assert!(n.registry.dispatch(&ctx, op, call).await.is_err());
+    assert_eq!(n.generation(), 2);
+    let revised = n.plan(op, &input).await;
+    assert!(
+        revised.impact.changes["affected"]
+            .to_string()
+            .contains(&draft.id.to_string())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_supplied_lock_is_binding_even_in_a_group_and_an_off_part_stays_off()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let mut base = words("base", "");
+    let client = words("client", r#"require = [{id="test.base",version="^1"}]"#);
+    n.change("part.install", n.upload(&base)).await?;
+    n.change("part.install", n.upload(&client)).await?;
+    let old = active(&n.store, n.network)?;
+    let mut stale = client.clone();
+    stale.insert(
+        "part.lock".into(),
+        serde_json::to_vec(&old.part("test.client").unwrap().lock)?,
+    );
+    let target = json!({"id":"test.client"});
+    n.change("part.disable", target.clone()).await?;
+    version(&mut base, "1.1.0");
+    let mut input = json!({"id":"test.base","upload":n.upload(&base)["upload"],"together":[n.upload(&stale)["upload"]]});
+    let blocked = n.plan("part.update", &input).await;
+    assert!(
+        blocked.impact.changes["blocked"]
+            .to_string()
+            .contains("part.lock")
+    );
+    assert!(n.change("part.update", input.clone()).await.is_err());
+    assert_eq!(n.generation(), 3);
+    input["together"] = json!([n.upload(&client)["upload"]]);
+    let plan = n.plan("part.update", &input).await;
+    assert!(
+        plan.impact.changes["coordinated"]
+            .to_string()
+            .contains("stays off")
+    );
+    n.change("part.update", input).await?;
+    assert!(active(&n.store, n.network)?.part("test.client").is_none());
+    n.change("part.enable", target).await?;
+    let new = active(&n.store, n.network)?;
+    let pin = &new.part("test.client").unwrap().lock.dependencies["test.base"];
+    assert_eq!(pin.version.to_string(), "1.1.0");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_provider_update_cannot_grant_or_revive_rights_for_a_consumer()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_ops::auth::PartAuthority;
+    use std::{collections::BTreeSet, sync::Arc};
+
+    struct Revoked;
+    impl PartAuthority for Revoked {
+        fn grants(&self, _: &WriteTx, _: &str, _: NetworkId) -> Result<BTreeSet<String>, ApiError> {
+            Ok(BTreeSet::new())
+        }
+    }
+
+    let n = Network::new();
+    let mut base = words("base", "");
+    let client = words(
+        "client",
+        r#"
+require = [{id="test.base",version="^1"}]
+rights = ["content.read"]
+"#,
+    );
+    n.change("part.install", n.upload(&base)).await?;
+    n.change("part.install", n.upload(&client)).await?;
+    version(&mut base, "1.1.0");
+    let op = "part.update";
+    let input = json!({"id":"test.base","upload":n.upload(&base)["upload"]});
+    let plan = n.plan(op, &input).await;
+    assert_eq!(plan.impact.changes["rights"], json!(["content.read"]));
+    assert!(
+        plan.impact.changes["coordinated"]
+            .to_string()
+            .contains("content.read")
+    );
+    let (ctx, call) = n.approve(&plan, input.clone());
+    let revoked = ctx
+        .clone()
+        .with_service(Arc::new(Revoked) as Arc<dyn PartAuthority>);
+    assert_eq!(
+        n.registry
+            .dispatch(&revoked, op, call.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    assert_eq!(n.generation(), 2);
+
+    let mut forbidden = words(
+        "client",
+        r#"
+require = [{id="test.base",version="^1"}]
+rights = ["auth.admin"]
+"#,
+    );
+    version(&mut forbidden, "1.1.0");
+    let mut expanded = input;
+    expanded["together"] = json!([n.upload(&forbidden)["upload"]]);
+    let denied = n.plan(op, &expanded).await;
+    assert_eq!(denied.impact.changes["denied"], json!(["auth.admin"]));
+    assert_eq!(
+        n.change(op, expanded).await.unwrap_err().code,
+        ErrorCode::Forbidden
+    );
+    assert_eq!(n.generation(), 2);
+    n.registry.dispatch(&ctx, op, call).await?;
+    let new = active(&n.store, n.network)?;
+    assert_eq!(new.generation(), 3);
+    let consumer = new.part("test.client").unwrap();
+    assert_eq!(
+        consumer.lock.dependencies["test.base"].version.to_string(),
+        "1.1.0"
+    );
+    assert_eq!(consumer.grants, BTreeSet::from(["content.read".to_owned()]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_disabled_consumer_keeps_its_pin_in_the_removal_confirmation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let mut base = words("base", "");
+    n.change("part.install", n.upload(&base)).await?;
+    let consumer = words("consumer", r#"require = [{id="test.base",version="^1"}]"#);
+    n.change("part.install", n.upload(&consumer)).await?;
+    let provider = || {
+        n.store.read(|tx| {
+            Ok(tx.get(parts::SETS, &n.network)?.unwrap().value.parts["test.base"].release)
+        })
+    };
+    let original = provider()?;
+    n.change("part.disable", json!({"id":"test.consumer"}))
+        .await?;
+    version(&mut base, "1.1.0");
+    n.change(
+        "part.update",
+        json!({"id":"test.base","upload":n.upload(&base)["upload"]}),
+    )
+    .await?;
+    let current = provider()?;
+    assert_ne!(original, current);
+    let plan = n
+        .plan("part.remove", &json!({"id":"test.consumer","data":"keep"}))
+        .await;
+    assert_eq!(
+        plan.impact.changes["dependencies"],
+        json!([format!(
+            "test.base 1.0.0 ({original}) pinned. Installed version 1.1.0 ({current})"
+        )])
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -458,6 +783,165 @@ fn rules() -> Files {
     ])
 }
 
+fn trial() -> atoll_kraken::distribution::Rollout {
+    atoll_kraken::distribution::Rollout {
+        generation: 2,
+        groups: ["canary".to_owned()].into(),
+        start_at: None,
+        reject_at: std::num::NonZeroU32::new(1).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn replacing_a_scheduled_import_requires_cancelling_its_guard_first()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{DraftStatus, Kraken, distribution::Hub};
+    use atoll_types::AccountId;
+    let n = Network::new();
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let author = AccountId::generate();
+    let install = |name| n.upload(&words(name, ""));
+    let first = n.change("part.install", install("first")).await?;
+    let draft = cms.draft(serde_json::from_value(first["draft_id"].clone())?)?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    cms.publish(draft.id, candidate.digest, author)?;
+    let next = n.change("part.install", install("second")).await?;
+    let draft = cms.draft(serde_json::from_value(next["draft_id"].clone())?)?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    let disable = json!({"id":"test.second"});
+    let op = "part.disable";
+    let stale = n.plan(op, &disable).await;
+    let discard = "kraken.draft.discard";
+    let close = json!({"draft_id":draft.id,"expected":draft.edit_version});
+    let earlier = n.plan(discard, &close).await;
+    let hub = Hub::new(cms.clone(), "dev", 8)?;
+    hub.schedule_guarded(trial(), candidate.digest, author)?;
+    let (ctx, call) = n.approve(&earlier, close.clone());
+    assert!(n.registry.dispatch(&ctx, discard, call).await.is_err());
+    let error = n.refused_plan(discard, close).await;
+    assert!(
+        error.message.contains("Cancel the scheduled rollout"),
+        "{error}"
+    );
+    let (ctx, call) = n.approve(&stale, disable.clone());
+    assert!(n.registry.dispatch(&ctx, op, call).await.is_err());
+    let refused = n.refused_plan(op, disable.clone()).await;
+    assert!(
+        refused.message.contains("Cancel the scheduled rollout"),
+        "{refused}"
+    );
+    assert_eq!(cms.draft(draft.id)?.candidate, Some(candidate.digest));
+    assert!(hub.rollout()?.is_some());
+    hub.finish_rollout(2)?;
+    n.change(op, disable).await?;
+    assert_eq!(cms.draft(draft.id)?.status, DraftStatus::Discarded);
+    let other = n.change("part.install", install("other")).await?;
+    let draft = cms.draft(serde_json::from_value(other["draft_id"].clone())?)?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    let published = cms.publish(draft.id, candidate.digest, author)?;
+    assert_eq!(published.generation, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_canary_cannot_lose_the_part_needed_to_recover_its_parent()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{
+        DraftEdit, Kraken,
+        distribution::{
+            Acknowledgement, ClientMessage, ConsumerKind, Grant, Hub, Phase, ServerMessage,
+        },
+    };
+    use atoll_types::AccountId;
+    let n = Network::new();
+    let mut files = rules();
+    n.change("part.install", n.upload(&files)).await?;
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let author = AccountId::generate();
+    let entry = cms.create("test:first".parse()?, "demo.rule", 1, json!({}))?;
+    let candidate = |edit| {
+        let draft = cms.create_draft("dev", "Trial", author)?;
+        let draft = cms.save_draft(draft.id, 0, &[edit])?;
+        cms.submit_draft(draft.id, draft.edit_version)
+    };
+    let first = candidate(DraftEdit::Pin(entry.reference()))?;
+    let baseline = cms.publish(first.draft, first.digest, author)?;
+    let next = candidate(DraftEdit::Remove(entry.id))?;
+    let hub = Hub::new(cms.clone(), "dev", 8)?;
+    hub.schedule_guarded(trial(), next.digest, author)?;
+    cms.publish(next.draft, next.digest, author)?;
+    cms.delete(entry.id, entry.revision)?;
+    version(&mut files, "1.1.0");
+    files.insert(
+        "rule.json".into(),
+        br#"{"version":2,"migrations":{"1":"demo.expand"},"json_schema":{"type":"object"}}"#
+            .to_vec(),
+    );
+    for (op, input) in [
+        ("part.remove", json!({"id":"demo.rules","data":"keep"})),
+        ("part.disable", json!({"id":"demo.rules"})),
+        (
+            "part.update",
+            json!({"id":"demo.rules","upload":n.upload(&files)["upload"]}),
+        ),
+    ] {
+        let err = n.refused_plan(op, input).await;
+        assert!(
+            err.message.contains("Automatic recovery needs demo.rule"),
+            "{err}"
+        );
+    }
+    let grant = Grant::new("trial", ConsumerKind::Server, "dev")
+        .allow_schema("demo.rule")
+        .group("canary");
+    let hello = grant.hello();
+    let mut session = hub.subscribe(grant, hello).await?;
+    assert!(matches!(session.next().await?, ServerMessage::Snapshot(_)));
+    session
+        .receive(ClientMessage::Ack(Acknowledgement::new(
+            "trial",
+            2,
+            Phase::Rejected(ApiError::new(ErrorCode::InvalidInput, "activation refused")),
+        )))
+        .await?;
+    let recovered = cms.active_release("dev")?.unwrap();
+    assert_eq!(recovered.generation, 3);
+    assert_eq!(recovered.digest, baseline.digest);
+    assert_eq!(recovered.content, baseline.content);
+    assert_eq!(n.generation(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_disabled_folder_cannot_hold_another_providers_entries_hostage()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let original = words("inactive", "");
+    n.change("part.install", n.upload(&original)).await?;
+    n.change("part.disable", json!({"id":"test.inactive"}))
+        .await?;
+    // The disabled update passes validation but cannot claim the family.
+    let mut inactive = rules();
+    let header = String::from_utf8(inactive.remove("part.toml").unwrap())?
+        .replace("demo.rules", "test.inactive");
+    inactive.insert("part.toml".into(), header.into_bytes());
+    version(&mut inactive, "1.1.0");
+    n.change(
+        "part.update",
+        json!({"id":"test.inactive","upload":n.upload(&inactive)["upload"]}),
+    )
+    .await?;
+    n.change("part.install", n.upload(&rules())).await?;
+    let cms = atoll_kraken::Kraken::new(n.store.clone(), n.network);
+    let entry = cms.create("test:rule".parse()?, "demo.rule", 1, json!({}))?;
+    let remove = |id| json!({"id":id,"data":"keep"});
+    n.change("part.remove", remove("test.inactive")).await?;
+    assert_eq!(cms.get(entry.id, None)?, Some(entry));
+    assert!(n.change("part.remove", remove("demo.rules")).await.is_err());
+    assert_eq!(n.generation(), 5);
+    Ok(())
+}
+
 #[tokio::test]
 async fn installing_an_identical_type_cannot_claim_a_network_family()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -484,6 +968,58 @@ async fn installing_an_identical_type_cannot_claim_a_network_family()
     assert_eq!(n.generation(), 0);
     assert_eq!(cms.schema("demo.rule", 1)?, Some(original));
     cms.register_schema(Schema::new("demo.rule", 2, json!({"type":"string"})))?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_late_edit_cannot_move_a_v1_head_to_an_inactive_intermediate_version()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{Kraken, operations::DraftBatch};
+    let n = Network::new();
+    let files = rules();
+    n.change("part.install", n.upload(&files)).await?;
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let entry = cms.create("hub:old".parse()?, "demo.rule", 1, json!({}))?;
+    let draft = n
+        .change(
+            "kraken.draft.create",
+            json!({"environment":"dev","name":"Earlier migration"}),
+        )
+        .await?;
+    let patch =
+        json!({"draft_id":draft["draft_id"],"expected":0,"id":entry.id,"version":2,"edits":[]});
+    let op = "kraken.draft.patch";
+    let upgrade = |minor: u32| {
+        let mut next = files.clone();
+        version(&mut next, &format!("1.{minor}.0"));
+        next.insert(
+            "rule.json".into(),
+            serde_json::to_vec(&json!({
+                "version":minor,"migrations":{"1":"demo.expand"},"json_schema":{"type":"object"}
+            }))
+            .unwrap(),
+        );
+        json!({"id":"demo.rules","upload":n.upload(&next)["upload"]})
+    };
+    n.change("part.update", upgrade(2)).await?;
+    let stale = n.plan(op, &patch).await;
+    n.change("part.update", upgrade(3)).await?;
+    let (ctx, call) = n.approve(&stale, patch.clone());
+    assert!(n.registry.dispatch(&ctx, op, call).await.is_err());
+    let refused = n.refused_plan(op, patch).await;
+    assert!(refused.message.contains("active version 3"));
+    let v2 = cms.schema("demo.rule", 2)?.unwrap();
+    let proposal = n.store.read(|tx| {
+        let batch = DraftBatch::load(tx, &cms, None)?;
+        Ok(batch.propose(tx, entry.id, entry.key.clone(), &v2, &json!({})))
+    })?;
+    assert!(proposal.unwrap_err().message.contains("active version 3"));
+    let error = cms
+        .update(entry.id, entry.revision, 2, json!({}))
+        .unwrap_err();
+    assert!(error.message.contains("active version 3"));
+    let migrated = cms.update(entry.id, entry.revision, 3, json!({}))?;
+    assert_eq!(migrated.schema_version, 3);
     Ok(())
 }
 
@@ -1102,11 +1638,15 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
             json!({"environment":"dev","name":"Check upgrade"}),
         )
         .await?;
-    let draft = cms.save_draft(
-        serde_json::from_value(pending["draft_id"].clone())?,
-        0,
-        &[DraftEdit::Pin(quest.reference())],
-    )?;
+    // The operation opened a managed draft. Keep its ownership and audit
+    // intact while staging the old quest for the migration check.
+    n.change(
+        "kraken.draft.patch",
+        json!({"draft_id":pending["draft_id"],"expected":0,"id":quest.id,
+            "edits":[{"path":"","value":quest.payload}]}),
+    )
+    .await?;
+    let draft = cms.draft(serde_json::from_value(pending["draft_id"].clone())?)?;
     let error = cms.submit_draft(draft.id, draft.edit_version).unwrap_err();
     assert_eq!(error.details["migration"], "trail.add_region");
     // This unsuccessful submission still owns a pin until its author closes it.
@@ -1145,6 +1685,25 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
     Ok(())
 }
 
+#[test]
+fn a_network_export_without_parts_retains_its_independent_types()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{Kraken, Schema};
+    let n = Network::new();
+    let cms = Kraken::new(n.store.clone(), n.network);
+    cms.register_schema(Schema::new("demo.rule", 1, json!({"type":"object"})))?;
+    let rule = cms.create("hub:one".parse()?, "demo.rule", 1, json!({}))?;
+    let original = cms.export_history()?;
+    let data = serde_json::to_value(&original)?;
+    assert!(data["records"].get("parts").is_none());
+    let dir = tempfile::tempdir()?;
+    let restored = Kraken::new(Store::open(dir.path())?, n.network);
+    restored.import_history(&serde_json::from_value(data)?)?;
+    assert_eq!(restored.export_history()?.digest, original.digest);
+    restored.update(rule.id, rule.revision, 1, json!({"enabled":true}))?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn editorial_restore_keeps_absent_providers_read_only_and_named()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1166,17 +1725,7 @@ async fn editorial_restore_keeps_absent_providers_read_only_and_named()
     let text = cms.get_by_key(&"test.first:hello".parse()?, None)?.unwrap();
     let rule = cms.create("hub:one".parse()?, "demo.rule", 1, json!({}))?;
     n.change("part.disable", json!({"id":"demo.rules"})).await?;
-    let digest = cms.export_history()?.digest;
-    // The first export from an older network only has the installer index.
-    // The disabled provider's identity must survive that path too.
-    use atoll_store::{Table, WriteTransaction};
-    const OWNERS: Table<NetworkId, Value> = Table::new("kraken.part_providers", 1);
-    n.store.write(|tx| {
-        tx.delete(OWNERS, &n.network, None)?;
-        Ok(())
-    })?;
     let original = cms.export_history()?;
-    assert_eq!(original.digest, digest);
     let bytes = serde_json::to_vec(&original)?;
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path())?;
@@ -1260,6 +1809,116 @@ fn open_imports(
 }
 
 #[tokio::test]
+async fn a_joint_pack_update_keeps_the_other_parts_translation_review()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{DraftStatus, Kraken};
+    use atoll_pack::parts::PartAssets;
+
+    let n = Network::new();
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let mut base = words("base", "");
+    let installed = n.change("part.install", n.upload(&base)).await?;
+    let draft = cms.draft(serde_json::from_value(installed["draft_id"].clone())?)?;
+    cms.submit_draft(draft.id, draft.edit_version)?;
+    let reviewed = cms.draft(draft.id)?;
+    let mut files = labels();
+    files
+        .get_mut("part.toml")
+        .unwrap()
+        .extend_from_slice(br#"require = [{id="test.base",version="^1"}]"#);
+    let installed = n.change("part.install", n.upload(&files)).await?;
+    let prior = serde_json::from_value(installed["draft_id"].clone())?;
+    version(&mut base, "1.1.0");
+    version(&mut files, "1.1.0");
+    files.insert(
+        "label.json".into(),
+        br#"{"test.caption":"Updated"}"#.to_vec(),
+    );
+    let input = json!({"id":"test.base","upload":n.upload(&base)["upload"],
+        "together":[n.upload(&files)["upload"]]});
+    let plan = n.plan("part.update", &input).await;
+    assert!(
+        !plan.impact.changes["affected"]
+            .to_string()
+            .contains(&draft.id.to_string())
+    );
+    let (ctx, call) = n.approve(&plan, input);
+    let receipt = n.registry.dispatch(&ctx, "part.update", call).await?;
+    assert_eq!(cms.draft(draft.id)?, reviewed);
+    assert_eq!(cms.draft(prior)?.status, DraftStatus::Discarded);
+    let pending = editing_import(&n.store, n.network)?;
+    assert!(pending.changes.is_empty());
+    let publication = receipt["publication"].as_str().unwrap();
+    for id in [pending.id, reviewed.id] {
+        assert!(publication.contains(&id.to_string()), "{publication}");
+    }
+    let live = n.store.read(|tx| PartAssets::active(tx, n.network))?;
+    assert_eq!(
+        live["part/test.labels/test/lang/en_us.json"],
+        BlobId::digest(&files["label.json"])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pack_review_never_publishes_another_operators_pending_or_discarded_files()
+-> Result<(), Box<dyn std::error::Error>> {
+    let password = OperationId::generate().to_string();
+    let mut n = Network::provision(tempfile::tempdir()?, &password);
+    let operator = n.second_operator(&password).await?;
+    let first = n.change("part.install", n.upload(&labels())).await?;
+    let owner = std::mem::replace(&mut n.ctx, operator);
+    let mut other = labels();
+    let header = String::from_utf8(other.remove("part.toml").unwrap())?
+        .replace("test.labels", "test.signs")
+        .replace("test.caption", "test.sign")
+        .replace("en_us.json", "fr_fr.json");
+    other.insert("part.toml".into(), header.into_bytes());
+    other.insert("label.json".into(), br#"{"test.sign":"Bonjour"}"#.to_vec());
+    let second = n.change("part.install", n.upload(&other)).await?;
+    let operator = std::mem::replace(&mut n.ctx, owner);
+    let input = json!({"draft_id":first["draft_id"],"expected":0});
+    let review = "kraken.review.request";
+    let plan = n.plan(review, &input).await;
+    let files = json!(["Add test.labels/test/lang/en_us.json"]);
+    assert_eq!(plan.impact.changes["proposal"]["pack_files"], files);
+    let owner = std::mem::replace(&mut n.ctx, operator);
+    n.change(
+        "kraken.draft.discard",
+        json!({"draft_id":second["draft_id"],"expected":0}),
+    )
+    .await?;
+    n.ctx = owner;
+    let (ctx, call) = n.approve(&plan, input);
+    let reviewed = n.registry.dispatch(&ctx, review, call).await?;
+    n.change(
+        "kraken.release.publish",
+        json!({"draft_id":first["draft_id"],"candidate":reviewed["candidate"]}),
+    )
+    .await?;
+    let cms = atoll_kraken::Kraken::new(n.store.clone(), n.network);
+    let live = cms.active_release("dev")?.unwrap();
+    assert!(
+        live.artifacts
+            .contains_key("file:part/test.labels/test/lang/en_us.json")
+    );
+    assert!(!live.artifacts.keys().any(|key| key.contains("test.signs")));
+    // Ordinary editorial work must inherit only what was published.
+    let third = n
+        .change("part.install", n.upload(&words("greeting", "")))
+        .await?;
+    let draft = cms.draft(serde_json::from_value(third["draft_id"].clone())?)?;
+    let plan = n
+        .plan(
+            review,
+            &json!({"draft_id":draft.id,"expected":draft.edit_version}),
+        )
+        .await;
+    assert!(plan.impact.changes["proposal"]["pack_files"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
 async fn pack_only_reviews_name_every_change_and_refuse_an_empty_release()
 -> Result<(), Box<dyn std::error::Error>> {
     use atoll_kraken::Kraken;
@@ -1319,6 +1978,36 @@ async fn pack_only_reviews_name_every_change_and_refuse_an_empty_release()
         .refused_plan(name, json!({"draft_id":empty["draft_id"],"expected":0}))
         .await;
     assert!(reason.message.contains("add a draft change"), "{reason:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_message_cannot_take_a_retirement_key_during_planning()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let cms = atoll_kraken::Kraken::new(n.store.clone(), n.network);
+    let mut files = words("base", "");
+    n.change("part.install", n.upload(&files)).await?;
+    let draft = editing_import(&n.store, n.network)?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    cms.publish(draft.id, candidate.digest, draft.author)?;
+    let hello = cms.get_by_key(&"test.base:hello".parse()?, None)?.unwrap();
+    let key = format!("retired/{}", hello.id.to_string().to_ascii_lowercase());
+    version(&mut files, "1.1.0");
+    files.insert(
+        "en.json".into(),
+        serde_json::to_vec(&json!({(key.clone()):"Another"}))?,
+    );
+    let problem = n
+        .refused_plan(
+            "part.update",
+            json!({"id":"test.base","upload":n.upload(&files)["upload"]}),
+        )
+        .await;
+    assert_eq!(problem.code, ErrorCode::Conflict);
+    assert!(problem.message.contains(&key), "{problem:?}");
+    assert_eq!(n.generation(), 1);
+    assert_eq!(cms.get(hello.id, None)?, Some(hello));
     Ok(())
 }
 

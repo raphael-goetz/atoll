@@ -14,65 +14,47 @@ pub(crate) struct Imports {
     // The enabled set can become empty. Keep the last published source
     // alongside the exact identity, even after a local edit or a switch.
     pub(crate) requested: BTreeMap<ContentKey, BlobId>,
-    #[serde(default)]
     pub(crate) provided: BTreeMap<ContentKey, (ContentId, BlobId)>,
     // Only the import's own proposals can establish ownership. Somebody
     // may add other, even byte-identical, entries before publication.
-    #[serde(default)]
     pub(crate) proposed: BTreeMap<ContentKey, ContentId>,
     pub(crate) owned: BTreeMap<ContentKey, RevisionRef>,
     pub(crate) draft: Option<(DraftId, u64)>,
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
-#[serde(from = "SavedImports")]
 pub(crate) struct ByPart(pub(crate) BTreeMap<String, Imports>);
 
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum SavedImports {
-    Separate(BTreeMap<String, Imports>),
-    Shared(Imports),
-}
-
-impl From<SavedImports> for ByPart {
-    fn from(saved: SavedImports) -> Self {
-        let shared = match saved {
-            SavedImports::Separate(parts) => return Self(parts),
-            SavedImports::Shared(shared) => shared,
-        };
-        let mut parts = BTreeMap::<String, Imports>::new();
-        for (key, digest) in shared.requested {
-            parts
-                .entry(key.namespace().into())
-                .or_default()
-                .requested
-                .insert(key, digest);
-        }
-        for (key, pin) in shared.owned {
-            parts
-                .entry(key.namespace().into())
-                .or_default()
-                .owned
-                .insert(key, pin);
-        }
-        for part in parts.values_mut() {
-            for (key, pin) in &part.owned {
-                if let Some(digest) = part.requested.get(key) {
-                    part.provided.insert(key.clone(), (pin.id, *digest));
-                }
-            }
-        }
-        // Never allow one part to supersede a historical joint review.
-        if parts.len() == 1
-            && let Some(import) = parts.values_mut().next()
-        {
-            import.draft = shared.draft;
-        }
-        Self(parts)
-    }
-}
 pub(crate) const IMPORTS: Table<NetworkId, ByPart> = Table::new("kraken.part_texts", 1);
+
+// A scheduled import reserves the next generation. Neither a part switch
+// nor a direct discard may leave the gate pointing at a closed draft.
+pub(crate) fn check_discard(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    item: &crate::Draft,
+) -> Result<()> {
+    let scope = (network, item.environment.clone());
+    let policy = crate::distribution::rollout::Policy::load(tx, &scope)?;
+    if let Some(recovery) = policy.open().and_then(|gate| gate.recovery.as_ref())
+        && (recovery.draft == Some(item.id) || item.candidate == Some(recovery.candidate))
+        && let Some(imports) = tx.get(IMPORTS, &network)?
+        && let Some((origin, _)) = imports
+            .value
+            .0
+            .iter()
+            .find(|(_, import)| import.draft.is_some_and(|(id, _)| id == item.id))
+    {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            format!(
+                "Cancel the scheduled rollout in {} before closing the content import for {origin}",
+                item.environment
+            ),
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Default, Serialize, Deserialize, PartialEq)]
 pub(crate) struct Providers {
@@ -84,33 +66,20 @@ pub(crate) struct Providers {
 
 pub(crate) const PROVIDERS: Table<NetworkId, Providers> = Table::new("kraken.part_providers", 1);
 
-// Before ownership was exported, the installer alone kept the provider
-// name. Use only confirmed managed families, never an arbitrary catalogue
-// match. This also covers a first export while a part is switched off.
 pub(super) fn providers(
     tx: &impl ReadTransaction,
     network: NetworkId,
     managed: &Versions,
 ) -> Result<Providers> {
-    let mut providers = tx
+    let providers = tx
         .get(PROVIDERS, &network)?
         .map(|row| row.value)
         .unwrap_or_default();
-    if managed
-        .keys()
-        .any(|name| !providers.owners.contains_key(name))
-        && let Some(set) = tx.get(atoll_store::parts::SETS, &network)?
-    {
-        for (origin, part) in set.value.parts {
-            for (name, (kind, _)) in part.exports {
-                if kind == "type" && managed.contains_key(&name) {
-                    providers
-                        .owners
-                        .entry(name)
-                        .or_insert_with(|| origin.clone());
-                }
-            }
-        }
+    if !managed.keys().eq(providers.owners.keys()) {
+        return Err(ApiError::new(
+            ErrorCode::Internal,
+            "Missing content type ownership",
+        ));
     }
     Ok(providers)
 }
@@ -146,10 +115,8 @@ impl Contributions {
                 && schemas.iter().any(|schema| {
                     schema.id == *family && version.is_none_or(|v| schema.version == v)
                 })
-        }) && self
-            .owners
-            .keys()
-            .all(|family| self.versions.contains_key(family))
+        }) && self.versions.keys().eq(self.owners.keys())
+            && self.owners.values().all(|owner| !owner.is_empty())
             && self.texts.0.iter().all(|(origin, imports)| {
                 imports
                     .requested
@@ -227,4 +194,32 @@ pub(crate) fn writable(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn managed_families_require_an_owner_even_while_disabled() {
+        let schema = Schema::new("demo.rule", 1, json!({"type":"object"}));
+        let contributions = Contributions {
+            versions: BTreeMap::from([("demo.rule".into(), None)]),
+            owners: BTreeMap::new(),
+            texts: ByPart::default(),
+        };
+        assert!(!contributions.valid(&[schema]));
+    }
+
+    #[test]
+    fn imports_require_a_separate_origin_and_explicit_source_and_proposal_maps() {
+        let import = serde_json::to_value(Imports::default()).unwrap();
+        assert!(serde_json::from_value::<ByPart>(import.clone()).is_err());
+        for field in ["provided", "proposed"] {
+            let mut partial = json!({"test.words": import});
+            partial["test.words"].as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<ByPart>(partial).is_err());
+        }
+    }
 }

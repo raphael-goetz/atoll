@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 /// Short-lived inputs for a single authorized change of the active set.
 pub struct PartContent {
     pub(crate) types: PartTypes,
-    pub(crate) texts: PartTexts,
+    pub(crate) texts: BTreeMap<String, PartTexts>,
     assets: Option<PartAssets>,
     files: BTreeMap<String, BlobId>,
     network: NetworkId,
@@ -26,6 +26,15 @@ impl PartContent {
         blobs: Option<&BlobStore>,
         active: &ActiveSet,
     ) -> Result<Self, ApiError> {
+        Self::prepare_many(network, [origin], blobs, active)
+    }
+
+    pub(crate) fn prepare_many<'a>(
+        network: NetworkId,
+        origins: impl IntoIterator<Item = &'a str>,
+        blobs: Option<&BlobStore>,
+        active: &ActiveSet,
+    ) -> Result<Self, ApiError> {
         let types = PartTypes::prepare(active.parts().map(|p| (&p.manifest, &p.documents)))?;
         let files = || active.parts().map(|p| (&p.manifest, &p.lock));
         let read = |id: &str, path: &str| {
@@ -34,7 +43,13 @@ impl PartContent {
                 .and_then(|part| part.file(path).ok())
                 .ok_or_else(crate::parts::damaged)
         };
-        let texts = PartTexts::prepare(network, origin, files(), read)?;
+        let mut texts = BTreeMap::new();
+        for origin in origins {
+            texts.insert(
+                origin.to_owned(),
+                PartTexts::prepare(network, origin, files(), read)?,
+            );
+        }
         let assets = blobs
             .map(|blobs| PartAssets::stage(network, blobs, files(), read))
             .transpose()?;
@@ -51,8 +66,21 @@ impl PartContent {
         })
     }
 
-    pub(crate) fn files_changed(&self, tx: &impl ReadTransaction) -> Result<bool, ApiError> {
-        Ok(PartAssets::active(tx, self.network)? != self.files)
+    pub(crate) fn files_changed(
+        &self,
+        tx: &impl ReadTransaction,
+        origin: &str,
+    ) -> Result<bool, ApiError> {
+        // A sibling's new pack must never close this part's text review.
+        let prefix = format!("part/{origin}/");
+        let current = PartAssets::active(tx, self.network)?;
+        Ok(current
+            .iter()
+            .filter(|(name, _)| name.starts_with(&prefix))
+            .ne(self
+                .files
+                .iter()
+                .filter(|(name, _)| name.starts_with(&prefix))))
     }
 
     /// After rechecking the installer's generation and rights, apply all
@@ -65,13 +93,27 @@ impl PartContent {
         cms: &Kraken,
         who: Attribution,
     ) -> Result<Option<Draft>, ApiError> {
+        Ok(self.install_many(tx, cms, who)?.into_values().next())
+    }
+
+    pub(crate) fn install_many(
+        &self,
+        tx: &mut WriteTx,
+        cms: &Kraken,
+        who: Attribution,
+    ) -> Result<BTreeMap<String, Draft>, ApiError> {
         self.types.install(tx, cms, who.clone())?;
-        let files = self.files_changed(tx)?.then_some(&self.files);
-        let draft = self.texts.stage_with_files(tx, cms, who, files)?;
+        let mut drafts = BTreeMap::new();
+        for (origin, texts) in &self.texts {
+            let files = self.files_changed(tx, origin)?.then_some(&self.files);
+            if let Some(draft) = texts.stage_with_files(tx, cms, who.clone(), files)? {
+                drafts.insert(origin.clone(), draft);
+            }
+        }
         self.assets
             .as_ref()
             .ok_or_else(crate::parts::damaged)?
             .install(tx)?;
-        Ok(draft)
+        Ok(drafts)
     }
 }

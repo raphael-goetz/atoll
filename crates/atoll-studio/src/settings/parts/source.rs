@@ -87,8 +87,7 @@ enum Selection {
 }
 
 impl Selection {
-    async fn stage(self, client: Client, id: Option<String>) -> Result<Change, ApiError> {
-        let client = client.with_timeout(Duration::from_secs(120));
+    async fn upload(self, client: &Client) -> Result<String, ApiError> {
         let receipt = match self {
             Self::Files(files) => {
                 use futures_util::future::{Either, select};
@@ -107,23 +106,128 @@ impl Selection {
                         "Use a public HTTPS address without credentials and a full commit ID of 40 or 64 lowercase hex digits.",
                     ));
                 }
-                crate::library::change(&client, "part.fetch", json!(git)).await?
+                crate::library::change(client, "part.fetch", json!(git)).await?
             }
         };
-        let upload = receipt["upload"]
+        receipt["upload"]
             .as_str()
-            .ok_or_else(|| invalid("Atoll did not return the checked folder. Try again."))?;
-        let (op, action, input) = match id {
-            Some(id) => ("part.update", "Update", json!({"id":id,"upload":upload})),
-            None => ("part.install", "Install", json!({"upload":upload})),
-        };
-        Ok(Change {
-            op,
-            action: action.into(),
-            input,
-            summary: String::new(),
-            destructive: false,
-        })
+            .map(str::to_owned)
+            .ok_or_else(|| invalid("Atoll did not return the checked folder. Try again."))
+    }
+}
+
+async fn stage(
+    client: Client,
+    id: Option<String>,
+    primary: Selection,
+    companions: Vec<Selection>,
+) -> Result<Change, ApiError> {
+    let client = client.with_timeout(Duration::from_secs(120));
+    let upload = primary.upload(&client).await?;
+    let (op, action, input) = match id {
+        Some(id) => {
+            let mut input = json!({"id":id,"upload":upload});
+            if !companions.is_empty() {
+                let mut together = Vec::new();
+                for selection in companions {
+                    together.push(selection.upload(&client).await?);
+                }
+                input["together"] = json!(together);
+            }
+            ("part.update", "Update", input)
+        }
+        None => ("part.install", "Install", json!({"upload":upload})),
+    };
+    Ok(Change {
+        op,
+        action: action.into(),
+        input,
+        summary: String::new(),
+        destructive: false,
+    })
+}
+
+#[derive(Default)]
+struct Pick {
+    git: bool,
+    files: Vec<FileData>,
+    url: String,
+    commit: String,
+}
+
+impl Pick {
+    fn ready(&self, fetch: bool) -> bool {
+        if self.git {
+            fetch && !self.url.trim().is_empty() && !self.commit.trim().is_empty()
+        } else {
+            !self.files.is_empty()
+        }
+    }
+
+    fn selection(&self) -> Selection {
+        if self.git {
+            Selection::Git(atoll_part::Git {
+                url: self.url.trim().into(),
+                commit: self.commit.trim().into(),
+            })
+        } else {
+            Selection::Files(self.files.clone())
+        }
+    }
+}
+
+type Picks = BTreeMap<u32, Pick>;
+
+fn picker(
+    index: u32,
+    mut picks: Signal<Picks>,
+    fetch: bool,
+    locked: bool,
+    mut error: Signal<String>,
+) -> Element {
+    let suffix = if index == 0 {
+        String::new()
+    } else {
+        format!("-{index}")
+    };
+    let rows = picks.read();
+    let row = &rows[&index];
+    rsx! {
+        if fetch {
+            RadioGroup { id:"part-source{suffix}", label:"Where is the part?",
+                options:vec![Choice::new("folder","Folder"),Choice::new("git","Git address")],
+                value:if row.git { "git" } else { "folder" }, disabled:locked, on_select:move |value| {
+                    if let Some(row) = picks.write().get_mut(&index) {
+                        row.files.clear();
+                        row.git = value == "git";
+                    }
+                    error.set(String::new());
+                }
+            }
+        }
+        if row.git {
+            TextField { id:"part-url{suffix}", label:"Public Git address", value:row.url.clone(), required:true,
+                hint:"Use an HTTPS address without a password or access key.",
+                max_length:512, disabled:locked, on_edit:move |value| {
+                    if let Some(row) = picks.write().get_mut(&index) { row.url = value; }
+                } }
+            TextField { id:"part-commit{suffix}", label:"Full commit ID", value:row.commit.clone(), required:true,
+                hint:"Copy all 40 or 64 characters of the commit ID.",
+                disabled:locked, on_edit:move |value| {
+                    if let Some(row) = picks.write().get_mut(&index) { row.commit = value; }
+                } }
+        } else {
+            Field { id:"part-folder{suffix}", label:"Part folder",
+                hint:"Choose the folder containing part.toml. Review sends every file except Git history to Atoll. Leave out private files.",
+                input { id:"part-folder{suffix}", r#type:"file", "webkitdirectory":"true", multiple:true,
+                    aria_describedby:"part-folder{suffix}-hint", disabled:locked,
+                    onchange:move |event| {
+                        error.set(String::new());
+                        if let Some(row) = picks.write().get_mut(&index) { row.files = event.files(); }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -134,47 +238,35 @@ pub(super) fn Source(
     mut sending: Signal<bool>,
 ) -> Element {
     let session = use_context::<Session>();
-    let mut choice = use_signal(|| "folder".to_owned());
-    let mut files = use_signal(Vec::<FileData>::new);
-    let mut url = use_signal(String::new);
-    let mut commit = use_signal(String::new);
+    let mut picks = use_signal(|| Picks::from([(0, Pick::default())]));
+    let mut next = use_signal(|| 1u32);
     let mut error = use_signal(String::new);
     let fetch = offers(&session.catalog.read(), "part.fetch");
-    let git = fetch && choice() == "git";
     let locked = sending() || request.read().is_some();
-    let ready = if git {
-        !url.read().trim().is_empty() && !commit.read().trim().is_empty()
-    } else {
-        !files.read().is_empty()
-    };
+    let ready = picks.read().values().all(|row| row.ready(fetch));
+    let companions = picks.read().keys().copied().skip(1).collect::<Vec<_>>();
     rsx! {
         div { class:"ui-stack",
-            if fetch {
-                RadioGroup { id:"part-source", label:"Where is the part?",
-                    options:vec![Choice::new("folder","Folder"),Choice::new("git","Git address")],
-                    value:choice(), disabled:locked, on_select:move |value| {
-                        files.set(Vec::new());
-                        error.set(String::new());
-                        choice.set(value);
+            {picker(0, picks, fetch, locked, error)}
+            if id.is_some() {
+                p { "Atoll checks parts that use this one. If they need new versions, include them in this review." }
+                for index in companions {
+                    fieldset { key:"{index}", class:"settings-fields ui-stack",
+                        legend { "Dependent part {index}" }
+                        {picker(index, picks, fetch, locked, error)}
+                        Button { id:"part-exclude-{index}", label:"Leave part {index} out of this update",
+                            disabled:locked, on_press:move |_| {
+                                picks.write().remove(&index);
+                                error.set(String::new());
+                            }
+                        }
                     }
                 }
-            }
-            if git {
-                TextField { id:"part-url", label:"Public Git address", value:url(), required:true,
-                    hint:"Use an HTTPS address without a password or access key.",
-                    max_length:512, disabled:locked, on_edit:move |value|url.set(value) }
-                TextField { id:"part-commit", label:"Full commit ID", value:commit(), required:true,
-                    hint:"Copy all 40 or 64 characters of the commit ID.",
-                    disabled:locked, on_edit:move |value|commit.set(value) }
-            } else {
-                Field { id:"part-folder", label:"Part folder",
-                    hint:"Choose the folder containing part.toml. Review sends every file except Git history to Atoll. Leave out private files.",
-                    input { id:"part-folder", r#type:"file", "webkitdirectory":"true", multiple:true,
-                        aria_describedby:"part-folder-hint", disabled:locked,
-                        onchange:move |event| {
-                            error.set(String::new());
-                            files.set(event.files());
-                        }
+                Button { id:"part-include", label:"Include a dependent part", disabled:locked,
+                    on_press:move |_| {
+                        let index = next();
+                        picks.write().insert(index, Pick::default());
+                        next.set(index + 1);
                     }
                 }
             }
@@ -183,18 +275,16 @@ pub(super) fn Source(
                 label:if id.is_some() { "Review update" } else { "Review part" },
                 disabled:locked || !ready || !session.connected(), pending:sending().then(||"Checking".to_owned()),
                 on_press:move |_| {
-                    if *sending.peek() || request.peek().is_some() || !session.connected() { return; }
-                    let selection = if git {
-                        Selection::Git(atoll_part::Git { url:url.read().trim().into(), commit:commit.read().trim().into() })
-                    } else {
-                        Selection::Files(files())
-                    };
+                    if *sending.peek() || request.peek().is_some() || !session.connected() || !ready { return; }
+                    let rows = picks.peek();
+                    let primary = rows[&0].selection();
+                    let companions = rows.values().skip(1).map(Pick::selection).collect();
                     let client = session.client.peek().clone();
                     let id = id.clone();
                     sending.set(true);
                     error.set(String::new());
                     spawn(async move {
-                        let result = selection.stage(client, id).await;
+                        let result = stage(client, id, primary, companions).await;
                         sending.set(false);
                         match result {
                             Ok(change) if request.peek().is_none() => request.set(Some(change)),

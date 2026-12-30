@@ -171,6 +171,23 @@ struct Document {
     definition: Rc<Definition>,
 }
 
+// Expand historical spellings before choosing picker families or comparing
+// two edits. History and the retained release keep their original payload.
+fn edit_values(entry: &Value) -> (Value, Value, Option<String>) {
+    if entry["schema"] == "atoll.game" && entry["schema_version"] == 1 {
+        return (
+            json!(atoll_content::GAME_VERSION),
+            atoll_content::game_payload(1, &entry["payload"]).into_owned(),
+            Some("qualify-game-references".into()),
+        );
+    }
+    (
+        entry["schema_version"].clone(),
+        entry["payload"].clone(),
+        None,
+    )
+}
+
 async fn load(
     cms: Cms,
     schema: String,
@@ -196,7 +213,15 @@ async fn load(
     };
     // History never mounts field controls. Restoring needs only the type
     // identity to return to the editor, not every possible reference target.
-    let mut migration = None;
+    let (version_to_load, payload, mut migration) = if history {
+        (
+            entry["schema_version"].clone(),
+            entry["payload"].clone(),
+            None,
+        )
+    } else {
+        edit_values(&entry)
+    };
     let mut locked = None;
     let schema = if history {
         json!({"id":entry["schema"], "version":entry["schema_version"]})
@@ -204,7 +229,7 @@ async fn load(
         let query = if id.is_empty() {
             json!({"schema":schema,"version":version})
         } else {
-            json!({"schema":entry["schema"], "version":entry["schema_version"]})
+            json!({"schema":entry["schema"], "version":version_to_load})
         };
         let mut selected = cms.read("schema.get", query).await?;
         if !id.is_empty() && !text(&entry["schema"]).starts_with("atoll.") {
@@ -249,7 +274,7 @@ async fn load(
         let id = schema["id"].as_str().unwrap_or_default();
         families.extend(references::families(id).into_iter().map(str::to_owned));
         if id == "atoll.game" {
-            families.extend(references::game_families(&entry["payload"]).map(str::to_owned));
+            families.extend(references::game_families(&payload).map(str::to_owned));
         }
         if id == "atoll.menu" {
             // These links point back to the menu. The figure owns the action.
@@ -308,7 +333,7 @@ async fn load(
     let base = if id.is_empty() {
         fields::seed(&schema, &schema["json_schema"], "")
     } else {
-        entry["payload"].clone()
+        payload
     };
     Ok(Document {
         record: Record {
@@ -459,10 +484,10 @@ async fn compare(cms: Cms, mut record: Record, proposed: Value) -> Result<Compar
             ));
         }
         if let Some(parent) = record.head {
-            base = cms
+            let earlier = cms
                 .read("entry.get", json!({"id":record.id,"revision":parent}))
-                .await?["payload"]
-                .clone();
+                .await?;
+            base = edit_values(&earlier).1;
         }
         new_draft = true;
         record.draft.clear();
@@ -478,7 +503,7 @@ async fn compare(cms: Cms, mut record: Record, proposed: Value) -> Result<Compar
         latest["parent"].as_u64()
     };
     record.key = text(&latest["key"]);
-    record.base = latest["payload"].clone();
+    record.base = edit_values(&latest).1;
     let current = (latest["tombstone"] != true).then(|| record.base.clone());
     Ok(Comparison {
         base,
@@ -853,7 +878,7 @@ fn History(
                                             div { class:"ui-row",
                                                 Button { id:"kr-restore-{number}", label:"Bring this version back", disabled: !enabled,
                                                     on_press: {
-                                                        let payload = entry["payload"].clone();
+                                                        let payload = edit_values(&entry).1;
                                                         move |_| on_restore.call((number,payload.clone()))
                                                     } }
                                             }
@@ -1671,6 +1696,35 @@ mod tests {
         ] {
             assert!(key_error(key).is_some());
         }
+    }
+
+    #[test]
+    fn a_v1_game_opens_in_the_new_form_with_resolvable_dependencies_and_settings() {
+        let mut entry = json!({"schema":"atoll.game","schema_version":1,"payload":{
+            "dependencies":[{"kind":"reward","id":"prize"}],
+            "settings_schema":{"gear":{"kind":"reference","target":"kit"}},
+            "settings":{"gear":"start"}
+        }});
+        let (version, payload, migration) = edit_values(&entry);
+        assert_eq!(version, 2);
+        assert!(migration.is_some());
+        assert_eq!(
+            references::game_families(&payload).collect::<Vec<_>>(),
+            ["atoll.reward", "atoll.kit"]
+        );
+        assert_eq!(
+            references::family("atoll.game", "/dependencies/0/id", &payload).as_deref(),
+            Some("atoll.reward")
+        );
+        assert_eq!(
+            references::family("atoll.game", "/settings/gear", &payload).as_deref(),
+            Some("atoll.kit")
+        );
+        assert_eq!(entry["payload"]["dependencies"][0]["kind"], "reward");
+        entry["schema_version"] = json!(2);
+        let (_, literal, migration) = edit_values(&entry);
+        assert_eq!(literal, entry["payload"]);
+        assert!(migration.is_none());
     }
 
     #[test]

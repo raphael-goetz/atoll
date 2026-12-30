@@ -323,9 +323,6 @@ pub(crate) fn append_proposed(
         head.as_ref().map_or(0, |row| row.value),
     )?;
     crate::parts::ownership::writable(tx, network, &entry.schema, id)?;
-    if head.is_none() {
-        crate::parts::check_active(tx, network, &entry.schema, entry.schema_version)?;
-    }
     let previous = if let Some(head) = &head {
         let previous = lookup(tx, network, id, Some(head.value))?.ok_or_else(missing_revision)?;
         if previous.tombstone {
@@ -336,6 +333,12 @@ pub(crate) fn append_proposed(
         crate::retention::track(tx, network, crate::retention::Item::Content(id))?;
         None
     };
+    if previous
+        .as_ref()
+        .is_none_or(|old| old.schema_version != entry.schema_version)
+    {
+        crate::parts::check_active(tx, network, &entry.schema, entry.schema_version)?;
+    }
     if entry.tombstone {
         check_retirement(tx, network, id, proposed)?;
     }

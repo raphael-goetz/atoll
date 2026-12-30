@@ -8,7 +8,7 @@ use std::{
 
 use atoll_ops::Call;
 use atoll_types::{ApiError, ErrorCode};
-use clap::{ArgGroup, ArgMatches, Command, arg, value_parser};
+use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, arg, value_parser};
 use serde_json::{Value, json};
 
 use crate::{invalid, make_call, remote, with_review};
@@ -32,8 +32,16 @@ pub(super) fn commands() -> impl Iterator<Item = Command> {
         source(Command::new("install").about("Add a part")),
         source(
             Command::new("update")
-                .about("Update an installed part")
-                .arg(id()),
+                .about("Update a part and review its dependent parts together")
+                .arg(id())
+                .arg(arg!(--also <FOLDER> "Include a new folder for a dependent part. Repeat for more parts")
+                    .action(ArgAction::Append).value_parser(value_parser!(PathBuf)).conflicts_with("apply"))
+                .arg(Arg::new("also-git").long("also-git")
+                    .help("Include a dependent part from a public repository and full commit ID")
+                    .value_names(["URL","COMMIT"]).num_args(2)
+                    .action(ArgAction::Append).conflicts_with("apply"))
+                .arg(arg!(--"also-upload" <HANDLE> "Reuse a dependent upload. Repeat in the order shown in together")
+                    .action(ArgAction::Append)),
         ),
         with_review(
             Command::new("disable")
@@ -105,26 +113,54 @@ async fn upload(remote: &remote::Remote, args: &ArgMatches) -> Result<String, Ap
             .get_one::<PathBuf>("folder")
             .ok_or_else(|| invalid("Choose a part folder"))?
             .clone();
-        // A stalled filesystem must not hold up the CLI during runtime
-        // shutdown. The reader has no credentials and cannot send the files.
-        let (sender, read) = tokio::sync::oneshot::channel();
-        std::thread::Builder::new()
-            .spawn(move || {
-                let _ = sender.send(bundle(&path));
-            })
-            .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Cannot start the folder reader"))?;
-        let bytes = tokio::time::timeout(Duration::from_secs(30), read)
-            .await
-            .map_err(|_| {
-                invalid("Reading this folder took more than 30 seconds. Try a local copy")
-            })?
-            .map_err(|_| ApiError::new(ErrorCode::Internal, "The folder reader stopped"))??;
-        remote.upload_part_folder(bytes).await?
+        return upload_folder(remote, path).await;
     };
+    handle(&receipt)
+}
+
+async fn upload_folder(remote: &remote::Remote, path: PathBuf) -> Result<String, ApiError> {
+    // A stalled filesystem must not hold up the CLI during runtime
+    // shutdown. The reader has no credentials and cannot send the files.
+    let (sender, read) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _ = sender.send(bundle(&path));
+        })
+        .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Cannot start the folder reader"))?;
+    let bytes = tokio::time::timeout(Duration::from_secs(30), read)
+        .await
+        .map_err(|_| invalid("Reading this folder took more than 30 seconds. Try a local copy"))?
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "The folder reader stopped"))??;
+    let receipt = remote.upload_part_folder(bytes).await?;
+    handle(&receipt)
+}
+
+fn handle(receipt: &Value) -> Result<String, ApiError> {
     receipt["upload"]
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| ApiError::new(ErrorCode::Internal, "The host returned no upload handle"))
+}
+
+async fn companions(remote: &remote::Remote, args: &ArgMatches) -> Result<Vec<String>, ApiError> {
+    let mut handles = args
+        .get_many::<String>("also-upload")
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect::<Vec<_>>();
+    for path in args.get_many::<PathBuf>("also").into_iter().flatten() {
+        handles.push(upload_folder(remote, path.clone()).await?);
+    }
+    let sources = args
+        .get_many::<String>("also-git")
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    for pair in sources.chunks_exact(2) {
+        handles.push(handle(&remote.fetch_part(pair[0], pair[1]).await?)?);
+    }
+    Ok(handles)
 }
 
 pub(crate) async fn manage(matches: &ArgMatches, parts: &ArgMatches) -> Result<Value, ApiError> {
@@ -161,6 +197,13 @@ pub(crate) async fn manage(matches: &ArgMatches, parts: &ArgMatches) -> Result<V
         }
         _ => {}
     }
+    if action == "update" {
+        let together = companions(&remote, args).await?;
+        if !together.is_empty() {
+            input["together"] = json!(together);
+        }
+    }
+    let together = input.get("together").cloned();
     let handle = input.get("upload").cloned();
     let mut output = remote
         .generated(&name, args, make_call(args, input)?)
@@ -171,6 +214,9 @@ pub(crate) async fn manage(matches: &ArgMatches, parts: &ArgMatches) -> Result<V
         && let Some(fields) = output.as_object_mut()
     {
         fields.insert("upload".into(), handle);
+        if let Some(handles) = together {
+            fields.insert("together".into(), handles);
+        }
     }
     Ok(output)
 }
@@ -203,6 +249,9 @@ pub(crate) fn review(name: &str, changes: &Value) -> Option<Vec<String>> {
     for pin in changes["dependencies"].as_array().into_iter().flatten() {
         lines.push(format!("Needs {}", pin.as_str()?));
     }
+    for member in changes["coordinated"].as_array().into_iter().flatten() {
+        lines.push(member.as_str()?.to_owned());
+    }
     if let Some(data) = changes["data"].as_str() {
         lines.push(data.into());
     }
@@ -234,6 +283,7 @@ mod tests {
     fn interactive_review_names_changes_and_explains_a_blocked_update() {
         let plan = json!({
             "network":"hub","origin":"Verified Git repository https://example.org/parts at abc","dependencies":["demo.base 3.2.1 (pin)"],
+            "coordinated":["Update the lock of demo.consumer 1.0.0 using its installed files."],
             "part":{"id":"demo.rules","version":"2.0.0"},"previous_version":"1.0.0",
             "added":["page demo.guide"],"removed":["type demo.rule"],"changed":[],
             "rights":["content.read"],"denied":["content.read"],
@@ -246,8 +296,68 @@ mod tests {
         assert!(lines.contains("https://example.org/parts at abc"));
         assert!(lines.contains("Needs demo.base 3.2.1 (pin)"));
         assert!(lines.contains("Move hub:entry first"));
+        assert!(lines.contains("Update the lock of demo.consumer 1.0.0"));
         assert!(!lines.contains("internal"));
         assert!(review("part.fetch", &plan).is_none());
+    }
+
+    #[test]
+    fn updates_can_stage_many_sources_and_only_reuse_handles_on_apply() {
+        let parse = |args: &[&str]| {
+            Command::new("part")
+                .subcommands(commands())
+                .try_get_matches_from(
+                    ["part", "update", "demo.base"]
+                        .into_iter()
+                        .chain(args.iter().copied()),
+                )
+        };
+        let staged = parse(&[
+            "root",
+            "--also",
+            "client",
+            "--also",
+            "child",
+            "--also-git",
+            "https://example.org/repo",
+            &"a".repeat(40),
+            "--plan",
+        ])
+        .unwrap();
+        let args = staged.subcommand_matches("update").unwrap();
+        assert_eq!(args.get_many::<PathBuf>("also").unwrap().len(), 2);
+        assert!(parse(&["--upload", "root", "--also", "client", "--apply", "plan"]).is_err());
+        assert!(
+            parse(&[
+                "--upload",
+                "root",
+                "--also-git",
+                "https://example.org/repo",
+                &"a".repeat(40),
+                "--apply",
+                "plan"
+            ])
+            .is_err()
+        );
+        let approved = parse(&[
+            "--upload",
+            "root",
+            "--also-upload",
+            "first",
+            "--also-upload",
+            "second",
+            "--apply",
+            "plan",
+        ])
+        .unwrap();
+        let args = approved.subcommand_matches("update").unwrap();
+        assert_eq!(
+            args.get_many::<String>("also-upload")
+                .unwrap()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
     }
 
     #[test]

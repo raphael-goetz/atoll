@@ -263,6 +263,8 @@ impl Verified {
 /// A changeset that asks for review, with everything it would release.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct ProposedRelease<'a> {
+    /// Replacement authorized by this import, if it changes a part's files.
+    pub part_files: Option<&'a parts::FileChange>,
     /// Complete resolved graph, including pending edits of the draft.
     pub content: &'a BTreeMap<ContentId, RevisionMetadata>,
     /// Release that this one would follow in its environment.

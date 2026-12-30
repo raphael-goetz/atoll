@@ -82464,6 +82464,14 @@
             "description": "Installed part ID. The new folder must have the same ID.",
             "type": "string"
           },
+          "together": {
+            "default": [],
+            "description": "Optional uploads for installed consumers that need new folders in this switch.",
+            "items": {
+              "$ref": "#/components/schemas/part.update.Input/$defs/FileUploadId"
+            },
+            "type": "array"
+          },
           "upload": {
             "$ref": "#/components/schemas/part.update.Input/$defs/FileUploadId",
             "description": "Completed part folder upload or handle from part.fetch."
