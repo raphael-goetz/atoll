@@ -16,6 +16,57 @@ use crate::{
 
 pub use atoll_types::Scope;
 
+/// Rights to contact private hosts are installation-owner duties.
+pub fn private_target(grant: &str) -> bool {
+    matches!(grant, "webhooks.private" | "assistant.private")
+}
+
+/// Upper bound for an API or agent credential, before the audience, scope,
+/// issuer and policy checks. A credential cannot authorize another person.
+pub fn credential_delegable(grant: &str) -> bool {
+    !(grant.starts_with("auth.")
+        || grant.starts_with("audit.")
+        || grant.starts_with("privacy.")
+        || grant.starts_with("players.")
+        || private_target(grant)
+        || matches!(
+            grant,
+            // Directory access follows the live network.read ceiling of a
+            // personal API token. It cannot be delegated on its own.
+            crate::build::MAPS_AUDIT
+                | "cms.audit"
+                | "ops.production"
+                | "plans.approve"
+                | "discord.manage"
+                | "network.discover"
+        ))
+}
+
+/// Upper bound on the rights a staff member may give a part. Staff can
+/// authorize verified game results but cannot delegate a node identity.
+pub fn delegable(grant: &str) -> bool {
+    grant == "players.read"
+        || (credential_delegable(grant)
+            && !matches!(
+                grant,
+                crate::control::NODE_ASSIGNMENTS | crate::control::NODE_REPORT
+            ))
+}
+
+/// Authority of the staff member who confirmed a part's installation.
+/// The requester's token and the confirmation session grant no lasting access.
+pub trait PartAuthority: Send + Sync + 'static {
+    /// Resolve the installer's current ceiling in the transaction that will
+    /// apply the part's effects. Take the reviewer from the verified approval
+    /// or the installation record, never from a caller's input.
+    fn grants(
+        &self,
+        tx: &WriteTx,
+        reviewer: &str,
+        network: NetworkId,
+    ) -> Result<BTreeSet<String>, ApiError>;
+}
+
 /// Named, immutable set of exact capabilities.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

@@ -479,6 +479,29 @@ impl Authority for Proof {
     }
 }
 
+impl atoll_ops::auth::PartAuthority for Authenticator {
+    fn grants(
+        &self,
+        tx: &WriteTx,
+        reviewer: &str,
+        network: NetworkId,
+    ) -> Result<BTreeSet<String>, ApiError> {
+        let id = reviewer.parse().map_err(|_| forbidden())?;
+        let row = tx.get(ACCOUNTS, &id)?.ok_or_else(forbidden)?;
+        if row.value.state != AccountState::Active || row.value.password_expires_at.is_some() {
+            return Err(forbidden());
+        }
+        let mut grants = staff_grants(tx, &row.value, Some(&Scope::Network(network)))?;
+        if !grants.contains("parts.manage") {
+            return Err(forbidden());
+        }
+        // A staff member can authorize verified game results for a service.
+        // This does not let a token or an agent read the player directory.
+        grants.retain(|grant| atoll_ops::auth::delegable(grant));
+        Ok(grants)
+    }
+}
+
 impl atoll_ops::ReviewerAuthority for Authenticator {
     fn verify(
         &self,
@@ -1288,6 +1311,94 @@ impl Change<RevokeToken> for Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn part_grants_follow_the_reviewers_live_network_roles() -> atoll_store::Result<()> {
+        use crate::{Assignment, Role};
+        use atoll_ops::auth::PartAuthority;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let auth = Authenticator::new(store.clone());
+        let network = NetworkId::generate();
+        let id = AccountId::generate();
+        let reviewer = id.to_string();
+        let mut person = Account {
+            id,
+            handle: "installer".into(),
+            display_name: "Installer".into(),
+            state: AccountState::Active,
+            created_at: Timestamp::now(),
+            last_login: None,
+            assignments: vec![Assignment {
+                role: "admin".into(),
+                scope: Some(Scope::Network(network)),
+            }],
+            password_expires_at: None,
+            password_made_by: None,
+        };
+        // The worker needs no live staff session and reads from its own writer.
+        let context = auth.context(Principal::new("worker", ["system.read"]));
+        let authority = context.service::<Arc<dyn PartAuthority>>()?;
+        store.write(|tx| {
+            tx.put(ACCOUNTS, &id, &person, Some(0))?;
+            let grants = authority.grants(tx, &reviewer, network)?;
+            for grant in [
+                "parts.read",
+                "parts.manage",
+                "interactions.read",
+                "messages.send",
+                "events.publish",
+                "rewards.settle",
+            ] {
+                assert!(grants.contains(grant), "{grant}");
+            }
+            assert!(!grants.contains("players.read"));
+            person.assignments.push(Assignment {
+                role: "supporter".into(),
+                scope: Some(Scope::Network(network)),
+            });
+            tx.put(ACCOUNTS, &id, &person, None)?;
+            assert!(
+                authority
+                    .grants(tx, &reviewer, network)?
+                    .contains("players.read")
+            );
+            assert!(!agent::delegable("players.read"));
+            assert!(!grants.contains("plans.approve"));
+            assert!(!grants.contains("auth.logout"));
+            assert!(authority.grants(tx, "", network).is_err());
+            assert!(
+                authority
+                    .grants(tx, &reviewer, NetworkId::generate())
+                    .is_err()
+            );
+
+            let restricted = Role {
+                name: "installer".into(),
+                capabilities: BTreeSet::from(["parts.manage".into()]),
+            };
+            roles::insert(tx, &restricted)?;
+            person.assignments[0].role = restricted.name;
+            tx.put(ACCOUNTS, &id, &person, None)?;
+            assert!(
+                !authority
+                    .grants(tx, &reviewer, network)?
+                    .contains("rewards.settle")
+            );
+            person.state = AccountState::Disabled;
+            tx.put(ACCOUNTS, &id, &person, None)?;
+            assert!(authority.grants(tx, &reviewer, network).is_err());
+            person.state = AccountState::Active;
+            person.assignments.clear();
+            tx.put(ACCOUNTS, &id, &person, None)?;
+            assert!(authority.grants(tx, &reviewer, network).is_err());
+            tx.delete(ACCOUNTS, &id, None)?;
+            assert!(authority.grants(tx, &reviewer, network).is_err());
+            Ok(())
+        })
+    }
 
     #[test]
     fn bundled_node_cannot_cross_networks_or_use_staff_operations() {
