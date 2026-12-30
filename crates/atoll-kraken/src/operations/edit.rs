@@ -55,6 +55,10 @@ pub(crate) fn materialize(
         };
         storage::append_proposed(tx, n, row, change, &rows)?;
     }
+    #[cfg(unix)]
+    if !rows.is_empty() {
+        crate::part_texts::published(tx, n, item, &rows)?;
+    }
     Ok(())
 }
 
