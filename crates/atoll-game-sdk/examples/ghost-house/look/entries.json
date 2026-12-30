@@ -6,13 +6,13 @@
     "payload": {
       "display_name": [
         {
-          "text": "The mourner"
+          "text": "Ghost"
         }
       ],
       "material": "minecraft:paper",
       "model": {
         "path": "ghost_house:models/ghost.json",
-        "hash": "d57f602f9f54cd84e985f79a84b45527f04c15146d1abceac5b1d039e575b525"
+        "hash": "e743399ef3cb847fee3300ecdef404462d45638d2964ba2dab1de6c4625a2e77"
       },
       "components": {
         "max_stack_size": 1,
@@ -21,8 +21,8 @@
         }
       },
       "fallback": {
-        "material": "minecraft:paper",
-        "label": "The mourner"
+        "material": "minecraft:skeleton_skull",
+        "label": "Ghost"
       }
     }
   },
@@ -39,158 +39,35 @@
       "material": "minecraft:paper",
       "model": {
         "path": "ghost_house:models/eyes.json",
-        "hash": "b466003b1b32382333e227e8f2a389971085ffdfbe5c6cb1c6e6e89ac1535412"
+        "hash": "61a6237c35914f38d3243c46178aee73cc1da49b3f1228c11a6247bea4c8634c"
       },
       "components": {
         "max_stack_size": 1
       },
-      "fallback": {
-        "material": "minecraft:paper",
-        "label": "Watching eyes"
-      }
+      "fallback": null
     }
   },
   {
-    "key": "ghost_house:key_red",
+    "key": "ghost_house:key",
     "schema": "atoll.item",
     "version": 1,
     "payload": {
       "display_name": [
         {
-          "text": "Red key · Square"
+          "text": "Brass key"
         }
       ],
-      "material": "minecraft:paper",
+      "material": "minecraft:tripwire_hook",
       "model": {
-        "path": "ghost_house:models/key_red.json",
-        "hash": "48f6e6cd638e8de6d4409ad79960b7d02f73a19e746d53a2ca4983f8d05e8086"
+        "path": "ghost_house:models/key.json",
+        "hash": "8666656b4805d075aa2a828f239faab6278b335f51498d2b1b723c5bc8bfd973"
       },
       "components": {
-        "max_stack_size": 1
+        "max_stack_size": 64
       },
       "fallback": {
-        "material": "minecraft:paper",
-        "label": "Red key · Square"
-      }
-    }
-  },
-  {
-    "key": "ghost_house:key_blue",
-    "schema": "atoll.item",
-    "version": 1,
-    "payload": {
-      "display_name": [
-        {
-          "text": "Blue key · Diamond"
-        }
-      ],
-      "material": "minecraft:paper",
-      "model": {
-        "path": "ghost_house:models/key_blue.json",
-        "hash": "fc5fdec2ddcf4e1331b22229c32370d7e181e19e460cfcd3d9b655e025599aaa"
-      },
-      "components": {
-        "max_stack_size": 1
-      },
-      "fallback": {
-        "material": "minecraft:paper",
-        "label": "Blue key · Diamond"
-      }
-    }
-  },
-  {
-    "key": "ghost_house:key_yellow",
-    "schema": "atoll.item",
-    "version": 1,
-    "payload": {
-      "display_name": [
-        {
-          "text": "Yellow key · Sun"
-        }
-      ],
-      "material": "minecraft:paper",
-      "model": {
-        "path": "ghost_house:models/key_yellow.json",
-        "hash": "5d7be323aa46b99a2f1506c28e8f9521851ae13bf698256df13702338da2b913"
-      },
-      "components": {
-        "max_stack_size": 1
-      },
-      "fallback": {
-        "material": "minecraft:paper",
-        "label": "Yellow key · Sun"
-      }
-    }
-  },
-  {
-    "key": "ghost_house:key_green",
-    "schema": "atoll.item",
-    "version": 1,
-    "payload": {
-      "display_name": [
-        {
-          "text": "Green key · Cross"
-        }
-      ],
-      "material": "minecraft:paper",
-      "model": {
-        "path": "ghost_house:models/key_green.json",
-        "hash": "fffd02fbe3ecb21b6d47ad5baa00ac052fd889ec59b6037c28f8e924f7978d41"
-      },
-      "components": {
-        "max_stack_size": 1
-      },
-      "fallback": {
-        "material": "minecraft:paper",
-        "label": "Green key · Cross"
-      }
-    }
-  },
-  {
-    "key": "ghost_house:poker",
-    "schema": "atoll.item",
-    "version": 1,
-    "payload": {
-      "display_name": [
-        {
-          "text": "Fire poker"
-        }
-      ],
-      "material": "minecraft:iron_sword",
-      "model": {
-        "path": "ghost_house:models/poker.json",
-        "hash": "933b30470696bd61c8f59bf2c05be0977f933b875366c8e93f218487d0eb4e88"
-      },
-      "components": {
-        "max_stack_size": 1
-      },
-      "fallback": {
-        "material": "minecraft:iron_sword",
-        "label": "Fire poker"
-      }
-    }
-  },
-  {
-    "key": "ghost_house:axe",
-    "schema": "atoll.item",
-    "version": 1,
-    "payload": {
-      "display_name": [
-        {
-          "text": "Wood axe"
-        }
-      ],
-      "material": "minecraft:iron_axe",
-      "model": {
-        "path": "ghost_house:models/axe.json",
-        "hash": "9e473bbcd8ec436560e75c663012a2faa3a70035d9aad77ee5dfeae5c92ade33"
-      },
-      "components": {
-        "max_stack_size": 1
-      },
-      "fallback": {
-        "material": "minecraft:iron_axe",
-        "label": "Wood axe"
+        "material": "minecraft:tripwire_hook",
+        "label": "Brass key"
       }
     }
   },
@@ -207,7 +84,7 @@
       "material": "minecraft:iron_hoe",
       "model": {
         "path": "ghost_house:models/sickle.json",
-        "hash": "7e198005c19d5c48c48e3577e9f8770011a70c41ef040606284aacd112d21046"
+        "hash": "780944dbedb906b30e1b3d21da08c8f3fb9b795dec58f667079b52bb3525f020"
       },
       "components": {
         "max_stack_size": 1
@@ -219,46 +96,43 @@
     }
   },
   {
-    "key": "ghost_house:runner",
+    "key": "ghost_house:candlestick",
     "schema": "atoll.item",
     "version": 1,
     "payload": {
       "display_name": [
         {
-          "text": "Runner · Dash"
+          "text": "Candlestick"
         }
       ],
-      "material": "minecraft:paper",
+      "material": "minecraft:iron_sword",
       "model": {
-        "path": "ghost_house:models/runner.json",
-        "hash": "21c8ef660ebefa23c4cb5af85f1ed76b8b6f150319cc40b83b8ebaca96e48a32"
+        "path": "ghost_house:models/candlestick.json",
+        "hash": "a99e3fbf22745869bf708e9ac52dabc5fc7a5bd4c04df4a8c07deb99b1c975dd"
       },
       "components": {
-        "max_stack_size": 1,
-        "use_cooldown": {
-          "seconds": 0.05
-        }
+        "max_stack_size": 1
       },
       "fallback": {
-        "material": "minecraft:paper",
-        "label": "Runner · Dash"
+        "material": "minecraft:iron_sword",
+        "label": "Candlestick"
       }
     }
   },
   {
-    "key": "ghost_house:shade",
+    "key": "ghost_house:sprint",
     "schema": "atoll.item",
     "version": 1,
     "payload": {
       "display_name": [
         {
-          "text": "Shade · Vanish"
+          "text": "Agility · Sprint"
         }
       ],
       "material": "minecraft:paper",
       "model": {
-        "path": "ghost_house:models/shade.json",
-        "hash": "3fac27a9cda3b4fde0efd2bf66e9093b44cc2aa63eff89b21080c7b579faa4f7"
+        "path": "ghost_house:models/sprint.json",
+        "hash": "dbf00755f95cad61f3f5348f165819022043ce1d156fca1e94e55dbf3462c20a"
       },
       "components": {
         "max_stack_size": 1,
@@ -267,25 +141,25 @@
         }
       },
       "fallback": {
-        "material": "minecraft:paper",
-        "label": "Shade · Vanish"
+        "material": "minecraft:feather",
+        "label": "Agility · Sprint"
       }
     }
   },
   {
-    "key": "ghost_house:medium",
+    "key": "ghost_house:leap",
     "schema": "atoll.item",
     "version": 1,
     "payload": {
       "display_name": [
         {
-          "text": "Medium · Sense"
+          "text": "Agility · Leap"
         }
       ],
       "material": "minecraft:paper",
       "model": {
-        "path": "ghost_house:models/medium.json",
-        "hash": "a823e2d56ec13d42a75bb22dcb07605f3d41c0ae9ff7ab008df79fd3e3011908"
+        "path": "ghost_house:models/leap.json",
+        "hash": "36e6185e77d05a6f9acd0b235bca910be0c1ffbd96c45d8ff5490bb52738c2ca"
       },
       "components": {
         "max_stack_size": 1,
@@ -294,25 +168,25 @@
         }
       },
       "fallback": {
-        "material": "minecraft:paper",
-        "label": "Medium · Sense"
+        "material": "minecraft:rabbit_foot",
+        "label": "Agility · Leap"
       }
     }
   },
   {
-    "key": "ghost_house:locksmith",
+    "key": "ghost_house:vanish",
     "schema": "atoll.item",
     "version": 1,
     "payload": {
       "display_name": [
         {
-          "text": "Locksmith · Trail"
+          "text": "Escape · Vanish"
         }
       ],
       "material": "minecraft:paper",
       "model": {
-        "path": "ghost_house:models/locksmith.json",
-        "hash": "21a24d235f39d3844c81cd5603ae4b7ba9332153ebc0b5d2d126cec44e103164"
+        "path": "ghost_house:models/vanish.json",
+        "hash": "0b865997b70dc9e2fd05c3e95423783dbe5ccf66e69146896095b59a014fa9ec"
       },
       "components": {
         "max_stack_size": 1,
@@ -321,25 +195,25 @@
         }
       },
       "fallback": {
-        "material": "minecraft:paper",
-        "label": "Locksmith · Trail"
+        "material": "minecraft:gray_dye",
+        "label": "Escape · Vanish"
       }
     }
   },
   {
-    "key": "ghost_house:medic",
+    "key": "ghost_house:smoke",
     "schema": "atoll.item",
     "version": 1,
     "payload": {
       "display_name": [
         {
-          "text": "Medic · Mend"
+          "text": "Escape · Smoke"
         }
       ],
       "material": "minecraft:paper",
       "model": {
-        "path": "ghost_house:models/medic.json",
-        "hash": "518f6ba3d356814e5db93d621c5a5f03b4c92762ef0df34bf01e29bd0d4349ac"
+        "path": "ghost_house:models/smoke.json",
+        "hash": "89de57b0afbb1c377a5631adaa7516110833be9a0a482748716b93fc6b62da57"
       },
       "components": {
         "max_stack_size": 1,
@@ -348,25 +222,25 @@
         }
       },
       "fallback": {
-        "material": "minecraft:paper",
-        "label": "Medic · Mend"
+        "material": "minecraft:gunpowder",
+        "label": "Escape · Smoke"
       }
     }
   },
   {
-    "key": "ghost_house:trapper",
+    "key": "ghost_house:dash",
     "schema": "atoll.item",
     "version": 1,
     "payload": {
       "display_name": [
         {
-          "text": "Trapper · Snare"
+          "text": "Agility · Dash"
         }
       ],
       "material": "minecraft:paper",
       "model": {
-        "path": "ghost_house:models/trapper.json",
-        "hash": "3974cab5662cb820329811f6bc50e05b8039b13d41675521112a8b052fa776e9"
+        "path": "ghost_house:models/dash.json",
+        "hash": "eb2f472b159b6acc4cb0050fdf9582e1d960e4d674c63cbc7ebfbb13a5149819"
       },
       "components": {
         "max_stack_size": 1,
@@ -375,8 +249,62 @@
         }
       },
       "fallback": {
-        "material": "minecraft:paper",
-        "label": "Trapper · Snare"
+        "material": "minecraft:prismarine_crystals",
+        "label": "Agility · Dash"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:rush",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Agility · Rush"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/rush.json",
+        "hash": "c3f5e3456770e21a1f2a8364cdf66ac1e7545191d544df688ea585def782d6e6"
+      },
+      "components": {
+        "max_stack_size": 1,
+        "use_cooldown": {
+          "seconds": 0.05
+        }
+      },
+      "fallback": {
+        "material": "minecraft:heart_of_the_sea",
+        "label": "Agility · Rush"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:mist",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Escape · Mist"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/mist.json",
+        "hash": "749cc390f21d209bc972cbaa1af8953562c0e82260ca083b9a1d6049b37a578a"
+      },
+      "components": {
+        "max_stack_size": 1,
+        "use_cooldown": {
+          "seconds": 0.05
+        }
+      },
+      "fallback": {
+        "material": "minecraft:phantom_membrane",
+        "label": "Escape · Mist"
       }
     }
   },
@@ -387,7 +315,7 @@
     "payload": {
       "display_name": [
         {
-          "text": "Shriek"
+          "text": "Escape · Shriek"
         }
       ],
       "material": "minecraft:paper",
@@ -402,137 +330,8 @@
         }
       },
       "fallback": {
-        "material": "minecraft:paper",
-        "label": "Shriek"
-      }
-    }
-  },
-  {
-    "key": "ghost_house:soul_sight",
-    "schema": "atoll.item",
-    "version": 1,
-    "payload": {
-      "display_name": [
-        {
-          "text": "Soul sight"
-        }
-      ],
-      "material": "minecraft:paper",
-      "model": {
-        "path": "ghost_house:models/soul_sight.json",
-        "hash": "e1ba606f3164ab016997dc1b7e36de14ae1797f1fb9c730e4049e4af9959b56a"
-      },
-      "components": {
-        "max_stack_size": 1,
-        "use_cooldown": {
-          "seconds": 0.05
-        }
-      },
-      "fallback": {
-        "material": "minecraft:paper",
-        "label": "Soul sight"
-      }
-    }
-  },
-  {
-    "key": "ghost_house:frenzy",
-    "schema": "atoll.item",
-    "version": 1,
-    "payload": {
-      "display_name": [
-        {
-          "text": "Frenzy"
-        }
-      ],
-      "material": "minecraft:paper",
-      "model": {
-        "path": "ghost_house:models/frenzy.json",
-        "hash": "015ce616f9d564c1d9a5532df1b04f8b9f640fd930fd4a058f8b3d8a9b5e0f33"
-      },
-      "components": {
-        "max_stack_size": 1,
-        "use_cooldown": {
-          "seconds": 0.05
-        }
-      },
-      "fallback": {
-        "material": "minecraft:paper",
-        "label": "Frenzy"
-      }
-    }
-  },
-  {
-    "key": "ghost_house:phantom_step",
-    "schema": "atoll.item",
-    "version": 1,
-    "payload": {
-      "display_name": [
-        {
-          "text": "Phantom step"
-        }
-      ],
-      "material": "minecraft:paper",
-      "model": {
-        "path": "ghost_house:models/phantom_step.json",
-        "hash": "f4be9cfedf52dd37ccea3679b9c2106af67f9c55b586fa05437962671cde3f0f"
-      },
-      "components": {
-        "max_stack_size": 1,
-        "use_cooldown": {
-          "seconds": 0.05
-        }
-      },
-      "fallback": {
-        "material": "minecraft:paper",
-        "label": "Phantom step"
-      }
-    }
-  },
-  {
-    "key": "ghost_house:haunt",
-    "schema": "atoll.item",
-    "version": 1,
-    "payload": {
-      "display_name": [
-        {
-          "text": "Haunt"
-        }
-      ],
-      "material": "minecraft:paper",
-      "model": {
-        "path": "ghost_house:models/ghost.json",
-        "hash": "d57f602f9f54cd84e985f79a84b45527f04c15146d1abceac5b1d039e575b525"
-      },
-      "components": {
-        "max_stack_size": 1
-      },
-      "fallback": {
-        "material": "minecraft:paper",
-        "label": "Haunt"
-      }
-    }
-  },
-  {
-    "key": "ghost_house:be_haunted",
-    "schema": "atoll.item",
-    "version": 1,
-    "payload": {
-      "display_name": [
-        {
-          "text": "Be haunted"
-        }
-      ],
-      "material": "minecraft:paper",
-      "model": {
-        "path": "ghost_house:models/key_yellow.json",
-        "hash": "5d7be323aa46b99a2f1506c28e8f9521851ae13bf698256df13702338da2b913"
-      },
-      "components": {
-        "max_stack_size": 1
-      },
-      "fallback": {
-        "material": "minecraft:paper",
-        "label": "Be haunted"
+        "material": "minecraft:echo_shard",
+        "label": "Escape · Shriek"
       }
     }
   },
@@ -788,7 +587,7 @@
           "kind": "bitmap",
           "source": {
             "path": "ghost_house:textures/font/face.png",
-            "hash": "7958f61e035658de05eb8608d5117a27bdf0391dde11df8ee126fdf78932233d"
+            "hash": "6388a6a5e00c1d062348906a97a07e5eb5e98262b19917a185ff8f414012b4ba"
           },
           "height": 100,
           "ascent": 47

@@ -6,9 +6,7 @@ pub(super) const fn rgb(c: u32) -> Ink {
     [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]
 }
 
-pub(super) const SOOT: Ink = rgb(0x100f19);
 pub(super) const BONE: Ink = rgb(0xede6cb);
-pub(super) const RUST: Ink = rgb(0x963c37);
 pub(super) const PATINA: Ink = rgb(0x50ac98);
 pub(super) const CANDLE: Ink = rgb(0xffc15e);
 
@@ -19,10 +17,29 @@ pub(super) fn mix(a: Ink, b: Ink, weight: f64) -> Ink {
     })
 }
 
-pub(super) fn grain(x: i32, y: i32) -> f64 {
-    let n = (x as u32).wrapping_mul(0x9e3779b9) ^ (y as u32).wrapping_mul(0x85ebca6b);
-    let n = (n ^ (n >> 16)).wrapping_mul(0x7feb352d);
-    f64::from((n ^ (n >> 15)) & 255) / 255. - 0.5
+// One character per texel. Dots are cuts through the material. The other
+// characters are hexadecimal palette indices, darkest to lightest per ramp.
+pub(super) type Rows = [&'static [u8; 16]; 16];
+
+pub(super) struct Tile {
+    pub(super) name: &'static str,
+    pub(super) palette: &'static [u32],
+    pub(super) rows: Rows,
+}
+
+impl Tile {
+    pub(super) fn pixel(&self, x: i32, y: i32) -> Ink {
+        let index = match self.rows[y as usize][x as usize] {
+            b'.' => return [0; 4],
+            c @ b'0'..=b'9' => c - b'0',
+            c => c - b'A' + 10,
+        };
+        rgb(self.palette[usize::from(index)])
+    }
+
+    pub(super) fn image(&self) -> Image {
+        Image::draw(16, 16, |x, y| self.pixel(x, y))
+    }
 }
 
 pub(super) struct Image {
