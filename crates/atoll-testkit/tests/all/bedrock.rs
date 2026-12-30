@@ -99,6 +99,12 @@ async fn join_chat_walk(server: &RunningEngine, address: SocketAddr) -> Result<(
     walk(&mut bed, server).await.context("Bedrock walk")?;
     let leaving = bed.uuid();
     bed.disconnect().await?;
+    wait_for_departure(server, leaving).await?;
+    java.disconnect().await?;
+    Ok(())
+}
+
+async fn wait_for_departure(server: &RunningEngine, leaving: uuid::Uuid) -> Result<()> {
     timeout(WAIT, async {
         while server.online_players().iter().any(|p| p.uuid == leaving) {
             server.commands().try_enqueue(|_| ())?.wait().await?;
@@ -106,9 +112,7 @@ async fn join_chat_walk(server: &RunningEngine, address: SocketAddr) -> Result<(
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .context("Bedrock disconnect did not release the player")??;
-    java.disconnect().await?;
-    Ok(())
+    .context("Bedrock disconnect did not release the player")?
 }
 
 async fn both_read(java: &mut Bot, bed: &mut bedrock::Bot, body: &str) -> Result<()> {
@@ -169,4 +173,21 @@ async fn bedrock_fixture_requires_an_offline_loopback_world() {
             Err(atoll_pumpkin::EngineError::InvalidConfig(_))
         ));
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_decode_failure_only_closes_the_affected_player() -> Result<()> {
+    scenario(async |server, address| {
+        let mut other =
+            bedrock::Bot::connect(address, bedrock::BotOptions::named("Walker")).await?;
+        let malformed =
+            bedrock::Bot::connect(address, bedrock::BotOptions::named("Swimmer")).await?;
+        // The hotbar packet requires a slot, a window and a selection flag.
+        malformed.send_raw(48, &[]).await?;
+        wait_for_departure(server, malformed.uuid()).await?;
+        walk(&mut other, server).await?;
+        other.disconnect().await?;
+        Ok(())
+    })
+    .await
 }

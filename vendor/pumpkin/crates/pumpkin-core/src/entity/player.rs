@@ -3929,10 +3929,11 @@ impl Player {
                         false
                     };
                     if !cancelled
-                        && let Err(err) =
-                            client.handle_play_packet(&player_arc, &server_arc, &packet)
+                        && client.handle_play_packet(&player_arc, &server_arc, &packet).is_err()
                     {
-                        tracing::error!("Failed to handle Bedrock play packet: {err}");
+                        tracing::debug!(packet_id = packet.id, "Invalid Bedrock play packet");
+                        client.try_kick(DisconnectReason::BadPacket, "Invalid game packet".into());
+                        break;
                     }
                 }
 
