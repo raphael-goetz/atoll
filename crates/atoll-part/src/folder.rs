@@ -219,8 +219,14 @@ fn inspect(
     let Some(part) = manifest else {
         return Err(errors.finish());
     };
-    let documents =
-        validate::documents(&part, &files, dependencies, verified.is_none(), &mut errors);
+    let documents = validate::documents(
+        &part,
+        &files,
+        &rejected,
+        dependencies,
+        verified.is_none(),
+        &mut errors,
+    );
     let mut lock = Lock {
         format: FORMAT,
         id: part.id.clone(),

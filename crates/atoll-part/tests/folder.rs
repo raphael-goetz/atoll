@@ -139,3 +139,18 @@ fn a_lock_survives_transfer_and_mode_changes_but_not_line_ending_changes() {
             .any(|line| line == "examples/parts/**/*.wasm binary")
     );
 }
+
+#[test]
+fn a_rejected_contribution_is_not_reported_as_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(
+        root.join("part.toml"),
+        format!("{HEADER}[[provide]]\nkind='type'\nid='demo.entry'\nfile='entry.json'"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("part.toml", root.join("entry.json")).unwrap();
+    let errors = check(&root).unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].message.contains("link"));
+}

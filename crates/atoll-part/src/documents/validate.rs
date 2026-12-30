@@ -70,6 +70,7 @@ fn issue<'a>(
 pub(crate) fn documents(
     part: &Manifest,
     files: &Files,
+    rejected: &std::collections::BTreeSet<String>,
     dependencies: &[&crate::Draft],
     draft: bool,
     errors: &mut crate::Problems,
@@ -120,7 +121,9 @@ pub(crate) fn documents(
         .collect();
     for (line, item) in &part.provide {
         let Some(data) = files.get(&item.file) else {
-            if draft && matches!(item.kind, Kind::Service { .. } | Kind::Game { .. }) {
+            if rejected.contains(&item.file)
+                || (draft && matches!(item.kind, Kind::Service { .. } | Kind::Game { .. }))
+            {
                 continue;
             }
             errors.push(Problem::manifest(
