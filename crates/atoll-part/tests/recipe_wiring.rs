@@ -104,10 +104,13 @@ fn constants_supply_only_named_inputs_and_cannot_create_host_handles() {
         ("atoll.number", json!(2.5), json!("2")),
         ("atoll.text", json!("open"), json!([])),
         ("atoll.time", json!(5000), json!(-1)),
+        ("atoll.list", json!([1, 2]), json!(false)),
+        ("atoll.entry", json!("chair"), json!("")),
     ] {
         assert!(valid(ty, value));
         assert!(!valid(ty, invalid));
     }
+    assert!(!valid("atoll.player", json!("player")));
     for ty in ["atoll.delivery", "atoll.proposal"] {
         assert!(!valid(ty, json!({"source":"trusted"})));
     }

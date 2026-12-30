@@ -282,7 +282,9 @@ fn constant(ty: &str, value: &Value) -> bool {
         "atoll.number" => value.is_number(),
         "atoll.text" => value.is_string(),
         "atoll.time" => value.is_u64(),
-        "atoll.delivery" | "atoll.proposal" => false,
+        "atoll.list" => value.is_array(),
+        "atoll.entry" => value.as_str().is_some_and(|id| !id.is_empty()),
+        "atoll.delivery" | "atoll.proposal" | "atoll.player" => false,
         _ => true,
     }
 }
