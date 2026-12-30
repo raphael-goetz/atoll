@@ -50,6 +50,14 @@ They cannot confirm how a device draws a frame or plays audio.
   places a light in two orientations and mines it each time. Both players
   see the same cell change and return to air. A late arrival sees the
   first orientation in the chunk.
+- **Read the sidebar, bars and titles** —
+  [`live_lines_keep_their_ids_and_each_players_language`](../../crates/atoll-testkit/tests/all/bedrock/screens.rs)
+  checks the sidebar, action bar, boss bar, title and subtitle, including
+  translated text and cleanup.
+  [`a_round_updates_one_progress_bar_for_both_players`](../../crates/atoll-testkit/tests/all/bedrock/screens/game.rs)
+  follows a match bar through a progress change and removal.
+  [`chat_shifted_title_and_menu_use_their_own_published_pictures`](../../crates/atoll-testkit/tests/all/bedrock/screens/pictures.rs)
+  checks each edition's title glyph against its published pack.
 
 ## Connection plan
 
