@@ -152,9 +152,11 @@ fn Branches(
                     if ordered.is_empty() {
                         p { class:"games-note", "No maps here yet. Add one under Maps or use the template map." }
                     }
-                    if let Some(saved) = pinned && source.as_ref().is_some_and(|s| s.newer) {
+                    if let Some(saved) = pinned
+                        && let Some((name,head)) = list.iter().find(|row| saved.same_branch(&row.1))
+                        && saved != head {
                         div { class:"ui-row",
-                            p { "There’s a newer version of this map." }
+                            p { "There’s a newer version of {name}. The game keeps its saved version until you choose another." }
                             if selected != Selection::Saved(saved.clone()) {
                                 Button { label:"Keep the saved version", variant:ButtonVariant::Link,
                                     on_press:{ let saved=saved.clone(); move |_| on_change.call((Selection::Saved(saved.clone()),String::new(),None)) } }
