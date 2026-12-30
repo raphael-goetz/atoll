@@ -221,6 +221,19 @@ pub fn lobby_time(fields: &GameFields) -> crate::Result<Option<u32>> {
     }
 }
 
+/// Optional view radius of a reviewed lobby, in chunks. Limit the cost of
+/// sending distant scenery without changing the simulation radius.
+pub fn lobby_view_distance(fields: &GameFields) -> crate::Result<Option<u8>> {
+    match fields.get("lobby_view_distance") {
+        None => Ok(None),
+        Some(GameField::Integer(distance @ 2..=8)) => Ok(Some(*distance as u8)),
+        Some(_) => Err(crate::invalid(
+            "/fields/lobby_view_distance",
+            "lobby_view_distance must be an integer from 2 to 8",
+        )),
+    }
+}
+
 /// A typed game parameter. Each reference resolves in its own ID namespace.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(

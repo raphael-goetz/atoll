@@ -15,66 +15,49 @@ use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
 
+use icons::POWERS;
+
 const LOOK: &str = "crates/atoll-game-sdk/examples/ghost-house/look";
 type Files = BTreeMap<String, Vec<u8>>;
 
-// Keep the order of the game's colour, weapon, kind and ghost ability tables.
-const KEYS: &[(&str, &str)] = &[
-    ("key_red", "Red key · Square"),
-    ("key_blue", "Blue key · Diamond"),
-    ("key_yellow", "Yellow key · Sun"),
-    ("key_green", "Green key · Cross"),
-];
-const TOOLS: &[(&str, &str, &str)] = &[
-    ("poker", "Fire poker", "iron_sword"),
-    ("axe", "Wood axe", "iron_axe"),
-    ("sickle", "Sickle", "iron_hoe"),
-];
-const ICONS: &[(&str, &str)] = &[
-    ("runner", "Runner · Dash"),
-    ("shade", "Shade · Vanish"),
-    ("medium", "Medium · Sense"),
-    ("locksmith", "Locksmith · Trail"),
-    ("medic", "Medic · Mend"),
-    ("trapper", "Trapper · Snare"),
-    ("shriek", "Shriek"),
-    ("soul_sight", "Soul sight"),
-    ("frenzy", "Frenzy"),
-    ("phantom_step", "Phantom step"),
-];
+fn gear() -> [(&'static str, model::Model); 3] {
+    [
+        ("key", props::key()),
+        ("sickle", props::sickle()),
+        ("candlestick", props::candlestick()),
+    ]
+}
 
 fn pictures() -> Result<Files> {
     let mut files = Files::new();
-    let shroud = ghost::atlas().png()?;
-    let ghost = ghost::mourner();
+    let ghost = ghost::figure();
     files.insert(
         "ghost.bbmodel".into(),
-        serde_json::to_vec(&ghost.project(&shroud, ghost::display()))?,
+        serde_json::to_vec(&ghost.project(ghost::display())?)?,
     );
-    files.insert(
-        "models/ghost.json".into(),
-        serde_json::to_vec(&ghost.java("shroud", ghost::display()))?,
-    );
-    files.insert(
-        "models/eyes.json".into(),
-        serde_json::to_vec(&ghost::eyes().java("shroud", ghost::display()))?,
-    );
-    files.insert("textures/item/shroud.png".into(), shroud);
-    files.insert("textures/font/face.png".into(), face::face().png()?);
-    files.insert("textures/item/ironwork.png".into(), props::atlas().png()?);
-    for (i, &(key, _)) in KEYS.iter().enumerate() {
-        let model = props::key(i).java("ironwork", props::display(true));
-        files.insert(format!("models/{key}.json"), serde_json::to_vec(&model)?);
+    for (name, model) in [("ghost", ghost), ("eyes", ghost::eyes())]
+        .into_iter()
+        .chain(gear())
+    {
+        let display = match name {
+            "ghost" | "eyes" => ghost::display(),
+            _ => props::display(name),
+        };
+        files.insert(
+            format!("models/{name}.json"),
+            serde_json::to_vec(&model.java(display))?,
+        );
+        for (tile, texture) in model.textures() {
+            files.insert(format!("textures/item/{tile}.png"), texture.image().png()?);
+        }
     }
-    for (i, &(key, _, _)) in TOOLS.iter().enumerate() {
-        let model = props::implement(i).java("ironwork", props::display(false));
-        files.insert(format!("models/{key}.json"), serde_json::to_vec(&model)?);
-    }
-    for &(key, _) in ICONS {
+    files.insert("textures/font/face.png".into(), face::CAUGHT.image().png()?);
+    for (_, _, tile) in &POWERS {
+        let key = tile.name;
         let model = serde_json::json!({"parent":"minecraft:item/generated",
             "textures":{"layer0":format!("ghost_house:item/{key}")}});
         files.insert(format!("models/{key}.json"), serde_json::to_vec(&model)?);
-        files.insert(format!("textures/item/{key}.png"), icons::icon(key)?.png()?);
+        files.insert(format!("textures/item/{key}.png"), tile.image().png()?);
     }
     Ok(files)
 }

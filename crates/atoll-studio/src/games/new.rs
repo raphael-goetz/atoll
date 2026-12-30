@@ -1,5 +1,6 @@
 //! The three decisions needed to create a playable game. The editor for
 //! everything else belongs to the game, never to the list.
+use atoll_types::game::MAX_PLACES;
 use atoll_ui::{
     Choice as OptionChoice, Select, TextField, TextKind,
     page::{Choice, Details, Steps},
@@ -11,6 +12,7 @@ use super::{
     actions::{Actions, Change, Feedback},
     form::{self, Form, Problem, Template},
     picture::Picture,
+    source::{ChooseMap, Pick, Players, Selection},
 };
 
 #[derive(Clone, PartialEq)]
@@ -20,6 +22,8 @@ struct Setup {
     custom_name: bool,
     needed: String,
     places: String,
+    map_name: String,
+    map_players: Option<Players>,
 }
 
 impl Setup {
@@ -31,8 +35,31 @@ impl Setup {
             custom_name: false,
             needed: form::minimum(&form.values).to_string(),
             places: form::places(&form.values).to_string(),
+            map_name: String::new(),
+            map_players: None,
             form,
         }
+    }
+
+    fn select_map(&mut self, (map, name, players): Pick) {
+        if self.form.map != map {
+            self.map_name = name;
+            self.map_players = players;
+            self.form.map = map;
+            self.places = u64::from(self.capacity())
+                .min(form::places(&self.form.values))
+                .to_string();
+            self.needed = self.minimum().to_string();
+        }
+    }
+
+    fn capacity(&self) -> u32 {
+        self.map_players
+            .map_or(MAX_PLACES, |p| p.max.min(MAX_PLACES))
+    }
+
+    fn minimum(&self) -> u32 {
+        form::minimum(&self.form.values).max(self.map_players.map_or(1, |p| p.min))
     }
 
     fn name(&mut self, value: String, taken: &[String]) {
@@ -71,17 +98,18 @@ impl Setup {
     }
 
     fn request(&self) -> Result<(Value, u32), Vec<Problem>> {
-        let least = form::minimum(&self.form.values);
+        let least = self.minimum();
         let mut problems = vec![];
         let places = self.places.trim().parse::<u32>().unwrap_or(0);
         let needed = self.needed.trim().parse::<u32>().unwrap_or(0);
-        if !(least..=16).contains(&places) {
+        let maximum = self.capacity();
+        if !(least..=maximum).contains(&places) {
             problems.push(Problem::new(
                 "/places",
-                &format!("Choose {least} to 16 places."),
+                &format!("Choose {least} to {maximum} places."),
             ));
         }
-        if !(least..=16).contains(&needed) || needed > places {
+        if !(least..=maximum).contains(&needed) || needed > places {
             problems.push(Problem::new(
                 "/needed",
                 &format!("Choose at least {least} and no more than the number of places."),
@@ -171,10 +199,12 @@ pub(super) fn Wizard(
             }
         }
     };
-    let least = form::minimum(&current.form.values);
+    let least = current.minimum();
+    let maximum = current.capacity();
     rsx! {
         Steps { title:"New game", step:step(), of:3, next,
             pending:actions.working(),
+            disabled:step()==2 && matches!(current.form.map,Selection::Pick(_)),
             on_cancel:move |_| { actions.clear(); on_cancel.call(()); },
             on_back:move |_| { actions.clear(); step.set(step().saturating_sub(1).max(1)); },
             on_next:advance,
@@ -199,6 +229,10 @@ pub(super) fn Wizard(
                     TextField { id:"game-name", label:"What is it called?", required:true, autofocus:true,
                         value:current.form.name.clone(),error:error("/name"),
                         on_edit:move |value| setup.write().name(value,&taken) }
+                    if let Some(template) = templates.iter().find(|t| t.template==current.form.template) {
+                        ChooseMap { template:template.clone(), selected:current.form.map.clone(),
+                            on_change:move |choice| setup.write().select_map(choice) }
+                    }
                     for reveal in [reveal] {
                       Details { key:"{reveal}", label:if reveal { "Check these options" } else { "More options" }, open:reveal,
                         div { class:"games-fields",
@@ -220,12 +254,15 @@ pub(super) fn Wizard(
                     }
                 } else {
                     p { "Who plays {current.form.name}?" }
+                    if !current.map_name.is_empty() {
+                        p { class:"games-note", "Map · {current.map_name}" }
+                    }
                     div { class:"games-fields",
                         TextField { id:"game-needed", label:"Players needed", kind:TextKind::Number, required:true,
                             value:current.needed.clone(), error:error("/needed"), hint:"At least {least}",
                             on_edit:move |value| setup.write().needed = value }
                         TextField { id:"game-places", label:"Places per round", kind:TextKind::Number, required:true,
-                            value:current.places.clone(), error:error("/places"), hint:"Up to 16",
+                            value:current.places.clone(), error:error("/places"), hint:"Up to {maximum}",
                             on_edit:move |value| setup.write().places = value }
                     }
                     p { "The countdown starts when enough players join. More can join until all the places are taken."
@@ -233,7 +270,9 @@ pub(super) fn Wizard(
                             " The places are split between the two teams."
                         }
                     }
-                    p { class:"games-note", "Atoll makes the game and its map. "
+                    p { class:"games-note",
+                        if current.map_name.is_empty() { "Atoll makes the game and its map. " }
+                        else { "Atoll makes the game on a copy of the map. " }
                         if tests { "Then bots play it privately, which can take a few minutes. " }
                         "Players can’t join until you open it."
                     }
@@ -256,6 +295,29 @@ mod tests {
     fn team() -> Template {
         serde_json::from_value(json!({"template":"capture","title":"Capture","summary":"Fight for the hill. Score points.",
             "numbers":[],"values":{"teams":{"blue":4,"red":4}}})).unwrap()
+    }
+
+    #[test]
+    fn new_game_keeps_the_checked_revision_and_uses_its_player_range() {
+        let house = serde_json::from_value(json!({
+            "template":"ghost-house","title":"Ghost House","summary":"",
+            "numbers":[],"values":{"players":16}
+        }))
+        .unwrap();
+        let pin = json!({"map":"hall","branch":"east","revision":"checked"});
+        let mut setup = Setup::new(&house, &[]);
+        setup.select_map((
+            Selection::Saved(serde_json::from_value(pin.clone()).unwrap()),
+            "Hall".into(),
+            Some(Players { min: 2, max: 5 }),
+        ));
+        let (input, minimum) = setup.request().unwrap();
+        assert_eq!(input["map"], pin);
+        assert_eq!((minimum, input["values"]["players"].as_u64()), (2, Some(5)));
+        setup.places = "6".into();
+        assert_eq!(setup.request().unwrap_err()[0].path, "/places");
+        setup.choose(&team(), &[]);
+        assert!(setup.request().unwrap().0.get("map").is_none());
     }
 
     #[test]

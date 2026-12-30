@@ -1,7 +1,7 @@
 use crate::manor::{AIR, Build};
 
 pub(super) fn check(b: &Build) {
-    // Include the iron gate. The exit is on the path, one block inside it.
+    // Include the iron gate in the outer boundary.
     for edge in [-40, 39] {
         for i in -40..=39 {
             for [x, z] in [[edge, i], [i, edge]] {

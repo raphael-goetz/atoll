@@ -122,7 +122,7 @@ pub(super) fn Detail(game_key: String, tab: String) -> Element {
                             tab, counts, refresh, version, counted:matches!(&*people.read(),Some(Ok(_))) }
                     }
                 },
-                _ => rsx! { PageHead { title:"Game",back:back(session.network) } Waiting { what:"the game" } },
+                _ => rsx! { PageHead { title:"Game",back:back(session.network),summary:rsx! {} } Waiting { what:"the game" } },
             }
             if let Some(Err(error))=&*people.read() {
                 Trouble { title:"Couldn’t count the players",body:read_message(error),on_retry:move |_| people.restart() }
@@ -132,13 +132,14 @@ pub(super) fn Detail(game_key: String, tab: String) -> Element {
     }
 }
 
-fn tabs(network: Option<NetworkId>, key: &str, has_rules: bool) -> Vec<PageTab> {
+fn tabs(network: Option<NetworkId>, game: &Game, editable: bool) -> Vec<PageTab> {
+    let has_rules = editable || game.earlier_ghost_house();
     super::TABS
         .into_iter()
         .filter(|&label| label != "Rules" || has_rules)
         .map(|label| PageTab {
             label: label.into(),
-            href: game_route(network, key, &label.to_lowercase()).to_string(),
+            href: game_route(network, &game.key, &label.to_lowercase()).to_string(),
             waiting: 0,
         })
         .collect()
@@ -163,7 +164,7 @@ fn GamePage(
         .and_then(|h| h.as_ref().ok())
         .cloned()
         .unwrap_or_default();
-    let available = tabs(session.network, &game.key, template.is_some());
+    let available = tabs(session.network, &game, template.is_some());
     let focus_map = tab.eq_ignore_ascii_case("map");
     let show_all = tab.eq_ignore_ascii_case("rounds");
     let tab = available
@@ -206,7 +207,9 @@ fn Controls(
 ) -> Element {
     let session = use_context::<Session>();
     let actions = use_context::<Actions>();
-    let minimum = form::minimum(&game.values);
+    let earlier = game.earlier_ghost_house();
+    let template = template.filter(|_| !earlier);
+    let (minimum, maximum) = Room::limits(&game);
     let mut pressed = use_signal(|| Main::Nothing);
     // Keep the header and links mounted across verification. Only allocate
     // the form and its editable count after both host reads have succeeded.
@@ -214,13 +217,20 @@ fn Controls(
     if verified && fields.read().is_none() {
         fields.set(Some((
             Signal::new(Edit::from_game(&game)),
-            Signal::new(actions.minimum.peek().unwrap_or(minimum).to_string()),
+            Signal::new(
+                actions
+                    .minimum
+                    .peek()
+                    .unwrap_or(minimum)
+                    .clamp(minimum, maximum)
+                    .to_string(),
+            ),
         )));
     }
     let (edit, needed) = fields.read().unzip();
     let room = needed.map(|needed| Room {
         minimum,
-        maximum: form::places(&game.values).clamp(u64::from(minimum), 16) as u32,
+        maximum,
         needed,
     });
     use_effect(use_reactive((&game, &edit), move |(game, edit)| {
@@ -231,7 +241,7 @@ fn Controls(
             edit.set(Edit::from_game(&game));
         }
     }));
-    let available = tabs(session.network, &game.key, template.is_some());
+    let available = tabs(session.network, &game, template.is_some());
     let current = game_route(session.network, &game.key, &tab).to_string();
     let rules_route = game_route(session.network, &game.key, "rules");
     let rules = rules_route.to_string();
@@ -284,7 +294,7 @@ fn Controls(
     } else {
         game.state(counts, allowed(session, "instance.list"), Some(&versions))
     };
-    let progress = running || show_stations(&game, &tab);
+    let progress = running || (!earlier && show_stations(&game, &tab));
     let arrived = !dirty && game.draft_id.is_none() && !game.needs_opening();
     // One dot in a line is enough.
     let note = (!progress && !text.contains(" · "))
@@ -337,7 +347,7 @@ fn Controls(
     outdated:dirty && edit.is_some_and(|e| e.read().outdated(&game)), on_look:look, on_main:start } };
     rsx! {
         PageHead { title:game.name.clone(),back:back(session.network),summary,actions:buttons }
-        if template.is_none() {
+        if template.is_none() && !earlier {
             section { class:"games-error",role:"alert",
                 p { "The {template_name(&game.template)} template is no longer installed. Ask an administrator to restore it before editing this game." }
                 atoll_ui::page::PageLink { href:Route::games(session.network,None).to_string(),"Choose another game" }
@@ -355,13 +365,15 @@ fn Controls(
             TestProgress { game_key:game.key.clone() }
         }
         Feedback { fields:tab=="rules" }
-        if !game.problems.is_empty() && tab=="overview" {
+        if game.has_problems() && tab=="overview" {
             Problems { game:game.clone() }
         }
         if dirty && tab!="rules" && !running {
             p { class:"games-note", "You have unsaved rules. " Link { to:game_route(session.network,&game.key,"rules"), "Return to them" } }
         }
-        if tab=="rules" && let Some(template)=template {
+        if tab=="rules" && earlier {
+            p { class:"games-note", "This game was made with an earlier Ghost House, and you can make a new one." }
+        } else if tab=="rules" && let Some(template)=template {
             if let Some(edit)=edit {
                 Rules { edit, template, latest:game.clone(), marks, open:next==Main::Update, checking:dialog.checking() }
             } else {
@@ -380,7 +392,7 @@ fn Overview(game: Game, focus_map: bool, show_all: bool, refresh: Signal<u64>) -
     let body = rsx! {
         div { class:"games-overview",
             if allowed(session,"game.results.list") {
-                Rounds { game_key:game.key.clone(),ghost_house:game.template=="ghost-house",
+                Rounds { game_key:game.key.clone(),
                     has_private:game.development.is_some() || !game.builds.is_empty(),show_all,refresh }
             } else {
                 p { class:"games-note", "Ask an administrator for access to player results." }
@@ -418,7 +430,7 @@ enum Main {
 /// the same way in words.
 fn main_button(game: &Game, in_review: bool, dirty: bool) -> Main {
     let open = game.host().is_some();
-    if switching(game) {
+    if game.earlier_ghost_house() || switching(game) {
         Main::Nothing
     } else if dirty {
         // A closed game is saved first. Its save bar has the blue button.
@@ -482,6 +494,13 @@ struct Room {
 }
 
 impl Room {
+    fn limits(game: &Game) -> (u32, u32) {
+        let minimum =
+            form::minimum(&game.values).max(game.source_map.as_ref().map_or(1, |s| s.minimum));
+        let maximum = form::places(&game.values).clamp(u64::from(minimum), 16) as u32;
+        (minimum, maximum)
+    }
+
     fn selected(self) -> Option<u32> {
         (self.needed)()
             .parse::<u32>()
@@ -513,7 +532,8 @@ fn GameActions(
     let disabled = checking || actions.busy();
     let editable = template.is_some();
     let can_test = editable && allowed(session, "game.test");
-    let can_launch = allowed(session, "game.launch") && game.needs_opening() && !switching(&game);
+    let earlier = game.earlier_ghost_house();
+    let can_launch = !earlier && allowed(session, "game.launch");
     let draft = game.draft_id.is_some();
     // Whoever can take the first step may start. The dialog says where the
     // rest needs somebody else.
@@ -526,16 +546,16 @@ fn GameActions(
     if can_test && main != Main::Test {
         items.push(MenuItem::new("test", "Test with bots").disabled(disabled || dirty));
     }
-    if draft && game.releasable && !history.in_review && allowed(session, PUBLISH) {
+    if !earlier && draft && game.releasable && !history.in_review && allowed(session, PUBLISH) {
         items.push(MenuItem::new("publish", "Publish only").disabled(disabled || dirty));
     }
     if editable && allowed(session, "game.deploy") {
         items.push(MenuItem::new("try", "Try it yourself").disabled(disabled || dirty));
     }
-    if can_launch && draft {
+    if can_launch && draft && game.needs_opening() && !switching(&game) {
         items.push(MenuItem::new("open", "Open the published version").disabled(disabled));
     }
-    if allowed(session, "game.launch") && history.versions.len() > 1 {
+    if can_launch && history.versions.len() > 1 {
         items.push(MenuItem::new("versions", "Open an earlier version"));
     }
     if game.live.is_some() {
@@ -761,6 +781,11 @@ fn GameMap(game: Game, focus_map: bool) -> Element {
     }));
     rsx! {
         div { id:"game-map",tabindex:-1,
+            if !game.earlier_ghost_house() && game.source_map.as_ref().is_some_and(|s| s.newer) && allowed(session,"game.scaffold") {
+                p { class:"games-note", "There’s a newer version of this map. "
+                    Link { to:game_route(session.network,&game.key,"rules"), "Choose it in Rules" }
+                }
+            }
             match &*pin_read {
                 Some(Ok(Some(pin))) => rsx! {
                     atoll_ui::page::PageLink { class:"games-map-link",href:pin.route(session.network).to_string(),title:"Open map",
@@ -789,6 +814,37 @@ mod tests {
         Report,
         tests::{game, open},
     };
+
+    #[test]
+    fn waiting_for_rules_cannot_turn_an_earlier_house_into_a_new_game() {
+        let mut game = game();
+        game.template = "ghost-house".into();
+        game.values = json!({"players":8, "numbers":{"hunt_minutes":6}});
+        // A remembered candidate can still look ready while the page refreshes.
+        assert!(tabs(None, &game, false).iter().any(|t| t.label == "Rules"));
+        assert_eq!(main_button(&game, false, false), Main::Nothing);
+        game.releasable = true;
+        assert_eq!(main_button(&game, false, false), Main::Nothing);
+        game.live = open("first", "first").live;
+        assert_eq!(main_button(&game, false, true), Main::Nothing);
+    }
+
+    #[test]
+    fn opening_respects_the_saved_map_and_the_ghost_setting() {
+        let mut game = game();
+        game.template = "ghost-house".into();
+        game.values = json!({"players":8, "numbers":{"house":0}});
+        assert_eq!(Room::limits(&game), (2, 8));
+        game.source_map = Some(
+            serde_json::from_value(json!({
+                "map":"wing","branch":"main","revision":"first","minimum":4,"newer":true
+            }))
+            .unwrap(),
+        );
+        assert_eq!(Room::limits(&game), (4, 8));
+        game.values["numbers"]["house"] = json!(1);
+        assert_eq!(Room::limits(&game), (4, 8));
+    }
 
     #[test]
     fn a_runtime_update_preserves_the_story_of_an_unchanged_open_game_only() {

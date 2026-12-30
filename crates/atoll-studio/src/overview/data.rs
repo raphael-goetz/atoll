@@ -717,8 +717,7 @@ async fn installation_reads(
     };
     let global;
     let access = if network.is_some() {
-        let answer = client.discover().await;
-        memory.access("installation access", &answer);
+        let answer = crate::integrations::settings::discover(session, &client).await;
         match answer {
             Ok(ops) => {
                 global = Access::new(&ops);

@@ -1,236 +1,256 @@
-//! Compare complete rounds under a reproducible movement model. This is
-//! an open gallery. The table measures routes here, not human win rates.
-//! Neither route reads the hunter's position, intent or random stream.
+//! A flat gallery with a long approach. Both teams know the floor plan.
+//! These are repeatable bot matchups, not estimates of human win rates.
 
-use super::*;
-use crate::{manor::distance2, rules::SECOND};
+use super::{Game, info, load, move_to, state, use_item};
+use crate::{Phase, Round, abilities::Kind, assets, gear::KEY_SLOT, manor::distance2};
+use atoll_game_sdk::{
+    BlockPos, BlockUse, HitInfo, InputEvent, Player, Rng, Status, Vec3, play::Action,
+};
 
-const SEEDS: u64 = 32;
+const ROUNDS: u64 = 200;
+const STEP: u64 = 4;
 
-fn gallery(seed: u64, count: u32) -> Game {
-    let mut setup = info(&[("turns", "0"), ("house", "2")]);
+fn gallery(seed: u64, count: usize) -> (Game, u64) {
+    let mut setup = info(&[]);
     setup.seed = seed;
-    for marker in &mut setup.settings {
-        marker.value = match marker.key.as_str() {
-            "ghost" => "-14 64 0;14 64 0;0 64 -30;0 64 30;-30 64 0;30 64 0".into(),
+    for setting in &mut setup.settings {
+        setting.value = match setting.key.as_str() {
+            "ghost" => "-8 64 -70;8 64 -70;0 64 -70".into(),
             "haunted" => (0..12)
-                .map(|i| format!("{} 64 {}", i % 4 - 2, i / 4 - 1))
+                .map(|i| format!("{} 64 6", 2 * i - 11))
                 .collect::<Vec<_>>()
                 .join(";"),
-            "lock" => (0..16)
-                .map(|i| {
-                    let x = if i / 4 % 2 == 0 { i % 4 } else { 3 - i % 4 };
-                    format!("{} 65 {}", x * 8 - 12, i / 4 * 8 - 12)
-                })
+            "lock" => (0..32)
+                .map(|i| format!("{} 65 {} N", i % 8 * 4 - 14, i / 8 * 4 + 12))
                 .collect::<Vec<_>>()
                 .join(";"),
-            "exit" => "0.5 64 18.5;0.5 64 -18.5".into(),
             _ => continue,
         };
     }
     let mut g = Game::create(setup).unwrap();
-    for id in 1..=count {
+    load(&mut g);
+    for id in 1..=count as u32 {
         g.player_joined(Player {
             id,
             name: format!("Walker{id}"),
         });
-        g.mock().look.insert(id, SOUTH);
+        g.mock().look.insert(
+            id,
+            Vec3 {
+                x: 0.,
+                y: 0.,
+                z: 1.,
+            },
+        );
     }
     g.round_started(1);
-    if count == 1 {
-        g.tick(3 * SECOND);
+    for i in 0..count {
+        let p = state(&g).seats[i].pos;
+        move_to(&mut g, i, p);
     }
-    let start = state(&g).started;
-    for i in 0..count as usize {
-        let s = &state(&g).seats[i];
-        let (id, pos) = (s.id, s.pos);
-        g.mock().positions.insert(id, pos);
+    let mut now = 0;
+    while state(&g).seats.iter().any(|s| !s.equipped) {
+        now += 1;
+        assert!(now < state(&g).deadline, "Missed the kit choice");
+        g.tick(now);
     }
-    for tick in start + 1..=start + 10 {
-        g.tick(tick);
+    for i in 0..count {
+        if state(&g).seats[i].ghost {
+            use_item(&mut g, i, Kind::Rush.item(), 1);
+        } else {
+            use_item(&mut g, i, Kind::Sprint.item(), 0);
+        }
     }
-    for i in 0..count as usize {
-        use_item(&mut g, i, Kind::Locksmith.item(), 3);
-    }
-    let hunt = state(&g).deadline;
-    g.tick(hunt);
-    assert_eq!(state(&g).phase, Phase::Hunt);
-    assert_eq!(state(&g).seats[0].turns, 3);
-    g.mock().take();
-    g
+    (g, now)
 }
 
-#[derive(Default)]
-struct Walker {
-    plate: usize,
-    resume: u64,
-    push: Option<Vec3>,
+struct Bot {
+    aim: u64,
+    goal: Option<usize>,
+    ready: u64,
+    speed: (u64, f64),
 }
 
-impl Walker {
-    fn step(&mut self, g: &mut Game, i: usize, now: u64, careful: bool) {
-        let r = state(g);
-        let s = &r.seats[i];
-        if !s.active() {
+fn available(r: &Round, bots: &[Bot], from: Vec3, flee: bool) -> Option<usize> {
+    r.vaults
+        .iter()
+        .enumerate()
+        .filter(|(v, lock)| !lock.open && !bots.iter().any(|b| b.goal == Some(*v)))
+        .min_by(|(_, a), (_, b)| {
+            let order = distance2(from, a.at).total_cmp(&distance2(from, b.at));
+            if flee { order.reverse() } else { order }
+        })
+        .map(|(v, _)| v)
+}
+
+fn pace(g: &mut Game, bots: &mut [Bot], i: usize, now: u64, rng: &mut Rng) {
+    let r = state(g);
+    let s = &r.seats[i];
+    if !s.active() {
+        bots[i].goal = None;
+        return;
+    }
+    if s.opening.is_some() {
+        return;
+    }
+    let pos = s.pos;
+    let target = if s.ghost || r.lights {
+        if r.phase == Phase::Hiding {
             return;
         }
-        let id = s.id;
-        let pos = s.pos;
-        let exit = r.phase == Phase::Escape;
-        let manor = &g.game().manor;
-        // A careful group has scouted the plates and walks straight to
-        // the next one. A careless group sprints a circuit, stops to try
-        // each plate for six seconds and follows a glint within six blocks.
-        // Both know where the nearest exit is and run when the lights turn.
-        let glint = distance2(s.lock_at, pos) <= 36.0;
-        let waiting = !careful && !glint && now < self.resume;
-        let target = if exit {
-            *manor
-                .exits
-                .iter()
-                .min_by(|a, b| distance2(**a, pos).total_cmp(&distance2(**b, pos)))
-                .unwrap()
-        } else if waiting || s.opened || s.opening.is_some() {
-            pos
-        } else {
-            let at = if careful || glint {
-                s.lock_at
-            } else {
-                manor.locks[self.plate]
-            };
-            Vec3 {
-                x: at.x,
-                y: 64.,
-                z: at.z - 1.,
+        let Some((j, other)) = r
+            .seats
+            .iter()
+            .enumerate()
+            .filter(|(_, other)| other.active() && other.ghost != s.ghost)
+            .min_by(|(_, a), (_, b)| distance2(pos, a.pos).total_cmp(&distance2(pos, b.pos)))
+        else {
+            return;
+        };
+        if distance2(pos, other.pos) <= 9.0 {
+            // The nearest pair trades blows. Whoever gets the first clean
+            // swing breaks contact, so both need to close again. Each has
+            // the same range of possible reaction speeds, on either side.
+            if s.ghost && now >= bots[i].ready && now >= bots[j].ready {
+                // Run for a different vault while the sickle slows its owner.
+                if !r.lights
+                    && let Some(v) = available(r, bots, pos, true)
+                {
+                    bots[j].goal = Some(v);
+                }
+                let counters = r.lights && rng.below(bots[i].aim + bots[j].aim) < bots[j].aim;
+                let (attacker, player) = if counters {
+                    (other.id, s.id)
+                } else {
+                    (s.id, other.id)
+                };
+                bots[i].ready = now + 12;
+                bots[j].ready = now + 12;
+                g.on_input(InputEvent::Hit(HitInfo {
+                    player,
+                    attacker: Some(attacker),
+                    damage: 1.,
+                }));
             }
+            return;
+        }
+        other.pos
+    } else if s.keys == 0 {
+        let Some(drop) = r
+            .seats
+            .iter()
+            .filter(|other| other.dropped > 0)
+            .min_by(|a, b| distance2(pos, a.pos).total_cmp(&distance2(pos, b.pos)))
+        else {
+            return;
         };
-        let run = !careful || exit;
-        let sneak = careful && !exit && glint;
-        let distance = distance2(pos, target).sqrt();
-        let stride: f64 = if run {
-            0.28
-        } else if sneak {
-            0.065
-        } else {
-            0.215
+        drop.pos
+    } else {
+        // Scout during hiding, divide the routes and reserve one vault
+        // each. Move on only once the team has turned that key.
+        if bots[i].goal.is_none_or(|v| r.vaults[v].open) {
+            bots[i].goal = available(r, bots, pos, false);
+        }
+        let Some(v) = bots[i].goal else { return };
+        let at = r.vaults[v].at;
+        let stand = Vec3 {
+            x: at.x,
+            y: 64.,
+            z: at.z - 1.,
         };
-        let scale = stride / distance.max(stride);
-        let mut next = Vec3 {
+        if distance2(pos, stand) < 0.001 {
+            if r.phase == Phase::Night {
+                let block = BlockPos {
+                    x: at.x.floor() as i32,
+                    y: 65,
+                    z: at.z.floor() as i32,
+                };
+                let player = s.id;
+                g.on_input(InputEvent::BlockUsed(BlockUse { player, pos: block }));
+                use_item(g, i, assets::KEY, KEY_SLOT);
+            }
+            return;
+        }
+        stand
+    };
+    let (until, multiplier) = bots[i].speed;
+    let stride = 0.28 * STEP as f64 * if now < until { multiplier } else { 1. };
+    let scale = stride / distance2(pos, target).sqrt().max(stride);
+    if r.phase == Phase::Night && (s.ghost || s.completed == 1) && until == 0 {
+        let kind = s.kind.unwrap();
+        let slot = u8::from(s.ghost);
+        use_item(g, i, kind.item(), slot);
+    }
+    move_to(
+        g,
+        i,
+        Vec3 {
             x: pos.x + (target.x - pos.x) * scale,
             z: pos.z + (target.z - pos.z) * scale,
             ..pos
-        };
-        if let Some(push) = self.push.take() {
-            next.x += push.x;
-            next.z += push.z;
-        }
-        let reached = !exit
-            && !waiting
-            && !s.opened
-            && s.opening.is_none()
-            && distance2(next, target) < 0.0001;
-        if reached && !glint {
-            self.plate = (self.plate + 1) % manor.locks.len();
-            self.resume = now + 6 * SECOND;
-        }
-        g.mock().motion.insert(id, (sneak, run, 0));
-        move_to(g, i, next);
-        if reached && glint {
-            turn_key(g, i);
-        }
-    }
+        },
+    );
 }
 
-fn play(seed: u64, count: u32, careful: bool) -> u64 {
-    let mut g = gallery(seed, count);
-    let mut walkers: Vec<_> = (0..count as usize)
-        .map(|i| Walker {
-            plate: i * 4,
-            ..Walker::default()
+fn play(seed: u64, ghosts: usize, haunted: usize) -> (bool, bool) {
+    let count = ghosts + haunted;
+    let (mut g, start) = gallery(seed, count);
+    assert_eq!(state(&g).seats.iter().filter(|s| s.ghost).count(), ghosts);
+    let mut rng = Rng::new(seed);
+    let mut bots: Vec<_> = (0..count)
+        .map(|_| Bot {
+            aim: 1 + rng.below(10),
+            goal: None,
+            ready: 0,
+            speed: (0, 1.),
         })
         .collect();
-    let hunt = state(&g).since;
-    let last = state(&g).deadline + g.game().settings.escape;
-    let mut first = true;
-    for now in hunt + 1..=last {
-        let before = presence(&g);
-        let speed: f64 = if state(&g).lights { 4.6 } else { 3.9 };
-        for (i, walker) in walkers.iter_mut().enumerate() {
-            walker.step(&mut g, i, now, careful);
+    let mut lit = false;
+    let r = state(&g);
+    let limit = r.deadline + r.settings.night + r.settings.lights + STEP;
+    for now in (start..=limit).step_by(STEP as usize) {
+        for i in 0..count {
+            pace(&mut g, &mut bots, i, now, &mut rng);
         }
-        g.tick(now);
-        if let Some(at) = presence(&g) {
-            if let Some(previous) = before {
-                assert!(distance2(at, previous).sqrt() <= speed / 20.0 + 1e-8);
-            } else {
-                let radius = if first { 12.0 } else { 24.0 };
-                assert!(
-                    state(&g)
-                        .seats
-                        .iter()
-                        .filter(|s| s.active())
-                        .all(|s| distance2(at, s.pos) >= radius * radius)
-                );
-                first = false;
-            }
-        }
-        for effect in g.mock().take() {
-            match effect {
+        g.tick(now + STEP);
+        for action in g.mock().take() {
+            match action {
                 Action::SetHealth(id, hp) => {
-                    assert!(now >= hunt + 10 * SECOND);
                     g.mock().health.insert(id, hp);
                 }
-                Action::Push(id, velocity) => {
-                    walkers[state(&g).seat(id).unwrap()].push = Some(velocity);
+                Action::Effect(id, kind @ (Status::Speed | Status::Slowness), ticks, level) => {
+                    let rate = if kind == Status::Speed { 0.2 } else { -0.15 };
+                    bots[state(&g).seat(id).unwrap()].speed =
+                        (now + u64::from(ticks), 1. + rate * f64::from(level));
                 }
                 _ => {}
             }
         }
-        if state(&g).phase == Phase::End {
-            let out = state(&g)
-                .seats
-                .iter()
-                .filter(|s| s.life == Life::Escaped)
-                .count() as u64;
-            let escaped = out > 0;
-            assert_eq!(escaped, !state(&g).verdict.unwrap().ghost_won());
-            if count == 1 && escaped {
-                assert_eq!(state(&g).seats[0].completed, 3);
-            }
-            let deadline = state(&g).deadline;
-            g.tick(deadline);
-            assert!(g.mock().take().contains(&Action::FinishRound));
-            return out;
+        let r = state(&g);
+        lit |= r.phase == Phase::Lights;
+        if r.phase == Phase::End {
+            assert!(r.committed);
+            return (lit, !r.verdict.unwrap().ghost_won());
         }
     }
-    panic!("No end for {count} people, seed {seed}, careful={careful}");
+    panic!("No winner for {count} players on seed {seed}");
 }
 
 #[test]
-fn escape_rates_over_whole_hunts() {
-    eprintln!("Open gallery, {SEEDS} rounds each. Rounds with an escape, people who got out");
-    eprintln!("players       careful        careless");
-    for count in [1, 2, 4] {
-        let tally = |careful| {
-            (0..SEEDS).fold((0, 0), |(rounds, people), seed| {
-                let out = play(seed, count, careful);
-                (rounds + u64::from(out > 0), people + out)
-            })
-        };
-        let percent = |(rounds, people)| {
-            (
-                100 * rounds / SEEDS,
-                100 * people / (SEEDS * u64::from(count)),
-            )
-        };
-        let careful = percent(tally(true));
-        let careless = percent(tally(false));
-        eprintln!(
-            "{count:>7}   {:>3}%  {:>3}%    {:>3}%  {:>3}%",
-            careful.0, careful.1, careless.0, careless.1
-        );
-        // One escape is enough for a group to win, so judge each person.
-        assert!(careful.1 > 50, "a planned route should usually escape");
-        assert!(careless.1 < 50, "noisy searches should usually lose");
+fn neither_side_wins_more_than_two_thirds() {
+    eprintln!("Ghosts  Haunted  Lights  Ghost wins  Haunted wins");
+    let mut fair = true;
+    for (ghosts, haunted) in [(1, 1), (1, 4), (1, 7), (2, 10)] {
+        let mut lights = 0;
+        let mut wins = 0;
+        for seed in 0..ROUNDS {
+            let (lit, won) = play(seed, ghosts, haunted);
+            lights += u64::from(lit);
+            wins += u64::from(won);
+        }
+        let losses = ROUNDS - wins;
+        eprintln!("{ghosts:>6} {haunted:>8} {lights:>7} {losses:>11} {wins:>13}");
+        fair &= wins.max(losses) * 3 <= ROUNDS * 2;
     }
+    assert!(fair, "A side won more than two thirds of its rounds");
 }

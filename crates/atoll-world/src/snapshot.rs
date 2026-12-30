@@ -272,7 +272,7 @@ impl MapStore {
         self.verify(self.put(&manifest)?)
     }
 
-    fn epoch(&self) -> Result<OperationId> {
+    pub(crate) fn epoch(&self) -> Result<OperationId> {
         if let Some(row) = self.store.read(|tx| tx.get(EPOCH, &()))? {
             return Ok(row.value);
         }
@@ -326,18 +326,28 @@ impl MapStore {
     }
 
     pub(crate) fn verify_objects(&self, revision: BlobId) -> Result<()> {
-        self.traverse(vec![revision], self.verifier())
+        self.verify_remaining(revision, HashSet::new())
+    }
+
+    pub(crate) fn verify_remaining(
+        &self,
+        revision: BlobId,
+        checked: HashSet<BlobId>,
+    ) -> Result<()> {
+        self.traverse(vec![revision], self.verifier(checked))
     }
 
     /// A published world and its pinned assets, without editor history.
     pub(crate) fn verify_snapshot(&self, revision: BlobId, manifest: &Manifest) -> Result<()> {
-        let mut verify = self.verifier();
+        let mut verify = self.verifier(HashSet::new());
         verify(revision, "manifest")?;
         self.visit(manifest, &mut HashSet::new(), verify)
     }
 
-    fn verifier(&self) -> impl FnMut(BlobId, &str) -> Result<()> + '_ {
-        let mut checked = HashSet::new();
+    fn verifier(
+        &self,
+        mut checked: HashSet<BlobId>,
+    ) -> impl FnMut(BlobId, &str) -> Result<()> + '_ {
         move |id, path| {
             if checked.insert(id) {
                 self.store

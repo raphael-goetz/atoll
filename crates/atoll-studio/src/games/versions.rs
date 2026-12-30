@@ -233,7 +233,7 @@ pub(super) fn Versions(
                                         if let Some(at) = &version.prepared { " · Prepared " Ago { at:at.clone() } }
                                     }
                                 }
-                                if allowed(session,"game.launch") && Some(&version.id) != game.release_id.as_ref()
+                                if !game.earlier_ghost_house() && allowed(session,"game.launch") && Some(&version.id) != game.release_id.as_ref()
                                     && (Some(&version.id) != live || game.host().is_none()) {
                                     Button { label:"Go back to this version",
                                         disabled, on_press:{
@@ -249,7 +249,7 @@ pub(super) fn Versions(
             section { class:"games-section",
                 div { class:"games-split",
                     h2 { "Your private copy" }
-                    if allowed(session,"game.deploy") {
+                    if !game.earlier_ghost_house() && allowed(session,"game.deploy") {
                         Button { id:"game-deploy", label:"Try it yourself", disabled,
                             on_press:move |_| actions.start.call(Change::Deploy) }
                     }

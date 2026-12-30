@@ -120,12 +120,14 @@ pub(super) fn Packs() -> Element {
     });
     rsx! {
         PageHead { title: "Resource pack", back: back(cms),
-            summary: selected.map(|source| rsx! {
-                span { "{source.label}"
-                    if cms.envs.read().len() > 1 { ", {environment_label(&cms.env.read())}" }
-                    if target() == COMPATIBILITY { ", Java 1.21.4" }
+            summary: rsx! {
+                if let Some(source) = selected {
+                    span { "{source.label}"
+                        if cms.envs.read().len() > 1 { ", {environment_label(&cms.env.read())}" }
+                        if target() == COMPATIBILITY { ", Java 1.21.4" }
+                    }
                 }
-            })
+            }
         }
         if let Some(at)=state.stale_since() { RefreshNotice {last_success:at,on_retry:refresh} }
         section { class: "k-packs", aria_label: "Resource pack",

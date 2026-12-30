@@ -310,12 +310,18 @@ struct List {
 struct Metadata {
     map: MapId,
     branch: String,
+    /// Check places and standing room on this saved version. Requires copy access.
+    game: Option<crate::games::Template>,
 }
 
 #[derive(Serialize, JsonSchema)]
 struct MetadataView {
     revision: String,
     metadata: MapMetadata,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    game_problem: Option<String>,
+    #[serde(skip)]
+    check: Option<crate::ReadCheck>,
 }
 
 struct ListMaps;
@@ -357,16 +363,47 @@ impl Operation for ReadMetadata {
 }
 
 impl ReadOperation for ReadMetadata {
+    fn read_grants(output: &MetadataView) -> &'static [&'static str] {
+        if output.check.is_some() {
+            &["maps.write"]
+        } else {
+            &[]
+        }
+    }
+
+    fn read_check(output: &MetadataView) -> Option<crate::ReadCheck> {
+        output.check.clone()
+    }
+
     async fn execute(&self, ctx: &Context, input: Metadata) -> Result<MetadataView, ApiError> {
         let maps = maps(ctx)?;
+        if input.game.is_some() {
+            ctx.principal.authorize("maps.write", None)?;
+        }
+        let ctx = ctx.clone();
         let scope = ctx.principal.scope.clone();
         let actor = ctx.principal.id.clone();
         tokio::task::spawn_blocking(move || {
             let (revision, metadata) =
                 maps.read_metadata(&scope, &actor, input.map, &input.branch)?;
+            let (game_problem, check) = if let Some(game) = input.game {
+                let (problem, check) = crate::games::preview_places(
+                    &ctx,
+                    input.map,
+                    input.branch,
+                    revision,
+                    game,
+                    &metadata,
+                )?;
+                (problem, Some(check))
+            } else {
+                (None, None)
+            };
             Ok(MetadataView {
                 revision: revision.to_string(),
                 metadata,
+                game_problem,
+                check,
             })
         })
         .await

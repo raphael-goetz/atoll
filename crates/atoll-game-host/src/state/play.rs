@@ -300,6 +300,22 @@ impl MatchState {
         )
     }
 
+    fn kit_item(&self, item: &str) -> Checked {
+        if item.parse::<atoll_types::ContentId>().is_ok() {
+            valid(!self.contains_secret(item))?;
+        } else {
+            self.resource(item, true)?;
+            valid(item.starts_with("minecraft:"))?;
+        }
+        valid(
+            self.data
+                .play
+                .view
+                .as_ref()
+                .is_none_or(|view| view.kit_item(item)),
+        )
+    }
+
     fn player_action(&mut self, action: Action) -> Checked {
         self.effect(Effect::Player(action))
     }
@@ -566,6 +582,14 @@ impl condition::Host for MatchState {
         self.player_action(Action::Push { player, velocity })
     }
 
+    fn leap(&mut self, player: u32, velocity: Vec3) -> Checked {
+        self.group(Capability::Condition)?;
+        let player = self.living_member(player)?;
+        let velocity = [velocity.x, velocity.y, velocity.z];
+        valid(velocity[1] > 0. && velocity.iter().all(|v| v.abs() <= 3.9))?;
+        self.player_action(Action::Leap { player, velocity })
+    }
+
     fn hold(&mut self, player: u32, still: bool) -> Checked {
         self.group(Capability::Condition)?;
         let player = self.member(player)?;
@@ -612,6 +636,16 @@ impl combat::Host for MatchState {
         self.group(Capability::Combat)?;
         valid(from < 16 && to < 16)?;
         self.player_action(Action::Allow { from, to, damage })
+    }
+
+    fn require_weapon(&mut self, player: u32, item: Option<String>) -> Checked {
+        self.group(Capability::Combat)?;
+        let player = self.member(player)?;
+        if let Some(item) = &item {
+            self.kit_item(item)?;
+            valid(item != "minecraft:air")?;
+        }
+        self.player_action(Action::RequireWeapon { player, item })
     }
 
     fn intercept(&mut self, enabled: bool) -> Checked {
@@ -698,22 +732,8 @@ impl items::Host for MatchState {
     fn cooldown(&mut self, player: u32, item: String, ticks: u32) -> Checked {
         self.group(Capability::Items)?;
         let player = self.member(player)?;
-        let released = item.parse::<atoll_types::ContentId>().is_ok();
-        if released {
-            valid(!self.contains_secret(&item))?;
-        } else {
-            self.resource(&item, true)?;
-        }
-        valid(
-            ticks <= 72_000
-                && (released || item.starts_with("minecraft:"))
-                && self
-                    .data
-                    .play
-                    .view
-                    .as_ref()
-                    .is_none_or(|view| view.kit_item(&item)),
-        )?;
+        self.kit_item(&item)?;
+        valid(ticks <= 72_000)?;
         let tick = self.data.tick;
         let active = self.data.play.cooldowns.entry(player).or_default();
         active.retain(|_, until| *until > tick);
@@ -914,6 +934,17 @@ impl world_view::Host for MatchState {
             .ok_or(HostError::InvalidArgument)
     }
 
+    fn can_stand(&mut self, at: Vec3) -> Checked<bool> {
+        self.group(Capability::WorldView)?;
+        let at = point(at)?;
+        Ok(self
+            .data
+            .play
+            .view
+            .as_ref()
+            .is_some_and(|view| view.can_stand(at)))
+    }
+
     fn look(&mut self, player: u32) -> Checked<Vec3> {
         self.group(Capability::WorldView)?;
         let player = self.member(player)?;
@@ -1011,7 +1042,10 @@ fn ray(world: &dyn WorldView, a: [f64; 3], b: [f64; 3], delta: [f64; 3]) -> bool
     let mut tile = a.map(|v| v.floor() as i32);
     let goal = b.map(|v| v.floor() as i32);
     loop {
-        if !world.block(tile).is_some_and(|(_, open)| open) {
+        let Some((state, open)) = world.block(tile) else {
+            return false;
+        };
+        if !open && !world.sight_through(state, tile, a, delta) {
             return false;
         }
         let mut next = f64::INFINITY;
@@ -1078,6 +1112,48 @@ mod tests {
         let mut game = state(2);
         game.granted.extend(Capability::ALL);
         game
+    }
+
+    #[test]
+    fn a_leap_is_one_condition_effect_bound_to_the_living_player() {
+        let mut game = state(1);
+        let launch = |game: &mut MatchState| condition::Host::leap(game, 1, vector([0.3, 1., 0.]));
+        assert!(matches!(launch(&mut game), Err(Denied)));
+        game.granted.insert(Capability::Condition);
+        launch(&mut game).unwrap();
+        let [effect @ Effect::Player(Action::Leap { player, velocity })] =
+            game.data.effects.as_slice()
+        else {
+            panic!("expected one launch")
+        };
+        assert_eq!(*velocity, [0.3, 1., 0.]);
+        assert!(effect.targets_current(|id| id == *player));
+        assert!(!effect.targets_current(|_| false));
+        game.data.play.health.insert(*player, [0., 20.]);
+        assert!(matches!(launch(&mut game), Err(InvalidArgument)));
+        assert_eq!(game.data.effects.len(), 1);
+    }
+
+    #[test]
+    fn a_required_weapon_must_belong_to_the_match_and_name_a_player() {
+        let mut game = state(1);
+        let require = |g: &mut MatchState, player, item: Option<&str>| {
+            combat::Host::require_weapon(g, player, item.map(str::to_owned))
+        };
+        assert!(matches!(require(&mut game, 1, None), Err(Denied)));
+        game.granted.insert(Capability::Combat);
+        game.data.play.view = Some(Arc::new(Hall));
+        assert!(require(&mut game, 99, Some("minecraft:stick")).is_err());
+        for item in ["minecraft:air", "minecraft:unknown", "bad id"] {
+            assert!(matches!(
+                require(&mut game, 1, Some(item)),
+                Err(InvalidArgument)
+            ));
+        }
+        assert!(game.data.effects.is_empty());
+        assert!(require(&mut game, 1, Some("minecraft:stick")).is_ok());
+        assert!(require(&mut game, 1, Some("cnt_01J00000000000000000000002")).is_ok());
+        assert!(require(&mut game, 1, None).is_ok());
     }
 
     #[test]
@@ -1315,6 +1391,8 @@ mod tests {
         for result in [
             condition::Host::heal(&mut g, 1, f32::NAN),
             condition::Host::push(&mut g, 1, vector([0.0, 0.0, f64::INFINITY])),
+            condition::Host::leap(&mut g, 1, vector([0.0, 0.0, 0.2])),
+            condition::Host::leap(&mut g, 1, vector([f64::NAN, 1.0, 0.0])),
             condition::Host::set_health(
                 &mut g,
                 1,
@@ -1743,10 +1821,65 @@ mod tests {
         fn state(&self, name: &str) -> Option<u16> {
             (name == "minecraft:stone").then_some(1)
         }
+        fn can_stand(&self, at: [f64; 3]) -> bool {
+            at == [3.5, 66., 0.5]
+        }
         fn block(&self, [x, y, z]: [i32; 3]) -> Option<(u16, bool)> {
             let wall = x == 3 && y == 65;
             (z >= 0).then_some((u16::from(wall), !wall))
         }
+    }
+
+    #[test]
+    fn rays_cross_an_open_doorway_but_stop_at_its_panel_and_unloaded_terrain() {
+        struct Door;
+        impl WorldView for Door {
+            fn kit_item(&self, _: &str) -> bool {
+                false
+            }
+            fn state(&self, _: &str) -> Option<u16> {
+                None
+            }
+            fn block(&self, [x, _, _]: [i32; 3]) -> Option<(u16, bool)> {
+                (x >= 0).then_some(if x == 1 { (7, false) } else { (0, true) })
+            }
+            fn sight_through(
+                &self,
+                state: u16,
+                pos: [i32; 3],
+                start: [f64; 3],
+                delta: [f64; 3],
+            ) -> bool {
+                assert_eq!((state, pos), (7, [1, 65, 0]));
+                start[2].min(start[2] + delta[2]) > 0.1875
+            }
+        }
+        let mut game = interactive();
+        game.data.play.view = Some(Arc::new(Door));
+        let centre = [1.5, 65.5, 0.5];
+        for (from, to, clear) in [
+            ([0.5, 65.5, 0.5], [2.5, 65.5, 0.5], true),
+            (centre, centre, true),
+            (centre, [1.75, 65.5, 0.1], false),
+            (centre, [-0.5, 65.5, 0.5], false),
+        ] {
+            for (a, b) in [(from, to), (to, from)] {
+                let seen = world_view::Host::line_clear(&mut game, vector(a), vector(b));
+                assert_eq!(seen.ok(), Some(clear));
+            }
+        }
+    }
+
+    #[test]
+    fn a_landing_needs_a_valid_position_and_a_floor_confirmed_by_the_view() {
+        let mut game = interactive();
+        let landing =
+            |game: &mut MatchState, y| world_view::Host::can_stand(game, vector([3.5, y, 0.5]));
+        assert_eq!(landing(&mut game, 66.).ok(), Some(false));
+        game.data.play.view = Some(Arc::new(Hall));
+        assert_eq!(landing(&mut game, 66.).ok(), Some(true));
+        assert_eq!(landing(&mut game, 67.).ok(), Some(false));
+        assert!(landing(&mut game, f64::NAN).is_err());
     }
 
     #[test]

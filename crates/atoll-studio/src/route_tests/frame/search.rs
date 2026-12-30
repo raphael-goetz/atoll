@@ -233,6 +233,7 @@ async fn the_machine_has_one_page_and_two_ways_to_it() {
         let (mut dom, history) = mount(&client, &start).await;
         search(&mut dom, text).await;
         settle(&mut dom, label, |html| {
+            assert!(!html.contains("Go to, Machines"));
             html.contains(option) && html.contains(label)
         })
         .await;

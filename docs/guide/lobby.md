@@ -73,10 +73,10 @@ the control plane. Without it, these commands go to your servers.
 
 ## Open the Ghost House gate
 
-This optional [example in development](ghost-house.md) adds a night road
-to the manor when players join your network. The
-caretaker sends them to your game's waiting room. The five gravestones
-teach the rules to anyone who comes within four blocks.
+This optional [Ghost House](ghost-house.md) lobby adds a night road to the
+template manor. It uses the published game’s seed, even when you play on
+a map of your own. The caretaker sends players to your game's waiting room.
+The five gravestones teach the rules to anyone who comes within four blocks.
 
 ### Make the forecourt
 
@@ -128,9 +128,8 @@ Use `/pictures off` to skip [automatic scenes](publish-scene.md)
 on this server.
 
 Right-click the caretaker. Choose **Open the gate** to join the waiting
-room. With two or more players, you have eight seconds to
-[choose a side](ghost-house.md#haunt-or-be-haunted) or leave it to the draw.
-Solo players and groups facing only the house skip this choice. The sign
+room. After the draw, right-click one of four [kits](ghost-house.md#kits).
+If you play alone, the house hunts you. The sign
 counts players in the game group. A dash means the count is unavailable.
 After the round, you return to the road.
 
