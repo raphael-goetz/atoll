@@ -451,10 +451,7 @@ impl Entry {
     }
 
     fn game_pack(&self) -> Option<&atoll_content::AssetHash> {
-        self.value
-            .downcast_ref::<crate::builtin::Game>()?
-            .pack
-            .as_ref()
+        self.get::<crate::builtin::Game>()?.pack.as_ref()
     }
 }
 
