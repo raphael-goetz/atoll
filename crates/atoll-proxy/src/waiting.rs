@@ -14,7 +14,7 @@ use atoll_routing::{
 };
 use atoll_types::moderation::Check;
 use atoll_wire::{WireError, limbo};
-use tokio::time::Instant;
+use tokio::{sync::OwnedSemaphorePermit, time::Instant};
 use uuid::Uuid;
 
 use crate::{
@@ -95,19 +95,23 @@ impl Waiters {
 // in the result itself until Waiting installs the attachment synchronously.
 pub(super) struct Place(Attachment, Position, Unclaimed);
 
-struct Unclaimed(Option<(crate::seats::Seats, Attachment)>);
+struct Unclaimed(Option<(crate::seats::Seats, Attachment, OwnedSemaphorePermit)>);
 
 impl Drop for Unclaimed {
     fn drop(&mut self) {
-        if let Some((seats, key)) = self.0.take() {
-            seats.detach(key, false);
+        if let Some((seats, key, slot)) = self.0.take() {
+            seats.detach(key, false, slot);
         }
     }
 }
 
 impl Place {
-    fn new(seats: crate::seats::Seats, (key, position): (Attachment, Position)) -> Self {
-        Self(key, position, Unclaimed(Some((seats, key))))
+    fn new(
+        seats: crate::seats::Seats,
+        (key, position): (Attachment, Position),
+        slot: OwnedSemaphorePermit,
+    ) -> Self {
+        Self(key, position, Unclaimed(Some((seats, key, slot))))
     }
 }
 
@@ -131,6 +135,7 @@ pub(super) async fn enqueue(
         .map(|read| read(id))
         .unwrap_or_default();
     let seats = proxy.seats.clone();
+    let slot = seats.release_slot()?;
     if let Some(network) = seats.network.clone() {
         // Finish a sent request even on cancellation so a late reply can
         // release its ticket. Bound the outstanding requests before spawning.
@@ -149,7 +154,7 @@ pub(super) async fn enqueue(
                     facts,
                 })
                 .await?;
-            Ok(Place::new(seats, place))
+            Ok(Place::new(seats, place, slot))
         })
         .await
         .map_err(|_| SeatError::Unavailable)?;
@@ -158,7 +163,7 @@ pub(super) async fn enqueue(
         .seats
         .run(move |authority| {
             let place = authority.enqueue_at(member, &local, &route.permissions, facts)?;
-            Ok(Place::new(seats, place))
+            Ok(Place::new(seats, place, slot))
         })
         .await
 }
@@ -222,7 +227,7 @@ enum Line {
 pub(super) struct Waiting<'a> {
     proxy: &'a Proxy,
     line: Line,
-    ticket: Option<Attachment>,
+    ticket: Option<(Attachment, OwnedSemaphorePermit)>,
     position: Option<Position>,
     last_message: Option<String>,
     challenge: Option<i64>,
@@ -247,7 +252,7 @@ fn update_count(proxy: &Proxy, change: impl FnOnce(&mut u32)) {
 
 impl<'a> Waiting<'a> {
     pub(super) fn attachment(&self) -> Option<Attachment> {
-        self.ticket
+        self.ticket.as_ref().map(|(key, _)| *key)
     }
 
     /// Without a ticket yet: the player gets keep-alives while the authority
@@ -288,8 +293,7 @@ impl<'a> Waiting<'a> {
                 ready: self.answered,
             },
         );
-        self.ticket = Some(key);
-        drop(unclaimed.0.take());
+        self.ticket = unclaimed.0.take().map(|(_, key, slot)| (key, slot));
         self.retry = Some(Instant::now() + Duration::from_secs(1));
     }
 
@@ -331,7 +335,7 @@ impl<'a> Waiting<'a> {
             return Err(WireError::Invalid("unexpected limbo keepalive").into());
         }
         self.answered = true;
-        if let Some(key) = self.ticket
+        if let Some(key) = self.attachment()
             && let Some(entry) = self.proxy.waiters.lock().get_mut(&key)
         {
             entry.ready = true;
@@ -395,7 +399,7 @@ impl<'a> Waiting<'a> {
         if self.cancelled() {
             return Ok(Pulse::Return(QueueEnd::Cancelled));
         }
-        let Some(key) = self.ticket else {
+        let Some(key) = self.attachment() else {
             return Ok(Pulse::Wait);
         };
         self.retry = Some(Instant::now() + Duration::from_secs(1));
@@ -433,7 +437,7 @@ impl<'a> Waiting<'a> {
     /// The authority no longer knows the ticket. Leave its entry behind and
     /// wait for the next one.
     pub(super) fn lost(&mut self) {
-        if let Some(key) = self.ticket.take() {
+        if let Some((key, _)) = self.ticket.take() {
             self.proxy.waiters.lock().remove(&key);
         }
         self.position = None;
@@ -522,7 +526,7 @@ impl<'a> Waiting<'a> {
 
     pub(super) async fn cancel(&mut self) -> Result<(), SeatError> {
         self.retain = false;
-        if let Some(key) = self.ticket {
+        if let Some(key) = self.attachment() {
             self.proxy
                 .seats
                 .request(
@@ -538,7 +542,7 @@ impl<'a> Waiting<'a> {
 
     pub(super) fn confirmed(&mut self) {
         // The admission transaction already removed the ticket.
-        if let Some(key) = self.ticket.take() {
+        if let Some((key, _)) = self.ticket.take() {
             self.proxy.waiters.lock().remove(&key);
             self.proxy.metrics.queue_releases.increment(1);
         }
@@ -586,9 +590,9 @@ fn message(position: &Position, german: bool, cancellable: bool) -> Option<Strin
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
         update_count(self.proxy, |n| *n -= 1);
-        if let Some(key) = self.ticket {
+        if let Some((key, slot)) = self.ticket.take() {
             self.proxy.waiters.lock().remove(&key);
-            self.proxy.seats.detach(key, self.retain);
+            self.proxy.seats.detach(key, self.retain, slot);
         }
     }
 }

@@ -214,7 +214,11 @@ impl Proxy {
             None
         };
         let metrics = Metrics::new()?;
-        let seats = Seats::new(Authority::standalone().with_metrics(metrics.seats.clone()));
+        let seats = Seats::new(
+            Authority::standalone().with_metrics(metrics.seats.clone()),
+            config.max_connections,
+        );
+        let hosted = Seats::hosted(config.max_connections);
         Ok(Self {
             config,
             secret,
@@ -235,7 +239,7 @@ impl Proxy {
             waiting: std::sync::Mutex::default(),
             waiters: waiting::Waiters::default(),
             seats,
-            hosted: Seats::hosted(),
+            hosted,
             commands: None,
             chunks: atoll_wire::ChunkCache::default(),
         })
