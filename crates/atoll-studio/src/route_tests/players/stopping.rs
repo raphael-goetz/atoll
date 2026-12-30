@@ -634,9 +634,11 @@ async fn answer_appeal(another_pending: bool) {
         &format!("/support?network={}&case={case}", job.network),
     );
     // The menu is visible even while disconnected. Its trigger becomes
-    // available when the workspace can accept changes.
+    // available when the workspace can accept changes. A question keeps the
+    // name that the page knew when it was opened.
     settle(&mut dom, "the appeal and its answers", |html| {
         ready(html, "report-actions-trigger")
+            && html.contains(">Diver</button></h2>")
             && html.contains("It was my brother")
             && html.contains(">Keep the ban<")
             && html.contains(">Take back the ban<")
