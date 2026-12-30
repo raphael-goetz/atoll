@@ -346,8 +346,15 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
         .with_root_context(history)
         .with_root_context(client.clone());
     gallery.rebuild_in_place();
-    let html = settle(&mut gallery, "the new game card", |html| {
-        html.contains("Night Watch") && html.contains("Not open yet")
+    let html = settle(&mut gallery, "the new game card and its picture", |html| {
+        let Some((_, gallery)) = html.split_once("class=\"games-gallery\"") else {
+            return false;
+        };
+        let card = gallery.split_once("</article>").unwrap().0;
+        assert_eq!(card.matches("class=\"ui-thing-picture\"").count(), 1);
+        assert_eq!(card.matches("class=\"games-card-state\"").count(), 1);
+        assert_eq!(card.contains("Night Watch"), card.contains("Not open yet"));
+        card.contains("Night Watch") && card.contains("map-picture")
     })
     .await;
     let card = html
@@ -360,6 +367,9 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
     assert!(card.contains("href=\"/games/night-watch") && card.contains("Night Watch"));
     assert!(card.contains("<h2") && !card.contains("<h3"));
     assert!(!card.contains("<button"));
+    assert!(card.contains("data-fade=\"true\""));
+    let sheet: &str = include!("../games/style.rs");
+    assert!(sheet.contains("animation:ui-show-loading var(--motion-base)"));
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path_for("rules")));
     let mut editor = VirtualDom::new(App)
         .with_root_context(history)

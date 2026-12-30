@@ -1022,7 +1022,7 @@ fn kit_contents(cms: Cms, form: &Form, draft: &str) -> Element {
                             th { scope:"row",
                                 Link { to:View::Entry { schema:String::new(), version:0, id:item.id.clone(), draft:draft.to_owned() }
                                     .route(Some(cms.network),cms.env),
-                                    "{item.label}"
+                                    {controls::picker::name_of(form, "atoll.item", &item.id)}
                                     if let Some(quantity) = stack["quantity"].as_u64().filter(|n|*n>1) { " × {quantity}" }
                                 }
                             }

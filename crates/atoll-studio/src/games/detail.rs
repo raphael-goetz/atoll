@@ -122,7 +122,7 @@ pub(super) fn Detail(game_key: String, tab: String) -> Element {
                             tab, counts, refresh, version, counted:matches!(&*people.read(),Some(Ok(_))) }
                     }
                 },
-                _ => rsx! { PageHead { title:"Game",back:back(session.network) } Waiting { what:"the game" } },
+                _ => rsx! { PageHead { title:"Game",back:back(session.network),summary:rsx! {} } Waiting { what:"the game" } },
             }
             if let Some(Err(error))=&*people.read() {
                 Trouble { title:"Couldn’t count the players",body:read_message(error),on_retry:move |_| people.restart() }

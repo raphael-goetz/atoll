@@ -7,6 +7,9 @@ r#"
 .games-picture { display:block; position:relative; inline-size:100%; aspect-ratio:18/11; overflow:hidden }
 .ui-thing-picture .games-picture { block-size:100%; aspect-ratio:auto }
 .games-picture > :is(canvas,svg) { position:absolute; inset:0; inline-size:100%; block-size:100%; image-rendering:pixelated }
+@media (prefers-reduced-motion:no-preference) {
+  .games-picture[data-fade] > :is(canvas,svg) { animation:ui-show-loading var(--motion-base) var(--ease-standard) }
+}
 .games-picture:has(.games-note) { display:grid; aspect-ratio:auto; border:0 }
 .games-map-link { display:grid; gap:var(--space-2); justify-items:start }
 .games-map-link:hover .games-picture { border-color:var(--accent) }
