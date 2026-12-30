@@ -1,6 +1,7 @@
 //! Installed pages and recipes. All labels and values are plain text.
 mod index;
 mod recipe;
+mod review;
 
 use atoll_ui::{
     Button,
@@ -48,7 +49,8 @@ fn Document(input: Value, title: String, stale: bool) -> Element {
     let directory = use_context::<Directory>();
     let (mut data, since) =
         live::reads::use_kept(use_reactive((&input,), move |(input,)| async move {
-            read::<Value>(&(session.client)(), GET, &input).await
+            let value = read::<Value>(&(session.client)(), GET, &input).await?;
+            Ok((input, value))
         }));
     let result = data.read();
     let retry = move |_| {
@@ -61,8 +63,15 @@ fn Document(input: Value, title: String, stale: bool) -> Element {
             None => rsx! { Waiting { what:title } },
             Some(Err(_)) => rsx! { Trouble { title:"Couldn’t open this page",
                 body:"Check that the part is still available and try again.", on_retry:retry } },
-            Some(Ok(_)) => rsx! { PageHead { title }
-                if stale || since().is_some() { Button { label:"Refresh", on_press:retry } }
+            Some(Ok((loaded, value))) => rsx! {
+                if loaded != &input { p { role:"status", "The part changed. Checking your edits…" } }
+                if since().is_some() { Button { label:"Refresh", on_press:retry } }
+                if let Some(name) = loaded["recipe"].as_str() {
+                    {recipe::render(title, name, loaded["generation"].as_u64().unwrap_or_default(),
+                        value, stale || since().is_some() || loaded != &input)}
+                } else {
+                    PageHead { title }
+                }
             },
         }
     }
