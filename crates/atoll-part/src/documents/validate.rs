@@ -265,11 +265,7 @@ pub(crate) fn documents(
                             );
                         }
                         if let Some(key) = &field.reorder_by
-                            && (value["type"] != "array"
-                                || value["items"]["properties"][key]["type"] != "string"
-                                || !value["items"]["required"]
-                                    .as_array()
-                                    .is_some_and(|a| a.iter().any(|k| k == key)))
+                            && !t.reorder_key(value, key)
                         {
                             report(
                                 &field.path,

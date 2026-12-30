@@ -82,16 +82,31 @@ pub(crate) fn pointer(s: &str) -> bool {
     s.starts_with('/') && s.split('~').skip(1).all(|s| s.starts_with(['0', '1']))
 }
 
+// A field can share a chain of local definitions. Bound the total number of
+// jumps per lookup, including references inside repeated members and cycles.
+const LOCAL_REF_LIMIT: usize = 32;
+
 impl Definition {
+    fn local<'a>(&'a self, mut node: &'a Value, remaining: &mut usize) -> Option<&'a Value> {
+        while let Some(reference) = node.get("$ref") {
+            *remaining = remaining.checked_sub(1)?;
+            let path = reference.as_str()?.strip_prefix('#')?;
+            node = self.json_schema.pointer(path)?;
+        }
+        Some(node)
+    }
+
     /// Resolve a field through object properties and repeated members. A
     /// wildcard may only descend through a declared array, never an object.
+    /// Local JSON Pointer references are followed for up to 32 jumps.
     pub fn field(&self, pattern: &str) -> Option<&Value> {
         if !pointer(pattern) {
             return None;
         }
-        let mut node = &self.json_schema;
+        let mut remaining = LOCAL_REF_LIMIT;
+        let mut node = self.local(&self.json_schema, &mut remaining)?;
         for part in pattern[1..].split('/') {
-            node = if part == "*" {
+            let child = if part == "*" {
                 if node["type"] != "array" {
                     return None;
                 }
@@ -100,8 +115,24 @@ impl Definition {
                 node.get("properties")?
                     .get(part.replace("~1", "/").replace("~0", "~"))?
             };
+            node = self.local(child, &mut remaining)?;
         }
         Some(node)
+    }
+
+    #[cfg(unix)]
+    fn reorder_key(&self, list: &Value, key: &str) -> bool {
+        let mut remaining = LOCAL_REF_LIMIT;
+        let Some(item) = self.local(&list["items"], &mut remaining) else {
+            return false;
+        };
+        list["type"] == "array"
+            && item["required"]
+                .as_array()
+                .is_some_and(|keys| keys.iter().any(|k| k == key))
+            && self
+                .local(&item["properties"][key], &mut remaining)
+                .is_some_and(|field| field["type"] == "string")
     }
 }
 
