@@ -329,3 +329,31 @@ fn shriek_reaches_another_ghost_only_in_the_light() {
         );
     }
 }
+
+#[test]
+fn neither_power_launches_towards_an_unsafe_landing_or_beyond_the_estate() {
+    for bounded in [false, true] {
+        let mut g = with_options(2, &[("bounds", "-30 0 -30 5 99 30")]);
+        for (i, kind) in [Kind::Dash, Kind::Leap].into_iter().enumerate() {
+            let player = state(&g).seats[i].id;
+            click(&mut g, i, kind.item(), kind as u8 % 4);
+            move_to(&mut g, i, HALL);
+            g.mock().look.insert(player, EAST);
+        }
+        begin_hunt(&mut g);
+        g.mock().unsafe_ground = !bounded;
+        g.mock().destination = Some(Vec3 {
+            x: if bounded { 10.5 } else { 4.5 },
+            ..HALL
+        });
+        click(&mut g, 0, Kind::Dash.item(), 1);
+        click(&mut g, 1, Kind::Leap.item(), 0);
+        assert!(state(&g).seats.iter().all(|s| s.power.ready == 0));
+        assert!(
+            !g.mock()
+                .take()
+                .iter()
+                .any(|a| matches!(a, Action::Leap(..) | Action::Push(..)))
+        );
+    }
+}

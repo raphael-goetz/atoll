@@ -3,6 +3,7 @@
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
+use super::manor::Bounds;
 use super::{Gear, Haunting, Phase, Round, SECOND, Seat, assets, check, manor::distance2};
 use atoll_game_sdk::{Ctx, Dust, HostError, ItemUse, Rng, Sound, Status, Vec3};
 
@@ -244,9 +245,46 @@ fn cloud(ctx: &Ctx, r: &mut Round, caster: usize, shriek: bool) {
     }
 }
 
+// Predict the unobstructed arc with the player's airborne drag and gravity.
+// A balcony may catch the descent before it reaches the launch floor.
+// The engine still resolves collisions and the next sample checks bounds.
+fn landing(ctx: &Ctx, bounds: Bounds, start: Vec3, mut v: Vec3) -> Result<bool, HostError> {
+    let mut at = start;
+    for _ in 0..40 {
+        let previous = at;
+        at.x += v.x;
+        at.y += v.y;
+        at.z += v.z;
+        if !bounds.contains(at) || at.y < start.y - 16. {
+            return Ok(false);
+        }
+        if v.y < 0. {
+            // Check half-block levels too. Interpolate the horizontal
+            // position at the actual crossing rather than the next tick.
+            let mut y = (previous.y * 2.).floor() / 2.;
+            while y >= at.y {
+                let fraction = (y - previous.y) / v.y;
+                let floor = Vec3 {
+                    x: previous.x + v.x * fraction,
+                    y,
+                    z: previous.z + v.z * fraction,
+                };
+                if ctx.can_stand(floor)? {
+                    return Ok(true);
+                }
+                y -= 0.5;
+            }
+        }
+        v.x *= 0.91;
+        v.y = (v.y - 0.08) * 0.98;
+        v.z *= 0.91;
+    }
+    Ok(false)
+}
+
 // Sweep a standing player's box before moving. Velocity leaves collision
 // to the engine during the arc, even if a door slams after the sweep.
-fn move_player(ctx: &Ctx, s: &mut Seat, leap: bool) -> Result<bool, HostError> {
+fn move_player(ctx: &Ctx, bounds: Bounds, s: &mut Seat, leap: bool) -> Result<bool, HostError> {
     if s.power.checked.replace(ctx.tick()) == Some(ctx.tick()) {
         return Ok(false);
     }
@@ -257,7 +295,7 @@ fn move_player(ctx: &Ctx, s: &mut Seat, leap: bool) -> Result<bool, HostError> {
             y: 1.08 + 0.18 * look.y,
             z: 1.15 * look.z,
         };
-        if ctx.free_way(s.pos, velocity, 1.0)? == s.pos {
+        if ctx.free_way(s.pos, velocity, 1.0)? == s.pos || !landing(ctx, bounds, s.pos, velocity)? {
             return Ok(false);
         }
         ctx.leap(s.id, velocity)?;
@@ -266,6 +304,29 @@ fn move_player(ctx: &Ctx, s: &mut Seat, leap: bool) -> Result<bool, HostError> {
         if end == s.pos && look.y < 0. && look.x.hypot(look.z) > 0.001 {
             // A slight downward glance otherwise catches the floor at once.
             end = ctx.free_way(s.pos, Vec3 { y: 0., ..look }, 10.)?;
+        }
+        // Aiming slightly above the horizon can leave the endpoint in
+        // mid-air. Try the floor under it, but never cross a solid block.
+        if !bounds.contains(end) {
+            return Ok(false);
+        }
+        if !ctx.can_stand(end)? {
+            let floor = Vec3 { y: s.pos.y, ..end };
+            if floor == end || !ctx.can_stand(floor)? {
+                return Ok(false);
+            }
+            let direction = Vec3 {
+                x: floor.x - s.pos.x,
+                y: 0.,
+                z: floor.z - s.pos.z,
+            };
+            let distance = direction.x.hypot(direction.z);
+            if distance < 0.01
+                || distance2(ctx.free_way(s.pos, direction, distance)?, floor) > 0.0001
+            {
+                return Ok(false);
+            }
+            end = floor;
         }
         if end == s.pos {
             return Ok(false);
@@ -294,7 +355,7 @@ fn cast(
     let seat = &mut r.seats[i];
     let now = ctx.tick();
     match kind {
-        Kind::Leap | Kind::Dash => return move_player(ctx, seat, kind == Kind::Leap),
+        Kind::Leap | Kind::Dash => return move_player(ctx, r.bounds, seat, kind == Kind::Leap),
         Kind::Sprint | Kind::Rush => {
             let (ticks, level) = if seat.ghost { (120, 2) } else { (80, 4) };
             ctx.effect(seat.id, Status::Speed, ticks, level)?;
