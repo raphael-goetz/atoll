@@ -55,6 +55,23 @@ fn content(store: &Store) -> Result<ContentSet> {
     }))?)
 }
 
+fn publish_pack(store: &Store, required: bool) -> Result<(ReleaseId, CompiledPack, PackHost)> {
+    let release = ReleaseId::generate();
+    let pack = compile_release(
+        &content(store)?,
+        store.blobs(),
+        CompileOptions {
+            required,
+            ..CompileOptions::new(JAVA)
+        },
+        &Default::default(),
+    )?;
+    let host = PackHost::new(store.clone());
+    host.stage("test", release, &pack)?;
+    host.publish("test", release, JAVA)?;
+    Ok((release, pack, host))
+}
+
 struct Visit<'a> {
     pair: Pair,
     lobby: &'a Server,
@@ -84,19 +101,7 @@ async fn mixed_in(
     let key = secret()?;
     let lobby = Server::start_in(&root.path().join("lobby"), &key, first, 0, settings).await?;
     let game = Server::start(&root.path().join("game"), &key, second, 32).await?;
-    let release = ReleaseId::generate();
-    let pack = compile_release(
-        &content(&store)?,
-        store.blobs(),
-        CompileOptions {
-            required,
-            ..CompileOptions::new(JAVA)
-        },
-        &Default::default(),
-    )?;
-    let host = PackHost::new(store.clone());
-    host.stage("test", release, &pack)?;
-    host.publish("test", release, JAVA)?;
+    let (release, pack, host) = publish_pack(&store, required)?;
     for server in [&lobby, &game] {
         let (items, blocks) = pack.manifest.registries(&pack.registry)?;
         let items = Arc::new(items);
@@ -815,6 +820,124 @@ async fn replacing_a_destination_release_cancels_its_pending_download() -> Resul
         );
         let discarded = pack_report(&mut visit.reports, Response::Discarded).await?;
         assert_eq!(pending.offer.session, discarded.offer.session);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_waiting_room_sends_the_network_tables_before_a_lobby_exists() -> Result {
+    let root = tempfile::tempdir()?;
+    let store = Store::open(root.path().join("control"))?;
+    let (release, pack, host) = publish_pack(&store, true)?;
+    let mut packs = PackConfig::game_port(host, "test");
+    packs.lobby_pack = Some((atoll_types::GroupId::generate(), release));
+    let seats = Authority::standalone();
+    let proxy = Proxy::new(
+        offline(),
+        secret()?,
+        Arc::new(StaticDirectory::new(Vec::new())?),
+        Arc::new(Sessions::default()),
+    )
+    .await?
+    .with_authority(seats.clone())
+    .with_packs(packs)?;
+    let (edge, address) = listen(proxy, root.path()).await?;
+    let java = Bot::connect(edge.addr, BotOptions::named("First")).await?;
+    let phone = bedrock::Bot::connect(address, bedrock::BotOptions::named("Second")).await?;
+    until(|| seats.inspect_queues().is_ok_and(|q| q.queued == 2)).await?;
+    let index = &pack.bedrock.as_ref().context("missing companion")?.index;
+    {
+        let state = phone.state();
+        assert_eq!(state.packs.stack.len(), 1);
+        assert_eq!(
+            state.item_names[&i16::try_from(index.entries[&id(0)?].number)?],
+            "atoll:token"
+        );
+        assert!(state.block_definitions.contains_key("atoll:light"));
+        assert!(state.actor_names.values().any(|name| name == "atoll:ghost"));
+    }
+    phone.disconnect().await?;
+    java.disconnect().await?;
+    until(|| seats.inspect_queues().is_ok_and(|q| q.tickets.is_empty())).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_out_of_the_packed_lobby_reloads_before_using_different_tables() -> Result {
+    mixed(true, true, async |mut visit| {
+        visit.pair.together(visit.lobby).await?;
+        ready(&visit.lobby.engine, &visit.pair).await?;
+        seated(visit.edge, visit.seats, visit.lobby).await?;
+        let Pair {
+            java,
+            mut bed,
+            player,
+            ..
+        } = visit.pair;
+        let mut game = visit.game.backend.clone();
+        // Only the lobby group has a pack override. The game has no pin.
+        game.lobby = false;
+        visit.publish.replace(Snapshot::new(
+            2,
+            vec![visit.lobby.backend.clone(), game.clone()],
+        )?)?;
+        let transfer = async {
+            let pin = bed.server_key();
+            let event = bed
+                .wait_for(
+                    |event| matches!(event, bedrock::Event::Transfer { .. }),
+                    WAIT,
+                )
+                .await?;
+            assert_eq!(
+                event,
+                bedrock::Event::Transfer {
+                    host: visit.address.ip().to_string(),
+                    port: visit.address.port(),
+                    reload_world: true,
+                }
+            );
+            bed.disconnect().await?;
+            until(|| {
+                visit
+                    .seats
+                    .inspect()
+                    .is_ok_and(|s| s.held == 0 && s.occupied == 1)
+            })
+            .await?;
+            let next = bedrock::Bot::connect(
+                visit.address,
+                bedrock::BotOptions {
+                    server_key: Some(pin),
+                    ..bedrock::BotOptions::named("Walker")
+                },
+            )
+            .await?;
+            Result::<_>::Ok(next)
+        };
+        let (switched, joined) =
+            tokio::join!(visit.edge.switches.switch(player, &game.replica), transfer);
+        let next = joined?;
+        switched?;
+        assert!(next.state().packs.stack.is_empty());
+        assert!(!next.state().block_definitions.contains_key("atoll:light"));
+        assert!(
+            visit
+                .game
+                .engine
+                .online_players()
+                .iter()
+                .any(|p| p.uuid == player)
+        );
+        assert!(
+            visit
+                .lobby
+                .engine
+                .pack_gate(PlayerId(java.uuid()))
+                .is_some()
+        );
+        next.disconnect().await?;
+        java.disconnect().await?;
         Ok(())
     })
     .await
