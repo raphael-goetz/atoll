@@ -65,11 +65,19 @@ pub(super) fn lights(ctx: &Ctx, r: &mut Round, gear: &Gear) {
     // At most 48 changes here. Leave the other effects for the last turn,
     // a house strike, weather and the title. Kits can follow on the next tick.
     let mut budget = 48_usize;
+    // Global visibility costs eight units per viewer. Save 128 units for
+    // the announcement and weather. Ghost seats come first in the draw.
+    let mut reveals = 896 / (8 * ctx.player_count().max(1));
     r.change.combat = true;
     for (i, s) in r.seats.iter_mut().enumerate() {
         if abilities::revealing(s) {
-            budget = budget.saturating_sub(if s.ghost { 3 } else { 1 });
-            abilities::reveal(ctx, s);
+            if reveals == 0 {
+                abilities::expire_hide(s);
+            } else {
+                reveals -= 1;
+                budget = budget.saturating_sub(if s.ghost { 3 } else { 1 });
+                abilities::reveal(ctx, s);
+            }
         }
         if s.active() {
             r.change.vision |= 1 << i;

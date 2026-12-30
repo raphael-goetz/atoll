@@ -668,6 +668,13 @@ fn eight_simultaneous_hides_leave_room_for_the_light_and_every_weapon() {
     g.tick(now + 60);
     let mut calls = g.mock().take();
     assert!(calls.len() <= 64);
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|a| matches!(a, Action::Hide(_, None, false)))
+            .count(),
+        7
+    );
     for s in &state(&g).seats {
         assert!(calls.contains(&Action::Effect(s.id, Status::Darkness, 0, 1)));
         assert!(calls.contains(&Action::SetHealth(s.id, s.hp)));

@@ -110,11 +110,15 @@ fn hide(ctx: &Ctx, seat: &mut Seat) -> Result<(), HostError> {
     Ok(())
 }
 
+pub(super) fn expire_hide(seat: &mut Seat) {
+    seat.power.until = 0;
+}
+
 pub(super) fn reveal(ctx: &Ctx, seat: &mut Seat) {
     if !seat.power.hidden {
         return;
     }
-    seat.power.until = 0;
+    expire_hide(seat);
     // Keep retrying a refused clear, including the side change.
     if !seat.active() {
         // Release already cleared the disconnected body. Never replay a
