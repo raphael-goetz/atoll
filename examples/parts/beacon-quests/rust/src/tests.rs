@@ -175,6 +175,20 @@ fn one_conditional_payment_proposal_survives_transfer_and_redelivery() {
 }
 
 #[test]
+fn a_new_revision_cannot_silently_change_the_required_schema() {
+    let mut input = delivery();
+    for pin in &mut input.definitions {
+        pin.revision = "42".into();
+    }
+    assert_eq!(Quests::handle(input.clone()).unwrap().changes.len(), 1);
+    for index in 0..input.definitions.len() {
+        let mut changed = input.clone();
+        changed.definitions[index].schema = 2;
+        assert!(Quests::handle(changed).is_err());
+    }
+}
+
+#[test]
 fn a_winning_event_needs_the_expected_evidence_kind_version_and_body() {
     let input = round();
     let valid = input.trigger.proof.as_ref().unwrap();

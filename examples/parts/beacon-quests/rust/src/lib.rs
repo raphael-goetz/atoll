@@ -137,9 +137,9 @@ impl Guest for Quests {
             input
                 .definitions
                 .iter()
-                .find(|d| d.kind == kind && d.id == id)
+                .find(|d| d.kind == kind && d.id == id && d.schema == 1)
                 .map(|d| d.value.as_str())
-                .ok_or_else(|| format!("Pin {kind}"))
+                .ok_or_else(|| format!("Pin {kind} with schema version 1"))
         };
         let quest: Quest = read(pin("trail.quest", entry)?)?;
         let (last, wins) = quest.steps.split_last().ok_or("Add quest steps")?;
