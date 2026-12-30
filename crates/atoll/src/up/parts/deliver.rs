@@ -2,6 +2,8 @@
 //! engine. Revalidate live evidence in the same writer as the receipt.
 use std::{
     collections::BTreeMap,
+    sync::atomic::{AtomicUsize, Ordering},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -89,6 +91,36 @@ struct Occurrence<'a> {
     pins: Option<&'a Pins>,
 }
 
+// Keep the order within each provider. A blocked guest must not use up a
+// different provider's visit deadline. Use the existing blocking worker for
+// a single provider, and at most three additional workers for a shared click.
+fn fan_out<T: Sync, R: Send>(jobs: &[T], run: impl Fn(&T) -> R + Sync) -> Result<Vec<R>> {
+    let next = AtomicUsize::new(0);
+    let drain = || {
+        let mut results = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(job) = jobs.get(i) else { break };
+            results.push((i, run(job)));
+        }
+        results
+    };
+    thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for _ in 1..jobs.len().min(4) {
+            if let Ok(worker) = thread::Builder::new().spawn_scoped(scope, drain) {
+                workers.push(worker);
+            }
+        }
+        let mut results = drain();
+        for worker in workers {
+            results.extend(worker.join().map_err(|_| unavailable())?);
+        }
+        results.sort_unstable_by_key(|(i, _)| *i);
+        Ok(results.into_iter().map(|(_, result)| result).collect())
+    })
+}
+
 impl Occurrence<'_> {
     fn request(&self, host: &Host, active: &ActiveSet, consumer: &str) -> DeliveryRequest {
         DeliveryRequest {
@@ -163,29 +195,54 @@ impl Host {
             subject: Some(click.player),
             pins: Some(pins),
         };
-        let mut messages = Vec::new();
-        let mut outcomes = BTreeMap::new();
-        let mut failure = None;
+        let mut groups = BTreeMap::<String, Vec<String>>::new();
         for consumer in recipe::listeners(&active, &click.event.kind, click.event.version) {
-            if family(&active, &consumer)?.is_some_and(|name| name != pins.family) {
-                continue;
-            }
             let (owner, _) = active.contribution(&consumer).ok_or_else(invalid)?;
-            let success = outcomes.entry(owner.manifest.id.clone()).or_insert(true);
-            let request = input.request(self, &active, &consumer);
-            match self.settle(
-                &active,
-                &request,
-                Some(click.recipient),
-                &History::default(),
-                |tx| click.recheck(tx).map_err(Into::into),
-            ) {
-                Ok(answer) => messages.extend(answer.messages),
-                Err(error) => {
-                    *success = false;
-                    failure = Some(error);
+            groups
+                .entry(owner.manifest.id.clone())
+                .or_default()
+                .push(consumer);
+        }
+        let groups: Vec<_> = groups.into_iter().collect();
+        let answers = fan_out(&groups, |(_, consumers)| {
+            let mut messages = Vec::new();
+            let mut matched = false;
+            let mut failure = None;
+            for consumer in consumers {
+                match family(&active, consumer) {
+                    Ok(Some(name)) if name != pins.family => continue,
+                    Err(error) => {
+                        failure = Some(error);
+                        continue;
+                    }
+                    _ => {}
+                }
+                matched = true;
+                let request = input.request(self, &active, consumer);
+                match self.settle(
+                    &active,
+                    &request,
+                    Some(click.recipient),
+                    &History::default(),
+                    |tx| click.recheck(tx).map_err(Into::into),
+                ) {
+                    Ok(answer) => messages.extend(answer.messages),
+                    Err(error) => failure = Some(error),
                 }
             }
+            failure.map_or(Ok(matched.then_some(messages)), Err)
+        })?;
+        let mut messages = Vec::new();
+        let mut failure = None;
+        let mut outcomes = Vec::new();
+        for ((id, _), result) in groups.into_iter().zip(answers) {
+            let success = result.is_ok();
+            match result {
+                Ok(None) => continue,
+                Ok(Some(keys)) => messages.extend(keys),
+                Err(error) => failure = Some(error),
+            }
+            outcomes.push((id, success));
         }
         if outcomes.is_empty() {
             return Err(unavailable());
@@ -395,5 +452,31 @@ impl Host {
 impl Interactions for Host {
     fn handle(&self, interaction: &Interaction) -> std::result::Result<Vec<String>, ApiError> {
         self.interaction(interaction).map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Mutex, mpsc};
+
+    #[test]
+    fn one_listener_can_finish_while_another_is_still_waiting() -> Result<()> {
+        let (send, receive) = mpsc::sync_channel(1);
+        let receive = Mutex::new(receive);
+        let results = fan_out(&["waiting", "ready"], |&name| {
+            if name == "waiting" {
+                receive
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap();
+            } else {
+                send.send(()).unwrap();
+            }
+            name
+        })?;
+        assert_eq!(results, ["waiting", "ready"]);
+        Ok(())
     }
 }

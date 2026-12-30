@@ -84,6 +84,11 @@ impl Prepared {
                 return Ok(json!({"value":value}));
             }
             let (provider, service, _) = access::function(active, uses)?;
+            // A shared dependency must not evade its own admission limit by
+            // being called from recipes belonging to several other parts.
+            let _dependency = (provider.manifest.id != owner.manifest.id)
+                .then(|| host.admit(&provider.manifest.id))
+                .transpose()?;
             let (delivery, handles) = inputs.load(&mut self.reads, uses, &args)?;
             let bytes = provider.file(&service.file).map_err(|_| unavailable())?;
             let sandbox = host.sandbox()?;
