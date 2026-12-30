@@ -8,7 +8,7 @@ use pumpkin_protocol::{
     bedrock::{
         client::{disconnect::CDisconnect, network_settings::CNetworkSettings},
         packet_encoder::BedrockBatchEncoder,
-        server::{login::SLogin, request_network_settings::SRequestNetworkSettings},
+        server::{SClientCacheStatus, SLogin, SRequestNetworkSettings},
     },
     codec::var_uint::VarUInt,
     serial::PacketRead,
@@ -199,8 +199,19 @@ pub fn decode(batch: &[u8]) -> Result<Vec<Vec<u8>>, LoginError> {
 
 pub(super) fn login(batch: &[u8]) -> Result<SLogin, LoginError> {
     let packets = decode(batch)?;
-    let [packet] = packets.as_slice() else {
-        return Err(LoginError::Malformed);
+    let packet = match packets.as_slice() {
+        [login] => login,
+        // A phone can send its cache capability at login. We send complete
+        // chunks either way. Never consume a second login or early play
+        // input as if it were the cache flag.
+        [login, cache] => {
+            let mut data = cache.as_slice();
+            if id(&mut data)? != SClientCacheStatus::PACKET_ID || !matches!(data, [0 | 1]) {
+                return Err(LoginError::Malformed);
+            }
+            login
+        }
+        _ => return Err(LoginError::Malformed),
     };
     let mut input = packet.as_slice();
     if id(&mut input)? != SLogin::PACKET_ID {

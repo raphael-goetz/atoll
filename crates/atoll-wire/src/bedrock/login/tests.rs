@@ -167,6 +167,41 @@ fn request(kind: u8, token: &str, client: &SigningKey) -> Result<Vec<u8>> {
 }
 
 #[test]
+fn login_can_share_a_batch_with_one_cache_status() -> Result {
+    let issuer = SigningKey::from_slice(&[11; 48])?;
+    let client = SigningKey::from_slice(&[12; 48])?;
+    let keys = authority(&issuer)?;
+    let token = signed(&issuer, &claims(&client)?)?;
+    let peer = keys.verify_offer(&token)?;
+    let login = decode(&request(0, &token, &client)?)?.remove(0);
+    let mut batch = vec![0xff];
+    VarUInt(login.len() as u32).write(&mut batch)?;
+    batch.extend_from_slice(&login);
+    let extra = |suffix: &[u8]| {
+        let mut combined = batch.clone();
+        combined.extend_from_slice(suffix);
+        authenticate(&combined, Some(&keys), Some(&peer), ".")
+    };
+    for enabled in [0, 1] {
+        let player = extra(&[3, 0x81, 1, enabled])?;
+        assert_eq!(player.player, xbox_id(42));
+        assert!(player.verified);
+    }
+    for invalid in [
+        &[2, 0x81, 1][..],               // missing flag
+        &[3, 0x81, 1, 2],                // invalid boolean
+        &[4, 0x81, 1, 1, 0],             // trailing data
+        &[3, 0x81, 9, 1],                // second local player
+        &[3, 0x81, 1, 1, 3, 0x81, 1, 0], // second status
+        &[1, 1],                         // second login
+        &[1, 9],                         // early chat
+    ] {
+        assert!(matches!(extra(invalid), Err(LoginError::Malformed)));
+    }
+    Ok(())
+}
+
+#[test]
 fn binds_the_issuer_transport_and_client_data_to_the_same_key() -> Result {
     let issuer = SigningKey::from_slice(&[11; 48])?;
     let client = SigningKey::from_slice(&[12; 48])?;
