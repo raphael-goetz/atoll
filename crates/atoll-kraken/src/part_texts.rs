@@ -235,6 +235,22 @@ impl PartTexts {
                 DraftStatus::Published(_) | DraftStatus::Discarded
             )
         });
+        if let Some(row) = &open {
+            let scope = (self.network, row.value.environment.clone());
+            let policy = crate::distribution::rollout::Policy::load(tx, &scope)?;
+            if let Some(recovery) = policy.rollout.and_then(|gate| gate.recovery)
+                && recovery.restored.is_none()
+                && (recovery.draft == Some(id) || row.value.candidate == Some(recovery.candidate))
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    format!(
+                        "Cancel the scheduled rollout in {} before replacing the content import for {}",
+                        scope.1, self.origin
+                    ),
+                ));
+            }
+        }
         if open
             .as_ref()
             .is_some_and(|row| row.value.edit_version != edit)

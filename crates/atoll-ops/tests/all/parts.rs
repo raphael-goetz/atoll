@@ -758,6 +758,47 @@ fn trial() -> atoll_kraken::distribution::Rollout {
 }
 
 #[tokio::test]
+async fn replacing_a_scheduled_import_requires_cancelling_its_guard_first()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{DraftStatus, Kraken, distribution::Hub};
+    use atoll_types::AccountId;
+    let n = Network::new();
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let author = AccountId::generate();
+    let install = |name| n.upload(&words(name, ""));
+    let first = n.change("part.install", install("first")).await?;
+    let draft = cms.draft(serde_json::from_value(first["draft_id"].clone())?)?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    cms.publish(draft.id, candidate.digest, author)?;
+    let next = n.change("part.install", install("second")).await?;
+    let draft = cms.draft(serde_json::from_value(next["draft_id"].clone())?)?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    let disable = json!({"id":"test.second"});
+    let op = "part.disable";
+    let stale = n.plan(op, &disable).await;
+    let hub = Hub::new(cms.clone(), "dev", 8)?;
+    hub.schedule_guarded(trial(), candidate.digest, author)?;
+    let (ctx, call) = n.approve(&stale, disable.clone());
+    assert!(n.registry.dispatch(&ctx, op, call).await.is_err());
+    let refused = n.refused_plan(op, disable.clone()).await;
+    assert!(
+        refused.message.contains("Cancel the scheduled rollout"),
+        "{refused}"
+    );
+    assert_eq!(cms.draft(draft.id)?.candidate, Some(candidate.digest));
+    assert!(hub.rollout()?.is_some());
+    hub.finish_rollout(2)?;
+    n.change(op, disable).await?;
+    assert_eq!(cms.draft(draft.id)?.status, DraftStatus::Discarded);
+    let other = n.change("part.install", install("other")).await?;
+    let draft = cms.draft(serde_json::from_value(other["draft_id"].clone())?)?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    let published = cms.publish(draft.id, candidate.digest, author)?;
+    assert_eq!(published.generation, 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_canary_cannot_lose_the_part_needed_to_recover_its_parent()
 -> Result<(), Box<dyn std::error::Error>> {
     use atoll_kraken::{
