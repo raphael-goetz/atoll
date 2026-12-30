@@ -1869,13 +1869,13 @@ mod tests {
         let stone = Block::STONE.default_state.id;
         let palette = BlockPalette::from_fn(|_, _, _| stone);
         let index = 256 + 3 * 16 + 2;
-        let network = palette.convert_be_network_with(&[
-            (index, stone, 42),
-            (index + 1, BlockStateId::AIR, 43),
-        ]);
+        let network = palette
+            .convert_be_network_with(&[(index, stone, 42), (index + 1, BlockStateId::AIR, 43)]);
         assert_eq!(network.bits_per_entry, 1);
         assert_eq!(network.packed_data[index / 32], 1 << (index % 32));
-        assert!(matches!(network.palette, NetworkPalette::Indirect(ids) if ids.len() == 2 && ids[1] == 42));
+        assert!(
+            matches!(network.palette, NetworkPalette::Indirect(ids) if ids.len() == 2 && ids[1] == 42)
+        );
     }
 
     #[test]

@@ -133,7 +133,8 @@ impl BedrockClient {
 
                 let (block, state) = world.get_block_and_state(&location);
                 if player.gamemode.load() != GameMode::Creative && !state.is_air() {
-                    let (speed, custom) = crate::block::breaking_at(player, &location, state, block);
+                    let (speed, custom) =
+                        crate::block::breaking_at(player, &location, state, block);
                     let elapsed = player.tick_counter.load(Ordering::Relaxed)
                         - player.start_mining_time.load(Ordering::Relaxed)
                         + 1;
@@ -144,7 +145,11 @@ impl BedrockClient {
                         == location;
                     let started = player.mining.load(Ordering::Relaxed) && same_block;
                     let progress = speed * elapsed as f32;
-                    if started && custom && progress < 1.0 && progress >= MIN_PREDICTED_BREAK_PROGRESS {
+                    if started
+                        && custom
+                        && progress < 1.0
+                        && progress >= MIN_PREDICTED_BREAK_PROGRESS
+                    {
                         player.start_delayed_destroy(location);
                     } else if started && progress >= MIN_PREDICTED_BREAK_PROGRESS {
                         player.stop_mining();

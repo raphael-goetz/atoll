@@ -42,9 +42,15 @@ impl BedrockClient {
                 player.sync_inventory_to_client();
             }
             let check = match &packet.transaction_data {
-                TransactionData::UseItem(data) => Some((data.hand, data.hot_bar_slot, &data.item_in_hand)),
-                TransactionData::UseItemOnEntity(data) => Some((data.hand, data.hot_bar_slot, &data.item_in_hand)),
-                TransactionData::ReleaseItem(data) => Some((data.hand, data.hot_bar_slot, &data.item_in_hand)),
+                TransactionData::UseItem(data) => {
+                    Some((data.hand, data.hot_bar_slot, &data.item_in_hand))
+                }
+                TransactionData::UseItemOnEntity(data) => {
+                    Some((data.hand, data.hot_bar_slot, &data.item_in_hand))
+                }
+                TransactionData::ReleaseItem(data) => {
+                    Some((data.hand, data.hot_bar_slot, &data.item_in_hand))
+                }
                 _ => None,
             };
             if let Some((hand, slot, claimed)) = check {
@@ -226,28 +232,45 @@ impl BedrockClient {
                         HandSlot::Offhand => Hand::Left,
                     };
                     if forwarded {
-                        if data.block_face > 5 || !player.can_interact_with_block_at(&data.block_position, 1.0) {
+                        if data.block_face > 5
+                            || !player.can_interact_with_block_at(&data.block_position, 1.0)
+                        {
                             return;
                         }
                         let event = PlayerInteractEvent::new(
-                            player, InteractAction::RightClickBlock, block,
-                            Some(data.block_position), Some(face), hand,
+                            player,
+                            InteractAction::RightClickBlock,
+                            block,
+                            Some(data.block_position),
+                            Some(face),
+                            hand,
                         );
-                        if server.plugin_manager.fire_blocking(&server, event).cancelled
+                        if server
+                            .plugin_manager
+                            .fire_blocking(&server, event)
+                            .cancelled
                             || !Arc::ptr_eq(&world, &player.world())
                         {
                             return;
                         }
                         let stack = player.inventory().get_stack_in_hand(hand);
                         if !crate::item::hooks::allow(
-                            player, &crate::item::hooks::ItemAction::UseOnBlock(hand), &stack,
+                            player,
+                            &crate::item::hooks::ItemAction::UseOnBlock(hand),
+                            &stack,
                         ) || world.player_policy.get().is_some_and(|policy| {
                             !policy.use_item(player, hand, &stack, Some(data.block_position), 0)
-                                || (!policy.may_place() && !stack.is_empty()
+                                || (!policy.may_place()
+                                    && !stack.is_empty()
                                     && pumpkin_data::Block::from_item_id(stack.item.id).is_some())
-                        }) || world.level.static_world.is_some() || hand == Hand::Left {
+                        }) || world.level.static_world.is_some()
+                            || hand == Hand::Left
+                        {
                             player.sync_block_state(&world, data.block_position);
-                            player.sync_block_state(&world, data.block_position.offset(face.to_offset()));
+                            player.sync_block_state(
+                                &world,
+                                data.block_position.offset(face.to_offset()),
+                            );
                             player.sync_inventory_to_client();
                             return;
                         }
@@ -432,11 +455,16 @@ impl BedrockClient {
                         HandSlot::Offhand => Hand::Left,
                     };
                     let mut held = player.inventory().get_stack_in_hand(hand);
-                    if forwarded && (!crate::item::hooks::allow(
-                        player, &crate::item::hooks::ItemAction::Use(hand), &held,
-                    ) || world.player_policy.get().is_some_and(|policy| {
-                        !policy.use_item(player, hand, &held, None, 0)
-                    })) {
+                    if forwarded
+                        && (!crate::item::hooks::allow(
+                            player,
+                            &crate::item::hooks::ItemAction::Use(hand),
+                            &held,
+                        ) || world
+                            .player_policy
+                            .get()
+                            .is_some_and(|policy| !policy.use_item(player, hand, &held, None, 0)))
+                    {
                         player.sync_inventory_to_client();
                         return;
                     }
@@ -587,7 +615,8 @@ impl BedrockClient {
                 };
 
                 use crate::net::java::play::attack::is_invalid_attack_target;
-                if forwarded && action == ActionType::Attack
+                if forwarded
+                    && action == ActionType::Attack
                     && (data.hand != HandSlot::Mainhand
                         || is_invalid_attack_target(player, target.as_ref())
                         || !crate::item::hooks::allow(
@@ -652,10 +681,12 @@ impl BedrockClient {
                                     || kind == &EntityType::GLOW_ITEM_FRAME
                                     || kind == &EntityType::ARMOR_STAND)
                                     && (!policy.may_place()
-                                        || (kind == &EntityType::ARMOR_STAND && !policy.may_break())
+                                        || (kind == &EntityType::ARMOR_STAND
+                                            && !policy.may_break())
                                         || policy.locked_slots(player) & (1 << slot) != 0)
                             });
-                            let group = stack.get_use_cooldown()
+                            let group = stack
+                                .get_use_cooldown()
                                 .and_then(|c| c.cooldown_group.clone())
                                 .unwrap_or_else(|| stack.item.registry_key.to_string());
                             if restricted || player.is_on_cooldown(&group) {
@@ -665,11 +696,8 @@ impl BedrockClient {
                         }
                         let item_id = stack.item.id;
                         let before = stack.clone();
-                        let native_interaction = event.target.interact_with_hand(
-                            player,
-                            &mut stack,
-                            hand,
-                        );
+                        let native_interaction =
+                            event.target.interact_with_hand(player, &mut stack, hand);
                         if !native_interaction
                             .unwrap_or_else(|| event.target.interact(player, &mut stack))
                         {
@@ -698,16 +726,23 @@ impl BedrockClient {
                                 );
                             }
                         }
-                        if !forwarded || player.inventory().get_stack_in_hand(hand).are_equal(&before) {
+                        if !forwarded
+                            || player
+                                .inventory()
+                                .get_stack_in_hand(hand)
+                                .are_equal(&before)
+                        {
                             player.inventory().set_stack_in_hand(hand, stack);
                         }
                     }
                     ActionType::Attack => {
                         if forwarded {
                             let pvp = &server.advanced_config.pvp;
-                            if action != ActionType::Attack || !pvp.enabled
+                            if action != ActionType::Attack
+                                || !pvp.enabled
                                 || is_invalid_attack_target(player, event.target.as_ref())
-                                || world.get_player_by_id(event.target.get_entity().entity_id)
+                                || world
+                                    .get_player_by_id(event.target.get_entity().entity_id)
                                     .is_some_and(|victim| {
                                         victim.living_entity.health.load() <= 0.0
                                             || (pvp.protect_creative

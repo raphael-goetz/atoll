@@ -11441,9 +11441,7 @@ impl InventoryPlayer for Player {
                             .collect()
                     } else {
                         (0..4)
-                            .map(|i| {
-                                bedrock.item_descriptor(&self.inventory.get_slot(39 - i))
-                            })
+                            .map(|i| bedrock.item_descriptor(&self.inventory.get_slot(39 - i)))
                             .collect()
                     };
                     let armor_packet = CInventoryContent {

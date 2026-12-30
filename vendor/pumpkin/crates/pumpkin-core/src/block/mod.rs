@@ -658,7 +658,12 @@ pub fn calc_block_breaking(player: &Player, state: &BlockState, block: &'static 
     breaking_speed(player, state, block, block.hardness)
 }
 
-fn breaking_speed(player: &Player, state: &BlockState, block: &'static Block, hardness: f32) -> f32 {
+fn breaking_speed(
+    player: &Player,
+    state: &BlockState,
+    block: &'static Block,
+    hardness: f32,
+) -> f32 {
     #[expect(clippy::float_cmp)]
     if hardness == -1.0 {
         // unbreakable

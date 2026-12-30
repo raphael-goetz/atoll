@@ -80,7 +80,11 @@ impl CLevelChunk<'_> {
         dimension: i32,
         cache_enabled: bool,
         block_actors: &[NbtCompound],
-        cells: impl FnOnce() -> Vec<(pumpkin_util::math::position::BlockPos, pumpkin_data::BlockStateId, u32)>,
+        cells: impl FnOnce() -> Vec<(
+            pumpkin_util::math::position::BlockPos,
+            pumpkin_data::BlockStateId,
+            u32,
+        )>,
     ) -> Result<EncodedChunk, Error> {
         let mut writer = Vec::new();
 
@@ -114,7 +118,10 @@ impl CLevelChunk<'_> {
                 continue;
             }
             let index = ((p.x & 15) << 8) | ((p.z & 15) << 4) | (p.y & 15);
-            overrides.entry(p.y >> 4).or_insert_with(Vec::new).push((index as usize, state, id));
+            overrides
+                .entry(p.y >> 4)
+                .or_insert_with(Vec::new)
+                .push((index as usize, state, id));
         }
 
         for (i, block_palette) in block_sections.iter().take(sub_chunk_count).enumerate() {
@@ -126,7 +133,10 @@ impl CLevelChunk<'_> {
             subchunk_buf.write_all(&[VERSION, num_storages, y as u8])?;
 
             let cells = overrides.get(&i32::from(y)).map_or(&[][..], Vec::as_slice);
-            write_block_storage(&mut subchunk_buf, block_palette.convert_be_network_with(cells))?;
+            write_block_storage(
+                &mut subchunk_buf,
+                block_palette.convert_be_network_with(cells),
+            )?;
             if let Some(water_layer) = water_layer {
                 write_block_storage(&mut subchunk_buf, water_layer)?;
             }

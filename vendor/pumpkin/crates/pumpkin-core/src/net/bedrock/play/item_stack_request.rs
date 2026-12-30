@@ -130,7 +130,11 @@ impl BedrockClient {
                                 if dest_stack.is_empty() {
                                     dest_stack = source_stack.copy_with_count(count);
                                 } else if dest_stack.are_items_and_components_equal(&source_stack) {
-                                    if count > dest_stack.get_max_stack_size().saturating_sub(dest_stack.item_count) {
+                                    if count
+                                        > dest_stack
+                                            .get_max_stack_size()
+                                            .saturating_sub(dest_stack.item_count)
+                                    {
                                         result = 1;
                                         break;
                                     }
@@ -144,7 +148,12 @@ impl BedrockClient {
                                 }
 
                                 if self.forwarded_entity_id().is_some() {
-                                    if !accepts_stack(player, &*screen_handler, &destination, &dest_stack) {
+                                    if !accepts_stack(
+                                        player,
+                                        &*screen_handler,
+                                        &destination,
+                                        &dest_stack,
+                                    ) {
                                         result = 1;
                                         break;
                                     }
@@ -904,10 +913,13 @@ impl BedrockClient {
         // Send Bedrock specific responses and updates
         let correct = responses.iter().any(|r| r.result != 0);
         let equipment = self.forwarded_entity_id().is_some()
-            && (correct || responses.iter().flat_map(|r| &r.containers).any(|info| {
-                matches!(info.full_container_name.container_name,
-                    ContainerName::Armor | ContainerName::Offhand)
-            }));
+            && (correct
+                || responses.iter().flat_map(|r| &r.containers).any(|info| {
+                    matches!(
+                        info.full_container_name.container_name,
+                        ContainerName::Armor | ContainerName::Offhand
+                    )
+                }));
         self.try_enqueue_client_packet(&CItemStackResponse { responses });
         if equipment {
             // An acknowledgement contains a number and a count, but no
@@ -968,11 +980,14 @@ fn accepts_stack(
     if !slot.can_insert(stack) || stack.item_count > slot.get_max_item_count_for_stack(stack) {
         return false;
     }
-    if screen.window_type().is_none() && (5..9).contains(&index)
+    if screen.window_type().is_none()
+        && (5..9).contains(&index)
         && let Some(equip) = stack.get_data_component::<EquippableImpl>()
     {
         return crate::item::hooks::allow(
-            player, &crate::item::hooks::ItemAction::Equip(equip.slot.clone()), stack,
+            player,
+            &crate::item::hooks::ItemAction::Equip(equip.slot.clone()),
+            stack,
         );
     }
     true
@@ -983,8 +998,8 @@ fn authoritative_move(
     screen: &dyn ScreenHandler,
     action: &pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction,
 ) -> bool {
-    use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction as A;
     use pumpkin_inventory::Inventory;
+    use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction as A;
     let world = player.world();
     let policy = world.player_policy.get();
     let locks = policy.map_or(0, |p| p.locked_slots(player));
@@ -995,26 +1010,38 @@ fn authoritative_move(
         if name == ContainerName::HotBar && slot.slot_id >= 9 {
             return false;
         }
-        if !matches!(name, ContainerName::Inventory | ContainerName::HotBar
-            | ContainerName::CombinedHotBarAndInventory | ContainerName::Armor
-            | ContainerName::Offhand | ContainerName::Cursor)
-        {
+        if !matches!(
+            name,
+            ContainerName::Inventory
+                | ContainerName::HotBar
+                | ContainerName::CombinedHotBarAndInventory
+                | ContainerName::Armor
+                | ContainerName::Offhand
+                | ContainerName::Cursor
+        ) {
             return true;
         }
         if name != ContainerName::Cursor {
             let Some(actual) = map_bedrock_container_slot(screen, name, slot.slot_id)
-                .and_then(|i| screen.get_behaviour().slots.get(i)) else { return false; };
+                .and_then(|i| screen.get_behaviour().slots.get(i))
+            else {
+                return false;
+            };
             if (take && !actual.can_take_items(player))
                 || (Arc::ptr_eq(&actual.get_inventory(), &inventory)
-                    && actual.get_index() <= 40 && locks & (1 << actual.get_index()) != 0)
+                    && actual.get_index() <= 40
+                    && locks & (1 << actual.get_index()) != 0)
             {
                 return false;
             }
         }
         let stack = get_slot_stack(screen, slot, None);
         let id = if stack.is_empty() { 0 } else { stack.uid.get() };
-        id == slot.stack_id && server.as_ref().and_then(|s| s.item_hook.get())
-            .is_none_or(|hook| hook.allow_move(&stack))
+        id == slot.stack_id
+            && server
+                .as_ref()
+                .and_then(|s| s.item_hook.get())
+                .is_none_or(|hook| hook.allow_move(&stack))
     };
     // Hotbar and inventory addresses can refer to the very same slot.
     let distinct = |a: &ItemStackRequestSlotInfo, b: &ItemStackRequestSlotInfo| {
@@ -1027,13 +1054,24 @@ fn authoritative_move(
         }
     };
     match action {
-        A::Take { source, destination, .. } | A::Place { source, destination, .. } =>
-            distinct(source, destination) && check(source, true) && check(destination, false),
-        A::Swap { slot1, slot2 } =>
-            distinct(slot1, slot2) && check(slot1, true) && check(slot2, true),
+        A::Take {
+            source,
+            destination,
+            ..
+        }
+        | A::Place {
+            source,
+            destination,
+            ..
+        } => distinct(source, destination) && check(source, true) && check(destination, false),
+        A::Swap { slot1, slot2 } => {
+            distinct(slot1, slot2) && check(slot1, true) && check(slot2, true)
+        }
         A::Drop { source, .. } => policy.is_none_or(|p| p.allow_drops()) && check(source, true),
         A::Consume { source, .. } => check(source, true),
-        A::Destroy { source, .. } => player.gamemode.load() == GameMode::Creative && check(source, true),
+        A::Destroy { source, .. } => {
+            player.gamemode.load() == GameMode::Creative && check(source, true)
+        }
         A::CraftCreative { .. } => player.gamemode.load() == GameMode::Creative,
         _ => true,
     }

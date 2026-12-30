@@ -3447,16 +3447,23 @@ impl World {
                 if self.bedrock_blocks.get().is_none() {
                     self.broadcast_to_chunk_bedrock(
                         chunk_pos,
-                        &pumpkin_protocol::bedrock::client::CUpdateBlock::new(block_pos, be_block_id),
+                        &pumpkin_protocol::bedrock::client::CUpdateBlock::new(
+                            block_pos,
+                            be_block_id,
+                        ),
                     );
                 } else {
                     for p in self.players.load().iter() {
                         if let Some(client) = p.client.bedrock()
-                            && p.watched_section.load().is_within_distance(chunk_pos.x, chunk_pos.y)
+                            && p.watched_section
+                                .load()
+                                .is_within_distance(chunk_pos.x, chunk_pos.y)
                         {
                             let id = self.bedrock_block_id(client, &block_pos, block_state_id);
                             client.try_enqueue_client_packet(
-                                &pumpkin_protocol::bedrock::client::CUpdateBlock::new(block_pos, id),
+                                &pumpkin_protocol::bedrock::client::CUpdateBlock::new(
+                                    block_pos, id,
+                                ),
                             );
                         }
                     }
@@ -3507,7 +3514,8 @@ impl World {
                 for be_client in bedrock_recipients {
                     for (pos, state, actor_packet) in &bedrock_packets {
                         let id = self.bedrock_block_id(be_client, pos, *state);
-                        let update_packet = pumpkin_protocol::bedrock::client::CUpdateBlock::new(*pos, id);
+                        let update_packet =
+                            pumpkin_protocol::bedrock::client::CUpdateBlock::new(*pos, id);
                         if let Ok(data) = be_client.serialize_packet(&update_packet) {
                             be_client.try_enqueue_packet(data);
                         }
@@ -5766,8 +5774,12 @@ impl World {
             let offhand = from.inventory.get_slot(
                 pumpkin_inventory::player::player_inventory::PlayerInventory::OFF_HAND_SLOT,
             );
-            tracked.send_equipment_to_viewers(|c| from.living_entity.bedrock_hand_for(c, &held_item, 0));
-            tracked.send_equipment_to_viewers(|c| from.living_entity.bedrock_hand_for(c, &offhand, 119));
+            tracked.send_equipment_to_viewers(|c| {
+                from.living_entity.bedrock_hand_for(c, &held_item, 0)
+            });
+            tracked.send_equipment_to_viewers(|c| {
+                from.living_entity.bedrock_hand_for(c, &offhand, 119)
+            });
             tracked.send_equipment_to_viewers(|c| from.living_entity.bedrock_armor_for(c, &[]));
         }
     }

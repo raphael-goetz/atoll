@@ -932,7 +932,10 @@ impl LivingEntity {
         client: &crate::net::bedrock::BedrockClient,
         overrides: &[(EquipmentSlot, ItemStack)],
     ) -> pumpkin_protocol::bedrock::client::CMobArmorEquipment {
-        let gear = self.entity_equipment.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let gear = self
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.bedrock_armor_from_equipment(&gear, overrides, Some(client))
     }
 
@@ -944,7 +947,10 @@ impl LivingEntity {
     ) -> pumpkin_protocol::bedrock::client::CMobArmorEquipment {
         use pumpkin_protocol::bedrock::network_item::NetworkItemStackDescriptor;
         let describe = |stack: &ItemStack| {
-            viewer.map_or_else(|| NetworkItemStackDescriptor::from(stack), |c| c.item_descriptor(stack))
+            viewer.map_or_else(
+                || NetworkItemStackDescriptor::from(stack),
+                |c| c.item_descriptor(stack),
+            )
         };
         let slot_desc = |target: &EquipmentSlot| -> NetworkItemStackDescriptor {
             if let Some((_, stack)) = overrides.iter().rfind(|(slot, _)| slot == target) {
