@@ -60,7 +60,7 @@ pub struct BedrockListener {
     transport: Listener,
     owner: SwitchHandle,
     keys: watch::Sender<Option<XboxKeys>>,
-    prefix: String,
+    prefix: watch::Sender<String>,
     returns: Arc<rejoin::Returns>,
 }
 
@@ -104,7 +104,7 @@ impl BedrockListener {
     pub(super) fn login(&self) -> Login {
         Login {
             keys: self.keys.borrow().clone(),
-            prefix: self.prefix.clone(),
+            prefix: self.prefix.borrow().clone(),
             returns: self.returns.clone(),
         }
     }
@@ -210,7 +210,7 @@ impl Proxy {
             transport,
             owner: self.switches.clone(),
             keys,
-            prefix: config.username_prefix,
+            prefix: watch::Sender::new(config.username_prefix),
             returns: Arc::default(),
         })
     }
