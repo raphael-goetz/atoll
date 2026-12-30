@@ -487,7 +487,7 @@ pub(crate) fn ContentPreview(
                     }
                 },
                 (Upload::Reading(..), _) => rsx! { p { aria_busy: "true", "Importing model…" } },
-                _ if loading => rsx! { p { aria_busy:"true", "Loading the selected model…" } },
+                _ if loading => rsx! { p { class: "ui-loading", aria_busy:"true", "Loading the selected model…" } },
                 _ if schema == "atoll.item" && path.is_empty() => rsx! {},
                 _ => rsx! { viewport::Placeholder {} },
             }

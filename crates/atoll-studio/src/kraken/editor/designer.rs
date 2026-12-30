@@ -604,7 +604,7 @@ pub(in crate::kraken) fn Designer(schema: String, version: u32) -> Element {
         }
     });
     let Some(result) = load() else {
-        return rsx! { p { aria_busy: "true", "Loading type…" } };
+        return rsx! { p { class: "ui-loading", aria_busy: "true", "Loading type…" } };
     };
     let (definition, families) = match result {
         Ok(data) => data,

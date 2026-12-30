@@ -318,7 +318,7 @@ fn Choices(draft: String, baseline: String, changes: Vec<Value>) -> Element {
                     p { class: "ui-field-error", role: "alert", "{diagnostic(error)}" }
                     Button { label: "Retry history", on_press: move |_| history.restart() }
                 },
-                None => rsx! { p { role: "status", "Loading versions…" } },
+                None => rsx! { p { class: "ui-loading", role: "status", "Loading versions…" } },
             }
         }
     }

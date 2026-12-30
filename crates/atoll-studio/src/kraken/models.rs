@@ -244,7 +244,7 @@ pub(super) fn Models() -> Element {
                         Button { label:"Try again", on_press:move |_| { entries.restart(); chosen.restart(); } }
                     }
                 }
-                else if !choice().is_empty() && mob.is_none() { p { aria_busy: "true", "Loading the mob…" } }
+                else if !choice().is_empty() && mob.is_none() { p { class: "ui-loading", aria_busy: "true", "Loading the mob…" } }
                 ModelPicker { id: "ce-upload", label: "Blockbench project", upload }
                 match &state {
                     Upload::Rejected(_, rejected) => rsx! {

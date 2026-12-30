@@ -75,7 +75,7 @@ pub(in crate::kraken) fn Types() -> Element {
         }
         if let Some(at)=snapshot.stale_since() { RefreshNotice {last_success:at,on_retry:retry} }
         match (&snapshot.value,&snapshot.error) {
-            (None,None) => rsx! { p { role:"status","Loading types…" } },
+            (None,None) => rsx! { p { class: "ui-loading", role:"status","Loading types…" } },
             (None,Some(e)) => rsx! {
                 EmptyState { title:"Can’t load types",kind:EmptyKind::Unavailable,guidance:e.message.clone(),
                     action:rsx! {Button {label:"Try again", on_press:retry} } }

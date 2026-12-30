@@ -136,7 +136,7 @@ pub(super) fn EffectiveSettings(environment: String) -> Element {
                     p { role: "alert", class: "ui-field-error", "{error.message}" }
                     Button { label: "Retry settings", on_press: move |_| result.restart() }
                 },
-                _ => rsx! { p { role: "status", "Loading settings…" } },
+                _ => rsx! { p { class: "ui-loading", role: "status", "Loading settings…" } },
             }
         }
     }
@@ -327,7 +327,7 @@ fn Versions() -> Element {
                 p { class:"ui-field-error", role:"alert", "{error.message}" }
                 Button { label:"Try again", on_press:move |_|request.restart() }
             } else {
-                p { role:"status", "Loading versions…" }
+                p { class: "ui-loading", role:"status", "Loading versions…" }
             }
         }
     }
@@ -511,7 +511,7 @@ pub(super) fn Published(receipt: Value) -> Element {
                     p { class: "ui-field-error", role: "alert", "{error.message}" }
                     Button { label: "Retry version details", on_press: move |_| result.restart() }
                 },
-                None => rsx! { p { role: "status", "Loading version details…" } },
+                None => rsx! { p { class: "ui-loading", role: "status", "Loading version details…" } },
             }
             Link { to: View::Release { draft: String::new() }.route(Some(cms.network), cms.env), "See all versions" }
         }

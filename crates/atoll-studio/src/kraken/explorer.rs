@@ -14,7 +14,7 @@ use std::{
 
 use atoll_ui::{
     Button, ButtonVariant, Choice, ContextMenu, EmptyKind, EmptyState, Glyph, MenuItem, Modal,
-    ModalKind, SearchField, Select, Skeleton,
+    ModalKind, SearchField, Select,
     page::{Details, PageHead, ThingCard},
     preferences,
 };
@@ -135,10 +135,7 @@ pub(super) fn Explorer(
         (None, None) => {
             return rsx! {
                 PageHead { title: "Content" }
-                div { class: "k-shelf", aria_busy: "true",
-                    p {role:"status", "Loading content…"}
-                    div { class: "k-cards", for _ in 0..5 { Skeleton {} } }
-                }
+                atoll_ui::page::Waiting { what:"content" }
             };
         }
         (None, Some(error)) => {

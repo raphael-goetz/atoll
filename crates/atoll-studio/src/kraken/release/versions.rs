@@ -207,7 +207,7 @@ fn Version(
                 Button { label: "Retry this version", on_press: move |_| result.restart() }
             };
         }
-        None => return rsx! { p { role: "status", "Loading version…" } },
+        None => return rsx! { p { class: "ui-loading", role: "status", "Loading version…" } },
     };
     let logs = evidence.read();
     let attribution = logs.by_manifest.get(key);

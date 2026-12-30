@@ -88,7 +88,7 @@ pub(super) fn Player(hash: String, volume: f64, pitch: f64) -> Element {
         }
     });
     let Some(result) = loaded() else {
-        return rsx! {p { role:"status","Loading the recording…" }};
+        return rsx! {p { class: "ui-loading", role:"status","Loading the recording…" }};
     };
     let Some((audio, bars)) = result else {
         return rsx! {

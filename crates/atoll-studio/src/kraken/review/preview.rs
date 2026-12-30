@@ -405,7 +405,7 @@ pub(in crate::kraken) fn Preview(draft: String, id: String, entry: Value) -> Ele
             p { class: "ui-field-error", role: "alert", "{message}" }
             Button { label: "Retry preview", on_press: move |_| result.restart() }
         },
-        None => rsx! { p { role: "status", "Loading saved preview…" } },
+        None => rsx! { p { class: "ui-loading", role: "status", "Loading saved preview…" } },
     }
 }
 
