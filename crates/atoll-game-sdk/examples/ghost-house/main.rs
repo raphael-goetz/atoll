@@ -145,8 +145,11 @@ impl Game for House {
                 return;
             }
             if needs_ghost || ctx.player_count() == 0 {
-                // No result or statistics. A managed room can offer the
-                // remaining player a fresh ticket for this failed start.
+                // Only an explicit failed start requests a fresh ticket.
+                check(
+                    ctx,
+                    ctx.commit(atoll_game_sdk::progress::Outcome::failed_start()),
+                );
                 match ctx.finish_round() {
                     Ok(()) => self.waiting_until = None,
                     Err(error) => check(ctx, Err(error)),

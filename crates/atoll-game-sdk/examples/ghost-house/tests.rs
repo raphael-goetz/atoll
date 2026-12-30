@@ -207,7 +207,13 @@ fn a_short_roster_gets_a_ghost_or_releases_the_arena_after_thirty_seconds() {
         } else {
             g.tick(30 * SECOND + 1);
             assert!(g.game().round.is_none());
-            assert_eq!(g.mock().take(), [Action::FinishRound]);
+            assert_eq!(
+                g.mock().take(),
+                [
+                    Action::Commit(atoll_game_sdk::progress::Outcome::failed_start()),
+                    Action::FinishRound,
+                ]
+            );
         }
     }
     assert!(state(&with_options(1, &[])).hunter.is_some());
