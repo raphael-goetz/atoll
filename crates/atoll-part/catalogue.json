@@ -356,7 +356,7 @@
   "part.list": {"input":{"type":"object"},"right":"parts.read","risk":"read"},
   "part.remove": {"input":{"$defs":{"Data":{}},"properties":{"data":{"$ref":"#/$defs/Data"},"id":{"type":"string"}},"required":["id","data"],"type":"object"},"right":"parts.manage","risk":"destructive"},
   "part.replace": {"input":{"properties":{"id":{"type":"string"},"recipe":{"type":"string"},"step":{"type":"string"},"with":{"type":["string","null"]}},"required":["id","recipe","step"],"type":"object"},"right":"parts.manage","risk":"write"},
-  "part.update": {"input":{"$defs":{"FileUploadId":{"type":"string"}},"properties":{"id":{"type":"string"},"upload":{"$ref":"#/$defs/FileUploadId"}},"required":["id","upload"],"type":"object"},"right":"parts.manage","risk":"write"},
+  "part.update": {"input":{"$defs":{"FileUploadId":{"type":"string"}},"properties":{"id":{"type":"string"},"together":{"items":{"$ref":"#/$defs/FileUploadId"},"type":"array"},"upload":{"$ref":"#/$defs/FileUploadId"}},"required":["id","upload"],"type":"object"},"right":"parts.manage","risk":"write"},
   "plan.approve": {"input":{"$defs":{"PlanId":{"type":"string"}},"properties":{"digest":{"type":"string"},"plan_id":{"$ref":"#/$defs/PlanId"}},"required":["plan_id","digest"],"type":"object"},"right":"plans.approve","risk":"write"},
   "plan.batch": {"input":{"$defs":{"PlanId":{"type":"string"}},"properties":{"plans":{"items":{"$ref":"#/$defs/PlanId"},"type":"array"}},"required":["plans"],"type":"object"},"right":"plans.batch","risk":"write"},
   "plan.get": {"input":{"$defs":{"PlanId":{"type":"string"}},"properties":{"plan_id":{"$ref":"#/$defs/PlanId"}},"required":["plan_id"],"type":"object"},"right":"plans.read","risk":"read"},
