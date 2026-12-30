@@ -33,6 +33,7 @@ pub use definition::{BuildManifest, Candidate, ManifestEntry, TrialItems};
 pub(crate) use definition::{gate, note_publication};
 pub use open::{LaunchedGame, launched};
 pub use operations::starter;
+pub(crate) use saved_map::preview_places;
 pub use scenario::{
     Act, Check, Expect, Finding, GuestManifest, Moment, MomentKind, Part, Place, SUITE_VERSION,
     Scenario, Step, TEXT, TIMELINE, clip,

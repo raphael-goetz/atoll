@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use atoll_types::{
     ApiError, ErrorCode,
-    game::{MAX_PLACES, PlaceRequirement, check_places},
+    game::{MAX_PLACES, check_places},
 };
 use atoll_ui::{
     Button, ButtonVariant, Glyph, Icon,
@@ -58,6 +58,7 @@ struct Map {
 struct Head {
     revision: String,
     metadata: Value,
+    game_problem: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
@@ -126,7 +127,7 @@ pub(super) fn ChooseMap(
                     } }
             }
             if own {
-                Branches { key:"{newer}", places:template.places, selected, source, on_change }
+                Branches { key:"{newer}", template, selected, source, on_change }
             }
         }
     }
@@ -134,7 +135,7 @@ pub(super) fn ChooseMap(
 
 #[component]
 fn Branches(
-    places: Vec<PlaceRequirement>,
+    template: Template,
     selected: Selection,
     source: Option<Source>,
     on_change: EventHandler<Pick>,
@@ -214,7 +215,7 @@ fn Branches(
                     div { class:"games-choices",
                         for (title,pin) in ordered.into_iter().take(limit()) {
                             Branch { key:"{pin.map}/{pin.branch}/{pin.revision}", title:title.clone(),
-                                listed:pin.clone(), places:places.clone(), selected:selected.clone(),
+                                listed:pin.clone(), template:template.clone(), selected:selected.clone(),
                                 current:pinned.is_some_and(|p| p.same_branch(pin) && p!=pin),on_change,
                                 on_refresh:move |_| catalog.restart() }
                         }
@@ -233,9 +234,9 @@ fn Branches(
 
 #[component]
 fn Branch(
+    template: Template,
     title: String,
     listed: Revision,
-    places: Vec<PlaceRequirement>,
     selected: Selection,
     current: bool,
     on_change: EventHandler<Pick>,
@@ -243,9 +244,9 @@ fn Branch(
 ) -> Element {
     let session = use_context::<Session>();
     let mut check = use_resource(move || {
-        let input = json!({"map":listed.map,"branch":listed.branch});
+        let input = json!({"map":listed.map,"branch":listed.branch,"game":template.template});
         let pin = listed.clone();
-        let places = places.clone();
+        let places = template.places.clone();
         async move {
             let head: Head = read(&(session.client)(), "map.metadata", &input).await?;
             if pin.revision != head.revision {
@@ -255,9 +256,11 @@ fn Branch(
                 ));
             }
             let players = serde_json::from_value::<Players>(head.metadata["players"].clone()).ok();
-            let problem = check_places(&places, &head.metadata)
-                .err()
-                .map(|e| e.to_string());
+            let problem = head.game_problem.or_else(|| {
+                check_places(&places, &head.metadata)
+                    .err()
+                    .map(|e| e.to_string())
+            });
             Ok::<_, ApiError>((pin, players, problem))
         }
     });

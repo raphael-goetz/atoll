@@ -81,6 +81,48 @@ impl MapStore {
         self.arena_graph(revision, false, None)
     }
 
+    /// Visit the saved Overworld once, within the match delivery limits.
+    /// Use the checked payloads, without reopening the index for each chunk.
+    pub fn arena_terrain(
+        &self,
+        revision: BlobId,
+        mut visit: impl FnMut([i32; 2], crate::chunk::ChunkData),
+    ) -> Result<()> {
+        let objects = self.arena_tree(revision)?;
+        let manifest = self.manifest(revision)?;
+        for (path, id) in manifest.regions {
+            let index: crate::RegionIndex = serde_json::from_slice(&objects[&id])?;
+            if index.dimension != "minecraft:overworld" || index.kind != ChunkKind::Terrain {
+                continue;
+            }
+            let [rx, rz] = index.region;
+            if rx.unsigned_abs() > 58_594 || rz.unsigned_abs() > 58_594 {
+                continue;
+            }
+            for (slot, entry) in index.slots {
+                let slot = i32::from(slot);
+                let (x, z) = (rx * 32 + slot % 32, rz * 32 + slot / 32);
+                if !(-1_875_000..1_875_000).contains(&x) || !(-1_875_000..1_875_000).contains(&z) {
+                    continue;
+                }
+                let unreadable = || {
+                    invalid(
+                        "map",
+                        "Cannot read the terrain. Open the map in Build and save it again.",
+                    )
+                };
+                let bytes = crate::region::expand(&path, entry.compression, &objects[&entry.blob])
+                    .map_err(|_| unreadable())?;
+                let data =
+                    crate::chunk::Chunk::decode(bytes, x, z, manifest.data_version, index.kind)
+                        .into_data()
+                        .map_err(|_| unreadable())?;
+                visit([x, z], data);
+            }
+        }
+        Ok(())
+    }
+
     /// Refuse to release a map that no match could load, because it has too
     /// much in it. An import may still be in the Anvil format at this point.
     pub(crate) fn check_arena_size(&self, revision: BlobId) -> Result<()> {

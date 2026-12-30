@@ -449,6 +449,21 @@ impl Column<'_> {
     }
 }
 
+/// Whether the block state below a standing marker gives a player a firm,
+/// dry surface. Include full beams and the weathered stone of the manor.
+pub fn standing_floor(state: &str) -> bool {
+    let (name, properties) = state.split_once('[').unwrap_or((state, ""));
+    !properties.contains("waterlogged=true")
+        && (safe_floor(name)
+            || matches!(
+                name,
+                "minecraft:mossy_stone_bricks"
+                    | "minecraft:cracked_stone_bricks"
+                    | "minecraft:polished_diorite"
+            )
+            || (name.ends_with("_log") && crate::blocks::block(name).is_some()))
+}
+
 // Until the engine can supply collision shapes, fail closed for unrecognized
 // surfaces, partial blocks, fluids and hazards.
 fn safe_floor(block: &str) -> bool {

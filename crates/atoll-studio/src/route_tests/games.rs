@@ -434,12 +434,32 @@ async fn new_game_checks_the_chosen_branch_in_a_narrow_keyboard_form() {
     .await;
     let network: NetworkId = serde_json::from_value(network["id"].clone()).unwrap();
     let scoped = client.clone().with_scope(Scope::Network(network));
-    let map = change(
-        &scoped,
-        "map.create",
-        json!({"generator":"void","name":"Night hall"}),
-    )
-    .await;
+    use atoll_store::Storage;
+    use atoll_world::{Cuboid, MapStore, Platform};
+    let maps = MapStore::new(store.clone());
+    let world = maps
+        .stage_platform(&Platform {
+            blocks: vec![Cuboid {
+                min: [-1, 63, -1],
+                max: [13, 63, 21],
+                block: "minecraft:stone",
+            }],
+            spawn: [0, 64, 0],
+            metadata: Default::default(),
+        })
+        .unwrap();
+    let map = store
+        .write(|tx| {
+            Ok(maps.create(
+                tx,
+                &format!("network:{network}"),
+                "Night hall",
+                None,
+                &world,
+            )?)
+        })
+        .unwrap();
+    let map = json!({"id":map.id});
     change(
         &scoped,
         "map.branch",

@@ -1,17 +1,21 @@
 //! A source branch is read only when the creator selects it. The game owns a
 //! separate map and publication. Repeating a scaffold uses the immutable pin.
 
-use atoll_store::{BlobId, ReadTransaction};
-use atoll_types::{ApiError, ErrorCode, game::check_places};
+use atoll_store::{BlobId, ReadTransaction, Storage};
+use atoll_types::{
+    ApiError, ErrorCode,
+    game::{check_places, check_places_with},
+};
 use atoll_world::{
     MapAction, MapEdit, MapId, MapMetadata, MapStore, ValidationProfile, WorldError,
-    chunk::ChunkKind,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Record, Template, Values, conflict, lab,
+    Record, Template, Values, conflict,
+    definition::{PinnedBlocks, pinned_blocks},
+    lab,
     template::{Issue, refuse},
 };
 use crate::{Context, WriteServices};
@@ -195,6 +199,54 @@ pub(super) fn select(
     Ok(Some(Selection { pin, policy }))
 }
 
+/// The picker checks the same immutable head as scaffold. Repeat copy access
+/// in the read's audit transaction before returning any result.
+pub(crate) fn preview_places(
+    ctx: &Context,
+    map: MapId,
+    branch: String,
+    revision: BlobId,
+    template: Template,
+    metadata: &MapMetadata,
+) -> Result<(Option<String>, crate::ReadCheck), ApiError> {
+    let choice = Choice::Saved {
+        map,
+        branch,
+        revision: Some(revision),
+    };
+    let check: crate::ReadCheck = std::sync::Arc::new(move |ctx, tx| {
+        select(ctx, tx, None, template, Some(&choice), "Game").map(drop)
+    });
+    let store = &ctx.service::<WriteServices>()?.store;
+    store.read(|tx| Ok(check(ctx, &atoll_store::View::Snapshot(tx))?))?;
+    let problem = match checked_blocks(ctx, template, revision, metadata) {
+        Ok(_) => None,
+        Err(e) if e.code == ErrorCode::InvalidInput => Some(e.message),
+        Err(e) => return Err(e),
+    };
+    Ok((problem, check))
+}
+
+fn checked_blocks(
+    ctx: &Context,
+    template: Template,
+    revision: BlobId,
+    metadata: &MapMetadata,
+) -> Result<PinnedBlocks, ApiError> {
+    let rules = template.map_places();
+    let document = crate::encode(metadata)?;
+    let invalid =
+        |e: atoll_types::game::PlaceProblems| refuse(&[Issue::new("/map", e.to_string())]);
+    // An empty, unbuilt world has no terrain files yet. Show the builder
+    // the missing places even before the first save in Build.
+    if metadata.markers.is_empty() {
+        check_places(&rules, &document).map_err(invalid)?;
+    }
+    let blocks = pinned_blocks(&ctx.service::<WriteServices>()?.store, revision)?;
+    check_places_with(&rules, &document, |at| blocks.can_stand(at)).map_err(invalid)?;
+    Ok(blocks)
+}
+
 impl Selection {
     pub(super) fn metadata(
         &self,
@@ -207,8 +259,7 @@ impl Selection {
         let maps = store(ctx)?;
         let metadata = maps.metadata(revision)?;
         let invalid = |message| refuse(&[Issue::new("/map", message)]);
-        check_places(&template.map_places(), &crate::encode(&metadata)?)
-            .map_err(|error| invalid(error.to_string()))?;
+        checked_blocks(ctx, template, revision, &metadata)?;
         let limits = metadata.players;
         if let Some(players) = values.players
             && (players < limits.min || (explicit_players && players > limits.max))
@@ -223,15 +274,6 @@ impl Selection {
         }
         // Check before writing a draft. The real release checks again with
         // the game's component after that component is in the blob store.
-        for &id in maps.manifest(revision)?.regions.values() {
-            let index = maps.index(id)?;
-            if !index.native && index.kind != ChunkKind::Poi {
-                return Err(invalid(
-                    "Open this imported world in Build and save it before using it for a game."
-                        .into(),
-                ));
-            }
-        }
         if values.dynamic_light == Some(true) {
             atoll_control::check_lit_match(&ctx.service::<WriteServices>()?.store, revision)?;
         }

@@ -5,13 +5,22 @@ use std::collections::HashMap;
 use atoll_store::{BlobId, Store};
 use atoll_types::{ApiError, ErrorCode};
 use atoll_world::{
-    MapStore,
-    chunk::{BlockState, ChunkKind, Palette},
+    MapStore, WorldError,
+    chunk::{BlockState, Palette},
 };
 
 pub(in crate::games) struct PinnedBlocks(HashMap<[i32; 3], Palette<BlockState>>);
 
 impl PinnedBlocks {
+    pub(in crate::games) fn can_stand(&self, [x, y, z]: [i32; 3]) -> bool {
+        y < 319
+            && self
+                .get(&[x, y - 1, z])
+                .is_some_and(atoll_world::standing_floor)
+            && self.get(&[x, y, z]).is_none()
+            && self.get(&[x, y + 1, z]).is_none()
+    }
+
     /// Non-air state, including properties, inside the playable area.
     pub(in crate::games) fn get(&self, at: &[i32; 3]) -> Option<&str> {
         let [x, y, z] = *at;
@@ -40,49 +49,37 @@ pub(in crate::games) fn pinned_blocks(
 ) -> Result<PinnedBlocks, ApiError> {
     let maps = MapStore::new(store.clone());
     let mut sections = HashMap::new();
-    for &index in maps.manifest(world)?.regions.values() {
-        let index = maps.index(index)?;
-        if index.dimension != "minecraft:overworld" || index.kind != ChunkKind::Terrain {
-            continue;
-        }
-        let [rx, rz] = index.region;
-        if rx.unsigned_abs() > 58_594 || rz.unsigned_abs() > 58_594 {
-            continue;
-        }
-        for &slot in index.slots.keys() {
-            let slot = i32::from(slot);
-            let (x, z) = (rx * 32 + slot % 32, rz * 32 + slot / 32);
-            if !(-1_875_000..1_875_000).contains(&x) || !(-1_875_000..1_875_000).contains(&z) {
+    maps.arena_terrain(world, |[x, z], chunk| {
+        for (y, section) in chunk.sections {
+            let Some(mut palette) = section.blocks.filter(|_| (-4..20).contains(&y)) else {
                 continue;
-            }
-            let chunk = maps.chunk(world, &index.dimension, index.kind, x, z)?.into_data()
-                .map_err(|_| ApiError::new(ErrorCode::InvalidInput,
-                    format!("Cannot read the terrain in chunk {x}, {z}. Save this map again in Build.")))?;
-            for (y, section) in chunk.sections {
-                let Some(mut palette) = section.blocks.filter(|_| (-4..20).contains(&y)) else {
-                    continue;
-                };
-                for state in &mut palette.entries {
-                    if !state.properties.is_empty() {
-                        state.name.push('[');
-                        for (i, (key, value)) in std::mem::take(&mut state.properties)
-                            .into_iter()
-                            .enumerate()
-                        {
-                            if i > 0 {
-                                state.name.push(',');
-                            }
-                            state.name.push_str(&key);
-                            state.name.push('=');
-                            state.name.push_str(&value);
+            };
+            for state in &mut palette.entries {
+                if !state.properties.is_empty() {
+                    state.name.push('[');
+                    for (i, (key, value)) in std::mem::take(&mut state.properties)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if i > 0 {
+                            state.name.push(',');
                         }
-                        state.name.push(']');
+                        state.name.push_str(&key);
+                        state.name.push('=');
+                        state.name.push_str(&value);
                     }
+                    state.name.push(']');
                 }
-                sections.insert([x, y, z], palette);
             }
+            sections.insert([x, y, z], palette);
         }
-    }
+    })
+    .map_err(|e| match e {
+        WorldError::Invalid { path, reason } if path == "map" => {
+            ApiError::new(ErrorCode::InvalidInput, reason)
+        }
+        other => crate::maps::diagnostic(other),
+    })?;
     Ok(PinnedBlocks(sections))
 }
 

@@ -445,6 +445,52 @@ async fn a_builder_gets_one_message_for_all_missing_places() {
     assert_eq!(f.read("game.list", json!({})).await, json!([]));
 }
 
+#[tokio::test]
+async fn the_picker_and_scaffold_report_blocked_and_unsupported_standing_markers_together() {
+    let f = Fixture::new().await;
+    let maps = MapStore::new(f.store.clone());
+    let mut platform = manor::generate(1);
+    for (n, height, block) in [
+        (1, 0, "minecraft:stone"),
+        (2, 1, "minecraft:stone"),
+        (3, -1, "minecraft:air"),
+    ] {
+        let marker = &platform.metadata.markers[&format!("lock_{n}")];
+        let mut at = marker.position.xyz.map(|n| n.floor() as i32);
+        at[1] += height;
+        platform.blocks.push(atoll_world::Cuboid {
+            min: at,
+            max: at,
+            block,
+        });
+    }
+    let world = maps.stage_platform(&platform).unwrap();
+    let map = f
+        .store
+        .write(|tx| Ok(maps.create(tx, &f.ctx.principal.scope, "Crypt", None, &world)?))
+        .unwrap();
+    let reference = json!({"map":map.id,"branch":"main"});
+    let mut preview = reference.clone();
+    preview["game"] = json!("ghost-house");
+    let shown = f.read("map.metadata", preview).await;
+    let mut game = house("crypt");
+    game["map"] = reference.clone();
+    let problem = f.refused("game.scaffold", game).await;
+    assert_eq!(shown["game_problem"], problem.message);
+    assert!(
+        problem.message.contains("3 problems with lock_…")
+            && problem.message.contains("two clear blocks"),
+        "{problem}"
+    );
+    assert!(
+        f.read("map.metadata", reference)
+            .await
+            .get("game_problem")
+            .is_none()
+    );
+    assert_eq!(f.read("game.list", json!({})).await, json!([]));
+}
+
 /// Compare a full plan and apply on the largest lit footprint. Setup and
 /// imports are outside the clock. Keep timings out of CI assertions.
 #[tokio::test]
