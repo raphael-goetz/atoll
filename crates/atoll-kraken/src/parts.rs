@@ -315,7 +315,7 @@ impl PartTypes {
         {
             return Ok(());
         }
-        for name in crate::release::environments(tx, network)?.keys() {
+        for (name, env) in crate::release::environments(tx, network)? {
             let policy = crate::distribution::rollout::Policy::load(tx, &(network, name.clone()))?;
             let Some(recovery) = policy
                 .rollout
@@ -325,18 +325,28 @@ impl PartTypes {
                 continue;
             };
             let baseline = crate::release::release(tx, network, recovery.baseline)?;
-            for row in baseline.content.values() {
-                if current.contains_key(&row.schema)
-                    && self.versions.get(&row.schema) != Some(&Some(row.schema_version))
-                {
-                    return Err(ApiError::new(
-                        ErrorCode::Conflict,
-                        format!(
-                            "Finish the guarded rollout in {name} first. Automatic recovery needs {} version {}",
-                            row.schema, row.schema_version
-                        ),
-                    ));
+            let check = |manifest: &crate::ReleaseManifest, reason: &str| -> Result<()> {
+                for row in manifest.content.values() {
+                    if current.contains_key(&row.schema)
+                        && self.versions.get(&row.schema) != Some(&Some(row.schema_version))
+                    {
+                        return Err(ApiError::new(
+                            ErrorCode::Conflict,
+                            format!(
+                                "Finish the guarded rollout in {name} first. {reason} needs {} version {}",
+                                row.schema, row.schema_version
+                            ),
+                        ));
+                    }
                 }
+                Ok(())
+            };
+            check(&baseline, "Automatic recovery")?;
+            // Before delivery the exact candidate must still be publishable.
+            // A migration would change its digest and invalidate the guard.
+            if env.active == Some(recovery.baseline) {
+                let scheduled = crate::publish::candidate(tx, network, recovery.candidate)?;
+                check(&scheduled.manifest, "The scheduled release")?;
             }
         }
         Ok(())

@@ -898,6 +898,52 @@ async fn replacing_a_scheduled_import_requires_cancelling_its_guard_first()
 }
 
 #[tokio::test]
+async fn a_scheduled_candidate_keeps_types_its_baseline_does_not_use()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{DraftEdit, Kraken, distribution::Hub};
+    let n = Network::new();
+    let cms = Kraken::new(n.store.clone(), n.network);
+    n.change("part.install", n.upload(&words("base", "")))
+        .await?;
+    let first = editing_import(&n.store, n.network)?;
+    let baseline = cms.submit_draft(first.id, first.edit_version)?;
+    cms.publish(first.id, baseline.digest, first.author)?;
+    let mut files = rules();
+    n.change("part.install", n.upload(&files)).await?;
+    let entry = cms.create("test:new".parse()?, "demo.rule", 1, json!({}))?;
+    let draft = cms.create_draft("dev", "New rule", first.author)?;
+    let draft = cms.save_draft(draft.id, 0, &[DraftEdit::Pin(entry.reference())])?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    version(&mut files, "1.1.0");
+    files.insert(
+        "rule.json".into(),
+        br#"{"version":2,"migrations":{"1":"demo.expand"},"json_schema":{"type":"object"}}"#
+            .to_vec(),
+    );
+    let input = json!({"id":"demo.rules","upload":n.upload(&files)["upload"]});
+    let stale = n.plan("part.update", &input).await;
+    let hub = Hub::new(cms.clone(), "dev", 8)?;
+    hub.schedule_guarded(trial(), candidate.digest, first.author)?;
+    let (ctx, call) = n.approve(&stale, input.clone());
+    assert!(
+        n.registry
+            .dispatch(&ctx, "part.update", call)
+            .await
+            .is_err()
+    );
+    let error = n.refused_plan("part.update", input).await;
+    assert!(
+        error
+            .message
+            .contains("scheduled release needs demo.rule version 1"),
+        "{error}"
+    );
+    let live = cms.publish(draft.id, candidate.digest, first.author)?;
+    assert_eq!(live.content[&entry.id].reference(), entry.reference());
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_canary_cannot_lose_the_part_needed_to_recover_its_parent()
 -> Result<(), Box<dyn std::error::Error>> {
     use atoll_kraken::{
