@@ -2,6 +2,7 @@
 
 mod actors;
 mod arena;
+mod bedrock;
 mod block_writes;
 mod blocks;
 mod bots_tool;
