@@ -1,7 +1,8 @@
 # Performance: CPU under play-like load
 
-This page compares Atoll with Paper and Velocity under the same bots, says where
-Atoll spends its CPU, and which CPU work is left. Memory, CPU and tick times per
+These are historical measurements of earlier builds. The Atoll build used
+for the comparison was never published. Repeat the test on the public revision
+before drawing conclusions about its performance. Memory, CPU and tick times per
 distro are in [Benchmarks per distro](benchmarks.md).
 
 ## Atoll against Paper and Velocity
@@ -10,8 +11,11 @@ distro are in [Benchmarks per distro](benchmarks.md).
 proxy it was 8.9 for Atoll and 21.3 for Velocity with two Paper servers.** The
 mean tick took 10.9 ms on Atoll and 15.7 ms on Paper.
 
-This is **one round**, measured on 26 December 2026. No table here has a range, so
-small differences mean nothing.
+This is **one round**, measured on 26 December 2026 on a desktop. The same
+bot script produced different workloads. Paper ran on peaceful difficulty and
+Atoll on normal. Only Atoll's players died and respawned. The bots could not
+decode 25.8 to 30.2 % of packets from Paper and Velocity. Small differences
+are hard to interpret without repeated runs.
 
 View and simulation distance 4 on both sides. Terrain cost at larger distances is not
 part of this comparison. All worlds are flat.
@@ -104,7 +108,7 @@ comparison gave Java 90 seconds, so a longer warm-up can lower its numbers furth
 
 **Machine.** The one described in [Benchmarks per distro](benchmarks.md#results). The
 measured processes had CPUs 0 to 7, the bots 8 to 15. The records are in
-[compare.jsonl](benchmarks/compare.jsonl), for Atoll at `c7d5ec09`. The command is in the
+[compare.jsonl](benchmarks/compare.jsonl), for Atoll at `2026-12-26-comparison`. The command is in the
 [table of all runs](benchmarks.md#every-run).
 
 ## Method
@@ -198,12 +202,13 @@ Paper's player tracking range is 128 blocks (`entities.tracking-range.player` in
 Atoll used the same terrain preset (vanilla `minecraft:flat`), distances,
 threshold and bot load.
 
-Nothing Paper or Mojang ships is in the repository. To prepare a directory:
-download the newest build listed at
+The repository includes [converted game data](../../vendor/pumpkin/assets/NOTICE.md).
+The server JARs are separate downloads. To repeat the comparison,
+look for build 80 at
 `https://fill.papermc.io/v3/projects/paper/versions/26.4.1/builds`,
-check its SHA-256, install the Temurin release that Paper's version record asks
-for, write the properties above and `eula=true`, and start Paper once so that it
-fetches the Mojang server jar and generates the world. Pass the JDK and the
+check its SHA-256, install the Temurin release listed above and write the
+properties. If you accept the Minecraft EULA, set `eula=true`. Start Paper
+once to fetch the Mojang server JAR and generate the world. Pass the JDK and the
 directory with `--java` and `--paper-dir`, and the RCON password in a file with
 `--rcon-password-file`.
 

@@ -1,38 +1,37 @@
 # Build in the game
 
-At the end, you stand in a map of your network, mark an area and change it with
-one command. You need an account for Studio, a map in **Maps**, and Minecraft.
-Any network started with `atoll up` can do this.
+You'll open a map in Minecraft, fill a small area with stone and undo
+the change. An open map is called a **project**.
 
-An open map is called a **project** here. Every edit that you make with a
-command can be undone.
+**You need** a Studio account with **Builder** access to your network,
+[a map](maps.md) and Minecraft. A team member who manages access can
+[invite you](invite-helpers.md).
 
 ## Get in
 
-1. Get the right to build. Somebody who manages the team opens **Settings**,
-   **Team**, then **Manage access** in the menu of your row. They give you the
-   role **Builder** and choose the network, or **All networks** if there is only
-   one.
-2. Create a code for your character. In Studio, open **Settings**, **Developer
-   console**, search for `build.link` and open it. Choose **Review change** and
-   confirm. The result shows a command. If Studio asks for a network, see [If
-   Studio asks for a network](invite-helpers.md#your-role-is-for-one-network).
-3. Join the network and type that command in the chat. It works once and for
-   five minutes.
-4. Type `/link confirm`.
-5. Type `/build list` to see the maps you may open.
-6. Type `/build open Castle`, with the name of your map. A name with spaces
-   needs quotes: `/build open "Old Town"`. `/build open Castle halloween` opens
-   the branch `halloween`. Without a branch you get `main`.
+> **Careful.** Link only a character you control. Anyone playing it can
+> build with your permissions. Your Studio account can move the character
+> between servers and change its game mode. Use `/link remove` to unlink it.
 
-The first visit starts the world and takes a few seconds.
+1. In Studio, select your network. If it is missing, see
+   [network access](invite-helpers.md#your-role-is-for-one-network).
+2. Open **Settings** → **Developer console**.
+3. Search for `build.link` and open it.
+4. Choose **Review change**.
+5. Choose **Apply build.link**. Stay signed in.
+6. Join the network in Minecraft and type the command Studio shows in
+   chat. It works once and expires in five minutes.
+7. Type `/link confirm`.
+8. Type `/build list` to see the maps you may open.
+9. Type `/build open Castle`, replacing `Castle` with your map's name.
+   The first visit starts the world and takes a few seconds.
 
-**Link only a character that nobody else uses.** Whoever plays it builds with
-your rights, and your account can move the character to another server and
-change its game mode. `/link remove` ends the link.
+Use quotes for spaces, as in `/build open "Old Town"`. To open another
+branch, add its name, as in `/build open Castle halloween`. The default
+branch is `main`.
 
-If you see `Link your staff account first` although you linked it before, the
-link is from an older version of Atoll. Repeat steps 2 to 4.
+If chat says `Link your staff account first` after an upgrade, repeat
+steps 2 to 7 to replace an older link.
 
 ## Make your first edit
 
@@ -42,8 +41,8 @@ link is from an older version of Atoll. Repeat steps 2 to 4.
 4. Type `/build fill stone`.
 5. Type `/build undo` to take it back.
 
-[Build commands](build-commands.md) has all the others: copy and paste, balls
-and columns, mixed blocks, and items such as furniture.
+**It worked if the area turned to stone and then went back to how it was.**
+Undo skips blocks that someone has changed since your edit.
 
 An edit of more than 32,768 blocks (a cube of 32) asks first. Read the numbers,
 then type `/build confirm` within a minute, or `/build cancel`. If you start
@@ -69,8 +68,8 @@ If the server crashes, you lose what was built since the last save. Type
 `/build save` after work that you do not want to do twice. The world stands
 still for a moment while it is saved.
 
-A [backup](../architecture/backups.md#what-a-generation-holds) holds every saved
-state. It does not hold what you built after the last save.
+A [backup](../architecture/backups.md#what-a-generation-holds) includes saved
+work. Changes since the last save are missing.
 
 ## If something does not work
 
@@ -82,3 +81,8 @@ state. It does not hold what you built after the last save.
 | `A region in this area is closed to you` | Choose an area that does not touch the [closed region](build-commands.md#regions-that-are-closed-to-you). |
 | `This project cannot be saved because of one chunk` | Go to the place in the message and take some of the filled chests out. Then type `/build save`. |
 | The project does not open, and Atoll names `build.abandon` | Follow [Recover a build project](build-recovery.md). |
+
+## Next
+
+- [Use build commands](build-commands.md) explains how to copy a tower or mix blocks.
+- [Recover a build project](build-recovery.md) helps if the last save failed.

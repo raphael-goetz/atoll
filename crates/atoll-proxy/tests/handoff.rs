@@ -49,6 +49,9 @@ impl LocalCommands for Builds {
         command: &'a str,
     ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
         Box::pin(async move {
+            if command == "build wait" {
+                return std::future::pending().await;
+            }
             let rest = command.strip_prefix("build ")?;
             Some(format!("{player} {rest}"))
         })
@@ -493,6 +496,25 @@ async fn a_player_who_reconnects_at_once_waits_for_their_old_session() -> Result
 }
 
 #[tokio::test]
+async fn a_stalled_command_releases_the_relay() -> Result {
+    timeout(DEADLINE, async {
+        let mut network = Network::start().await?;
+        network
+            .client
+            .send(actions::command("/build wait")?)
+            .await?;
+        assert_eq!(
+            network.client.receive().await?,
+            limbo::status("Command timed out. Its outcome is unknown.")?
+        );
+        network.client.send(actions::chat_ack(1)?).await?;
+        assert_eq!(network.old.receive().await?, actions::chat_ack(1)?);
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
 async fn a_player_enters_a_hosted_engine_and_local_commands_never_reach_a_backend() -> Result {
     timeout(DEADLINE, async {
         let mut network = Network::start().await?;
@@ -855,6 +877,58 @@ async fn a_join_that_takes_too_long_ends_with_a_reason() -> Result {
 }
 
 #[tokio::test]
+async fn broken_first_lobby_opener_falls_back_to_limbo() -> Result {
+    timeout(DEADLINE, async {
+        let local = (Ipv4Addr::LOCALHOST, 0);
+        let listener = TcpListener::bind(local).await?;
+        let address = listener.local_addr()?;
+        let source = TcpListener::bind(local).await?;
+        let backend = Backend::ready("source", 1, source.local_addr()?, 1);
+        let proxy = Proxy::new(
+            ProxyConfig {
+                listen: address,
+                online_mode: false,
+                compression_threshold: -1,
+                ..Default::default()
+            },
+            format!("{:032x}", rand::random::<u128>()),
+            Arc::new(atoll_proxy::StaticDirectory::new(vec![backend])?),
+            Arc::new(MojangVerifier::new()?),
+        )
+        .await?;
+        let join = async {
+            let mut client = login(address).await?;
+            let mut old = Peer::backend(&source, 256).await?;
+            let mut first = edge::known_packs()?;
+            first.pop();
+            old.send(first).await?;
+            assert!(matches!(
+                decode_login(&client.receive().await?)?,
+                LoginPacket::Success { .. }
+            ));
+            client.send(actions::login_acknowledged()?).await?;
+            for packet in limbo::configuration()? {
+                assert!(
+                    client.receive().await? == *packet,
+                    "expected limbo configuration"
+                );
+            }
+            client.send(actions::finish_configuration()?).await?;
+            assert!(matches!(
+                decode_play(&client.receive().await?)?,
+                PlayPacket::Login { .. }
+            ));
+            Ok::<(), Box<dyn Error>>(())
+        };
+        tokio::select! {
+            result = proxy.serve(listener) => { result?; Err("proxy stopped".into()) },
+            result = join => result,
+        }
+    })
+    .await?
+}
+
+#[tokio::test]
 async fn malformed_configuration_opener_leaves_the_original_play_stream_intact() -> Result {
     timeout(DEADLINE, async {
         let mut network = Network::start().await?;
@@ -1037,6 +1111,15 @@ async fn early_known_packs_reply_waits_for_the_matching_destination_request() ->
 
 #[tokio::test]
 async fn shutdown_tries_the_next_lobby_without_losing_the_client() -> Result {
+    shutdown_move(false).await
+}
+
+#[tokio::test]
+async fn chat_during_shutdown_gets_a_retry_notice() -> Result {
+    shutdown_move(true).await
+}
+
+async fn shutdown_move(in_flight: bool) -> Result {
     timeout(DEADLINE, async {
         let mut network = Network::start().await?;
         network.directory.replace(Snapshot::new(
@@ -1050,13 +1133,25 @@ async fn shutdown_tries_the_next_lobby_without_losing_the_client() -> Result {
             network.client.receive().await?,
             switch::start_configuration()?
         );
+        if in_flight {
+            network.client.send(actions::chat("in flight")?).await?;
+        }
+        network.client.send(actions::chat_ack(1)?).await?;
         network.acknowledge(&mut lobby).await?;
         network.client.send(actions::known_packs()?).await?;
         assert_eq!(lobby.receive().await?, actions::known_packs()?);
         lobby.finish(&mut network.client).await?;
+        if in_flight {
+            assert_eq!(
+                network.client.receive().await?,
+                limbo::status("Message not delivered. Send it again.")?
+            );
+        }
         let packet = actions::chat("after shutdown")?;
         network.client.send(packet.clone()).await?;
         assert_eq!(lobby.receive().await?, packet);
+        lobby.send(limbo::status("ready")?).await?;
+        assert_eq!(network.client.receive().await?, limbo::status("ready")?);
         Ok(())
     })
     .await?

@@ -512,7 +512,7 @@ fn ProviderForm(
                         on_toggle: move |on| form.write().share_library = on }
                     TextField { id: "tern-settings-cost", label: "Cost budget", kind: TextKind::Number,
                         value: f.cost_budget.clone(),
-                        hint: "Total spending allowed. Zero keeps paid requests off.".to_string(),
+                        hint: "Tern checks estimated costs before each request. Provider charges can exceed this budget. Zero blocks remote requests.".to_string(),
                         on_edit: move |v| form.write().cost_budget = v }
                     TextField { id: "tern-settings-prompt-price", label: "Price per million prompt tokens", kind: TextKind::Number,
                         value: f.prompt_price.clone(),
@@ -524,7 +524,7 @@ fn ProviderForm(
                    }
                 TextField { id: "tern-settings-tokens", label: "Token budget", kind: TextKind::Number,
                     value: f.token_budget.clone(), unit: "tokens".to_string(),
-                    hint: "This limits the total tokens for Tern and the moderation helper.".to_string(),
+                    hint: "Tern and the moderation helper share this budget. Actual token counts can exceed the estimate.".to_string(),
                     on_edit: move |v| form.write().token_budget = v }
                   }
                 }

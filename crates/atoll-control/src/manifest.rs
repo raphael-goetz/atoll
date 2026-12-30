@@ -68,6 +68,16 @@ pub struct Capacity {
     pub custom: BTreeMap<String, u32>,
 }
 
+impl Capacity {
+    pub(crate) fn participant_seats(&self) -> u32 {
+        self.custom
+            .get("participants")
+            .copied()
+            .unwrap_or(self.players)
+            .min(self.players)
+    }
+}
+
 /// Role of all processes managed by a group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

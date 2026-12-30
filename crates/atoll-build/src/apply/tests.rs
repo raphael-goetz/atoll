@@ -439,10 +439,13 @@ fn an_unlisted_state_is_settled_at_the_next_load() -> TestResult {
     // Closed, but the process died before the index heard of it.
     let entry = journal.begin(intent(), 1)?;
     journal.record(&entry, batch)?;
+    let skipped = [Conflict::Block(batch.changes.blocks[0].pos)];
+    journal.record_skipped(&entry, &skipped)?;
     journal.close()()?;
     assert_eq!(recover(&journal, &mut world)?, None);
     assert_eq!(journal.revision()?.counter, 1);
     assert_eq!(journal.load(entry.number())?.0.state, EditState::Done);
+    assert_eq!(journal.load(entry.number())?.2, skipped);
 
     // Rolled back and closed, but still listed.
     let entry = journal.begin(intent(), 1)?;
@@ -734,6 +737,41 @@ fn a_block_placed_during_the_edit_survives_it_and_its_undo() -> TestResult {
     // The block the edit never wrote is no conflict of its undo.
     assert_eq!(back.conflicts, [Conflict::Block([1, 60, 0])]);
     assert_eq!(world.grid.layer(60, [-1, 1], [0, 0]), [".d^"]);
+    Ok(())
+}
+
+#[test]
+fn redo_only_repeats_positions_actually_undone() -> TestResult {
+    let fixture = Fixture::new()?;
+    let journal = fixture.journal();
+    let mut world = World::default();
+    let progress = Progress::default();
+    let area = Selection::new([0, 60, 0], [3, 60, 0]);
+    let edit = prepare(&journal, &world, area, stone())?;
+    let number = apply(&journal, &mut world, "one", edit, &progress)?
+        .number
+        .ok_or("no edit")?;
+
+    // One change before planning and a second during the write. Both
+    // look like a successful undo when redo compares the blocks.
+    world.grid.set([0, 60, 0], Cell::default());
+    world.intruder = Some(([1, 60, 0], Cell::default()));
+    let back = undo(&journal, &mut world, "one", number, &progress)?;
+    assert_eq!((back.changed, back.conflicts.len()), (2, 2));
+    assert_eq!(fixture.journal().load(number)?.2, back.conflicts);
+    fixture.published(1)?;
+    let next = fixture.journal_of(b"saved", 2, EditHistory::default());
+    recover(&next, &mut world)?;
+    world.grid.set([2, 60, 0], Cell::plain(STONE));
+    let repeated = redo(&next, &mut world, "one", number, &progress)?;
+    assert_eq!(repeated.changed, 1);
+    assert_eq!(repeated.conflicts, [Conflict::Block([2, 60, 0])]);
+    assert_eq!(world.grid.layer(60, [0, 3], [0, 0]), ["..##"]);
+    assert_eq!(
+        undo(&next, &mut world, "one", number, &progress)?.changed,
+        1
+    );
+    assert_eq!(world.grid.layer(60, [0, 3], [0, 0]), ["..#."]);
     Ok(())
 }
 

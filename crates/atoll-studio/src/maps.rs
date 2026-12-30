@@ -202,7 +202,6 @@ struct Diagnostic {
 struct Report {
     revision: String,
     report: String,
-    renderer: u32,
     tiles: Vec<Source>,
     diagnostics: Vec<Diagnostic>,
 }
@@ -257,8 +256,9 @@ impl Page {
         let (report, picture) = match status {
             Ok(result) => {
                 let data = result.output;
-                if data.renderer != 1
-                    || data.revision != selection.revision
+                // The renderer version only names its cached tiles. Each
+                // tile states its own format, which the decoder checks.
+                if data.revision != selection.revision
                     || !digest(&data.report)
                     || data.tiles.iter().any(|tile| !tile.valid())
                 {

@@ -508,11 +508,11 @@ impl Inspect<'_> {
         }
     }
 
-    /// Pieces per stack of an item, 64 if it is not among the entries.
+    /// Use the largest legal stack until the draft's items are resolved.
     pub(crate) fn stack_limit(&self, item: ContentId) -> u8 {
         match self.definitions.get(&item) {
             Some(Definition::Item(item)) => item.stack_limit(),
-            _ => 64,
+            _ => 99,
         }
     }
 

@@ -1,6 +1,6 @@
 # Atoll architecture
 
-Atoll puts network management, the player proxy and content publishing on one machine. Game servers run as supervised children. That lets an operator restart a lobby independently, run several matches in one arena process and add another machine without changing how games or tools address the network.
+Atoll puts network management, the player proxy and content publishing on one machine. Game servers run as supervised children. That lets an operator restart a lobby independently and run several matches in one arena process. Keep game servers on the local machine. Remote node enrollment is experimental.
 
 This is the **target architecture**. [docs/ROADMAP.md](../ROADMAP.md) tracks delivery. Step 20 tests the first complete path with a bot joining through the proxy and appearing in Studio and MCP. The [decision index](../adr/README.md) records the trade-offs. The [glossary](../glossary.md) defines the terms used here.
 
@@ -42,7 +42,7 @@ flowchart TB
 3. **Games.** A match owns a roster, timers, a world view and a Wasmtime guest. Multiple matches can share one arena process with separate copy-on-write overlays. The game host checks guest effects and budgets. The node manages the process, while the host manages matches.
 4. **Browser.** `atoll-studio` runs as Dioxus 0.7 WASM with `atoll-ui` components. The browser shares model sampling with the server and renders streamed map tiles in `atoll-mapview` using wgpu on WebGPU or WebGL2.
 
-These boundaries follow [ADR-0001](../adr/0001-rust-workspace.md), [ADR-0002](../adr/0002-pumpkin-integration.md), [ADR-0007](../adr/0007-studio.md) and [ADR-0009](../adr/0009-game-authoring.md). The GPL and permissive dependency boundary applies now. The license proposal in [ADR-0012](../adr/0012-licensing.md) awaits owner confirmation.
+These boundaries follow [ADR-0001](../adr/0001-rust-workspace.md), [ADR-0002](../adr/0002-pumpkin-integration.md), [ADR-0007](../adr/0007-studio.md) and [ADR-0009](../adr/0009-game-authoring.md). [ADR-0012](../adr/0012-licensing.md) explains how the client libraries and guest SDK stay independent of GPL code.
 
 ## Data ownership
 
@@ -188,7 +188,8 @@ See [Replica scaling](autoscaling.md) for policy configuration, automatic placem
 
 1. **Use one host first.** Run the lobby, proxy and local services together. Measure tick times, startup cost, memory, reservations and queue age with `atoll-testkit` before increasing capacity.
 2. **Fit more work on that host.** Select lean distros and share arena processes. Count occupied, reserved, queued and warm demand once each. Keep starting replicas out of routing. Let idle groups reach zero and use limbo while they restart.
-3. **Enroll another node.** Give its agent a scoped identity. Place work only where capacity, startup peaks, release compatibility and world ownership allow. Cache verified artifacts locally. Keep a single control authority and the same API.
-4. **Add proxies or change storage when needed.** Share session ownership, reservations and presence across proxies. Roll out a canary, compare health, then drain old replicas. Additional nodes do not require a database change. A later PostgreSQL adapter must pass the same storage tests. Container and Kubernetes drivers remain optional.
+3. **Remote enrollment is experimental.** An agent on a second machine can enroll with a scoped identity and receive assignments. No operation publishes the server executable and configuration it needs, so those assignments fail. Use the [local node](../../crates/atoll-node/README.md#integrated-node) for playable servers.
+
+The design keeps one control authority and the same API as hosts are added. A future PostgreSQL adapter must pass the same storage tests. The [container examples](../guide/containers.md) package Atoll processes. The node only supervises native processes. Atoll has no container or Kubernetes/Agones scheduling driver.
 
 See [docs/requirements/cloud.md](../requirements/cloud.md), CL-019–037, and [docs/ROADMAP.md](../ROADMAP.md), steps 20, 23–30, 52–60, 97 and 99.

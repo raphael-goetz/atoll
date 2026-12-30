@@ -44,7 +44,7 @@ Request the `secrets` capability and list names in the game manifest's
 the value. Debug output hides it. Keep the value out of settings, errors,
 logs and player-facing messages. If the deployment omits the name or a
 local test has no credential, the call returns `HostError::Denied`.
-See [deployment grants](../../docs/guide/make-a-game.md#give-a-game-a-service-secret).
+See [deployment grants](../../docs/guide/game-rules.md#give-a-game-a-service-secret).
 
 ## Standard library
 
@@ -69,7 +69,11 @@ CMS can change them without a new build.
   moved to their bases; players on the hill score for their team at most once
   per interval; the first team to the target wins. The zone, bases, kits,
   target, timings and texts all come from settings, so the CMS defines the
-  map, kits and texts. `crates/atoll-server/tests/games.rs` plays it in an
+  map, kits and texts. A departing scorer keeps their statistics and drops
+  out of the rankings and team score. Update any existing copy of the
+  template and rebuild the component to get this behaviour. A missing
+  winner in an older result cannot be recovered from empty placements.
+  `crates/atoll-server/tests/games.rs` plays it in an
   arena with bots and checks the real inventories;
   `crates/atoll-server/tests/managed_games.rs` plays a full round on a
   managed arena launched by the node agent and reads the durable result back
@@ -84,7 +88,9 @@ CMS can change them without a new build.
   in match ticks; checkpoint zones count in order; dropping below the fall
   height returns the player to the last checkpoint; the finish ends the run.
   At most 21 players run at once; more wait for a free place. The round result
-  ranks players by their best time. Each new best is recorded when the run
+  ranks players by their best time. A player who returns under the same name
+  in the same round keeps completed runs and starts any interrupted run over.
+  Each new best is recorded when the run
   finishes, as the statistic `best_ticks`, which `game.results.best` reads across rounds and
   restarts. Both games are played by bots on a managed arena in
   `crates/atoll-server/tests/managed_games.rs` (scenarios `ring` and
@@ -92,6 +98,8 @@ CMS can change them without a new build.
 - `examples/skirmish.rs`: two balanced teams with kits, a warm-up timer, hits
   under a cooldown, a team target or a time limit, statistics and a committed
   result. `crates/atoll-game-host/tests/stdlib.rs` plays it through the host.
+  If a round ends during warm-up, its pending timer can start the next
+  fight early in the same match.
 - `examples/test_game.rs` and `examples/test_game_next.rs`: the host's raw
   fixtures (`RawGame`, `export_raw_game!`). They share
   `examples/fixture/game.rs` and differ only in their build marker, so hot

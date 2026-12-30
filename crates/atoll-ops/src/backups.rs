@@ -498,7 +498,12 @@ read_op!(
     StatusOutput
 );
 
-fn unsatisfied(config: Option<&BackupConfig>, state: &BackupState, now: u64) -> Vec<String> {
+fn policy_problems(
+    config: Option<&BackupConfig>,
+    state: &BackupState,
+    now: u64,
+    inventory: Option<&Inventory>,
+) -> Vec<String> {
     let Some(config) = config else {
         return vec!["Backups are not configured".into()];
     };
@@ -509,7 +514,19 @@ fn unsatisfied(config: Option<&BackupConfig>, state: &BackupState, now: u64) -> 
     if !config.enabled {
         problems.push("Backups are disabled".into());
     }
-    let last_ok = state.last_success.as_ref().map(|g| g.created_at);
+    // The last successful run is history. The newest readable generation
+    // determines how far back a restore would take us.
+    let newest = inventory.and_then(|list| list.summaries().last());
+    let last_ok = state.last_success.as_ref().map(|recorded| {
+        let current = newest.as_ref().unwrap_or(recorded);
+        if current.id != recorded.id && current.sequence <= recorded.sequence {
+            problems.push(format!(
+                "The last completed backup {} is missing from the readable catalogue. Check the repository and take a new backup",
+                recorded.id
+            ));
+        }
+        current.created_at
+    });
     if let Some(failure) = &state.last_failure {
         problems.push(format!("The latest backup failed: {}", failure.message));
     }
@@ -579,11 +596,11 @@ impl ReadOperation for Status {
                     binding::suspended(tx)?,
                 ))
             })?;
-            let mut unsatisfied = unsatisfied(config.as_ref(), &state, now);
+            let mut unsatisfied = Vec::new();
             let mut inventory = None;
             let mut bytes_held = None;
             if suspended {
-                unsatisfied = vec![binding::SUSPENDED.into()];
+                unsatisfied.push(binding::SUSPENDED.into());
             } else if let Some(config) = &config {
                 let inspection = target.as_ref()
                     .ok_or(BackupError::NotARepository)
@@ -597,6 +614,9 @@ impl ReadOperation for Status {
                     Err(BackupError::Busy) => unsatisfied.push("The backup repository is busy. Check again when the current operation finishes".into()),
                     Err(_) => unsatisfied.push("The configured backup repository is unavailable or has changed. Check its mount and recipient".into()),
                 }
+            }
+            if !suspended {
+                unsatisfied.extend(policy_problems(config.as_ref(), &state, now, inventory.as_ref()));
             }
             if let Some(inventory) = &inventory {
                 unsatisfied.extend(unrestorable(inventory, &state, expiring));

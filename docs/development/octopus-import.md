@@ -228,6 +228,8 @@ values and must equal the mapped digest. The latest proposal for every
 changed ID is also checked against the saved draft. Gaps give inclusive
 ranges of missing write versions. The scan cannot infer keys already deleted
 or writes after the latest visible version.
+If a version is quarantined, check that key against the export. A reported
+gap can include the quarantined version or omit missing writes before it.
 
 Kraken reserves one provisional revision per entry in a draft. Only the
 newest accepted value for each entry is proposed for review. Each retained

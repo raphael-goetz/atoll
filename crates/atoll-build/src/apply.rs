@@ -190,7 +190,10 @@ pub fn apply(
         prepared.changes,
         prepared.physics,
         progress,
-        left.len(),
+        Exclusions {
+            reported: left.len(),
+            history: Vec::new(),
+        },
     )?;
     outcome.conflicts.splice(0..0, left);
     outcome.omitted = omitted;
@@ -247,8 +250,13 @@ fn reverse(
         changes.displays.extend(batch.changes.displays);
     }
     target.hold(&chunks(&changes), Authority::Builder)?;
-    let skipped: HashSet<_> = skipped.into_iter().collect();
-    let Inverse { changes, conflicts } = inverse(&*target as &dyn View, changes, &skipped)?;
+    let Inverse { changes, conflicts } = inverse(
+        &*target as &dyn View,
+        changes,
+        &skipped.iter().copied().collect(),
+    )?;
+    let mut excluded = skipped;
+    excluded.extend_from_slice(&conflicts);
     let intent = Intent {
         actor,
         kind,
@@ -263,11 +271,21 @@ fn reverse(
         changes,
         quiet,
         progress,
-        conflicts.len(),
+        Exclusions {
+            reported: conflicts.len(),
+            history: excluded,
+        },
     )?;
     outcome.number = Some(number);
     outcome.conflicts.splice(0..0, conflicts);
     Ok(outcome)
+}
+
+struct Exclusions {
+    /// Conflicts found while planning this step, for its audit record.
+    reported: usize,
+    /// Positions from the original batches that all later steps must skip.
+    history: Vec<Conflict>,
 }
 
 fn run(
@@ -277,7 +295,7 @@ fn run(
     changes: Changes,
     physics: PhysicsPolicy,
     progress: &Progress,
-    left: usize,
+    mut excluded: Exclusions,
 ) -> Result<Outcome> {
     // Also for an undo: the regions may have changed since the edit.
     if !target.permits(&changes) {
@@ -299,7 +317,7 @@ fn run(
     };
     if changes.is_empty() {
         if let Some(record) = audit {
-            record(original, 0, left as u64)?;
+            record(original, 0, excluded.reported as u64)?;
         }
         return Ok(Outcome {
             number: None,
@@ -325,13 +343,19 @@ fn run(
         &mut skipped,
     )
     .and_then(|()| {
+        if excluded.history.is_empty() {
+            journal.record_skipped(&entry, &skipped)?;
+        } else {
+            excluded.history.extend_from_slice(&skipped);
+            journal.record_skipped(&entry, &excluded.history)?;
+        }
         let close = journal.close();
         let Some(record) = audit else {
             return target.save_then(Box::new(close));
         };
         let number = original.or(Some(entry.number()));
         let changed = total.saturating_sub(skipped.len() as u64);
-        let left = (left + skipped.len()) as u64;
+        let left = (excluded.reported + skipped.len()) as u64;
         // Save first, then audit while rollback is still possible. The
         // engine reports checkpoint failures as text, so retain the cause.
         let failed = Arc::new(AtomicBool::new(false));
@@ -375,7 +399,7 @@ fn run(
         }
     }
     // The edit is closed: it stays, whatever happens to the index now.
-    let revision = journal.commit(&entry, &skipped)?;
+    let revision = journal.commit(&entry, &[])?;
     Ok(Outcome {
         number: Some(entry.number()),
         revision,

@@ -398,6 +398,37 @@ fn with_overlay(
 }
 
 #[test]
+fn a_replaced_template_texture_does_not_mix_atlases() {
+    let (set, blobs) = fixture();
+    let original = inspect(&compile(&set, &blobs, CompileOptions::new(CURRENT)).unwrap());
+    let template = "assets/demo/models/item/template.json";
+    let parent = json!({
+        "parent":"minecraft:item/generated",
+        "textures":{"layer0":"demo:block/tile"}
+    });
+    let files = inspect(&with_overlay(&set, &blobs, CURRENT, template, parent).unwrap());
+    for name in ["blocks", "items"] {
+        let path = format!("assets/minecraft/atlases/{name}.json");
+        assert_eq!(files[&path], original[&path]);
+    }
+}
+
+#[test]
+fn the_atlas_change_keeps_revision_five_builds_readable() {
+    let (set, blobs) = fixture();
+    let pack = compile(&set, &blobs, CompileOptions::new(CURRENT)).unwrap();
+    let mut manifest = pack.manifest;
+    let mut registry: Value = serde_json::from_slice(&pack.registry).unwrap();
+    registry["compiler_revision"] = json!(5);
+    let bytes = serde_json::to_vec(&registry).unwrap();
+    manifest.registry.blake3 = BlobId::digest(&bytes);
+    manifest.registry.size = bytes.len() as u64;
+    assert!(manifest.verify(&pack.zip, &bytes).is_err());
+    manifest.compiler_revision = 5;
+    manifest.verify(&pack.zip, &bytes).unwrap();
+}
+
+#[test]
 fn inherited_faces_resolve_against_child_bindings_and_cycles_fail() {
     let (set, blobs) = fixture();
     let template = "assets/demo/models/item/template.json";

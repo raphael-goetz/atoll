@@ -142,8 +142,7 @@ impl Game for Chase {
     }
 
     fn tick(&mut self, ctx: &Ctx) {
-        // A replacement build starts with a fresh guest clock while the
-        // host keeps its absolute ticks. Count only ticks of this round.
+        // Count callbacks in this round independently of the absolute match tick.
         let Some(remaining) = &mut self.remaining else {
             return;
         };

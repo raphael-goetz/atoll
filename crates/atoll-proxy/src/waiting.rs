@@ -3,7 +3,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Mutex, MutexGuard, atomic::Ordering::Relaxed},
+    sync::{Mutex, MutexGuard},
     time::Duration,
 };
 
@@ -197,6 +197,16 @@ pub(super) struct Waiting<'a> {
     retain: bool,
 }
 
+// Publish under the same lock so an older value cannot replace a newer one.
+fn update_count(proxy: &Proxy, change: impl FnOnce(&mut u32)) {
+    let mut count = proxy
+        .waiting
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    change(&mut count);
+    proxy.metrics.limbo.set(f64::from(*count));
+}
+
 impl<'a> Waiting<'a> {
     pub(super) fn attachment(&self) -> Option<Attachment> {
         self.ticket
@@ -205,8 +215,7 @@ impl<'a> Waiting<'a> {
     /// Without a ticket yet: the player gets keep-alives while the authority
     /// takes its time.
     pub(super) fn new(proxy: &'a Proxy, menu: bool) -> Self {
-        let count = proxy.waiting.fetch_add(1, Relaxed) + 1;
-        proxy.metrics.limbo.set(f64::from(count));
+        update_count(proxy, |n| *n += 1);
         let now = Instant::now();
         Self {
             proxy,
@@ -512,8 +521,7 @@ fn message(position: &Position, german: bool, cancellable: bool) -> Option<Strin
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        let count = self.proxy.waiting.fetch_sub(1, Relaxed) - 1;
-        self.proxy.metrics.limbo.set(f64::from(count));
+        update_count(self.proxy, |n| *n -= 1);
         if let Some(key) = self.ticket {
             self.proxy.waiters.lock().remove(&key);
             self.proxy.seats.detach(key, self.retain);
@@ -641,6 +649,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn concurrent_waiters_publish_the_final_count() -> anyhow::Result<()> {
+        let proxy = Proxy::new(
+            ProxyConfig {
+                online_mode: false,
+                ..Default::default()
+            },
+            format!("{:032x}", rand::random::<u128>()),
+            Arc::new(StaticDirectory::new(Vec::new())?),
+            Arc::new(MojangVerifier::new()?),
+        )
+        .await?;
+        let one = Waiting::new(&proxy, false);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..1024 {
+                        drop(Waiting::new(&proxy, false));
+                    }
+                });
+            }
+        });
+        let metric = || proxy.metrics().render_prometheus();
+        assert!(metric().contains("atoll_proxy_limbo_players 1\n"));
+        drop(one);
+        assert!(metric().contains("atoll_proxy_limbo_players 0\n"));
+        Ok(())
     }
 
     #[tokio::test]

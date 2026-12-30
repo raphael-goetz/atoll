@@ -141,9 +141,10 @@ pub(crate) fn deadline(
         let from = STARTED
             .get()
             .map_or(audit.value.at, |start| audit.value.at.max(*start));
+        // A scheduled start defers delivery only after publication.
+        let from = plan.start_at.map_or(from, |start| start.max(from));
         (from, wait(alone(tx, scope)?), reason)
     };
-    let from = plan.start_at.map_or(from, |start| start.max(from));
     Ok(from.checked_add(wait).map(|at| (at, reason)))
 }
 

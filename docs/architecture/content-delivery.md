@@ -249,6 +249,8 @@ Kraken retention never collects a release that a group is pinned to, rolls
 to or would roll back to, or that an instance still runs. The same holds for
 the release whose build such a release took over. `kraken.retention.plan`
 leaves them out of its removals whatever `keep_releases` says.
+It also keeps the releases in each game's publication history and the
+sources of their pack builds, even if the game has never opened.
 
 ## Consumer identity
 

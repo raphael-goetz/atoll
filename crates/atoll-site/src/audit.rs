@@ -10,7 +10,7 @@ use crate::{
 };
 
 const CSS_LIMIT: usize = 60_000;
-const PAGE_LIMIT: usize = 600_000;
+const PAGE_LIMIT: usize = 400_000;
 
 fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     tag.split_once(&format!(" {name}=\""))?
@@ -62,17 +62,34 @@ fn inspect_html(
     issues: &mut Vec<String>,
 ) {
     let root = config.and_then(|c| c.site_path().ok());
+    let mut loader = if page == Page::Home.file() {
+        crate::program::loader(files)
+    } else if page.starts_with("docs/") {
+        crate::program::reader(files)
+    } else {
+        None
+    };
     for tag in tags(html) {
+        if loader.as_deref() == Some(tag) {
+            loader = None;
+            continue;
+        }
         if tag.starts_with("script") || tag.starts_with("style") || tag.contains(" style=") {
             issues.push(format!(
-                "{page} must use the shared stylesheet and no scripts."
+                "{page} must use shared stylesheets and only its generated module."
             ));
         }
         let external_link = tag.starts_with("a ");
         let (key, target) = if external_link || tag.starts_with("link ") {
             ("href", attr(tag, "href"))
+        } else if tag.starts_with("source ") {
+            ("srcset", attr(tag, "srcset"))
+        } else if tag.starts_with("input ") && attr(tag, "data-find").is_some() {
+            ("data-index", attr(tag, "data-index"))
         } else if tag.starts_with("img ") {
-            if attr(tag, "alt").is_none_or(|alt| alt.trim().is_empty()) {
+            if !matches!(attr(tag, "alt"), Some("") if attr(tag, "aria-hidden") == Some("true"))
+                && attr(tag, "alt").is_none_or(|alt| alt.trim().is_empty())
+            {
                 issues.push(format!("{page} has a picture without alternative text."));
             }
             ("src", attr(tag, "src"))
@@ -125,6 +142,18 @@ fn inspect_html(
             }
             _ => target,
         };
+        // A guide page has local siblings and uses ../ for the site's shared assets.
+        let nested;
+        let relative = if page.starts_with("docs/") && !relative.starts_with('#') {
+            if let Some(root_path) = relative.strip_prefix("../") {
+                root_path
+            } else {
+                nested = format!("docs/{relative}");
+                &nested
+            }
+        } else {
+            relative
+        };
         if target.starts_with("//") || !local_target(files, page, relative) {
             if target.contains(':') || config::local_path(target) {
                 issues.push(format!(
@@ -135,6 +164,9 @@ fn inspect_html(
             }
         }
     }
+    if loader.is_some() {
+        issues.push(format!("The generated module is missing from {page}."));
+    }
 }
 
 /// Count actual files once, including all icons and CSS fonts. The conservative
@@ -142,9 +174,28 @@ fn inspect_html(
 /// to other pages and downloads do not cause image or font requests.
 pub(crate) fn weight(files: &Files, include_lazy: bool) -> usize {
     let mut names = BTreeSet::from(["index.html"]);
+    let mut alternate = None;
     for tag in tags(text(files, "index.html").unwrap_or_default()) {
-        if tag.starts_with("img ") && (include_lazy || attr(tag, "loading") != Some("lazy")) {
-            names.extend(attr(tag, "src"));
+        if tag.starts_with("source ") {
+            alternate = alternate
+                .into_iter()
+                .chain(attr(tag, "srcset"))
+                .max_by_key(|name| files.get(*name).map(Vec::len));
+        }
+        if tag.starts_with("img ") {
+            let candidate = alternate.take();
+            if !include_lazy && attr(tag, "loading") == Some("lazy") {
+                continue;
+            }
+            let image = attr(tag, "src");
+            // A picture selects one source. Budget its heaviest possible crop,
+            // including the fallback used by browsers without picture support.
+            names.extend(
+                image
+                    .into_iter()
+                    .chain(candidate)
+                    .max_by_key(|name| files.get(*name).map(Vec::len)),
+            );
         }
         if tag.starts_with("link ") && attr(tag, "rel") != Some("canonical") {
             names.extend(attr(tag, "href"));
@@ -160,7 +211,11 @@ pub(crate) fn weight(files: &Files, include_lazy: bool) -> usize {
 
 pub(crate) fn inspect(files: &Files, publish: Option<&Publish>, issues: &mut Vec<String>) {
     for (name, bytes) in files {
-        if name.ends_with(".woff2") || name.ends_with(".webp") || name.ends_with(".png") {
+        if name.ends_with(".woff2")
+            || name.ends_with(".webp")
+            || name.ends_with(".png")
+            || (crate::program::mime(name).is_some() && !name.ends_with(".js"))
+        {
             continue;
         }
         let Ok(body) = std::str::from_utf8(bytes) else {
@@ -185,7 +240,13 @@ pub(crate) fn inspect(files: &Files, publish: Option<&Publish>, issues: &mut Vec
             }
         }
         if name.ends_with(".html") {
+            if name.starts_with("docs/") && bytes.len() >= 60_000 {
+                issues.push(format!("{name} must be smaller than 60 KB."));
+            }
             inspect_html(files, publish, name, body, issues);
+        }
+        if name == "docs/docs.css" && bytes.len() >= 24_000 {
+            issues.push("docs/docs.css must be smaller than 24 KB.".into());
         }
     }
     if !files.contains_key("index.html") {
@@ -193,7 +254,10 @@ pub(crate) fn inspect(files: &Files, publish: Option<&Publish>, issues: &mut Vec
     }
     if let Some(css) = text(files, "site.css") {
         if css.len() > CSS_LIMIT {
-            issues.push("site.css is larger than 60 KB.".into());
+            issues.push(format!(
+                "site.css is larger than 60 KB ({} bytes).",
+                css.len()
+            ));
         }
         for font in fonts(css) {
             if !files.contains_key(font) {
@@ -204,6 +268,6 @@ pub(crate) fn inspect(files: &Files, publish: Option<&Publish>, issues: &mut Vec
         issues.push("site.css is missing.".into());
     }
     if weight(files, false) > PAGE_LIMIT {
-        issues.push("index.html needs more than 600 KB for its first view.".into());
+        issues.push("index.html needs more than 400 KB for its first view.".into());
     }
 }

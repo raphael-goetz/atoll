@@ -257,9 +257,7 @@ fn PolicyEditor(
         let previous = original.peek().clone();
         let draft = rules.peek().clone();
         let next = Rules::new(&latest);
-        if (previous.policy != latest.policy
-            || previous.counter != latest.counter
-            || previous.dev_idle_seconds != latest.dev_idle_seconds)
+        if !previous.same_rules(&latest)
             && (draft == Rules::new(&previous)
                 || draft
                     .input(network, &previous)
@@ -271,9 +269,7 @@ fn PolicyEditor(
     }));
     let group = &row.group;
     let saved = original.read();
-    let changed = saved.policy != group.policy
-        || saved.counter != group.counter
-        || saved.dev_idle_seconds != group.dev_idle_seconds;
+    let changed = !saved.same_rules(group);
     let dev = group.kind.as_deref() == Some("dev");
     let draft = rules();
     let unit = group

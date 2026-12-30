@@ -1,29 +1,40 @@
 # Try changes on a development server
 
-At the end, you have a private server where you can try content, see hidden
-shapes in the world and find out what makes a server slow. You need the role
-**Developer** or **Administrator**, and a network [started with
-`atoll up`](quickstart.md).
+You'll start a temporary server, connect to it by name and see which
+parts of the game take the most time.
 
-Do not add this server to the machine of your live network. [Development
-sessions](../architecture/distros.md#development-sessions) says what such a
-machine would need.
+**You need** a [running test network](quickstart.md) and a **Developer**,
+**Administrator** or **Owner** account. If Studio needs new server settings,
+you may need an administrator to publish them.
+
+> **Careful.** Use a separate machine from your live network. Anyone who
+> can join this network and use the new address may reach the server.
+> The server discards building work when it stops. For lasting changes,
+> use a [build project](building.md).
 
 ## Add the server
 
-1. In Studio, open **Servers**, then **Add servers**.
-2. Choose **Development**.
-3. Give it a name, such as `workshop`, and choose how many players can join.
-4. Read what will happen and confirm each step.
+1. Open **Servers** → **Add servers**.
+2. Select **Development**.
+3. Choose **Name it**.
+4. Enter `workshop` under **Server name**. If asked, choose the test
+   environment under **Where should it run?**.
+5. Choose **Choose how many players**.
+6. Enter the number of people you want to test with.
+7. Choose **What will happen**.
+8. Check each step and confirm it. If you lose the connection, reopen
+   **Add servers** and check what's already saved.
 
-The server starts now. It stops after 30 minutes without players. **What you
-build there is gone when it stops.** To build something that stays, use [Build
-in the game](building.md).
+The server starts now. It stops after 30 minutes without players by default.
 
 ## Prepare the command line
 
-The next parts need a terminal. Sign in with your own name. Without `--handle`
-you sign in as `owner`.
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
+
+In [a terminal](terminal.md), replace `your-sign-in-name` with your own
+sign-in name. Without `--handle` you sign in as `owner`. Run one command at
+a time. Replace `<network>` before you run the third one.
 
 ```sh
 atoll auth login --handle your-sign-in-name
@@ -71,13 +82,16 @@ address leads to which server.
        {"name":"default"}]}}'
    ```
 
-   **Keep all rules from step 1 below yours, above all `default`. Without
-   `default`, nobody can join the network.** The first rule that fits decides.
+   > **Careful.** This replaces the entire list. Keep all your old rules
+   > below the new one. The first match wins. If you remove the fallback
+   > rule, players whose address matches no rule can't join.
 3. Connect Minecraft to `workshop.localhost`. This works on the computer that
    runs Atoll. Elsewhere, use a name in the rule that leads to that machine in
    DNS.
 
-If the network has a live environment, only an **Owner** can save the rules.
+**It worked if `workshop.localhost` takes you to the test server and the
+usual address still takes you to the lobby.** If the policy has changed,
+read it again before retrying. A live environment requires **Owner** confirmation.
 
 ## See what the server sees
 
@@ -138,7 +152,11 @@ atoll ops call group.scale --review --input \
   '{"network_id":"<network>","group_id":"<group>","replicas":0}'
 ```
 
-To try a new version of a game while the server runs, see [Try a
-build](make-a-game.md#try-a-build-without-restarting-the-server). [Development
-sessions](../architecture/distros.md#development-sessions) has the limits and
-the details.
+If a new measurement fails, check the instance ID and generation again.
+A replacement server has a different identity.
+
+## Next
+
+- [Reload a game build](game-rules.md#try-a-build-without-restarting-the-server) tries new rules without a server restart.
+- [Test with bots](test-bots.md) adds players to an isolated local test.
+- [Development sessions](../architecture/distros.md#development-sessions) explains how temporary servers differ from arenas.

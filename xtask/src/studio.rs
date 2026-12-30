@@ -3,8 +3,7 @@
 #[path = "../../crates/atoll-studio/src/style.rs"]
 mod style;
 
-#[path = "../../crates/atoll/src/studio_gzip.rs"]
-mod gzip;
+use crate::gzip;
 
 // Exercise the exact allowlist used by directory hosting and embed-studio
 // without bringing the server runtime into the UI build.
@@ -175,6 +174,8 @@ pub(super) fn bindgen_cli(root: &Path) -> Result<PathBuf> {
     Ok(cli)
 }
 
+pub(super) const TARGET: &str = "wasm32-unknown-unknown";
+
 fn build_app(root: &Path) -> Result<PathBuf> {
     // Ask Cargo for the actual artifact. This also covers a shared or custom
     // CARGO_TARGET_DIR and leaves its contents under Cargo's control.
@@ -185,7 +186,7 @@ fn build_app(root: &Path) -> Result<PathBuf> {
             "--profile",
             "studio-wasm",
             "--target",
-            "wasm32-unknown-unknown",
+            TARGET,
             "-p",
             "atoll-studio",
             "--bin",

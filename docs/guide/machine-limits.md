@@ -1,17 +1,16 @@
 # Run more servers on one machine
 
-At the end, Atoll has room for more servers on your machine. You need the role
-**Developer**, **Administrator** or **Owner**.
+You'll find out why a server can't start and make room for it. An update
+can need space for two copies while the new one starts.
 
-Atoll starts a server only if the machine has enough processor time, memory and
-a free port for it. An update needs this room too: the new server starts while
-the old one still runs.
+**You need** the **Developer**, **Administrator** or **Owner** role.
 
 ## See what is missing
 
 1. In Studio, open **Servers**.
-2. Read the line of your machine. `Room for about 4 more servers` means that all
-   is well.
+2. Read the line for your machine. **Room for about 4 more servers** is an
+   estimate based on the bundled lobby. A larger game may need more memory
+   or processor time.
 
 If there is no room, the line names the reason and what helps:
 
@@ -29,11 +28,13 @@ Do this only if the machine really has more to give.
 
 1. In Studio, open **Servers** and choose the name of the machine.
 2. Choose **Change limits**.
-3. Enter the processor cores and the memory in MiB. 1,024 MiB is 1 GiB. Leave
-   some for other programs.
-4. Choose **Review changes** and confirm.
-5. In the menu beside it, choose **Change overall limit** and do the same. This
-   limit counts all machines together, and the smaller one of the two decides.
+3. Set **Processor limit** in cores and **Memory limit** in MiB. 1,024 MiB is 1 GiB.
+4. Check **Processor kept for other work** and **Memory kept for other work**.
+   These amounts come out of the totals you just entered.
+5. Choose **Review changes**.
+6. Confirm the named machine, for example **Change limits for local**.
+7. If the network limit also blocks the server, choose **Change overall limit**
+   from the menu. It covers all machines together. Both limits must allow the change.
 
 Running servers stay. If a smaller limit would stop a server, Atoll refuses it
 and names the smallest one that fits.
@@ -44,17 +45,26 @@ put more memory into the machine.
 ## Change the ports
 
 1. In the menu of the machine, choose **Change ports**.
-2. Enter **all** ports that the machine may use, for example
-   `25600, 25610-25620`. Keep the ports of the servers that run.
+2. Under **Game ports**, enter **all** ports that the machine may use, for example
+   `25600, 25610-25620`. Keep ports for running servers and their replacements.
 3. Choose **Review changes** and confirm.
 
 Only Atoll itself uses these ports. You do not have to open them in your
 firewall.
 
+**It worked if the waiting server starts and the warning clears under Servers.**
+If it still waits, check both limits and look for **No new servers** on the machine.
+
 ## Without Studio
 
-This gives Atoll eight cores and 12 GiB. `node.list` shows the ID of the
-machine.
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
+`cargo run --locked -p atoll -- up`. Keep any options that follow.
+
+[Sign in](terminal.md#sign-in-and-run-an-operation). Run one command at a time.
+Use `network.list` to replace `<network>` and `node.list` to replace `<node>`.
+These example limits reserve half a core and 256 MiB from eight cores and
+12 GiB. That leaves 7.5 cores and 12,032 MiB for servers.
 
 ```sh
 atoll ops call network.list
@@ -76,3 +86,8 @@ some at the next start.
 
 [Limits of the machine](../architecture/service-units.md#limits-of-the-machine)
 says how Atoll counts.
+
+## Next
+
+- [Restart a server](restart.md) explains when two copies run together.
+- [Let players in](open-a-game.md) sets how many game servers start.

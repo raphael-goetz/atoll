@@ -462,7 +462,8 @@ fn a_live_replacement_retires_both_props_and_restarts_the_solo_clock() {
     let cleanup = frame(&mut game);
     assert!(cleanup.contains(&Effect::Clear(None)));
     assert!(!cleanup.iter().any(is_prop));
-    for _ in 0..660 {
+    // The new round takes exactly as long as the first one.
+    for _ in 1..660 {
         game.tick();
         assert!(!frame(&mut game).iter().any(is_prop));
     }

@@ -130,7 +130,21 @@ pub(in crate::kraken::editor) fn plain(markup: &str) -> String {
         .map_or_else(|| markup.to_owned(), |line| line.plain)
 }
 
-/// The language that the page shows for one text.
+/// The selected tab is the write destination even when a translation is missing.
+fn selected_tab(codes: &[String], chosen: &str) -> Option<String> {
+    let [first, _, ..] = codes else {
+        return None;
+    };
+    Some(
+        codes
+            .iter()
+            .find(|code| code.as_str() == chosen)
+            .unwrap_or(first)
+            .clone(),
+    )
+}
+
+/// The language available to display for one text.
 fn tongue(document: &Value, text: &Value, chosen: &str) -> String {
     let known = |code: &str| text["translations"].get(code).is_some();
     let first = document["locales"]["network_default"]
@@ -168,13 +182,11 @@ pub(in crate::kraken::editor) fn say(body: &mut Body, path: &str, code: &str, wo
     let Some(mut text) = body.payload.pointer(path).cloned() else {
         return;
     };
-    let old = text["translations"].get(code).cloned();
-    let only = text["translations"]
-        .as_object()
-        .is_none_or(|all| all.len() <= 1);
+    let synced = text["translations"]
+        .get(code)
+        .is_some_and(|old| *old == text["packaged"]);
     let first = body.payload["locales"]["network_default"] == code;
-    if code.is_empty() || (only || first) && old.as_ref().is_none_or(|old| *old == text["packaged"])
-    {
+    if code.is_empty() || synced && (first || languages(&body.payload).len() <= 1) {
         text["packaged"] = json!(words);
     }
     if !code.is_empty() {
@@ -441,9 +453,10 @@ pub(in crate::kraken::editor) fn TextBox(
     let chosen = use_context::<Language>().0();
     let text = at(&form, &path);
     let document = form.body.read().payload.clone();
-    let code = tongue(&document, &text, &chosen);
+    let tab = selected_tab(&languages(&document), &chosen);
+    let many = tab.is_some();
+    let code = tab.unwrap_or_else(|| tongue(&document, &text, &chosen));
     let words = shown(&form, &path);
-    let many = languages(&document).len() > 1;
     let packaged = text["packaged"].as_str().unwrap_or_default().to_owned();
     // Somebody wrote two different texts. Show both and merge nothing.
     let apart = !code.is_empty()
@@ -461,7 +474,9 @@ pub(in crate::kraken::editor) fn TextBox(
             say(&mut body.write(), &path, &code, &words);
         })
     };
-    let caption = if many && !code.is_empty() {
+    let caption = if many && text["translations"].get(&code).is_none() {
+        format!("{label} ({}, showing fallback text)", language_name(&code))
+    } else if many {
         format!("{label} ({})", language_name(&code))
     } else {
         label.clone()
@@ -554,13 +569,8 @@ pub(in crate::kraken::editor) fn TextBox(
 pub(in crate::kraken::editor) fn LanguageTabs(form: Form) -> Element {
     let mut chosen = use_context::<Language>().0;
     let codes = languages(&form.body.read().payload);
-    if codes.len() < 2 {
+    let Some(current) = selected_tab(&codes, &chosen()) else {
         return rsx! {};
-    }
-    let current = if codes.contains(&chosen()) {
-        chosen()
-    } else {
-        codes[0].clone()
     };
     rsx! {
         atoll_ui::SegmentedControl { id:"kr-language", label:"Language of the texts", selected:current,
@@ -685,6 +695,29 @@ mod tests {
         );
         body.step(false);
         assert_eq!(body.payload["lines"][0]["translations"]["en"], "Hi");
+    }
+
+    #[test]
+    fn editing_a_missing_translation_leaves_both_fallbacks_alone() {
+        let mut doc = document();
+        doc["name"]["translations"]["de"] = json!("Gastgeber");
+        let mut body = Body::new(doc);
+        let code = selected_tab(&languages(&body.payload), "de").unwrap();
+        assert_eq!(
+            tongue(&body.payload, &body.payload["lines"][0], &code),
+            "en"
+        );
+        say(&mut body, "/lines/0", &code, "Hallo");
+        assert_eq!(
+            body.payload["lines"][0],
+            json!({"translations":{"en":"Hi","de":"Hallo"},"packaged":"Hello"})
+        );
+
+        body.payload["name"]["translations"] = json!({"de":"Gastgeber"});
+        let first = selected_tab(&languages(&body.payload), "").unwrap();
+        say(&mut body, "/name", &first, "Host");
+        assert_eq!(body.payload["name"]["packaged"], "Guide");
+        assert_eq!(body.payload["name"]["translations"]["en"], "Host");
     }
 
     #[test]

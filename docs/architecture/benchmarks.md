@@ -19,17 +19,23 @@ round to `target/atoll-bench/results.jsonl` and the tables to
 
 ## Results
 
-Measured on 26 December 2026 with nothing else running on the machine. Every number
-is the median of all rounds with the range in brackets, or the value of a single round
-without one. The raw records are committed,
-and `cargo xtask bench --results <file>` prints the full tables from them.
+Measured on 26 December 2026. These are **historical measurements of earlier
+builds**. The three builds were never published. Their dated labels distinguish
+the comparison, the network load test and its retest. The records retain the
+binary digests. Repeat the tests on a public revision before attributing these
+figures to it.
+
+The runs were planned for a quiet machine. Other work ran during the evening
+[idle measurements](#the-network). A range in brackets accompanies the median
+of repeated rounds. A single round has no range. Use
+`cargo xtask bench --results <file>` to print tables from the committed records.
 
 | Target | Result | Met? |
 |---|---|---|
 | 20 ticks per second, tick p95 below 40 ms and p99 below 50 ms ([vision](../vision.md)) | 100 bots on one server: the slowest profile has a p95 of 9.0 ms and a p99 of 9.8 ms (10.9 ms in its worst round). No tick missed its deadline | **Met on single servers**, in windows of 12 seconds |
 | p95 of content work below 5 ms per tick for 100 figures with 12 bones and 50 bots ([CT-060](../requirements/content.md)) | 11.5 ms (11.5–11.5) | **Missed**, by a factor of 2.3 |
-| Below 256 MiB for the idle platform ([CL-047](../requirements/cloud.md#acceptance-and-affordability)) | 255 MiB after five minutes without a game server at `371c2d5e`: `control` 149, node 106. The earlier `70c0289c` had 220 and 230 | **Met by 1 MiB**, in one run |
-| A network on 4 virtual CPUs and 8 GiB ([CL-050](../requirements/cloud.md#cl-050-single-host-fixture)) | With 400 bots 2.65 CPU threads and 2.2 GiB, and no target broke. With 600 the connection limit of 512 broke first | **Not decided.** Shown: two runs of 30 minutes with 100 bots, [one of them without a loss](#thirty-minutes). They had four groups instead of ten, the bots on the same machine, and a desktop processor limited to 4 threads. Missing: three such runs, the tick p95, parties, packs, a rollout, a failed replica, saturation in the same fixture, and a rented server |
+| Below 256 MiB for the idle platform ([CL-047](../requirements/cloud.md#acceptance-and-affordability)) | 255 MiB after five minutes without a game server at `2026-12-26-retest`: `control` 149, node 106. The earlier `2026-12-26-load` had 220 and 230 | **Met by 1 MiB**, in one run |
+| A network on a rented VPS with 4 virtual CPUs and 8 GiB ([CL-050](../requirements/cloud.md#cl-050-single-host-fixture)) | With 400 bots 2.65 CPU threads and 2.2 GiB, and no target broke. With 600 the connection limit of 512 broke first | **Open.** [Two 30-minute runs](#thirty-minutes) with 100 bots lost two connections and zero respectively. Four groups ran on four desktop threads with a placeholder Studio bundle. The full test still needs a rented server, ten groups, three runs, external bots, tick p95, parties, packs, a rollout and rollback, failure recovery and saturation |
 | Repeated 30-minute runs per profile, with cold and warm starts ([RT-041](../requirements/runtime.md#measurements-and-provisional-budgets)) | Not measured | **Open** |
 | Comparison with the unmodified engine ([RT-042](../requirements/runtime.md#measurements-and-provisional-budgets)) | Not measured | **Open** |
 
@@ -37,9 +43,9 @@ and `cargo xtask bench --results <file>` prints the full tables from them.
 |---|---|
 | CPU | AMD Ryzen 9 5900X, 12 cores and 24 threads, x86_64 |
 | CPUs used | Servers on CPUs 0 to 3, which are two cores with two threads each. Bots on CPUs 8 to 15. The [comparison with Paper](performance.md#atoll-against-paper-and-velocity) uses CPUs 0 to 7 for the servers |
-| Memory | 24 GB available to the system under test |
+| Memory | 23.5 GiB available to the system under test (`machine.memory_gib` in the [records](benchmarks/compare.jsonl)) |
 | System | Ubuntu 24.04 under WSL 2 |
-| Build | The release profile of this repository at `c7d5ec09`, before live content updates, the new development servers, service secrets and data erasure were merged. The network on one host is `70c0289c`, its second run of 30 minutes `371c2d5e` |
+| Build | Distros, figures and the Paper comparison used `2026-12-26-comparison` in the release profile. The network on one host is `2026-12-26-load` for the load steps and first long run, then `2026-12-26-retest` for the second long run. |
 
 This is a desktop processor, not a rented server. Its threads are probably faster
 than the virtual CPUs of a small VPS.
@@ -132,12 +138,13 @@ is one run, and the figure stands in [its records](benchmarks/host.jsonl) under 
 One second after the start of the later run it was 236 MiB. The load steps in the older file are not used,
 because a crowd on one block killed bots over and over in them.
 
-Measured again in the evening, the same version used 230 MiB after five minutes and the later `371c2d5e` 255:
-149 in `control` and 106 in the node ([both records](benchmarks/host-idle.jsonl)). Only their value without
-game servers counts, because other work ran on the machine. 493 commits lie between the two versions. Which of them
-need the additional 25 MiB is not known.
+In the evening the same build used 230 MiB after five minutes. The later build
+`2026-12-26-retest` used 255 MiB, 149 in `control` and 106 in the node
+([both records](benchmarks/host-idle.jsonl)). Only the samples without game
+servers count here because other work ran on the machine. The cause of the
+25 MiB difference is unknown.
 
-Then bots joined in steps, to the same processes. Each step was measured once, for two minutes
+In the separate load test, bots joined in steps. Each step was measured once, for two minutes
 ([5 records](benchmarks/host-max.jsonl)). The bots ran on the same machine, on other CPUs.
 
 | Bots asked for | Connected | In the waiting room, median | CPU threads of 4 | Memory MiB | Mbit/s to all bots | Deaths | First broken target |
@@ -189,7 +196,7 @@ By process:
 The same network ran twice for 30 minutes with 100 bots, on 26 December 2026
 ([both records](benchmarks/host-long.jsonl)). **The first run lost two bots, the second, with repairs, none.**
 
-| | First run, `70c0289c` | Second run, `371c2d5e` |
+| | First run, `2026-12-26-load` | Second run, `2026-12-26-retest` |
 |---|---:|---:|
 | Bots that joined, of 100 | 100 | 100 |
 | Refused joins | 0 | 0 |
@@ -226,7 +233,7 @@ machine was probably slower in that half hour, so the difference does not show w
 
 **Memory after 30 minutes**, against the [step of two minutes](benchmarks/host-max.jsonl) with 100 bots, in MiB:
 
-| Process | 2 minutes, `70c0289c` | 30 minutes, `70c0289c` | 30 minutes, `371c2d5e` | Peak of that run |
+| Process | 2 minutes, `2026-12-26-load` | 30 minutes, `2026-12-26-load` | 30 minutes, `2026-12-26-retest` | Peak of that run |
 |---|---:|---:|---:|---:|
 | `control` | 367 | 455 | 458 | 458 |
 | Survival | 171 | 239 | 248 | 248 |
@@ -468,9 +475,10 @@ A refused record names its reason; repeat only that round with `--rounds`.
   seconds without players. Then 20 bots join, warm up for 12 s, because the
   longest walk to a place takes nine, and are measured for 12 s. Then 80 more join the same processes, with the same warm-up and
   window. Memory at 100 bots therefore includes what the first step allocated.
-- **What was measured.** Every record names the Atoll commit with a digest of
-  the binaries and, in a comparison, the versions and digests of Paper and
-  Velocity, the Java runtime and the heaps. Records that differ in one of them
+- **What was measured.** Atoll records identify the build and binary digests.
+  New runs default to the Git revision. The historical records use dated labels.
+  Comparison records also identify Paper and Velocity versions and digests,
+  the Java runtime and the heaps. Records that differ in one of them
   are never combined in a table or baseline, and neither are records of two
   machines. The machine stands above the tables. A check compares a new Atoll build
   with the baseline's.

@@ -18,7 +18,7 @@ use crate::{
 
 /// Budget accounting for one network, backed by durable storage.
 pub trait Meter: Send + Sync {
-    /// Reserve the worst case of one request in a serialized write.
+    /// Reserve the estimated tokens and cost in a serialized write.
     fn reserve(&self, estimate: Estimate) -> Result<Reservation, MeterError>;
     /// Charge the reported usage, or the whole reservation without a report.
     fn settle(&self, reservation: Reservation, usage: Option<Usage>) -> Result<(), MeterError>;
@@ -131,9 +131,9 @@ pub async fn run<T>(
     let mut steps = Vec::new();
     let mut previous: Option<Rejection> = None;
     for round in 1..=rounds {
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+        if Instant::now() >= deadline {
             return Err(TurnError::Deadline(steps));
-        };
+        }
         let request = ChatRequest {
             messages: messages.clone(),
             max_tokens: limits.max_completion_tokens,
@@ -148,40 +148,48 @@ pub async fn run<T>(
             Err(error) => return Err(TurnError::Meter(error, steps)),
         };
         let model = provider.settings().model.clone();
-        let completion = match tokio::time::timeout(remaining, provider.complete(&request)).await {
-            Ok(Ok(completion)) => completion,
-            Ok(Err(error)) => {
-                let settled = if error.may_be_charged() {
-                    meter.settle(reservation, None)
-                } else {
-                    meter.release(reservation)
-                };
-                settled.map_err(|e| TurnError::Meter(e, steps.clone()))?;
-                steps.push(Step {
-                    round,
-                    model,
-                    usage: None,
-                    result: StepResult::Failed {
-                        message: error.to_string(),
-                    },
-                });
-                return Err(TurnError::Provider(error, steps));
-            }
-            Err(_) => {
-                meter
-                    .settle(reservation, None)
-                    .map_err(|e| TurnError::Meter(e, steps.clone()))?;
-                steps.push(Step {
-                    round,
-                    model,
-                    usage: None,
-                    result: StepResult::Failed {
-                        message: ProviderError::Uncertain.to_string(),
-                    },
-                });
-                return Err(TurnError::Deadline(steps));
-            }
-        };
+        // The synchronous budget and permission checks can take the rest of the turn.
+        if Instant::now() >= deadline {
+            meter
+                .release(reservation)
+                .map_err(|e| TurnError::Meter(e, steps.clone()))?;
+            return Err(TurnError::Deadline(steps));
+        }
+        let completion =
+            match tokio::time::timeout_at(deadline.into(), provider.complete(&request)).await {
+                Ok(Ok(completion)) => completion,
+                Ok(Err(error)) => {
+                    let settled = if error.may_be_charged() {
+                        meter.settle(reservation, None)
+                    } else {
+                        meter.release(reservation)
+                    };
+                    settled.map_err(|e| TurnError::Meter(e, steps.clone()))?;
+                    steps.push(Step {
+                        round,
+                        model,
+                        usage: None,
+                        result: StepResult::Failed {
+                            message: error.to_string(),
+                        },
+                    });
+                    return Err(TurnError::Provider(error, steps));
+                }
+                Err(_) => {
+                    meter
+                        .settle(reservation, None)
+                        .map_err(|e| TurnError::Meter(e, steps.clone()))?;
+                    steps.push(Step {
+                        round,
+                        model,
+                        usage: None,
+                        result: StepResult::Failed {
+                            message: ProviderError::Uncertain.to_string(),
+                        },
+                    });
+                    return Err(TurnError::Deadline(steps));
+                }
+            };
         meter
             .settle(reservation, completion.usage)
             .map_err(|e| TurnError::Meter(e, steps.clone()))?;

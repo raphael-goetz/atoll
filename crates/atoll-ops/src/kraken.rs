@@ -236,8 +236,10 @@ fn in_use(
     ) {
         return Ok(cms);
     }
-    let used = atoll_control::used_releases(tx, network(ctx)?)?;
+    let network = network(ctx)?;
+    let used = atoll_control::used_releases(tx, network)?;
     let mut releases: BTreeSet<_> = used.into_keys().collect();
+    releases.extend(crate::games::retained_releases(tx, network)?);
     let sources = PackHost::sources(tx, &ctx.principal.scope, &releases)?;
     releases.extend(sources);
     Ok(cms.with_releases_in_use(releases))

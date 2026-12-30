@@ -1,12 +1,12 @@
 //! Per-network token and cost budgets.
 //!
-//! Each request reserves its worst case before it is sent: the estimated
+//! Before sending a request, reserve the estimated
 //! prompt plus the full `max_tokens` allowance, priced at the configured
 //! rates. The owner of the [Ledger] performs the reservation in one
 //! serialized write, so concurrent requests can never reserve more than the
 //! remaining budget together. Settling replaces the reservation with the
-//! reported usage. Without a report the whole reservation stays charged and
-//! is marked uncertain.
+//! reported usage, which can exceed the estimate and the budget. Without
+//! a report the whole reservation stays charged and is marked uncertain.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -82,10 +82,10 @@ pub enum LimitError {
     Prompt,
 }
 
-/// Worst-case size of one request.
+/// Estimated size of one request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Estimate {
-    /// Serialized prompt bytes.
+    /// Estimated prompt size in bytes.
     pub prompt_bytes: u64,
     /// Requested completion allowance.
     pub max_tokens: u32,
@@ -140,7 +140,7 @@ impl Ledger {
         )
     }
 
-    /// Reserve the worst case of one request or refuse it.
+    /// Reserve the prompt estimate and completion allowance or refuse the request.
     pub fn reserve(
         &mut self,
         kind: ProviderKind,
@@ -286,6 +286,34 @@ mod tests {
             .unwrap();
         ledger.settle(ProviderKind::Remote, &PRICE, second, None);
         assert_eq!(ledger.uncertain_micros, 300);
+        assert_eq!(
+            ledger.reserve(ProviderKind::Remote, &limits, &PRICE, estimate()),
+            Err(LimitError::Cost)
+        );
+    }
+
+    #[test]
+    fn reported_usage_can_exceed_the_budget_and_block_the_next_request() {
+        let limits = Limits {
+            cost_budget_micros: 300,
+            ..Limits::default()
+        };
+        let mut ledger = Ledger::default();
+        let held = ledger
+            .reserve(ProviderKind::Remote, &limits, &PRICE, estimate())
+            .unwrap();
+        assert_eq!(held.cost_micros, 300);
+        ledger.settle(
+            ProviderKind::Remote,
+            &PRICE,
+            held,
+            Some(Usage {
+                prompt_tokens: 150,
+                completion_tokens: 100,
+            }),
+        );
+        assert_eq!(ledger.cost_used_micros, 350);
+        assert_eq!(ledger.remaining_cost(&limits), 0);
         assert_eq!(
             ledger.reserve(ProviderKind::Remote, &limits, &PRICE, estimate()),
             Err(LimitError::Cost)

@@ -4,11 +4,11 @@ use uuid::Uuid;
 
 use super::{
     Cell, Change, Changes, Clipboard, Conflict, Display, DisplayChange, EditError, Mask, Omitted,
-    Pattern, Pos, Selection, States, Transform, View, mix,
+    Pattern, Pos, Selection, States, Transform, View, mix, transform::shift,
 };
 
 /// What to do with the selected blocks. Copying changes nothing and is
-/// [`super::copy`]; cutting is a copy followed by [`Operation::Clear`].
+/// [`super::copy`]. A cut clears only what was copied.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Operation {
     /// Write a pattern into every block of the selection.
@@ -29,9 +29,10 @@ pub enum Operation {
         /// What replaces the inside.
         inside: Pattern,
     },
-    /// Remove the blocks and displays of the selection: the second half of a
-    /// cut.
+    /// Remove the blocks and displays of the selection.
     Clear,
+    /// Clear the original selection against its untransformed world copy.
+    Cut(Arc<Clipboard>),
     /// Write a clipboard. The selection does not restrict it; use
     /// [`Mask::Inside`] for that.
     Paste {
@@ -54,7 +55,7 @@ impl Operation {
             Self::Replace { .. } => "replace",
             Self::Outline(_) => "outline",
             Self::Hollow { .. } => "hollow",
-            Self::Clear => "clear",
+            Self::Clear | Self::Cut(_) => "clear",
             Self::Paste { .. } => "paste",
         }
     }
@@ -69,6 +70,7 @@ pub(super) struct Ready {
 enum Kind {
     Write { from: Mask, to: Pattern, part: Part },
     Clear,
+    Cut(Arc<Clipboard>),
     Paste { clipboard: Clipboard, air: bool },
 }
 
@@ -90,6 +92,7 @@ impl Operation {
             Self::Replace { to, .. } => pattern(to),
             Self::Hollow { inside, .. } => pattern(inside),
             Self::Clear => 0,
+            Self::Cut(source) => source.bytes(),
             // The original and the turned copy.
             Self::Paste { clipboard, .. } => clipboard.bytes().saturating_mul(2),
         }
@@ -158,6 +161,12 @@ impl Operation {
                 write(&Mask::Any, inside, Part::Within(inner))?
             }
             Self::Clear => Kind::Clear,
+            Self::Cut(source) => {
+                if source.copied_from() != Some(area) {
+                    return Err(EditError::Clipboard);
+                }
+                Kind::Cut(source.clone())
+            }
             Self::Paste {
                 clipboard,
                 transform,
@@ -186,7 +195,7 @@ impl Ready {
                     .then(|| to.pick(seed, pos).cloned())
                     .flatten()
             }
-            Kind::Clear => Some(Cell::default()),
+            Kind::Clear | Kind::Cut(_) => Some(Cell::default()),
             Kind::Paste { clipboard, air } => {
                 let min = self.area.min();
                 let local = std::array::from_fn(|i| pos[i].wrapping_sub(min[i]) as u32);
@@ -215,7 +224,17 @@ impl Ready {
         let mut changes = Changes::default();
         let mut left = Vec::new();
         for pos in self.area.positions() {
-            let old = view.cell(pos).ok_or(EditError::Unloaded)?;
+            // Direct writes do not advance the bulk revision. The writer
+            // must compare against the copy, even if the world changed since.
+            let old = if let Kind::Cut(source) = &self.kind {
+                let local = std::array::from_fn(|i| pos[i].abs_diff(self.area.min()[i]));
+                let Some(cell) = source.get(local) else {
+                    continue;
+                };
+                cell.clone()
+            } else {
+                view.cell(pos).ok_or(EditError::Unloaded)?
+            };
             if !mask.matches(states, pos, &old) {
                 continue;
             }
@@ -243,10 +262,26 @@ impl Ready {
                 left.extend(stacked.iter().map(|display| Conflict::Display(display.id)));
                 changes.displays = single.into_iter().map(DisplayChange::Removed).collect();
             }
+            Kind::Cut(source) => {
+                for old in source.originals() {
+                    if old.stacked || !self.area.contains_point(old.position) {
+                        return Err(EditError::Clipboard);
+                    }
+                    changes.displays.push(DisplayChange::Removed(old));
+                }
+                left.extend(
+                    source
+                        .omitted()
+                        .stacked
+                        .iter()
+                        .copied()
+                        .map(Conflict::Display),
+                );
+            }
             Kind::Paste { clipboard, .. } => {
                 for display in clipboard.displays() {
                     let position = std::array::from_fn(|i| {
-                        display.position[i] + f64::from(self.area.min()[i])
+                        shift(display.position[i], f64::from(self.area.min()[i]))
                     });
                     if !self.area.contains_point(position) {
                         return Err(EditError::Clipboard);

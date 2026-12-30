@@ -25,7 +25,7 @@ adds no files to the pack and is shown even where the pack is not loaded. It
 keeps its permanent ID in `minecraft:custom_data`, its name, lore, components,
 permission and hooks. Its default use cooldown group is `atoll:item/<id>`, so
 it never shares a cooldown with the vanilla material. The Studio item editor
-says "uses the look of <material>" while no model is set.
+says `uses the look of <material>` while no model is set.
 
 ```json
 {

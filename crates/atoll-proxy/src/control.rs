@@ -271,6 +271,7 @@ struct Entry {
 #[derive(Default)]
 struct Sessions {
     draining: bool,
+    drain_start: usize,
     active: HashMap<Uuid, Entry>,
     // Classification only. A recent disconnect never grants a seat or access.
     disconnected: VecDeque<(Uuid, Instant)>,

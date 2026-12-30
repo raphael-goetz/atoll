@@ -147,7 +147,7 @@ impl Operation for Get {
     type Output = Thread;
     const NAME: &'static str = "support.get";
     const SUMMARY: &'static str = "Read one support conversation";
-    const DESCRIPTION: &'static str = "Returns the state, its history and the messages in order. Fetching it from a staff session marks the player's messages as delivered to staff. API tokens, agents and the assistant get every message without its text, which needs a staff session. Staff notes are not included.";
+    const DESCRIPTION: &'static str = "Returns the state, its history and a page of messages in order. A staff session marks player messages as delivered through the newest message on the page. API tokens, agents and the assistant get messages without their text, which needs a staff session. Staff notes are not included.";
     const RISK: Risk = Risk::Read;
     const CAPABILITY: &'static str = READ;
     const IDEMPOTENT: bool = true;

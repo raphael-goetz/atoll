@@ -653,6 +653,9 @@ async fn the_owner_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
     interact(&mut dom, "tern-settings-start", None);
 
     interact(&mut dom, "tern-settings-kind", Some("remote"));
+    let budget = dioxus::ssr::render(&dom);
+    assert!(budget.contains("Provider charges can exceed this budget"));
+    assert!(budget.contains("Zero blocks remote requests"));
     interact(&mut dom, "tern-settings-endpoint", Some(fake.endpoint()));
     interact(&mut dom, "tern-settings-model", Some("fake-remote"));
     interact(&mut dom, "tern-settings-key", Some(MARKER));
@@ -808,6 +811,13 @@ async fn the_drawer_applies_an_operate_plan_and_finishes_an_item_draft() {
     approve_tern(&mut dom);
     settle(&mut dom, "the staging plan", |html| {
         html.contains("Proposed change · Stage entry") || html.contains("could not finish")
+    })
+    .await;
+    interact(&mut dom, "studio-assistant-open", None);
+    assert!(!dioxus::ssr::render(&dom).contains("tern-review"));
+    interact(&mut dom, "studio-assistant-open", None);
+    settle(&mut dom, "the same proposal after reopening", |html| {
+        html.contains("Proposed change · Stage entry") && html.contains("tern-review")
     })
     .await;
     approve_tern(&mut dom);
@@ -1112,8 +1122,7 @@ async fn a_turn_and_an_apply_never_overlap() {
     server.abort();
 }
 
-/// The model's reply in the Draft flow below; the manual browser check uses
-/// the same object (see the step report).
+/// A scripted model reply for the Draft flow.
 fn draft_reply() -> Value {
     json!({
         "key":"demo:ember_blade","name":"Ember blade",
@@ -1450,7 +1459,11 @@ async fn installation_retention_reviews_changes_and_hold_dates_before_apply() {
     interact(&mut dom, &format!("retention-{id}-date"), Some(&next));
     interact(&mut dom, &format!("retention-{id}-renew"), None);
     settle(&mut dom, "the new grounds and date", |html| {
-        html.contains("Renew hold") && html.contains(&format!("{next}T00:00:00Z"))
+        html.contains("Renew hold")
+            && html.contains("Current grounds")
+            && html.contains("Expires after renewal")
+            && html.contains("When released")
+            && html.contains(&format!("{next}T00:00:00Z"))
     })
     .await;
     press(&mut dom, "Renew hold");
@@ -1505,7 +1518,11 @@ async fn a_network_is_closed_for_strangers_and_friends_are_invited_on_one_page()
     .await;
     interact(&mut dom, "joining-change", None);
     interact(&mut dom, "joining-who-option-invited", Some("invited"));
-    interact(&mut dom, "joining-names", Some("Steve, two-words\nAlex"));
+    interact(
+        &mut dom,
+        "joining-names",
+        Some("TestBot_1, two-words\nTestBot_2"),
+    );
     interact(&mut dom, "joining-save", None);
     // The good names are added. The wrong one stays and is named.
     settle(&mut dom, "the wrong name", |html| {
@@ -1523,22 +1540,22 @@ async fn a_network_is_closed_for_strangers_and_friends_are_invited_on_one_page()
     assert!(!html.contains("Send them home now"), "nobody is online");
     interact(&mut dom, "joining-confirm", None);
     let html = settle(&mut dom, "the invited people", |html| {
-        html.contains("Only the 2 people you invited") && html.contains("Steve")
+        html.contains("Only the 2 people you invited") && html.contains("TestBot_1")
     })
     .await;
-    assert!(html.contains("Alex") && html.contains("Not here yet"));
+    assert!(html.contains("TestBot_2") && html.contains("Not here yet"));
     assert!(!html.contains("joining-find"));
 
-    interact(&mut dom, "joining-remove-Alex", None);
+    interact(&mut dom, "joining-remove-TestBot_2", None);
     let html = settle(&mut dom, "one person less", |html| {
-        html.contains("Only the 1 person you invited") && !html.contains("Alex")
+        html.contains("Only the 1 person you invited") && !html.contains("TestBot_2")
     })
     .await;
-    assert!(html.contains("Steve"));
-    interact(&mut dom, "joining-names", Some("Jeb_"));
+    assert!(html.contains("TestBot_1"));
+    interact(&mut dom, "joining-names", Some("TestBot_3"));
     interact(&mut dom, "joining-invite", None);
     settle(&mut dom, "one person more", |html| {
-        html.contains("Only the 2 people you invited") && html.contains("Jeb_")
+        html.contains("Only the 2 people you invited") && html.contains("TestBot_3")
     })
     .await;
     open(

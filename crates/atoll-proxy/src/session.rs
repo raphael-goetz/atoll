@@ -918,6 +918,7 @@ impl<'a> Session<'a> {
 
     /// Drop the server that failed and leave the client where it can wait.
     async fn abandon(&mut self, failed_config: bool) -> Result<(), ProxyError> {
+        self.play.abandon_held().await?;
         self.play.departing();
         self.play.target.admission = None;
         if let Some(old) = self.play.target.server.take() {
@@ -942,7 +943,6 @@ impl<'a> Session<'a> {
         let proxy = self.play.proxy;
         self.registration.moving();
         proxy.metrics.fallbacks.increment(1);
-        self.play.abandon_held().await?;
         if matches!(self.play.step, Step::AwaitingServer | Step::ConfirmingSeat) {
             let server = self.play.target.server.as_ref();
             tracing::warn!(
@@ -1582,7 +1582,11 @@ impl Play<'_> {
         if mode != Relay::Playing || self.target.server.is_none() {
             return None;
         }
-        self.proxy.commands.as_ref()?.run(self.id, command).await
+        let work = self.proxy.commands.as_ref()?.run(self.id, command);
+        match timeout(self.proxy.patience(), work).await {
+            Ok(reply) => reply,
+            Err(_) => Some("Command timed out. Its outcome is unknown.".into()),
+        }
     }
 
     fn german(&self) -> bool {
@@ -1930,23 +1934,27 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_flood_fills_the_queue_and_no_more() -> anyhow::Result<()> {
-        use crate::{
-            MojangVerifier, ProxyConfig, StaticDirectory,
-            transport::{Link, Phase, Side},
-        };
-        use atoll_wire::FrameWriter;
-        use std::{net::Ipv4Addr, sync::Arc};
-        use tokio::net::{TcpListener, TcpStream};
+    async fn queue_proxy() -> anyhow::Result<Proxy> {
+        use crate::{MojangVerifier, ProxyConfig, StaticDirectory};
+        use std::sync::Arc;
 
-        let proxy = Proxy::new(
+        Ok(Proxy::new(
             ProxyConfig::default(),
             format!("{:032x}", rand::random::<u128>()),
             Arc::new(StaticDirectory::new(Vec::new())?),
             Arc::new(MojangVerifier::new()?),
         )
-        .await?;
+        .await?)
+    }
+
+    async fn queue_session(
+        proxy: &Proxy,
+    ) -> anyhow::Result<(Session<'_>, atoll_wire::FrameWriter<tokio::net::TcpStream>)> {
+        use crate::transport::{Link, Phase, Side};
+        use atoll_wire::FrameWriter;
+        use std::net::Ipv4Addr;
+        use tokio::net::{TcpListener, TcpStream};
+
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let mut writer = FrameWriter::new(TcpStream::connect(listener.local_addr()?).await?);
         let (socket, addr) = listener.accept().await?;
@@ -1958,8 +1966,8 @@ mod tests {
         let profile = Profile::offline("Flood");
         let registration = proxy.switches.register(&profile)?;
         let target = proxy.waiting_room(&profile, None, Check::Login).await?;
-        let mut session = Session::start(
-            &proxy,
+        let session = Session::start(
+            proxy,
             peer,
             profile,
             Arrival {
@@ -1971,6 +1979,27 @@ mod tests {
             target,
         )
         .await?;
+        Ok((session, writer))
+    }
+
+    #[tokio::test]
+    async fn a_failed_fallback_clears_its_own_actions() -> anyhow::Result<()> {
+        let proxy = queue_proxy().await?;
+        let (mut session, _writer) = queue_session(&proxy).await?;
+        session.play.entered = true;
+        session.abandon(false).await?;
+        session.play.held.hold(serverbound::attack(7)?);
+        session.play.held.hold(serverbound::chat("lost")?);
+        session.abandon(true).await?;
+        assert!(session.play.held.next().is_none());
+        assert!(session.play.client.pending_notice.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_flood_fills_the_queue_and_no_more() -> anyhow::Result<()> {
+        let proxy = queue_proxy().await?;
+        let (mut session, mut writer) = queue_session(&proxy).await?;
         let play = &mut session.play;
         timeout(Duration::from_secs(10), async {
             for id in 0..400 {

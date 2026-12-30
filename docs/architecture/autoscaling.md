@@ -62,7 +62,10 @@ A server with `exclusive_rounds` of one takes only its queue and requests that
 name the server or its group, never an ordinary login.
 The controller adds occupied, reserved, queued and burst units and divides by
 the published per-process limit, rounding up. For arenas the smallest live
-slot limit caps the published match count. At least one replica is required
+slot limit caps the published match count. While managed rounds wait,
+the connection and participant limits also cap how many minimum-size
+rosters fit per arena. Larger rounds can leave fewer seats free than this
+estimate assumes. At least one replica is required
 for each busy generation, even when work is spread across partially filled
 processes. Add the warm pool, apply the larger of the ordinary and scheduled
 minimums and clamp to the ceiling. For example, 37 connections, three holds,
@@ -166,9 +169,11 @@ Use `queue.settings.get` with the network ID. Supply the returned revision
 as `expected_revision` to `queue.settings.set` along with the network ID
 and the entire policy. Set `policy.lobby` to the lobby group that should
 wake for new arrivals. An unset lobby leaves the admission line without
-a scale target. For a mode, assign its own lowercase Java host and game or
-arena group under `policy.rooms`. Drain outstanding tickets before changing
-the destinations. The default installation keeps its fixed lobby.
+a scale target. For each mode, set a unique lowercase Java host and a game
+or arena group under `policy.rooms`. Players can connect with a trailing
+dot. Omit it from saved hosts. Drain outstanding tickets before changing
+destinations, including when correcting a host before the next policy
+update or room launch. The default installation keeps its fixed lobby.
 
 Players wait in proxy limbo, where they can see their position and use
 `/cancel`. The default policy keeps a disconnected ticket for 30 seconds.

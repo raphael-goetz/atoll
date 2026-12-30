@@ -355,16 +355,24 @@ impl Engine {
                     managed_visits,
                 )));
             }
-            pumpkin
+            let stopped = pumpkin
                 .serve()
                 .await
-                .map_err(|error| EngineError::Shutdown(Box::new(error)))?;
-            transport::verify_disconnects(&pumpkin.server, &local_clients)?;
-            saved_blocks.save()?;
-            if let Some(records) = saved_furniture.hold() {
-                records.close()?;
-            }
-            saved_mobs.close()?;
+                .map_err(|error| EngineError::Shutdown(Box::new(error)));
+            // Pumpkin returns only the first failure. Even a player save error
+            // can mask a failed overworld write. Keep the previous block index
+            // unless the terrain save is known to have succeeded.
+            let players = transport::verify_disconnects(&pumpkin.server, &local_clients);
+            let blocks = if stopped.is_ok() {
+                saved_blocks.save()
+            } else {
+                Ok(())
+            };
+            let furniture = saved_furniture
+                .hold()
+                .map_or(Ok(()), |records| records.close(stopped.is_ok()));
+            let mobs = saved_mobs.close();
+            stopped.and(players).and(blocks).and(furniture).and(mobs)?;
             tokio::task::spawn_blocking(move || {
                 Arc::try_unwrap(storage)
                     .map_err(|_| {

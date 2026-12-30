@@ -13,6 +13,10 @@ A frame takes a display `title`, optional accessible `label` and its children. U
 
 ## Console and logs
 
+In Studio, **Queued** means the host accepted the command for delivery.
+The history has no execution receipt. Check the server log for the reply
+before sending the command again.
+
 Keep the target, environment and connection visible above the terminal. The transcript uses the dark palette in both themes, with monospace text, muted times and square severity tags. This keeps the fixed chat colors readable. The scroll region’s focus ring follows the surrounding theme. The command prompt and navigation sit outside the scrolling transcript.
 
 Both viewers follow the latest output by default. Upward scrolling, starting a selection, searching or choosing Pause freezes a snapshot. The log region announces additions politely while following and switches off when paused. The pending count sits outside that region. Announce count reads it on request. Jump to latest and Follow resume explicitly and clear the search. State, severity, source and time filters survive the jump. An initial query or `start_paused` opens a frozen view.

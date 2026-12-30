@@ -84,8 +84,10 @@ again after each one. See [support conversations](support.md).
 
 `chat.stream` (capability `moderation.chat`) pages through delivered
 public chat after a cursor. Only channels whose retention is public can
-be read; filtering by any other channel is refused. When history was
-evicted between the cursor and the oldest entry, the page says so (`gap`).
+be read. Filtering by any other channel is refused. The page sets `gap`
+when entries are missing anywhere in the range it scanned, even after
+the last surviving message. A filter advances the cursor over messages
+it skips without counting them as gaps.
 
 The history is kept in memory, so cursors start over when the host
 restarts. A cursor above the newest entry is answered from the oldest entry

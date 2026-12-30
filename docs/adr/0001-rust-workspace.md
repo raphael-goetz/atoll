@@ -12,7 +12,7 @@ Use one Rust-only Cargo monorepo. The [fixed crate map](../architecture/crate-ma
 
 - Keep domain logic behind Rust APIs. Register operations in `atoll-ops` and keep transport adapters thin ([ADR-0005](0005-operation-registry.md)).
 - Exclude `vendor/pumpkin` from the workspace. Limit direct Pumpkin dependencies to `atoll-wire` and `atoll-pumpkin` ([ADR-0002](0002-pumpkin-integration.md)).
-- Keep `atoll-types`, `atoll-client` and `atoll-game-sdk` free of direct and transitive GPL dependencies. GPL platform crates may consume those libraries. Keep the boundary in force while the license proposal awaits owner confirmation ([ADR-0012](0012-licensing.md)).
+- Keep `atoll-types`, `atoll-client` and `atoll-game-sdk` free of direct and transitive GPL dependencies. GPL platform crates may consume those libraries under [ADR-0012](0012-licensing.md).
 
 ## Consequences
 

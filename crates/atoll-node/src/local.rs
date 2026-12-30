@@ -36,6 +36,8 @@ pub(super) struct Processes {
     // Data and sealed results survive the process and are shared across
     // generations. Remember just the latest launch per instance.
     result_sources: BTreeMap<InstanceId, u64>,
+    // A restore can discard every numbered launch but keep sealed rounds.
+    pending_results: BTreeMap<InstanceId, PathBuf>,
     helpers: BTreeMap<Key, Child>,
     retiring: bool,
     cursor: u64,
@@ -119,12 +121,25 @@ impl Processes {
                 !active.contains(&key),
             )?;
         }
+        let mut pending_results = BTreeMap::new();
+        for entry in fs::read_dir(root.join("instances"))? {
+            let entry = entry?;
+            let Ok(id) = entry.file_name().to_string_lossy().parse::<InstanceId>() else {
+                continue;
+            };
+            let dir = entry.path().join("data/results");
+            // Retry unreadable directories during normal delivery, too.
+            if dir.try_exists().unwrap_or(true) {
+                pending_results.insert(id, dir);
+            }
+        }
         let restored = root.join(RESTORED).try_exists()?;
         Ok((
             Self {
                 root,
                 active,
                 result_sources,
+                pending_results,
                 helpers: BTreeMap::new(),
                 retiring: false,
                 cursor,
@@ -166,9 +181,19 @@ impl Processes {
             .iter()
             .map(|(&instance, &generation)| crate::outbox::Outbox {
                 instance,
-                generation,
+                generation: Some(generation),
                 dir: crate::artifacts::data_dir(&self.path((instance, generation))).join("results"),
             })
+            .chain(
+                self.pending_results
+                    .iter()
+                    .filter(|(id, _)| !self.result_sources.contains_key(*id))
+                    .map(|(&instance, dir)| crate::outbox::Outbox {
+                        instance,
+                        generation: None,
+                        dir: dir.clone(),
+                    }),
+            )
             .collect()
     }
 
@@ -279,6 +304,17 @@ impl Processes {
             let recorded: Launch =
                 serde_json::from_reader(File::open(record)?).map_err(|_| Error::Assignment)?;
             if !recorded.repeats(&launch) {
+                // An interrupted bundled start may name the previous archive.
+                // Fence the old helper and let control issue a new generation.
+                if work.manifest.runtime_digest == atoll_store::BlobId::digest(crate::LOCAL_RUNTIME)
+                    && recorded.repeats(&Launch {
+                        executable: recorded.executable.clone(),
+                        ..launch
+                    })
+                {
+                    monitor::recover_handoff(&directory)?;
+                    return Ok(());
+                }
                 return Err(Error::Assignment);
             }
         }
@@ -372,6 +408,19 @@ impl Processes {
         }
         for key in finished {
             self.helpers.remove(&key);
+        }
+        // After reconciliation a directory without a launch has no writer.
+        // Forget it only on a confirmed empty listing. A failed read retries.
+        if !self.restored {
+            self.pending_results.retain(|id, dir| {
+                self.result_sources.contains_key(id)
+                    || !matches!(
+                        crate::outbox::in_directory(dir, |path| Ok(fs::read_dir(path)?
+                            .next()
+                            .is_none())),
+                        Ok(true)
+                    )
+            });
         }
         Ok(())
     }
@@ -741,6 +790,61 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn a_stopped_arena_reports_after_restore_and_reopen() -> Outcome {
+        let (root, config) = node()?;
+        let env = root.path().join("dev");
+        let mut game = work()?;
+        game.assignment.generation = 3;
+        game.manifest.game = Some(BlobId::digest(b"game"));
+        let id = game.assignment.id;
+        let instance = env.join("instances").join(id.to_string());
+        let dir = instance.join("data/results");
+        let run = instance.join("3");
+        fs::create_dir_all(&dir)?;
+        fs::create_dir(&run)?;
+        let record = launch(&game, std::env::current_exe()?, &config);
+        publish(&run.join("launch.json"), &record)?;
+        monitor::lost(&run, Status::new(&record))?;
+        let file = dir.join("round.json");
+        let digest = "ab".repeat(32);
+        publish(
+            &file,
+            &json!({
+                "key": atoll_control::GameRecord::key_of(id, 3, "ring", &digest, 1, 1),
+                "match_id": 1, "round": 1, "game": "ring", "version": "1",
+                "digest": digest, "outcome": "finished", "summary": "",
+                "placements": [], "stats": []
+            }),
+        )?;
+        fs::write(env.join(RESTORED), "backup")?;
+        let (mut p, lease) = Processes::open(root.path(), "control", &config)?;
+        assert!(p.reconcile(&[], &config)?);
+        assert!(!run.exists());
+        assert_eq!(p.result_outboxes().len(), 1);
+        p.finish_restore()?;
+        drop((p, lease));
+        let (mut p, _lease) = Processes::open(root.path(), "control", &config)?;
+        p.reap()?;
+        assert_eq!(p.result_outboxes().len(), 1);
+        crate::outbox::drain(
+            &p.result_outboxes(),
+            |instance, generation, rows| async move {
+                assert_eq!((instance, generation, rows.len()), (id, 3, 1));
+                Ok(atoll_control::ResultsReceipt {
+                    stored: 1,
+                    duplicates: 0,
+                })
+            },
+        )
+        .await?;
+        assert!(!file.exists());
+        p.reap()?;
+        assert!(p.result_outboxes().is_empty());
+        assert!(dir.is_dir());
+        Ok(())
+    }
+
     #[test]
     fn a_restored_node_follows_control_where_its_records_are_newer() -> Outcome {
         let _serial = monitor::tests::serial();
@@ -952,6 +1056,35 @@ mod tests {
         assert!(processes.status(&work)?.is_some());
         work.assignment.port += 1;
         assert!(matches!(processes.status(&work), Err(Error::Assignment)));
+        Ok(())
+    }
+
+    #[test]
+    fn moving_the_bundle_fences_an_interrupted_launch() -> Outcome {
+        let _serial = monitor::tests::serial();
+        let (root, config) = node()?;
+        let (mut p, _lease) = Processes::open(root.path(), "control", &config)?;
+        let mut job = work()?;
+        job.phase = Phase::Preparing;
+        job.manifest.runtime_digest = BlobId::digest(crate::LOCAL_RUNTIME);
+        let dir = p.directory(&job);
+        fs::create_dir_all(&dir)?;
+        let previous = launch(&job, dir.join("old-bundle"), &config);
+        publish(&dir.join("launch.json"), &previous)?;
+        let mut wrong = job.clone();
+        wrong.assignment.port += 1;
+        let exe = std::env::current_exe()?;
+        assert!(matches!(
+            p.start(&wrong, exe.clone(), &config, ServiceSecrets::new()),
+            Err(Error::Assignment)
+        ));
+        p.start(&job, exe, &config, ServiceSecrets::new())?;
+        assert_eq!(
+            p.status(&job)?.unwrap().exit.as_deref(),
+            Some("spawn_failed")
+        );
+        monitor::supervise(&dir)?;
+        assert!(p.status(&job)?.unwrap().pid.is_none());
         Ok(())
     }
 

@@ -140,24 +140,24 @@ fn blockbench(model: &Value, textures: &mut BTreeSet<String>) -> Result<(), Diag
         let namespace = field("namespace")?;
         let folder = field("folder")?;
         let name = field("name")?;
-        // Never follow editor links or decode embedded images here. A relative
-        // file reference can be the only way to distinguish equal basenames.
+        // Match the importer's first nonempty link, even when the display
+        // name differs. Validate every link without opening any of them.
         let mut file = None;
         for key in ["relative_path", "path", "source"] {
             let path = field(key)?;
             if path.is_empty() {
                 continue;
             }
+            let path = path.trim_start_matches("./");
             if !safe_path(path) {
                 return Err(invalid("unsafe Blockbench texture path"));
             }
-            if folder.is_empty() && path.rsplit_once('/').is_some_and(|(_, base)| base == name) {
+            if folder.is_empty() {
                 file.get_or_insert(path);
             }
         }
-        let name = file.unwrap_or(name);
         if namespace.is_empty() && folder.is_empty() && resource(name) {
-            textures.insert(name.to_owned());
+            textures.insert(file.unwrap_or(name).to_owned());
             continue;
         }
         if !safe_path(name)
@@ -175,7 +175,7 @@ fn blockbench(model: &Value, textures: &mut BTreeSet<String>) -> Result<(), Diag
             reference.push_str(folder);
             reference.push('/');
         }
-        reference.push_str(name);
+        reference.push_str(file.unwrap_or(name));
         textures.insert(reference);
     }
     Ok(())

@@ -437,6 +437,7 @@ async fn the_index_of_edits_follows_the_last_revision_or_the_open_world() {
     let undone = EditSwitch {
         generation: 2,
         before: EditState::Done,
+        pending_skipped: None,
     };
     f.store
         .write(|tx| {

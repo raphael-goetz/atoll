@@ -160,6 +160,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn matching_content_cannot_move_or_erase_another_drafts_edits() {
+        use super::super::{Found, find_kept};
+
+        let shelf = Shelf("atoll.kept.scope".into());
+        let mut kept = Kept {
+            schema: "atoll.menu".into(),
+            version: 2,
+            key: "studio:shop".into(),
+            draft: "first".into(),
+            base: json!({"rows":1}),
+            payload: json!({"rows":2}),
+        };
+        for draft in ["first", ""] {
+            kept.draft = draft.into();
+            assert!(shelf.keep("cnt_1", &kept));
+            for base in [kept.base.clone(), kept.payload.clone()] {
+                let other = Record {
+                    id: "cnt_1".into(),
+                    draft: "second".into(),
+                    base,
+                    ..Record::default()
+                };
+                assert!(matches!(
+                    find_kept(&shelf, &other, &kept.schema, 2),
+                    Some(Found::Elsewhere(owner)) if owner == draft
+                ));
+                assert!(shelf.read("cnt_1").is_some_and(|copy| copy == kept));
+            }
+        }
+        shelf.forget("cnt_1");
+    }
+
+    #[test]
     fn what_waits_belongs_to_one_account_and_one_entry() {
         let [mine, other] = ["atoll.kept.a", "atoll.kept.b"].map(|s| Shelf(s.into()));
         let kept = Kept {

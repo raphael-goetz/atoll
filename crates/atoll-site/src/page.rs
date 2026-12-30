@@ -1,17 +1,23 @@
 //! The document frame is escaped here. Dioxus renders the entire visible page.
 
 use anyhow::{Result, bail};
-use atoll_ui::{AtollWordmark, Glyph, Icon, IslandMark};
+use atoll_ui::{AtollWordmark, Footer, FooterColumn, Glyph, Icon, IslandMark, SectionLink};
 use dioxus::prelude::*;
 
 use crate::{
-    art::{Picture, STOPS},
     config::Publish,
     facts::{ATOLL_MS, PAPER_MS},
     home, notices, numbers, press,
 };
 
-pub(crate) const INTRO: &str = "Atoll is a free game maker and server platform for Minecraft Java Edition, all in one program.";
+pub(crate) const REPOSITORY: &str = "https://github.com/raphael-goetz/atoll";
+pub(crate) const INTRO: &str = "Host your community’s lobby and games on one computer. Manage them in Studio, Atoll’s web app.";
+
+pub(crate) fn repository(publish: Option<&Publish>) -> &str {
+    publish
+        .and_then(|config| config.repository.as_deref())
+        .unwrap_or(REPOSITORY)
+}
 pub(crate) const LEGAL: &str =
     "Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.";
 pub(crate) const HEADLINE_FONT: &str = "fonts/jersey10/jersey10.woff2";
@@ -19,24 +25,24 @@ pub(crate) const HEADLINE_FONT: &str = "fonts/jersey10/jersey10.woff2";
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
     Home,
-    Preview,
     Press,
     Numbers,
     Imprint,
     Privacy,
     Missing,
+    Licenses,
 }
 
 impl Page {
     pub(crate) fn file(self) -> &'static str {
         match self {
             Self::Home => "index.html",
-            Self::Preview => "preview.html",
             Self::Press => "press.html",
             Self::Numbers => "numbers.html",
             Self::Imprint => "imprint.html",
             Self::Privacy => "privacy.html",
             Self::Missing => "404.html",
+            Self::Licenses => "licenses.html",
         }
     }
 
@@ -48,12 +54,13 @@ impl Page {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Home | Self::Preview => "Atoll · Make Minecraft networks affordable again",
+            Self::Home => "Atoll · Make Minecraft networks affordable again",
             Self::Press => "Atoll press kit",
             Self::Numbers => "Atoll · How we measured",
             Self::Imprint => "Atoll · Imprint · Impressum",
             Self::Privacy => "Atoll · Privacy · Datenschutz",
             Self::Missing => "Atoll · Page not found",
+            Self::Licenses => "Atoll · Licenses",
         }
     }
 
@@ -65,16 +72,20 @@ impl Page {
             Self::Numbers => {
                 "How we tested Atoll with bots, how it compared with Paper and Velocity in one round, and what the tests leave out."
             }
-            _ => INTRO,
+            Self::Missing => "This page could not be found. Return to the Atoll home page.",
+            Self::Licenses => {
+                "Licenses for Atoll, its public libraries and the fonts on this site."
+            }
+            Self::Imprint => "Who runs this site and how to get in touch.",
+            Self::Privacy => {
+                "How this site handles your information and how to reach its operator."
+            }
+            Self::Home => INTRO,
         }
     }
 
     pub(crate) fn canonical(self, config: &Publish) -> String {
-        if self == Self::Home {
-            format!("{}/", config.address)
-        } else {
-            format!("{}/{}", config.address, self.file())
-        }
+        canonical(self.file(), config)
     }
 }
 
@@ -89,27 +100,18 @@ pub(crate) fn render(
         (Page::Missing, Some(config)) => config.site_path()?,
         _ => String::new(),
     };
-    let content = match (page, publish) {
-        (Page::Preview, _) => rsx! {
-            main { class: "preview",
-                div { Brand {} Headline {} p { "{INTRO}" } }
-                Sea {}
-            }
-        },
-        (Page::Press, _) => press::press(publish),
-        (Page::Home, _) => home::home(publish, single),
-        (Page::Missing, _) => rsx! {
-            header { class: "mast wide", Brand { home: "{prefix}index.html" } }
-            main { class: "wrap notice", id: "main",
-                h1 { "Page not found" }
-                p { "We couldn’t find this page." }
-                p { class: "back",
-                    a { href: "{prefix}index.html", Icon { glyph: Glyph::ArrowLeft } "Back to Atoll" }
-                }
-            }
-        },
+    let content = match page {
+        Page::Home => home::home(publish, single),
         _ => {
             let main = match (page, publish) {
+                (Page::Press, _) => press::press(publish),
+                (Page::Licenses, _) => notices::licenses(repository(publish)),
+                (Page::Missing, _) => rsx! {
+                    main { class: "wrap notice", id: "main", tabindex: "-1",
+                        h1 { "Page not found" }
+                        p { "We couldn’t find this page." }
+                    }
+                },
                 (Page::Numbers, _) => numbers::numbers(),
                 (Page::Privacy, Some(config)) => notices::privacy(config),
                 (
@@ -123,41 +125,100 @@ pub(crate) fn render(
                 ) => notices::imprint(operator, address, email),
                 _ => bail!("{} needs publication details.", page.file()),
             };
+            let scene = match page {
+                Page::Numbers => "deep",
+                Page::Privacy | Page::Imprint => "tern",
+                Page::Missing => "map",
+                Page::Licenses => "dawn",
+                _ => "title",
+            };
             rsx! {
                 a { class: "ui-skip", href: "#main", "Skip to content" }
-                header { class: "mast wide",
-                    Brand { home: "index.html" }
-                    a { href: "index.html", Icon { glyph: Glyph::ArrowLeft } "Back to Atoll" }
+                header { class: "mast",
+                    img { src: "{prefix}voyage/{scene}-hero.png", alt: "", aria_hidden: "true" }
+                    div { class: "wide",
+                        Brand { home: "{prefix}index.html" }
+                        a { class: "ui-btn", "data-variant": "primary", href: "{prefix}index.html", Icon { glyph: Glyph::ArrowLeft } "Back to Atoll" }
+                    }
                 }
                 {main}
             }
         }
     };
+    Ok(document(
+        Document {
+            file: page.file(),
+            title: page.title(),
+            description: page.description(),
+            prefix: &prefix,
+        },
+        content,
+        publish,
+        inline,
+    ))
+}
+
+pub(crate) struct Document<'a> {
+    pub file: &'a str,
+    pub title: &'a str,
+    pub description: &'a str,
+    pub prefix: &'a str,
+}
+
+pub(crate) fn document(
+    head: Document<'_>,
+    content: Element,
+    publish: Option<&Publish>,
+    inline: Option<&str>,
+) -> String {
+    let home = head.file == Page::Home.file();
+    let compact = inline.is_some() || head.file == Page::Missing.file();
     let body = dioxus::ssr::render_element(rsx! {
         {content}
-        if page != Page::Preview {
-            {footer(publish, single || page == Page::Missing)}
-        }
+        {footer(publish, compact, home, head.prefix)}
     });
-    let theme = if page == Page::Preview {
-        "dark"
-    } else {
-        "system"
-    };
-    let heading = escape(page.title());
-    let description = escape(page.description());
-    let links = metadata(page, publish);
-    let prefix = escape(&prefix);
+    // Keep constant component styles in the sheet for a strict style-src.
+    let mut body = body
+        .replace(" style=\"--reveal-step:50ms;\"", "")
+        .replace(" style=\"--slider-low:0;--slider-high:0;\"", "")
+        .replace(" style=\"aspect-ratio:1440 / 476;\"", "")
+        .replace(" aria-checked=\"true\"", "");
+    // These are server-rendered Studio controls. Connect their unique input
+    // IDs to the small browser program without shipping Dioxus hydration.
+    if home {
+        let label = atoll_voyage::scenes::map::cut_label(0);
+        let cut = format!(r#"data-say="map:cut" aria-valuetext="{label}""#);
+        let reading = r#"class="ui-slider-reading" aria-hidden="true">"#;
+        body = body.replacen(&format!("{reading}0<"), &format!("{reading}{label}<"), 1);
+        for (id, binding) in [
+            ("target", "data-say=\"arena:target\""),
+            ("rounds", "data-say=\"arena:rounds\""),
+            ("runs", "data-say=\"arena:runs\""),
+            ("cut", cut.as_str()),
+            ("player-search", "data-search=\"\""),
+        ] {
+            let input = format!(" id=\"{id}\"");
+            body = body.replacen(&input, &format!("{input} {binding}"), 1);
+        }
+    }
+    let heading = escape(head.title);
+    let description = escape(head.description);
+    let links = metadata(head.file, publish);
+    let prefix = escape(head.prefix);
     let style = match inline {
         Some(css) => format!("<style>{css}</style>"),
+        None if head.file.starts_with("docs/") => r#"<link rel="stylesheet" href="../site.css">
+<link rel="stylesheet" href="docs.css">"#
+            .to_owned(),
         None => format!(r#"<link rel="stylesheet" href="{prefix}site.css">"#),
     };
-    Ok(format!(
+    format!(
         r#"<!doctype html>
-<html lang="en" data-theme="{theme}"><head>
+<html lang="en" data-theme="dark"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark light">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="black">
 <title>{heading}</title>
 <meta name="description" content="{description}">
 <meta property="og:type" content="website">
@@ -165,6 +226,8 @@ pub(crate) fn render(
 <meta property="og:title" content="{heading}">
 <meta property="og:description" content="{description}">
 {links}
+<link rel="icon" href="{prefix}favicon-16.png" type="image/png" sizes="16x16">
+<link rel="icon" href="{prefix}icon-512.png" type="image/png" sizes="512x512">
 <link rel="icon" href="{prefix}favicon.png" type="image/png" sizes="32x32">
 <link rel="icon" href="{prefix}icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="{prefix}apple-touch-icon.png" sizes="180x180">
@@ -172,7 +235,7 @@ pub(crate) fn render(
 {style}
 </head><body class="ui site">{body}</body></html>
 "#
-    ))
+    )
 }
 
 pub(crate) fn escape(text: &str) -> String {
@@ -183,14 +246,14 @@ pub(crate) fn escape(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn metadata(page: Page, publish: Option<&Publish>) -> String {
+fn metadata(file: &str, publish: Option<&Publish>) -> String {
     let Some(config) = publish else {
         return r#"<meta name="robots" content="noindex">"#.to_owned();
     };
-    let canonical = escape(&page.canonical(config));
+    let canonical = escape(&canonical(file, config));
     let image = escape(&format!("{}/preview.png", config.address));
-    let alt = escape(Picture::Map.alt());
-    let robots = if page.personal() {
+    let alt = "Atoll. Make Minecraft networks affordable again.";
+    let robots = if [Page::Imprint.file(), Page::Privacy.file()].contains(&file) {
         "<meta name=\"robots\" content=\"noindex\">\n"
     } else {
         ""
@@ -209,57 +272,100 @@ fn metadata(page: Page, publish: Option<&Publish>) -> String {
     )
 }
 
-fn footer(publish: Option<&Publish>, compact: bool) -> Element {
-    rsx! {
-        footer { class: "ui-footer",
-            div { class: "wrap",
-                div { class: "foot-links",
-                    Brand {}
-                    if !compact {
-                        a { href: "numbers.html", "How we measured" }
-                        a { href: "press.html", "Press kit" }
-                        if let Some(config) = publish {
-                            if let Some(repo) = &config.repository {
-                                a { href: "{repo}", "Repository" }
-                            }
-                            a { href: "mailto:{config.email}", "Contact" }
-                            if config.imprint.is_some() {
-                                a { href: "imprint.html",
-                                    span { "Imprint · " span { lang: "de", "Impressum" } }
-                                }
-                            }
-                            a { href: "privacy.html",
-                                span { "Privacy · " span { lang: "de", "Datenschutz" } }
-                            }
-                        }
-                    }
+pub(crate) fn canonical(file: &str, config: &Publish) -> String {
+    let path = if file == Page::Home.file() { "" } else { file };
+    format!("{}/{path}", config.address)
+}
+
+fn footer(publish: Option<&Publish>, compact: bool, home: bool, prefix: &str) -> Element {
+    let mut columns = Vec::new();
+    if !compact {
+        let local = |label: &str, id: &str| {
+            let path = if home { "" } else { "index.html" };
+            SectionLink::new(label, format!("{prefix}{path}#{id}"))
+        };
+        let mut project = vec![
+            SectionLink::new("Repository", repository(publish)),
+            SectionLink::new("Press kit", format!("{prefix}press.html")),
+            SectionLink::new("Licenses", format!("{prefix}licenses.html")),
+        ];
+        if let Some(config) = publish {
+            project.push(SectionLink::new(
+                "Contact",
+                format!("mailto:{}", config.email),
+            ));
+        }
+        columns = vec![
+            FooterColumn {
+                heading: "Atoll".into(),
+                links: vec![
+                    local("Games", "arena"),
+                    local("Studio", "studio"),
+                    local("Status", "chart"),
+                ],
+            },
+            FooterColumn {
+                heading: "Docs".into(),
+                links: vec![
+                    SectionLink::new("Read the docs", format!("{prefix}docs/index.html")),
+                    local("Build Atoll", "build"),
+                    local("Questions", "questions"),
+                    SectionLink::new("How we measured", format!("{prefix}numbers.html")),
+                ],
+            },
+            FooterColumn {
+                heading: "Project".into(),
+                links: project,
+            },
+        ];
+    }
+    let brand = rsx! {
+        Brand { guide: prefix == "../" }
+        p { "{INTRO}" }
+        if publish.is_none() {
+            p { "Preview. Not published." }
+        } else if let Some(line) = publish.and_then(|config| config.licence.as_ref()) {
+            p { "{line}" }
+        }
+        if let Some(config) = publish.filter(|_| !compact) {
+            div { class: "legal-links",
+                if config.imprint.is_some() {
+                    a { href: "{prefix}imprint.html", "Imprint · " span { lang: "de", "Impressum" } }
                 }
-                if publish.is_none() {
-                    p { class: "note", "Preview. Not published." }
-                } else if let Some(line) = publish.and_then(|config| config.licence.as_ref()) {
-                    p { class: "note", "{line}" }
-                }
-                p { class: "ui-footer-legal", "{LEGAL}" }
+                a { href: "{prefix}privacy.html", "Privacy · " span { lang: "de", "Datenschutz" } }
             }
+        }
+    };
+    rsx! {
+        div { class: "shore",
+            if home || prefix == "../" {
+                img { class: "sea-still", src: "{prefix}voyage/arena-hero.png", alt: "", aria_hidden: "true", loading: "lazy" }
+            }
+            Footer { brand, columns, legal: LEGAL }
         }
     }
 }
 
 /// The mark and the name. Pages other than the front page pass its address.
 #[component]
-pub(crate) fn Brand(home: Option<String>) -> Element {
+pub(crate) fn Brand(home: Option<String>, #[props(default)] guide: bool) -> Element {
+    // Let the browser cache the same two marks across every guide chapter.
+    let artwork = if guide {
+        rsx! { img { src: "../atoll-white.svg", width: "152", height: "32", alt: "Atoll" } }
+    } else {
+        rsx! {
+            IslandMark { size: 32 }
+            AtollWordmark { size: 24, decorative: home.is_some() }
+        }
+    };
     match home {
         Some(href) => rsx! {
             a { class: "brand", href, aria_label: "Atoll home",
-                IslandMark { size: 32 }
-                AtollWordmark { size: 24, decorative: true }
+                {artwork}
             }
         },
         None => rsx! {
-            span { class: "brand",
-                IslandMark { size: 32 }
-                AtollWordmark { size: 24 }
-            }
+            span { class: "brand", {artwork} }
         },
     }
 }
@@ -267,37 +373,24 @@ pub(crate) fn Brand(home: Option<String>) -> Element {
 #[component]
 pub(crate) fn Headline() -> Element {
     rsx! {
-        h1 {
-            "Make Minecraft "
-            span { "networks " }
+        h1 { id: "title-heading",
+            span { "Make Minecraft" } " "
+            span { "networks" } " "
             span { class: "promise", "affordable again" }
         }
     }
 }
 
-#[component]
-pub(crate) fn Sea() -> Element {
-    rsx! {
-        figure { class: "sea",
-            img { src: Picture::Map.file(), alt: Picture::Map.alt(), width: "320", height: "224" }
-            figcaption {
-                for (i, (_, label, _, _)) in STOPS.into_iter().enumerate() {
-                    span { key: "{label}", class: "stop-{i}", "{label}" }
-                }
-            }
-        }
-    }
-}
-
-/// Keep label positions and the common bar scale tied to their source data.
-/// Published documents need no inline styles.
+/// Render the scene selectors and the measured bars into the external stylesheet.
+/// No inline styles are needed, even for an installation below a project path.
 pub(crate) fn positions() -> String {
     let mut css = String::new();
-    for (i, (_, _, x, y)) in STOPS.into_iter().enumerate() {
-        let left = f64::from(x) / 3.2;
-        let top = f64::from(y) / 2.24;
+    for (name, _, _, _) in home::STAGE {
+        // Radios swap pictures in calm mode and in the standalone handout.
         css.push_str(&format!(
-            ".sea .stop-{i} {{left:{left:.4}%;top:{top:.4}%}}\n"
+            ".stage:has(input[value={name}]:checked) [data-picture={name}],\n\
+             html:not([data-world=on]) .stage:has(input[value={name}]:checked) [data-caption={name}],\n\
+             [data-world=on] [data-now={name}] [data-caption={name}] {{display:block}}\n"
         ));
     }
     for (name, value) in [("atoll", ATOLL_MS), ("paper", PAPER_MS)] {

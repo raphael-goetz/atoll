@@ -130,17 +130,7 @@ fn consequences(changes: &Value) -> (Vec<(String, String)>, bool) {
                 warn |= from.as_u64() > to.as_u64();
             }
         }
-    } else if let Some(renew) = change.get("renew") {
-        items.push((
-            "Reason".into(),
-            grounds(renew["reason"].as_str().unwrap_or_default()).into(),
-        ));
-        items.push((
-            "Next review".into(),
-            renew["review_at"].as_str().unwrap_or_default().into(),
-        ));
-    } else {
-        let hold = &changes["hold"];
+    } else if let Some(hold) = changes.get("hold") {
         items.push((
             "Current grounds".into(),
             grounds(hold["reason"].as_str().unwrap_or_default()).into(),
@@ -153,7 +143,23 @@ fn consequences(changes: &Value) -> (Vec<(String, String)>, bool) {
             "Expires".into(),
             hold["until"].as_str().unwrap_or("When released").into(),
         ));
-        warn = true;
+        warn = change.get("release").is_some();
+    }
+    if let Some(renew) = change.get("renew") {
+        items.push((
+            "New grounds".into(),
+            grounds(renew["reason"].as_str().unwrap_or_default()).into(),
+        ));
+        items.push((
+            "Next review".into(),
+            renew["review_at"].as_str().unwrap_or_default().into(),
+        ));
+        if let Some(end) = changes.get("renewed_until") {
+            items.push((
+                "Expires after renewal".into(),
+                end.as_str().unwrap_or("When released").into(),
+            ));
+        }
     }
     (items, warn)
 }

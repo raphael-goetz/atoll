@@ -114,6 +114,40 @@ pub(crate) struct Thread {
     ticket: Ticket,
     actions: Vec<String>,
     messages: Vec<Line>,
+    more: bool,
+}
+
+/// Load older always starts at the first visible message. Keep the range
+/// contiguous so a refresh cannot strand unread messages in the middle.
+#[derive(Default)]
+struct Messages {
+    rows: BTreeMap<u64, Line>,
+    more: bool,
+}
+
+impl Messages {
+    fn merge(&mut self, before: Option<u64>, page: &Thread) {
+        if let Some(cursor) = before {
+            if self.rows.keys().next().copied() != Some(cursor) {
+                // A refresh replaced the page this request belonged to.
+                return;
+            }
+            self.more = page.more;
+        } else {
+            let gap = self
+                .rows
+                .keys()
+                .next_back()
+                .zip(page.messages.first())
+                .is_some_and(|(last, first)| first.seq > last.saturating_add(1));
+            if self.rows.is_empty() || gap || !page.more {
+                self.rows.clear();
+                self.more = page.more;
+            }
+        }
+        self.rows
+            .extend(page.messages.iter().map(|line| (line.seq, line.clone())));
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -367,6 +401,10 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                             revoked.set(true);
                             return;
                         }
+                        Err(error) if error.code == ErrorCode::Conflict => {
+                            after = 0;
+                            break;
+                        }
                         Err(_) => break,
                     }
                 },
@@ -401,6 +439,10 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     // Reordering on refresh must never move a draft into another thread.
     let mut pinned = use_signal(|| None::<Target>);
     let nav = use_navigator();
+    let navigate = use_context::<atoll_ui::ShellNavigation>();
+    let composer = use_signal(|| (false, false));
+    let (writing, sending) = composer();
+    crate::kraken::use_edits(writing || sending, false);
     let mut list = if show() == "open" {
         workload.tickets
     } else {
@@ -452,12 +494,16 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
         _ => "The inbox is empty. Players write to you with /support in the game.",
     };
     let visible = rows.into_iter().skip(current * SIZE).take(SIZE);
+    let opened = initial.is_some();
     rsx! {
-        div { class: "players-inbox", "data-detail": if initial.is_some() { "open" } else { "list" },
+        crate::kraken::LeavePrompt { pending: sending, can_save: false, action: "", on_save: |_| {} }
+        div { class: "players-inbox", "data-detail": if opened { "open" } else { "list" },
             section { class: "ui-stack players-queue", aria_label: "Inbox",
                 Select { id: "inbox-show", label: "Show", value: show(), options: filters,
+                    disabled: writing || sending,
+                    hint: writing.then(|| "Send or clear your reply before changing filters.".to_owned()),
                     on_select: move |value| {
-                        if show() == value { return; }
+                        if writing || sending || show() == value { return; }
                         if let Some(i) = FILTERS.iter().position(|(id,_)| *id == value) {
                             atoll_ui::preferences::write("filter","inbox-show",i);
                         }
@@ -488,7 +534,7 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                     ul { class: "players-inbox-list", aria_label: "Inbox items",
                         for entry in visible {
                             InboxRow { key: "{entry.target.id()}", selected: selected == Some(entry.target),
-                                opened: initial.is_some(), owner: entry.owner(&accounts), entry }
+                                opened, owner: entry.owner(&accounts), entry }
                         }
                     }
                     if count > SIZE {
@@ -501,18 +547,24 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                     }
                 }
             }
-            div { class: if selected.is_none() && initial.is_none() { "players-inbox-figures" } else { "players-inbox-detail" },
-                if initial.is_some() {
+            div { class: if selected.is_none() && !opened { "players-inbox-figures" } else { "players-inbox-detail" },
+                if opened {
                     div { class: "players-inbox-back",
                         Button { id: "inbox-back", label: "Back to inbox", icon: atoll_ui::Glyph::ArrowLeft,
                             variant: ButtonVariant::Ghost, size: ControlSize::Small,
-                            on_press: move |_| { nav.push(Tab::Inbox.href(roster.network)); } }
+                            on_press: move |_| navigate.0.call(Tab::Inbox.href(roster.network)) }
                     }
                 }
                 match selected {
-                Some(Target::Conversation(id)) => rsx! { Conversation { key: "{id}", id: id.to_string(), changes } },
+                // Discard must also reset the composer if Back returns to
+                // the same conversation beside the list.
+                Some(Target::Conversation(id)) => rsx! {
+                    for ticket in [id] {
+                        Conversation { key: "{ticket}/{opened}", id: ticket.to_string(), changes, composer }
+                    }
+                },
                 Some(Target::Report(id)) => rsx! { timeline::Report { key: "{id}", id } },
-                None if initial.is_some() => rsx! { p { role: "alert", "This item is unavailable." } },
+                None if opened => rsx! { p { role: "alert", "This item is unavailable." } },
                 None => rsx! { super::InboxFigures {} },
                 }
             }
@@ -529,7 +581,7 @@ fn InboxRow(
     owner: Option<String>,
 ) -> Element {
     let roster = use_context::<Roster>();
-    let nav = use_navigator();
+    let navigate = use_context::<atoll_ui::ShellNavigation>();
     let target = entry.target;
     let name = roster
         .name(entry.player)
@@ -549,7 +601,7 @@ fn InboxRow(
             PlayerName { reference: entry.player }
             button { id: "open-{target.id()}", r#type: "button", aria_pressed: selected && opened, aria_label: label,
                 onclick: move |_| {
-                    nav.push(target.link(roster.network));
+                    navigate.0.call(target.link(roster.network));
                     if matches!(target, queue::Target::Conversation(_)) { focus(TITLE); }
                 },
                 span { class: "players-inbox-kind ui-caption", title: entry.kind,
@@ -616,7 +668,11 @@ fn status(ticket: &Ticket, accounts: &[Account], mine: bool) -> String {
 }
 
 #[component]
-fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
+fn Conversation(
+    id: String,
+    mut changes: Signal<u64>,
+    mut composer: Signal<(bool, bool)>,
+) -> Element {
     let session = use_context::<Session>();
     let client = session.client;
     let offers = |name: &str| session.catalog.read().iter().any(|op| op.name == name);
@@ -624,7 +680,7 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
     let roster = use_context::<Roster>();
     let (notes, answers) = (offers(NOTES), offers(REPLY));
     let feedback = use_context::<crate::actions::Feedback>();
-    let mut lines = use_signal(BTreeMap::<u64, Line>::new);
+    let mut lines = use_signal(Messages::default);
     let mut busy = use_signal(|| false);
     let mut problem = use_signal(|| None::<String>);
     let mut asking = use_signal(|| None::<Ticket>);
@@ -633,6 +689,17 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
     let mut loading = use_signal(|| false);
     let mut draft = use_signal(String::new);
     let mut sending = use_signal(|| false);
+    use_effect(move || {
+        let state = (!draft.read().is_empty(), sending());
+        if *composer.peek() != state {
+            composer.set(state);
+        }
+    });
+    use_drop(move || {
+        if let Ok(mut state) = composer.try_write() {
+            *state = (false, false);
+        }
+    });
     let mut unsent = use_signal(|| None::<String>);
     // Kept until the server answered, so that a retry is the same message.
     let mut key = use_signal(|| None::<OperationId>);
@@ -643,9 +710,7 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
             changes();
             let input = json!({"id": id, "limit": PAGE});
             let found = read::<Thread>(&client(), "support.get", &input).await?;
-            lines
-                .write()
-                .extend(found.messages.iter().map(|line| (line.seq, line.clone())));
+            lines.write().merge(None, &found);
             Ok::<_, ApiError>(found)
         }
     });
@@ -763,23 +828,21 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
     let older = {
         let id = id.clone();
         move |()| {
-            let Some(first) = lines.peek().keys().next().copied() else {
+            let Some(first) = lines.peek().rows.keys().next().copied() else {
                 return;
             };
             let input = json!({"id": id, "limit": PAGE, "before": first});
             loading.set(true);
             spawn(async move {
                 match read::<Thread>(&client(), "support.get", &input).await {
-                    Ok(page) => lines
-                        .write()
-                        .extend(page.messages.into_iter().map(|line| (line.seq, line))),
+                    Ok(page) => lines.write().merge(Some(first), &page),
                     Err(error) => problem.set(Some(refused(&error))),
                 }
                 loading.set(false);
             });
         }
     };
-    let more = lines.read().keys().next().is_some_and(|first| *first > 1);
+    let more = lines.read().more;
     let blocked = route.is_none().then(|| no_reply(&current, answers));
     let player = roster
         .name(ticket.player)
@@ -1181,6 +1244,32 @@ mod tests {
             true,
             "Another staff member owns this conversation. Hand it over to yourself to answer.",
         );
+    }
+
+    #[test]
+    fn a_refresh_after_a_gap_keeps_all_earlier_messages_reachable() {
+        let page = |start: u64| {
+            let mut page = thread();
+            page.messages[0].seq = start;
+            page.messages[1].seq = start + 1;
+            page.more = start > 1;
+            page
+        };
+        let mut lines = Messages::default();
+        lines.merge(None, &page(3));
+        lines.merge(None, &page(7));
+        // The reply to Load older at 3 arrived after 7 replaced that page.
+        lines.merge(Some(3), &page(1));
+        assert!(lines.more);
+        assert_eq!(lines.rows.keys().copied().collect::<Vec<_>>(), [7, 8]);
+        for first in [7, 5, 3] {
+            assert!(lines.more);
+            lines.merge(Some(first), &page(first - 2));
+        }
+        // An adjacent refresh keeps the loaded history back to the start.
+        lines.merge(None, &page(9));
+        assert!(lines.rows.keys().copied().eq(1..=10));
+        assert!(!lines.more);
     }
 
     #[test]

@@ -992,10 +992,14 @@ name = "atoll-site"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "atoll-tide",
  "atoll-ui",
+ "atoll-voyage",
  "base64 0.22.1",
  "dioxus",
  "png",
+ "pulldown-cmark",
+ "serde_json",
  "sha2 0.11.3",
  "tempfile",
  "toml",
@@ -1120,6 +1124,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "atoll-tide"
+version = "0.0.0"
+
+[[package]]
 name = "atoll-types"
 version = "0.0.0"
 dependencies = [
@@ -1143,6 +1151,17 @@ dependencies = [
  "similar",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "atoll-voyage"
+version = "0.0.0"
+dependencies = [
+ "atoll-tide",
+ "js-sys",
+ "png",
+ "wasm-bindgen",
  "web-sys",
 ]
 

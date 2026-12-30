@@ -439,6 +439,11 @@ fn hold(
     found.ok_or_else(|| invalid("Unknown active exception"))
 }
 
+// Keep indefinite holds open and never shorten a finite hold at renewal.
+fn renewed_until(until: Option<Timestamp>, review_at: Timestamp) -> Option<Timestamp> {
+    until.map(|end| end.max(review_at))
+}
+
 pub(super) fn review(
     tx: &impl ReadTransaction,
     change: &Change,
@@ -519,6 +524,9 @@ pub(super) fn review(
             {
                 return Err(invalid("Set a future review within one year"));
             }
+            let hold = &current.value.exception;
+            changes["hold"] = json!(hold);
+            changes["renewed_until"] = json!(renewed_until(hold.until, *review_at));
             json!([version, current.version])
         }
     };
@@ -552,10 +560,7 @@ pub(super) fn change(tx: &mut WriteTx, change: Change) -> Result<(), ApiError> {
             exception.revision = exception.revision.checked_add(1).ok_or_else(unavailable)?;
             exception.review_at = review_at;
             exception.reason = reason;
-            // Do not unintentionally release a reviewed hold at its old deadline.
-            if exception.until.is_some_and(|end| end < review_at) {
-                exception.until = Some(review_at);
-            }
+            exception.until = renewed_until(exception.until, review_at);
             tx.put(HOLDS, &key, &item.value, Some(item.version))?;
         }
     }
@@ -588,13 +593,13 @@ impl Registry {
     pub(super) fn maintain(&self, store: &Store, now: Timestamp) -> Result<(), ApiError> {
         // Exclusive writer fences concurrent schedulers and policy updates.
         let sweep = store.write(|tx| {
-            if tx.get(NEXT, &())?.is_some_and(|next| next.value > now) {
-                return Ok(None);
-            }
             if restore_review_until(tx)?.is_some_and(|until| now < until) {
                 // Receipt delivery must continue, including for newly approved
                 // erasures. Changing policy or restarting cannot end the pause.
                 return Ok(Some(false));
+            }
+            if tx.get(NEXT, &())?.is_some_and(|next| next.value > now) {
+                return Ok(None);
             }
             let limits = Retention::load(tx, now)?;
             let mut removed = 0;

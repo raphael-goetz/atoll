@@ -16,7 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{Boundary, Change, Prepared, Query, forbidden, invalid, repository::Snapshot};
+use crate::{Boundary, Change, Prepared, Query, invalid, repository::Snapshot};
 
 const RESULTS: Table<(NetworkId, String), StoredResult> = Table::new("control.game_results", 1);
 // A lost acknowledgement must not resurrect expired statistics. Keep a
@@ -185,7 +185,7 @@ impl GameRecord {
 
     /// Instance and generation that sealed the record, if the key names them
     /// and agrees with the record's other fields.
-    fn origin(&self) -> Option<(InstanceId, u64)> {
+    pub fn origin(&self) -> Option<(InstanceId, u64)> {
         let mut parts = self.key.split('/');
         let instance = parts.next()?.parse().ok()?;
         let generation = parts.next()?.parse().ok()?;
@@ -387,12 +387,15 @@ impl Change for ReportResults {
         now: Timestamp,
     ) -> Result<Prepared<ResultsReceipt>, ApiError> {
         let state = Snapshot::for_node(tx, scope, self.network_id, self.node_id)?;
+        // A restored outbox can postdate the assignment snapshot. The node
+        // is authenticated, but this report can never belong to it. Do not
+        // distinguish a missing instance from another node's assignment.
         let assignment = state
             .desired
             .assignments
             .get(&self.instance_id)
             .filter(|a| a.node_id == self.node_id)
-            .ok_or_else(forbidden)?;
+            .ok_or_else(|| invalid("instance_id", "No matching assignment on this node"))?;
         if self.generation == 0 || self.generation > assignment.generation {
             return Err(invalid(
                 "generation",
@@ -470,6 +473,7 @@ impl Change for ReportResults {
                 (self.network_id, instance, generation, record.match_id),
                 self.node_id,
                 &record,
+                now,
             )?;
             if !pinned(store, pin, &record)? {
                 return Err(invalid(
@@ -526,27 +530,23 @@ impl Query for ListGameResults {
 
     fn query(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<Self::Output, ApiError> {
         scope.network(self.network_id)?;
-        let mut rows = Vec::new();
-        tx.visit(RESULTS, |(network, _), row| {
+        let mut rows = BTreeMap::new();
+        tx.visit_group(RESULTS, &self.network_id, |key, row| {
             let row = row.value;
-            if network == self.network_id
-                && self.group_id.is_none_or(|group| group == row.group_id)
+            if self.group_id.is_none_or(|group| group == row.group_id)
                 && self
                     .game
                     .as_ref()
                     .is_none_or(|game| *game == row.record.game)
             {
-                rows.push(row);
+                rows.insert((std::cmp::Reverse(row.recorded_at), key), row);
+                if rows.len() > LISTED {
+                    rows.pop_last();
+                }
             }
             Ok(())
         })?;
-        rows.sort_by(|a, b| {
-            b.recorded_at
-                .cmp(&a.recorded_at)
-                .then_with(|| a.record.key.cmp(&b.record.key))
-        });
-        rows.truncate(LISTED);
-        Ok(rows)
+        Ok(rows.into_values().collect())
     }
 }
 
@@ -1035,6 +1035,47 @@ mod tests {
             },
             concealed: 0,
         }
+    }
+
+    #[test]
+    fn listing_keeps_only_the_newest_page() -> atoll_store::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network_id = NetworkId::generate();
+        let now = Timestamp::now();
+        let latest = example(now.checked_add(std::time::Duration::from_secs(1)).unwrap());
+        let mut keys = Vec::new();
+        store.write(|tx| {
+            for _ in 0..=LISTED {
+                let row = example(now);
+                let key = row.record.key.clone();
+                keys.push(key.clone());
+                tx.put(RESULTS, &(network_id, key), &row, None)?;
+            }
+            tx.put(
+                RESULTS,
+                &(network_id, latest.record.key.clone()),
+                &latest,
+                None,
+            )?;
+            Ok(())
+        })?;
+        keys.sort();
+        keys.insert(0, latest.record.key);
+        let query = ListGameResults {
+            network_id,
+            group_id: None,
+            game: None,
+        };
+        let rows = store.read(|tx| Ok(query.query(tx, Boundary::Installation)?))?;
+        assert_eq!(rows.len(), LISTED);
+        assert!(rows.capacity() <= LISTED);
+        assert!(
+            rows.iter()
+                .map(|r| &r.record.key)
+                .eq(keys.iter().take(LISTED))
+        );
+        Ok(())
     }
 
     #[test]

@@ -179,6 +179,9 @@ metadata in the frozen save is authoritative. A failed or discarded engine
 save supplies no eligible receipt. Never ingest the mutable working tree.
 
 Hosted Build projects write Anvil in their private working directory.
+If a terrain region held chunks in the last revision, a writable checkpoint
+with an empty file or an empty location table there fails. The branch keeps
+its previous revision.
 For a complete verified writable checkpoint, the store keeps the Java NBT
 of each terrain and entity chunk in a PUMP v1 frame, as on authored platforms.
 Validation, comparison, preview and the arena read those same documents.

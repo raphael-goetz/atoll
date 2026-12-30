@@ -50,6 +50,11 @@ and restarting. The default example stores runtime state under `data/`.
 | `proxy.secret_file`, `server.forwarding.secret_file` | Same single-line UTF-8 key, 32–4096 bytes excluding a final line ending. |
 | `server.forwarding.trusted_proxies` | Nonempty list of trusted TCP source addresses or the fixed IPv4 loopback alias `localhost`. All other peers are dropped before handshake. |
 
+The proxy waits for a local command handler for up to three seconds or a
+quarter of `proxy.login_timeout_ms`, whichever is shorter. A timeout keeps
+the command local. Work already started can finish later, so check the
+result before trying again.
+
 Each `[[backends]]` entry sets `replica`, a positive `generation`, `endpoint`,
 `ready`, `capacity` and `connections`. A static ready entry is an operator's
 assertion that registration, reachability and engine readiness are satisfied.
@@ -309,8 +314,9 @@ The [socket monitor](src/sanctions/gate.rs) runs through backend switches
 and fallback. It responds to journal changes and rechecks timers every
 250 ms. Only the matching epoch can receive a kick. A blocked message is
 never forwarded. During a switch the proxy keeps the most recent pending
-mute notice until play resumes. Login refusals use the last known locale
-for that account on this listener, falling back to the recorded network
+mute notice until play resumes. Login refusals use the locale cached at login
+or arrival. A language change during play takes effect here only on the next
+arrival. Without a cached locale the listener uses the recorded network
 default before client settings arrive. The recent identity cache is
 memory-only, holds at most 4,096 entries and clears on snapshot repair.
 
@@ -578,8 +584,11 @@ another backend's validator or acknowledge messages on a crashed connection.
 The proxy never re-signs messages or replays old messages or receipt offsets
 into the new validator. With listener dispatch enabled, it sends each
 acknowledgement offset to the old backend and strips command signatures.
-Chat and signed commands in flight at cutover receive a retry notice.
-Without listener dispatch, allowed signed commands pass through unchanged.
+During cutover the proxy can still forward allowed messages to the old
+backend. Without listener dispatch, allowed signed commands pass through
+unchanged. If a message cannot be forwarded, the proxy queues a notice
+for the player. Only the latest notice survives the switch. A failed
+write leaves delivery uncertain, so check before sending again.
 
 Transport loss, interrupted configuration, the vanilla shutdown, full or
 timeout translations and Pumpkin's exact shutdown text `Server stopped`
@@ -597,6 +606,8 @@ During a [rolling deployment](../../docs/architecture/rollouts.md), keep
 the old generation in the directory with `draining = true`. Publish healthy
 destinations in the same group first. On each refresh the proxy requests
 up to 32 moves for confirmed lobby sessions or waiting game sessions.
+The next pass resumes after the last submission so everyone gets a turn
+on a stable roster. Joins and departures can change that order.
 Players with a match placement and games already in progress stay put.
 Standalone replicas need a shared `routing_group` for these moves.
 

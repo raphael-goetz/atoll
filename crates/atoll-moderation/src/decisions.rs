@@ -314,10 +314,10 @@ impl NetworkPolicy {
             return Err(outside(who, "may not act on address ranges".into()));
         }
         // A reduction from permanent to timed still needs a duration check.
-        let expiry = terms.expires_at.or(match change {
+        let expiry = match change {
             Change::Reduce(r) => Some(r.expires_at),
-            _ => None,
-        });
+            _ => terms.expires_at,
+        };
         if let Some(end) = expiry {
             // What a reduction decides about is the time that is left. A ban
             // may be older than any length this role could set.
@@ -432,6 +432,38 @@ pub fn inspect(
 
 /// [inspect] for an actor whose live directory management grant is known.
 pub fn inspect_by(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    requester: Actor,
+    change: Change<'_>,
+    now: Timestamp,
+) -> Result<Assessment, ApiError> {
+    let review = assess(tx, network, requester, change, now)?;
+    if review.appealed && matches!(change, Change::Revoke(_)) {
+        if review.excluded_reviewers.contains(&requester.account) {
+            return Err(independent());
+        }
+        // Older versions could purge a shared case after its first verdict.
+        // With no case to claim there is no way to decide the other appeal.
+        // Keep the appeal flag so the issuer still cannot confirm the lift.
+        if let Some(sanction) = &review.original
+            && tx
+                .get(crate::cases::CASES, &(network, sanction.case_id))?
+                .is_none()
+        {
+            return Ok(review);
+        }
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "To lift this sanction, decide the pending appeal",
+        ));
+    }
+    Ok(review)
+}
+
+// Appeals also check authority to revoke, including for an uphold. Only the
+// appeal writer can lift a contested sanction together with its verdict.
+pub(crate) fn assess(
     tx: &impl ReadTransaction,
     network: NetworkId,
     requester: Actor,
@@ -559,11 +591,27 @@ pub fn commit_by(
     change: Change<'_>,
     now: Timestamp,
 ) -> Result<Receipt, ApiError> {
+    commit_inner(tx, network, confirmation, managers, change, now, false)
+}
+
+pub(crate) fn commit_inner(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    confirmation: Confirmation,
+    managers: Managers,
+    change: Change<'_>,
+    now: Timestamp,
+    via_appeal: bool,
+) -> Result<Receipt, ApiError> {
     let requester = Actor {
         account: confirmation.requester,
         manages: managers.requester,
     };
-    let review = inspect_by(tx, network, requester, change, now)?;
+    let review = if via_appeal {
+        assess(tx, network, requester, change, now)?
+    } else {
+        inspect_by(tx, network, requester, change, now)?
+    };
     if review.permanent && !confirmation.permanent {
         return Err(denied());
     }

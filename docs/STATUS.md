@@ -1,14 +1,27 @@
 # Project status
 
-_Last updated 29 December 2026. It describes `main`; work on open branches is not included._
+_Last updated 30 December 2026. Historical test results describe the builds available on the dates shown._
 
 The [roadmap](ROADMAP.md) tracks acceptance for each of the 100 steps. The
 [crate map](architecture/crate-map.md) lists the workspace libraries and binaries.
 
+## Landed on 30 December
+
+- **Reviewed once more before publication**, area by area. About 150 mistakes were repaired, most with a test
+  of their own. An independent second look at the repairs found eight new mistakes, which were repaired too.
+  Not every file was read, and the review of storage and backups ended early.
+- **What people would have noticed**. A finished round of Capture keeps its result when the scorer leaves.
+  Undo and redo leave alone what somebody else built in between. A damaged region file no longer replaces
+  saved terrain. One failed command no longer ends the supervision of a whole node. An appeal cannot get
+  stuck between two decisions. Studio asks before unsaved work is lost, also when signing out.
+- **What stays open** is written down where the feature is explained, for example for
+  [support messages](architecture/support.md), [matches](architecture/game-host.md) and
+  [appeals](architecture/appeals.md).
+
 ## Landed on 29 December
 
-Everything in this section was built between 26 and 29 December and came to `main` in one step. The complete
-test suite passed before that on one Mac. CI on GitHub has not checked it yet.
+The changes below were developed between 26 and 29 December. A local macOS test run passed before publication.
+Check CI separately on the public revision.
 
 - **Studio for people who have never seen it**. Studio has seven places now: Home, Games, Servers, Players,
   Content, Maps and Settings. A page does one job and says it in plain words. Home names what needs somebody
@@ -24,12 +37,14 @@ test suite passed before that on one Mac. CI on GitHub has not checked it yet.
   back. Whoever reaches a lobby reads what is open. A lobby takes over new games and menus while it runs, so
   nobody there is moved. [Commands of a network](guide/release-notes.md).
 - **Who can join**. A network is open to everybody, to people invited by name, or to its team. Somebody who
-  may not join is refused before they learn anything about it, and the server list shows that it is closed.
-  Its name and picture in that list are one button now. [Who can join](guide/who-can-join.md).
+  may not join is turned away before they reach a server. The server list shows a network as closed while only
+  its team may join. With an invitation list it shows the usual name, text and number of players. Name and
+  picture in that list are one button now. [Who can join](guide/who-can-join.md).
   [Server list](guide/server-list.md).
-- **The first evening with friends**. The first `atoll up` asks for the owner's password. With `--friends` it
-  opens the game and a port for resource packs, and Studio shows the address for friends at home and what to
-  forward for the others. [Let your friends in](guide/friends.md).
+- **Inviting friends**. The all-in-one service and container start on loopback. Save
+  [who can join](guide/who-can-join.md) before opening TCP 25565 for the game and 8081 for packs with
+  `--friends` or the [Compose override](guide/containers.md). To [close the network](guide/friends.md),
+  restore loopback and remove port forwarding.
 - **Helpers and passwords**. An invitation is one dialog with a role and a message to send. Its password works
   for a week and only to choose another one. Everybody can change their own password, an administrator can
   give a new one, and `atoll auth reset-password` replaces the owner's.
@@ -39,17 +54,16 @@ test suite passed before that on one Mac. CI on GitHub has not checked it yet.
 - **Moderation with one question**. A kick, a mute and a ban are one dialog each. A mute can cover every chat,
   and the player reads where, how long and why. Bans and mutes have a list with a way back. Messages, reports
   and appeals share one inbox. [Moderation](guide/moderation.md).
-- **A landing page, not online**. `cargo xtask site` draws a page with pictures of Studio, the measurements
-  and a press kit. With `--publish` it checks the operator's details, adds the imprint and the privacy notice
-  in English and German, and writes a zip file for any static host. [The landing page](development/site.md).
-- **23 new pages in the guide**, each about one job. [Contents](SUMMARY.md).
-- **Ghost House, a game to try everything with**. A dark manor for 1 to 16 players. The haunted turn coloured
-  keys in matching plates and then run for the garden gate or the cellar tunnel. With two or more players,
-  one or more of them are ghosts. Who haunts is drawn, first from those who want to. Alone, the house itself
-  hunts. `game.scaffold` with the template `ghost-house` writes the game, a manor from a seed, its sounds and
-  models, and a suite of bots that plays an escape and a defeat. On a running network bots played whole
-  rounds one after the other. No person has played it with a real client yet, so how it looks and sounds is
-  not checked. [Ghost House](guide/ghost-house.md). [Limits](#other-limits-and-follow-ups).
+- **A landing page, not online**. `cargo xtask site` builds a page with a moving block world, small demos to
+  try, the measurements and a press kit. With `--publish` it checks the operator's details, adds the imprint
+  and the privacy notice in English and German, and writes a zip file for any static host.
+  [The landing page](development/site.md).
+- **The guide as part of the page**. The same command turns the guide into 41 web pages with a start page
+  and a search that runs in the browser. Without WebAssembly the pages still show the whole text.
+- **30 new pages in the guide**, each about one job. [Contents](SUMMARY.md).
+- **Example game**. The scaffolder creates a map, game code, assets and bots that exercise both a win and a
+  loss. Bots played consecutive rounds. Visuals and audio still need a real client check. See the
+  [example walkthrough](guide/ghost-house.md).
 - **From a published game to its players**. `game.launch` opens a published game in an arena group of its
   own, with a waiting room and an address. It takes only a build, map and content that passed the bots on
   this version. Publishing further edits changes nothing for the players until the next launch, and an
@@ -57,12 +71,10 @@ test suite passed before that on one Mac. CI on GitHub has not checked it yet.
   lobby, and rounds in progress can finish. `game.get` shows the development server and the live one side by
   side. A development game that went to sleep is started again by the next player who joins its waiting room.
   Players who wait read what they are waiting for, in English or German, and keep the resource pack they have
-  already loaded. [Let players in](guide/make-a-game.md#let-players-in).
-- **A lobby on a map of its own**. A lobby can run any reviewed map now, with the light that the map brings.
-  `lobby.scaffold` makes one for Ghost House: a road at night in front of the manor, a caretaker who opens
-  the gate, gravestones that explain the rules, and a flight to the lit window at the first visit. It writes
-  the map and a draft; nothing changes for players before somebody publishes it. The plan names every lobby
-  group that will get the map. [Open the Ghost House gate](guide/lobby.md).
+  already loaded. [Let players in](guide/open-a-game.md).
+- **A lobby on a map of its own**. A lobby can run a reviewed map with its lighting. `lobby.scaffold` prepares
+  the map and a draft. The plan names the affected lobby groups. Players see the changes after publication.
+  [Lead players to a game](guide/lobby.md).
 - **Dark rooms in matches**. An arena can use the light of its map instead of full brightness, and lamps
   light up when the game changes a block. The game's author chooses it, and the bots test with the same
   setting. Such a map may cover 24 by 24 chunks. [Dynamic
@@ -72,7 +84,7 @@ test suite passed before that on one Mac. CI on GitHub has not checked it yet.
   hurt whom, keep somebody alive at the last hit and let them watch. It hears of clicks, hits, falls and item
   use. Each of these is a grant that the game's manifest has to ask for, with a limit for each tick. Older
   components run unchanged. [Give players something to
-  do](guide/make-a-game.md#give-players-something-to-do). [Limits of a match](architecture/game-host.md).
+  do](guide/game-rules.md#give-players-something-to-do). [Limits of a match](architecture/game-host.md).
 - **More room for servers on one machine**. `atoll up` measures the machine now: all processor threads and
   70% of the memory count for planning, at least enough for a lobby, two games and the replacement of one of
   them. Until now every machine had the same 2.3 GB, so a lobby could no longer be updated once two games ran
@@ -117,13 +129,14 @@ test suite passed before that on one Mac. CI on GitHub has not checked it yet.
 
 ## Landed on 26 December
 
-- **Acceptance and cost report (99)**. One host ran a lobby, a survival world and two arenas with 100 bots
-  for 30 minutes, on 4 threads of a desktop processor. Nobody lost their connection, every server kept 20
-  ticks per second, and the whole network used 0.91 CPU threads and 1.5 GiB of memory. In steps of two
-  minutes the same network carried 400 bots before the next step met a connection limit. The cost report
-  compares what such a host costs per month with a host for Paper. The run was repeated once: the first one
-  lost two bots and stays published. [Results](architecture/benchmarks.md#thirty-minutes).
-  [Costs](architecture/costs.md). [Limits](#other-limits-and-follow-ups).
+- **Desktop load test and cost report (99)**. Earlier builds ran a lobby, a survival world and two arenas on
+  four desktop threads with about 24 GB available. Two 30-minute runs with 100 bots lost two connections and
+  zero respectively. The second kept 20 ticks per second on every server and used 0.91 CPU threads and 1.5 GiB
+  of memory. A separate two-minute step with 200 bots recorded 1.06 threads and 1,666 MiB of summed resident
+  memory. The steps reached 400 connected bots before the proxy limited the next step. Both VPS sizes and the
+  price difference are projections. The minimum memory for Paper and Velocity was never measured.
+  [Results](architecture/benchmarks.md#thirty-minutes). [Costs](architecture/costs.md).
+  [Open tests](#other-limits-and-follow-ups).
 - **Arrivals and slow disks**. The first long run of the benchmark lost two of 100 bots, and the search for
   the cause found two faults. A player who died in the moment of arriving on a server waited there for 30
   seconds and then lost the connection: the server took the arrival back, and the proxy held the respawn until
@@ -134,15 +147,13 @@ test suite passed before that on one Mac. CI on GitHub has not checked it yet.
   and a server waits up to 30 seconds. Both have tests that failed before. That the first fault was the cause
   of the two losses is likely, not proven, because the log of that run was gone.
   [When the disk is blocked](guide/upgrades.md#when-the-disk-is-blocked).
-- **Benchmarks (30)**. `cargo xtask bench` starts every server distro and a proxied network, puts 20 and
-  then 100 bots on each and records memory, CPU and tick times. The results of 26 December are published
-  with their raw records. On 4 threads of a desktop processor a server needs about 80 MiB before anybody
-  joins and 148 to 330 MiB with 100 bots, and no tick missed its deadline. In one round against Paper with
-  100 bots, Atoll used 7.0 CPU ms per player-second and Paper 15.2. Memory was not compared, because Java
-  takes its whole heap at the start. A whole network was measured with up to 600 bots. A new run can be
-  checked against a committed baseline. That check is started by hand, and it has not run on GitHub yet.
-  [Results](architecture/benchmarks.md#results).
-  [Against Paper](architecture/performance.md#atoll-against-paper-and-velocity).
+- **Benchmarks (30)**. The [historical records](architecture/benchmarks.md#results) describe earlier builds on
+  26 December. On four desktop threads, single servers used about 80 MiB before joins and 148 to 330 MiB with
+  100 bots in short windows. One [comparison](architecture/performance.md#atoll-against-paper-and-velocity) on
+  eight desktop threads with 100 bots recorded 7.0 CPU ms per player-second for Atoll and 15.2 for Paper.
+  Atoll ran on normal difficulty, Paper on peaceful. Only Atoll's bots died and respawned. The driver could
+  not decode 25.8 to 30.2 % of packets from Paper and Velocity. Java touched its whole heap at startup. Repeat
+  the tests on the public revision before attributing these figures to it.
   [Limits](#other-limits-and-follow-ups).
 - **Content changes without a restart (50)**. Publish a change to an item, a menu, a HUD, a sound, an
   NPC, a piece of furniture or a mob, and a running server takes it over between two ticks. Everybody stays
@@ -196,7 +207,7 @@ test suite passed before that on one Mac. CI on GitHub has not checked it yet.
   production and deleting one need a staff member's confirmation. `secret.list` shows which running
   servers still hold an old value, and the servers' logs mask exact values. `token.rotate` replaces the
   bearer of a node or an API client without a new registration. The
-  [guide](guide/make-a-game.md#give-a-game-a-service-secret) shows the whole way. Checked by tests only; no
+  [guide](guide/game-rules.md#give-a-game-a-service-secret) shows the whole way. Checked by tests only; no
   bundled game uses a secret. [Limits](#other-limits-and-follow-ups).
 - **A way back after an upgrade that changes a world (97, part)**. When a new server version rewrites a
   world so that the old version cannot read it, the node keeps the world's last checkpoint from before.
@@ -286,11 +297,11 @@ test suite passed before that on one Mac. CI on GitHub has not checked it yet.
 - **Games from a template or from your own code (94)**. The Games page of Studio, the `game.*`
   operations and the `atoll game` commands make a game, test it with bots and put it on a
   development server. A template (Capture, Ring or Parkour) and a few values write the Kraken
-  entries and a generated map into a draft. For rules of your own, `atoll game new` writes a Rust
-  project with the game SDK, and `atoll game build`, `check` and `push` compile it, let bots play its
-  suite on your machine and upload the component. `game.test` runs the game in a child process with
-  limits for time, memory and output and reports five levels: definition, build, startup, playability
-  and release. `game.deploy` starts a server in the game's own group in the development environment,
+  entries and a generated map into a draft. `atoll game new` writes the Rust starter code, SDK, WIT bindings
+  and both license texts. Choose MIT or Apache-2.0 for the supplied code. `atoll game build`, `check` and
+  `push` compile it, run the bot suite locally and upload the component. `game.test` runs the game in a child
+  process with limits for time, memory and output and reports five levels: definition, build, startup,
+  playability and release. `game.deploy` starts a server in the game's own group in the development environment,
   `game.rollback` returns to the build before, and `game.publish` releases the draft and refuses a
   game whose last test failed. A token or an agent can plan these changes; a member of staff has to
   confirm or apply them, and the same now holds for `template.publish` with a game component.
@@ -301,7 +312,7 @@ test suite passed before that on one Mac. CI on GitHub has not checked it yet.
   first, and a rollback returned to the first. A game whose hill is out of reach failed at
   playability and could not be published. A Ring game was made, tested and deployed in the browser
   alone. A fault found on the way is fixed: an arena map with more than 100 objects never reached
-  its server. The [guide](guide/make-a-game.md) has the commands and the
+  its server. The [guide](guide/open-a-game.md#on-the-command-line) has the commands and the
   [game host page](architecture/game-host.md) the limits of a test.
   [Limits](#other-limits-and-follow-ups).
 - **Tern drafts mobs, checks drafts and can be cancelled (96)**. In the Draft mode of
@@ -397,12 +408,11 @@ test suite passed before that on one Mac. CI on GitHub has not checked it yet.
   network `hud.show` answered "arriving" for the six seconds that a slow bot took to load the world
   and `queued` after that, and five rounds of leaving and joining again at once all joined.
   [Limits](#other-limits-and-follow-ups).
-- **Chat reads as written for every client (83)**. A client that asks for filtered text got every
-  message as `***`, its own included. Stock clients copy that flag from the profanity filter of the
-  player's Microsoft account. The flag
-  [masks nothing any more](architecture/chat.md#text-filtering-requested-by-the-client): the network's
-  own filter has already run on every message, for everybody. Three bots checked it on a network
-  started with `atoll up`. One that asks for filtered text and one that does not read the same lines.
+- **Chat filtering (83)**. The proxy ignores the Microsoft account filter setting. A new network has no filter
+  rules, and proxy chat has no signed evidence for vanilla reports.
+  [Set network rules](guide/moderation.md#before-you-invite-players) and tell players to use
+  `/report <player> <reason>`. Three bots checked the network filter on a server started with `atoll up`.
+  One that asks for filtered text and one that does not read the same lines.
   With a `mask` rule for a word on the default filter, both got `***` for a message with that word, and
   the message as written once the rule was removed. A bot with chat hidden got no player chat until it
   switched chat on again. `atoll-bots` has `--text-filtering` and `--chat-mode` for such checks. A
@@ -440,10 +450,8 @@ test suite passed before that on one Mac. CI on GitHub has not checked it yet.
 - **The audit duty reads the content history**. `kraken.history.audit` needs the grant `cms.audit`
   alone, and the role `duty.audit` holds it. The history shows who did what and when, with digests,
   and no entry text.
-- **CI runs a fixed Rust version**. Rust 1.101.0 became stable on 24 December. Its Clippy rejects a
-  line that 1.100.1 accepts, so the fast checks failed on the push of that day. The workflows run
-  1.100.1 now, the version of the merge checks on a developer machine; see
-  [the CI page](development/ci.md#rust-version).
+- **CI toolchain**. The workflows pin Rust 1.100.1 so Clippy checks use the same toolchain across jobs. See
+  the [CI page](development/ci.md#rust-version).
 
 ## Landed on 24 December
 
@@ -559,10 +567,8 @@ test suite passed before that on one Mac. CI on GitHub has not checked it yet.
   follow its bones. A click only selects the actor: the server itself checks the player's view ray
   against the exact boxes, the reach and an optional permission. Protocol bots cover it. Custom mobs
   (46) use them.
-- **Edit core for build worlds (76 part)**. The library for
-  [bulk edits](architecture/build-edits.md) of a build project's world is on main, with a journal, undo
-  and schematics. The commands and operations that use it came later the same day (see "Build in the
-  game" above).
+- **Bulk edits (76)**. The [editing library](architecture/build-edits.md) provides a journal, undo and
+  schematics for build worlds.
 - **Sign-in and clearer answers on the command line (10, 13, 95)**. `atoll auth login` signs in at a
   hidden prompt or with a piped password and keeps the session for later commands
   ([quickstart](guide/quickstart.md)); `atoll auth status` and `atoll auth logout` show and end it. A
@@ -722,11 +728,12 @@ an unmodified Java client, and several do not reach a network started with `atol
 - **Managed maps**. Each new arena generation verifies its assigned map
   before opening. Delivery requires native regions with inspectable spawn
   chunks and supports up to 8 MiB of decoded objects.
-- **Multi-node scheduling (59)**. [Placement policies](architecture/autoscaling.md#placement-across-existing-hosts)
-  enforce inventory freshness, host labels, architecture, link and disk
-  thresholds and failure domains. Starts reserve peak CPU and memory. A
-  disconnected host retains its reservations. Writable worlds remain pinned
-  to their original host until a separate fenced recovery.
+- **Multi-node scheduling (59)**.
+  [Placement policies](architecture/autoscaling.md#placement-across-existing-hosts) check inventory freshness,
+  host labels, architecture, link and disk thresholds and failure domains. Starts reserve peak CPU and memory.
+  A disconnected host retains its reservations. Writable worlds remain pinned to their original host until a
+  separate fenced recovery. These scheduler checks do not establish remote deployment. Use the local node for
+  playable servers.
 - **Reports and cases (84)**. `/report <player> <reason>` and the
   `moderation.case.*` operations open [cases](architecture/cases.md) with a
   timeline, comments and a resolution. Two staff members claiming at once
@@ -758,11 +765,12 @@ an unmodified Java client, and several do not reach a network started with `atol
   [same pipeline](architecture/chat.md#chat-that-backends-produce). Behind a
   proxy, players cannot use `/say` and `/teammsg`.
 
-## Landed on main on 20 December
+## Landed on 20 December
 
-- **Distros:** step 23 (distro framework) and step 24 (lobby distro: immutable published snapshots,
-  shared chunk encoding, precomputed configuration; at 50 bots a join costs 95% less CPU and the
-  server uses 52% less memory than the generic profile).
+- **Distros (23, 24)**. The lobby uses immutable snapshots, shared chunk encoding and precomputed
+  configuration. In the first [historical paired run](architecture/distros.md#published-map-results) with 50
+  bots, the lobby used about 95% less CPU per join through the first batch and 52% less loaded resident memory
+  than the earlier profile. The paired 200-bot test on that map did not finish.
 - **CMS:** step 66 (built-in content types II), 67 (webhooks), 68 (Octopus importer) and 69 (Kraken
   in Studio: schema designer and registration, entry editor, review with diffs, release and promote).
 - **Network manager:** step 51 (routing rules: compiled, versioned policies over host, group,
@@ -797,13 +805,17 @@ an unmodified Java client, and several do not reach a network started with `atol
 
 | Area | In progress | Not started |
 |---|---|---|
-| Release | none | 100 v0.1 and organization readiness |
+| Release | 100 · [Source and release checks](launch-checklist.md). `cargo xtask dist` supports personal builds with local changes. Open game data reviews block `cargo xtask dist --release`. | none |
 
 ## Known issues and follow-ups
 
-These points were found by reading the code or by driving a fresh installation, and each was checked
-against the code on main on 22 December. "A fix is written and not merged yet" means that main still has
-the problem.
+These limits surfaced during code review and tests on fresh installations. Check the affected workflow on the
+version you plan to use.
+
+- **Game data and builds (98)**. [Personal archives](guide/installation.md#build-an-archive-from-source)
+  include Minecraft data outside Atoll’s license. Keep them private. Pumpkin does not verify the downloaded
+  JAR or existing extraction against a pinned digest. A missing explicit JAR can trigger a download. See the
+  [open checks](launch-checklist.md#before-publishing-binaries).
 
 ### Access and privacy
 
@@ -909,9 +921,8 @@ played.
 
 ### Not usable yet on a real installation
 
-On 22 December an audit drove a fresh `atoll up` installation through the command line, REST and MCP.
-Several finished steps pass their tests and still cannot be used end to end. The roadmap keeps them as
-built. A point leaves this list once it has been seen working on a running network.
+Checks on a fresh `atoll up` installation covered the CLI, REST and MCP. The workflows below still need
+end-to-end verification or have known gaps.
 
 - **Some published content still stops at the server (66).** Servers load none of a network's own
   schemas. Whether a game entry that refers to a mob still keeps its whole release off the servers
@@ -926,8 +937,9 @@ built. A point leaves this list once it has been seen working on a running netwo
 - **Inventories do not survive a new server.** Most releases reach a running lobby now, see [which changes
   are live](architecture/content-delivery.md#which-changes-are-live). When a change needs a new server, an
   item that was delivered before is gone.
-- **A second host runs nothing (15, 59).** A node on another machine enrolls, but every instance placed
-  on it fails, because no operation publishes a server executable or its configuration.
+- **Remote nodes are experimental (15, 59).** A second machine can enroll and receive assignments. No
+  operation publishes the server executable and configuration it needs, so assigned servers fail to start. Run
+  games on the local node.
 - **An imported world's way to a published map was not tried (26, 77).** An imported world brings
   terrain, and a map can now be [edited in the game](guide/building.md), but the whole way from an
   import to a published map release has not been tried on a running network.
@@ -947,10 +959,9 @@ built. A point leaves this list once it has been seen working on a running netwo
 - Friends: not tried are many idle connections at the port for resource packs on a Mac, which allows 256 open
   files, and a line on which a pack needs more than 20 seconds. The new network permission in the systemd unit
   was not tried on Linux.
-- Ghost House: no round with real clients yet, so look, sound and the worn models are unchecked. All texts
-  are English. The game knows a returning player by name, so use logins that prove the name. It cannot see
-  that a player lets go of the button, or changes the slot without a message. When the last human ghost
-  leaves, the haunted win; the house does not take over.
+- The example game's visuals, audio and worn models still need a real client check. Its text is English only.
+  Use authenticated logins because the game recognizes returning players by name. Releasing a button or
+  silently switching slots can go undetected. When the last human ghost leaves, the remaining players win.
 - Live games and the lobby on a map: update the control plane, the proxies, the nodes and the servers
   together. A login takes one more answer from the control plane, and slow storage there holds up all logins,
   clicks and moves of a network, because they share one lock. When Kraken has withdrawn every earlier
@@ -994,13 +1005,15 @@ built. A point leaves this list once it has been seen working on a running netwo
 - Connections: while a player waits for a seat, the proxy keeps up to 400 of their packets and then stops
   reading until the seat is confirmed. The log line about a session that is still closing names the player
   and the UUID.
-- Acceptance (99): the full test that the requirements describe (CL-050) is open. It asks for a rented server
-  with 4 virtual CPUs, ten groups and three runs of 30 minutes, with parties, a rollout and a failed replica
-  among them. Shown are two runs of 30 minutes with four groups, one of them without a loss, on a desktop
-  processor whose threads are probably faster than rented ones. Measure again on the server you mean to rent
-  before you count on a number of players.
-- Memory without a game server (CL-047): 255 MiB after five minutes, 1 MiB below the target. A version from the
-  same afternoon used 230. Which change needs the additional 25 MiB is not known.
+- **VPS acceptance remains open (99).** The desktop experiment used four groups, a local load generator and a
+  placeholder Studio bundle. It simulated no replica or node failure.
+  [CL-050](requirements/cloud.md#cl-050-single-host-fixture) still requires a rented VPS with at most four
+  virtual CPUs and 8 GiB for €20 per month or less, ten groups, three 30-minute trials, external bots, full
+  Studio, parties, packs, rollout and rollback, tick percentiles, a separate failure drill and saturation
+  testing.
+- **Idle memory (CL-047)**. With no game server, the later build used 255 MiB after five minutes, 1 MiB below
+  target. The earlier build used 230 MiB in the same evening comparison. Other work ran on the machine. The
+  cause of the 25 MiB difference is unknown.
 - Benchmarks (30): short windows on one desktop computer. Repeated runs of 30 minutes for each distro
   (RT-041) and a comparison with the unmodified engine (RT-042) are missing. The proxy accepts 512
   connections by default, and `atoll up` has no option for more, so 88 of 600 bots were refused. About half
@@ -1197,8 +1210,9 @@ built. A point leaves this list once it has been seen working on a running netwo
   and 56 share the requirement, are marked done, and do not implement it.
 - Client checks: resource packs, sounds and listener replacement still need a check with an unmodified
   Java client. A person has to do it.
-- Operations: replication of backups to an S3-compatible destination (CL-042) and metrics export (CL-046)
-  are not built. The optional container and Kubernetes/Agones drivers (CL-037) were dropped from step 97.
+- **Operations**. Backup replication to S3-compatible storage (CL-042) and metrics export (CL-046) remain
+  open. The container examples package native processes. No container or Kubernetes/Agones scheduling driver
+  is planned (CL-037).
 - Animation: the opt-in reference model corpus test stays ignored until a corpus is provided.
 - Lobby: the full 200-bot comparison with the generic profile on the large map and optimized Linux
   measurements belong to step 30.

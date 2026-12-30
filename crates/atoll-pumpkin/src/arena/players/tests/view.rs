@@ -39,6 +39,28 @@ async fn hiding_survives_late_pairing_and_a_real_respawn_until_reveal() -> Resul
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn death_notice_stays_in_the_match() -> Result {
+    let f = Fixture::new().await?;
+    let other =
+        f.server
+            .try_create_world_with_seed("other".into(), f.world.dimension.clone(), None)?;
+    other
+        .level
+        .loaded_chunks
+        .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+    let victim = f.bot(4.)?;
+    let mut same = f.bot(5.)?;
+    let mut sibling = f.bot_in(&other, 4.)?;
+    assert!(f.server.isolate_worlds(Box::new(|_| None)));
+    same.read().await?;
+    sibling.read().await?;
+    victim.player.kill();
+    assert!(same.read().await?.chat);
+    assert!(!sibling.read().await?.chat);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_matches_on_one_server_keep_damage_and_hiding_separate() -> Result {
     let f = Fixture::new().await?;
     let other =

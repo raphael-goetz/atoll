@@ -1,25 +1,39 @@
 # Publish the static site
 
-These steps turn the landing page into a folder and a ZIP file that you upload
-yourself. No command here uploads anything.
+These steps package the landing page and the server guide in a folder and a
+ZIP file that you upload yourself. No command here uploads anything.
 
 ## Before you start
 
 1. Install [Git](https://git-scm.com/downloads) and
    [Rust with rustup](https://rustup.rs/). On a Mac, also run
    `xcode-select --install` once for the compiler tools.
-2. Get the code: clone the repository with `git clone` and its address, or use
-   the copy you have.
+2. Clone [Atoll](https://github.com/raphael-goetz/atoll) or use your existing
+   checkout.
 3. Open a terminal in the project folder, the one with `Cargo.toml` and this
    `docs` folder. Run every command on this page there.
 4. Find out the final address of the site. A host such as Cloudflare Pages
    shows it when you create the project, so create the project first. The pages
    contain their own address, so a wrong one breaks the sharing card.
 
-Run `cargo xtask site` and open `target/site/index.html` for a preview. The
-first build takes several minutes. This preview and the one-file handout from
-`cargo xtask site --single target/site-single.html` carry a preview notice and
-ask search engines to leave them out. Neither command reads private details.
+Run `cargo xtask site` for a preview. The preview and published site use the
+`wasm32-unknown-unknown` target from [the toolchain file](../../rust-toolchain.toml).
+The first build can take several minutes. Like Studio, it installs the
+`wasm-bindgen` CLI version in `Cargo.lock` if needed.
+
+Open `target/site/index.html` for the landing page and
+`target/site/docs/index.html` for the guide. You can read both directly from
+disk. Use a web host to check the animation, search and Copy buttons.
+
+The guide follows the parts above **Project** in `docs/SUMMARY.md`.
+Each entry there under `guide/` becomes a page with the same filename ending
+in `.html`. Links between those pages stay on the site. Links to the rest of
+the book open the source repository.
+
+To share a single file with still pictures, run
+`cargo xtask site --single target/site-single.html`. This handout links to the
+guide on GitHub and needs no WebAssembly target. The preview and handout carry
+a preview notice and ask search engines to leave them out.
 
 ## Fill in your details
 
@@ -40,11 +54,15 @@ ask search engines to leave them out. Neither command reads private details.
 | --- | --- |
 | `address` | The final address with `https://` and without a slash or `index.html` at the end |
 | `email` | The address for contact, shown on the pages |
-| `repository`, `licence` | The link to the code and one line about its licence. Set both, or remove both while visitors cannot get the code. The page then says that Atoll cannot be downloaded yet |
-| `[join]` | The text and the link of the main button. Remove the whole section and the button goes to “Where it stands” |
+| `repository`, `licence` | Set both together to change the source links, clone command and footer license line. Omit both to use the Atoll repository and no custom license line |
+| `[join]` | Optional invitation beside **Build Atoll** and **Look around**. Set `label` and `link` or remove the whole section |
 | `[host]` | The name of the company that serves the pages and the link to its own privacy notice |
 | `[operator]` | Your name, or the name of whoever is responsible. The privacy notice always shows it |
 | `[imprint]` | The lines of your postal address. A phone number can be another line, if you need a second way to be reached |
+
+For Atoll, use the repository linked above and the
+[license split](../adr/0012-licensing.md) “GPL-3.0-only except atoll-types,
+atoll-client and atoll-game-sdk (MIT OR Apache-2.0)”.
 
 Only if you do not need an imprint where you live, remove the `[imprint]`
 section and put `imprint = false` above the first section.
@@ -66,9 +84,10 @@ Run `cargo xtask site --publish site/publish.toml`. A failed check lists all
 problems together and leaves the previous output alone. Fix the file and run
 the command again.
 
-Open `target/publish/index.html`. Read the front page, `numbers.html`, the press
-kit, the imprint and the privacy notice. The error page `404.html` only looks
-right on the host, because it uses the final address.
+Open `target/publish/index.html`. Follow **Docs** and open a chapter. Check
+its links to the next chapter and the front page. Read `numbers.html`, the
+press kit, licenses, privacy notice and the imprint if enabled. Check
+`404.html` on the host because its links start at the configured site path.
 
 ## Choose one way to upload
 
@@ -86,46 +105,71 @@ Upload only the contents of `target/publish/` or `target/atoll-site.zip`.
 
 [Cloudflare Pages](https://developers.cloudflare.com/pages/configuration/headers/)
 and [Netlify](https://docs.netlify.com/manage/routing/headers/) use `_headers`.
-Other hosts may ignore the file. Keep the script restriction and the generated
-SVG style hashes.
+Other hosts may ignore the file. Preserve the generated content security policy.
+Serve `.wasm` as `application/wasm` and `.js` as `text/javascript`. If the host
+serves a precompressed `.gz` copy, keep the original content type and send
+`Content-Encoding: gzip`.
 
 If your own domain runs through Cloudflare, switch off its Email Address
-Obfuscation. It hides email addresses behind a script, and the site allows no
-scripts, so visitors could not read yours.
+Obfuscation. It hides email addresses behind a script that the site's policy
+blocks, so visitors could not read yours.
 
 ## Check the live site
 
 1. Open the configured address over HTTPS.
 2. Check that the sharing card shows the PNG and the correct title.
 3. Open a missing nested page and follow its home link.
-4. Try the main button and confirm its destination.
+4. Follow **Build Atoll** to the source commands. Check **Get the code** and
+   the invitation link if you added one.
 5. Read the imprint, if enabled, and both languages of the privacy notice.
    Check that the email address is readable there and in the press kit.
-6. Open the page source in the browser and search for `<script`. There must be
-   none. If there is one, the host added it.
+6. The home page loads its controls and, when motion is enabled, the renderer.
+   Guide pages load only the reader from `voyage/`. Press `/` to focus search
+   and check that the browser requests the guide index only then. Check that
+   the host added no other scripts. Turn scripts off and confirm the text,
+   pictures and links still work.
 7. Open the browser’s developer tools and check that the site has set no cookie.
    Check there too that the response has the headers from `_headers`.
-8. On a phone, open a Studio picture and expand a question.
+8. Try a narrow screen, keyboard navigation and reduced motion. Check that
+   the source link opens the public repository.
 
-A new upload reaches returning visitors after about five minutes.
+On hosts that respect `_headers`, browsers can reuse a cached page for five
+minutes. The browser modules get new filenames when their contents change.
+The home page’s **Reset example** can replay Tern’s approval animation.
+The example creates no Studio draft.
 
 ## For developers
 
-**Pictures.** They are in the repository, and publishing needs no new ones. To
-replace one in [pictures](../../crates/atoll-site/pictures/), keep its name:
+`cargo xtask site` checks the browser modules and their bindings against
+separate transfer budgets. The home page allows 1,600,000 bytes for the
+renderer and controls together. The guide reader allows 45,000 bytes.
+The search index loads separately when the search field receives focus.
 
-- `studio-home.webp`, `studio-new-game.webp` and `studio-map.webp` are
-  1440 × 900. Set that size and a pixel ratio of 1 in the browser’s responsive
-  view, take the picture and convert it with
-  `cwebp -noalpha -q 85 shot.png -o studio-home.webp`.
-- `preview.png` is the sharing card. Take `target/site/preview.html` at
-  1200 × 630 and remove the metadata with
-  `magick shot.png -strip -define png:exclude-chunks=date,time preview.png`.
+**Scenes.** The site draws still pictures with [Voyage](../../crates/atoll-voyage/README.md)
+and [Tide](../../crates/atoll-tide/README.md). The browser uses the same Rust
+scenes for animation. To preview one without building the site, run
+`cargo run -p atoll-voyage --bin look -- title --size hero --calm --out target/title.png`.
+Follow the [art guide](../../crates/atoll-voyage/art/README.md) for new sprites.
 
-The build refuses pictures of another size and pictures that carry dates, places
-or text. The descriptions for people who cannot see the pictures are in `SHOTS`
+**Site pictures.** The [pictures folder](../../crates/atoll-site/pictures/)
+contains the icons, Studio views and sharing card. Keep their filenames.
+
+- Use a pixel ratio of 1 and crop each Studio view to its subject. The home
+  screen (`studio-home.webp`) is 1440 × 476, the new game dialog
+  (`studio-new-game.webp`) is 606 × 248 and the map toolbar
+  (`studio-map.webp`) is 628 × 72. Convert each crop with the matching
+  filename, for example `cwebp -noalpha -q 85 shot.png -o studio-home.webp`.
+- Render the 1200 × 630 sharing card (`preview.png`) with the
+  [wordmark export commands](../../design/banner.md#export). They also produce
+  the README banner and the separate 1280 × 640 GitHub image.
+- For the island icon, keep the SVG and its 16, 32, 180 and 512 pixel PNG
+  versions in sync.
+
+The build checks the dimensions and metadata of the Studio views and sharing
+card. The descriptions of the Studio views are in `SHOTS`
 in [assets.rs](../../crates/atoll-site/src/assets.rs). Check them against the new
 pictures.
 
-**Drawing.** After map edits, copy `target/site/network.svg` to
-`design/network.svg`, which the README shows.
+Before sharing pictures, check for player names, private addresses and other
+installation details. Keep the [README banner](../../README.md)
+and its alternative text in sync.

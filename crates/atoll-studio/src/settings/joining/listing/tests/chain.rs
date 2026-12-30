@@ -150,6 +150,28 @@ async fn a_draft_that_was_left_behind_is_replaced() {
 }
 
 #[tokio::test]
+async fn an_unseen_first_save_survives_another_form() {
+    let bench = Bench::new().await;
+    let client = bench.client();
+    let first = order(&bench, "Harbor").await;
+    assert_eq!(run(&client, &first).await, Ok(Done::Offline));
+    let other = order(&bench, "Pier").await;
+    let id = bench.now().await.list.unwrap().id;
+    let input = json!({"environment":"dev","name":NAME,"brief":{"source":SOURCE}});
+    let draft = change(&client, "kraken.draft.create", input).await;
+    let edit = json!({"path":"/normal/lines/0/packaged","value":"Bay"});
+    let input = json!({"draft_id":draft["draft_id"],"id":id,"expected":0,"edits":[edit]});
+    change(&client, "kraken.draft.patch", input).await;
+    assert_eq!(run(&client, &other).await, Ok(Done::Offline));
+    let open = bench.open_drafts().await;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0]["draft_id"], draft["draft_id"]);
+    assert_eq!(open[0]["status"], "editing");
+    let kept = publish::proposed(&client, &open[0], &bench.now().await).await;
+    assert_eq!(kept.unwrap().unwrap().lines.unwrap()[0], "Bay");
+}
+
+#[tokio::test]
 async fn colours_saved_in_content_survive_a_new_picture() {
     let bench = Bench::new().await;
     let client = bench.client();

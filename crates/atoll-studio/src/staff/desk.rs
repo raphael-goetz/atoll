@@ -359,6 +359,7 @@ fn use_roster(network: NetworkId, workspace: Workspace) -> Roster {
                     entries.set(Some(Err(error)));
                     return;
                 }
+                atoll_types::ErrorCode::Conflict => after = 0,
                 _ => {}
             }
             live::interval().await;

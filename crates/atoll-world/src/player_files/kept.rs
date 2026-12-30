@@ -56,7 +56,12 @@ pub(super) fn rename(instance: &Path, old: BlobId, new: BlobId) -> Result<()> {
     // Forget names of saves that both the engine and the node have removed.
     let mut current = checkpoints::names(&instance.join("world/.atoll/checkpoints"))?;
     current.extend(checkpoints::names(&instance.join(KEPT))?);
-    let known = names.clone();
+    // Stop at a copy that still exists. Its next name may only be a plan
+    // recorded just before a previous cleanup was interrupted.
+    let mut known = names.clone();
+    for id in &current {
+        known.remove(&id.to_string());
+    }
     names.retain(|_, next| {
         let last = latest(&known, *next).unwrap_or(*next);
         last == new || current.contains(&last)

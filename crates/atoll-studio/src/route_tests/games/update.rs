@@ -339,6 +339,19 @@ async fn ask(dom: &mut VirtualDom, button: &str) -> String {
     reach(dom, "the dialog", |html| ready(html, YES)).await
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn leaving_before_the_save_receipt_still_asks() {
+    let stage = Stage::open().await;
+    let mut dom = stage.page(&stage.session, "rules");
+    reach(&mut dom, "the rules", |html| ready(html, RUNS)).await;
+    interact(&mut dom, RUNS, Some("3"));
+    ask(&mut dom, UPDATE).await;
+    // Keep the host paused between approval and navigation.
+    interact(&mut dom, YES, None);
+    choose(&mut dom, "View server");
+    assert!(dioxus::ssr::render(&dom).contains("Waiting for your changes to save"));
+}
+
 #[tokio::test]
 async fn one_dialog_takes_a_changed_rule_to_the_players() {
     let stage = Stage::open().await;
@@ -1094,6 +1107,39 @@ async fn the_rules_hold_the_players_needed_and_the_wait() {
 }
 
 #[tokio::test]
+async fn a_refresh_cannot_turn_the_old_name_into_a_new_rename() {
+    fn app() -> Element {
+        let mut tick = use_signal(|| 0u64);
+        use_context_provider(|| crate::games::TestClock(tick));
+        rsx! { button { id:"tick", onclick:move |_| tick += 1 } App {} }
+    }
+    let stage = Stage::open().await;
+    let path = Route::game_tab(stage.network, KEY, "overview").to_string();
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
+    let mut dom = VirtualDom::new(app)
+        .with_root_context(history)
+        .with_root_context(stage.session.clone());
+    dom.rebuild_in_place();
+    reach(&mut dom, "the game", |html| {
+        ready(html, "game-more-trigger")
+    })
+    .await;
+    choose(&mut dom, "Rename");
+    let mut newer = rules(2);
+    newer["name"] = json!("Cloud Steps");
+    change(&stage.owner, "game.scaffold", newer).await;
+    interact(&mut dom, "tick", None);
+    let html = reach(&mut dom, "the new name", |html| {
+        html.contains(">Cloud Steps</h1>")
+    })
+    .await;
+    assert!(html.contains("This game changed"));
+    assert!(tag(&html, "game-rename-save").unwrap().contains("disabled"));
+    interact(&mut dom, "game-name", Some("Third name"));
+    assert!(!ready(&dioxus::ssr::render(&dom), "game-rename-save"));
+}
+
+#[tokio::test]
 async fn a_new_name_needs_no_visit_to_the_rules() {
     let stage = Stage::open().await;
     let mut dom = stage.page(&stage.session, "overview");
@@ -1122,6 +1168,37 @@ async fn a_new_name_needs_no_visit_to_the_rules() {
 }
 
 #[tokio::test]
+async fn the_map_link_respects_edits_kept_across_game_tabs() {
+    let stage = Stage::open().await;
+    let mut dom = stage.page(&stage.session, "rules");
+    reach(&mut dom, "the rules", |html| ready(html, RUNS)).await;
+    interact(&mut dom, RUNS, Some("3"));
+    let overview = Route::game_tab(stage.network, KEY, "overview").to_string();
+    press(&mut dom, &overview);
+    reach(&mut dom, "the map", |html| {
+        html.contains("games-map-link") && html.contains("You have unsaved rules")
+    })
+    .await;
+    press(&mut dom, "Open map");
+    assert!(dioxus::ssr::render(&dom).contains("Leave without saving?"));
+}
+
+#[tokio::test]
+async fn cancelling_sign_out_keeps_unsaved_rules() {
+    let stage = Stage::open().await;
+    let mut dom = stage.page(&stage.session, "rules");
+    reach(&mut dom, "the rules", |html| ready(html, RUNS)).await;
+    interact(&mut dom, RUNS, Some("3"));
+    interact(&mut dom, "studio-account-trigger", None);
+    press(&mut dom, "Sign out");
+    assert!(dioxus::ssr::render(&dom).contains("Sign out anyway"));
+    press(&mut dom, "Cancel");
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("Sign out anyway"));
+    assert!(tag(&html, RUNS).unwrap().contains("value=\"3\""));
+}
+
+#[tokio::test]
 async fn unsaved_rules_ask_before_they_are_left_behind() {
     let stage = Stage::open().await;
     let mut dom = stage.page(&stage.session, "rules");
@@ -1142,6 +1219,30 @@ async fn unsaved_rules_ask_before_they_are_left_behind() {
     })
     .await;
     assert!(tag(&html, RUNS).unwrap().contains("value=\"3\""));
+}
+
+#[tokio::test]
+async fn removing_a_refused_checkpoint_unblocks_the_remaining_edits() {
+    let stage = Stage::open().await;
+    let mut dom = stage.page(&stage.session, "rules");
+    reach(&mut dom, "the rules", |html| ready(html, RUNS)).await;
+    interact(&mut dom, RUNS, Some("3"));
+    interact(
+        &mut dom,
+        "game-values-markers-checkpoint_2-min-1",
+        Some("0"),
+    );
+    interact(&mut dom, UPDATE, None);
+    reach(&mut dom, "the refused checkpoint", |html| {
+        html.contains("1 rule needs a look")
+    })
+    .await;
+    interact(&mut dom, "game-remove-checkpoints", None);
+    let html = dioxus::ssr::render(&dom);
+    assert!(ready(&html, "game-save") && ready(&html, UPDATE));
+    assert!(tag(&html, RUNS).unwrap().contains("value=\"3\""));
+    interact(&mut dom, UPDATE, None);
+    reach(&mut dom, "review", |html| ready(html, YES)).await;
 }
 
 #[tokio::test]

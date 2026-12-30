@@ -1,68 +1,91 @@
 # Add a map
 
-At the end, a new map is in your network, ready for building and for games. You
-need the role **Builder**, **Administrator** or **Owner**.
+You'll have a map in Studio that you can open in Minecraft. Import a
+world, start from a template or make a separate copy of a map.
 
-1. In Studio, open **Maps**.
-2. Choose **New map**.
-3. Choose one of the three ways below.
+**You need** the **Builder**, **Administrator** or **Owner** role.
+In Studio, open **Maps** → **New map**, then follow one path below.
 
 ## Upload a world
 
-You need a ZIP file of one world of Minecraft Java Edition. The file
-`level.dat` is at the top of the ZIP or in its only folder.
+Use a ZIP of one Minecraft Java Edition world. Put `level.dat` at the
+top of the ZIP or in its only folder. If others played there, first
+[check what player data the world contains](../architecture/privacy.md#before-uploading-a-map).
 
 1. Choose **Upload a world**.
-2. Choose the ZIP file and enter a name.
-3. Choose **Import world**. Large worlds take a while. **Keep this window open
-   until it shows Return to maps.** If you close it earlier, the upload stops.
+2. Select your file under **World ZIP**.
+3. Check **Map name**.
+4. Choose **Import world**. Keep the window open during the upload.
+5. Check the list of files Atoll left out.
+6. Choose **Return to maps**. The import may still be running.
+   Refresh **Maps** before trying again.
 
-Good to know:
+If the ZIP fails a check, look for the file named in the message.
+The ZIP must fit within 1 GiB both before and after unpacking, with
+at most 32,768 entries. If the import fails later, check that the ZIP
+holds just one Java world.
 
-- The world can have 1 GiB and 32,768 files after unpacking.
-- Atoll leaves out files that do not belong to a world, and lists them.
-- Custom items in chests and item frames become normal items. Those that
-  somebody placed as blocks or furniture on their own server stay as they are.
-- Some ZIP files do not say how the world was made. Then there is only air
-  around the part that you uploaded.
-
-If Atoll refuses the ZIP during the upload, the message names the file inside it
-that is wrong. If it fails later, Studio only says that the host could not
-import this world. Check then that the ZIP holds exactly one Java world.
-
-[Before uploading a map](../architecture/privacy.md#before-uploading-a-map) says
-what to check when other people played in that world.
+Custom items in chests and item frames become normal items. Placed
+custom blocks and furniture stay in the world. If the ZIP lacks terrain
+settings, you may find only air beyond the imported area.
 
 ## Start empty
 
 1. Choose **Start from a template**.
-2. Choose **Flat plains** or **Empty sky** and enter a name.
-3. Choose **Review map** and confirm.
+2. Under **Template**, pick **Flat plains** or **Empty sky**.
+3. Enter `Castle` in **Map name**.
+4. Choose **Review map**.
+5. Confirm with **Create Castle**.
+
+Flat terrain appears when you first open the map for building.
 
 ## Copy a map
 
-1. Choose **Copy a map**, then the map.
-2. Enter a name for the copy.
-3. Choose **Review map** and confirm.
+1. Choose **Copy a map**.
+2. Select **Map to copy**.
+3. Pick **Branch**, the version of the map you want to build from.
+4. Enter a new **Map name**, such as `Castle Copy`.
+5. Choose **Review map**.
+6. Confirm with **Create Castle Copy**.
 
-The copy starts with the last saved version. Later changes in one do not reach
-the other.
+The copy starts with the last save on that branch. You can change
+either map without changing the other.
 
 ## The picture of the map
 
-Atoll draws a picture of each new map by itself, one at a time, when the servers
-have room for it. For a map with more than 1,024 chunks, choose **Make a
-picture**.
+**It worked if the new map appears by name in Maps.** Open it to look
+around. A picture may take longer. Atoll draws one at a time when the
+servers have room. If the main branch has more than 1,024 chunks of
+terrain (sections of the world), choose **Make a picture**.
+
+![Map toolbar with Move, Markers, Compare, Cut, Comments and Fit](../../crates/atoll-site/pictures/studio-map.webp)
+
+**Cut** hides blocks above a chosen height in the preview. **Fit** brings the map back into view.
+
+Hiding the inspector keeps your marker edits on the page. Save them before
+leaving the map, reloading or signing out. A browser crash or an expired
+session can lose changes that are still in memory.
 
 ## From the command line
 
-Replace `your-sign-in-name`. Without `--handle` you sign in as `owner`. Replace
-`net_...` with the ID from `atoll ops call network.list`. If that is refused,
-ask the owner for the ID.
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
 
-```sh
-atoll auth login --handle your-sign-in-name
-atoll ops import-world harbor.zip --name Harbor --scope '{"network":"net_..."}'
-```
+1. Replace `your-sign-in-name` and run `atoll auth login --handle your-sign-in-name`.
+   Without `--handle`, you sign in as `owner`.
+2. Run `atoll ops call network.list`. Copy the network ID for `net_...`
+   below. If you cannot list networks, ask the owner for the ID.
+3. Use your own ZIP path and map name in this example.
 
-Next, [build in the game](building.md).
+   ```sh
+   atoll ops import-world harbor.zip --name Harbor --scope '{"network":"net_..."}'
+   ```
+
+   Success means the map was committed. A failed job uses its diagnostic
+   exit code. Cancellation exits with 5 and a polling timeout with 6.
+   Check the job with `job.get` before submitting another import.
+
+## Next
+
+- [Build in the game](building.md) opens the map in Minecraft.
+- [Use build commands](build-commands.md) shows how to copy part of the world.

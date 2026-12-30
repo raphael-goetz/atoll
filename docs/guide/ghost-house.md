@@ -1,36 +1,37 @@
-# Ghost House
+# Try the Ghost House example
 
-Enter a dark manor alone or with up to 15 friends. Turn the coloured keys
-and get out before the last heartbeat stops. Alone, the house hunts you.
-With friends, one or more of you start in the attic as ghosts. You can
-also play together against the house.
+You'll start a test round in a dark manor and try to escape before the
+last heartbeat. Play alone against the house or let friends play the ghosts.
+
+**You need** [Atoll running](quickstart.md), permission to create and deploy
+a game and Minecraft Java Edition. This example is still in development.
 
 ## Start a game
 
-To let visitors walk up to the caretaker and join from the network lobby,
-[open the Ghost House gate](lobby.md#open-the-ghost-house-gate) after publishing the game and pack.
+1. Open **Games** → **New game** and choose **Ghost House**.
+2. Choose **Next: name it**. Under **More options**, set **Game key** to
+   `manor` and leave **Seed** at 1 for the first game.
+3. Choose **Next: who plays** and allow one player to start.
+4. Choose **Make the game**. Check any plan for the items, sounds, face and
+   files that Atoll will add. Applying the template again keeps artwork edits.
+5. Wait for [all five checks](make-a-game.md#the-five-levels). With default
+   settings one bot turns three keys and escapes. In the other test the bot
+   stays in the hall and the house wins.
+6. For the shroud, models, sounds and face, choose **More actions** →
+   **Publish only**, then build and publish the Java pack for that release
+   with `pack.build` and `pack.publish`. You can skip this for a first test.
+   You'll see a floating skull, vanilla gear and “Caught” above the hotbar.
+7. Choose **More actions** → **Try it yourself** to start `game-manor`.
+   Check the address and release in the plan. Only the first deployment
+   adds a room. To change it later, read `queue.settings.get` and keep
+   the other rooms when saving with `queue.settings.set`.
+8. Join `game-manor.localhost` on the proxy port in Minecraft. Accept
+   the pack if offered.
 
-1. In Studio, open **Games**, choose **Ghost House**, and give it a key such
-   as `manor`. Leave the seed at 1 for a first game. From a source checkout,
-   run `cargo xtask games` before starting Atoll.
-2. Select **Review the new game**. The plan lists the items, sounds, face and
-   files it will add. Applying it again keeps edits to that artwork.
-   Select **Apply**, then **Test with bots**. Check
-   all five levels. With the defaults, one bot turns three keys and escapes.
-   In the other script it stays in the hall and the house wins.
-3. For the shroud, models, sounds and face, **Publish** the game, then run
-   `pack.build` and `pack.publish` with that release ID. For a first run
-   without a release, skip this step. The house appears as a floating skull.
-   You get vanilla gear and sounds, and “Caught” above the hotbar on capture.
-4. **Deploy to development** starts `game-manor`. The first plan includes
-   a room at `game-manor.localhost`. Check that address and the release.
-   Later deployments leave the room alone. To change it, read
-   `queue.settings.get` and edit the room with `queue.settings.set`.
-5. In Java Multiplayer, join **game-manor.localhost** on the proxy port.
-   Keep the hostname in the server address so the proxy can select the room.
-   If your computer cannot resolve it, map it to `127.0.0.1` for local play.
-   For remote players use a hostname that points to your proxy. Accept the
-   pack if offered. [Make a game](make-a-game.md) covers the command line.
+**It worked if you enter the manor.** Keep the hostname in the address so
+the proxy can pick the room. If the name doesn't resolve locally, map it
+to `127.0.0.1`. Remote players need a hostname pointing at the proxy.
+See [launch commands](open-a-game.md#on-the-command-line) for the terminal steps.
 
 The default room collects ready players for up to two seconds. Once inside,
 a lone player waits at most three more seconds for company. Server startup
@@ -176,7 +177,7 @@ resets its doors and lights before you return to the lobby.
 
 ## Settings
 
-The seed chooses the layout and the bot route. **Light → As on the map** is
+The seed chooses the layout and the bot route. **Light** → **As on the map** is
 the default here. Soul lanterns stay on even when the ghost puts out candles.
 **Always bright** keeps Arena rooms bright as the blocks change.
 Studio shows each range. Change the cooldowns in seconds with
@@ -224,6 +225,9 @@ Studio shows each range. Change the cooldowns in seconds with
 
 ## For game makers
 
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
+
 Run `atoll game new manor --template ghost-house` to get an editable copy.
 Follow the [round and winner rules](../../crates/atoll-game-sdk/examples/ghost-house/rules.rs),
 [house decisions](../../crates/atoll-game-sdk/examples/ghost-house/house.rs),
@@ -259,3 +263,8 @@ players in turn, and silence predicts an approach. The bot arena tests the
 game with vanilla gear. Try the published pack in a dark hall to check the
 eyes and the shroud together. Use two clients to check the worn model and
 the catch picture at different UI scales.
+
+## Next
+
+- [Open the gate](lobby.md#open-the-ghost-house-gate) adds a road and a caretaker to the lobby.
+- [Write your own rules](game-rules.md) explains the SDK and the bot tests.

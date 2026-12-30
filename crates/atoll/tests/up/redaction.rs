@@ -374,7 +374,7 @@ async fn protected_input_stays_out_of_diagnostics() -> Result<()> {
     let mut bot = Bot::connect(ready.public, BotOptions::default()).await?;
     lobby_echo(&ready, &owner, &mut bot, &markers.line).await?;
     exercised.extend(["atoll-proxy", "atoll-testkit"]);
-    let (dir, _, monitor, pid) = lobby(data, &ready)?;
+    let (dir, generation, monitor, pid) = lobby(data, &ready)?;
     server(&ready, &owner, &dir, &mut markers).await?;
     exercised.extend(["atoll-node", "atoll-server", "atoll-pumpkin"]);
     coverage(exercised)?;
@@ -411,6 +411,16 @@ async fn protected_input_stays_out_of_diagnostics() -> Result<()> {
     .await
     .context("waiting for the server crash receipt")??;
     ensure!(exit_receipt(&dir)? == "process_exit");
+    // Shutdown reports every crash it is the first to see. Let the node
+    // report this one and replace the server before stopping the network.
+    timeout(WAIT, async {
+        while ready.instance(&owner, "ready").await?["generation"].as_u64() <= Some(generation) {
+            sleep(Duration::from_millis(100)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("waiting for the replacement server")??;
     network.shutdown().await?;
     markers.check(
         "server crash receipt",

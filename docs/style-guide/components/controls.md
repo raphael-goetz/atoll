@@ -68,7 +68,7 @@ Use `inline: true` for a checkbox with a clickable trailing label. Use `group: t
 | `SearchField` | Includes a search icon and a named clear button when editable and nonempty. Clearing returns focus to the input. |
 | `PasswordField` | Starts masked. Show and Hide operate on the same input. Choose the correct autocomplete purpose. Password values are omitted from server-rendered HTML. Never put secrets in gallery fixtures or hints. |
 | `TextArea` | Starts with four rows. A hidden copy of the text measures wrapped lines. `autosize: false` enables manual vertical resizing. `counter: false` hides the count. The counter and `max_length` both use UTF-16 code units, as native textareas do. |
-| `NumberField` | Keeps the editable draft as a string, including an empty field. Integer steppers use `min` (default 0), `max` and `step` (default 1). Off-grid values move to the next valid tick in the chosen direction. Use `TextKind::Number` for the plain numeric input. |
+| `NumberField` | Keeps the editable draft as a string, including an empty field. Integer steppers use `min` (default 0), `max` and `step` (default 1). The buttons step from zero for an empty field and stay disabled for entries that cannot be read as an `i32`. Off-grid integers move to the next valid tick in the chosen direction. Use `TextKind::Number` for the plain numeric input. |
 
 ## Selection and keyboard operation
 

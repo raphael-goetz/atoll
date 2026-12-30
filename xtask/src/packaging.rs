@@ -1,5 +1,5 @@
-//! Syntax-level checks for the files under `packaging/` and the release, docs
-//! and CI workflows. Nothing here builds images, installs units or runs CI.
+//! Syntax-level checks for `packaging/`, GitHub workflows and issue forms.
+//! Nothing here builds images, installs units or runs CI.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -275,6 +275,8 @@ fn dockerfiles_build_from_the_archive_as_non_root() -> Result<()> {
         let mut args = BTreeSet::new();
         let mut last = BTreeMap::new();
         let mut froms = 0;
+        let mut copies_patch_log = false;
+        let mut installs_docs = false;
         for (keyword, rest) in instructions(&text)? {
             ensure!(
                 DOCKER_KEYWORDS.contains(&keyword.as_str()),
@@ -293,8 +295,20 @@ fn dockerfiles_build_from_the_archive_as_non_root() -> Result<()> {
                 "ARG" => {
                     args.insert(rest.split('=').next().unwrap_or_default().to_owned());
                 }
+                "RUN" if froms == 1 => {
+                    copies_patch_log |= rest.split("&&").any(|step| {
+                        let step = step.trim();
+                        step.starts_with("cp ")
+                            && step.ends_with("/out/doc/")
+                            && step
+                                .split_whitespace()
+                                .any(|arg| arg == "/tmp/atoll-*/PATCHES.md")
+                    });
+                }
                 "ADD" => bail!("{path}: use COPY; ADD can fetch URLs"),
                 "COPY" => {
+                    installs_docs |=
+                        froms == 2 && rest == "--from=unpack /out/doc /usr/share/doc/atoll";
                     if let Some(from) = rest
                         .split_whitespace()
                         .find_map(|w| w.strip_prefix("--from="))
@@ -310,6 +324,10 @@ fn dockerfiles_build_from_the_archive_as_non_root() -> Result<()> {
             }
             last.insert(keyword, rest);
         }
+        ensure!(
+            copies_patch_log && installs_docs,
+            "{path}: missing Pumpkin modification notice"
+        );
         ensure!(froms == 2, "{path}: unpack and runtime stages");
         let user = last.get("USER").context(format!("{path}: no USER"))?;
         ensure!(
@@ -348,6 +366,82 @@ fn keys(node: &Yaml) -> BTreeSet<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[test]
+fn fresh_node_volume_has_a_private_writable_agent_directory() -> Result<()> {
+    let image = instructions(&read("packaging/container/node.Dockerfile")?)?;
+    let position = |keyword: &str, value: &str| {
+        image
+            .iter()
+            .position(|(key, rest)| {
+                key == keyword && rest.split("&&").any(|step| step.trim() == value)
+            })
+            .with_context(|| format!("node image needs {keyword} {value}"))
+    };
+    let create = position("RUN", "install -d -m 0700 /out/data/node")?;
+    let copy = position(
+        "COPY",
+        "--from=unpack --chown=65532:65532 /out/data /var/lib/atoll",
+    )?;
+    let volume = position("VOLUME", r#"["/var/lib/atoll"]"#)?;
+    assert!(create < copy && copy < volume);
+    position("USER", "65532:65532")?;
+    let (_, args) = image
+        .iter()
+        .find(|(key, _)| key == "CMD")
+        .context("node command")?;
+    assert!(exec_form(args)?.ends_with(&["--data-dir".into(), "/var/lib/atoll/node".into()]));
+    Ok(())
+}
+
+#[test]
+fn remote_play_and_packs_require_the_friends_override() -> Result<()> {
+    let image = instructions(&read("packaging/container/up.Dockerfile")?)?;
+    let (_, command) = image
+        .iter()
+        .rev()
+        .find(|(keyword, _)| keyword == "CMD")
+        .context("missing image command")?;
+    let local = exec_form(command)?;
+    assert_eq!(local, ["up", "--data-dir", "/var/lib/atoll/control"]);
+    let compose = yaml("packaging/container/compose.yaml")?;
+    let services = &compose["services"];
+    assert!(services["atoll"]["command"].is_badvalue());
+    assert_eq!(
+        services["proxy"]["ports"][0].as_str(),
+        Some("127.0.0.1:25565:25565")
+    );
+    let friends = yaml("packaging/container/friends.yaml")?;
+    let command = friends["services"]["atoll"]["command"]
+        .as_vec()
+        .context("missing friends command")?;
+    let mut remote = local;
+    remote.push("--friends".into());
+    assert!(command.iter().filter_map(Yaml::as_str).eq(remote));
+    Ok(())
+}
+
+#[test]
+fn split_settings_stay_outside_the_build_context_and_read_only() -> Result<()> {
+    let compose = yaml("packaging/container/compose.yaml")?;
+    for role in ["node", "proxy"] {
+        let mount = &compose["services"][role]["volumes"][1];
+        assert_eq!(mount["type"].as_str(), Some("bind"));
+        assert_eq!(
+            mount["source"].as_str(),
+            Some(format!("/etc/atoll/container/{role}.toml").as_str())
+        );
+        assert_eq!(mount["read_only"].as_bool(), Some(true));
+        assert_eq!(mount["bind"]["create_host_path"].as_bool(), Some(false));
+    }
+    for (secret, file) in [("tls-cert", "fullchain.pem"), ("tls-key", "privkey.pem")] {
+        assert_eq!(
+            compose["secrets"][secret]["file"].as_str(),
+            Some(format!("/etc/atoll/container/tls/{file}").as_str())
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -483,7 +577,8 @@ fn release_workflow_publishes_only_for_version_tags() -> Result<()> {
     let dist = &release["jobs"]["dist"];
     let commands = run_steps(dist);
     for required in [
-        "cargo xtask dist",
+        "cargo xtask dist --release",
+        ".distribution == \"release\"",
         "shasum -a 256 -c",
         "--version",
         "systemd-analyze verify",
@@ -514,7 +609,12 @@ fn release_workflow_publishes_only_for_version_tags() -> Result<()> {
         "only publish may write"
     );
     for (name, job) in release["jobs"].as_hash().context("jobs")? {
-        if name.as_str() != Some("publish") {
+        if name.as_str() == Some("plan") {
+            ensure!(
+                job["permissions"].as_hash().is_some_and(|p| p.is_empty()),
+                "selecting targets needs no token permissions"
+            );
+        } else if name.as_str() != Some("publish") {
             ensure!(
                 job["permissions"].is_badvalue(),
                 "{name:?} must keep the read-only token"
@@ -532,9 +632,16 @@ fn release_workflow_publishes_only_for_version_tags() -> Result<()> {
         run_steps(&docs["jobs"]["book"]).contains("cargo xtask docs"),
         "docs job"
     );
-    for workflow in [&release, &docs] {
+    Ok(())
+}
+
+#[test]
+fn workflows_pin_actions_and_keep_pull_requests_read_only() -> Result<()> {
+    for file in ["ci", "docs", "bench", "release"] {
+        let path = format!(".github/workflows/{file}.yml");
+        let workflow = yaml(&path)?;
         let mut uses = Vec::new();
-        pinned_actions(workflow, &mut uses);
+        pinned_actions(&workflow, &mut uses);
         ensure!(!uses.is_empty(), "no actions found");
         for reference in uses {
             let (_, sha) = reference.split_once('@').context("unversioned action")?;
@@ -543,6 +650,85 @@ fn release_workflow_publishes_only_for_version_tags() -> Result<()> {
                 "{reference} is not pinned to a commit"
             );
         }
+        let triggers = keys(&workflow["on"]);
+        ensure!(
+            !triggers.contains("pull_request_target"),
+            "{file}: do not run pull request code in a privileged context"
+        );
+        let pull_requests = matches!(file, "ci" | "docs");
+        ensure!(
+            triggers.contains("pull_request") == pull_requests,
+            "{file}: only CI and Docs should run on pull requests"
+        );
+        if !pull_requests {
+            continue;
+        }
+        let permissions = &workflow["permissions"];
+        ensure!(
+            keys(permissions) == BTreeSet::from(["contents".to_owned()])
+                && permissions["contents"].as_str() == Some("read"),
+            "{file}: pull requests need only read access to contents"
+        );
+        let text = read(&path)?.to_ascii_lowercase();
+        for forbidden in ["secrets.", "secrets[", "github.token"] {
+            ensure!(!text.contains(forbidden), "{file}: remove {forbidden}");
+        }
+        for (_, job) in workflow["jobs"].as_hash().context("missing jobs")? {
+            ensure!(
+                job["permissions"].is_badvalue()
+                    && job["runs-on"].as_str() == Some("ubuntu-latest")
+                    && job["environment"].is_badvalue(),
+                "{file}: use hosted runners without environments or permission overrides"
+            );
+            for step in job["steps"].as_vec().context("missing steps")? {
+                if step["uses"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("actions/checkout@"))
+                {
+                    ensure!(
+                        step["with"]["persist-credentials"].as_bool() == Some(false),
+                        "{file}: checkout must not leave credentials behind"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_forms_accept_input_and_offer_a_private_reporting_route() -> Result<()> {
+    let config = yaml(".github/ISSUE_TEMPLATE/config.yml")?;
+    let links = config["contact_links"].as_vec().context("contact links")?;
+    ensure!(
+        links.iter().any(|link| link["url"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("https://") && link["about"].as_str().is_some())),
+        "missing reporting instructions"
+    );
+    let mut names = BTreeSet::new();
+    for file in ["bug", "idea", "question"] {
+        let form = yaml(&format!(".github/ISSUE_TEMPLATE/{file}.yml"))?;
+        let name = form["name"].as_str().context("form name")?;
+        ensure!(names.insert(name.to_owned()), "duplicate form name {name}");
+        ensure!(
+            form["description"].as_str().is_some(),
+            "{name}: description"
+        );
+        let fields = form["body"].as_vec().context("form body")?;
+        let mut ids = BTreeSet::new();
+        for field in fields {
+            if field["type"].as_str() == Some("markdown") {
+                continue;
+            }
+            let id = field["id"].as_str().context("field ID")?;
+            ensure!(ids.insert(id), "{name}: duplicate field {id}");
+            ensure!(
+                field["attributes"]["label"].as_str().is_some(),
+                "{name}: label for {id}"
+            );
+        }
+        ensure!(!ids.is_empty(), "{name}: no input fields");
     }
     Ok(())
 }

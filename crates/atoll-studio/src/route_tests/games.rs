@@ -60,8 +60,8 @@ async fn with_lab(store: &Store, lab: Lab) -> (Client, tokio::task::JoinHandle<(
     (client, server, base)
 }
 
-/// Shared step buttons have a visible title and no page-specific ID. Match
-/// the title, then dispatch to the nearest mounted click listener.
+/// Match a button title or a link destination, then dispatch to the nearest
+/// mounted click listener.
 fn press(dom: &mut VirtualDom, title: &str) {
     use dioxus_html::{
         PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
@@ -86,7 +86,8 @@ fn press(dom: &mut VirtualDom, title: &str) {
             .or(parent);
         for attrs in node.dynamic_attrs.iter() {
             if attrs.iter().any(|a| {
-                a.name == "title" && matches!(&a.value,AttributeValue::Text(v) if v==title)
+                matches!(a.name, "title" | "href")
+                    && matches!(&a.value,AttributeValue::Text(v) if v==title)
             }) {
                 return button;
             }

@@ -64,12 +64,12 @@ installed release. Connections without a gate use `BlockContent::direct_pack`.
 ## Persistence
 
 The sidecar `atoll-blocks.json` lives in the world tree (`atoll:block-world/v1`,
-non-empty chunks only). It is written atomically before each checkpoint
-publication and before the final save, so every published snapshot contains
-the sidecar that describes its terrain. On start the runtime loads it before
-installing the guard. A corrupt or unknown sidecar refuses installation and
-stays untouched. A retired block keeps its cells. They come back to life when
-a later release restores the same ID and schema.
+non-empty chunks only). The runtime replaces it atomically after saving
+terrain and before publishing a checkpoint or final snapshot. On start it
+loads the sidecar before installing the guard. With no active definitions
+and no saved cells, it skips the guard. A corrupt or unknown sidecar refuses
+installation and stays untouched. A retired block keeps its cells. They come
+back to life when a later release restores the same ID and schema.
 
 ## Server wiring
 
@@ -84,7 +84,9 @@ terrain skips installation with a warning.
 - Custom `light` is not applied. Step, hit and fall sounds are not played.
 - The breaking client still predicts the carrier's own break sound.
 - `Unavailable` views forward the carrier instead of holding delivery.
-- A crash between checkpoints can leave region data newer than the sidecar.
+- A crash between checkpoints or a failed stop can leave region data newer
+  than the sidecar. Pumpkin reports only the first shutdown error, so Atoll
+  keeps the previous sidecar even if another save failed before terrain.
   Pairs are not reconciled on load and `prepare_rebind` is not run when a
   release changes a carrier family.
 - Published read-only snapshots (lobbies, arenas) do not install blocks.

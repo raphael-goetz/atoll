@@ -9,6 +9,7 @@ mod seed;
 mod status;
 
 use std::{
+    collections::HashMap,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
@@ -153,6 +154,10 @@ fn recover_local_edge(
     Ok(seats)
 }
 
+fn browser_origin(api: SocketAddr) -> Result<String, ApiError> {
+    crate::serve::origin(&format!("http://{api}"), false)
+}
+
 pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), ApiError> {
     let doors = Doors::from_args(args)?;
     let api = args
@@ -221,16 +226,17 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     status.owner = bootstrap::owner_name(&auth)?;
     let registry = Arc::new(registry);
     let origin = format!("http://{api}");
+    let browser = browser_origin(api)?;
     let service = Api::new(registry.clone(), store.clone())
         .with_authenticator(auth.clone())
-        .with_origin(origin.clone())
+        .with_origin(browser.clone())
         .with_mcp(api, false)?;
     let mut dir = args.get_one::<PathBuf>("studio-dir").map(PathBuf::as_path);
     // API-only mode allows no bundle. All-in-one mode promises a usable Studio.
     if !cfg!(feature = "embed-studio") && dir.is_none() {
         dir = Some(Path::new("target/studio"));
     }
-    let studio = studio::router(axum::Router::new(), origin.clone(), dir)?;
+    let studio = studio::router(axum::Router::new(), browser, dir)?;
     let seed = seed::provision(&bootstrap::directory(args)?, &store, &auth, &registry).await?;
     // A new network can hold every kind of content at once. Later runs add the
     // types that this build brings and leave installed ones alone.
@@ -334,7 +340,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     };
 
     // Subscribe before the first snapshot so no concurrent heartbeat is missed.
-    let changes = store.subscribe_from(store.read(|tx| tx.outbox_tail())?);
+    let changes = DirectoryChanges::new(&store)?;
     let mut node = Node::start(&seed, api).await?;
     let mut server = tokio::spawn(async move { axum::serve(http, router).await });
     let catalog = atoll_pack::host::PackHost::new(store.clone());
@@ -432,6 +438,24 @@ enum LobbyStartup {
     Requested,
 }
 
+async fn lobby_plan(
+    registry: &Registry,
+    seed: &Seed,
+) -> Result<atoll_control::Reconciliation, ApiError> {
+    #[derive(serde::Deserialize)]
+    struct Projection {
+        plan: atoll_control::Reconciliation,
+    }
+    let view: Projection = seed::read(
+        registry,
+        &seed.context,
+        "group.scaling.plan",
+        json!({"network_id": seed.network_id, "group_id": seed.group_id}),
+    )
+    .await?;
+    Ok(view.plan)
+}
+
 /// Request the lobby once the local inventory is current. The controller
 /// can start a large group in stages, even when a full reconcile cannot.
 async fn reconcile_startup(
@@ -445,17 +469,7 @@ async fn reconcile_startup(
         // Only a prior failure needs the explicit startup retry. Automatic
         // scaling quarantines it. Wait for a feasible reconcile without
         // writing a succession of plans while the host is full.
-        #[derive(serde::Deserialize)]
-        struct Projection {
-            plan: atoll_control::Reconciliation,
-        }
-        let Projection { plan } = seed::read(
-            registry,
-            &seed.context,
-            "group.scaling.plan",
-            target.clone(),
-        )
-        .await?;
+        let plan = lobby_plan(registry, seed).await?;
         if plan.after.replicas < plan.target {
             return Ok(previous);
         }
@@ -568,6 +582,38 @@ async fn local_inventory(
     }))
 }
 
+struct DirectoryChanges {
+    store: atoll_store::Store,
+    events: Subscription,
+}
+
+impl DirectoryChanges {
+    fn new(store: &atoll_store::Store) -> Result<Self, ApiError> {
+        Ok(Self {
+            store: store.clone(),
+            events: store.subscribe_from(store.read(|tx| tx.outbox_tail())?),
+        })
+    }
+
+    /// Wait for a change and report whether the cached policy needs a refresh.
+    async fn policy_dirty(&mut self) -> Result<bool, ApiError> {
+        let event = self
+            .events
+            .recv()
+            .await?
+            .ok_or_else(|| unavailable("Control event stream stopped"))?;
+        let tail = self.store.read(|tx| tx.outbox_tail())?;
+        if event.seq < tail {
+            // Both snapshots read current state. Subscribe again first so
+            // concurrent commits remain visible, then refresh both since
+            // any skipped notification could be a policy publication.
+            self.events = self.store.subscribe_from(tail);
+            return Ok(true);
+        }
+        Ok(event.topic == Applied::TOPIC && event.payload["operation"] == "routing.policy.publish")
+    }
+}
+
 #[expect(clippy::too_many_arguments, reason = "the one loop that joins them")]
 async fn supervise(
     registry: &Registry,
@@ -575,7 +621,7 @@ async fn supervise(
     node: &mut Node,
     status: &mut Status,
     mut publisher: DirectoryPublisher,
-    mut changes: Subscription,
+    mut changes: DirectoryChanges,
     guests: &build::Guests,
     mut worlds: tokio::sync::watch::Receiver<Vec<atoll_build::HostedServer>>,
 ) -> Result<(), ApiError> {
@@ -641,7 +687,7 @@ async fn supervise(
                     lobby = LobbyStartup::Requested;
                 }
             }
-            if ready || seed.desired == 0 {
+            if ready || lobby_plan(registry, seed).await?.target == 0 {
                 status.announce()?;
                 announced = true;
             } else if list.iter().any(|i| {
@@ -691,9 +737,8 @@ async fn supervise(
         // for committed changes instead of continuously auditing idle reads.
         tokio::select! {
             result = node.wait() => result?,
-            event = changes.recv() => {
-                let event = event?.ok_or_else(|| unavailable("Control event stream stopped"))?;
-                if event.topic == Applied::TOPIC && event.payload["operation"] == "routing.policy.publish" {
+            dirty = changes.policy_dirty() => {
+                if dirty? {
                     // Always reload the latest head. Replayed notifications can
                     // skip revisions but cannot roll back a newer directory.
                     let active = publication(registry, seed).await?;
@@ -710,7 +755,36 @@ async fn supervise(
     }
 }
 
+// Ignore failures from before this shutdown. An automatic restart can race
+// the drain request, so check the generation we actually saw running.
+fn unclean_exit(pending: &mut HashMap<InstanceId, u64>, instance: &Instance) -> bool {
+    let a = &instance.assignment;
+    let previous = if matches!(instance.phase, Phase::Stopped | Phase::Failed) {
+        pending.remove(&a.id)
+    } else {
+        pending
+            .insert(a.id, a.generation)
+            .filter(|&g| g != a.generation)
+    };
+    let Some(generation) = previous else {
+        return false;
+    };
+    let failed = generation == a.generation && instance.phase == Phase::Failed
+        || instance
+            .transitions
+            .iter()
+            .rev()
+            .find(|t| t.generation == generation)
+            .is_some_and(|t| t.phase == Phase::Failed || t.reason == "forced_stop");
+    if failed {
+        tracing::error!(instance = %a.id, generation, "Unclean server exit during shutdown");
+    }
+    failed
+}
+
 async fn drain(registry: &Registry, seed: &Seed, node: &mut Node) -> Result<(), ApiError> {
+    let mut pending = HashMap::new();
+    let mut failed = false;
     loop {
         if node.exited()? {
             return Err(unavailable("Local node unavailable during shutdown"));
@@ -720,6 +794,7 @@ async fn drain(registry: &Registry, seed: &Seed, node: &mut Node) -> Result<(), 
         let mut waiting = false;
         let mut stuck = true;
         for instance in &list {
+            failed |= unclean_exit(&mut pending, instance);
             if matches!(instance.phase, Phase::Stopped | Phase::Failed) {
                 continue;
             }
@@ -746,6 +821,11 @@ async fn drain(registry: &Registry, seed: &Seed, node: &mut Node) -> Result<(), 
             }
         }
         if !waiting {
+            if failed {
+                return Err(unavailable(
+                    "A server did not stop cleanly. Check instance history and its last save",
+                ));
+            }
             return Ok(());
         }
         if stuck {
@@ -758,6 +838,36 @@ async fn drain(registry: &Registry, seed: &Seed, node: &mut Node) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn one_directory_refresh_covers_a_burst_and_keeps_policy_updates() -> anyhow::Result<()> {
+        use atoll_store::{Store, WriteTransaction};
+
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let mut changes = DirectoryChanges::new(&store)?;
+        let publish = json!({"operation":"routing.policy.publish"});
+        store.write(|tx| {
+            tx.append("other", ())?;
+            tx.append(Applied::TOPIC, &publish)?;
+            tx.append("other", ())
+        })?;
+        let wait = Duration::from_secs(5);
+        assert!(timeout(wait, changes.policy_dirty()).await??);
+        store.write(|tx| tx.append("other", ()))?;
+        assert!(!timeout(wait, changes.policy_dirty()).await??);
+        store.write(|tx| tx.append(Applied::TOPIC, publish))?;
+        assert!(timeout(wait, changes.policy_dirty()).await??);
+        Ok(())
+    }
+
+    #[test]
+    fn up_uses_the_browser_port_convention() {
+        let origin = |addr: &str| browser_origin(addr.parse().unwrap()).unwrap();
+        assert_eq!(origin("127.0.0.1:80"), "http://127.0.0.1");
+        assert_eq!(origin("[::1]:80"), "http://[::1]");
+        assert_eq!(origin("127.0.0.1:8080"), "http://127.0.0.1:8080");
+    }
 
     #[test]
     fn insights_close_disconnected_local_players_after_a_bundled_restart() -> anyhow::Result<()> {
@@ -817,21 +927,17 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn failed_slot_does_not_abort_a_replacement_starting_in_another_slot() {
-        let group = GroupId::generate();
-        let host = atoll_types::NodeId::generate();
-        let template = atoll_types::TemplateId::generate();
-        let lobby = |phase, generation, port| Instance {
+    fn lobby(group: GroupId, phase: Phase, generation: u64, port: u16) -> Instance {
+        Instance {
             assignment: Assignment {
                 id: InstanceId::generate(),
                 group_id: group,
-                node_id: host,
+                node_id: atoll_types::NodeId::generate(),
                 generation,
                 restarts: 0,
                 port,
                 intent: Intent::Run,
-                template_id: template,
+                template_id: atoll_types::TemplateId::generate(),
                 revision: 1,
             },
             group_kind: Some(atoll_control::GroupKind::Lobby),
@@ -845,10 +951,46 @@ mod tests {
             runtime: None,
             runtime_at: None,
             transitions: vec![],
-        };
+        }
+    }
+
+    #[test]
+    fn shutdown_reports_only_unclean_exits_seen_during_this_drain() {
+        let mut pending = HashMap::new();
+        for (phase, reason, failed) in [
+            (Phase::Stopped, "graceful_stop", false),
+            (Phase::Stopped, "forced_stop", true),
+            (Phase::Failed, "save_failed", true),
+        ] {
+            let mut server = lobby(GroupId::generate(), Phase::Saving, 2, 25566);
+            assert!(!unclean_exit(&mut pending, &server));
+            server.phase = phase;
+            server.transitions.push(atoll_control::Transition {
+                generation: 2,
+                node_id: server.assignment.node_id,
+                phase,
+                reason: reason.into(),
+                at: Timestamp::now(),
+                outcome: None,
+            });
+            assert_eq!(unclean_exit(&mut pending, &server), failed);
+            assert!(!unclean_exit(&mut pending, &server));
+
+            // The next poll might already show a replacement.
+            server.assignment.generation = 3;
+            server.phase = Phase::Assigned;
+            pending.insert(server.assignment.id, 2);
+            assert_eq!(unclean_exit(&mut pending, &server), failed);
+            assert_eq!(pending[&server.assignment.id], 3);
+        }
+    }
+
+    #[test]
+    fn failed_slot_does_not_abort_a_replacement_starting_in_another_slot() {
+        let group = GroupId::generate();
         let mut list = [
-            lobby(Phase::Failed, 1, 25566),
-            lobby(Phase::Assigned, 2, 25567),
+            lobby(group, Phase::Failed, 1, 25566),
+            lobby(group, Phase::Assigned, 2, 25567),
         ];
         assert!(failed_lobby(&list).is_none());
         list.swap(0, 1);

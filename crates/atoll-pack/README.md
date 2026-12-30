@@ -73,8 +73,11 @@ Use the previous manifest's `allocations` for the same target. The compiler
 keeps selectors reserved across renames and deletions. The manifest's
 `item_carriers` maps active item IDs to vanilla materials. The private
 registry stores the compiled `item_patches` alongside the source and retained
-selectors. Compiler revision 5 verifies these bindings on load. Rebuild older
-releases with their retained allocations before using the item registry.
+selectors. Compiler revisions 5 and 6 verify these bindings on load. Rebuild
+earlier releases with their retained allocations before using the item registry.
+Revision 6 selects atlas sprites after resolving inherited model textures.
+Upgrade pack hosts before staging revision 6 builds. They can still load
+revision 5 builds after the upgrade.
 
 An item can reference a Java model or a Blockbench project. The compiler
 flattens visible, unrotated groups into one static model at rest. It preserves
@@ -142,9 +145,9 @@ queue for registration, response processing, timer events and returned actions.
 The engine adapter owns packet encoding, prompts, timers and viewer updates.
 
 1. Pin the destination release and target. Obtain a `Delivery` from
-   `pack.delivery` or `HostedRelease::delivery`. The same bytes keep the same
-   UUID, URL and delivery hash in every delivery. Only `PackSession::renew`
-   gives a layer another UUID, for a second push on one connection.
+   `pack.delivery` or `HostedRelease::delivery`. The ZIP digest and layer name
+   determine the first UUID. The URL uses the public base and ZIP digest.
+   Call `PackSession::renew` before registering another offer on the connection.
 2. Before sending any packet, call `register(delivery.release, &delivery.packs,
    phase, now, deadline)`. Both times are monotonic durations from the same
    origin. Process actions in order. On `Hold`, suspend dependent visuals and
@@ -160,9 +163,11 @@ The engine adapter owns packet encoding, prompts, timers and viewer updates.
    with vanilla representations. Check `PackState::usable` for each optional
    layer, apply `Refresh` on late success and `Fallback` after failure.
 5. For a live update, register the new stack on the same session. A confirmed
-   identical prefix keeps its actual client UUIDs. The old suffix is removed
-   top-down before the replacement is pushed in order, including when assets
-   were deleted. A required failure withdraws the stack and leaves the gate
+   identical prefix keeps its actual client UUIDs. Normally the session removes
+   the old suffix top-down before pushing replacements. During play, if every
+   replacement is optional, applied layers stay until a replacement is usable.
+   If all are declined, the old layers stay. Deletions alone take effect at once.
+   A required failure withdraws the stack and leaves the gate
    held. Call `PackSession::renew` before a retry or
    rollback, or disconnect. A transport
    failure while executing actions must also keep the viewer safely suspended.

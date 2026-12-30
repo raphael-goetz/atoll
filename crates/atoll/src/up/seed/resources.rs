@@ -96,10 +96,8 @@ impl Sizing {
     }
 }
 
-pub(super) fn remember_first_start(store: &Store, budget: Resources) {
-    if let Err(error) = Sizing::settled(budget).save(store) {
-        tracing::warn!(%error, "Could not remember the initial local reservations");
-    }
+pub(super) fn remember_first_start(store: &Store, budget: Resources) -> Result<(), ApiError> {
+    Sizing::settled(budget).save(store)
 }
 
 // Setup finishes before the API, agents or controllers can change either
@@ -317,6 +315,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sizing_failure_precedes_network_creation() -> anyhow::Result<()> {
+        const NEWER: Table<(), Sizing> = Table::new("up.local_resources", 2);
+        let data = tempfile::tempdir()?;
+        let store = Store::open(data.path())?;
+        store.write(|tx| {
+            tx.put(NEWER, &(), &Sizing::settled(MINIMUM), None)?;
+            Ok(())
+        })?;
+        let auth = Authenticator::new(store.clone());
+        let registry = atoll_auth::registry()?;
+        let result = provision_on(data.path(), &store, &auth, &registry, Some(MINIMUM)).await;
+        assert!(result.is_err());
+        let setup = auth.context(Principal::new("local-setup", ["network.read"]));
+        let networks: Vec<Network> = read(&registry, &setup, "network.list", json!({})).await?;
+        assert!(networks.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn local_resources_resume_before_node_registration() -> anyhow::Result<()> {
         let data = tempfile::tempdir()?;
         let store = Store::open(data.path())?;
@@ -324,7 +341,7 @@ mod tests {
         let registry = atoll_auth::registry()?;
         let setup = auth.context(Principal::new("local-setup", ["network.write"]));
         keys(&data.path().join("node"), true)?;
-        remember_first_start(&store, MINIMUM);
+        remember_first_start(&store, MINIMUM)?;
         apply::<Network>(
             &registry,
             &setup,

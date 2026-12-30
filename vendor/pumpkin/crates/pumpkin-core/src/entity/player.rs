@@ -1693,10 +1693,6 @@ impl Player {
     pub(crate) async fn save_on_disconnect(self: &Arc<Self>, server: &Arc<Server>) {
         let pending = std::mem::take(&mut *self.pending_kills.write().await);
         if let Err(error) = self.save_for_the_last_time(server, pending).await {
-            server
-                .player_data_storage
-                .failed
-                .store(true, Ordering::Release);
             tracing::error!("Failed to save player on disconnect: {error}");
         }
     }
@@ -1714,6 +1710,11 @@ impl Player {
             warn!("The last save of a player failed and is tried again: {error}");
             tokio::time::sleep(Duration::from_millis(wait)).await;
             result = self.save_with_kills(server, PendingKills::default()).await;
+        }
+        if result.is_err() {
+            server
+                .player_data_storage
+                .failed_disconnect(self.gameprofile.id);
         }
         result
     }
@@ -7841,6 +7842,48 @@ impl Player {
         );
     }
 
+    /// Take player-owned cursor stacks and the personal crafting inputs.
+    pub fn take_screen_items(&self) -> Vec<ItemStack> {
+        let mut items = Vec::new();
+        let mut take = |screen: &dyn ScreenHandler| {
+            let mut cursor = screen
+                .get_behaviour()
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !cursor.is_empty() {
+                items.push(std::mem::replace(&mut *cursor, ItemStack::EMPTY.clone()));
+            }
+        };
+        let current = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let own: SharedScreenHandler = self.player_screen_handler.clone();
+        if !Arc::ptr_eq(&current, &own) {
+            take(
+                &*current
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+        }
+        let screen = self
+            .player_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        take(&*screen);
+        for i in 1..=4 {
+            let stack = screen.get_slot(i).take_stack(u8::MAX);
+            if !stack.is_empty() {
+                items.push(stack);
+            }
+        }
+        // Recompute the result from the now empty grid. It was never owned.
+        screen.get_slot(0).set_stack(ItemStack::EMPTY.clone());
+        items
+    }
+
     pub fn handle_killed(&self, death_msg: &TextComponent) {
         self.release_shoulders();
         self.trigger_advancement(
@@ -7861,6 +7904,9 @@ impl Player {
         let keep_inventory = { self.world().level_info.load().game_rules.keep_inventory };
 
         if !keep_inventory {
+            // A concurrent close may have returned items to the inventory.
+            // Settle the screen before taking the main slots.
+            let screen_items = self.take_screen_items();
             let locks = self
                 .world()
                 .player_policy
@@ -7897,7 +7943,11 @@ impl Player {
                 }
                 (dropped, gear)
             };
-            for stack in main_inv.into_iter().chain(equipment.into_values()) {
+            for stack in main_inv
+                .into_iter()
+                .chain(equipment.into_values())
+                .chain(screen_items)
+            {
                 if stack.is_empty() || prevents_equipment_drop(&stack) {
                     continue;
                 }

@@ -37,7 +37,7 @@ exports `events.on-input` separately. The host binds the original callbacks
 first and loads the typed input function only when the component exports
 it and the manifest grants `events`. An original component needs no rebuild,
 even with that grant. The frozen contract in the SDK's `examples/legacy`
-directory exercises this case. See the [author guide](../guide/make-a-game.md#give-players-something-to-do)
+directory exercises this case. See the [author guide](../guide/game-rules.md#give-players-something-to-do)
 for the Rust calls and a playable example.
 
 ## Builds and capabilities
@@ -71,7 +71,9 @@ in the timeline. An operator can request the live ring of 256 lines with
 
 The WASI context has no preopens, arguments, environment, network or host
 stdio. Its random seed comes from the match seed and its clocks advance
-only with match ticks.
+only with match ticks. The wall clock starts at the Unix epoch and advances
+50 milliseconds per tick. The SDK reads it when a guest starts so a reload
+can start a countdown before the first tick callback.
 
 The `secrets.read` import requires the `secrets` capability and a name in
 both the game manifest and the server template. The host resolves the
@@ -86,7 +88,7 @@ that arena's live build and grants.
 
 The host rejects or masks direct echoes of values read by the guest in
 messages, logs, errors and results. A game can still encode a value in
-other output. Only [grant credentials](../guide/make-a-game.md#give-a-game-a-service-secret)
+other output. Only [grant credentials](../guide/game-rules.md#give-a-game-a-service-secret)
 to trusted components.
 
 ## Budgets
@@ -135,6 +137,11 @@ has used up the allowance.
 | `items` | 64 / 128 | Slot lock or item cooldown, at most 41 active cooldown names per player |
 | `props` | 64 / 128 | Show, glide or remove a display in one of 32 slots |
 | `rules` | 8 / 16 | Restriction set, fixed sky or lightning flash, at least 20 ticks between flashes |
+
+`line-clear` checks the same cells in both directions. It starts at the
+lexicographically smaller endpoint (x, y, z) and crosses simultaneous
+block faces in x, y, z order. A block touched only at an edge can obstruct
+the view.
 
 The original interfaces share the callback's 64 effects. At each guest tick
 the host allows 4,096 message deliveries, 256 teleports, 256 block writes,
@@ -369,12 +376,15 @@ queues an engine effect:
 
 - `kits.equip` replaces a player's loadout (`GameMatch::loadout`) and queues
   `Effect::Equip`, which the arena driver applies with
-  `TickContext::equip_in_match`: the player's inventory is cleared, the kit
-  stacks are set (slots 0 to 35 main, 36 to 39 armor, 40 offhand) and the
+  `TickContext::equip_in_match`. It clears the inventory, the cursor and the
+  personal crafting grid. Items stored in external containers stay there.
+  The kit stacks are set (slots 0 to 35 main, 36 to 39 armor, 40 offhand) and the
   inventory is sent to the client. Slots are distinct, with namespaced item
   IDs and stacks of 1 to 99. A player's loadout is released when they leave
   or the match ends.
 - `stats.add-stat` adds to a player's statistic and returns the match total.
+  It accepts changes from round start through the `round-ended` callback.
+  Between rounds it returns `invalid-argument` and leaves both totals unchanged.
   A round changes at most 768 statistics, counted by player and name.
 - `results.commit` and `results.commit-team` share one result per active
   round, with at most 256 placements of current players. The first binds a
@@ -394,9 +404,17 @@ shutdown the server tries to save the results every second until shortly
 before the monitor ends it. `RoundRecord::key` names the round within one process. A shared sink
 adds the process to the key. Guests never reach storage.
 
-The guest side lives in the SDK's standard library (`crates/atoll-game-sdk`):
+The guest side lives in the [SDK's standard library](../../crates/atoll-game-sdk/README.md#standard-library):
 the `Game` trait and `export_game!`, teams, kits, objectives, cooldowns and
 countdowns, and progress.
+
+`Teams::balance` places the largest parties first. If a party cannot fit,
+the SDK tries other assignments for up to 16 incoming players and 16 teams.
+Above either limit it can report overflow even when a different arrangement
+would fit everyone. An unsuccessful search keeps the first pass's assignments.
+
+Keep team totals within the `i32` range at every addition. `Objective::team_total`
+clamps each sum, so large scores can cause a false tie or distort later penalties.
 
 ## Hot reload
 
@@ -421,7 +439,7 @@ If necessary, the same transaction publishes the corresponding template
 revision without rolling the group. This pins the bytes for collection and
 lets the node report results for the new build. A revision number instead
 selects an existing pair of pins on the same template. The world and runtime
-must stay compatible. See [Try a build](../guide/make-a-game.md#try-a-build-without-restarting-the-server).
+must stay compatible. See [Try a build](../guide/game-rules.md#try-a-build-without-restarting-the-server).
 
 The node fetches the two command pins through `node.artifact` into the
 generation's private directory as `game-reload.wasm` and `game-reload.json`.
@@ -511,8 +529,10 @@ renames it into the instance's `data/results`. The node agent submits them with
 32 records and 176 KiB, and deletes each file once control stored it. If
 control refuses a report as invalid, the node submits its records one at a
 time and moves a record that is refused alone to `data/refused` with an error
-in its log. Other errors keep the files for the next tick; the remaining
-instances still report. The arena seals its instance ID and
+in its log. A backup can capture a round from an arena created after the
+store snapshot. If the restored node has no matching assignment, control
+refuses that round as invalid. Other errors keep the files for the next
+tick. The remaining instances still report. The arena seals its instance ID and
 generation into the record key, because match numbers start again in every
 server process. Control stores every record once under its key
 (`control.game_results`), so a resubmission after a lost response or a crash
@@ -521,12 +541,14 @@ checks the generation, slot, assigned component, game name and version.
 For queued matches it records the confirmed roster when sending Start.
 On direct arenas the operator's `game place` and `game start` commands
 authorize the roster. Control cannot independently verify attendance there.
-Pending results need that start history. A match that already ran under a
-version without it gets its record at the first step of the queue after the
-upgrade, but a result that arrives earlier is refused.
+Pending results need that start history. After an upgrade, the queue can
+rebuild a missing start record from a running round. The node retries
+delivery while the matching lease is active. Without that roster, control
+cannot accept the round. Files already in `data/refused` stay there.
 
-`game.results.list` returns the records newest first with group, instance and
-generation, filtered by group or game. `game.results.best` reads each player's
+`game.results.list` scans the network's results and returns up to 256 records,
+newest first, with group, instance and generation. You can filter by group
+or game. `game.results.best` reads each player's
 best round total of one statistic of a game over every stored round that
 finished (never an aborted one), lowest first by default or highest with `order = highest`; the parkour example
 records its run times this way (`best_ticks`). Both need `players.read`,
@@ -535,6 +557,8 @@ grant it counts only in the exact network scope, not installation-wide.
 Delegated tokens, agent tokens among them, cannot read results at all, because
 player grants are removed from every delegated credential. Because the records
 live in control, a best time survives restarts of the arena that played it.
+The [game_results policy](privacy.md#game-results) limits how long results
+and starts are kept. Control removes erased contributions from delayed reports.
 
 The lobby parkour runs as a game on an arena match, not on the lobby: the
 game host and its driver require an arena configuration, which owns matches,
@@ -569,7 +593,9 @@ refused a command.
 for a game made from a template. See
 [Make a game](../guide/make-a-game.md) and [Trials](#trials).
 
-To run a game from a queue by hand:
+The following steps describe the queue and template contracts. They assume
+the server files are already available. Remote node enrollment is experimental.
+No operation publishes a remote server's executable and configuration.
 
 1. Put the component, its `GameManifest` JSON and the arena's server
    configuration (TOML) into the control blob store. Only the `game.*`
@@ -657,8 +683,10 @@ stand still during a callback.
 
 A report belongs to one candidate: the digests of the entries, component, map,
 guest manifest and scenario, the launch contract of the runtime, the version of
-Atoll, the suite version and the seed. The version contains the revision of a
-release build, and the digest of the executable for a build from source.
+Atoll, the suite version and the seed. The version includes the executable
+digest and, when available, the source revision. If you need a passing
+report from an older packaged build that recorded only the revision,
+run `game.test` again with the current executable.
 `game.publish`, `kraken.release.publish` and `kraken.rollout.schedule` compute
 the candidate of every scaffolded game in the release again. A game passes if
 the release now active in the target environment has it with the same entries,
@@ -688,7 +716,3 @@ the assigning group's kind, regardless of the game's name.
   settings of its manifest. Locale references are not used, and a game that was
   not scaffolded keeps the settings of its staged manifest.
 - Live state migration between builds (GM-009).
-- Results have no retention period, and a round still on a node while a player
-  is erased arrives later with the player in it. See
-  [player privacy](privacy.md#game-results), which also covers winners known
-  only by name.

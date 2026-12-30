@@ -85,7 +85,7 @@ fn tls_config(args: &ArgMatches, listen: SocketAddr) -> Result<Option<RustlsConf
     Ok(Some(RustlsConfig::from_config(config.into())))
 }
 
-fn origin(raw: &str, tls: bool) -> Result<String, ApiError> {
+pub(super) fn origin(raw: &str, tls: bool) -> Result<String, ApiError> {
     let url = Url::parse(raw).map_err(|_| invalid("Invalid browser origin"))?;
     if !(url.scheme() == "https" || (!tls && url.scheme() == "http"))
         || !url.username().is_empty()

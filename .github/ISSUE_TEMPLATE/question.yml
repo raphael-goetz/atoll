@@ -1,0 +1,20 @@
+name: Question
+description: Ask how to run, use or contribute to Atoll.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The guide in `docs/README.md` covers common tasks.
+        Questions are public. Leave out personal data and secrets.
+        For security issues use **Security → Report a vulnerability** on GitHub.
+  - type: textarea
+    id: question
+    attributes:
+      label: What would you like to do?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Where did you get stuck?
+      description: A link to the guide step or a short example helps.

@@ -1,31 +1,40 @@
 # Cost report
 
-This page keeps three things apart: what was measured, what has to be rented and
-what a model says. It answers [CL-050](../requirements/cloud.md#cl-050-single-host-fixture)
-and [CL-051](../requirements/cloud.md#cl-051-planning-fixture) as far as the
-measurements go.
+## Two minutes with 200 bots on a desktop
 
-## One small network for 200 players
+**An earlier Atoll build used 1.06 CPU threads and 1,666 MiB of combined
+resident memory with 200 bots.** This [two-minute step](benchmarks.md#the-network)
+ran once on 26 December 2026 on four desktop threads with about 24 GB
+available. The lobby, two arenas and survival shared the host with the bot
+driver on separate CPUs. Shared pages can count more than once. Studio used
+a placeholder bundle.
 
-**Atoll's network of a lobby, two arenas and survival fitted into 8 GB. The same network on
-Paper needs a larger server if every Paper server gets the memory that PaperMC suggests.** On the
-cheapest offers below that could be ordered, that is €12.29 against €33.78 a month. The first shape is
-measured, the second is a model, and its price follows from the assumed memory.
+**Both hosting sizes and the price difference are projections.** Applying the
+assumptions below to the offers available that day gives monthly estimates
+of €12.29 for Atoll on 8 GB and €33.78 for Paper with Velocity on 24 GB. Neither setup
+was tested on a VPS. The minimum memory for Paper and Velocity was never
+measured. Both networks might fit on the same host size at the same price.
+The [rented-host test](../requirements/cloud.md#cl-050-single-host-fixture)
+and the [full comparison](../requirements/cloud.md#cl-051-planning-fixture)
+remain open.
 
-| | Atoll, measured | Paper and Velocity, modelled |
+| | Atoll desktop measurement and hosting estimate | Paper and Velocity projection |
 |---|---|---|
 | Processes | One `atoll up` with proxy and control plane, four servers with monitors, one node | Velocity and four Paper servers |
-| CPU threads at 200 players | 1.06 ([network table](benchmarks.md#the-network), row with 200 bots) | About 2.6: 1.06 × 2.4 |
+| CPU threads at 200 bots | 1.06 ([network table](benchmarks.md#the-network), row with 200 bots) | About 2.6: 1.06 × 2.4 |
 | Memory, 2 GB heap per Paper server | 1,666 MiB in use, same row | 11.0 GiB, from the memory measured per process |
 | Memory, 4 GB heap per Paper server | | 19.5 GiB |
-| Smallest size in the table below | 4 vCPU, 8 GB | 16 GB with 2 GB heaps, 24 GB with 4 GB heaps |
+| Projected host sizes from the price table | 4 vCPU, 8 GB | 16 GB with 2 GB heaps, 24 GB with 4 GB heaps |
 
-Assumptions of the Paper column:
+### How the Paper estimates were calculated
 
 - **Factor 2.4.** Velocity with two Paper servers used 21.34 CPU ms per player-second and Atoll's
-  same setup 8.88, with 100 bots in [one round](performance.md#atoll-against-paper-and-velocity). The bots
-  did other things there than in the network, so the 2.6 threads are rough. A longer
-  Java warm-up can lower them.
+  two-server setup used 8.88 with 100 bots in [one historical round](performance.md#atoll-against-paper-and-velocity).
+  Atoll ran on normal difficulty, Paper on peaceful. Only Atoll's bots died
+  and respawned. They moved more often, and the driver could not decode
+  25.8 to 30.2 % of packets from Paper and Velocity. That workload differed
+  from the four-server test. The 2.6 threads are a rough extrapolation.
+  A longer Java warm-up may change the result.
 - **Heap.** 2 GB is what the comparison used. 4 GB is the start command in PaperMC's
   [getting started][paper-start]. Its page on [startup flags][paper-flags] recommends
   at least 6 to 10 GB "no matter how few players"; four such servers fit no size in the table.
@@ -37,7 +46,7 @@ Assumptions of the Paper column:
 [paper-flags]: https://docs.papermc.io/paper/aikars-flags/
 [velocity-start]: https://docs.papermc.io/velocity/getting-started/
 
-Price per 1,000 connected player-hours, for a month of 730 hours with 200, 100 or 50
+Projected cost per 1,000 connected player-hours over 730 hours with 200, 100 or 50
 players online on average:
 
 | Server | € per month | Full | Half | Quarter |
@@ -49,21 +58,21 @@ players online on average:
 | **Paper**, 2 GB heaps: Hetzner CPX42, 16 GB | 84.95 | €0.58 | €1.16 | €2.33 |
 | **Paper**, 2 or 4 GB heaps: OVHcloud VPS-4, 24 GB | 33.78 | €0.23 | €0.46 | €0.93 |
 
-**What the comparison carries, and what it does not.**
+**Limits of these projections**
 
-- It carries a statement about CPU: in one round, under the same load, Atoll used less.
-- It does not show that Paper needs the larger server. The least heap was not measured.
-  With 1 GB per server and the same memory beside it, the sum would be about 7.0 GiB. If Paper runs well with that, both
-  networks may fit on the same server at the same price.
-- It does not show how many players a rented server carries. The measured CPU is a
-  desktop processor. The longest runs had 100 bots for [30 minutes](benchmarks.md#thirty-minutes): one lost two of them,
-  the one after the repairs none. No target broke in the steps of two minutes up to 400 bots. The next one ended at a connection limit of the proxy, so the limit of the machine is not known.
-  Whoever rents such a server should try it with their own players and maps before signing a long contract.
-- The bots saw 4 chunks far in the comparison. Real players see more, move more and stay longer.
-- Paper runs Bukkit plugins and is closer to vanilla, which Atoll does not offer. Atoll's shape
-  contains a control plane, a match queue and Studio, which the Paper shape lacks.
+- With a 1 GB heap per Paper server and the same memory outside each heap,
+  the total would be about 7.0 GiB. That configuration was never tested.
+- Sustainable concurrency on a VPS is unknown. The longest desktop trials ran
+  for [30 minutes](benchmarks.md#thirty-minutes) with 100 bots. The first lost
+  two connections and the second lost none. The two-minute steps met the
+  measured targets up to 400 bots. The proxy connection limit stopped the next
+  step before the machine's limit was known.
+- The comparison used a view distance of 4 chunks. Players may see more, move more or stay longer.
+- Paper supports Bukkit plugins. Atoll cannot run them. The Atoll test included
+  a control plane, a match queue and a placeholder for Studio. The Paper setup
+  lacked those services.
 - The unmodified engine, which CL-051 also asks for, was not measured.
-- With 200 bots online all month, the measured traffic would be about 12 TB, within the
+- Extrapolating the short runs to a month gives about 12 TB for 200 bots, within the
   limits in the table below. With 400 it would be about 42 TB, more than the 20 TB that Hetzner includes.
 
 ## What has to be rented
@@ -73,9 +82,9 @@ it runs on. The target in [the vision](../vision.md) is one server with at most
 4 virtual CPUs and 8 GiB for €20 a month or less, with everything the
 network needs.
 
-List prices in euros per month, read on 26 December 2026. The bold column is what
-a private customer in Germany pays without a long contract: 19 % VAT and a daily
-backup included.
+List prices in euros per month, read on 26 December 2026. The bold column estimates
+what a private customer in Germany would have paid without a long contract,
+including 19 % VAT and a daily backup.
 
 | Size | Product | Without VAT | With VAT | Daily backup, with VAT | **Total** | Traffic | Source |
 |---|---|---:|---:|---:|---:|---|---|
@@ -118,39 +127,27 @@ it either way.
 [hz-cpx]: https://www.hetzner.com/cloud/regular-performance
 [hz-backup]: https://docs.hetzner.com/cloud/servers/backups-snapshots/faq/
 
-## What a model says: 35 game processes
+## Planning example
 
-**This is a model, not a measurement.** It takes the inputs of
-[CL-051](../requirements/cloud.md#cl-051-planning-fixture): reservations of a
-previous network on one side, assumed budgets for Atoll on the other. Neither
-invoices nor measured use of that network were found.
+Imagine one lobby, four game servers, one survival server and 200 players at
+peak. [CL-051](../requirements/cloud.md#cl-051-planning-fixture) invents two
+budgets for this network. Neither budget comes from a benchmark. Both include
+two CPU units and 4 GiB for shared services and the operating system.
 
-`hosts = max(3, ceil(CPU units / 24), ceil(GiB / 150))`, and
-`monthly cost = hosts × €371.13 + €6.66`. Both prices are assumptions of the
-fixture, not list prices of a provider.
+Allow 8 CPU units and 16 GiB per host. Divide each total by the corresponding
+capacity, round up and use the larger host count. Assume €30 per host per
+month plus €5 for backups across the network.
 
 | Case | CPU units | GiB | Hosts for CPU | Hosts for memory | Hosts | € per month |
 |---|---:|---:|---:|---:|---:|---:|
-| Previous network, as reserved | 159.75 | 698.75 | 7 | 5 | 7 | 2,604.57 |
-| Atoll, budget of 1 unit and 3 GiB per game process | 48 | 133 | 2 | 1 | 3 | 1,120.05 |
-| Atoll, twice that budget | 83 | 238 | 4 | 2 | 4 | 1,491.18 |
-| Atoll, with separate data services (60 units, 216 GiB) | 108 | 349 | 5 | 3 | 5 | 1,862.31 |
-| Atoll, budget of 1 unit and **measured memory** per game process | 48 | 39.4 | 2 | 1 | 3 | 1,120.05 |
+| Six servers at 2 units and 4 GiB each | 14 | 28 | 2 | 2 | 2 | 65 |
+| Six servers at 1 unit and 2 GiB each | 8 | 16 | 1 | 1 | 1 | 35 |
+| Smaller budget, two game servers stopped | 6 | 12 | 1 | 1 | 1 | 35 |
+| Smaller budget, all six running, survival needs 2 GiB more | 8 | 18 | 1 | 2 | 2 | 65 |
 
-The first four rows confirm the numbers of the fixture. The last row replaces the
-assumed 3 GiB per game process by 333 MiB. That is the most that any single server used
-with 100 bots in the [distro runs](benchmarks.md#server-distros): the arena, in its
-worst round. 35 of them need 11.4 GiB instead of 105. The CPU budget, the entry hosts
-(12 GiB) and the shared services (16 GiB) stay assumptions, so this row is a model too.
-Real maps, own games and longer runs will probably need more than 333 MiB.
-
-**The measured memory does not lower the bill.** It frees 94 GiB, but the model never
-rents fewer than three hosts.
-
-Two more things limit what the model shows:
-
-- **CPU decides, not memory.** The previous network needs seven hosts for its CPU
-  reservations and five for its memory. Atoll's budget of one unit per process
-  is an assumption, and it carries most of the 57 % difference.
-- **Three hosts are the floor.** By CPU and memory alone, Atoll's first case would
-  fit on two.
+The smaller budget saves €30 only if the team can give up a host. Stopping two
+games frees capacity but leaves the bill unchanged. At peak, even 2 GiB more
+for survival would erase the saving. The single host has no spare capacity in
+this example. Check headroom and test the actual maps and player load before
+choosing hardware. Multiple hosts here are a pricing exercise. Atoll can
+currently run games on [one machine](overview.md#from-one-machine-to-many).

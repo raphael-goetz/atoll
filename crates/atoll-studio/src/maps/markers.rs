@@ -556,6 +556,7 @@ pub(super) fn Inspector(
     dimension: String,
     picked: Option<[i32; 3]>,
     writable: bool,
+    mut pending: Signal<bool>,
     selection: Selection,
     on_open_revision: EventHandler<String>,
     on_preview: Option<EventHandler<Value>>,
@@ -575,12 +576,13 @@ pub(super) fn Inspector(
     };
     let mut layers = use_signal(|| source.layers.clone());
     let mut editing = use_signal(|| None::<Draft>);
-    let mut pending = use_signal(|| false);
+    let mut modified = use_signal(|| false);
     let mut review = use_signal(|| None::<Rc<Review>>);
     let mut newer = use_signal(|| None::<String>);
     let mut failure = use_signal(|| None::<ApiError>);
     let mut announcement = use_signal(String::new);
     let dirty = *layers.read() != source.layers;
+    crate::kraken::use_edits(dirty || (editing.read().is_some() && modified()), false);
     let locked = pending() || review.read().is_some();
     let connected = session.connected();
     let preview = use_callback(move |message: &'static str| {
@@ -701,6 +703,7 @@ pub(super) fn Inspector(
             if let Some(initial) = editing().filter(|_| writable) {
                 Editor {
                     initial, source: source.clone(), dimension:dimension.clone(), picked, layers,
+                    on_modified: move |value| modified.set(value),
                     on_stage: move |_| preview.call("Edit staged."),
                     on_cancel: move |_| editing.set(None),
                 }

@@ -14,16 +14,27 @@ A newer run on the same ref cancels the previous one.
 
 An engine change touches the root `Cargo.toml` or `Cargo.lock`, anything under
 `vendor/`, the workflow `ci.yml` itself, or any crate except `atoll-mapview`,
-`atoll-studio` and `atoll-ui`. No package of the Engine job builds these three.
+`atoll-site`, `atoll-studio`, `atoll-tide`, `atoll-ui` and `atoll-voyage`.
+No package of the Engine job builds these six.
 Markdown is excluded here too. A test in `xtask` fails when a crate is left out
 that the job builds.
 
-The merge checks on the developer laptop compile three slow test programs
-without running them: `-p atoll --test up`, `-p atoll-testkit --test all` and
-the network tests of `atoll-build`. They run only in the Engine job. The test
-that compares the pages of Studio with those the host serves
-(`-p atoll --test studio`)
-is in this job too, so a change to Studio alone needs a local run of it.
+The Engine job runs the network tests of `atoll-build`, `atoll-testkit`
+and `atoll`. It also compares Studio's pages with those the host serves.
+For a Studio-only change, run `cargo test -p atoll --test studio` locally
+because the path filter skips Engine.
+
+## Pull requests from forks
+
+Only CI and Docs run on `pull_request`. Both use GitHub-hosted runners,
+read-only access to repository contents and no repository secrets.
+Checkouts disable credential persistence. Only `main` saves the shared caches.
+Treat a book built from a pull request as unreviewed content. Neither workflow
+publishes artifacts to a site or release.
+
+Keep actions pinned to full commit hashes. Review workflow changes before
+approving a run from a fork. The [workflow tests](../../xtask/src/packaging.rs)
+check the pins and the permissions used by pull requests.
 
 ## Rust version
 
@@ -34,10 +45,9 @@ every `dtolnay/rust-toolchain` step. The variable takes precedence over
 `rust-toolchain.toml`, so rustup does not read that file in CI and each step
 also lists the components and targets. Keep those lists in line with the file.
 
-The version is fixed because the merge checks on a developer machine and CI
-must agree, and a new stable release brings new lints. Raise it in one change:
-the version in all three workflow files, plus the fixes for what the newer
-Clippy reports. Local work follows `rust-toolchain.toml`, which selects
+New stable releases bring new lints. Update all three workflow files and
+fix the new Clippy findings in one change. Local work follows
+`rust-toolchain.toml`, which selects
 stable, so `rustc --version` can differ from the CI version.
 
 [bench.yml](../../.github/workflows/bench.yml) is started by hand and has no
@@ -74,18 +84,18 @@ cargo deny --locked --all-features --manifest-path crates/atoll-client/Cargo.tom
 cargo deny --locked --all-features --manifest-path crates/atoll-game-sdk/Cargo.toml --config deny-permissive.toml check licenses
 
 cargo clippy --locked --workspace \
-  --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server \
+  --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server --exclude atoll-build \
   --exclude atoll-testkit --exclude atoll-proxy --exclude atoll \
   --all-targets -- -D warnings
-cargo test --locked --workspace \
-  --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server \
+cargo test --locked --no-fail-fast --workspace \
+  --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server --exclude atoll-build \
   --exclude atoll-testkit --exclude atoll-proxy --exclude atoll
 cargo build --locked --target wasm32-unknown-unknown \
   -p atoll-types -p atoll-client -p atoll-content -p atoll-model \
-  -p atoll-mapview -p atoll-ui -p atoll-studio
+  -p atoll-mapview -p atoll-ui -p atoll-studio -p atoll-tide -p atoll-voyage
 cargo check --locked --target wasm32-wasip2 -p atoll-game-sdk
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace \
-  --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server \
+  --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server --exclude atoll-build \
   --exclude atoll-testkit --exclude atoll-proxy --exclude atoll --no-deps
 ```
 
@@ -93,14 +103,14 @@ RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace \
 
 ```sh
 cargo clippy --locked \
-  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy -p atoll \
+  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll \
   --all-targets -- -D warnings
 cargo build --locked \
-  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy -p atoll
-cargo test --locked \
-  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy -p atoll
+  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll
+cargo test --locked --no-fail-fast \
+  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll
 RUSTDOCFLAGS="-D warnings" cargo doc --locked \
-  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-testkit -p atoll-proxy -p atoll \
+  -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll \
   --no-deps
 ```
 
@@ -146,40 +156,82 @@ can count shared pages twice.
 
 ## Build a release archive
 
-From the repository root, run
+For [your own installation](../guide/installation.md#build-an-archive-from-source),
+`cargo xtask dist` accepts local changes and lists open reviews. It builds
+only the platform archive and its checksum. Keep it private, as it includes
+Minecraft data outside Atoll's license. `SOURCE.md` records local changes.
+Use `cargo xtask dist --dry-run` to check the inputs without building archives.
+
+The [game data review](../launch-checklist.md#before-publishing-binaries)
+currently blocks publication. Once it is complete, run this from the repository root.
 
 ```sh
-cargo xtask dist
+cargo xtask dist --release
 ```
 
-It builds the Studio bundle, then the release binaries for the host with
+Build releases only from the reviewed public revision. Open rights reviews
+block publication. The task requires a clean Git checkout, checks it again
+after building and archives the recorded
+commit. For an extracted source archive, use the
+[binary build instructions](../guide/installation.md#build-the-programs-from-a-source-archive-without-git).
+The task builds Studio and the game templates, then the release binaries for the host with
 the revision and commit date compiled in, and writes to `target/dist`:
 
 - `atoll-<version>-<target>.tar.gz` and its `.sha256` file,
 - `atoll-<version>-source.tar.gz`, the committed tree as corresponding
   source, and its `.sha256` file.
 
-Before archiving, it runs each staged binary with `--version` and checks
-every member against [the asset inventory](../../packaging/assets.toml).
-Unlisted or unapproved material stops the build. The license bundle comes
-from `cargo tree` for each binary, with the license and notice files each
-crate ships. Crates without a license file get the canonical text for their
-declared license. `--target TRIPLE` cross-builds without the smoke test.
+Before building, `dist --release` checks the committed source tree against
+[the asset inventory](../../packaging/assets.toml). To run just that check,
+use `cargo xtask source-inventory`. It reads both files and rules from
+`HEAD`, ignoring local edits. Supply a full commit ID after the command to
+review that revision instead. Each file needs an approved rule. A successful
+check confirms file coverage and pins. It lists open rights reviews without
+failing the source check. Those reviews still block `dist --release`.
+
+The inventory matches [site artwork](site.md#for-developers), the Tide
+palette and the banner by path. Inspect changed pictures for third-party
+material and private details. A passing path check cannot do this for you.
+
+For vendor data, compatibility tables, fonts, the slide deck, the sound
+fixture and SDK examples, the Git object ID must also match. Review any
+change and its redistribution terms before recording the new ID from
+`git ls-tree HEAD -- <path>`. A directory ID covers all its contents.
+
+The Studio bundle, game components and final archive members have separate
+rules. Before archiving, the task runs each staged binary with `--version`.
+The license bundle merges `cargo tree` for both native binaries, Studio on
+`wasm32-unknown-unknown` and the SDK examples on `wasm32-wasip2`. The examples
+share a dependency list that includes development dependencies. The license
+index and `manifest.json` name the consumers of each crate. Packaging needs
+every term in at least one license alternative, including any exception.
+It keeps the supplied notices and adds canonical texts where available.
+For composite licenses, review changes to the additional texts and their
+attributions before updating the SHA-256 values in
+[`xtask/src/dist.rs`](../../xtask/src/dist.rs). Wasmtime supplies the shared
+Apache license with the LLVM exception for crates that omit it.
+`--target TRIPLE` cross-builds without the smoke test.
 `--out DIR` changes the output directory.
 
 The Linux archives are built on Ubuntu 22.04. `--max-glibc 2.35` fails the
 release when a binary needs a newer glibc, and `manifest.json` records the
 measured minimum. The macOS archives use the Rust toolchain's default minimum
-macOS version and are not notarized.
+macOS version and are not notarized. A matching checksum alone does not
+authenticate the publisher. Keep macOS protections enabled and build locally
+from trusted source if a download is blocked.
 
 A source build downloads crates. Unless `PUMPKIN_MINECRAFT_SERVER_JAR` points
 to a local copy, it also downloads the vanilla server data that Pumpkin's build
 reads. See the
 [server build inputs](../../crates/atoll-server/README.md#build-inputs-and-offline-test).
 
-The binaries are GPL-3.0-only because they link Pumpkin. `SOURCE.md` in each
-archive names the source revision and how to rebuild it. The
-[licensing decision](../adr/0012-licensing.md) records what is still open.
+The [licensing decision](../adr/0012-licensing.md) applies to every version,
+including pre-releases. The binaries are GPL-3.0-only. Each archive copies
+[LICENSE](../../LICENSE) to `COPYING`. The source for `atoll-types`,
+`atoll-client` and `atoll-game-sdk` includes both license choices, MIT and
+Apache-2.0. Follow `SOURCE.md` to rebuild from the matching source archive
+without Git. Review the separate notices for game data, fonts and dependencies
+before publishing.
 
 | Archive member | Purpose |
 |---|---|
@@ -193,15 +245,15 @@ archive names the source revision and how to rebuild it. The
 
 ## Release and docs workflows
 
-- [Release](../../.github/workflows/release.yml) publishes only for a
-  pushed version tag such as `v0.1.0`. It checks that the tag matches the
-  workspace version, runs `cargo xtask dist` natively on Linux x86_64 and
+- [Release](../../.github/workflows/release.yml) creates a draft only for a
+  version tag such as `v0.1.0`. It checks that the tag matches the
+  workspace version, runs `cargo xtask dist --release` natively on Linux x86_64 and
   aarch64 (Ubuntu 22.04, glibc 2.35 at most) and macOS aarch64 and x86_64,
   verifies each archive and attaches the archives, the source archive and
-  `SHA256SUMS` to a draft release. Only the publish job can write to the
-  repository.
-- Every run verifies what it builds: the archive and source checksums, the
-  member list and `--version` of both binaries. On Linux it also installs the
+  `SHA256SUMS` to a draft release. Planning needs no token permissions.
+  Builds have read access. Only the draft release job can write to the repository.
+- Every run checks the archive and source checksums, license files, clean
+  source revision, member list and `--version` of both binaries. On Linux it also installs the
   archive on the runner as in the
   [installation guide](../guide/installation.md#install-as-a-systemd-service),
   runs `systemd-analyze verify` on the four units (any message about them
@@ -211,8 +263,7 @@ archive names the source revision and how to rebuild it. The
 - A manual run is a dry run. Start it under Actions, Release, "Run workflow",
   or with `gh workflow run release.yml --ref main` (add
   `-f aarch64-unknown-linux-gnu=true` and so on for more targets). Only
-  x86_64 Linux is selected by default, because macOS and Arm runners are
-  billed on private repositories. The archives stay as workflow artifacts and
+  x86_64 Linux is selected by default to limit runner use. The archives stay as workflow artifacts and
   nothing is published. Turning `dry-run` off is accepted only on a version
   tag with all four targets selected.
 - [Docs](../../.github/workflows/docs.yml) runs `cargo xtask docs` on changes

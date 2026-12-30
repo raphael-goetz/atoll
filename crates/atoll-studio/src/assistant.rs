@@ -589,7 +589,11 @@ fn can_verify(catalog: &[atoll_types::OperationDescriptor]) -> bool {
 
 /// The Tern drawer opened from the header button.
 #[component]
-pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<()>) -> Element {
+pub(crate) fn AssistantDrawer(
+    client: Signal<Client>,
+    open: bool,
+    on_dismiss: EventHandler<()>,
+) -> Element {
     let route = use_route::<crate::Route>();
     let feedback = try_consume_context::<crate::actions::Feedback>();
     let return_to = route.clone();
@@ -631,6 +635,16 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
             .await
             .map(|response| response.output)
     });
+    let mut was_open = use_signal(|| open);
+    use_effect(use_reactive((&open,), move |(visible,)| {
+        if visible && !*was_open.peek() {
+            status.restart();
+        }
+        was_open.set(visible);
+    }));
+    if !open {
+        return rsx! {};
+    }
     let denied = status
         .read()
         .as_ref()

@@ -26,6 +26,32 @@ fn command() -> Command {
     command
 }
 
+#[cfg(unix)]
+#[test]
+fn cargo_success_without_a_game_artifact_is_not_a_build() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("hill");
+    let new = command()
+        .args(["game", "new"])
+        .arg(&dir)
+        .args(["--template", "ring"])
+        .output()
+        .unwrap();
+    assert!(new.status.success(), "{new:?}");
+    let old = dir.join("target/wasm32-wasip2/release/game.wasm");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, b"old").unwrap();
+    let out = command()
+        .env("CARGO", "true")
+        .args(["--json", "game", "build"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(7));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("game.wasm"));
+    assert_eq!(std::fs::read(old).unwrap(), b"old");
+}
+
 #[test]
 fn default_output_is_for_people() {
     let result = command().args(["ops", "list"]).output().unwrap();

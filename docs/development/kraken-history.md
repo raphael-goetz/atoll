@@ -79,6 +79,10 @@ identity and its reserved key tombstoned.
 
 The corresponding Rust calls are `Kraken::rollback` and
 `Kraken::restore_entries`, followed by submission, review and publication.
+Submit a full `Kraken::rollback` or `Kraken::promote` draft before using
+`draft.diff`, `draft.entry` or `draft.preview`. Before submission the diff
+can be empty and a lookup can show an authored entry outside the transfer.
+The management operations submit these drafts when they create them.
 
 ## Gate a candidate
 
@@ -172,8 +176,9 @@ an explicit account or attribution are recorded as system maintenance.
    `pinned` for long-lived exceptions.
 2. Call `kraken.retention.plan` with `{"policy":<policy>}`. Review the exact
    manifests, revisions, candidates, closed overlays and blob addresses.
-   Heads, tombstones, open draft bases and pins, retained builds, rollout
-   baselines, active consumers and outstanding deliveries are protected.
+   Collection protects heads, tombstones, open draft bases and pins, the
+   parent used for each open review, retained builds, rollout baselines,
+   active consumers and outstanding deliveries.
 3. Plan `kraken.retention.apply` with the same policy and the returned
    `digest`. Confirm the destructive plan as staff with `ops.production`.
    Apply recomputes reachability under the writer. If the removal set changed,
@@ -184,6 +189,9 @@ Only the store owner can run physical blob GC after combining the roots of
 all networks, other domains, outstanding readers and in-flight writes.
 Consumer assignments remain pins until superseded. Both planning and
 application scan network history, so schedule large collections off peak.
+If an earlier cleanup removed the parent of a rebased submission, submit
+the draft again for a new comparison. The original comparison requires a
+backup that still contains the parent.
 
 The [privacy sweep](../architecture/privacy.md#kraken-attribution-and-content-retention)
 owns staff attribution, delegated references and private discussion. It

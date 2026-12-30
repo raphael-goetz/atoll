@@ -233,7 +233,16 @@ impl Roots {
             if let ReleaseKind::Promotion(source) | ReleaseKind::Rollback(source) = item.kind {
                 self.releases.insert(source);
             }
-            self.candidates.extend(item.candidate);
+            if let Some(digest) = item.candidate {
+                self.candidates.insert(digest);
+                // Submission can rebase without changing the saved draft base.
+                // Older collections may already have removed this comparison.
+                if let Some(parent) = publish::candidate(tx, n, digest)?.manifest.parent
+                    && tx.get(COLLECTED, &(n, parent))?.is_none()
+                {
+                    self.releases.insert(parent);
+                }
+            }
             self.revisions
                 .extend(item.changes.values().flatten().copied());
             // Stale edit diagnostics compare against historical draft bases.

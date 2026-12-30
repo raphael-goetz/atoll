@@ -98,7 +98,9 @@ impl Client {
                             self.pending_notice = Some(reason);
                             continue;
                         }
-                        if input.is_some() {
+                        let message =
+                            matches!(kind, ClientPacket::Chat | ClientPacket::ChatCommand(_));
+                        if input.is_some() || (message && old.is_none()) {
                             self.pending_notice =
                                 Some("Message not delivered. Send it again.".into());
                             continue;
@@ -107,6 +109,12 @@ impl Client {
                             && server.send(frame).await.is_err()
                         {
                             old = None;
+                            if message {
+                                self.pending_notice = Some(
+                                    "Message delivery is uncertain. Check before sending it again."
+                                        .into(),
+                                );
+                            }
                         }
                     }
                     _ => {}

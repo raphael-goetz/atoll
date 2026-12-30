@@ -13,7 +13,7 @@ use atoll_routing::{
     seats::{Claim, Ledger, Member, PartyRevision, RequestId, ReservationId, Status},
 };
 use atoll_store::{BlobId, Storage, Store, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, GroupId, NetworkId, PlayerId, Timestamp};
+use atoll_types::{ApiError, GroupId, InstanceId, NetworkId, PlayerId, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use super::{Book, Ticket, after};
@@ -57,6 +57,14 @@ pub(super) struct Lease {
 }
 
 impl Lease {
+    fn plays_round(&self, instance: InstanceId, generation: u64, slot: u32) -> bool {
+        self.view.instance == instance
+            && self.view.generation == generation
+            && self.view.slot == Some(slot)
+            && self.game_sequence.is_some()
+            && matches!(self.view.phase, MatchPhase::Starting | MatchPhase::Running)
+    }
+
     // Both a positive Start acknowledgement and the round's final result
     // prove the handoff succeeded. Only consume this roster's own tickets.
     fn consume_tickets(&self, entries: &mut BTreeMap<PlayerId, Ticket>) {
@@ -115,16 +123,29 @@ impl Book {
         })
     }
 
+    // Only a live lease can supply a missing roster after an upgrade.
+    pub(crate) fn awaiting_start_record(
+        &self,
+        instance: InstanceId,
+        generation: u64,
+        slot: u32,
+        now: Timestamp,
+    ) -> bool {
+        self.leases.values().any(|lease| {
+            !lease.finished
+                && lease.view.deadline > now
+                && lease.plays_round(instance, generation, slot)
+        })
+    }
+
     // A queued game plays one round. The result can arrive before the first
     // heartbeat acknowledging Start, or after the slot was already retired.
     pub(crate) fn finish_game(&mut self, row: &crate::StoredResult) -> bool {
-        let Some(lease) = self.leases.values_mut().find(|lease| {
-            lease.view.instance == row.instance_id
-                && lease.view.generation == row.generation
-                && lease.view.slot == Some(row.record.match_id)
-                && lease.game_sequence.is_some()
-                && matches!(lease.view.phase, MatchPhase::Starting | MatchPhase::Running)
-        }) else {
+        let Some(lease) = self
+            .leases
+            .values_mut()
+            .find(|lease| lease.plays_round(row.instance_id, row.generation, row.record.match_id))
+        else {
             return false;
         };
         if lease.view.phase == MatchPhase::Starting {

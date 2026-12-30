@@ -294,6 +294,28 @@ impl Room {
 }
 
 #[tokio::test]
+async fn a_free_slot_without_player_seats_needs_another_arena() {
+    let dir = TempDir::new().unwrap();
+    let room = Room::new(&dir).await;
+    room.prepare().await;
+    assert_eq!(room.seats.inspect().unwrap().held, 2);
+    let next = ["NextA", "NextB"].map(|name| {
+        let player = room.host.login(room.f.network, name);
+        let key = room.seats.enqueue(player, "play.example", &[]).unwrap();
+        (key, true)
+    });
+    room.seats.queue_positions(&next).unwrap();
+    let view = room
+        .host
+        .operator()
+        .read("group.scaling.plan", room.f.group.clone())
+        .await;
+    assert_eq!(view["forecast"]["occupied"], 1);
+    assert_eq!(view["forecast"]["queued"], 1);
+    assert_eq!(view["plan"]["target"], 2);
+}
+
+#[tokio::test]
 async fn waiting_for_a_missing_lobby_does_not_stop_a_ready_arena() {
     let dir = tempfile::tempdir().unwrap();
     let room = Room::new(&dir).await;

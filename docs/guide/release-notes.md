@@ -1,24 +1,41 @@
-# Release notes
+# Check the release notes
 
-What you have to do or will notice when you [update Atoll](upgrades.md), newest
-first. There is no numbered release yet, so every version calls itself 0.0.0.
-`atoll --version` also shows the source revision.
+Check which settings and player accounts need attention when you update.
+These notes cover the pre-alpha builds labelled `0.0.0`.
+
+**You need** access to the computer running Atoll.
+
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
+`cargo run --locked -p atoll -- up`. Keep any options that follow.
+
+1. Run `atoll --version` to see the source revision, if recorded.
+2. Read the sections below that apply to your network.
+3. Follow [Update Atoll](upgrades.md) to check a backup before you switch.
+4. Sign in again and check your games, joining rules and connected services.
+
+**It worked if players can join the right games and the services you use
+work again.** Check [startup problems](troubleshooting.md) before reopening
+if a server stays offline.
 
 ## Version 0.0.0
 
-**You cannot go back to an older version after the first start.** It cannot open
-the data or the backups of this one. The only way back is the backup from before
-the update. See [Store versions](../architecture/store-versions.md).
+> **Careful.** An older version that can't replay player deletions must never
+> open the backup folder or restored data, even from before this update.
+> Keep the installation offline and [check compatibility](../architecture/store-versions.md)
+> if the update fails.
 
 ### For everybody
 
 - **Open changes of your content need a new review.** The message is "This
   submission is from before the upgrade". Change and save the content in Studio,
-  then choose **Request review**. Start a promotion or a restore again.
-- **Your own commands `/support`, `/play`, `/lobby` and `/hub` stop working.**
-  Atoll answers them itself now. If one of your servers has such a command,
-  rename it, or turn off **Players can use /play and /lobby** in the settings of
-  your lobby in Studio.
+  then submit it again. Choose **Request review** if approval is required.
+  Otherwise look for **Review and publish** or **Submit changes**. Start a
+  promotion or a restore again.
+- **Atoll answers `/support`, `/play`, `/lobby` and `/hub`.** Rename any
+  server command called `/support`. To pass the other three commands back
+  to your servers, turn off **Players can use /play and /lobby** in your
+  lobby settings. This switch has no effect on `/support`.
 - **Players read a line with your open games** when they first come to a lobby,
   and `/play` lists them. [Lead players to your games](lobby.md) says how to
   turn the line off.
@@ -33,6 +50,13 @@ the update. See [Store versions](../architecture/store-versions.md).
   `support.respond` get what these grants allow now. Check who has them before
   you tell players about `/support`. See [Answer players who need
   help](support.md).
+
+### If you build an archive
+
+`cargo xtask dist` builds an archive for your own machine, even with local
+changes. Keep it private. It contains Minecraft data outside Atoll's license.
+For publication, [use `cargo xtask dist --release`](../development/ci.md#build-a-release-archive).
+It requires a clean checkout and stops if any rights review is open.
 
 ### If players come from other computers
 
@@ -51,27 +75,27 @@ computers get no packs, unless you set `--pack-base-url`. For a service, change
 
 ### If a server does not start any more
 
-The settings of the server name a `required_entry` that is not in its content,
-or that has another type. Correct the settings.
+Check the reason under **Servers**. If it names a `required_entry`, make
+sure that entry exists in the server's content and has the expected type.
 
 ### If you use secrets for games
 
 - Set old secrets again. Those that `secret.list` shows with `network_id: null`
   reach no server.
-  1. [Set the secret again](make-a-game.md#give-a-game-a-service-secret) in its
+  1. [Set the secret again](game-rules.md#give-a-game-a-service-secret) in its
      network.
   2. Remove the old one with `secret.delete` for the whole installation, with
      `"unbound": true` and no `network_id`.
 - Before you give a secret to a server, update the server program that its
   settings name. An older one can refuse to start.
-- Keep the file `secrets.key` with your backup. Without it, nobody can read the
-  secrets.
+- Atoll encrypts `secrets.key` inside the backup along with your game secrets.
+  Never leave a loose copy beside the backup. Keep the separate
+  [recovery key](backups.md) off the host and away from the backup disk.
+  You need it to restore the network.
 
-<a id="players-link-discord-again"></a>
-### If players linked Discord accounts
+### Players link Discord again
 
-The first start deletes all links, because older versions never checked who owns
-the Discord account. Players link again with `/link discord` after you [set up
+The upgrade removes old unverified Discord links. Players link again with `/link discord` after you [set up
 Discord](discord.md). Webhooks to Discord need no change.
 
 The role `integration.discord` and the grant `discord.link` do nothing any more.
@@ -111,7 +135,7 @@ keeps working.
 ### If you have scripts
 
 The first `atoll up` in a terminal now asks for the password of the owner.
-Without a terminal nothing changes: use `atoll auth bootstrap`. The text at the
+Without a terminal or with `--json`, use `atoll auth bootstrap` before startup. The text at the
 start is new, so read the addresses with `atoll up --json` or `atoll status`.
 
 A script that signs in with a password that somebody else made gets "Choose your
@@ -122,3 +146,8 @@ the same account then talks to that Atoll, and can end with another exit code.
 To avoid this, give the script its own `HOME`, or `--server` and `ATOLL_TOKEN`.
 [Scripts and a saved sign-in](../api/README.md#scripts-and-a-saved-sign-in)
 lists every difference.
+
+## Next
+
+- [Update Atoll](upgrades.md) walks you through switching versions.
+- [Restore a backup](restore.md) checks that later deletions stay in effect.

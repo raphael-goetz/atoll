@@ -5,7 +5,7 @@ use atoll_control::GameRecord;
 
 use super::*;
 
-const PLAYER: &str = "5f1c8a4e-2b3d-4c6e-8f9a-0b1c2d3e4f5a";
+const PLAYER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 /// Match 1, round 1 of `game` as the arena of `assignment` seals it.
 fn sealed(assignment: &Value, game: atoll_store::BlobId, ticks: i64) -> Value {

@@ -35,7 +35,7 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Reply targets, duplicate fingerprints, sender quotas and delivery metadata without bodies | Proxy chat pipeline and connection memory | Direct replies, abuse limits and delivery checks | Reply target for the session, duplicate check up to 60 seconds, quotas until refill, last 256 outcomes for at most 24 hours. Erasure clears the player's entries on refresh | `chat`, listener policy refresh |
 | Tickets, posts, assignments, delivery and waiting indexes, notes and quotas | `support.*` and active connection memory | Continue a support conversation and hand it over | `messages` per post, `staff_notes` per note, `support` from end or last activity. Connection state ends on disconnect | `support` |
 | Model assessments, staff decisions and attempts | `moderation.assist.annotations`, `moderation.assist.attempts` | Advisory case triage | `annotations` or removal of the case | `assist_annotations` before `cases` |
-| Tern prompt, replies, in-flight work, token and cost totals | Studio and turn memory, `assistant.ledger`, `assistant.settings`, sealed key file | User-requested assistance and network budgets | Turn budget 180 seconds, view state until dismissed or session ends. Network totals and settings persist without an account or transcript | Turn teardown, `operations` and `kraken` for resulting plans and drafts |
+| Tern prompt, replies, in-flight work, token and cost totals | Studio and turn memory, `assistant.ledger`, `assistant.settings`, sealed key file | User-requested assistance and network budgets | Turn budget 180 seconds, view state until reload, network change or sign-out. Network totals and settings persist without an account or transcript | Turn teardown, `operations` and `kraken` for resulting plans and drafts |
 | Round placements, scores, winner, summary, statistics, roster and retry identities | `control.game_results`, `game_starts`, `retired_rounds`, `round_erasures`, game host memory | Results, standings and duplicate prevention | `game_results` for records and erasure selectors, then a network cutoff and opaque retry digests | `game_results` |
 | Round files awaiting ingestion or refused | Instance `data/results/` and `data/refused/` | Reliable transfer to control | Until delivered or `game_results` from seal, file age for legacy rows | `world`, `game_results` on ingestion |
 | Commands, including item deliveries and rewards | `control.console`, generation `console/*.cmd`, server stdin | Deliver a command at most once per sequence | Command text for 60 seconds or until removed. Last 32 sequence records per instance retain rate and ordering data | `console`, node delivery |
@@ -51,7 +51,7 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Native entity ownership, trust, villager reputation, memories, interactions, leash, damage and projectile references | Per-dimension `entities/` regions in PUMP or Anvil format and their external chunks | Restore entity behavior | Save lifetime. Erasure removes matching player links and keeps the entities | `world` |
 | Map access, pin comments, resolutions, votes and release attribution | `world.access`, `review_threads`, `release_index`, `releases` | Editing and approval | Access until removed, comments for `staff_notes`, closed votes for `audit`, open blocks remain effective. Assign another administrator before removing the last one | `maps` |
 | Editing and undo history | `build.edits`, `build.edit_revisions`, build journal | Recovery and undo | Completed edits for `history`, in-flight journal until recovery. Erasure keeps the blocks | `edits` |
-| Pending uploads, upload parts and staged worlds | `uploads.files`, `uploads.staged_worlds`, `world.uploads`, blob store | Resume and validate content | Default one-hour inactivity limit, open uploads capped at 24 hours. Staged world pins without uploader identity expire after 24 hours | `uploads`, upload and blob collection |
+| Pending uploads, upload parts and staged worlds | `uploads.files`, `uploads.staged_worlds`, `world.uploads`, blob store | Resume and validate content | Default one-hour inactivity limit, open uploads capped at 24 hours. Staged world pins without uploader identity become eligible for [cleanup](../api/README.md#upload-files-and-manage-the-asset-library) after 24 hours | `uploads`, upload and blob collection |
 | Library registrant and original filename | `assets.entries` | Identify the contributor | `audit` or erasure, preserving the published asset path and bytes | `assets` |
 | Draft ownership, briefs, votes, authorship, rollout grants and mutation history | `kraken.drafts`, `briefs`, `release_audit`, `mutations`, `distribution` | Change history and separation of duties | `audit` with active approval and release safeguards described below | `kraken` |
 | Webhook creator, redacted event references and delivery outcomes | `webhooks.destinations`, `deliveries`, `pending`, cursor | Notify configured destinations, retry and investigate failures | Creator until erasure or destination removal. Terminal and abandoned inactive deliveries for `webhooks`. External copies belong to the recipient | `webhooks` |
@@ -70,6 +70,14 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Development viewers, overlay commands and tick profiles | `control.desired`, `control.health`, `control.health_partial`, generation `dev.json`, server memory | Private diagnostics for one login | Viewer list until newer health samples replace it, overlay command until the server acknowledges it, overlay until disconnect | None. A viewer is the entity number of one login, which the server does not use again while it runs. No name or UUID is kept with it |
 | Diagnostics, metrics, standard output, crash status and panic notices | Diagnostic sink, proxy and server metric files, generation logs and `status.json` | Diagnose failures | Bounded rotating logs and current status. Filters mask recognized sensitive fields and omit panic payloads. Names and text printed by console commands can remain in stored and downloadable logs until rotation. External sinks follow their custodian's schedule | Diagnostics, monitor and instance access filters |
 | Browser cookie and saved CLI credentials | Client profile and `~/.atoll/sessions.json` on the user's device | Authenticate requests | Client logout or replacement. Revocation and expiry invalidate any remaining client copy | `accounts`, `delegations` and client sign-out |
+| Studio theme | `atoll_theme` cookie sent to the Studio host | Set the chosen theme before the page appears | Up to one year from the last explicit choice | Browser user |
+| Studio display settings, last tabs, sort and filter choices, Home setup progress, named camera bookmarks, open draft ID and unsaved Kraken entries | Browser local storage on the Studio origin | Restore preferences and resume editing | Can survive sign-out. Saving or discarding an entry removes its matching recovery copy. Clear site data to remove all local copies | Browser user, outside network export and erasure |
+| Public site scenes, controls, guide search text and results | Tide and Voyage in browser memory | Draw the page and search the downloaded guide index locally | Page lifetime. These modules set no cookies and write no local storage. Copy buttons write the selected example to the device clipboard on request | Browser and device user |
+
+The public site host can log page and search index requests. The search
+text stays in the browser. The browser may cache the public files. The
+native Voyage preview tool writes PNG and WAV files to developer-selected
+paths. It has no connection to a running network.
 
 ## Request an export or erasure
 
@@ -124,6 +132,10 @@ snapshot taken at its checkpoint. The archive excludes expired records at
 selection time and omits credentials, free-form review text, unrelated actors
 and internal session identifiers.
 
+If a Minecraft name changes hands, the earlier holder's `players.profiles`
+section marks it with `former_name: true` until that player returns under
+another name. The marker remains when the dated name history expires.
+
 ## Durability and erasure
 
 The runner advances one source or one page of a world survey per lease. A private content-addressed section
@@ -147,6 +159,15 @@ no requester identity. The audit entry `privacy.erasure.completed` records
 the final acknowledgement. The job result,
 structured reason, exception records and backup-expiry schedule commit
 with the deletion. A failed commit leaves the previous state intact.
+
+Erasing a staff account removes its ID from temporary passwords it issued.
+Those passwords keep their deadlines. The same erasure clears the staff
+member's attribution on moderation annotations and reviews, even when a
+restored copy predates their player profile.
+
+An upgrade does not repeat completed erasures. Earlier versions could leave
+an issuer ID until the password changed, or staff attribution after a restore
+until the annotation expired.
 
 ### Erasures across a restore
 
@@ -228,7 +249,10 @@ changed checkpoints under their new digests and switches the current pointer.
 The same step cleans the copy an upgrade keeps in `rollout-checkpoint`,
 because a rollback would otherwise bring the player back.
 `rollout-checkpoint.json` maps the digest recorded by the rollout to the
-cleaned save, so `group.rollout.rollback` still works. A copy that no longer
+cleaned save, so `group.rollout.rollback` still works. If the copy matches
+its digest but cleanup cannot publish its replacement, the original stays
+and erasure remains pending. Repair an unreadable rename record before
+retrying. A copy that no longer
 matches its digest cannot be restored. Erasure deletes it, and a rollback of
 that upgrade stops with `world_checkpoint_invalid`. Exports read only the
 live world.
@@ -558,7 +582,10 @@ obligation. It does not silently release an indefinite legal hold. Inspect
 `protected` in the preview, ordered by next review. Use `renew` with `id`,
 `reason` and a future `review_at` within a year, or `release` with `id` and
 `expected_revision` from the displayed hold. Review the current grounds and
-dates in the plan. A renewal requires a fresh review before release.
+dates in the plan. The plan also shows the expiry after renewal. A later
+review date extends a finite hold to that date. An earlier review date
+does not shorten it. An indefinite hold stays open until released.
+A renewal requires a fresh review before release.
 The next sweep deletes the deferred record after release or finite expiry.
 Repeating an identical active hold returns the same review ID. A conflicting
 decision or an attempt to revive a released hold fails.
@@ -614,8 +641,10 @@ owners. Use a single source for records that share a lifecycle.
    test. Exercise owner-specific denials without copying real records.
 
 The [storage coverage test](../../crates/atoll-auth/src/privacy/inventory.rs)
-scans Rust sources under each crate for table declarations, publication sites
-and literal file kinds. Classify new storage there and update the table above.
+scans Rust sources for table declarations, publication sites and literal
+file kinds. For the native static site generator it checks the list of
+Atoll dependencies instead. Their sources remain in the scan. Classify
+new storage there and update the table above.
 The scan follows workspace conventions. It cannot infer the contents of
 arbitrary byte strings, dynamically generated filenames or third-party code.
 Include a marker exercise for any new transport in the

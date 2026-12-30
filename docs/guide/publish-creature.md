@@ -1,58 +1,67 @@
 # Publish a mob
 
-At the end, a mob with your own model walks on your server. You need the role
-**Administrator** or **Owner**, and a Blockbench project (`.bbmodel`) with its
-textures inside.
+You'll publish a mob named Wolf and spawn it on a server to check its
+model, movement and hitboxes, the areas players can hit.
+
+**You need** an **Administrator** or **Owner** account and a Blockbench
+project (`.bbmodel`) with its textures inside. Use a test server for cleanup.
 
 ## Make the model and the mob
 
 1. [Upload the project](assets.md#upload-a-model-on-its-own).
-2. In Studio, open **Content**, then **New**, and choose the kind **Model**.
-   Under **Start with**, choose **From the asset library**, then your file. This
-   is the body that moves.
-3. [Publish](publish-content.md#publish-it) the model. Then open its **Technical
-   details** and copy the **Content ID**. It starts with `cnt_`.
-4. Choose **New** again, now the kind **Mob**. Paste the ID into **Model** and
-   fill in the other fields:
+2. Open **Content** → **New** → **More kinds** → **Model**.
+3. Give the model a name and choose your uploaded file in **Model**.
+4. Choose **Create model**.
+5. [Publish the model](publish-content.md#publish-it).
+6. Choose **New** → **Mob**.
+7. Enter `Wolf` in **Name** and choose the published model in **Model**.
+8. Choose **Create mob**.
+9. Set the mob's behaviour using the fields below.
+10. Wait for **Saved** and publish the mob.
 
-   | Field | What it does |
-   |---|---|
-   | **Stats** | Health, speed and damage |
-   | **Body** and **Hitboxes** | Where the mob touches the world, and where players can hit it |
-   | **Goals** | What it does: attack, wander, look at players |
-   | **Animations** | The names of the clips for standing and walking |
-   | **Drops** | What it leaves behind. Each item is a Content ID too. |
+| Field | What to set |
+|---|---|
+| **Stats** | Set **Max health** above zero. **Movement speed** is in blocks per tick. Use 0 for **Attack damage** for a harmless test. |
+| **Body** | Set the width and height the mob takes up in the world. |
+| **Hitboxes** | Cover the parts that players should be able to hit. |
+| **Goals** | Add a **Wander** goal with a positive radius, such as 2, to make the mob walk. |
+| **Animations** | Match the names of the idle and walk clips in the model. |
+| **Drops** | Choose items to leave behind. |
 
-   Leave out a bone or a clip that the model does not have. A wrong name stops
-   the publication, and the check names it.
-5. Publish the mob.
-
-[Tern](../architecture/ai.md) can write the mob for you, if it is set up: choose
-**Draft**, the kind **Mob**, the published model and the items it may drop. Then
-describe the mob. If it should use a bone or a clip, write its exact name.
+If a check names a missing bone or animation, copy its exact name from
+your model or leave that optional reference out. You can also ask
+[Tern](tern.md) for a draft using your published model and chosen drop items.
 
 ## Try it in the game
 
-1. In **Content**, open **More actions**, then **Model editor**.
-2. Under **Published mob**, choose the mob. You see its hitboxes on the moving
-   model.
-3. Under **Preview in game**, choose the server and a position on solid ground,
-   such as `0.5, 64, 0.5` in the bundled lobby.
-4. Choose **Spawn mob** and confirm.
-5. To clean up, choose **Remove all of this mob**.
+1. Join your test server in Minecraft and accept the resource pack.
+2. In **Content**, open **More actions** → **Model editor**.
+3. Under **Published mob**, choose Wolf. Check the hitboxes in the preview.
+4. Under **Preview in game**, choose **Server**.
+5. Enter **Position (x, y, z)** on solid ground. Try `0.5, 64, 0.5` on
+   the original lobby's 9 × 9 platform.
+6. Choose **Spawn Wolf**.
+7. Confirm with **Spawn mob**.
 
-The bundled lobby is a platform of 9 by 9 blocks. A mob beside it falls out of
-view.
+**It worked if you see Wolf at the chosen spot.** If nothing appears,
+check the server log and the resource pack. A mob beside the platform
+will fall out of sight.
 
-If no mob appears, read the log of the server: it says why. Players see mobs
-only with the resource pack of the network.
+> **Careful.** **Remove every Wolf** followed by **Remove all of this mob**
+> removes every mob of this kind on the selected server, including ones
+> spawned by others. An **Owner** must confirm.
 
-Mobs in the bundled lobby are gone after a restart. In a world that is saved,
-they are saved with it. Mobs can also appear by themselves, on survival and
-development servers. [Custom mobs](../architecture/mobs.md#spawn-rules) has the
-rules and the limits.
+Lobby mobs disappear after a restart. In a saved world, they persist.
+Survival and development servers also support [automatic spawning](../architecture/mobs.md#spawn-rules).
 
 ## Without Studio
+
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
+
+[Sign in](terminal.md#sign-in-and-run-an-operation). Replace `net_...` with
+your network ID and the example names with the ones in your model. The JSON
+below includes a melee attack and a drop, unlike the harmless test above.
 
 1. Upload the project. The answer has its `hash`.
 
@@ -90,5 +99,10 @@ rules and the limits.
    ```
 
 4. Publish the draft. `mob.spawn` puts the mob on a server and `mob.clear`
-   removes your mobs again. [Operations](../architecture/mobs.md#operations) has
+   removes all matching mobs on that server. [Operations](../architecture/mobs.md#operations) has
    both.
+
+## Next
+
+- [Upload models](assets.md) explains how to replace a file.
+- [Publish a scene](publish-scene.md) introduces a short arrival sequence.

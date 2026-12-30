@@ -4,9 +4,12 @@ mod dist;
 mod docs;
 mod games;
 mod ghost_look;
+#[path = "../../crates/atoll/src/studio_gzip.rs"]
+mod gzip;
 mod inventory;
 #[cfg(test)]
 mod packaging;
+mod site;
 mod studio;
 mod tarball;
 mod tokens;
@@ -36,15 +39,7 @@ fn main() -> Result<()> {
             games::build(root)?;
         }
         ["ghost-look", rest @ ..] => ghost_look::run(root, rest)?,
-        ["site", rest @ ..] => {
-            // Keep Dioxus out of the token generator's build graph, as for the gallery.
-            let status = Command::new(env!("CARGO"))
-                .args(["run", "--locked", "-p", "atoll-site", "--"])
-                .args(rest)
-                .status()
-                .context("running the static site renderer")?;
-            ensure!(status.success(), "site renderer exited with {status}");
-        }
+        ["site", rest @ ..] => site::build(root, rest)?,
         ["ui-gallery"] => {
             // Only the examples depend on atoll-ui. The token generator must
             // still build when the stylesheet embedded by atoll-ui is missing.
@@ -65,12 +60,19 @@ fn main() -> Result<()> {
         }
         ["bench", rest @ ..] => bench(root, rest)?,
         ["dist", rest @ ..] => dist::run(root, dist::parse(rest)?)?,
+        ["source-inventory"] | ["source-inventory", _] => {
+            let inventory =
+                dist::source_inventory(root, args.get(1).map_or("HEAD", String::as_str))?;
+            if let Some(warning) = inventory.source_warning() {
+                println!("{warning}");
+            }
+        }
         ["docs"] => docs::build(root)?,
         ["wasm-traces"] => traces::run(root)?,
         ["tokens"] => tokens::run(&root.join("design"), false)?,
         ["tokens", "--check"] => tokens::run(&root.join("design"), true)?,
         _ => bail!(
-            "usage: cargo xtask <tokens [--check] | ui-gallery | site [--single FILE | --publish FILE] | studio | games | ghost-look [--sounds | --sheet DIR] | dist [--target TRIPLE] [--out DIR] [--max-glibc X.Y] | docs | wasm-traces | bench [options] | --version>"
+            "usage: cargo xtask <tokens [--check] | ui-gallery | site [--single FILE | --publish FILE] | studio | games | ghost-look [--sounds | --sheet DIR] | source-inventory [COMMIT] | dist [--release] [--dry-run] [--target TRIPLE] [--out DIR] [--max-glibc X.Y] | docs | wasm-traces | bench [options] | --version>"
         ),
     }
     Ok(())

@@ -161,8 +161,9 @@ by four as a rough estimator. Tool data has a 4,800-byte page budget and
 lists have at most 32 entries. Discovery lists (`tools/list` and
 `resources/list`) use larger pages of up to 128 entries and 192 KiB, so a
 full catalog takes a few requests. Repeat the same query with its top-level `cursor` set to
-`next_cursor`. For resources append `?cursor=` and the handle to the
-original URI. Concatenate `json_chunk` values in byte-offset order before
+`next_cursor`. For resources append `?cursor=` and the handle to the original
+URI. Use `&cursor=` if the URI already has a query. Concatenate `json_chunk`
+values in byte-offset order before
 decoding oversized JSON. A `blake3:` reference identifies immutable content
 and grants no access. Handles expire after five minutes, are process-local
 and bind the principal, credential generation, policy, scope, query and
@@ -371,9 +372,12 @@ say whether a usable provider answered.
 Tern appends `/chat/completions` to the endpoint and never follows
 redirects. A turn may run for up to 180 seconds, longer than the default
 30-second request deadline, and each provider request for at most 120
-seconds, so a slow local model can answer. Each request first reserves its worst case (prompt estimate plus
-`max_completion_tokens`, priced at the configured rates) in one store
-write, so concurrent turns cannot overspend the network budget together.
+seconds, so a slow local model can answer. Before sending a request, Tern
+reserves the estimated prompt tokens and the full completion allowance
+at the configured prices. One store write checks and reserves both tokens
+and cost so concurrent requests cannot reserve the same budget twice.
+The provider may count more prompt tokens than Tern estimated, so actual
+usage and charges can exceed the network budgets.
 The reported usage then replaces the reservation. Without a usage report,
 or when a request fails after it may have been accepted, the reservation
 stays charged, is counted under `uncertain_micros` and is never retried

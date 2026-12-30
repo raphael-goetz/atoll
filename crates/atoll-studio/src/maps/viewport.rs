@@ -283,6 +283,7 @@ pub(super) fn Viewer(
     let changes = use_signal(|| Rc::new(Vec::<comparison::Mark>::new()));
     let mut tool = use_signal(|| None::<Tool>);
     let mut opened_markers = use_signal(|| false);
+    let marker_pending = use_signal(|| false);
     // Refine the initial framing once the canvas has dimensions, the first
     // render arrives or the blocks are known. Never replace a bookmark or a
     // user's movement.
@@ -488,6 +489,7 @@ pub(super) fn Viewer(
                 if let Some(metadata) = page.metadata.as_ref().filter(|_|opened_markers()) {
                     div { hidden:active!=Some(Tool::Markers),
                         markers::Inspector { metadata:metadata.clone(), dimension:dim, picked:(view.block)(), writable,
+                            pending:marker_pending,
                             selection:selection.clone(), on_open_revision, on_preview:move |value|preview.set(Some(Rc::new(value))),
                             on_show:move |ids| shown.set(Rc::new(ids)),
                             on_locate:move |(dimension,target)| {
@@ -501,6 +503,10 @@ pub(super) fn Viewer(
                     }
                 }
             }
+        }
+        // The inspector can be hidden while its edits are still on the page.
+        crate::kraken::LeavePrompt {
+            pending:marker_pending(), can_save:false, action:"", on_save:|()| {}
         }
         atoll_ui::page::Details { label:"Technical details",
             atoll_ui::page::CopyField { label:"Map", value:selection.map.clone(), compact:false }

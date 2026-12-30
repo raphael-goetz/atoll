@@ -86,14 +86,20 @@ struct Form {
     replaces: Vec<String>,
     /// The lines when the form opened.
     start: Option<[String; 2]>,
+    /// Unsent plain text that no longer fits the published listing.
+    displaced: Option<[String; 2]>,
     /// Something else was published while the form was open.
     moved: bool,
 }
 
 impl Form {
     fn new(state: &State) -> Self {
-        let mine = state.around.mine.clone();
-        let text = state.now.text();
+        Self::begin(&state.now, &state.around)
+    }
+
+    fn begin(now: &Published, around: &Around) -> Self {
+        let mine = around.mine.clone();
+        let text = now.text();
         let rich = text.is_err();
         let lines = mine.as_ref().and_then(|change| change.lines.clone());
         let [name, second] = match text {
@@ -101,14 +107,15 @@ impl Form {
             Err(()) => Default::default(),
         };
         let mut form = Self {
-            from: state.now.clone(),
+            from: now.clone(),
             name,
             second,
             rich,
             picture: None,
             mine,
-            replaces: state.around.replaces.clone(),
+            replaces: around.replaces.clone(),
             start: None,
+            displaced: None,
             moved: false,
         };
         form.start = form.lines();
@@ -121,7 +128,17 @@ impl Form {
         if self.from.pins() == state.now.pins() {
             return None;
         }
-        let mut next = Self::new(state);
+        // A refresh may also discover a draft from another tab. Only opening
+        // the form afresh can choose to start from that draft.
+        let mut next = if self.replaces == state.around.replaces {
+            Self::new(state)
+        } else {
+            Self::begin(&state.now, &Around::default())
+        };
+        next.displaced.clone_from(&self.displaced);
+        if next.rich && self.lines() != self.start {
+            next.displaced = Some([self.name.clone(), self.second.clone()]);
+        }
         // Our own publication, whose answer came late, is no surprise.
         let picture = self
             .picture
@@ -467,16 +484,7 @@ pub(super) fn Listing() -> Element {
         if matches!(*run.peek(), Some(Run::Active(_))) {
             return;
         }
-        // A failed press can leave its own draft. The next one replaces it.
-        let failed = matches!(*run.peek(), Some(Run::Ended(Err(_))));
-        let next = form.peek().as_ref().and_then(|form| {
-            form.follow(&state).or_else(|| {
-                (failed && form.replaces != state.around.replaces).then(|| Form {
-                    replaces: state.around.replaces.clone(),
-                    ..form.clone()
-                })
-            })
-        });
+        let next = form.peek().as_ref().and_then(|form| form.follow(&state));
         if let Some(next) = next {
             form.set(Some(next));
         }
@@ -634,6 +642,20 @@ fn Editor(state: State, pictures: bool, way: Way, door: bool) -> Element {
             &entry.id,
         )
     });
+    if let Some([first, second]) = now.displaced {
+        return rsx! {
+            div { role: "alert",
+                p { "Someone published formatting or translations. Copy your unsaved lines before continuing." }
+                pre { "{first}\n{second}" }
+            }
+            div { class: "ui-row",
+                if let Some(to) = content_page { Link { to, "Open in Content" } }
+                Button { id: "listing-discard-lines", label: "Discard my unsaved lines",
+                    variant: ButtonVariant::Destructive,
+                    on_press: move |_| edit(&|form| form.displaced = None) }
+            }
+        };
+    }
     let name_error = if now.name.trim().is_empty() {
         // An empty field of a new form is no mistake yet.
         now.from

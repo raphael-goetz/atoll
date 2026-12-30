@@ -618,11 +618,7 @@ fn negative_grid_overlap_reduces_the_same_footprint_at_every_level() -> Result {
     Ok(())
 }
 
-#[test]
-fn compiler_baked_furniture_keeps_its_anchor_transform_and_represented_item() -> Result {
-    let dir = tempfile::tempdir()?;
-    let store = Store::open(dir.path())?;
-    let maps = MapStore::new(store.clone());
+fn panel(store: &Store, color: [u8; 4]) -> Result<(CompiledPack, Placement)> {
     let asset = ContentId::generate();
     let item = ContentId::generate();
     let revision = store.blobs().put(&serde_json::to_vec(&json!({
@@ -635,7 +631,7 @@ fn compiler_baked_furniture_keeps_its_anchor_transform_and_represented_item() ->
     let represented = store.blobs().put(
         br#"{"parent":"minecraft:item/generated","textures":{"layer0":"minecraft:item/paper"}}"#,
     )?;
-    let texture = store.blobs().put(&png(COLOR, false)?)?;
+    let texture = store.blobs().put(&png(color, false)?)?;
     let content = serde_json::from_value(json!({
         "assets":{"demo:panel.bbmodel":revision,"demo:textures/panel.png":texture,
                   "demo:card.json":represented},
@@ -654,10 +650,8 @@ fn compiler_baked_furniture_keeps_its_anchor_transform_and_represented_item() ->
         store.blobs(),
         CompileOptions::new(Target::Java26_4_1),
     )?;
-    let base = stage(&store, &[(-1, &[])], &built, None)?;
-    let mut metadata = maps.metadata(base)?;
-    metadata.placements.insert(
-        "sign".into(),
+    Ok((
+        built,
         Placement {
             position: Position {
                 dimension: DIMENSION.into(),
@@ -668,7 +662,44 @@ fn compiler_baked_furniture_keeps_its_anchor_transform_and_represented_item() ->
             revision,
             transform: [[1., 0., 0., 0.25], [0., 1., 0., 0.], [0., 0., 1., 0.]],
         },
+    ))
+}
+
+#[test]
+fn invisible_furniture_preserves_the_terrain_below_it() -> Result {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let maps = MapStore::new(store.clone());
+    let (built, panel) = panel(&store, [0; 4])?;
+    let base = stage(&store, &[(-1, &[(12, "minecraft:stone")])], &built, None)?;
+    let mut metadata = maps.metadata(base)?;
+    metadata.placements.insert("sign".into(), panel);
+    let pinned = maps.stage_metadata(base, &metadata)?.id();
+    let config = RenderConfig::default();
+    let before = render(&store, base, &config)?;
+    let after = render(&store, pinned, &config)?;
+    let ground = surface(&store, &before, 1, -1)?.get(252, 6).unwrap();
+    assert_eq!(ground.rgba[3], 255);
+    assert_eq!(surface(&store, &after, 1, -1)?.get(252, 6), Some(ground));
+    assert!(
+        detail(&store, &after, -1)?
+            .passes
+            .iter()
+            .flatten()
+            .any(|face| face.placement != TERRAIN)
     );
+    Ok(())
+}
+
+#[test]
+fn compiler_baked_furniture_keeps_its_anchor_transform_and_represented_item() -> Result {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let maps = MapStore::new(store.clone());
+    let (built, panel) = panel(&store, COLOR)?;
+    let base = stage(&store, &[(-1, &[])], &built, None)?;
+    let mut metadata = maps.metadata(base)?;
+    metadata.placements.insert("sign".into(), panel);
     let pinned = maps.stage_metadata(base, &metadata)?.id();
     let report = render(&store, pinned, &RenderConfig::default())?;
     let mesh = detail(&store, &report, -1)?;

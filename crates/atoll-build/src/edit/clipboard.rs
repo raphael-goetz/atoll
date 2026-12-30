@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use super::{
     Cell, Display, EditError, MAX_EDIT_BLOCKS, Mask, Pos, Selection, States, Transform, View,
+    transform::shift,
 };
 
 /// What a clipboard lacks although its source had it, so that nothing gets
@@ -39,6 +40,10 @@ pub struct Clipboard {
     offset: Pos,
     cells: Vec<Option<Cell>>,
     displays: Vec<Display>,
+    // Only an untransformed world copy can be cut. Translating positions
+    // back from clipboard space can lose bits that the writer compares.
+    copied_from: Option<Selection>,
+    original_positions: Vec<[f64; 3]>,
     omitted: Omitted,
 }
 
@@ -71,6 +76,8 @@ impl Clipboard {
             offset,
             cells,
             displays,
+            copied_from: None,
+            original_positions: Vec::new(),
             omitted: Omitted::default(),
         })
     }
@@ -97,6 +104,20 @@ impl Clipboard {
     /// Displays, relative to the lowest corner.
     pub fn displays(&self) -> &[Display] {
         &self.displays
+    }
+
+    pub(super) fn copied_from(&self) -> Option<Selection> {
+        self.copied_from
+    }
+
+    pub(super) fn originals(&self) -> impl Iterator<Item = Display> {
+        self.displays
+            .iter()
+            .zip(&self.original_positions)
+            .map(|(display, &position)| Display {
+                position,
+                ..display.clone()
+            })
     }
 
     /// A copied block, or `None` for a hole and outside.
@@ -190,10 +211,10 @@ impl Clipboard {
                 continue;
             }
             let about_origin =
-                std::array::from_fn(|i| display.position[i] + f64::from(self.offset[i]));
+                std::array::from_fn(|i| shift(display.position[i], f64::from(self.offset[i])));
             let point = by.point(about_origin);
             displays.push(Display {
-                position: std::array::from_fn(|i| point[i] - f64::from(min[i])),
+                position: std::array::from_fn(|i| shift(point[i], -f64::from(min[i]))),
                 yaw: by.yaw(display.yaw),
                 ..display
             });
@@ -208,6 +229,7 @@ impl Clipboard {
             + displays
             + (self.cells.len() * size_of::<Option<Cell>>()) as u64
             + (self.displays.len() * size_of::<Display>()) as u64
+            + (self.original_positions.len() * size_of::<[f64; 3]>()) as u64
     }
 }
 
@@ -276,12 +298,17 @@ pub fn copy(
         }
         !display.stacked
     });
-    for display in &mut displays {
-        display.position = std::array::from_fn(|i| display.position[i] - f64::from(min[i]));
-        used += (size_of::<Display>() + display.data.len()) as u64;
+    for display in &displays {
+        used += (size_of::<Display>() + size_of::<[f64; 3]>() + display.data.len()) as u64;
     }
     if used > memory {
         return Err(too_large);
     }
-    Ok(Clipboard::new(size, offset, cells, displays)?.with_omitted(omitted))
+    let mut clipboard = Clipboard::new(size, offset, cells, displays)?.with_omitted(omitted);
+    clipboard.copied_from = Some(*selection);
+    clipboard.original_positions = clipboard.displays.iter().map(|d| d.position).collect();
+    for display in &mut clipboard.displays {
+        display.position = std::array::from_fn(|i| shift(display.position[i], -f64::from(min[i])));
+    }
+    Ok(clipboard)
 }

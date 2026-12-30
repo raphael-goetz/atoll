@@ -1,0 +1,49 @@
+[package]
+name = "atoll-voyage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "voyage-tools"
+path = "src/web/boot.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "voyage-reader"
+path = "src/web/read.rs"
+test = false
+bench = false
+
+[dependencies]
+atoll-tide.workspace = true
+
+[build-dependencies]
+atoll-tide.workspace = true
+png.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+web-sys = { workspace = true, features = [
+    "AudioBuffer", "AudioBufferSourceNode", "AudioContext", "AudioDestinationNode",
+    "AudioNode", "AudioParam", "AudioScheduledSourceNode", "BaseAudioContext",
+    "CanvasRenderingContext2d", "Clipboard", "Navigator", "CssStyleDeclaration", "Document", "DomRect",
+    "Element", "Event", "EventTarget", "GainNode", "HtmlCanvasElement",
+    "HtmlElement", "HtmlImageElement", "HtmlInputElement", "ImageData",
+    "IntersectionObserver", "IntersectionObserverInit", "IntersectionObserverEntry", "ResizeObserver", "KeyboardEvent",
+    "Location", "MediaQueryList", "MouseEvent", "Node", "NodeList", "Performance",
+    "PointerEvent", "Response", "Selection", "Window", "console",
+] }
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+png.workspace = true

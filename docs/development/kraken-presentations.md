@@ -131,8 +131,10 @@ All four layouts carry `locales` and `refresh_ticks`. Viewer layouts permit
   be a public integer in 0–2,147,483,647, and the advertised maximum must be
   positive in that range. The displayed count can exceed the advertised
   maximum. Neither affects participant, spectator or connection admission.
-  Omitting `players` requests a hidden count. Only `version.name` gets legacy
-  section formatting. The host sets the protocol number.
+  Omitting `players` requests a hidden count. In Rust, check
+  `atoll_wire::Status::players_hidden` before using the counts. Both
+  numbers are zero when hidden. Only `version.name` gets legacy section
+  formatting. The host sets the protocol number.
 
 For both status layouts, a true `maintenance` value selects the replacement
 when present. Otherwise the normal presentation applies. Scheduling or

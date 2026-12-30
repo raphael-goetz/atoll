@@ -184,16 +184,16 @@ fn closed(tx: &impl ReadTransaction, network: NetworkId) -> Result<Closed, ApiEr
             return Ok(());
         }
         totals.resolved += 1;
+        resolution.extend(case.resolved_at().map(|at| age(at, case.created_at)));
         let closing = case
             .timeline
             .iter()
             .rev()
             .find_map(|event| match &event.kind {
-                EventKind::Resolved { resolution, .. } => Some((event.at, *resolution)),
+                EventKind::Resolved { resolution, .. } => Some(*resolution),
                 _ => None,
             });
-        if let Some((at, outcome)) = closing {
-            resolution.push(age(at, case.created_at));
+        if let Some(outcome) = closing {
             match outcome {
                 Resolution::NoAction => totals.no_action += 1,
                 Resolution::Sanctioned(_) => totals.sanctioned += 1,

@@ -244,7 +244,7 @@ pub(super) fn Facts(selection: Selection, page: Rc<Page>) -> Element {
             if !allowed(session, "map.release.list") && page.record.branches.len() > 1 {
                 for (branch, revision) in &page.record.branches {
                     if branch != &selection.branch {
-                        Link { to:Selection { map:selection.map.clone(), branch:branch.clone(), revision:revision.clone() }.route(session.network, None),
+                        atoll_ui::page::PageLink { href:Selection { map:selection.map.clone(), branch:branch.clone(), revision:revision.clone() }.route(session.network, None).to_string(),
                             "{branch}" }
                     }
                 }

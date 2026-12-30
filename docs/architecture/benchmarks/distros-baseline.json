@@ -24,11 +24,11 @@
   },
   "software": {
     "atoll": {
-      "version": "c7d5ec09",
+      "version": "2026-12-26-comparison",
       "binary": "3f2d906568f8f4346d40eafee18e1900"
     },
     "atoll-proxy": {
-      "version": "c7d5ec09",
+      "version": "2026-12-26-comparison",
       "binary": "f3ef1c0f513fbdd93bc0e8c6d8d03310"
     }
   },

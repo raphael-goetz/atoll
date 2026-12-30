@@ -269,27 +269,33 @@ pub(super) async fn may_close(client: &Client, row: &Value) -> Result<bool, ApiE
 
 /// Close our draft. It may have gone on since we last saw it, or somebody
 /// may have worked on it in Content. Then it stays.
-async fn discard(client: &Client, draft: &str) -> Result<(), ApiError> {
+async fn discard(client: &Client, draft: &str, expected: u64) -> Result<(), ApiError> {
     let now: Value = read(client, "kraken.draft.get", json!({"draft_id":draft})).await?;
     let open = now["status"].is_string() && now["status"] != "discarded";
-    if !open || now["brief"]["source"] != SOURCE || !untouched(&now) {
+    if !open || now["brief"]["source"] != SOURCE || now["edit_version"] != expected {
         return Ok(());
     }
-    let input = json!({"draft_id":draft,"expected":now["edit_version"]});
+    let input = json!({"draft_id":draft,"expected":expected});
     write(client, "kraken.draft.discard", input).await?;
     Ok(())
 }
 
-/// A page that was closed halfway leaves a draft. The new change replaces it.
-/// The server keeps drafts of other people closed to us.
-/// So does one that waits for approval, if the person was told.
+/// Clean up empty drafts. A first save, even before review, belongs to the
+/// form that made it. Only a form that started from that save may replace it.
 async fn sweep(client: &Client, replaces: &[String]) -> Result<(), ApiError> {
     for row in drafts(client).await? {
         let draft = text(&row["draft_id"]);
-        if !ours(&row) || (row["status"] != "editing" && !replaces.contains(&draft)) {
+        if !ours(&row) {
             continue;
         }
-        match discard(client, &draft).await {
+        let expected = if replaces.contains(&draft) {
+            1
+        } else if row["status"] == "editing" && row["edit_version"] == 0 {
+            0
+        } else {
+            continue;
+        };
+        match discard(client, &draft, expected).await {
             Err(error)
                 if !matches!(
                     error.code,
@@ -399,6 +405,7 @@ async fn propose(
     draft: &str,
     now: &Published,
     payload: Value,
+    saved: &mut u64,
     say: &mut impl FnMut(Step),
 ) -> Result<Round, ApiError> {
     let opened: Value = read(client, "kraken.draft.get", json!({"draft_id":draft})).await?;
@@ -406,6 +413,7 @@ async fn propose(
         return Ok(Round::Again);
     }
     let staged = stage(client, draft, now, payload).await?;
+    *saved = staged["edit_version"].as_u64().unwrap_or_default();
     let input = json!({"draft_id":draft,"expected":staged["edit_version"]});
     let review = write(client, "kraken.review.request", input).await?;
     if review["status"] != "approved" {
@@ -541,17 +549,18 @@ pub(super) async fn run(
         let input = json!({"environment":ENVIRONMENT,"name":NAME,"brief":{"source":SOURCE}});
         let draft = text(&write(client, "kraken.draft.create", input).await?["draft_id"]);
         let payload = now.with(&change, order.seats);
-        match propose(client, &draft, &now, payload, &mut say).await {
+        let mut saved = 0;
+        match propose(client, &draft, &now, payload, &mut saved, &mut say).await {
             Ok(Round::Published(generation)) => {
                 say(Step::Waiting);
                 return settle(client, order, generation).await;
             }
             Ok(Round::Confirm) => return Ok(Done::Confirm { draft }),
             Ok(Round::Sent) => return Ok(Done::Sent { draft }),
-            Ok(Round::Again) => discard(client, &draft).await?,
+            Ok(Round::Again) => discard(client, &draft, saved).await?,
             Err(error) => {
                 // The page lists a draft that stays open after all.
-                let closed = discard(client, &draft).await;
+                let closed = discard(client, &draft, saved).await;
                 if error.code != ErrorCode::Conflict {
                     return Err(error.into());
                 }

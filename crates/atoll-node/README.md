@@ -22,6 +22,11 @@ exit receipts during a control outage.
 
 ## Provision a host
 
+**Remote enrollment is experimental.** These steps let an agent register and
+poll for work. No operation publishes the server executable and configuration
+for a remote node, so assigned servers fail to start. Use the
+[integrated node](#integrated-node) to run games.
+
 1. Start the management API and create the network and deployment environment
    as described in [the control guide](../atoll-control/README.md). The agent
    makes outbound requests through [atoll-client](../atoll-client/src/lib.rs).
@@ -95,13 +100,14 @@ The heartbeat says `service_secrets` if the agent can do this. A node without it
 cannot take a template with secrets. The signal covers the agent only: an older
 server executable that the template pins can still reject the startup message.
 Use TLS for a remote control connection and restrict access to the host.
-See [service secrets](../../docs/guide/make-a-game.md#give-a-game-a-service-secret)
+See [service secrets](../../docs/guide/game-rules.md#give-a-game-a-service-secret)
 for rotation, deletion and stale generations.
 
 ## Launch and recovery
 
-Publish the server executable and UTF-8 TOML containing a `[server]` table
-through the [template workflow](../atoll-control/README.md). The node polls
+The [template workflow](../atoll-control/README.md) expects pins for the
+server executable and UTF-8 TOML containing a `[server]` table. Publishing
+those pins alone cannot supply the files to a remote node. The node polls
 the v1 operation API about once per second and retries transient failures
 with a delay of up to 15 seconds. It starts with a full snapshot on every
 restart. A saved cursor fences rollback. A [restore](../../docs/guide/restore.md)
@@ -164,6 +170,10 @@ replacing failed children.
   closing the registration listener. Further reports and commands use that
   connection. No credential appears in arguments, environment or files.
   See [the runtime protocol](src/runtime.rs).
+- The monitor offers saved console commands in order. If it cannot read
+  a command, later ones wait until the read succeeds or the file expires.
+  Commands expire 60 seconds after acceptance. A full queue or a failed
+  write can still prevent delivery.
 - Readiness requires authenticated registration, matching capabilities,
   release and limits, at least two completed ticks and a successful TCP
   probe of the assigned Java endpoint. Logs have no effect on readiness.

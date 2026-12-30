@@ -59,7 +59,11 @@ pub fn NumberField(
                 }
                 for (up, verb, glyph) in [(false, "Decrease", Glyph::ChevronDown), (true, "Increase", Glyph::ChevronUp)] {
                     {
-                        let next = adjacent(current, min, max, step, up);
+                        let next = if current.is_none() && !value.is_empty() {
+                            None
+                        } else {
+                            adjacent(current, min, max, step, up)
+                        };
                         rsx! {
                             Button { label: "{verb} {label}", icon_only: true, icon: glyph, size,
                                 controls: id.clone(), disabled: !editable || next.is_none(),
@@ -98,5 +102,19 @@ mod tests {
         assert_eq!(adjacent(None, 3, 10, 2, true), Some(3));
         assert_eq!(adjacent(Some(i32::MAX), i32::MIN, i32::MAX, 1, true), None);
         assert_eq!(adjacent(Some(80), 1, 16, 5, false), Some(16));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn nonempty_unparsed_drafts_cannot_step_from_zero() {
+        let html = render(|| {
+            rsx! {
+                for (id, value) in [("big", "2147483648"), ("exp", "1e2"), ("part", "0.5")] {
+                    NumberField { key: "{id}", id: "{id}", label: "Copies", value: "{value}",
+                        max: 4096, on_edit: |_| {} }
+                }
+            }
+        });
+        assert_eq!(html.matches("disabled=true").count(), 6);
     }
 }

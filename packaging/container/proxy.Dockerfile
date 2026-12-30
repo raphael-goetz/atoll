@@ -21,7 +21,8 @@ RUN cd /tmp \
     && mkdir -p /out/bin /out/doc /out/data/proxy \
     && tar -xzf "${ARCHIVE}" -C /tmp \
     && cp /tmp/atoll-*/atoll-proxy /out/bin/ \
-    && cp -R /tmp/atoll-*/COPYING /tmp/atoll-*/SOURCE.md /tmp/atoll-*/manifest.json /tmp/atoll-*/licenses /out/doc/
+    && cp -R /tmp/atoll-*/COPYING /tmp/atoll-*/SOURCE.md /tmp/atoll-*/PATCHES.md \
+        /tmp/atoll-*/manifest.json /tmp/atoll-*/licenses /out/doc/
 
 FROM ${BASE}
 COPY --from=unpack /out/bin/atoll-proxy /usr/local/bin/atoll-proxy

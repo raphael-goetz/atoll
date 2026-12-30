@@ -101,18 +101,22 @@ pub(crate) fn lab(store: &Store) -> Result<Lab, ApiError> {
     })))
 }
 
-/// A report is evidence for one build of Atoll. A build from source does not
-/// know its revision, so its executable stands in for it.
+/// A revision can cover several locally modified executables.
 fn version(exe: &Path) -> Result<String, ApiError> {
-    let revision = env!("ATOLL_BUILD_REVISION");
+    version_for(exe, env!("ATOLL_BUILD_REVISION"))
+}
+
+fn version_for(exe: &Path, revision: &str) -> Result<String, ApiError> {
+    let mut hash = blake3::Hasher::new();
+    fs::File::open(exe)
+        .and_then(|mut file| io::copy(&mut file, &mut hash))
+        .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Cannot read this executable"))?;
+    let hex = hash.finalize().to_hex();
+    let id = &hex.as_str()[..16];
     let build = if revision == "unknown" {
-        let mut hash = blake3::Hasher::new();
-        fs::File::open(exe)
-            .and_then(|mut file| io::copy(&mut file, &mut hash))
-            .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Cannot read this executable"))?;
-        hash.finalize().to_hex().chars().take(16).collect()
+        id.to_owned()
     } else {
-        revision.to_owned()
+        format!("{revision}-{id}")
     };
     Ok(format!("{}+{build}", env!("CARGO_PKG_VERSION")))
 }
@@ -399,6 +403,17 @@ fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_revision_can_have_two_game_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("host");
+        fs::write(&exe, b"one").unwrap();
+        let first = version_for(&exe, "rev").unwrap();
+        assert_eq!(first, version_for(&exe, "rev").unwrap());
+        fs::write(&exe, b"two").unwrap();
+        assert_ne!(first, version_for(&exe, "rev").unwrap());
+    }
 
     #[test]
     fn a_changed_template_is_not_used() {

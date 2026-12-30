@@ -1,6 +1,18 @@
 # Lead players to your games
 
-Every open game is reachable with `/play`. You set nothing up for it.
+Players can find a game from the lobby and return after a round. Atoll
+adds each open game to `/play` automatically.
+
+**You need** [a game open to players](open-a-game.md) on the same network.
+
+1. Join the lobby in Minecraft.
+2. Type `/play`.
+3. Click the game's name.
+4. Type `/lobby` to return. If you're in a round, confirm that you want to leave.
+
+**It worked if the game takes you to its waiting room or straight into a
+round.** If the game is missing, check that you opened the published
+version and that the lobby and game run in the same environment.
 
 ## What players can type
 
@@ -26,7 +38,7 @@ who wants to play joins with their own `/play`.
 
 `/play` names only games that are open to that player: a closed game, one in
 another environment and one they are banned from are missing. It lists the games
-opened with [`game.launch`](make-a-game.md#let-players-in) or in Studio, not
+opened with [`game.launch`](open-a-game.md#let-players-in) or in Studio, not
 other waiting rooms. A new name of a game reaches players when you open that
 version. Staff who are hidden or watch a player are not counted.
 
@@ -36,8 +48,10 @@ stays silent if its content has a route to a game, as the road below does.
 
 ### Turn the commands or the line off
 
-In Studio, open your lobby under **Servers** and then its settings. Two
-switches there apply to the whole network:
+1. In Studio, open **Servers** and choose your lobby.
+2. Open **Settings**.
+3. Change one of the switches below.
+4. Check the effect on the whole network before you confirm.
 
 - **Players can use /play and /lobby**. While this is on, the proxy answers
   `/play`, `/lobby` and `/hub` itself, and commands with these names on your
@@ -46,10 +60,11 @@ switches there apply to the whole network:
 - **Name the open games in the lobby**. Turn it off to keep the lobby silent.
   The commands keep working.
 
-Without Studio, change `player_commands` or `announce_games` with
-`queue.settings.set`. **This operation replaces the whole policy, and a waiting
-room that you leave out is closed.** Read the policy with `queue.settings.get`
-first. Change the one value in it, and send all of it back with the revision
+> **Careful.** `queue.settings.set` replaces the whole policy. Leaving out a
+> waiting room closes it.
+
+From the terminal, read `queue.settings.get` first. Change `player_commands`
+or `announce_games`, then send the entire policy back with the revision
 you read as `expected_revision`.
 
 A running proxy follows within seconds. The list behind the Tab key changes
@@ -58,18 +73,22 @@ the control plane. Without it, these commands go to your servers.
 
 ## Open the Ghost House gate
 
-Give players a night road to the manor when they join the proxy. The
+This optional [example in development](ghost-house.md) adds a night road
+to the manor when players join your network. The
 caretaker sends them to your game's waiting room. The five gravestones
 teach the rules to anyone who comes within four blocks.
 
 ### Make the forecourt
 
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
+
 1. [Make, test and publish Ghost House](ghost-house.md#start-a-game).
    Build and publish its Java pack. Open the game with
-   [`game.launch`](make-a-game.md) and wait for its rollout to finish.
+   [`game.launch`](open-a-game.md) and wait for its rollout to finish.
    The example below uses the game key `manor`.
 2. Use the same network and a staff session. Its selected lobby must be
-   read-only and follow a Kraken environment (`dev` with `atoll up`).
+   read-only and follow a Kraken environment (`dev` for the default lobby).
    Leave a port and enough memory for a replacement lobby.
    If necessary, launch the game with `"replicas":0` to start the arena
    on demand.
@@ -105,7 +124,7 @@ Join the proxy at its usual address and accept the pack. The first visit
 starts a seven-second flight to the lit window. Sneak to end it early.
 The window goes dark every minute or two, then a figure looks out.
 The shutter covers the glass while the surrounding light stays baked.
-Use `/pictures off` to skip [automatic scenes](publish-content.md#start-a-scene-automatically)
+Use `/pictures off` to skip [automatic scenes](publish-scene.md)
 on this server.
 
 Right-click the caretaker. Choose **Open the gate** to join the waiting
@@ -142,7 +161,7 @@ retry the release with `group.content.set` after approving the groups.
 
 ### Restore a lobby or archive a map
 
-After publication, [roll each affected group back](publish-content.md#roll-back)
+After publication, [roll each affected group back](content-versions.md)
 to its saved `previous_revision` with `group.rollout.begin`. This restores
 its former map. A rollback to a different release stops following. Use
 `group.content.set` to follow the group's original Kraken environment again.
@@ -161,3 +180,8 @@ Archiving keeps all releases. Atoll has no permanent map deletion command.
 Find archived maps with `map.list` and `{"include_archived":true}`. To
 scaffold the same map again, first restore it with `map.archive` and
 `"archived":false`.
+
+## Next
+
+- [Make a lobby menu](menu-actions.md) lets players click a sign to choose a game.
+- [Let players in](open-a-game.md) explains the room limits and countdown.

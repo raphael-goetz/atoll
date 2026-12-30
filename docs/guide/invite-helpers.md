@@ -1,44 +1,50 @@
 # Invite somebody to help you
 
-At the end, somebody else can sign in to Studio and do the work that you gave
-them. You need the role **Owner**. An **Administrator** for all networks can
-invite people too, but can only give roles whose rights they have themselves:
-Administrator, Developer, Builder, Viewer and Auditor.
+Your helper gets a Studio sign-in with just the roles you choose. Their
+Minecraft account is separate.
+
+**You need** the **Owner** role, or **Administrator** for **All networks**.
+Administrators can give only rights they hold themselves.
 
 ## Invite somebody
 
 1. In Studio, open **Settings**, then **Team**.
 2. Choose **Invite somebody**.
-3. Enter the name. Studio suggests a sign-in name. Choose **Next**.
-4. Choose [what they may do](#what-each-role-may-do). With more than one
-   network, also choose where. Choose **Next**.
-5. Read what will happen and choose **Create the invitation**.
-6. Choose **Copy the invitation** and send it to this person alone, never to a
-   group or a public channel. **You see the password only now.**
-7. Choose **Done**.
+3. Enter their name. Check the sign-in name Studio suggests.
+4. Choose **Next**.
+5. Pick [a role](#what-each-role-may-do). If asked, choose the network too.
+6. Choose **Next** to review the invitation.
+7. Choose **Create the invitation**.
+8. Choose **Copy the invitation**. Send it privately to this person alone.
+9. Choose **Done**.
 
-The invitation has the address of Studio, the sign-in name and a password that
-works for 7 days. The person signs in with it and must then choose their own.
-Until they do, they can do nothing else.
+> **Careful.** The invitation contains a password. Studio shows it only
+> once. It expires after 7 days and the helper must replace it at first sign-in.
+
+**It worked if your helper can sign in, set their own password and open the
+page they need.** If the connection dropped before you copied the invitation,
+check **Team** for the sign-in before creating another one. You can issue
+[a new password](#give-somebody-a-new-password) and add a missing role.
 
 ### Make the address work for them
 
-- **If the address starts with `http://127.0.0.1`,** it works only on the
-  computer that runs Atoll. Somebody else needs an account on that computer and
-  a tunnel, as in [Open Studio](installation.md#open-studio).
-- **If the role is for one network,** the address needs the network in it. See
-  the next section.
+An address starting with `http://127.0.0.1` points to the computer where
+the browser runs. For a remote server, arrange [a tunnel to Studio](installation.md#open-studio)
+before sending the invitation. Opening the game to friends does not open Studio.
 
-<a id="your-role-is-for-one-network"></a>
-### If Studio asks for a network
+Closing the game ports leaves tunnels and web servers connected to Studio.
+Before a restore, close those routes and stop programs that use tokens.
+Wait for the owner to [check restored access](restore.md#after-the-restore)
+before reconnecting. Old passwords and withdrawn tokens can work again.
 
-With a role for one network, Studio opens almost empty, with the button **Choose
-a network**, and then asks for an ID. The address in the invitation does not
-name the network yet.
+### Your role is for one network
 
-Whoever invited you opens Studio, chooses **Home** and copies the address from
-the browser. It looks like `http://127.0.0.1:8080/?network=net_...`. Open that
-address and save it as a bookmark.
+Use the full address in your invitation. It includes a part like
+`/overview?network=…` for a role limited to one network. Bookmark it.
+
+If Studio asks you to **Choose a network**, ask whoever invited you for
+the address from **Home** with that network selected. Keep the network
+part of the address even if you connect through a tunnel.
 
 ## What each role may do
 
@@ -52,7 +58,7 @@ Studio shows the first three. The others are under **More roles**.
 | **Support** | Answer players who ask for help |
 | **Developer** | Start, change and stop servers, read their files, prepare content |
 | **Viewer** | See how the network is doing |
-| **Auditor** | Read the log of everything the team does. This role is for all networks |
+| **Auditor** | See content and building history. With **All networks**, read the team activity log |
 
 The other cards are single duties, such as **Privacy** or **Sanctions**. Studio
 says on each what it allows.
@@ -102,21 +108,24 @@ Open the button with your initial, choose **Change password** and enter the old
 and the new one. This signs you out everywhere else, also on the command line.
 Tokens that you made for programs go on working.
 
-<a id="i-forgot-my-password"></a>
-## If you forgot your password
+## I forgot my password
 
 Ask somebody who runs the network for a new one, as above. If you are the first
-or the only owner, choose a new one on the computer that runs Atoll:
+or the only owner, choose a new one on the computer that runs Atoll.
+
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
+In an unpacked archive, replace `atoll` with `./atoll`.
 
 1. Stop Atoll.
 2. Run this. It asks for the new password twice and does not show it.
 
    ```sh
-   ./atoll auth reset-password owner
+   atoll auth reset-password owner
    ```
 
    Use your own sign-in name if it is not `owner`, and the same `--data-dir` as
-   for `atoll up`.
+   when you started the server.
 3. Start Atoll and sign in.
 
 On a server with systemd, the commands are:
@@ -132,9 +141,17 @@ data can choose a new password too, so keep other people out of it.
 
 ## When somebody leaves
 
-1. In the menu of the person, choose **Disable sign-in** and confirm. For an
-   owner, first remove the role **Owner**.
-2. Their sign-ins and the tokens that they made for programs stop working.
+1. If they are an owner, remove the **Owner** role first.
+2. In their menu, choose **Disable sign-in**.
+3. Confirm the change.
+
+Their sign-ins and the tokens they made for programs stop working.
 
 To let them back in, open **Disabled sign-ins** and choose **Enable sign-in**.
 They get a new password and their old roles. Their tokens stay ended.
+
+## Next
+
+- [Choose who can join](who-can-join.md) explains how to link a team member's Minecraft account.
+- [Moderate chat and players](moderation.md) walks a moderator through a report.
+- [Answer players](support.md) shows your team how to reply in game.

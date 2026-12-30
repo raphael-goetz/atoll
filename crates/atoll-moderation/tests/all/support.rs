@@ -274,6 +274,28 @@ fn every_transition_is_in_the_table_and_an_illegal_one_changes_nothing() {
 }
 
 #[test]
+fn another_waiting_message_invalidates_resolution() {
+    let net = Net::new();
+    let owner = staff();
+    let id = net.send(key(), "Question", 0).unwrap().ticket;
+    net.step(id, owner, Step::Claim, 1).unwrap();
+    net.send(key(), "Detail", 3).unwrap();
+    let before = net.ticket(id);
+    let rev = before.revision;
+    let update = key();
+    net.send(update, "Update", 6).unwrap();
+    net.send(update, "Update", 6).unwrap();
+    let after = net.ticket(id);
+    assert_eq!(after.revision, rev + 1);
+    assert_eq!(after.history, before.history);
+    assert_eq!(
+        code(net.step_at(id, rev, owner, Step::Resolve, 7)),
+        ErrorCode::Conflict
+    );
+    assert_eq!(net.ticket(id).state, State::WaitingStaff);
+}
+
+#[test]
 fn one_of_two_claims_wins_and_the_other_learns_who() {
     let net = Net::new();
     let id = net.send(key(), "Help", 0).unwrap().ticket;
@@ -342,6 +364,33 @@ fn only_the_owner_or_a_lead_acts() {
         (escalated.state, escalated.assignee),
         (State::Escalated, None)
     );
+}
+
+#[test]
+fn queued_stops_reading_when_the_reply_page_is_full() {
+    use atoll_store::{Table, WriteTransaction};
+
+    let net = Net::new();
+    let owner = staff();
+    let id = net.send(key(), "Help", 0).unwrap().ticket;
+    net.step(id, owner, Step::Claim, 1).unwrap();
+    let first = net.reply(id, owner, key(), "First", 2).unwrap();
+    let later = net.reply(id, owner, key(), "Later", 3).unwrap();
+    net.store
+        .write(|tx| {
+            // A missing later row must only affect a page that reaches it.
+            let rows: Table<((NetworkId, TicketId), u64), ()> = Table::new("support.messages", 1);
+            assert!(tx.delete(rows, &((net.network, id), later.seq), None)?);
+            let page = support::queued(tx, net.network, id, 1)?;
+            assert_eq!(page.len(), 1);
+            assert_eq!(page[0].seq, first.seq);
+            assert_eq!(
+                support::queued(tx, net.network, id, 2).unwrap_err().code,
+                ErrorCode::Internal
+            );
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]
@@ -482,11 +531,36 @@ fn a_repeated_key_writes_nothing() {
 }
 
 #[test]
+fn a_reply_does_not_acknowledge_an_unseen_followup() {
+    let net = Net::new();
+    let owner = staff();
+    let first = net.send(key(), "Help", 0).unwrap();
+    let id = first.ticket;
+    net.step(id, owner, Step::Claim, 1).unwrap();
+    net.store
+        .write(|tx| Ok(support::fetched(tx, net.network, id, first.seq)?))
+        .unwrap();
+    let followup = net.send(key(), "More", 4).unwrap();
+    net.reply(id, owner, key(), "Answer", 5).unwrap();
+    let thread = net.thread(id);
+    assert_eq!(thread.ticket.staff_delivered, first.seq);
+    assert_eq!(thread.messages[0].delivery, Delivery::Delivered);
+    assert_eq!(thread.messages[1].delivery, Delivery::Queued);
+    net.store
+        .write(|tx| Ok(support::fetched(tx, net.network, id, followup.seq)?))
+        .unwrap();
+    assert_eq!(net.thread(id).messages[1].delivery, Delivery::Delivered);
+}
+
+#[test]
 fn delivery_survives_a_restart_on_either_side_of_the_acknowledgement() {
     let mut net = Net::new();
     let owner = staff();
     let id = net.send(key(), "Help", 0).unwrap().ticket;
     net.step(id, owner, Step::Claim, 1).unwrap();
+    net.store
+        .write(|tx| Ok(support::fetched(tx, net.network, id, 1)?))
+        .unwrap();
     for (seconds, body) in [(2, "one"), (3, "two")] {
         net.reply(id, owner, key(), body, seconds).unwrap();
     }
@@ -528,7 +602,6 @@ fn delivery_survives_a_restart_on_either_side_of_the_acknowledgement() {
     assert_eq!(net.bodies(id), ["Help", "one", "two"]);
     let states = |net: &Net| net.thread(id).messages.into_iter().map(|m| m.delivery);
     use Delivery::{Delivered, Queued, Read};
-    // A reply implies that staff fetched the question.
     assert!(states(&net).eq([Delivered, Delivered, Delivered]));
     net.send(key(), "Thanks", 10).unwrap();
     assert!(states(&net).eq([Delivered, Read, Read, Queued]));

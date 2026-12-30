@@ -57,7 +57,6 @@ pub(super) struct Seed {
     pub(super) address_key: [u8; 32],
     pub(super) owner_exists: bool,
     pub(super) context: Context,
-    pub(super) desired: u32,
     pub(super) capacity: u32,
 }
 
@@ -111,6 +110,14 @@ fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn keys(dir: &Path, new_network: bool) -> Result<([u8; 32], String), ApiError> {
+    keys_with_sync(dir, new_network, |p| File::open(p)?.sync_all())
+}
+
+fn keys_with_sync(
+    dir: &Path,
+    new_network: bool,
+    mut sync: impl FnMut(&Path) -> io::Result<()>,
+) -> Result<([u8; 32], String), ApiError> {
     private_directory(dir)?;
     let path = dir.join("identity.key");
     let key = if path.try_exists().map_err(file_error)? {
@@ -138,6 +145,12 @@ fn keys(dir: &Path, new_network: bool) -> Result<([u8; 32], String), ApiError> {
         publish(dir, "forwarding.secret", forwarding.as_bytes()).map_err(file_error)?;
     } else if fs::read(path).map_err(file_error)? != forwarding.as_bytes() {
         return Err(conflicting_installation());
+    }
+    if new_network {
+        // Also retry a sync that failed after a previous publication.
+        sync(dir).map_err(file_error)?;
+        let parent = dir.parent().ok_or_else(conflicting_installation)?;
+        sync(parent).map_err(file_error)?;
     }
     Ok((key, forwarding))
 }
@@ -292,7 +305,7 @@ async fn provision_on(
     let network = match existing {
         Some(network) => network,
         None => {
-            resources::remember_first_start(store, budget);
+            resources::remember_first_start(store, budget)?;
             apply(
                 registry,
                 &setup,
@@ -333,10 +346,6 @@ async fn provision_on(
     let group = lobby(registry, &setup, store, network_id).await?;
     // Offer a private session on demand without reserving a server for it.
     ensure_template(registry, &setup, store, network_id, DEV).await?;
-    let replicas = match group.policy {
-        Policy::Fixed { replicas } => replicas,
-        Policy::ReadyBuffer { ready, .. } => ready,
-    };
     let mut principal = Principal::new("local-control", ["network.read", "network.scale"]);
     principal.scope = format!("network:{network_id}");
     Ok(Seed {
@@ -350,10 +359,6 @@ async fn provision_on(
         address_key: *blake3::keyed_hash(&key, b"atoll local moderation addresses v1").as_bytes(),
         owner_exists: owner.is_some(),
         context: auth.context(principal),
-        desired: group
-            .manual
-            .filter(|m| m.expires_at > atoll_types::Timestamp::now())
-            .map_or(replicas, |m| m.replicas),
         capacity: group.capacity.players,
     })
 }
@@ -618,6 +623,28 @@ mod tests {
     use atoll_control::{Instance, Phase, ScaleGroup};
 
     #[test]
+    fn first_start_retries_the_identity_directory_sync() {
+        let data = tempfile::tempdir().unwrap();
+        let node = data.path().join("node");
+        let failed = keys_with_sync(&node, true, |p| {
+            if p == data.path() {
+                return Err(io::Error::other("sync failed"));
+            }
+            Ok(())
+        });
+        assert!(matches!(failed, Err(e) if e.code == ErrorCode::Unavailable));
+        let before = fs::read(node.join("identity.key")).unwrap();
+        let mut synced = Vec::new();
+        let (after, _) = keys_with_sync(&node, true, |p| {
+            synced.push(p.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert!(before == after);
+        assert_eq!(synced, [node, data.path().to_owned()]);
+    }
+
+    #[test]
     fn an_added_port_range_keeps_the_reserved_ports() {
         let range = |first, last| PortRange { first, last };
         let old = [range(50_000, 50_000), range(50_010, 50_010)];
@@ -837,6 +864,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_requires_a_lobby_for_a_minimum_with_no_ready_buffer() -> anyhow::Result<()> {
+        let data = tempfile::tempdir()?;
+        let store = Store::open(data.path())?;
+        let registry = atoll_auth::registry()?;
+        let auth = Authenticator::new(store.clone());
+        let seed = provision(data.path(), &store, &auth, &registry).await?;
+        apply::<Group>(
+            &registry,
+            &seed.context,
+            "group.scaling.set",
+            json!({
+                "network_id": seed.network_id, "group_id": seed.group_id,
+                "policy": {"ready_buffer": {"ready": 0, "max": 1}},
+                "counter": {"unit": "players", "minimum": 1}
+            }),
+        )
+        .await?;
+        let next = provision(data.path(), &store, &auth, &registry).await?;
+        assert_eq!(super::super::lobby_plan(&registry, &next).await?.target, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn repeated_setup_keeps_the_node_pins_and_operator_policy() -> anyhow::Result<()> {
         let data = tempfile::tempdir()?;
         let store = Store::open(data.path())?;
@@ -844,7 +894,7 @@ mod tests {
         let auth = Authenticator::new(store.clone());
         let first = provision(data.path(), &store, &auth, &registry).await?;
         assert!(!first.owner_exists);
-        assert_eq!(first.desired, 1);
+        assert_eq!(super::super::lobby_plan(&registry, &first).await?.target, 1);
         let scope = json!({"network_id":first.network_id});
         let initial: Vec<Instance> =
             read(&registry, &first.context, "instance.list", scope.clone()).await?;
@@ -885,7 +935,7 @@ mod tests {
         .await?;
         let restored = Authenticator::new(store.clone());
         let next = provision(data.path(), &store, &restored, &registry).await?;
-        assert_eq!(next.desired, 0);
+        assert_eq!(super::super::lobby_plan(&registry, &next).await?.target, 0);
         assert_eq!(next.network_id, first.network_id);
         assert_eq!(next.node_id, first.node_id);
         assert_eq!(next.group_id, first.group_id);

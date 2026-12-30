@@ -184,7 +184,8 @@ fn ScopedWorkspace(
     let readings = crate::overview::Readings::provide();
     crate::games::provide_start();
     let mut switcher = use_signal(|| false);
-    let mut assistant = use_signal(|| false);
+    // Load Tern on first use, then keep the conversation in this workspace.
+    let mut assistant = use_signal(|| None::<bool>);
     let mut signing_out = use_signal(WriteState::default);
     let mut attempts = use_signal(|| 0u64);
     let mut generation = use_signal(|| 0u64);
@@ -340,7 +341,8 @@ fn ScopedWorkspace(
         .and_then(|s| s.chars().next())
         .map_or_else(String::new, |c| c.to_uppercase().collect());
     let busy = matches!(signing_out(), WriteState::Pending { .. });
-    let sign_out = move |_| {
+    let mut ask_exit = use_signal(|| false);
+    let sign_out = use_callback(move |()| {
         if matches!(*signing_out.peek(), WriteState::Pending { .. }) {
             return;
         }
@@ -367,7 +369,7 @@ fn ScopedWorkspace(
                 }
             }
         });
-    };
+    });
     rsx! {
         for name in topics.into_iter().filter(|_| !throttled) {
             Watch { key: "{generation}-{name}", operation: name.clone(), client, live, on_expired,
@@ -399,7 +401,10 @@ fn ScopedWorkspace(
             tools: rsx! {
                 if assistant_available(network, &catalog.read()) {
                     Button { id: "studio-assistant-open", label: ASSISTANT_NAME, variant: ButtonVariant::Quiet,
-                        icon: Glyph::Assistant, on_press: move |_| assistant.toggle() }
+                        icon: Glyph::Assistant, on_press: move |_| {
+                            let open = assistant() != Some(true);
+                            assistant.set(Some(open));
+                        } }
                 }
                 Popover { id: "studio-account", label: "Account", title: "Account",
                     icon: initial.is_empty().then_some(Glyph::Person), compact_label: initial,
@@ -413,7 +418,10 @@ fn ScopedWorkspace(
                         checked: show_details, on_toggle: move |value| details.set(value) }
                     Button { label: "Keyboard shortcuts", id: "studio-shortcuts", variant: ButtonVariant::Quiet,
                         on_press: move |_| shortcuts.set(true) }
-                    Button { label: "Sign out", variant: ButtonVariant::Ghost, on_press: sign_out,
+                    Button { label: "Sign out", variant: ButtonVariant::Ghost,
+                        on_press: move |_| {
+                            if guard.dirty() { ask_exit.set(true); } else { sign_out.call(()); }
+                        },
                         pending: busy.then(|| "Signing out".to_string()) }
                 }
             },
@@ -424,6 +432,12 @@ fn ScopedWorkspace(
         }
         crate::overview::HomeReadings { on_home: overview }
         crate::actions::Receipts {}
+        if ask_exit() {
+            atoll_ui::AlertDialog { id:"studio-exit", title:"Sign out with unsaved changes?",
+                description:"Unsaved edits may be lost. Cancel to keep editing.", action:"Sign out anyway",
+                on_cancel:move |_| ask_exit.set(false),
+                on_action:move |_| { ask_exit.set(false); sign_out.call(()); } }
+        }
         if changes_open() {
             RecentChanges { read, on_dismiss: move |_| changes_open.set(false) }
         }
@@ -454,8 +468,8 @@ fn ScopedWorkspace(
                 }
             }
         }
-        if assistant() && network.is_some() {
-            crate::assistant::AssistantDrawer { client, on_dismiss: move |_| assistant.set(false) }
+        if let Some(open) = assistant().filter(|_| assistant_available(network, &catalog.read())) {
+            crate::assistant::AssistantDrawer { client, open, on_dismiss: move |_| assistant.set(Some(false)) }
         }
         if switcher() && !networks::multiple(&networks.read()) {
             networks::Picker { network, on_dismiss: move |_| switcher.set(false), on_select: move |id| {

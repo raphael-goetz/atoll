@@ -594,7 +594,7 @@ fn Answer(
             {warning(delay, "earlier decisions")}
             {owner}
             if can(DECIDE) && can(CLAIM) {
-                AppealDecision { appeal, decision, name, own, past: data.map(|record| record.past.clone()).unwrap_or_default() }
+                AppealDecision { key: "{appeal}", appeal, decision, name, own, past: data.map(|record| record.past.clone()).unwrap_or_default() }
             } else {
                 p { "Somebody with the right to decide appeals has to answer this." }
             }
@@ -912,7 +912,7 @@ fn AppealDecision(
                     scope,
                     destructive: true,
                 },
-                format!("{name} reads: “{response}”. The appeal is answered and stays under Done."),
+                format!("{name} reads: “{response}”. The report closes after the last appeal is answered."),
                 steps,
             )));
         }

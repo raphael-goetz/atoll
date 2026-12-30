@@ -224,22 +224,22 @@ fn compare_chunk(
     {
         return Ok(Some(diff));
     }
+    let sides = [data(before), data(after)];
+    if let [Some(a), Some(b)] = sides {
+        diff.metadata = a.status != b.status || a.data_version != b.data_version;
+    }
     // The engine stores the empty surroundings that somebody looked at, and
     // an empty list of entities for each chunk that it unloads.
     let nothing = |status| matches!(status, ChunkStatus::Absent | ChunkStatus::Empty);
     if nothing(diff.before) && nothing(diff.after) {
-        return Ok(None);
+        return Ok(diff.metadata.then_some(diff));
     }
-    let sides = [data(before), data(after)];
     if records(sides[0]) != records(sides[1]) {
         if index.kind == ChunkKind::Poi {
             diff.metadata = true;
         } else {
             diff.entities = true;
         }
-    }
-    if let [Some(a), Some(b)] = sides {
-        diff.metadata |= a.status != b.status || a.data_version != b.data_version;
     }
     let [cx, cz] = chunk;
     let origin = |coord: i32| {
@@ -565,6 +565,36 @@ mod tests {
         // The palette entry, the states, the section and the root.
         bytes.extend([0; 4]);
         Chunk::decode(bytes, 0, 0, DATA_VERSION, ChunkKind::Terrain)
+    }
+
+    #[test]
+    fn empty_chunks_still_show_generation_and_version_changes() {
+        let index = RegionIndex {
+            dimension: "minecraft:overworld".into(),
+            kind: ChunkKind::Terrain,
+            region: [0, 0],
+            native: true,
+            slots: BTreeMap::new(),
+        };
+        let air = filled("minecraft:air", &[]);
+        let Chunk::Empty(data) = &air else {
+            panic!("expected an empty terrain chunk");
+        };
+        let mut earlier = data.clone();
+        earlier.data_version -= 1;
+        let mut ungenerated = data.clone();
+        ungenerated.status = Some("minecraft:empty".into());
+        for before in [earlier, ungenerated] {
+            let diff = compare_chunk(&index, [0, 0], &Chunk::Empty(before), &air)
+                .unwrap()
+                .unwrap();
+            assert!(diff.metadata && !diff.entities);
+            assert_eq!(
+                diff.added.count + diff.removed.count + diff.modified.count,
+                0
+            );
+        }
+        assert!(compare_chunk(&index, [0, 0], &air, &air).unwrap().is_none());
     }
 
     #[test]

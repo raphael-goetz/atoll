@@ -9,6 +9,10 @@ property change. Use **Go to change** and the previous and next controls to
 inspect exact blocks. Use **Go to chunk** to inspect entity records or
 coverage changes. The inspector remains available without GPU support.
 
+A visible decoration blocks selection of terrain at the same depth.
+Transparent pixels let you select the block behind them. At a shared edge,
+the picker can refuse a hit. Try a point nearer the centre of the block.
+
 ## Reading a comparison
 
 Call `map.compare` with `target` containing `map`, `branch` and `revision`.

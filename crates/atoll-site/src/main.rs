@@ -4,6 +4,7 @@ mod art;
 mod assets;
 mod audit;
 mod config;
+mod docs;
 mod export;
 mod facts;
 mod home;
@@ -13,6 +14,7 @@ mod notices;
 mod numbers;
 mod page;
 mod press;
+mod program;
 mod style;
 #[cfg(test)]
 mod tests;

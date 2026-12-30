@@ -64,14 +64,15 @@ pub struct Toast {
 pub struct ToastQueue(VecDeque<Toast>);
 
 impl ToastQueue {
-    /// Enqueue once per ID and message.
+    /// Suppress duplicate IDs and repeated messages without actions.
     pub fn push(&mut self, toast: Toast) {
         if !self.0.iter().any(|t| {
             t.id == toast.id
-                || (t.kind.policy() == toast.kind.policy()
+                || (t.action.is_none()
+                    && toast.action.is_none()
+                    && t.kind.policy() == toast.kind.policy()
                     && t.summary == toast.summary
-                    && t.detail == toast.detail
-                    && t.action == toast.action)
+                    && t.detail == toast.detail)
         }) {
             self.0.push_back(toast);
         }

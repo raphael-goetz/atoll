@@ -1,64 +1,65 @@
 # Publish an item
 
-At the end, your own item is on your servers and in your hand. You need the role
-**Administrator** or **Owner**. A **Developer** can prepare everything, but not
-publish it.
+You'll make an item in Studio, publish it to the lobby and put it in
+your Minecraft inventory. Try a compass called `Trail Finder`.
+
+**You need** an **Administrator** or **Owner** account to publish.
+A **Developer** can prepare a draft. These steps use **Development**
+(`dev`), the content the default lobby follows.
 
 ## Make the item
 
-1. In Studio, open **Content**. If the page offers **Install built-in types**,
-   choose it.
-2. Choose **New**, then the kind **Item**. Enter a name and choose **Create
-   item**.
-3. Choose **Use a picture** or **Use a model (.bbmodel or .json)**. See
-   [Upload models, textures and sounds](assets.md).
-4. Change the name, the description and what the item does. **Add…** has more
-   settings. The item saves itself.
+1. Open **Content** in Studio. If offered, choose **Install built-in types**.
+2. Choose **New** → **Item**.
+3. Enter `Trail Finder` in **Name**.
+4. Choose **Create item**.
+5. Choose a **Base item** such as a compass. It supplies the normal
+   Minecraft behaviour.
+6. For your own artwork choose **Use a picture** or **Use a model (.bbmodel or .json)**.
+   See [Upload models, textures and sounds](assets.md).
+7. Choose **Add…** → **Description** to add a line players can read.
+8. Wait for **Saved**. Only people working on the draft can see your changes.
 
-Do not use a bundle as the base item: what players put into it is lost.
+If you choose **Leave and keep them**, reopen the same draft in this
+browser. Tabs share one unsaved copy per account, network, environment
+and entry. Finish editing an entry in one tab before changing it in another.
+
+> **Careful.** Avoid a bundle as the base item. Items players store in it
+> can be lost.
 
 ## Publish it
 
-Players see nothing before this.
+1. Choose **Publish 1 change**. The number changes with the size of the draft.
+2. Check **What changed** and **What players will see**. Publication
+   includes every change in this draft. If a check fails, correct the
+   entry or file it names.
+3. If you see **Request review**, choose it. Ask another reviewer to open
+   the same page and choose **Approve**. If the button says **Submit changes**,
+   submit the draft for someone with permission to publish.
+4. Choose **Review and publish** when it's available.
+5. Confirm the destination, for example **Publish to Development**.
 
-1. Choose **Publish 1 change**. The page shows **What changed** and **What
-   players will see**, and checks the changes. If a check fails, it names the
-   entry and the file.
-2. If the page says **Request review**, choose it. Another person then opens the
-   same page and chooses **Approve**.
-3. Choose **Review and publish** and confirm.
-
-The lobby of `atoll up` takes the new version by itself. Your first version
-restarts it. Later ones usually do not, and players load the new resource pack
-while they play. A new block needs a new server: players move to another lobby.
-[What players
-see](../architecture/content-delivery.md#what-players-see-during-a-live-update)
-has every case.
-
-### Who has to approve
-
-| Environment | A change by a person needs |
-|---|---|
-| Development and `staging` | No approval |
-| Live | The approval of somebody else |
-
-A change made by a program or an AI client needs the approval of a person in
-every environment. To change the rules, open **Content**, **More actions**,
-**Versions**, then **Change review policy**.
+The default lobby loads new content automatically. The first publication
+replaces the lobby. Later item changes usually arrive while people play.
+A new block requires a new server. See [what players see during an update](../architecture/content-delivery.md#what-players-see-during-a-live-update).
 
 <a id="hand-it-to-a-player"></a>
 ## Give it to yourself
 
-1. Join your network with Minecraft.
-2. Open the item in **Content**. Under the preview you find **Give it to me in
-   the game**.
-3. Choose the server and enter your name or UUID and the amount. Only an
-   **Owner** can use the name. Everybody else needs the UUID. The **Owner**
-   finds it on the page of the player, under **Technical details**.
-4. Choose **Give to player**.
+1. Join the lobby in Minecraft and accept the resource pack.
+2. In Studio, open the item under **Content**.
+3. Choose **Give it to me in the game**.
+4. Check **Server**. If there's a choice, select the one you're playing on.
+5. Fill in **Player name or UUID**. Name lookup needs **Owner** or the
+   **Identity reviewer** duty alongside your item permissions. A UUID is a
+   player's unique account ID. Someone with identity access can copy
+   **Player UUID** from **Technical details** on the player's page.
+6. Set **Amount** to 1.
+7. Choose **Give to player**.
 
-The item goes into your first empty slot. When the lobby is replaced, everybody
-starts with an empty inventory, and the item is gone.
+**It worked if Trail Finder appears in your inventory.** If the connection
+drops, check your inventory before trying again. A second request can give
+you another stack. A replacement lobby starts with an empty inventory.
 
 ## If it does not reach the servers
 
@@ -71,6 +72,16 @@ starts with an empty inventory, and the item is gone.
 [Failure and recovery](../architecture/content-delivery.md#failure-and-recovery)
 explains the other reasons.
 
+## Who has to approve
+
+By default, a person's changes in Development and staging need no other
+reviewer. Live changes need another person's approval. Drafts made by a
+program or AI client need human approval everywhere. Publishing to a live
+environment or retiring content also needs **Owner** confirmation.
+
+To check the rules, open **Content** → **More actions** → **Versions** →
+**Change review policy**.
+
 ## Other kinds of content
 
 - **Furniture** needs an item that places it: make both and name the item in the
@@ -81,9 +92,7 @@ explains the other reasons.
   [Sounds](../development/sounds.md).
 - **Menus** have [a page of their own](menu-actions.md).
 
-## Other pages
-
-These parts have moved.
+## More content tasks
 
 - <a id="publish-a-custom-item"></a>[Publish an item](#make-the-item)
 - <a id="publish-a-custom-mob"></a>[Publish a mob](publish-creature.md)
@@ -100,3 +109,9 @@ These parts have moved.
   machine](machine-limits.md)
 - <a id="find-the-players-uuid"></a>[Give items and find a UUID from a
   program](../api/README.md#give-items-and-open-menus)
+
+## Next
+
+- [Upload artwork](assets.md) gives your item its own look.
+- [Make a menu](menu-actions.md) uses your item as a button.
+- [Go back to an earlier version](content-versions.md) restores an item after an unwanted change.

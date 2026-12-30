@@ -1,15 +1,63 @@
 # Try Atoll on your computer
 
-At the end, you stand in your own lobby. Then your friends are in, your first
-game is open and your backup runs. You need
+You'll start a Minecraft lobby, join it and see yourself in Studio, the web app
+where you run your server. Only your computer can join until you open it to friends.
 
-- a computer with macOS or Linux,
-- Minecraft Java Edition 26.4.1 with your own account,
-- the Atoll archive for your computer and its `.sha256` file. There is no
-  release to download yet, so [build
-  them](installation.md#build-an-archive-from-source).
+**You need** Linux or macOS and your own Minecraft Java Edition 26.4.1 account.
+To build from source, you'll also need the tools below.
 
-## Stand in your own lobby
+> **Careful.** Atoll is pre-alpha. Start with a fresh world and read the
+> [known issues](../STATUS.md#known-issues-and-follow-ups) before moving anything you value.
+
+## Start from source
+
+Already have an archive? [Start from that file](#start-from-an-archive) instead.
+
+1. Open a terminal. This is the window where you type commands.
+2. Install a C compiler and linker. These tools help Rust turn the
+   source files into a program. Use the command for your computer.
+
+   | System | Command |
+   |---|---|
+   | macOS | `xcode-select --install` |
+   | Debian or Ubuntu | `sudo apt install build-essential` |
+   | Fedora | `sudo dnf install gcc binutils glibc-devel` |
+
+3. Install Git and [Rust with rustup](https://rustup.rs/). Open a new
+   terminal after installing Rust.
+
+   The next step runs `cargo xtask studio`. It checks for a tool called
+   `wasm-bindgen` in `~/.cargo/bin`, the Cargo tools folder in your home
+   folder. If the version in `Cargo.lock` is missing, it installs that
+   version from `wasm-bindgen-cli`. This can replace another version.
+
+4. Copy the following lines into the terminal. They download Atoll, open its folder,
+   build Studio and the game templates, then start the server.
+
+   ```sh
+   git clone https://github.com/raphael-goetz/atoll
+   cd atoll
+   cargo xtask studio
+   cargo xtask games
+   cargo run --locked -p atoll -- up
+   ```
+
+5. Wait for the password prompt. The first build also downloads
+   [server data](../../crates/atoll-server/README.md#build-inputs-and-offline-test).
+
+Leave the window open and [join your lobby](#stand-in-your-own-lobby).
+Next time, run only the last line. This build doesn't install an `atoll`
+command. Studio and the guide use that short name.
+
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
+`cargo run --locked -p atoll -- up`. Keep any options that follow.
+
+## Start from an archive
+
+If you [built an archive](installation.md#build-an-archive-from-source)
+instead, use the archive for your platform and its `.sha256` file.
+The example below is for Linux on a 64-bit Intel or AMD processor.
 
 1. Open a terminal in the folder with the two files. Check the archive, and go
    on only if the answer ends with `OK`. Use the name of your archive.
@@ -33,8 +81,12 @@ game is open and your backup runs. You need
    ```
 
    If macOS refuses to open it, see [Troubleshooting](troubleshooting.md).
-4. Choose a password for Studio, with at least 12 characters, and type it twice.
-   You do not see it while you type. After a few seconds you read:
+
+## Stand in your own lobby
+
+1. At the first prompt, type a password of at least 12 characters for Studio.
+   Nothing appears as you type.
+2. Type it again. Keep the terminal open. Look for these lines.
 
    ```text
    Atoll is ready.
@@ -45,76 +97,63 @@ game is open and your backup runs. You need
    Press Ctrl-C to stop.
    ```
 
-   Keep this window open. Atoll runs in it.
-5. In Minecraft, choose **Multiplayer**, then **Direct Connection**, and enter
-   `127.0.0.1:25565`.
+3. In Minecraft, open **Multiplayer** and choose **Direct Connection**.
+4. Join `127.0.0.1:25565`.
+5. In your browser, open `http://127.0.0.1:8080/`.
+6. Sign in as `owner` with the password you just chose.
 
-**It worked if you stand on a stone platform in an empty world.** This is your
-lobby. If you step off the platform, you are put back on it.
+**It worked if you stand on a stone platform and Home shows you online.**
+This is your lobby. If you step off the edge, Atoll puts you back.
 
-Now open `http://127.0.0.1:8080/` in your browser and sign in as `owner`.
-**Home** shows your lobby with one player in it: you.
+![Studio Home showing a help request, a report, a backup reminder and player counts](../../crates/atoll-site/pictures/studio-home.webp)
+
+This example has 13 players online. On a new server, look for your own count below the reminders.
+
+## Open your first game
+
+1. In Studio, go to **Games** and choose **New game**.
+2. Pick **Parkour**. You can play it alone.
+3. Choose **Next: name it** and give your course a name.
+4. Choose **Next: who plays** and set **Players needed** to 1.
+5. Choose **Make the game**. Test players called bots try the course.
+6. When you see **Tests passed, ready to open**, choose **Open to players**.
+7. Check the game details and confirm.
+8. In Minecraft, type `/play` and click your game's name.
+
+**It worked if you reach the course.** See [Make a game](make-a-game.md)
+if a check fails.
 
 <a id="let-friends-join"></a>
 ## Let your friends in
 
-1. Decide who may join. In Studio, open **Settings**, then **Joining**. At first
-   everyone with the address can. [Who can join](who-can-join.md) shows how to
-   let in only people you invite.
-2. Go to the terminal and press Ctrl-C. Wait until Atoll has ended.
-3. Start it again, now open to other computers.
+> **Careful.** Anyone with the address can join by default. There are no chat
+> filter rules at first. Proxy chat is unsigned, so Minecraft's report screen
+> has no signed messages to attach. Tell players to use `/report <player> <reason>`.
 
-   ```sh
-   ./atoll up --friends
-   ```
+1. [Set up chat rules](moderation.md#before-you-invite-players). Atoll ignores
+   the Microsoft account's profanity filter setting.
+2. [Choose who can join](who-can-join.md) in **Settings** under **Joining**.
+3. [Restart with friends enabled](friends.md). Share the game address, never
+   your Studio password.
 
-   This opens port 25565 for the game and port 8081 for resource packs. Studio
-   stays on your computer.
-4. Give your friends the address that ends with `in your home network`.
-
-**It worked if a friend stands next to you in the lobby.** Friends who are not
-in your home need one more step in your router: [Let your friends
-in](friends.md).
-
-## Open your first game
-
-1. In Studio, open **Games** and choose **New game**.
-2. Choose a template. In `parkour`, one player is enough.
-3. Give the game a name and say how many players it needs.
-4. Choose **Make the game**. Atoll builds the game and its map. Then bots play a
-   test, which can take a few minutes.
-5. When the page says **Tests passed, ready to open**, choose **Open to
-   players** and confirm.
-6. In the lobby, type `/play` and click the name of the game.
-
-**It worked if you are in the waiting room of your game.** The round starts when
-enough players are there. [Make a game](make-a-game.md) shows how to change it.
-
-## Let a backup run
+## Protect your work
 
 1. On **Home**, choose **Set up backups**.
-2. Studio suggests a folder. If you have a second disk or a USB disk, use a
-   folder there. Choose **Next**.
-3. Choose **Save the recovery key** and put the file in a safe place, not on
-   this computer. **Without it, nobody can open your backups.**
-4. Tick **I can find it again** and choose **Next**.
-5. Choose **Review settings**, then **Start backups**.
-
-**It worked if you see Last backup** under **Settings**, **This installation**.
-[Set up backups](backups.md) explains the rest.
+2. Follow [Set up backups](backups.md) to save the recovery key away from this
+   computer and check the first backup.
 
 ## Stop and start again
 
-Press Ctrl-C in the terminal and wait until Atoll has ended. The same command
-starts it again, with your content, games and settings. The lobby itself is new
-each time.
+Press Ctrl-C in the terminal. Wait for Atoll to finish before you run the
+start command again in the same folder. Your games, content and settings stay.
+The lobby starts fresh.
 
-## What next
+If you never see **Atoll is ready.**, find the message in
+[Troubleshooting](troubleshooting.md). If Minecraft refuses the connection,
+check the Java Edition version and use the Minecraft address in the terminal.
 
-- [Invite somebody to help you](invite-helpers.md).
-- [Give your network a name and a picture](server-list.md).
-- [Install Atoll on a server](installation.md), so that it runs day and night.
-- [Use Atoll in a terminal](terminal.md), also with another folder or port.
-- [Connect an agent](../architecture/ai.md), such as an AI client.
+## Next
 
-If a step fails, look the message up in [Troubleshooting](troubleshooting.md).
+- [How Atoll fits together](how-it-fits.md) explains what runs on your computer.
+- [Let your friends in](friends.md) shows which address to share.
+- [Install Atoll on a server](installation.md) keeps the game running when your computer is off.

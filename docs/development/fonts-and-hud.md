@@ -115,8 +115,8 @@ font ID issued by Kraken and supply an integer `coins` binding.
 ## Stage, preview and deliver
 
 1. Build on a worker and verify the [pack](../../crates/atoll-pack/README.md).
-   Compiler revision 5 binds the measured advances, private registry and
-   optional shader profiles to one manifest. Rebuild previous revisions
+   Compiler revisions 5 and 6 bind the measured advances, private registry and
+   optional shader profiles to one manifest. Rebuild packs from before revision 5
    with their retained allocations. Pin the verified artifacts and allocation
    digest in Kraken, then stage and publish under the release ID.
 2. Load `PackManifest::hud_registry` with trusted registry bytes or use

@@ -182,7 +182,7 @@ impl Renderer<'_> {
         pointer: &str,
         item: bool,
         overlays: &[Overlay],
-        models: &mut BTreeMap<String, Model>,
+        models: &mut BTreeMap<String, Value>,
         stack: &mut BTreeSet<String>,
     ) -> Result<(), Diagnostic> {
         if models.contains_key(name) {
@@ -247,20 +247,9 @@ impl Renderer<'_> {
             }
         }
         stack.remove(name);
-        models.insert(
-            name.to_owned(),
-            Model {
-                json: model,
-                sprites: metadata.textures,
-            },
-        );
+        models.insert(name.to_owned(), model);
         Ok(())
     }
-}
-
-struct Model {
-    json: Value,
-    sprites: Vec<String>,
 }
 
 // Handles simple item models, nested selectors/conditionals and variant arrays.
@@ -287,7 +276,7 @@ fn collect_links<'a>(value: &'a Value, links: &mut BTreeSet<&'a str>) {
 // composing child-over-parent bindings and selecting inherited geometry.
 fn effective_sprites<'a>(
     name: &str,
-    models: &'a BTreeMap<String, Model>,
+    models: &'a BTreeMap<String, Value>,
     pointer: &str,
 ) -> Result<BTreeSet<&'a str>, Diagnostic> {
     let mut sprites = BTreeSet::new();
@@ -295,14 +284,13 @@ fn effective_sprites<'a>(
     let mut elements = None;
     let mut current = models.get(name);
     while let Some(model) = current {
-        sprites.extend(model.sprites.iter().map(String::as_str));
-        if let Some(textures) = model.json["textures"].as_object() {
+        if let Some(textures) = model["textures"].as_object() {
             for (slot, value) in textures {
                 slots.entry(slot.as_str()).or_insert(value);
             }
         }
-        elements = elements.or_else(|| model.json["elements"].as_array());
-        current = model.json["parent"]
+        elements = elements.or_else(|| model["elements"].as_array());
+        current = model["parent"]
             .as_str()
             .and_then(|p| models.get(&file(p, "models", ".json")));
     }
@@ -335,6 +323,9 @@ fn effective_sprites<'a>(
                     format!("Missing texture variable #{alias}"),
                 ));
             }
+        }
+        if let Some(resource) = reference.filter(|name| !name.starts_with('#')) {
+            sprites.insert(resource);
         }
         resolved.extend(visited);
     }

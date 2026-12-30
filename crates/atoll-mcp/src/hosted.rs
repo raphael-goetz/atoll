@@ -41,6 +41,17 @@ fn endpoint(origin: &str) -> Result<String, ServeError> {
     Ok(url.into())
 }
 
+fn relay_client() -> Result<Client, ServeError> {
+    Client::builder()
+        .redirect(Policy::none())
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(35))
+        // Include connection time, the 240-second upload.finish budget and the reply.
+        .timeout(Duration::from_secs(300))
+        .build()
+        .map_err(|_| ServeError::Initialize)
+}
+
 /// Relay a local client's MCP frames to an authenticated, stateless Atoll host.
 /// The bearer remains in the HTTP transport and never enters MCP arguments,
 /// results or diagnostics. Session recovery must never replay a write.
@@ -49,12 +60,7 @@ pub async fn serve_hosted_stdio(
     token: String,
     scope: &Scope,
 ) -> Result<(), ServeError> {
-    let client = Client::builder()
-        .redirect(Policy::none())
-        .no_proxy()
-        .timeout(Duration::from_secs(35))
-        .build()
-        .map_err(|_| ServeError::Initialize)?;
+    let client = relay_client()?;
     let scope = serde_json::to_string(scope).map_err(|_| ServeError::Initialize)?;
     let mut header = HeaderValue::from_str(&scope).map_err(|_| ServeError::Initialize)?;
     header.set_sensitive(true);
@@ -113,6 +119,26 @@ pub async fn serve_hosted_stdio(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn relay_waits_for_the_world_finish_budget() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!("http://{}/v1/mcp", listener.local_addr().unwrap());
+        let reply = tokio::spawn(relay_client().unwrap().post(url).send());
+        let (mut peer, _) = listener.accept().await.unwrap();
+        assert!(peer.read(&mut [0; 1024]).await.unwrap() > 0);
+        tokio::time::pause();
+        tokio::time::sleep(Duration::from_secs(240)).await;
+        tokio::time::resume();
+        peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        assert_eq!(reply.await.unwrap().unwrap().status(), 200);
+    }
 
     #[test]
     fn only_connects_to_secure_origins_and_loopback() {

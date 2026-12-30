@@ -1,13 +1,15 @@
 # Inventory of everything a release archive carries or embeds, with its
-# provenance and redistribution terms (PL-038). `cargo xtask dist` refuses to
+# provenance and redistribution terms (PL-038). `cargo xtask dist --release` refuses to
 # package a file that no approved entry matches, and lists unapproved entries
-# as blocking diagnostics. Patterns match archive paths (`archive`) or files
-# in the embedded Studio bundle (`studio`); `*` matches within one path
-# segment and a trailing `/**` matches everything below a directory.
+# as blocking diagnostics. Scopes are independent: archive members, Studio
+# files, game components and the committed source tree. A star matches within
+# one segment, a trailing /** matches a directory and its contents, and
+# dir/**/*.rs matches Rust source at any depth under dir. Source object IDs
+# bind a file or complete subtree to the reviewed Git contents.
 #
-# Owner confirmation of the final license set is part of roadmap step 100
-# (docs/adr/0012-licensing.md). Until then `approved` records the review for
-# pre-release archives.
+# ADR-0012 covers Atoll's own work. The three MIT OR Apache-2.0 libraries
+# carry both texts beside their manifests. Dependencies, fonts and game data
+# retain the separate terms recorded in the archive's license bundle.
 
 [[asset]]
 id = "atoll-binaries"
@@ -19,12 +21,202 @@ redistribution = "GPL-3.0-only with corresponding source; see SOURCE.md"
 approved = true
 
 [[asset]]
+id = "game-components"
+scope = "game"
+patterns = ["capture.wasm", "ring.wasm", "parkour.wasm", "ghost-house.wasm"]
+provenance = "SDK examples built for wasm32-wasip2 by cargo xtask games"
+license = "MIT OR Apache-2.0"
+redistribution = "Include both SDK license texts and the example dependency notices"
+approved = true
+
+[[asset]]
+id = "sdk-examples"
+scope = "source"
+provenance = "SDK reference games and fixtures, including original Ghost House models, textures and eleven synthesized recordings documented in examples/ghost-house/look/README.md"
+license = "MIT OR Apache-2.0"
+redistribution = "Keep the SDK license texts and artwork provenance"
+approved = true
+[asset.objects]
+"crates/atoll-game-sdk/examples" = "1271c894e0ffb09ab0b1cdc290a893ead2d015ef"
+
+[[asset]]
+id = "generated-compatibility-tables"
+scope = "source"
+provenance = "Material defaults from Pumpkin items.json and measured glyph widths, documented in crates/atoll-content/tests/all/materials.rs and crates/atoll-content/data/README.md"
+license = "Compatibility data subject to the source material's terms"
+redistribution = "Only the derived tables for interoperability. Retain the data notice and measurement instructions"
+approved = true
+[asset.objects]
+"crates/atoll-content/data/ascii_columns.json" = "2307e338dfd7264820cf9dfe511b7c2caed6c7b7"
+"crates/atoll-content/data/unicode_columns.bin" = "b0250ec22ad35d1c688c7c3528d2806122b43f02"
+"crates/atoll-content/src/items/materials.json" = "1598842ad1323819ea047e9366a16dba6ae20fcc"
+
+[[asset]]
+id = "pumpkin-artwork"
+scope = "source"
+provenance = "Pumpkin-MC/Pumpkin at d93303e89fb90750181d11867d7492383399a1c2. The server embeds the PNG. The ICO and README illustration ship in source. See vendor/README.md"
+license = "GPL-3.0-only as published in the Pumpkin repository. No separate artwork statement found"
+redistribution = "Keep the upstream license and artwork notice"
+approved = true
+[asset.objects]
+"vendor/pumpkin/assets/default_icon.png" = "81b083f4d8ffe6a235c46ae35cabcc31d7249fcc"
+"vendor/pumpkin/assets/icon.ico" = "a2f932b03d22ead7cd4847a19256c9edeed8485f"
+"vendor/pumpkin/assets/pumpkin-chunk-loading.webp" = "e2f4efdf37f121c576b28f35509cd6498f80d393"
+
+[[asset]]
+id = "pumpkin-source-data"
+scope = "source"
+provenance = "Pumpkin data files, generated Rust tables and structures, language files, conventional tags, mappings, skin masks and fixtures described in vendor/pumpkin/assets/NOTICE.md"
+license = "Separate terms in the notice. Minecraft data is outside the GPL grant. Some sources and terms remain unresolved"
+redistribution = "The pins record the source snapshot only. Resolve the associated game data notices before distribution. Keep attribution and exclude the downloaded JAR and extracted data pack"
+approved = true
+[asset.objects]
+"vendor/pumpkin/assets" = "ac1ba94a1d7ea384162806e7ec1a5c26ec855019"
+"vendor/pumpkin/crates/pumpkin-data/src/generated" = "fcb2c2604d79b3753e397f92840e5321c84c8ba3"
+"vendor/pumpkin/crates/pumpkin-core/src/entity/player.rs" = "53c8a24d7e6af88d217db223fc70b570ec7105b0"
+"vendor/pumpkin/crates/pumpkin-util/assets" = "425c5ad88be5a5d7e7e1558e0c8f336fdfdffbe9"
+
+[[asset]]
+id = "public-illustrations"
+scope = "source"
+patterns = [
+    "crates/atoll-voyage/art/**", "crates/atoll-site/pictures/**", "crates/atoll-tide/palette.txt",
+    "design/*.png", "design/*.gif",
+]
+provenance = "Voyage sprites and tiles described in crates/atoll-voyage/art/README.md, the Tide palette, Studio views and site icons in docs/development/site.md, the wordmark and sharing cards in design/banner.md"
+license = "GPL-3.0-only for Atoll work, separate font terms"
+redistribution = "Use original drawings and public examples only. Keep the font notices for the Jersey 10 slogan and Studio typefaces"
+approved = true
+
+[[asset]]
+id = "presentation"
+scope = "source"
+provenance = "Atoll presentation and slide images described in pitch/README.md"
+license = "GPL-3.0-only for Atoll work"
+redistribution = "Part of the source documentation"
+approved = true
+[asset.objects]
+"pitch/atoll-pitch-deck.pdf" = "bbe06bd1913646dfbdd44b888577aa9e93c530ec"
+"pitch/slides" = "e48bc404e3c2c446fa035b197cbed26b927ecd84"
+
+[[asset]]
+id = "sound-fixture"
+scope = "source"
+provenance = "Original mono silence documented in crates/atoll-pack/src/assets/sound.rs"
+license = "GPL-3.0-only"
+redistribution = "Part of the pack test suite"
+approved = true
+[asset.objects]
+"crates/atoll-pack/tests/fixtures/short.ogg" = "7bac8aba8a05314e8a1d676bd393441095969e7a"
+
+[[asset]]
+id = "font-sources"
+scope = "source"
+provenance = "Font subsets and their licenses in design/fonts/README.md"
+license = "OFL-1.1"
+redistribution = "Include each font's OFL.txt"
+approved = true
+[asset.objects]
+"design/fonts" = "5e24371ac6d26fb419e11a4e449f08dfb91a1f50"
+
+[[asset]]
+id = "public-libraries"
+scope = "source"
+patterns = [
+    "crates/atoll-types/Cargo.toml", "crates/atoll-client/Cargo.toml",
+    "crates/atoll-game-sdk/Cargo.toml", "crates/atoll-game-sdk/README.md",
+    "crates/atoll-game-sdk/**/*.rs", "crates/atoll-game-sdk/wit/*.wit",
+    "crates/atoll-types/**/*.rs", "crates/atoll-client/**/*.rs",
+    "crates/atoll-types/tests/schemas.json", "crates/*/LICENSE-APACHE", "crates/*/LICENSE-MIT",
+]
+provenance = "Public Rust libraries and the game contract in the crate map"
+license = "MIT OR Apache-2.0"
+redistribution = "Keep both license texts with each library"
+approved = true
+
+[[asset]]
+id = "pumpkin-permissive"
+scope = "source"
+patterns = [
+    "vendor/pumpkin/crates/pumpkin-plugin-api/Cargo.toml",
+    "vendor/pumpkin/crates/pumpkin-plugin-api/**/*.rs",
+    "vendor/pumpkin/crates/pumpkin-plugin-api/LICENSE-*",
+    "vendor/pumpkin/crates/pumpkin-plugin-wit/**/*.wit",
+    "vendor/pumpkin/crates/pumpkin-plugin-wit/LICENSE-*",
+    "vendor/pumpkin/crates/pumpkin-plugin-utils/Cargo.toml",
+    "vendor/pumpkin/crates/pumpkin-plugin-utils/**/*.rs",
+    "vendor/pumpkin/crates/pumpkin-worldgen-api/Cargo.toml",
+    "vendor/pumpkin/crates/pumpkin-worldgen-api/**/*.rs",
+    "vendor/pumpkin/crates/pumpkin-worldgen-api/**/*.h",
+    "vendor/pumpkin/crates/pumpkin-worldgen-api/**/*.c",
+    "vendor/pumpkin/crates/pumpkin-worldgen-api/**/*.mjs",
+    "vendor/pumpkin/crates/pumpkin-worldgen-math/Cargo.toml",
+    "vendor/pumpkin/crates/pumpkin-worldgen-math/**/*.rs",
+]
+provenance = "Pumpkin plugin and world generation libraries. See each Cargo.toml and the WIT terms in vendor/pumpkin/README.md"
+license = "MIT OR Apache-2.0"
+redistribution = "Keep the upstream license texts and the separate Microsoft MIT notice for the gametest interface"
+approved = true
+
+[[asset]]
+id = "pumpkin-code"
+scope = "source"
+patterns = [
+    "vendor/pumpkin/**/*.rs", "vendor/pumpkin/**/*.wit", "vendor/pumpkin/**/*.toml",
+    "vendor/pumpkin/**/*.md", "vendor/pumpkin/**/*.lock", "vendor/pumpkin/**/*.yml",
+    "vendor/pumpkin/**/*.h", "vendor/pumpkin/**/*.c", "vendor/pumpkin/**/*.mjs",
+    "vendor/pumpkin/**/*.nix", "vendor/pumpkin/**/.gitignore", "vendor/pumpkin/**/LICENSE*",
+    "vendor/pumpkin/.devcontainer/devcontainer.json", "vendor/pumpkin/.dockerignore",
+    "vendor/pumpkin/.editorconfig", "vendor/pumpkin/.envrc", "vendor/pumpkin/.gitmodules",
+    "vendor/pumpkin/.github/CODEOWNERS", "vendor/pumpkin/.github/scripts/ci_packages.py",
+    "vendor/pumpkin/.github/scripts/worldgen_header_parity.sh", "vendor/pumpkin/Dockerfile",
+    "vendor/pumpkin/egg-pumpkin.json",
+]
+provenance = "Pumpkin sources and tools with patches recorded in vendor/PATCHES.md"
+license = "GPL-3.0-only"
+redistribution = "Retain the upstream licenses and patch history"
+approved = true
+
+[[asset]]
+id = "platform-source"
+scope = "source"
+patterns = [
+    "crates/**/*.rs", "xtask/**/*.rs", "crates/**/*.md", "docs/**/*.md", "*.md",
+    "vendor/PATCHES.md", "vendor/README.md", "pitch/README.md", "packaging/*.md", "LICENSE", ".gitignore",
+    ".cargo/config.toml", ".github/**/*.yml", ".github/**/*.md", "Cargo.lock", "Cargo.toml",
+    "clippy.toml", "deny.toml", "deny-permissive.toml", "rust-toolchain.toml", "rustfmt.toml",
+    "xtask/Cargo.toml", "crates/*/Cargo.toml", "crates/*/*.example.toml", "docs/book.toml",
+    "packaging/assets.toml", "packaging/container/*.Dockerfile", "packaging/container/.dockerignore",
+    "packaging/container/compose.yaml", "packaging/container/friends.yaml", "packaging/systemd/*.service",
+    "packaging/systemd/atoll.env", "packaging/systemd/control.env", "packaging/systemd/node.env",
+    "packaging/systemd/atoll.sysusers", "packaging/licenses/Apache-2.0.txt", "packaging/licenses/MIT.txt",
+    "design/banner.md", "design/tokens.json", "design/tokens.css", "design/specimen.html", "docs/api/openapi.json",
+    "docs/architecture/benchmarks/*.jsonl", "docs/architecture/benchmarks/*.json",
+    "crates/atoll-ui/tests/snapshots/*.html", "crates/atoll-content/tests/schemas.json",
+    "crates/atoll-voyage/tests/reader/index.html", "crates/atoll-voyage/tests/reader/search.json",
+    "crates/atoll-import/tests/fixtures/versions.json", "crates/atoll-pack/tests/fixtures/compiler.json",
+]
+provenance = "Atoll platform, build configuration, documentation, tests, generated schemas and design tokens"
+license = "GPL-3.0-only for Atoll work, included license texts retain their own terms"
+redistribution = "Ship the corresponding source with the platform license"
+approved = true
+
+[[asset]]
 id = "release-documents"
 scope = "archive"
-patterns = ["README.md", "SOURCE.md", "PATCHES.md", "manifest.json", "COPYING"]
+patterns = ["README.md", "SOURCE.md", "PATCHES.md", "manifest.json"]
 provenance = "Written or generated by cargo xtask dist from this repository"
 license = "GPL-3.0-only"
 redistribution = "Part of the Atoll distribution"
+approved = true
+
+[[asset]]
+id = "platform-license"
+scope = "archive"
+patterns = ["COPYING"]
+provenance = "LICENSE at the repository root, GNU GPL version 3 by the Free Software Foundation"
+license = "Verbatim copying terms in the license document"
+redistribution = "Include the complete text unchanged"
 approved = true
 
 [[asset]]
@@ -65,20 +257,36 @@ redistribution = "Each license is kept in the Studio stylesheet and in licenses/
 approved = true
 
 [[notice]]
+id = "pumpkin-artwork"
+source = "vendor/README.md"
+provenance = "Pumpkin's default server icon and source artwork at the pinned revision"
+license = "GPL-3.0-only as published in the Pumpkin repository. No separate artwork statement found"
+redistribution = "Include this notice with the embedded server icon"
+approved = true
+
+[[notice]]
 id = "pumpkin-game-data"
 source = "vendor/pumpkin/assets/NOTICE.md"
-provenance = "Pumpkin's generated game data, derived from Minecraft releases and compiled into the binaries"
-license = "Mojang Studios terms as described in the notice; not GPL"
-redistribution = "Shipped for protocol compatibility under the terms the notice cites; owner review at step 100"
-approved = true
+provenance = "As published by Pumpkin-MC/Pumpkin at d93303e89fb90750181d11867d7492383399a1c2. Includes converted Minecraft structures, Java and Bedrock English text, generated game tables and conventional tags."
+license = "Minecraft material belongs to Mojang Studios / Microsoft Corporation, outside the GPL grant. Source and terms of individual conventional tags unresolved."
+redistribution = "As published by upstream. Rights review open for source and binaries."
+approved = false
+
+[[notice]]
+id = "bedrock-data"
+source = "vendor/pumpkin/assets/bedrock/README.md"
+provenance = "Bedrock Dedicated Server data and conversions via CloudburstMC/Data (26.70 dump) and altayofficial/BedrockData. See pumpkin-game-data for file revisions and modifications."
+license = "Apache-2.0 at the cited Cloudburst revision and CC0-1.0 at the cited BedrockData revision, subject to third-party rights"
+redistribution = "As published by upstream. Rights review open for game data and unpinned inputs."
+approved = false
 
 [[notice]]
 id = "geyser-mappings"
 source = "vendor/pumpkin/assets/bedrock/LICENSE-GEYSER"
-provenance = "Bedrock mappings from GeyserMC in Pumpkin's assets"
-license = "MIT"
-redistribution = "MIT attribution"
-approved = true
+provenance = "GeyserMC/mappings block, biome and item mappings, Geyser player geometry and skin opacity masks in Pumpkin"
+license = "MIT for GeyserMC contributions only"
+redistribution = "Keep the MIT notice. Rights review open for underlying game data and unpinned inputs."
+approved = false
 
 [[notice]]
 id = "studio-font-licenses"

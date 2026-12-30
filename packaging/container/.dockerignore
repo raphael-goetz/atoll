@@ -1,0 +1,3 @@
+# The Dockerfiles read only from the separate dist context.
+**
+!*.Dockerfile

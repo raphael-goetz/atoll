@@ -1,38 +1,30 @@
 # Link Minecraft and Discord accounts
 
-At the end, a player can type `/link discord` in the game and connect their
-Discord account to their character. You do this once for each network. It takes
-about 20 minutes.
+Players will be able to link a character by getting a code in Minecraft
+and entering it in Discord. Set this up once for each network.
 
-For messages about reports in a Discord channel, see [Get notifications in
-Discord](notifications.md). That needs none of the steps on this page.
+**You need** an **Administrator** or **Owner** account, a domain pointing
+to your server, a web server such as Caddy and a new Discord application.
+Register the command from a Bash or Zsh terminal on Linux, macOS or
+Windows with WSL.
+
+For alerts in a staff channel, use [Discord notifications](notifications.md).
+They work without account linking.
 
 ## Account linking
 
-A player gets a code in the game and types it in Discord. Discord signs that
-message, and Atoll checks the signature.
+Discord signs the message containing the code. Atoll checks the signature
+and refuses a clock difference of more than 60 seconds. Check your
+server clock before starting.
 
-### Before you start
-
-You need
-
-- the role **Administrator** or **Owner** in the network,
-- a domain whose name leads to the machine that runs Atoll, such as
-  `atoll.example.com`,
-- a web server on that machine, such as Caddy. The [next
-  part](#open-one-path-to-the-internet) has its settings,
-- the right time on the machine that runs Atoll. A difference of more than 60
-  seconds is refused,
-- a **new** Discord application. An application that already runs a bot would
-  stop getting its commands.
-
-The command in step 4 needs a terminal of Linux, macOS or WSL on Windows.
+> **Careful.** Use a separate application. Changing the address on an
+> existing bot can redirect its commands away from it.
 
 ### Open one path to the internet
 
-Atoll listens only on its own machine. Discord has to reach one path of it, so a
-web server forwards **only** `/v1/discord/interactions/`. **Forward nothing
-else: the rest is Studio and must stay closed.**
+With the default setup, Studio listens on the server itself. Let Discord
+reach only the path starting with `/v1/discord/interactions/`. Keep
+Studio private. The example uses Caddy on the same Linux machine as Atoll.
 
 1. [Install Caddy](https://caddyserver.com/docs/install) on the machine that
    runs Atoll.
@@ -55,12 +47,13 @@ else: the rest is Studio and must stay closed.**
 5. Open `https://atoll.example.com/` in a browser. It must show an error 404 and
    not Studio.
 
-<a id="limit-requests"></a>
-Also limit this path to about 300 requests a minute for each address, if your
-web server can. Without that, one stranger can block linking for everybody, but
-nothing else. Caddy needs an extra module for it, nginx has it built in as
-`limit_req`. [The
-endpoint](../architecture/moderation-integrations.md#the-endpoint) says why.
+### Limit requests
+
+Atoll sees the web server's address for every request. That means one
+person can use up the shared allowance and stop other players linking
+accounts. Set a limit for each client address on this path at the web
+server. Keep it below [Atoll's shared limit](../architecture/moderation-integrations.md#the-endpoint)
+of 600 requests a minute. For example, try 300 per minute per address.
 
 ### 1. Create the application
 
@@ -74,8 +67,10 @@ endpoint](../architecture/moderation-integrations.md#the-endpoint) says why.
 
 1. In Studio, open **Settings**, **Connections**, then **Discord and webhooks**.
 2. Beside **Discord account linking**, choose **Set up**.
-3. Paste the public key, choose **Save key** and confirm.
-4. Copy the **Interactions Endpoint URL**. Replace everything before
+3. Paste the key into **Application public key**.
+4. Choose **Save key**.
+5. Confirm with **Save Discord application**.
+6. Copy the **Interactions Endpoint URL**. Replace everything before
    `/v1/discord/interactions/` with your own address, such as
    `https://atoll.example.com`. Keep the rest.
 
@@ -88,30 +83,39 @@ endpoint](../architecture/moderation-integrations.md#the-endpoint) says why.
 
 ### 4. Register the command
 
-Discord has no page for this step. You send one request from a terminal on your
-own computer.
+Send one request from a terminal on your computer. Keep the bot token
+private. Atoll needs only the public key.
 
 1. In the Developer Portal, open **Bot** and create a token.
-2. Replace `<application ID>` below and run the lines. Paste the token when the
-   terminal waits. It shows nothing while you paste.
+2. Replace `<application ID>` below. Run the entire block in Bash or Zsh.
+   At the prompt, paste the token and press Enter. The shell hides it and
+   sends the header to curl through standard input, keeping the token out
+   of the process arguments.
 
    ```sh
-   read -rs DISCORD_BOT_TOKEN
-   curl -X POST "https://discord.com/api/v10/applications/<application ID>/commands" \
-     -H "Authorization: Bot $DISCORD_BOT_TOKEN" \
-     -H "Content-Type: application/json" \
-     -d '{
-       "name": "link",
-       "description": "Link your Minecraft character",
-       "options": [{
-         "type": 3, "name": "code", "required": true,
-         "description": "The code from /link discord in the game"
-       }]
-     }'
-   unset DISCORD_BOT_TOKEN
+   (
+     set +x
+     set +a
+     unset DISCORD_BOT_TOKEN
+     builtin printf 'Bot token: ' >&2
+     IFS= read -rs DISCORD_BOT_TOKEN || exit 1
+     builtin printf '\n' >&2
+     builtin printf 'Authorization: Bot %s\n' "$DISCORD_BOT_TOKEN" |
+       curl -q --header @- "https://discord.com/api/v10/applications/<application ID>/commands" \
+         -H "Content-Type: application/json" \
+         -d '{
+           "name": "link",
+           "description": "Link your Minecraft character",
+           "options": [{
+             "type": 3, "name": "code", "required": true,
+             "description": "The code from /link discord in the game"
+           }]
+         }'
+   )
    ```
 
-3. Reset the token on the page **Bot**. Atoll does not need it.
+3. Reset the token on the page **Bot**, even if the request failed. Atoll
+   does not need it.
 
 You can translate the two descriptions. The names `link` and `code` must stay.
 
@@ -126,29 +130,33 @@ https://discord.com/oauth2/authorize?client_id=<application ID>&scope=applicatio
 
 ### 6. Try it
 
-1. Join the network and type `/link discord`. You get a code that works for ten
-   minutes.
-2. In Discord, type `/link` and enter the code. Only you see the answer. It
+1. Join the network and type `/link discord`. The code works once for
+   ten minutes. Asking for a new code replaces the old one.
+2. In Discord, type `/link` and enter your code. The private answer
    names your character.
-3. Type `/link discord` in the game again. It shows the end of the ID of your
-   Discord account.
+3. Type `/link discord` again in the game.
 
-A player removes the link with `/link discord remove`.
+**It worked if Minecraft shows the last four digits of your Discord ID.**
+Use `/link discord remove` in the game to unlink it.
 
 ### What is not proved
 
-A link proves that somebody had both accounts at that moment. It does not prove
-that both belong to one person.
+A link shows that a Discord user entered a valid code. Players can pass
+codes to each other. Never use a link alone as proof that one person
+owns both accounts.
 
-- A player who gives away a code is linked to the Discord account of whoever
-  types it.
-- Somebody can be talked into typing the code of a stranger. They cannot undo
-  that in Discord. They should tell your staff the name of the character.
+If someone entered a stranger's code, they cannot undo the link in
+Discord. Ask for the character's current name. As an **Account reviewer**
+or **Owner**, remove the link this way.
 
-To remove such a link you need the role **Account reviewer** or **Owner**. In
-Studio, open **Settings**, **Developer console** and find the player with
-`player.lookup`. Then open `player.unlink`. Enter the answer as `reference` and
-`discord` as `provider`.
+1. Select the network in Studio.
+2. Open **Settings** → **Developer console**.
+3. Open `player.lookup` and enter the exact current `name`.
+4. Choose **Run query** and copy the player reference.
+5. Open `player.unlink` and paste it into `reference`.
+6. Set `provider` to `discord`.
+7. Choose **Review change**.
+8. Check the character and choose **Apply player.unlink**.
 
 ### Problems
 
@@ -164,3 +172,8 @@ Studio, open **Settings**, **Developer console** and find the player with
 
 In **Discord and webhooks**, choose **Turn off**. Players get no more codes. The
 links that exist stay.
+
+## Next
+
+- [Get notifications in Discord](notifications.md) sends reports to a staff channel.
+- [Answer players](support.md) gives players a private way to report a mistaken link.

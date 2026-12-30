@@ -25,17 +25,19 @@ fn other_schema(pin: &RevisionMetadata, now: &RevisionMetadata, message: &'stati
     error
 }
 
-/// A promotion may bring a later schema version into an environment, but not
-/// take an entry back to an earlier one.
-pub(crate) fn keeps_migrations(source: &ReleaseManifest, current: &ReleaseManifest) -> Result<()> {
-    for pin in source.content.values() {
+/// Drafts and promotions must preserve deployed schema migrations.
+pub(crate) fn keeps_migrations(
+    source: &BTreeMap<ContentId, RevisionMetadata>,
+    current: &ReleaseManifest,
+) -> Result<()> {
+    for pin in source.values() {
         if let Some(now) = current.content.get(&pin.id)
             && (pin.schema != now.schema || pin.schema_version < now.schema_version)
         {
             return Err(other_schema(
                 pin,
                 now,
-                "the destination already has a later schema version of this entry, promote a release that has it too",
+                "select a revision with at least the deployed schema version",
             ));
         }
     }

@@ -1,50 +1,71 @@
 # Use Atoll in a terminal
 
-At the end, you can run every operation of Atoll from the command line. You need
-an Atoll that runs, and a sign-in. In the folder of the archive, write `./atoll`
-in place of `atoll`.
+You'll sign in, find your network and check which address players can use.
+An operation is a named task, such as looking up the network's address.
+
+**You need** [Atoll running](quickstart.md) and a Studio sign-in. In an
+unpacked archive, replace `atoll` with `./atoll`.
+
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
+`cargo run --locked -p atoll -- up`. Keep any options that follow.
 
 ## Sign in and run an operation
 
-1. Sign in. The command asks for the password and does not show it.
+1. Open a second terminal and sign in. The default name is `owner`. For
+   another account, add `--handle` followed by your sign-in name.
 
    ```sh
    atoll auth login
    ```
 
-   It signs in as `owner`. For another name, add `--handle` and the name.
-2. Look at what you can do.
-
-   ```sh
-   atoll ops list
-   ```
-
-3. Run one.
+2. Check the server in the prompt before entering your password. Nothing
+   appears while you type. If Studio gave you a temporary password, choose
+   your own in Studio first.
+3. List your networks and copy the ID starting with `net_`. If your role
+   covers only one network, ask whoever invited you for its ID.
 
    ```sh
    atoll ops call network.list
    ```
 
-Later commands use this sign-in. It is saved for your user only. It ends with
-`atoll auth logout`, after 30 minutes without use or after 12 hours.
+4. Replace `<id>` with that ID, keeping the quotes. This selects the network
+   for the command, also called its scope.
 
-An operation inside a network needs `--scope '{"network":"<id>"}'`.
-`network.list` shows the ID. If an operation changes something, add `--review`:
-you read what will happen and then type `apply`.
+   ```sh
+   atoll ops call network.join --scope '{"network":"<id>"}'
+   ```
+
+**It worked if the reply shows who can join under `access`.** Look for the
+port and the exact hostnames of games and other routes under `hosts`.
+If Atoll has no known proxy, the address can be missing. Only people with
+`network.write` see private addresses and the commands for friends.
+
+## Find other commands
+
+1. List your operations. Without a scope, commands that need a network are
+   missing from this list.
+
+   ```sh
+   atoll ops list --scope '{"network":"<id>"}'
+   ```
+
+2. For a change, add `--review` to the call. Check what will happen before
+   typing `apply`.
+3. When you're done, run `atoll auth logout`. Otherwise the saved sign-in
+   expires after 30 minutes without use or 12 hours in total.
 
 ## See what runs
+
+On the computer running Atoll, use
 
 ```sh
 atoll status
 ```
 
-This needs no sign-in, but the right to read the folder with the data. It shows
-the addresses, the process IDs and the lobby. The lobby is ready when its
-`phase` is `ready`. `mcp` is the address for [agents](../architecture/ai.md).
-Add `--json` for a program.
-
-`network.join` shows the port for players, the names of your games and who may
-join. The private address appears only for people who may change the network.
+You need permission to read the data folder. No sign-in is needed. Look for
+`ready` set to `true`. The output also lists addresses, process IDs and the
+lobby. `mcp` is for [agents](../architecture/ai.md). Add `--json` for a program.
 
 ## Use another folder
 
@@ -67,10 +88,13 @@ With another port for Studio, sign in with its address:
 atoll auth login --server http://127.0.0.1:8090
 ```
 
+At sign-in Atoll checks `--server` first, then `ATOLL_SERVER`, the server
+saved from your last sign-in, and finally `http://127.0.0.1:8080`.
+
 ## Start without a person at the terminal
 
-The first `atoll up` asks for the password of the owner only in a terminal. For
-a service or a script, create the owner before the first start:
+The first `atoll up` asks for the password of the owner only in an interactive
+terminal without `--json`. For a service or a script, create the owner before the first start:
 
 ```sh
 atoll auth bootstrap
@@ -78,7 +102,7 @@ atoll auth bootstrap
 
 It asks at a hidden prompt. A script gives the password as one line on standard
 input, for example from a file that only it can read. Never write a password
-into the command itself: other programs on the computer can see it.
+into the command itself. Other programs on the computer can see it.
 
 Atoll must be stopped for this. Only one program can use its folder at a time.
 
@@ -87,3 +111,9 @@ Atoll must be stopped for this. Only one program can use its folder at a time.
 `atoll up --offline-dev` does not ask Mojang who a player is. Anybody can use
 any name, so it accepts only players on this computer. [Test bots](test-bots.md)
 need it.
+
+## Next
+
+- [Try test bots](test-bots.md) adds two players to a local test network.
+- [Troubleshooting](troubleshooting.md) helps with sign-in and port errors.
+- [Connect an agent](../architecture/ai.md) explains how another client uses the same operations.

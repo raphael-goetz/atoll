@@ -19,7 +19,9 @@ cells and what is in progress. The records of a world are in
 `atoll-furniture.json` in the world's folder, so checkpoints and backups
 include them. A file that cannot be read stops the server before it takes
 players, and the error names the file and what is wrong in it. It is never
-replaced with an empty one.
+replaced with an empty one. If two pieces still claim the same solid cell
+after recovery, startup stops and the file stays unchanged. Resolve the
+overlap before restarting.
 
 The display, the clickable boxes and the barriers in the solid cells are made
 from the records. While a piece stands, nothing else can write into its
@@ -132,7 +134,8 @@ cannot apply one without that.
 
 The player who owns the piece gets the item back if they are on this server
 and not in creative mode, in whatever dimension they are. If their inventory
-is full, the piece stays; repeat the removal later. For everybody else the
+is full or they are dead or respawning, the piece stays. Retry the removal
+once they can receive the item. For everybody else the
 piece is gone for good, because a player on another server or offline cannot
 be given anything. If the item no longer exists, nobody gets one. The server
 log says how many pieces it removed, how many items it returned and how many

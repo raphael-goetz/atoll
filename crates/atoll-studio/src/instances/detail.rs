@@ -168,7 +168,7 @@ fn Server(
             live::interval().await;
         }
     });
-    let mut change = use_signal(|| None::<Proposal>);
+    let mut change = use_signal(|| None::<(Proposal, Option<GroupInfo>)>);
     let mut modal = use_signal(|| None::<Action>);
     let snapshot = state.read();
     let permissions = Rights::for_session(&session);
@@ -247,12 +247,8 @@ fn Server(
                     .iter()
                     .find(|r| r.base.id == id && r.generation == generation && r.active())
             {
-                change.set(Some(shutdown(
-                    network,
-                    row,
-                    copy,
-                    matches!(intent, Action::Stop(..)),
-                )));
+                let request = shutdown(network, row, copy, matches!(intent, Action::Stop(..)));
+                change.set(Some((request, None)));
             }
         }
         Action::Rules => count.call(()),
@@ -268,7 +264,7 @@ fn Server(
         if selection.copy.is_none() && current == "overview" && row.status() == atoll_ui::Status::Failed {
             DidNotStart { network, row:row.clone(), scope:scope(network,row,None), connected,
                 startable:allowed(&session,"group.reconcile") && !row.group.rollout.as_ref().is_some_and(|update| update.pending()),
-                console:permissions.console, on_review:move |input| change.set(Some(input)),
+                console:permissions.console, on_review:move |input| change.set(Some((input, None))),
                 on_started:move |_| refresh.restart() }
         }
         match current {
@@ -282,7 +278,10 @@ fn Server(
                     if editing {
                         Settings { network, row: row.clone(), copy: selection.copy, enabled: connected,
                             on_close:move |_| {navigator.replace(close.clone());},
-                            on_review: move |input| change.set(Some(input)) }
+                            on_review: {
+                                let shown = row.group.clone();
+                                move |input| change.set(Some((input, Some(shown.clone()))))
+                            } }
                     }
                 }
             },
@@ -290,7 +289,7 @@ fn Server(
         match modal() {
             Some(Action::Count) if permissions.scale => rsx! {
                 ScaleDialog { network, row: row.clone(), enabled:connected, scope: scope(network, row, None),
-                    on_dismiss: move |_| modal.set(None), on_review: move |proposal| { modal.set(None); change.set(Some(proposal)); } }
+                    on_dismiss: move |_| modal.set(None), on_review: move |proposal| { modal.set(None); change.set(Some((proposal, None))); } }
             },
             Some(action @ (Action::Restart | Action::Upgrade)) if permissions.versions => rsx! {
                 VersionDialog { network, row: row.clone(), restart: action == Action::Restart,
@@ -299,8 +298,8 @@ fn Server(
             },
             _ => rsx! {},
         }
-        if let Some(proposal) = change() && allowed(&session, proposal.operation) {
-            ChangeDialog { client, proposal, connected, on_close: move |_| change.set(None), on_applied: move |_| {
+        if let Some((proposal, base)) = change() && allowed(&session, proposal.operation) {
+            ChangeDialog { client, proposal, connected, base, on_close: move |_| change.set(None), on_applied: move |_| {
                 if editing { navigator.replace(overview.clone()); }
                 refresh.restart();
             } }

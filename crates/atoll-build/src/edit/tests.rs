@@ -204,10 +204,57 @@ fn paste(clipboard: &Arc<Clipboard>, origin: Pos, transform: Transform) -> Opera
 }
 
 #[test]
+fn cut_leaves_later_contents_and_displays_alone() -> Result {
+    let mut grid = scene();
+    let source = copied(&grid, [0; 3])?;
+    let pos = [-1, 60, -1];
+    grid.set(pos, chest(b"changed"));
+    grid.set([0, 60, -1], Cell::plain(STONE));
+    grid.add(display(2, [0.5, 60.5, -0.5], 0.0));
+    let cut = prepare(&grid, &plan(scene_box(), Operation::Cut(source)))?;
+    for change in &cut.changes().blocks {
+        assert_eq!(
+            grid.write(change.pos, &change.old, &change.new),
+            change.pos != pos
+        );
+    }
+    for change in &cut.changes().displays {
+        grid.write_display(change);
+    }
+    assert_eq!(grid.cell(pos), Some(chest(b"changed")));
+    assert_eq!(grid.cell([0, 60, -1]), Some(Cell::plain(STONE)));
+    assert_eq!(grid.all_displays(), [&display(2, [0.5, 60.5, -0.5], 0.0)]);
+    Ok(())
+}
+
+#[test]
+fn cut_compares_the_exact_display_position_in_the_original_selection() -> Result {
+    let mut grid = Grid::default();
+    // Relative to x = -1 this becomes 1.1, which cannot round-trip to 0.1.
+    let original = display(1, [0.1, 60.5, -0.75], 90.0);
+    grid.add(original.clone());
+    let cut = Operation::Cut(copied(&grid, [0; 3])?);
+    let other = scene_box().moved([1, 0, 0]).ok_or("invalid selection")?;
+    assert!(matches!(
+        prepare(&grid, &plan(other, cut.clone())),
+        Err(EditError::Clipboard)
+    ));
+    let edit = prepare(&grid, &plan(scene_box(), cut))?;
+    let [DisplayChange::Removed(removed)] = edit.changes().displays.as_slice() else {
+        return Err("expected one display removal".into());
+    };
+    assert!(same_display(&original, removed));
+    Ok(())
+}
+
+#[test]
 fn cut_and_paste_move_blocks_contents_and_displays() -> Result {
     let mut grid = scene();
     let clipboard = copied(&grid, [-1, 60, -2])?;
-    run(&mut grid, &plan(scene_box(), Operation::Clear))?;
+    run(
+        &mut grid,
+        &plan(scene_box(), Operation::Cut(clipboard.clone())),
+    )?;
     assert_eq!(grid, Grid::default());
     run(
         &mut grid,
@@ -283,6 +330,26 @@ fn a_pasted_scene_turns_and_mirrors_with_its_contents() -> Result {
             .filter(|cell| cell.state == CHEST)
             .collect();
         assert_eq!(chests, [chest(b"loot")]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_display_on_a_block_face_stays_in_the_paste_mask() -> Result {
+    let mut source = Grid::default();
+    source.add(display(1, [-1.0, 60.0, -2.0], 0.0));
+    let clip = copied(&source, [-1, 60, -2])?;
+    for by in Transform::all() {
+        for dest in [[64, 60, 64], [-64, 60, -64]] {
+            let mut out = Grid::default();
+            let mut edit = plan(scene_box(), paste(&clip, dest, by));
+            let block = Selection::new(dest, dest);
+            edit.mask = Mask::Inside(block);
+            run(&mut out, &edit)?;
+            let displays = out.all_displays();
+            assert_eq!(displays.len(), 1, "{by:?} at {dest:?}");
+            assert!(block.contains_point(displays[0].position));
+        }
     }
     Ok(())
 }

@@ -1,38 +1,82 @@
-# Troubleshooting
+# Fix common problems
 
-Atoll prints one line per problem with a hint, and a trace ID for errors
-from an operation. `--json` turns both into machine-readable output. Set
-`RUST_LOG`, for example `RUST_LOG=info`, for more detail from `atoll up`.
+Use the message in the terminal or in Minecraft to find the next check.
+Start with the section that matches where you got stuck.
+
+**You need** the exact message and access to the computer running Atoll
+for server logs.
+
+1. Copy the message, including any trace ID. This ID identifies one request.
+2. Find it under [startup](#startup-and-ports), [sign-in](#sign-in-and-permissions),
+   [joining](#joining-and-waiting) or [builds](#builds-and-downloads).
+3. Make one change and repeat the step that failed.
+
+**It worked if the original step finishes and the message stays gone.**
+For more detail, start with `RUST_LOG=info` before your usual command.
+Keep detailed logs private. Add `--json` if a program reads the output.
+
+## Startup and ports
+
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
+`cargo run --locked -p atoll -- up`. Keep any options that follow.
 
 | Message or symptom | Cause | Fix |
 |---|---|---|
-| `Cannot bind Studio and API. Check --listen-api` | Another program uses port 8080. | Start with `--listen-api 127.0.0.1:8081` or another free loopback port. |
+| `Cannot bind Studio and API. Check --listen-api` | Another program uses port 8080. | Start with `--listen-api 127.0.0.1:8090` or another free loopback port. |
 | `Cannot bind Java proxy. Check --listen-public` | Another server uses port 25565. | Start with `--listen-public 127.0.0.1:25566` or stop the other server. |
 | `--listen-api requires a loopback address` | Studio, the API and MCP are local in all-in-one mode. | Reach them through [an SSH tunnel](installation.md#open-studio), or run `atoll api serve` with TLS for remote access. |
 | `--offline-dev requires a loopback Java listener` | Offline mode skips account checks. | Use it only for local tests, without `--listen-public` on another address. |
 | `Cannot open port 8081 for resource packs` | Another program uses the port. | Add `--listen-packs 0.0.0.0:8082` or another free port, and forward that one in your router. It opens the resource packs and nothing else. See [Other ports](friends.md#other-ports). |
 | `Without account checks anybody can call themselves by your name` | `--friends` and `--offline-dev` were used together. | Leave out `--offline-dev`. |
-| `Nobody can sign in to Studio yet` | The data directory has no owner account yet, and Atoll had no terminal to ask for a password in. | Stop Atoll and start it in a terminal: it asks for the password. For a service, run the printed `atoll auth bootstrap` command. |
+
+## Sign-in and permissions
+
+| Message or symptom | Cause | Fix |
+|---|---|---|
+| `Nobody can sign in to Studio yet` | The folder has no owner. Atoll started without a terminal or with `--json`. | Check `--data-dir` first. For a fresh install, stop Atoll and restart in a terminal without `--json`. For a service, run the printed `atoll auth bootstrap` command while stopped. |
 | <a id="i-forgot-my-password"></a>Nobody can sign in, or a password no longer works | It was forgotten, or it came from an invitation and its 7 days are over. | See [If you forgot your password](invite-helpers.md#i-forgot-my-password). |
 | Studio opens almost empty and asks for a network ID | Your role is for one network, and the address does not name it. | Ask for the [address with the network in it](invite-helpers.md#your-role-is-for-one-network). |
 | `Choose your own password first` | You signed in with a password that somebody else made. | Open Studio, sign in and choose your own. Then run `atoll auth login` again. |
 | `You are not signed in to …` | No session is saved for this host, or it has ended. | Run `atoll auth login`. A session ends after 30 minutes without use or 12 hours in total. |
 | `Staff approval required` | The change needs a staff member to confirm its exact plan. | Follow the next step in the message. Staff can use `atoll ops call <operation> --review`; `atoll ops call plan.list` shows plans that wait for them. |
-| `atoll status` says `Atoll is not running in this data directory` | Atoll is stopped, or it uses another data directory. | Pass the same `--data-dir` as `atoll up`. |
+| `atoll status` says `Atoll is not running in this data directory` | Atoll is stopped or its live status file is unavailable in this folder. | Check that you used the same `--data-dir` as `atoll up`. |
+| `Local status changed repeatedly. Try again` | On Linux and macOS, Atoll replaced the status file during all three attempts to read it. | Run `atoll status` again. |
 | `Waiting for a game server from an earlier run to exit` | A game server from a crashed run still holds its world. | Follow the printed instructions to end that process. Atoll then continues on its own. |
+
+## Joining and waiting
+
+| Message or symptom | Cause | Fix |
+|---|---|---|
 | Players see an authentication error | Online mode could not verify the account with Mojang. | Check outbound HTTPS from the host. The proxy denies logins while verification is unavailable. |
 | <a id="my-friend-cannot-join"></a>A friend cannot reach your network | Atoll is not open to other computers, or a firewall, the router or the provider is in the way. | Go through [If a friend cannot join](friends.md#my-friend-cannot-join). |
 | A friend reads "This network is private" or "This network is closed right now" | Only invited people or only the team can join. | Open **Settings**, **Joining** in Studio and invite the friend's Minecraft name, or let everyone in. See [Who can join](who-can-join.md). |
-| A player sees "The connection to the server was interrupted" | The proxy ended the connection: no server could take the player, the client did not answer in time or it sent an invalid packet. | Look for `Proxy ends a player's connection` in the log of `atoll up`. It names the cause, the step the player was in (`step`) and the server, and no player. `A player was kicked` stands for a kick by a server or a rule. `A server did not take an arriving player` means that the player was moved to a lobby instead. `A write kept the store busy` near it means that the disk or a long change held up the control plane. |
-| A player sees "The server could not load your saved data" | The player's file or advancements exist on the server, but cannot be read or are damaged. The login is refused so that no save replaces them. | See [A player file cannot be read](#a-player-file-cannot-be-read). |
+| A player sees "The connection to the server was interrupted" | No server could take the player, the client timed out or it sent an invalid packet. | Look for `Proxy ends a player's connection` in the log. Check the cause, `step` and server. See [connection logs](#connection-logs). |
+| A player sees "The server could not load your saved data" | The server could not read the player's data or finish saving it at logout. | See [A player file cannot be read](#a-player-file-cannot-be-read). |
 | A player sees "Your previous session is still closing" | The same player is still connected, or their last save has not finished after ten seconds. The server lets nobody in before that save. | Try again. If it stays, check the disk and the log for a save that hangs. |
-| A player waits in an empty world and is not moved on | The control plane does not answer the proxy, or no server is free. In the first case the player reads "The network does not answer at the moment. You stay connected." | Look for `The authority does not answer, a player waits for it` and `A waiting player's queue ticket expired` in the log. The proxy asks again on its own. A player who was in the waiting room keeps the connection for 60 seconds without an answer, a player who has just lost a server for 20 seconds. |
-| A player who wanted to join a game ends up in the lobby | The queue of that game refused the player: it is full or closed, the player still has a place in another queue, or an earlier match is still on record. The player reads "This mode is full or about to start" in the first case. The log does not say which. Players whose match server has just ended probably meet the last case, but no run has confirmed that yet. | Look for `A queue refused a player, who now waits for a lobby` in the log and compare it with the queues and matches at that time. The player can join the game again when the reason is gone. |
+| A player waits in an empty world | No server is free or the proxy can't reach the service that assigns places. | Check **Servers** and [connection logs](#connection-logs). The proxy retries automatically. |
+| A player tries to join a game and returns to the lobby | The queue may be closed or full. The player might still have another place. | Look for `A queue refused a player, trying the lobby`. Check the queues and active rounds at that time. The line alone doesn't tell you why. |
 | Players on other computers get no resource pack, and the log says so at the start | Atoll was opened with `--listen-public` alone. | Start with `--friends` in place of it, or set `--pack-base-url`. |
-| The loader reports a `GLIBC_2.x` version as not found | The Linux host's glibc is older than the archive needs. `manifest.json` records the minimum, at most 2.35. | Use a newer distribution. |
-| macOS refuses to open `atoll` | The archive is not notarized and the browser marked the download. | Run `xattr -d com.apple.quarantine atoll atoll-proxy` in the archive directory after verifying the checksum. |
-| "This build carries no game templates" | Only release archives embed them. | Run `cargo xtask games` first and start Atoll in the repository. |
-| A source build of `atoll up` asks for `target/studio` | Only release archives embed Studio. | Run `cargo xtask studio` first, or pass `--studio-dir`. |
+
+## Builds and downloads
+
+| Message or symptom | Cause | Fix |
+|---|---|---|
+| The loader reports a `GLIBC_2.x` version as not found | The Linux host's glibc is older than the archive needs. Check `requirements.glibc` in `manifest.json`. | Compare `ldd --version` with that value. Build on a compatible Linux system or use a host that meets the requirement. |
+| macOS refuses to open `atoll` | Atoll's macOS archives are not notarized. | Leave macOS protections on. [Build from source you trust](quickstart.md#start-from-source) or wait for a signed, notarized release whose publisher you can verify independently. |
+| "This build carries no game templates" | The program has no embedded templates and can't find them in `target/games`. | Run `cargo xtask games` first and start Atoll in the repository. |
+| A source build of `atoll up` asks for `target/studio` | The program needs external Studio files. | Run `cargo xtask studio` first, or pass `--studio-dir`. |
+
+## Connection logs
+
+- `A player was kicked` means a server or a rule ended the visit.
+- `A server did not take an arriving player` means the proxy tried a lobby.
+- `A write kept the store busy` points to a slow write or a long change.
+- `The authority does not answer, a player waits for it` means the proxy
+  is waiting for the service that assigns places. It waits up to 60 seconds
+  in a waiting room or 20 seconds after losing a server.
+- `A waiting player's queue lease expired, checking for a retained place`
+  means the proxy is checking whether the player still has a place.
 
 ## Masked chat
 
@@ -56,12 +100,20 @@ player's login.
 The world folder of a server under `atoll up` is
 `node/<environment>/instances/<instance>/data/world` in the data directory.
 `instance.list` shows the instance. A standalone server has it in its own
-`world` folder. Next to it, `data/usercache.json` lists the UUID of each player
-name. The files in the world folder are `players/data/<uuid>.dat` and
+`world` folder. In a managed instance, `data/usercache.json` can help match a name to
+a UUID, the account's identifier. It only holds up to 1,000 recent profiles. The files in the world folder are `players/data/<uuid>.dat` and
 `players/advancements/<uuid>.json`.
 
-If the cause is a permission or a disk error, fix it. The player can join again
-without a restart. If the file is damaged, work in this order:
+If the log said `Failed to save player on disconnect` when the player left,
+the server exhausted its retries. It refuses that player until restart and
+reports a failed checkpoint. Fix the storage problem and check the saved inventory
+before reopening the server. A restart can load an older inventory and
+cannot recover changes that never reached disk.
+
+For a read error, fix the permission or disk problem and retry without a
+restart. Two entries for the same inventory or ender chest slot also count
+as damage, even if they use different numbers for the same equipment slot.
+If the file is damaged, work in this order:
 
 1. **Save a good copy first, while the server still runs.** A world keeps only
    its two newest checkpoints, and stopping the server writes another one. Look
@@ -124,17 +176,10 @@ same checkpoint.
 node files that are newer than its control plane records. Restore the same
 generation again with a current Atoll, into a new directory.
 
-If you cannot update, do this in the folder that you just restored, and only
-there:
-
-1. Stop Atoll, and make sure that the old installation no longer runs.
-2. Delete `node/dev/cursor.json` in the restored folder.
-3. Start `atoll up` with that folder.
-
-If the message comes back, restore an older generation with `--generation` and
-repeat the steps. If an earlier version ends with `Lobby startup failed`
-instead, start `atoll up` once more. Never delete this file in a folder that
-was not restored: it keeps the node from following an outdated control plane.
+If it still fails, keep the restored copy offline. Try an older generation
+with [the same checks](restore.md#check-the-backup). Current restores leave
+out the local node's `cursor.json` and ask it to compare records at first
+startup. Never delete that file by hand to force a server to start.
 
 ## Services
 
@@ -143,7 +188,7 @@ was not restored: it keeps the node from following an outdated control plane.
 - `status=217/USER` means the `atoll` account is missing. Run
   `sudo systemd-sysusers /etc/sysusers.d/atoll.conf`.
 - `Permission denied` under `/var/lib/atoll` usually means the bootstrap ran
-  as another user. Run `sudo chown -R atoll:atoll /var/lib/atoll`.
+  as another user. Check ownership of the affected files before giving the `atoll` account access.
 - The node agent reads `ATOLL_NODE_TOKEN` and, until activation,
   `ATOLL_ENROLLMENT_TOKEN` from `/etc/atoll/node.env`. Remove the enrollment
   token after the node has been activated.
@@ -153,3 +198,8 @@ was not restored: it keeps the node from following an outdated control plane.
 Include the output of `atoll --version`, the failing command, its message
 and trace ID, and the relevant log lines. Remove tokens, passwords and
 player names first.
+
+## Next
+
+- [Use Atoll in a terminal](terminal.md) checks the running server and its address.
+- [Restore a backup](restore.md) recovers data in a separate folder.

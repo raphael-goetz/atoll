@@ -61,7 +61,7 @@ The engine exposes shutdown and save paths in `Pumpkin-MC/Pumpkin/crates/pumpkin
 | CL-034 | MUST | Enforce one active writer per persistent world by fencing old generations before restart, migration or failover. | Partition the owner, attempt takeover, resume the stale writer and verify that conflicting writes never commit. | 22, 59, 60 |
 | CL-035 | MUST | Coordinate player and chunk writes with the runtime and publish a checkpoint manifest atomically only after all referenced data is durable and verified. | Interrupt each save phase and restore the newest complete checkpoint with consistent player and world state. | 16, 22, 60, 97 |
 | CL-036 | MUST | Require a verified checkpoint and compatibility check before upgrading a persistent world and declare whether a migration allows rollback or requires restore. | Exercise compatible and irreversible schema changes, reject an incompatible start and recover using the declared path. | 60, 97 |
-| CL-037 | COULD | Offer optional drivers for containers and for Agones on Kubernetes through the same group, allocation and counter operations. Not planned: dropped from step 97 on 22 December 2026. | Run lifecycle conformance tests against each enabled driver and reject competing replica controllers. | not planned |
+| CL-037 | COULD | Offer optional drivers for containers and for Agones on Kubernetes through the same group, allocation and counter operations. Outside the current scope. The packaging examples use native process supervision. | Run lifecycle conformance tests against each enabled driver and reject competing replica controllers. | not planned |
 
 ## Recovery, secrets and operator visibility
 
@@ -79,7 +79,7 @@ The engine exposes shutdown and save paths in `Pumpkin-MC/Pumpkin/crates/pumpkin
 
 ## Acceptance and affordability
 
-The single-machine demonstration and the larger planning exercise answer different questions. The first measures what fits on a small host. The second tests whether comparable capacity would cost less at scale. All limits and cost inputs below are provisional until benchmarked or priced for a specific deployment.
+The single-machine test measures what fits on a small host. The planning exercise shows how capacity budgets affect rent. All limits and cost inputs below are provisional until benchmarked or priced for a specific deployment.
 
 | ID | Priority | Requirement | Verified by | Steps |
 |---|---|---|---|---|
@@ -87,9 +87,11 @@ The single-machine demonstration and the larger planning exercise answer differe
 | CL-048 | SHOULD | Make a cached development template joinable within a provisional 10 seconds on reference hardware and expire unused development sessions automatically. | Measure request-to-bot-join time over repeated warm starts and verify release of all reserved resources after inactivity. | 28, 58, 99 |
 | CL-049 | SHOULD | Target a provisional fleet average of one CPU scheduling unit and 3 GiB per game process with sustained p95 tick duration below 50 ms at the declared supported load. | Replay representative maps, entity counts, view distances, packs and player actions and report per-distro results alongside fleet averages. | 30, 99 |
 | CL-050 | MUST | Demonstrate a playable network on one small VPS under repeatable bot load and publish its sustainable concurrency at declared latency, memory and recovery limits. | Run the single-host fixture below, report failed targets and identify the first bottleneck as load rises. | 20, 99 |
-| CL-051 | MUST | Publish a reproducible cost comparison separating measured utilization, provisioned capacity and modeled spending with explicit hardware, price dates, exclusions and sensitivity to load. | Recompute the fixture below, compare like-for-like Java workloads on Atoll, Pumpkin and a prior server stack, and explain differences in functionality or traffic. | 3, 99 |
+| CL-051 | MUST | Publish a reproducible cost comparison separating measured utilization, provisioned capacity and modeled spending with explicit hardware, price dates, exclusions and sensitivity to load. | Recompute the fixture below, compare like-for-like Java workloads on Atoll, Pumpkin and a JVM server stack, and explain differences in functionality or traffic. | 3, 99 |
 
 ### CL-050 single-host fixture
+
+**Open.** The [desktop measurements](../architecture/benchmarks.md#thirty-minutes) covered only part of this workload. No rented host was tested.
 
 Use the **provisional** targets in [docs/vision.md](../vision.md) for a Linux VPS with at most 4 virtual CPUs, 8 GiB RAM and €20 in recurring monthly charges. Include required storage, traffic and add-ons. State tax, region, discounts and backup assumptions.
 
@@ -99,15 +101,13 @@ Use the **provisional** targets in [docs/vision.md](../vision.md) for a Linux VP
 
 ### CL-051 planning fixture
 
-Use these **provisional scenario inputs** for 35 game processes and three independent entry hosts. The anonymized game and entry reservations are summarized in [docs/vision.md](../vision.md). Historical invoices and measured utilization were not found. The remaining figures are assumptions for testing the calculation.
+Consider a fictional network with one lobby, four game servers, one survival server and 200 players at peak. Compare two budgets for the same six processes. Allow another two CPU units and 4 GiB for the proxy, control plane, storage and operating system in both cases. All figures here are invented for the calculation.
 
-| Workload | Comparison CPU units | Comparison GiB | Atoll CPU units | Atoll GiB |
+| Budget | CPU units per server | GiB per server | Total CPU units | Total GiB |
 |---|---:|---:|---:|---:|
-| Game processes | 77 | 402 | 35 | 105 |
-| Entry points including waiting rooms | 12.75 | 48.75 | 6 | 12 |
-| Shared services, storage coordination and monitoring | 70 | 248 | 7 | 16 |
-| Total | 159.75 | 698.75 | 48 | 133 |
+| Larger | 2 | 4 | 14 | 28 |
+| Smaller | 1 | 2 | 8 | 16 |
 
-Use the host count `max(3, ceil(CPU units / 24), ceil(GiB / 150))`. At an assumed €371.13 per host plus €6.66 per network per month for remote storage, seven hosts cost €2,604.57 and three cost €1,120.05, a modeled reduction of about 57%. Doubling the Atoll game budget to two units and 6 GiB per process raises the estimate to four hosts and €1,491.18. Adding 60 CPU units and 216 GiB for separate data services to the original Atoll scenario instead gives five hosts and €1,862.31. Recheck placement constraints and failure headroom separately.
+Assume each host provides 8 CPU units and 16 GiB for €30 per month. Add €5 per network for backups. Compute `hosts = max(ceil(total CPU units / 8), ceil(total GiB / 16))` and `monthly cost = hosts × €30 + €5`. Check the [worked example](../architecture/costs.md#planning-example) for both budgets, then repeat with two game servers stopped and with the survival server needing an extra 2 GiB at peak.
 
-The fixture assumes local storage and traffic are included. It excludes labor, setup, domains, paid support and extra traffic protection. Stopping a replica releases capacity. Only a price or billing change reduces a fixed monthly host charge.
+Assume storage and traffic are included. Exclude labor, setup, domains, taxes, support and traffic protection. The calculation ignores placement and failure headroom. It cannot establish that either budget serves the peak load or that a network can deploy across hosts.

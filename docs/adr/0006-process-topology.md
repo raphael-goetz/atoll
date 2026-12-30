@@ -15,7 +15,7 @@ Ship one `atoll` executable for the CLI, control plane, node agent, proxy with l
 3. The child registers with its node. Only a ready, current generation contributes seats. A starting child counts toward pending capacity to prevent duplicate starts.
 4. On drain, stop new admissions, move eligible players or finish matches, then report the checkpoint or discard outcome before stopping.
 
-Additional machines run the node role of `atoll` with scoped node tokens over the same authenticated API ([ADR-0005](0005-operation-registry.md)). Reconcile assignments against observed processes after reconnect.
+A second machine can enroll through the authenticated API with a scoped node token ([ADR-0005](0005-operation-registry.md)). This path is experimental. No operation publishes the executable and configuration needed to start its assigned servers. The local node uses the installed runtime.
 
 ## Consequences
 
@@ -24,7 +24,7 @@ Independent game restarts and resource budgets cost process memory and communica
 ## Alternatives considered
 
 - **Run every world in the control process** saves process overhead but couples crashes, global state and upgrades.
-- **Require containers or Kubernetes with Agones** gives an external scheduler control of placement but adds a required runtime. Keep those drivers optional.
+- **Require containers or Kubernetes with Agones** gives an external scheduler control of placement but adds a required runtime. Atoll provides packaging examples only. Neither scheduling driver is planned.
 
 ## Verification
 

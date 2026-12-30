@@ -952,6 +952,8 @@ impl world_view::Host for MatchState {
     fn line_clear(&mut self, start: Vec3, end: Vec3) -> Checked<bool> {
         self.group(Capability::WorldView)?;
         let (a, b) = (point(start)?, point(end)?);
+        // Resolve simultaneous face crossings in the same order from either end.
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
         let d: [f64; 3] = std::array::from_fn(|i| b[i] - a[i]);
         let length = d[0].hypot(d[1]).hypot(d[2]);
         valid(length <= 32.0)?;
@@ -1744,6 +1746,21 @@ mod tests {
         fn block(&self, [x, y, z]: [i32; 3]) -> Option<(u16, bool)> {
             let wall = x == 3 && y == 65;
             (z >= 0).then_some((u16::from(wall), !wall))
+        }
+    }
+
+    #[test]
+    fn sight_at_a_corner_is_reciprocal() {
+        let mut game = interactive();
+        game.data.play.view = Some(Arc::new(Hall));
+        let a = [2.5, 65.5, 0.5];
+        // The wall at (3, 65, 0) meets the exact diagonal at a single edge.
+        for (y, clear) in [(66.49, false), (66.5, false), (66.51, true)] {
+            let b = [3.5, y, 0.5];
+            for (from, to) in [(a, b), (b, a)] {
+                let seen = world_view::Host::line_clear(&mut game, vector(from), vector(to));
+                assert_eq!(seen.ok(), Some(clear));
+            }
         }
     }
 

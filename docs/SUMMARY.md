@@ -2,51 +2,68 @@
 
 [Introduction](README.md)
 
-# Run Atoll
+# Start
 
 - [Try Atoll on your computer](guide/quickstart.md)
-- [Make a game](guide/make-a-game.md)
-- [Ghost House](guide/ghost-house.md)
-- [Lead players to your games](guide/lobby.md)
-- [Make a lobby menu that sends players to games](guide/menu-actions.md)
-- [Give a kit or run an operation from a menu](guide/menu-buttons.md)
+- [How Atoll fits together](guide/how-it-fits.md)
 - [Let your friends in](guide/friends.md)
-- [Who can join](guide/who-can-join.md)
-- [Name and picture in the server list](guide/server-list.md)
+- [Choose who can join](guide/who-can-join.md)
+- [Add a name and picture to the server list](guide/server-list.md)
 - [Invite somebody to help you](guide/invite-helpers.md)
+- [Move from Paper](guide/from-paper.md)
+
+# Make games
+
+- [Make a game in Studio](guide/make-a-game.md)
+- [Let players in](guide/open-a-game.md)
+- [Write your own rules in Rust](guide/game-rules.md)
+- [Lead players to your games](guide/lobby.md)
+- [Make a lobby menu](guide/menu-actions.md)
+- [Give a kit or run an operation from a menu](guide/menu-buttons.md)
+- [Try changes on a development server](guide/dev-server.md)
+- [Try your network with test bots](guide/test-bots.md)
+
+# Items, mobs and maps
+
+- [Publish an item](guide/publish-content.md)
+- [Upload models, textures and sounds](guide/assets.md)
+- [Publish a mob](guide/publish-creature.md)
+- [Publish a scene](guide/publish-scene.md)
+- [Ask Tern for help](guide/tern.md)
+- [Go back to an earlier version](guide/content-versions.md)
+- [Add a map](guide/maps.md)
+- [Build in the game](guide/building.md)
+- [Use build commands](guide/build-commands.md)
+- [Recover a build project](guide/build-recovery.md)
+
+# Players
+
+- [Moderate chat and players](guide/moderation.md)
+- [Answer players who need help](guide/support.md)
+- [Get notifications in Discord](guide/notifications.md)
+- [Link Minecraft and Discord accounts](guide/discord.md)
+- [See when people play](guide/trends.md)
+- [Answer a privacy request](guide/privacy-requests.md)
+
+# Run your server
+
 - [Install Atoll on a server](guide/installation.md)
 - [Run Atoll in containers](guide/containers.md)
 - [Run more servers on one machine](guide/machine-limits.md)
 - [Set up backups](guide/backups.md)
 - [Restore a backup](guide/restore.md)
 - [Update Atoll](guide/upgrades.md)
-- [Restart without losing players](guide/restart.md)
-- [Release notes](guide/release-notes.md)
-- [Moderate chat and players](guide/moderation.md)
-- [Answer players who need help](guide/support.md)
-- [Answer a privacy request](guide/privacy-requests.md)
-- [See when people play](guide/trends.md)
-- [Get notifications in Discord](guide/notifications.md)
-- [Link Minecraft and Discord accounts](guide/discord.md)
-- [Add a map](guide/maps.md)
-- [Build in the game](guide/building.md)
-- [Build commands](guide/build-commands.md)
-- [Recover a build project](guide/build-recovery.md)
-- [Publish an item](guide/publish-content.md)
-- [Upload models, textures and sounds](guide/assets.md)
-- [Publish a mob](guide/publish-creature.md)
-- [Publish a scene](guide/publish-scene.md)
-- [Go back to an earlier version](guide/content-versions.md)
-- [Try changes on a development server](guide/dev-server.md)
-- [Try your network with test bots](guide/test-bots.md)
+- [Restart a server](guide/restart.md)
 - [Use Atoll in a terminal](guide/terminal.md)
-- [Troubleshooting](guide/troubleshooting.md)
+- [Fix common problems](guide/troubleshooting.md)
+- [Check the release notes](guide/release-notes.md)
 
 # Project
 
 - [Vision](vision.md)
 - [Roadmap](ROADMAP.md)
 - [Status](STATUS.md)
+- [Public launch checklist](launch-checklist.md)
 - [Glossary](glossary.md)
 
 # Architecture
@@ -112,6 +129,7 @@
 
 # API and development
 
+- [Try the Ghost House example](guide/ghost-house.md)
 - [Management API](api/README.md)
 - [Continuous integration](development/ci.md)
 - [Static site](development/site.md)

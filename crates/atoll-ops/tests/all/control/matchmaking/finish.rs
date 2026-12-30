@@ -349,10 +349,12 @@ async fn a_round_that_runs_during_the_upgrade_still_counts() {
         "generation":a["generation"], "records":[record]
     });
     let node = room.f.node.client(&room.host);
-    assert!(
+    assert_eq!(
         node.preview(control::NODE_RESULTS, report.clone())
             .await
-            .is_err()
+            .unwrap_err()
+            .code,
+        ErrorCode::Unavailable
     );
     room.advance();
     assert_eq!(

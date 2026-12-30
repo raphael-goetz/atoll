@@ -1,290 +1,323 @@
-//! The landing page works as local files, a single handout or a published site.
+//! A normal document. The optional program replaces only the framed stills.
 
-use atoll_ui::{ASSISTANT_NAME, Button, ButtonVariant, ControlSize, Glyph, Icon};
+mod controls;
+mod items;
+mod landing;
+mod studio;
+
+use atoll_ui::{
+    Button, ButtonVariant, ControlSize, Feature, FeatureGrid, Glyph, Icon, Reveal, Section,
+    SectionHeader, TagTone,
+};
 use dioxus::prelude::*;
 
 use crate::{
-    art::Picture,
-    assets::SHOTS,
     config::Publish,
-    facts::*,
-    page::{Brand, Headline, INTRO, Sea},
+    facts::{JAVA, READY},
+    page::{Brand, Headline, INTRO, repository},
 };
 
 pub(crate) const PUMPKIN: &str = "https://github.com/Pumpkin-MC/Pumpkin";
-const STATUS_LINK: &str = "See what works today";
+
+// Scene, slot name, link to the live controls and link to the still example.
+pub(crate) const STAGE: [(&str, &str, &str, &str); 6] = [
+    (
+        "title",
+        "The network",
+        "See what starts together",
+        "See what starts together",
+    ),
+    ("arena", "Games", "Try the game", "See the games"),
+    ("workshop", "Items", "Paint an item", "See how items work"),
+    ("map", "Maps", "Explore the map", "See the map"),
+    ("tern", "Tern", "Try a conversation", "Read a conversation"),
+    ("deep", "Numbers", "Check the results", "Check the results"),
+];
 
 pub(crate) fn home(publish: Option<&Publish>, single: bool) -> Element {
-    let join = publish.and_then(|config| config.join.as_ref());
-    let (label, destination) = match join {
-        Some(invite) => (invite.label.clone(), invite.link.clone()),
-        None => (STATUS_LINK.to_owned(), "#status".to_owned()),
-    };
-    let show_status_link = join.is_some();
-    let repository = publish.and_then(|config| config.repository.clone());
-    let has_repository = repository.is_some();
+    let repo = repository(publish);
     rsx! {
         a { class: "ui-skip", href: "#main", "Skip to content" }
-        header { class: "mast wide",
-            Brand {}
-            nav { aria_label: "On this page",
-                a { href: "#studio", "Studio" }
-                a { href: "#make", "Games" }
-                a { href: "#ghost-house", "Ghost House" }
-                a { href: "#numbers", "Numbers" }
-            }
-            a { class: "stage", href: "#status", "Pre-alpha" }
-        }
-        main { id: "main", tabindex: "-1",
-            section { class: "wide hero",
-                div { class: "opening",
-                    Headline {}
-                    p { "{INTRO}" }
-                    Actions { label, destination, show_status_link, repository }
-                }
-                Sea {}
-            }
-            Studio { single }
-            Make {}
-            GhostHouse {}
-            Machine { single }
-            Status { has_repository }
+        {header(repo, false, single)}
+        main { id: "main", tabindex: "-1", class: "voyage",
+            {title(publish, single)}
+            {raise()}
+            controls::Arena {}
+            {controls::workshop()}
+            studio::StudioTour { single }
+            controls::Map {}
+            {studio::conversation(single)}
+            {landing::measurements(single)}
+            {landing::chart()}
+            {landing::dawn(repo, single)}
         }
     }
 }
 
-// Button creates an event handler even for a native link. Build it inside
-// the SSR component runtime, after the outer document has been assembled.
-#[component]
-fn Actions(
-    label: String,
-    destination: String,
-    show_status_link: bool,
-    repository: Option<String>,
-) -> Element {
-    rsx! {
-        div { class: "actions",
-            Button { label, href: destination, size: ControlSize::Large, variant: ButtonVariant::Game }
-            if show_status_link {
-                a { href: "#status", "{STATUS_LINK}" Icon { glyph: Glyph::ArrowDown, size: 18 } }
-            }
-            if let Some(url) = repository {
-                a { href: url, "Get the code" Icon { glyph: Glyph::ArrowRight, size: 18 } }
-            }
-        }
-    }
+pub(crate) fn sign(name: &str) -> Element {
+    items::item(name)
 }
 
-#[component]
-fn Studio(single: bool) -> Element {
-    rsx! {
-        section { id: "studio", class: "band",
-            div { class: "wrap studio",
-                h2 { "Run it all from one web app" }
-                p { "See what needs your attention, make a game and fly through your maps in 3D." }
-                figure {
-                    div { class: if single { "shots full" } else { "shots" },
-                        for (index, (file, alt)) in SHOTS.into_iter().enumerate() {
-                            if single {
-                                {screenshot(file, alt, index)}
-                            } else {
-                                a { key: "{file}", href: file, {screenshot(file, alt, index)} }
-                            }
-                        }
-                    }
-                    figcaption { class: "note", "Studio with a test network" }
-                }
-            }
-        }
-    }
-}
-
-fn screenshot(file: &'static str, alt: &'static str, index: usize) -> Element {
-    rsx! {
-        img { src: file, alt, width: "1440", height: "900", loading: if index == 0 { "eager" } else { "lazy" } }
-    }
-}
-
-#[component]
-fn Make() -> Element {
-    let steps = [
-        (
-            Picture::Arena,
-            "Make a game",
-            "Start from a template and set your own rules. Test bots have to finish a round before you can open the game to players.",
-        ),
-        (
-            Picture::Survival,
-            "Add mobs, items and sounds",
-            "Atoll builds a resource pack players accept in Minecraft. No mod needed.",
-        ),
-        (
-            Picture::Lobby,
-            "Open the gates",
-            "In the lobby, players pick a game with /play. Arenas can start when needed and stop when empty.",
-        ),
-        (
-            Picture::Support,
-            "Look after your players",
-            "Filter chat, review reports and issue bans. Private /support conversations follow players between servers.",
-        ),
+pub(crate) fn header(repo: &str, docs: bool, single: bool) -> Element {
+    let links = [
+        ("arena", "Games"),
+        ("studio", "Studio"),
+        ("deep", "Numbers"),
+        ("chart", "Status"),
     ];
+    let front = if docs { "../index.html" } else { "" };
+    let docs_url = if docs {
+        "index.html".into()
+    } else {
+        crate::docs::overview(repo, single)
+    };
     rsx! {
-        section { id: "make", class: "wrap make",
-            h2 { "What you can make" }
-            ol { role: "list",
-                for (picture, heading, body) in steps {
-                    li { key: "{heading}",
-                        img { src: picture.file(), alt: picture.alt(), width: "96", height: "72", loading: "lazy" }
-                        div {
-                            h3 { "{heading}" }
-                            p { "{body}" }
+        header { class: "topbar",
+            div { class: "wide",
+                Brand { home: "{front}#title", guide: docs }
+                nav { class: "links", aria_label: "Site",
+                    for (id, name) in links { a { href: "{front}#{id}", "{name}" } }
+                    a { href: docs_url, aria_current: docs.then_some("true"), "Docs" }
+                }
+                CodeLink { repo: repo.to_owned(), small: true }
+            }
+        }
+    }
+}
+
+fn title(publish: Option<&Publish>, single: bool) -> Element {
+    let invite = publish.and_then(|config| config.join.as_ref());
+    rsx! {
+        section { class: "opening", id: "title", aria_labelledby: "title-heading",
+            div { class: "wide intro",
+                Headline {}
+                div { class: "welcome",
+                    p { "{INTRO}" }
+                    div { class: "actions",
+                        CodeLink { repo: "#build" }
+                        a { class: "ui-btn explore", "data-variant": "secondary", "data-size": "lg", href: "#raise",
+                            "Look around" Icon { glyph: Glyph::ArrowDown, size: 20 }
                         }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn GhostHouse() -> Element {
-    rsx! {
-        section { id: "ghost-house", class: "night", "data-theme": "dark",
-            div { class: "wrap split",
-                img { src: Picture::Manor.file(), alt: Picture::Manor.alt(), width: "128", height: "88", loading: "lazy" }
-                div {
-                    h2 { "Ghost House" }
-                    p { "Match each coloured key to its lock and get out before the last heartbeat. Go in alone and the house hunts you. It can hear a key turn from farther away than it can hear you run." }
-                    p { class: "origin", "Its rules are written in Rust, with the same toolkit you can use for yours." }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn Machine(single: bool) -> Element {
-    let memory = memory_gib();
-    rsx! {
-        section { id: "numbers", class: "wrap machine",
-            h2 { "Small enough for one machine" }
-            p { "Each Java server you keep ready needs its own memory, even when nobody plays." }
-            div { class: "split results",
-                figure { class: "chart",
-                    figcaption { "The same {COMPARISON_BOTS} bots, less than half the processor time" }
-                    p { class: "note", "CPU time per bot per second, including the proxy. Less is better." }
-                    dl {
-                        for (name, time, series) in [("Atoll", ATOLL_MS, "atoll"), ("Paper with Velocity", PAPER_MS, "paper")] {
-                            div { key: "{name}",
-                                dt { "{name}" }
-                                dd { "{time} ms" }
-                                dd { class: "meter {series}", aria_hidden: "true", span {} }
-                            }
+                        if let Some(join) = invite {
+                            a { class: "join", href: "{join.link}", "{join.label}" }
                         }
                     }
                     p { class: "note",
-                        "One round with bots in flat worlds, {COMPARISON_DATE}. With {FEWER_BOTS} bots the gap was smaller."
-                        if !single {
-                            " " a { href: "numbers.html", "How we measured" }
-                        }
-                    }
-                }
-                div { class: "load", id: "load",
-                    h3 { "With {PLAYERS} bots" }
-                    p { "One desktop computer ran a lobby, {ARENAS} and a survival server for {LOAD_TIME}." }
-                    dl {
-                        div { dt { "CPU threads" } dd { "{CPU_THREADS}" } }
-                        div { dt { "GiB of memory" } dd { "{memory}" } }
-                    }
-                    p { class: "note", "{MORE_PLAYERS} bots ran on {THREAD_LIMIT} CPU threads. We haven’t tested rented servers." }
-                }
-            }
-            div { class: "split command",
-                div {
-                    h3 { "One command" }
-                    p { "One command starts the network. The first time, it asks you to choose a password for Studio. Without game servers, Atoll used " strong { "{IDLE_MIB} MiB" } " of memory after {IDLE_TIME}." }
-                    p { code { "atoll up --friends" } " lets friends in your home network join. For friends elsewhere, your router needs one more step." }
-                }
-                figure {
-                    figcaption { Icon { glyph: Glyph::Terminal, size: 20 } "Terminal · shortened output" }
-                    pre {
-                        span { aria_hidden: "true", "$ " }
-                        code { "atoll up" }
-                        samp { "\n\n{READY}" }
+                        "Free and open source. " a { href: "#chart", "Pre-alpha" } " for Java Edition {JAVA} only."
                     }
                 }
             }
+            {stage(single)}
         }
     }
 }
 
-#[component]
-fn Status(has_repository: bool) -> Element {
-    rsx! {
-        section { class: "band", id: "status",
-            div { class: "wrap status",
-                h2 { "Where it stands" }
-                p { "Atoll is at an early stage, called pre-alpha. No community has run it yet." }
-                div { class: "split",
-                    div {
-                        h3 { "Works today" }
-                        ul {
-                            li { "Host on Linux or macOS." }
-                            li { "Join with Java Edition {JAVA} only." }
-                            li { "Keep a party of friends on the same team." }
-                        }
-                    }
-                    div {
-                        h3 { "Not yet" }
-                        ul {
-                            if !has_repository {
-                                li { "You can’t download Atoll yet." }
-                            }
-                            li { "Existing Java plugins won’t run." }
-                            li { "Survival lacks vanilla features such as Nether and End travel." }
-                            li { "Banned players can’t appeal yet." }
-                        }
-                    }
-                }
-                Questions {}
-            }
-        }
-    }
-}
-
-#[component]
-fn Questions() -> Element {
-    let assistant = format!(
-        "{ASSISTANT_NAME}, the AI assistant in Studio, is off by default and needs your own AI provider. It can draft items, mobs and menus, but we have only tested it with prepared answers, not with a real AI. It can’t approve changes or ban players."
-    );
-    let questions = [
-        (
-            "What does it cost?",
-            "Atoll costs nothing. You pay for the machine, its traffic and its electricity. The optional AI needs your own provider, which may charge you.",
-        ),
-        (
-            "Do I have to write code?",
-            "Not for a game from a template. New rules are written in Rust, a programming language.",
-        ),
-        ("What can the AI do?", assistant.as_str()),
+/// HTML picks the first matching crop. Match both the renderer's pixel
+/// scale and the height breakpoints in the opening, largest first.
+fn panorama() -> Element {
+    let heights = [
+        (1020, 190),
+        (900, 160),
+        (850, 150),
+        (780, 140),
+        (710, 120),
+        (0, 100),
+    ];
+    let widths = [
+        (2240, 854),
+        (1680, 640),
+        (1360, 480),
+        (1152, 427),
+        (769, 342),
     ];
     rsx! {
-        div { id: "questions", class: "questions",
-            h3 { "Questions" }
-            div {
-                for (question, answer) in questions {
-                    details { key: "{question}",
-                        summary { "{question}" Icon { glyph: Glyph::ChevronDown, size: 20 } }
-                        p { "{answer}" }
+        source { "media": "(min-width:3200px)", "srcset": "voyage/title-960x143.png" }
+        source { "media": "(min-width:2561px)", "srcset": "voyage/title-640x143.png" }
+        for (min_w, w) in widths {
+            for (min_h, h) in heights {
+                source { "media": "(min-width:{min_w}px) and (min-height:{min_h}px)", "srcset": "voyage/title-{w}x{h}.png" }
+            }
+        }
+        source { "media": "(min-width:580px) and (min-height:960px)", "srcset": "voyage/title-384x240.png" }
+        source { "media": "(min-width:580px)", "srcset": "voyage/title-384x150.png" }
+        source { "media": "(min-width:358px) and (min-height:800px)", "srcset": "voyage/title-195x180.png" }
+        source { "media": "(min-width:358px)", "srcset": "voyage/title-195x150.png" }
+        source { "media": "(max-width:357px)", "srcset": "voyage/title-160x150.png" }
+    }
+}
+
+fn stage(single: bool) -> Element {
+    rsx! {
+        div { class: "stage", "data-stage-group": "", "data-now": "title",
+            div { class: "view hero", "data-view": "title", "data-stage": "", "data-side": "middle", "data-at": "play",
+                picture {
+                    if !single { {panorama()} }
+                    img { class: "still", "data-picture": "title", src: "voyage/title-hero.png",
+                        width: "400", height: "190", alt: "", aria_hidden: "true", loading: "eager",
                     }
                 }
-                details {
-                    summary { "What is Atoll built on?" Icon { glyph: Glyph::ChevronDown, size: 20 } }
-                    p {
-                        a { href: PUMPKIN, "Pumpkin" }
-                        ", an open-source Minecraft server written in Rust. We added games, content and tools for running networks."
+                for (name, _, _, _) in STAGE.into_iter().skip(1) {
+                    img { class: "still", "data-picture": name, src: "voyage/{name}-hero.png",
+                        width: "400", height: "190", alt: "", aria_hidden: "true", loading: "lazy",
                     }
+                }
+            }
+            div { class: "selector",
+                div { class: "belt", role: "group", aria_label: "Explore Atoll",
+                    for (i, (name, label, _, _)) in STAGE.into_iter().enumerate() {
+                        div { class: "ui-item-slot",
+                            button { class: "live", "data-show": name, title: "{label} ({i + 1})",
+                                aria_label: label, aria_describedby: "caption-{name}",
+                                aria_pressed: "{i == 0}", "aria-keyshortcuts": "{i + 1}",
+                            }
+                            input { class: "static", r#type: "radio", name: "picture", value: name, title: label,
+                                aria_label: label, aria_describedby: "caption-{name}", checked: i == 0,
+                            }
+                            {items::item(name)}
+                        }
+                    }
+                }
+                div { class: "captions",
+                    for (name, label, action, still) in STAGE {
+                        p { "data-caption": name,
+                            strong { "{label}" }
+                            a { id: "caption-{name}", href: if name == "title" { "#raise".to_owned() } else { format!("#{name}") },
+                                span { class: "live", "{action}" }
+                                span { class: "static", "{still}" }
+                                Icon { glyph: Glyph::ArrowDown, size: 16 }
+                            }
+                        }
+                    }
+                }
+                div { class: "playback",
+                    button { class: "live pause ui-btn", "data-square": "true", "data-size": "lg", "data-variant": "secondary", "data-pause": "", aria_pressed: "false",
+                        aria_label: "Pause animation", title: "Pause animation",
+                        span { class: "mute", Icon { glyph: Glyph::Pause, size: 20 } }
+                        span { class: "waves", Icon { glyph: Glyph::Play, size: 20 } }
+                    }
+                    button { class: "live sound ui-btn", "data-square": "true", "data-size": "lg", "data-variant": "secondary", "data-sound": "", aria_pressed: "false",
+                        aria_label: "Sound", title: "Sound",
+                        svg { view_box: "0 0 16 16", width: "24", height: "24", fill: "currentColor", "aria-hidden": "true",
+                            path { d: "M1 6h3V5h1V4h1V3h2v10H6v-1H5v-1H4v-1H1z" }
+                            path { class: "mute", d: "M10 6h1v1h1v1h1V7h1V6h1v2h-1v1h1v2h-1v-1h-1V9h-1v1h-1v1h-1V9h1V8h-1z" }
+                            path { class: "waves", d: "M10 5h1v1h1v4h-1v1h-1V9h1V7h-1zM12 3h1v1h1v1h1v6h-1v1h-1v1h-1v-2h1v-1h1V6h-1V5h-1z" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn CodeLink(repo: String, #[props(default)] small: bool) -> Element {
+    let build = repo == "#build";
+    rsx! {
+        Button {
+            label: if build { "Build Atoll" } else { "Get the code" },
+            href: repo, size: if small { ControlSize::Medium } else { ControlSize::Large },
+            variant: if build { ButtonVariant::Game } else { ButtonVariant::Primary },
+        }
+    }
+}
+
+/// Keep each view at its final size while images decode or the program starts.
+fn view(name: &str, shape: &str, progress: &str) -> Element {
+    let (width, height) = match shape {
+        "hero" => (400, 190),
+        "small" => (130, 110),
+        _ => (200, 150),
+    };
+    rsx! {
+        div { class: "scene",
+            {match name {
+                "arena" => figure("runner-red"),
+                "workshop" => figure("painter"),
+                _ => rsx! {},
+            }}
+            div { class: "view {shape}", "data-view": name, "data-side": "middle", "data-at": progress,
+                img { class: "still", src: "voyage/{name}-{shape}.png",
+                    width: "{width}", height: "{height}", alt: "", aria_hidden: "true", loading: "lazy",
+                }
+                if name == "workshop" {
+                    button { class: "live", "data-paint": "",
+                        aria_label: "Paint on the grid. Move with the arrow keys and press Space to paint.",
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn figure(name: &str) -> Element {
+    rsx! {
+        span { class: "figure", "data-figure": name, aria_hidden: "true",
+            img { class: "still", src: "voyage/figures/{name}.png", alt: "", aria_hidden: "true", loading: "lazy" }
+        }
+    }
+}
+
+/// Both command examples use the same pane. Only the complete setup
+/// sequence offers Copy, with feedback next to the button that invoked it.
+fn terminal_header(copy: Option<&str>) -> Element {
+    rsx! {
+        div { class: "ui-pane-bar",
+            Icon { glyph: Glyph::Terminal, size: 20 }
+            span { "Terminal" }
+            if let Some(id) = copy {
+                span { "data-copy-status": "", role: "status", aria_atomic: "true" }
+                button { class: "tool ui-btn", "data-variant": "secondary", "data-copy": id, aria_describedby: id,
+                    Icon { glyph: Glyph::Copy, size: 20 } "Copy"
+                }
+            }
+        }
+    }
+}
+
+fn raise() -> Element {
+    let services = [
+        (
+            Glyph::Servers,
+            "Proxy and lobby",
+            "One address for everyone.",
+        ),
+        (Glyph::Play, "Games", "Start more arenas as they fill."),
+        (Glyph::Overview, "Studio", "Run it all in your browser."),
+        (Glyph::Clock, "Backups", "Set up a schedule in Studio."),
+    ];
+    rsx! {
+        Section { id: "raise", reveal: false,
+            div { class: "pair",
+                div { class: "story",
+                    SectionHeader { eyebrow: "Start", tone: TagTone::Green, title: "One command, a whole network",
+                        lead: "The proxy, lobby and Studio start together. No Java, database or containers to set up on the server."
+                    }
+                    div { class: "ui-bento-card terminal",
+                        {terminal_header(None)}
+                        Reveal {
+                            pre {
+                                span { aria_hidden: "true", "$ " }
+                                code { "./atoll up" }
+                                samp {
+                                    "\n\n"
+                                    for (index, line) in READY.lines().enumerate() {
+                                        if index > 0 { "\n" }
+                                        if let Some((address, hint)) = line.split_once(", ") {
+                                            span { class: "endpoint", "{address}, " span { "{hint}" } }
+                                        } else {
+                                            "{line}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                {view("raise", "half", "scroll")}
+            }
+            FeatureGrid {
+                for (glyph, name, line) in services {
+                    Feature { icon: glyph, title: name, copy: line }
                 }
             }
         }

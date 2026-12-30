@@ -326,8 +326,19 @@ impl MapStore {
     }
 
     pub(crate) fn verify_objects(&self, revision: BlobId) -> Result<()> {
+        self.traverse(vec![revision], self.verifier())
+    }
+
+    /// A published world and its pinned assets, without editor history.
+    pub(crate) fn verify_snapshot(&self, revision: BlobId, manifest: &Manifest) -> Result<()> {
+        let mut verify = self.verifier();
+        verify(revision, "manifest")?;
+        self.visit(manifest, &mut HashSet::new(), verify)
+    }
+
+    fn verifier(&self) -> impl FnMut(BlobId, &str) -> Result<()> + '_ {
         let mut checked = HashSet::new();
-        self.traverse(vec![revision], |id, path| {
+        move |id, path| {
             if checked.insert(id) {
                 self.store
                     .blobs()
@@ -338,7 +349,7 @@ impl MapStore {
                     })?;
             }
             Ok(())
-        })
+        }
     }
 
     // Called after checking every object, either in one pass or across the

@@ -1,45 +1,54 @@
 # Go back to an earlier version
 
-At the end, your servers use an earlier version of your content again. You need
-the role **Administrator** or **Owner**. The worlds of your servers do not
-change.
+You'll restore an older version of your content without changing the
+worlds on your servers. Later versions stay in the history.
+
+**You need** an **Administrator** or **Owner** account. Check who is
+playing before you publish.
 
 ## Go back
 
-1. In Studio, open **Content**, then **More actions**, then **Versions**.
-2. Choose the version that you want back.
-3. Choose **Go back to this version** and confirm. Players keep the current
-   version for now.
-4. [Publish](publish-content.md#publish-it) the change that this made.
+1. Open **Content** → **More actions** → **Versions**.
+2. Choose the version you want back.
+3. Choose **Go back to this version**. For just one item, choose
+   **Bring back single things** instead and select it.
+4. Check the destination. For example, choose **Prepare restore for Development**.
+   This creates a draft. Players still see the current version.
+5. [Publish the draft](publish-content.md#publish-it).
+6. Open the published version and check **Servers using this version**.
 
-The later versions stay in the history, so you can also go forward again.
+**It worked if the servers you meant to update appear there.** If one
+is missing, check whether it follows this destination. A server that
+cannot load the new version can keep its old one.
 
-To bring back only some things, such as one item, choose **Bring back single
-things** in step 3 and select them. Everything else keeps its current version.
+> **Careful.** A server with a saved world, such as survival, may
+> restart and disconnect its players. You agree to this when you
+> set that server to follow updates.
 
-To use a version somewhere else, for example on your live servers, choose **Send
-to…** and the place.
+## Send a version somewhere else
+
+1. Open a version and choose **Send to…**.
+2. Under **Where should this version go?**, choose a destination.
+3. Choose the matching button, for example **Prepare for Live**.
+4. Review the draft and publish it when the team approves.
 
 ## What the servers do
 
-Servers take a published version by themselves, if they follow your content. The
-lobby of `atoll up` does.
-
-- Most changes appear while people play. The others need new servers. [Which
-  changes are live](../architecture/content-delivery.md#which-changes-are-live)
-  has the list.
-- **A server with a world that is saved, such as survival, may restart, and its
-  players are disconnected.** You allow this once, when the server starts to
-  follow your content.
-- If a new version does not work on a server, the server keeps the old one.
-  **Servers using this version** on the page of the version shows which one each
-  server has.
+Servers that follow a destination load its published content
+automatically. The default lobby follows Development. Most changes
+can arrive during play. [Which changes are live](../architecture/content-delivery.md#which-changes-are-live)
+lists the ones that need new servers.
 
 <a id="pin-or-follow"></a>
 ## Decide which content a server uses
 
-You need the ID of the network and of the server. The server page shows it as
-**Server ID** under **Technical details**.
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
+
+[Sign in](terminal.md#sign-in-and-run-an-operation). Replace `<network>`
+with the ID from `atoll ops call network.list`. For `<group>`, use **Server ID**
+under **Technical details** on the server page. If hidden, turn on
+**Account** → **Show technical details**.
 
 | You want | Input of `group.content.set` |
 |---|---|
@@ -62,3 +71,8 @@ atoll ops call group.content.set --review --input \
 lives](../architecture/content-delivery.md#where-the-policy-lives) has the
 details, and [Rollback](../architecture/rollouts.md#rollback) what happens to
 the servers.
+
+## Next
+
+- [Publish an item](publish-content.md) walks through review and publication.
+- [Restart a server](restart.md) helps you plan a break in play.

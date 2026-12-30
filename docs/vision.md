@@ -4,20 +4,9 @@
 
 Atoll is a free, Rust-only game maker for Minecraft Java Edition. A small team should be able to run a lobby and several games on one inexpensive machine. When it fills up, they should know what ran out and what another node would buy them.
 
-## Why a good network can close
+## What an empty server costs
 
-A well-loved community network closed because hosting became too expensive. Bills can stay high between busy evenings. Each Paper server running in its own Java Virtual Machine (JVM) needs room for its heap and other memory. Spare servers multiply that cost across game modes. Kubernetes must fit those reservations even when servers sit empty.
-
-The [Atoll cloud study](#evidence) compared **resource requests** for a previous network. The first two rows show the same ten groups, first as configured and then sized by autoscaling policy. Count only one of those rows.
-
-| What the scheduler has to fit | CPU units | Memory |
-|---|---:|---:|
-| 28 explicitly configured game replicas | 58.5 | 322 GiB |
-| 35 game replicas at the estimated autoscaling minimum | 77 | 402 GiB |
-| Three proxies with waiting rooms | 12.75 | 48.75 GiB |
-| Two replicated databases and a search cluster | 48 | 192 GiB |
-
-The estimated minimum uses declared capacity per replica. It brings the total to **642.75 GiB** before messaging, monitoring and cluster overhead. Live player counts, measured usage and invoices were **not found**. This network ran its data services in the cluster. Choosing managed databases or search would add separate service charges.
+Imagine a network with one lobby, four game servers, one survival server and 200 players at peak. On a quiet morning only a few people visit survival. If the team keeps every game ready, it still pays for enough capacity to run all six servers. Even empty worlds can take memory and CPU time.
 
 Atoll aims to cut those costs by removing unused simulation, sharing processes across matches and embedding storage. Stopping an empty process frees capacity. The bill drops when the team can rent a smaller machine or give one up.
 
@@ -40,7 +29,7 @@ The [roadmap](ROADMAP.md) gives acceptance checks for each step. The [glossary](
 | 1. Server runtime | Extend Pumpkin through world, tick and event hooks. The game host runs each match in an isolated WebAssembly component built with the Rust SDK. | 7–8, 21–22, 91–94 |
 | 2. Content | Build and host packs automatically for custom items, blocks, furniture, animated Blockbench mobs, sounds, fonts, menus, heads-up displays and cinematics. | 31–50 |
 | 3. Distros | Choose a specialized lobby, arena, build, survival or development server. Proxy limbo holds queued players without a game world. | 18, 23–30 |
-| 4. Network manager | Run proxies and servers, route parties, reserve seats, manage queues and scale replicas across nodes as demand changes. | 14–18, 51–60 |
+| 4. Network manager | Run proxies and servers, route parties, reserve seats, manage queues and scale replicas on the local machine. Remote enrollment is experimental. | 14–18, 51–60 |
 | 5. Kraken CMS | Version content and configuration, review changes, publish to an environment and track activation across servers in real time. | 61–70 |
 | 6. Building and maps | Make reversible edits in game, explore a 3D map without joining, compare snapshots and release a reviewed map to server groups. | 75–80 |
 | 7. Moderation and live support | Handle reports, evidence, sanctions, appeals and private conversations across server switches. | 81–90 |
@@ -60,12 +49,18 @@ The [roadmap](ROADMAP.md) gives acceptance checks for each step. The [glossary](
 ## Non-goals for v0.1
 
 - **Universal compatibility.** Target the latest Java Edition release supported by the Pumpkin pin. Exclude Bedrock bridging, drop-in JVM plugins and a guarantee of full vanilla parity.
-- **A general hosting service.** Teams run their own networks. Kubernetes, Agones and external storage are optional. One machine carries no high-availability guarantee.
+- **A general hosting service.** Teams run their own networks. The node starts native processes. Container examples package Atoll, but there are no container or Kubernetes/Agones drivers. One machine carries no high-availability guarantee.
 - **Mandatory mods or AI.** The reference games must work with a standard Java client and their packs. Authors must be able to work with AI disabled.
 
 ## What would count as success at v0.1?
 
-[Step 99](ROADMAP.md) requires a representative network on one small virtual private server (VPS) under bot load and a published cost comparison. All targets are **provisional until benchmarked**. [Benchmarks](architecture/benchmarks.md#results) and the [cost report](architecture/costs.md) say which ones have been measured so far, met or missed.
+[Step 99](ROADMAP.md) records a desktop experiment and a [cost projection](architecture/costs.md).
+On four desktop threads, four groups ran twice for 30 minutes with 100 bots.
+The [first run lost two connections and the second lost none](architecture/benchmarks.md#thirty-minutes).
+Studio used a placeholder bundle. No node or replica failure was simulated.
+**The rented VPS test and the full workload are still open.** The targets below
+are provisional. [CL-050](requirements/cloud.md#cl-050-single-host-fixture)
+defines the test for a virtual private server (VPS).
 
 | Test | Provisional target | Measurement boundary |
 |---|---|---|
@@ -83,12 +78,12 @@ For the proposed test to pass, all three steady runs must meet the active-play a
 3. **Find the limit.** Separately, stop a replica and record fallback, replacement time and affected sessions. Raise load until a target fails. Report sustainable concurrency and the first bottleneck.
 4. **Make the comparison repeatable.** Publish builds, machine specifications, maps, view and simulation distances, bot scripts, replica and match counts, and per-run measurements. Replay equivalent work on unmodified Pumpkin and a JVM baseline. Describe feature gaps. Price each at the smallest tested size that passes. Date the prices, list exclusions and show monthly cost and cost per connected player-hour as demand varies.
 
-Ten groups test the range of workloads. Separately, recompute the [35-process planning model](requirements/cloud.md#cl-051-planning-fixture) with three entry hosts. Its provisional resource budgets put the previous design at about **€2,605/month** and Atoll at **€1,120/month**. Keep these projections separate from measured usage, reserved capacity and the one-VPS result.
+The separate [planning example](requirements/cloud.md#cl-051-planning-fixture) uses the six fictional servers above. It shows when a smaller resource budget changes the monthly bill. It makes no prediction about how many people a machine can serve.
 
 ## Evidence
 
 - [`docs/ROADMAP.md`](ROADMAP.md) defines the demo (20), benchmarks (29–30, 50), sanction timing (82) and acceptance (93, 98–100).
 - [`docs/architecture/crate-map.md`](architecture/crate-map.md) defines the runtime boundaries, shared operations, Rust stack and default deployment. [`Pumpkin-MC/Pumpkin/assets/game_version.json`](../vendor/pumpkin/assets/game_version.json) records the pinned protocol, world and pack versions.
 - [`docs/requirements/README.md`](requirements/README.md) maps each step to its checks, including PL-001–008 for local operation, AI-009–015 for approvals and MD-011 for live bans.
-- [`docs/requirements/cloud.md`](requirements/cloud.md) CL-041 and CL-047–051 cover recovery, idle memory, cost and scale. The table above breaks out anonymized aggregates from the Atoll cloud study, sections 2.2–2.3. CL-051 also includes messaging and other services.
-- [`docs/requirements/runtime.md`](requirements/runtime.md) RT-027 and RT-040–044 define reset and tick benchmarks. The VPS price ceiling, load mix and run protocol above are proposals for step 99.
+- [`docs/requirements/cloud.md`](requirements/cloud.md) CL-041 and CL-047–051 cover recovery, idle memory, cost and scale.
+- [`docs/requirements/runtime.md`](requirements/runtime.md) RT-027 and RT-040–044 define reset and tick benchmarks. The VPS price ceiling, load mix and run protocol above remain open under CL-050.

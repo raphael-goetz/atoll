@@ -12,8 +12,13 @@ use crate::workspace::Session;
 #[component]
 pub(super) fn RenameDialog(game: Game, template: Template, mut open: Signal<bool>) -> Element {
     let actions = use_context::<Actions>();
+    // Rename saves the whole form. A background refresh cannot supply a
+    // new baseline for text entered against the game that opened this dialog.
+    let original = use_hook(|| super::rules::Edit::from_game(&game));
+    let outdated = original.outdated(&game);
+    let game = original.base;
     let mut name = use_signal(|| game.name.clone());
-    let mut form = game.form();
+    let mut form = original.form;
     form.name = name();
     let input = form.rules_input(&template);
     // Saved rules that need repair belong to the rules, not to this field.
@@ -24,7 +29,7 @@ pub(super) fn RenameDialog(game: Game, template: Template, mut open: Signal<bool
     let changed = form.name.trim() != game.name;
     // Without a connection the save is refused, and the typed name is gone.
     let connected = use_context::<Session>().connected();
-    let ready = changed && error.is_none() && connected && !actions.busy();
+    let ready = !outdated && changed && error.is_none() && connected && !actions.busy();
     let save = move |()| {
         if !ready {
             return;
@@ -45,6 +50,9 @@ pub(super) fn RenameDialog(game: Game, template: Template, mut open: Signal<bool
             actions:rsx! {
                 Button { id:"game-rename-save",label:"Rename",variant:ButtonVariant::Primary,disabled:!ready,on_press:save }
             },
+            if outdated {
+                p { role:"alert", "This game changed. Close Rename and reopen it to see the saved name." }
+            }
             TextField { id:"game-name",label:"Game name",required:true,value:name(),error,
                 hint:"The address and /play keep the word they have.",
                 on_edit:move |value| name.set(value) }

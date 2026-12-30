@@ -28,16 +28,11 @@ const PERMISSIVE: [&str; 10] = [
     "Zlib",
 ];
 
-/// Whether an SPDX expression can be satisfied with permissive licenses only:
-/// an `OR` needs one permissive side, an `AND` needs all.
+#[path = "support/spdx.rs"]
+mod spdx;
+
 fn permissive(expression: &str) -> bool {
-    let normalized = expression.replace('/', " OR ").replace(['(', ')'], " ");
-    normalized.split(" OR ").any(|alternative| {
-        alternative
-            .split(" AND ")
-            .map(|term| term.split_whitespace().collect::<Vec<_>>().join(" "))
-            .all(|term| PERMISSIVE.contains(&term.as_str()))
-    })
+    spdx::covered(expression, |term| PERMISSIVE.contains(&term))
 }
 
 #[test]
@@ -47,10 +42,37 @@ fn the_expression_check_rejects_copyleft() {
         "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
     ));
     assert!(permissive("(MIT OR Apache-2.0) AND Unicode-3.0"));
+    assert!(permissive("MIT/Apache-2.0"));
+    assert!(permissive("MIT OR GPL-3.0-only AND LGPL-2.1-only"));
+    assert!(permissive("MIT AND (GPL-3.0-only OR (ISC AND Zlib))"));
+    assert!(permissive("(GPL-3.0-only OR MIT) AND (ISC OR Zlib)"));
+    assert!(!permissive("MIT AND (GPL-3.0-only OR AGPL-3.0-only)"));
+    assert!(!permissive("(MIT OR Apache-2.0) AND GPL-3.0-only"));
+    assert!(!permissive("GPL-3.0-only AND (BSD-2-Clause OR MIT)"));
+    assert!(!permissive("MIT OR (Apache-2.0 AND ISC"));
+    assert!(!permissive("MIT OR GPL-3.0-only WITH )"));
+    assert!(!permissive("MIT WITH unknown-exception"));
     assert!(permissive("GPL-3.0-only OR MIT"));
     assert!(!permissive("GPL-3.0-only"));
     assert!(!permissive("MIT AND LGPL-2.1-or-later"));
     assert!(!permissive("AGPL-3.0-only"));
+}
+
+#[test]
+fn malformed_expressions_do_not_gain_a_permissive_option() {
+    for expression in [
+        "",
+        "MIT OR",
+        "MIT OR ()",
+        "MIT AND",
+        "MIT Apache-2.0",
+        "MIT)",
+        "(MIT",
+        "MIT OR AND",
+        "MIT WITH",
+    ] {
+        assert!(!permissive(expression), "{expression}");
+    }
 }
 
 #[test]

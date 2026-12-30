@@ -112,7 +112,18 @@ fn loads(
     // A seat and its originating ticket are mutually exclusive in the
     // queue table, updated under this same network admission writer.
     if matches!(f.unit.as_str(), "players" | "matches" | "exclusive_rounds") {
-        f.queued += crate::queues::demand(tx, network, id, now, &f.unit)?;
+        let policy = crate::queues::settings(tx, network)?.policy;
+        f.queued += crate::queues::demand(tx, network, id, now, &f.unit, &policy)?;
+        // A free slot is usable only if the smallest eligible roster fits.
+        if f.unit == "matches"
+            && f.queued > 0
+            && let Some(room) = policy.rooms.iter().find(|r| r.group == id)
+            && let Some(rules) = &room.matchmaking
+        {
+            let seats = s.desired.group(id)?.capacity.participant_seats();
+            let minimum = room.minimum.min(rules.seats()).max(1);
+            f.limit = f.limit.min((seats / minimum).max(1));
+        }
     }
     if f.unit == "exclusive_rounds" || s.desired.group(id)?.kind == GroupKind::Dev {
         for (instance, generation) in crate::queues::load(tx, network)?.dedicated(id) {
@@ -120,7 +131,9 @@ fn loads(
                 a.generation == generation && a.group_id == id && !a.phase(&s.observed).terminal()
             }) {
                 let load = loads.entry(instance).or_default();
-                load.occupied = 1;
+                // A development lease keeps the replica busy. Its players
+                // already count through their tickets or seats.
+                load.occupied = u64::from(f.unit == "exclusive_rounds");
                 load.active = true;
             }
         }

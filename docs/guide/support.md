@@ -1,20 +1,20 @@
 # Answer players who need help
 
-Players write to your team with `/support` in the game, and you answer them in
-Studio. At the end, you can answer and close such a conversation. You need the
-role **Support** in the network. There is nothing to set up.
+You'll reply privately to a player who used `/support` in Minecraft,
+check whether the message arrived and mark the conversation as solved.
+
+**You need** the **Support** role on the network or an **Owner** account.
+Players can ask for help even while muted.
 
 ## Let somebody answer players
 
-You need the role **Owner**. An **Administrator** cannot give this role.
+Ask an **Owner** to give your helper the **Support** role.
 
-- **Somebody new:** [invite them](invite-helpers.md#invite-somebody). The role
-  **Support** is under **More roles**.
-- **Somebody with a sign-in:** [add the
-  role](invite-helpers.md#change-what-somebody-may-do).
+- For someone new, [send an invitation](invite-helpers.md#invite-somebody).
+  Find **Support** under **More roles**.
+- If they already have a sign-in, [add the role](invite-helpers.md#change-what-somebody-may-do).
 
-If Studio asks this person for a network, they need [another
-address](invite-helpers.md#your-role-is-for-one-network).
+If Studio asks for a network, use the [full invitation address](invite-helpers.md#your-role-is-for-one-network).
 
 | Role | Can do |
 | --- | --- |
@@ -26,34 +26,51 @@ A moderator who also answers players needs both roles.
 
 ## Answer a player
 
-1. Open **Players**, then **Inbox**. Under **Open**, the player who has waited
-   longest comes first.
-2. Choose a conversation and write your answer.
-3. Choose **Send**. The conversation is now yours, so nobody else answers at
-   the same time.
-4. When the problem is gone, choose **Solved**.
+1. Open **Players** → **Inbox**. Under **Open**, the player who has
+   waited longest comes first.
+2. Choose a conversation.
+3. Write your answer in **Reply**.
+4. Choose **Send**. This assigns the conversation to you.
+5. When the problem is fixed, choose **Solved**.
 
-To keep a conversation for yourself before you answer, choose **Claim**. Your
-own ones are under **Mine**, ended ones under **Done**.
+**It worked if your reply shows Delivered or Read.** Delivered means the
+player's game received it. Read means they used `/support` or wrote
+again. If the player is offline, the reply stays Queued until they rejoin.
 
-An answer is `Queued` until the player sees it, then `Delivered`. It is `Read`
-when the player writes again. If the player is offline, they get it when they
-join the next time.
+If more than 50 messages arrived between updates, Studio shows the
+latest 50. Choose **Load older** to read earlier messages again.
 
-**More actions** has the rest:
+Look under **Mine** for your conversations and **Done** for ended ones.
+To take a conversation before answering, choose **More actions** →
+**I’ll take it**. This option is hidden when you work alone.
 
-- **Release** lets a colleague take the conversation.
-- **Hand over** gives it to one person. You need the role **Moderator**,
-  **Administrator** or **Owner**. As **Owner** or **Administrator** you choose a
-  name. A **Moderator** needs the account ID, which an administrator finds with
-  `account.list` in the **Developer console**.
-- **Wait for the player** and **Wait for staff** say whose turn it is.
-- **Escalate** asks somebody with more rights.
-- **Close** ends it without a solution.
+Send or clear your reply before changing filters. If you open another
+inbox item with an unfinished reply, choose **Cancel** to keep writing.
+Unsent replies stay in this tab only. Reloading or signing out loses them.
+
+## Work with your team
+
+Under **More actions**, **Release** lets a colleague take over.
+**Wait for the player** and **Wait for the team** show whose turn it is.
+**Close** ends the conversation without a solution. **Escalate** removes
+the assignment. Someone with permission to assign conversations needs
+to take it or pass it on. Tell them directly.
+
+To assign it as a **Moderator**, **Administrator** or **Owner**, follow
+these steps.
+
+1. Choose **More actions** → **Hand over**.
+2. Choose a **Staff member** who can reply. If there are no names,
+   open **Technical details** and enter **Staff account ID**. An
+   administrator with access to all networks can look it up with
+   `account.list` in the **Developer console**.
+3. Choose **Review handover**.
+4. Check the name and choose **Hand over**.
 
 ## Leave a note for the team
 
-Write it under **Add a note for the team**. Players never see it.
+1. Write under **Add a note for the team**.
+2. Choose **Save note for staff**. Players never see the note.
 
 ## What players see
 
@@ -79,8 +96,8 @@ answer.
 ## Limits
 
 - A player has one conversation per network at a time.
-- An answer can have 1,024 characters, a note 2,000. Both are one line of plain
-  text, without pictures or files.
+- An answer can have 1,024 characters, a note 2,000. Use plain text
+  without pictures or files.
 - A player can send one message every 3 seconds and 20 in 10 minutes.
 - You cannot block one player from support.
 - Banned players cannot reach support.
@@ -91,3 +108,8 @@ answer.
 
 [Support conversations](../architecture/support.md) has the states, the
 operations for programs and what happens after a crash.
+
+## Next
+
+- [Moderate chat and players](moderation.md) explains reports and appeals.
+- [See when people play](trends.md) shows how long players wait for help.

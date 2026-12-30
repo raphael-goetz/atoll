@@ -174,6 +174,7 @@ impl Game for Capture {
 
     fn player_left(&mut self, _ctx: &Ctx, player: PlayerId) {
         self.teams.leave(player);
+        self.points.remove(player);
         self.cooldowns.clear_player(player);
     }
 

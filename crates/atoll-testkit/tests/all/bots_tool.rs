@@ -51,6 +51,26 @@ impl Output {
     }
 }
 
+#[tokio::test]
+async fn the_cli_keeps_the_host_name_in_the_handshake() -> Result {
+    let listener = tokio::net::TcpListener::bind("localhost:0").await?;
+    let host = format!("localhost:{}", listener.local_addr()?.port());
+    let dir = tempfile::tempdir()?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atoll-bots"))
+        .args(["--host", &host, "--names", "P1", "--commands"])
+        .arg(dir.path().join("commands"))
+        .kill_on_drop(true)
+        .spawn()?;
+    let (mut peer, _) = timeout(WAIT, listener.accept()).await??;
+    let frame = timeout(WAIT, atoll_wire::read_frame(&mut peer, None)).await??;
+    child.kill().await?;
+    assert_eq!(
+        atoll_wire::edge::handshake_with_host(&frame)?.1,
+        "localhost"
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bots_follow_the_command_file_and_print_what_they_see() -> Result {
     run_scenario(async |server| {
@@ -249,6 +269,29 @@ async fn go_climbs_stairs_opens_a_door_and_recovers_from_a_blocked_route() -> Re
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn a_stay_deadline_before_the_first_join_is_a_failure() -> Result {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    let host = listener.local_addr()?.to_string();
+    let dir = tempfile::tempdir()?;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_atoll-bots"));
+    command
+        .args([
+            "--host",
+            &host,
+            "--names",
+            "P1",
+            "--stay",
+            "0.1",
+            "--commands",
+        ])
+        .arg(dir.path().join("commands"))
+        .kill_on_drop(true);
+    let status = timeout(WAIT, command.status()).await??;
+    assert_eq!(status.code(), Some(1));
+    Ok(())
 }
 
 #[tokio::test]

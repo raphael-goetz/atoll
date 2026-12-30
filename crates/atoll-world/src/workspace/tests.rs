@@ -302,6 +302,27 @@ fn native_frames_are_preserved_only_from_verified_saves() -> Result {
 }
 
 #[test]
+fn an_empty_location_table_cannot_replace_saved_terrain() -> Result {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let maps = MapStore::new(Store::open(root.join("db"))?);
+    let (first, _) = crate::validation::arena(&maps);
+    let map = create(&maps, &first)?;
+    let workspace = maps.open_workspace(SCOPE, map.id, "main")?;
+    let input = root.join("input");
+    maps.export(first.id(), &input)?;
+    fs::write(input.join(REGION), region(&[]))?;
+    let world = root.join("world");
+    let digest = write_save(&world, &workspace, &input)?;
+    assert!(matches!(
+        maps.checkpoint_writable(&workspace, first.id(), &world, digest, None),
+        Err(WorldError::Invalid { path, .. }) if path == REGION
+    ));
+    assert_eq!(maps.get(SCOPE, map.id)?.revision("main")?, first.id());
+    Ok(())
+}
+
+#[test]
 fn failed_save_or_interrupted_transaction_cannot_change_a_head() -> Result {
     let temp = tempfile::tempdir()?;
     let root = temp.path();

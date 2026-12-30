@@ -404,6 +404,7 @@ fn ConflictFixture(selection: Selection, current: String) -> Element {
 
 #[tokio::test]
 async fn reviewed_save_opens_the_new_revision_and_concurrent_drafts_survive_conflicts() {
+    use crate::machines::tests::press;
     use crate::route_tests::{DetailedApp, interact, serve_raw, settle};
     use atoll_store::Store;
 
@@ -468,6 +469,23 @@ async fn reviewed_save_opens_the_new_revision_and_concurrent_drafts_survive_conf
         html.contains("Edit spawn gate") && !html.contains("Edit marker bridge")
     })
     .await;
+    let back = crate::Route::maps(None).to_string();
+    press(&mut dom, "Edit spawn gate");
+    interact(&mut dom, "map-entry-title", Some("departure"));
+    interact(&mut dom, &back, None);
+    settle(&mut dom, "unstaged changes", |h| h.contains("kr-unsaved")).await;
+    press(&mut dom, "Cancel");
+    press(&mut dom, "Stage spawn");
+    settle(&mut dom, "staged spawn", |h| h.contains("Edit staged.")).await;
+    interact(&mut dom, "map-tool-markers", None);
+    interact(&mut dom, &back, None);
+    settle(&mut dom, "hidden marker changes", |h| {
+        h.contains("kr-unsaved")
+    })
+    .await;
+    press(&mut dom, "Cancel");
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("kr-unsaved") && html.contains("departure"));
 
     let apply_error = other.save(client.clone()).await.unwrap_err();
     assert_eq!(other.input, draft);

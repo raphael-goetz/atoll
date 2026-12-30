@@ -55,13 +55,14 @@ The [host](../../crates/atoll/src/studio.rs) reads `target/studio` from its
 working directory at startup. Rebuild and restart after changes. Pass
 `--studio-dir <directory>` to load a different bundle. With no default bundle
 `atoll api serve` continues to serve the API alone.
-[`atoll up`](../../README.md#run-a-network-in-one-command) requires the Studio
+[`atoll up`](../../README.md#run-from-source) requires the Studio
 bundle and enables authenticated MCP on the same origin. For a self-contained
 executable, build in this order and distribute the resulting `atoll` binary.
 
 ```sh
 cargo xtask studio
-cargo build --locked --release -p atoll --features embed-studio
+cargo xtask games
+cargo build --locked --release -p atoll --features embed-studio,embed-games
 ```
 
 An embedded host serves its compiled assets from any working directory.
@@ -157,7 +158,7 @@ the pinned template, group and deployment environment, audits the handoff
 and sends the values once per request over the private node connection.
 A retry across a rotation requires a fresh generation. The operation is
 unavailable to MCP and Tern. `secret.set`, `secret.delete` and `secret.list`
-return only metadata. See [service secrets](../guide/make-a-game.md#give-a-game-a-service-secret).
+return only metadata. See [service secrets](../guide/game-rules.md#give-a-game-a-service-secret).
 
 Use `token.list` to find the ID of an active delegation you issued.
 From an installation-wide staff session with `auth.tokens`, plan and confirm
@@ -336,8 +337,10 @@ One file may be at most 32 MiB, a `.json` or `.bbmodel` 4 MiB including embedded
 textures. A network holds up to 512 MiB of assets. Paths use the network's own
 namespace; `minecraft:` is reserved for the game.
 
-An upload that nobody registers expires one hour after its last part, and its
-bytes are removed. Each session runs at most two uploads at once. The CLI sends
+By default a chunked upload expires after an hour of inactivity or 24 hours
+after opening, whichever comes first. Finishing an asset keeps its expiry.
+An asset sent in one request expires an hour after the transfer completes.
+Each session runs at most two uploads at once. The CLI sends
 parts of 1 MiB, so a large world needs little memory, and only a part that takes
 longer than two minutes stops the upload.
 
@@ -378,9 +381,15 @@ patterns and masks is in the
 
 Default limits: 32 MiB per asset, 1 GiB per world ZIP, 512 MiB of assets
 and 2 GiB of pending worlds per scope, two uploads at once per session, 32
-unused uploads per scope. An unused upload expires one hour after its last
-part; the job worker's maintenance pass removes it and collects its bytes.
-Unconsumed bytes live in a separate blob namespace, so collection never touches other objects.
+unused uploads per scope and 4,096 parts per transfer. A staged world is
+eligible for cleanup after 24 hours. Maintenance retries failed file cleanup
+and world removal. Transfer bytes stay in a separate blob namespace until
+staging or registration.
+
+An upgrade cannot identify partial files accepted by an earlier host after
+an interrupted request. Check the size and digest before registration.
+Worlds left pinned without an expiry by an earlier host need manual review.
+
 Hosts override the limits with `Api::with_upload_limits`. Too large returns
 413, a used-up quota 409, too many uploads at once 429, a body that stops
 halfway 400. World archives keep the existing checks: unsafe or duplicate

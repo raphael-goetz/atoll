@@ -635,13 +635,16 @@ and [stationary-player test](../../crates/atoll-testkit/tests/all/distros.rs).
 
 The [paired probe](../../crates/atoll-server/tests/support/lobby_load.rs) runs
 the default all-in-one executable with `--distro lobby`. To compare two
-versions, keep a separate copy of the default step 23 executable from
-`a0470e2` and supply its path. Omit the variable to measure just this version.
-Both local builds used rustc 1.100.1, unoptimized with line tables, on a
+versions, supply the path to an earlier executable you built with the same
+settings. Omit the variable to measure just this version.
+
+These historical measurements compare earlier, unpublished builds. The step
+23 baseline dates from 20 December 2026. Both builds used rustc 1.100.1,
+unoptimized with line tables, on a
 shared arm64 macOS 27.2.1 machine. Other builds ran on the same host.
 
 ```sh
-ATOLL_LOBBY_BASELINE=./step23-server cargo test -p atoll-server --test distros lobby_join_bursts -- --ignored --nocapture --test-threads=1
+ATOLL_LOBBY_BASELINE=./baseline-server cargo test -p atoll-server --test distros lobby_join_bursts -- --ignored --nocapture --test-threads=1
 ```
 
 The probe saves a flat world with an 11-by-11 chunk area requested around spawn,
@@ -768,28 +771,28 @@ from `crates/atoll-testkit/tests/all/proxy.rs` with
 `#[path = "proxy/lobby_burst.rs"] mod lobby_burst;`. Use the same command,
 which then selects only the ordinary lobby.
 
-### Measurements against main after step 51
+### Historical measurements with and without pack delivery
 
-The control used main at `4310087` with the ordinary probe added. Each
-control trial ran in its own test process. The branch ran five fresh lobbies
-per setting in one process. The first branch pass included the other proxy
-tests, serialized on one test thread. These are medians of the five trial
+The control was an unpublished build from 20 December 2026 with the ordinary
+probe added. Each control trial ran in its own test process. The build with
+pack delivery ran five fresh lobbies per setting in one process. Its first
+pass included the other proxy tests, serialized on one test thread. These are medians of the five trial
 percentiles, in milliseconds. The last column gives the range of trial p50s.
 
 | Probe | p50 | p95 | p99 | p50 range |
 |---|---:|---:|---:|---:|
-| Main, ordinary | 130.0 | 171.4 | 186.0 | 126.7–157.0 |
-| Branch, ordinary, with proxy suite | 172.7 | 365.5 | 397.7 | 152.9–292.8 |
-| Branch, cached, with proxy suite | 143.9 | 207.0 | 226.1 | 136.7–177.8 |
-| Branch, ordinary, isolated probes | 316.6 | 490.1 | 511.4 | 304.5–401.1 |
-| Branch, cached, isolated probes | 317.4 | 474.8 | 499.6 | 300.2–350.3 |
+| Control, ordinary | 130.0 | 171.4 | 186.0 | 126.7–157.0 |
+| With delivery support, ordinary, with proxy suite | 172.7 | 365.5 | 397.7 | 152.9–292.8 |
+| With delivery support, cached, with proxy suite | 143.9 | 207.0 | 226.1 | 136.7–177.8 |
+| With delivery support, ordinary, isolated probes | 316.6 | 490.1 | 511.4 | 304.5–401.1 |
+| With delivery support, cached, isolated probes | 317.4 | 474.8 | 499.6 | 300.2–350.3 |
 
 All 10,000 timed joins reached the lobby. In the isolated run, the cached
 offer added 0.73 ms to the median and p95 was 15.38 ms lower. The same
-branch's ordinary median changed by 144 ms between runs. Both runs were
-slower than the earlier main control. The separate time windows and process
-lifetimes leave the cause unresolved. A regression-free comparison with
-main still needs alternating trials on a machine with stable load.
+build's ordinary median changed by 144 ms between runs. Both runs were
+slower than the control. The separate time windows and process lifetimes
+leave the cause unresolved. To test for a regression, alternate trials of
+two available builds on a machine with stable load.
 
 ## Step 23 idle measurements
 

@@ -250,7 +250,7 @@ pub struct Ticket {
     pub id: TicketId,
     /// Whose conversation this is.
     pub player: PlayerRef,
-    /// Increases when the state or the owner changes. Supply it with a change.
+    /// Increases on each message, reply, state change or reassignment. Supply it with a change.
     pub revision: u64,
     /// Where it stands.
     pub state: State,
@@ -276,7 +276,7 @@ pub struct Ticket {
     pub player_delivered: u64,
     /// Everything up to here was read by the player.
     pub player_read: u64,
-    /// Everything up to here was fetched by staff.
+    /// Player messages up to this sequence count as delivered to staff.
     pub staff_delivered: u64,
     /// The newest changes, oldest first.
     pub history: Vec<Change>,
@@ -319,7 +319,7 @@ struct Message {
 pub enum Delivery {
     /// Stored, not shown to the recipient yet.
     Queued,
-    /// Shown to the player, or fetched by staff.
+    /// Shown to the player or covered by the staff delivery marker.
     Delivered,
     /// The player opened the conversation or answered.
     Read,
@@ -727,12 +727,18 @@ fn advance(
         to => to,
     };
     ticket.updated_at = now;
-    if (from, ticket.assignee) == (to, assignee) {
+    let changed = (from, ticket.assignee) != (to, assignee);
+    if changed || matches!(action, Action::Message | Action::Reply) {
+        ticket.revision = ticket
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Conversation revision exhausted"))?;
+    }
+    if !changed {
         return Ok(());
     }
     ticket.state = to;
     ticket.assignee = assignee;
-    ticket.revision += 1;
     if to.ended() {
         ticket.ended_at = ticket.ended_at.or(Some(now));
     } else if from.ended() {
@@ -1130,8 +1136,8 @@ pub fn reply(
     ticket.waiting_since = None;
     ticket.first_reply_at = ticket.first_reply_at.or(Some(now));
     ticket.unanswered = 0;
-    // Someone who answers has fetched the question.
-    ticket.staff_delivered = ticket.last;
+    // Only fetched() advances staff delivery. A follow-up may have arrived
+    // while the owner was writing this reply.
     let message = Message {
         at: now,
         from: Author::Staff(account),
@@ -1205,6 +1211,13 @@ pub fn notes(
     Ok(notes)
 }
 
+fn message_at(tx: &impl ReadTransaction, key: Key, seq: u64) -> Result<Message, ApiError> {
+    let row = tx
+        .get(MESSAGES, &(key, seq))?
+        .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Support transcript damaged"))?;
+    Ok(row.value)
+}
+
 // The messages in `(after, until]`, in order. Empty slots are expired.
 fn range(
     tx: &impl ReadTransaction,
@@ -1212,13 +1225,24 @@ fn range(
     after: u64,
     until: u64,
 ) -> Result<Vec<(u64, Message)>, ApiError> {
+    messages(tx, key, after, until, usize::MAX, |_| true)
+}
+
+fn messages(
+    tx: &impl ReadTransaction,
+    key: Key,
+    after: u64,
+    until: u64,
+    limit: usize,
+    include: impl Fn(Author) -> bool,
+) -> Result<Vec<(u64, Message)>, ApiError> {
     let mut found = vec![];
-    for seq in after + 1..=until {
-        let row = tx
-            .get(MESSAGES, &(key, seq))?
-            .ok_or_else(|| ApiError::new(ErrorCode::Internal, "Support transcript damaged"))?;
-        if !row.value.body.is_empty() {
-            found.push((seq, row.value));
+    let mut seq = after;
+    while seq < until && found.len() < limit {
+        seq += 1;
+        let message = message_at(tx, key, seq)?;
+        if !message.body.is_empty() && include(message.from) {
+            found.push((seq, message));
         }
     }
     Ok(found)
@@ -1271,7 +1295,7 @@ pub fn thread(
     })
 }
 
-/// Record that staff fetched everything up to `seq`.
+/// Advance staff delivery through the newest sequence on the fetched page.
 pub fn fetched(
     tx: &mut impl WriteTransaction,
     network: NetworkId,
@@ -1342,14 +1366,8 @@ fn staff_message(
     after: u64,
     until: u64,
 ) -> Result<Option<u64>, ApiError> {
-    for seq in after + 1..=until {
-        for (_, message) in range(tx, key, seq - 1, seq)? {
-            if message.from != Author::Player {
-                return Ok(Some(seq));
-            }
-        }
-    }
-    Ok(None)
+    let replies = messages(tx, key, after, until, 1, |from| from != Author::Player)?;
+    Ok(replies.first().map(|(seq, _)| *seq))
 }
 
 // How many of these messages fit into one page.
@@ -1459,15 +1477,14 @@ pub fn queued(
     limit: usize,
 ) -> Result<Vec<PlayerMessage>, ApiError> {
     let ticket = load(tx, (network, id))?.value;
-    let mut found = shown(range(
+    Ok(shown(messages(
         tx,
         (network, id),
         ticket.player_delivered,
         ticket.last,
-    )?);
-    found.retain(|message| message.staff);
-    found.truncate(limit);
-    Ok(found)
+        limit,
+        |from| from != Author::Player,
+    )?))
 }
 
 /// Record that everything up to `seq` was shown to `player`, and `read` it if

@@ -1,38 +1,65 @@
 # Give a kit or run an operation from a menu
 
-At the end, a button in your menu gives players items or does something in your
-network, such as starting a server. You need the role **Administrator** in the
-network and a [menu](menu-actions.md).
+Players can click a button to collect a kit, a set of items you choose.
+Another button can run an approved task, such as starting a server.
+
+**You need** [a menu](menu-actions.md) and an **Administrator** or **Owner**
+account. For a kit, have an item ready in **Content**.
 
 ## Give a kit
 
-1. Choose **New**, then **Kit**, and add an entry for each stack.
-2. Give each entry an **Id** of its own: `kitentry_` and 26 characters, as in
-   this [example](../development/kraken-equipment.md#a-two-team-arena-kit).
-3. To make players wait between two kits, set **Cooldown seconds**, up to 3600.
-   **Without it they can take the kit again and again.**
+1. Open **Content** → **New** → **Kit**.
+2. Name the kit and choose **First item in it**.
+3. Choose **Create kit**. Studio makes the first entry's ID for you.
+4. Set **Quantity** for the stack. For another stack, choose **Add thing**.
+   Each entry needs its own slot and permanent ID. Keep existing IDs
+   when you edit the kit. See the [example kit](../development/kraken-equipment.md#a-two-team-arena-kit).
+5. Under **More options**, choose **Add cooldown seconds** to make players
+   wait between clicks. Use 1 to 3,600 seconds.
+6. In your menu, open the slot that should give the kit.
+7. Under **More options**, choose **Add action** if the slot has none.
+8. Set **Kind** to **Give kit** and choose the kit.
+9. [Publish the changes](publish-content.md#publish-it).
+10. In Minecraft, make space in your inventory and click the button.
 
-Every server counts for itself and starts again after a restart. So do not use a
-kit for something a player may get only once.
+**It worked if you receive the items and a second click during the wait
+tells you how long is left.**
+
+> **Careful.** Without a cooldown, players can take the kit repeatedly.
+> Each server tracks the wait separately and forgets it on restart.
+> Keep one-time rewards out of kits.
 
 ## Approve an operation
 
-A button that runs an operation does nothing until you approve the operation.
+An operation is a task Atoll can run for you. This example sets the number
+of running copies of one server group to 1. Choose a test group first.
+Setting a group to 1 can also reduce its size.
 
-**The approval holds for every player, and for every menu, NPC, hologram and
-piece of furniture in this network that names the operation.** You cannot limit
-it to some players yet.
+> **Careful.** Approval applies to every player and every matching menu,
+> character, dialogue reply, hologram and piece of furniture in the network.
+> You can't limit approval to particular players.
 
-1. In Studio, open **Settings**, **Developer console**, then
-   `menu.actions.approve`.
-2. Enter the operation and the values. Fix every value that a player must not
-   choose. [Operations](../architecture/hud-menu-runtime.md#operations) has an
-   example, and says which operations are possible.
-3. Choose **Review change** and confirm.
+1. In **Settings** → **Developer console**, select `menu.actions.approve`.
+2. Use the [approval example](../architecture/hud-menu-runtime.md#operations)
+   for `group.scale`. Fix `group_id` to your chosen server and bind
+   `network_id` to the current network. To allow only one copy, set both
+   limits for `replicas` to 1.
+3. Choose **Review change**.
+4. Confirm with **Apply menu.actions.approve** after checking the limits.
+5. Set the menu slot's action **Kind** to **Run operation**.
+6. Enter `group.scale` in **Operation**.
+7. Under **Parameters**, add `replicas` with the number 1.
+8. Publish the menu and try the button.
 
-One player waits 5 seconds between two runs, and all players together can run it
-30 times a minute. You can change both numbers. `menu.actions.list` shows what
-is approved. `menu.actions.revoke` takes it back at once.
+**It worked if the group under Servers runs one copy.** Check
+`menu.actions.list` to see the approval. Use `menu.actions.revoke` to stop
+future clicks.
+
+Approval needs `network.write` and the task's own permission. Only certain
+tasks using `network.scale` or `instance.console` qualify. Free console
+commands and tasks requiring confirmation are excluded. By default a
+player waits 5 seconds between runs. The network allows 30 runs per
+minute per approval, or 10 for console operations. Both limits can change.
 
 ## If something does not work
 
@@ -41,7 +68,12 @@ is approved. `menu.actions.revoke` takes it back at once.
 | `This action is not enabled on this network.` | [Approve the operation](#approve-an-operation), or allow the value that the button asks for. In a live environment, a button cannot run an operation that staff must confirm. |
 | `Please wait a moment before you do that again.` | Wait. One player did this too often. |
 | `Too many players are doing this right now.` | Allow more runs per minute in the approval. |
-| `That did not work.` | Read the log of `atoll up`. It names the operation. |
+| `That did not work.` | Read the log in the terminal where you started Atoll. It names the operation. |
 | `This kit needs the server resource pack.` | The player has to accept the resource pack. |
 | `You can get this kit again in … seconds.` | Wait, or change **Cooldown seconds** in the kit. |
 | `There is not enough room in your inventory for this kit.` | The player has to make room. |
+
+## Next
+
+- [Make a lobby menu](menu-actions.md) connects the buttons to a hologram.
+- [Publish an item](publish-content.md) adds an icon or a kit item.

@@ -402,12 +402,14 @@ impl Client {
                     }
                     return Ok(());
                 }
-                // A delayed frame must not take us back, a recovery may.
+                // The verified wire base can be ahead of the staged snapshot
+                // while artifacts download. Only a reset permits going back.
                 if !self.recovering
                     && self
                         .staged
-                        .as_ref()
-                        .is_some_and(|s| s.cursor.generation > cursor.generation)
+                        .iter()
+                        .chain(&self.base)
+                        .any(|s| s.cursor.generation > cursor.generation)
                 {
                     return Ok(());
                 }

@@ -4,18 +4,19 @@ Mission: make Minecraft servers and networks affordable again. One free, Rust-on
 
 How to read this: each step is one reviewable unit of work with a "done when" check. Steps inside a phase can often run in parallel; the dependency column says what must land first. Status: ✅ done · 🔄 in progress · ⬜ not started.
 
-Every step is delivered by a coding agent, verified by the orchestrator (build, tests, the "done when" check) and merged to `main`.
+Review each step against its build, tests and completion check. The
+[status](STATUS.md#known-issues-and-follow-ups) lists limits that still affect operators.
 
 ## Phase 1: Foundations (M1 "ready to build")
 
 | # | Step | Done when | Needs | Status |
 |---|---|---|---|---|
-| 1 | Research and requirements | Research on Pumpkin, the CMS, routing, cloud cost, content, maps, moderation, AI and gameplay is distilled into `docs/requirements/` with numbered MUST/SHOULD/COULD items | — | ✅ |
+| 1 | Requirements by domain | `docs/requirements/` lists numbered MUST, SHOULD and COULD requirements with verification checks and links to the relevant steps | — | ✅ |
 | 2 | Style guide and design tokens | `docs/style-guide/`, `design/tokens.json`, `design/tokens.css` and `design/specimen.html` exist in a pixel game-studio style, with WCAG AA contrast listed | — | ✅ |
 | 3 | Vision, principles, glossary | `docs/vision.md` states mission, personas, non-goals and cost targets; `docs/glossary.md` defines every domain term | 1 | ✅ |
 | 4 | Architecture and ADRs | `docs/architecture/overview.md` covers topology, data flows and the crate map; ADRs record stack, Pumpkin strategy, storage, API, extension model and licensing | 1 | ✅ |
 | 5 | Workspace skeleton | Every crate in `docs/architecture/crate-map.md` exists and `cargo check --workspace` passes; toolchain, lints, disk-friendly profiles, `AGENTS.md`, `README.md` | 4 | ✅ |
-| 6 | CI | GitHub Actions run fmt, clippy (warnings denied), tests, cargo-deny and the WASM build of browser crates; green on `main` | 5 | ✅ |
+| 6 | CI | GitHub Actions define formatting, Clippy with warnings denied, tests, cargo-deny and browser WASM builds. Verify the public revision before release. | 5 | ✅ |
 | 7 | Pumpkin vendored | `vendor/pumpkin` is a pinned squashed subtree with `vendor/PATCHES.md`; `atoll-pumpkin` and `atoll-wire` compile against it | 5 | ✅ |
 | 8 | Server boots | `atoll-server` embeds Pumpkin through `atoll-pumpkin`, boots a void world from `atoll.toml` and accepts a client on the pinned Java version | 7 | ✅ |
 | 9 | Shared foundations | `atoll-types`, `atoll-observe` and `atoll-store` v0 (redb tables, BLAKE3 blob store, outbox) with conformance tests | 5 | ✅ |
@@ -49,7 +50,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 27 | Survival distro | Full simulation as far as Pumpkin supports it, with sane defaults | 23 | ✅ |
 | 28 | Dev distro | Hot reload of content and games, debug overlays, profiler endpoints | 23 | ✅ |
 | 29 | World instancing | Copy-on-write instances from immutable map snapshots; a small map resets in under a second | 22 | ✅ |
-| 30 | Benchmarks | Reproducible RAM, CPU and tick benchmarks per distro with bots; results committed; regression gate, started by hand | 24–27 | ✅ |
+| 30 | Benchmarks | Commit the bot scenarios, historical memory, CPU and tick measurements for each distro and a manual regression check | 24–27 | ✅ |
 
 ## Phase 4: Content I, packs, items, blocks, UI (M4 "custom content in game")
 
@@ -93,7 +94,7 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 56 | Multi-proxy | Shared presence and session ownership, global counts, consistent routing | 52 | ✅ |
 | 57 | Transfer and cookies | Edge migration, proxy replacement, reconnect, resource-pack hand-off | 56 | ✅ |
 | 58 | Autoscaling | Player- and queue-driven replicas, scale to zero, warm pools | 15, 52 | ✅ |
-| 59 | Multi-node scheduling | Bin-packing with resource accounting, affinity, node failure handling | 58 | ✅ |
+| 59 | Multi-node scheduling | Test resource accounting, affinity and failure handling in the scheduler. Remote enrollment is experimental and assigned servers cannot start on a second machine yet. | 58 | ✅ |
 | 60 | Rolling deploys | Drain by switching players, canary, rollback, zero-downtime template upgrades | 59 | ✅ |
 
 ## Phase 7: Kraken CMS (M7 "Kraken")
@@ -152,12 +153,18 @@ Every step is delivered by a coding agent, verified by the orchestrator (build, 
 | 95 | MCP v1 | Full tool catalog, resources and prompts with plan and apply, scoped tokens and audit; tested with Claude Code and Codex | 13 | ✅ |
 | 96 | Tern (Studio assistant) | Bring-your-own-key or local model; acts through operations; text to item, mob or menu drafts | 95 | ✅ |
 | 97 | Operations hardening | Backups and restore, secrets, upgrades | 60 | ✅ |
-| 98 | Packaging and docs | Single-binary releases for macOS and Linux, systemd units, container images, mdBook docs, quickstart | 20 | ✅ |
-| 99 | Acceptance and cost report | A demo network the size of a mid-sized community network on one small VPS under bot load, with a published cost comparison | 98 | ✅ |
-| 100 | v0.1 and org readiness | Licensing confirmed, governance, CONTRIBUTING, SECURITY, launch checklist | 99 | ⬜ |
+| 98 | Packaging and docs | Provide personal archives for macOS and Linux, systemd units, container examples, the mdBook guide and quickstart. Publication with `cargo xtask dist --release` requires a clean checkout and [rights clearance](launch-checklist.md#before-publishing-binaries). | 20 | ✅ |
+| 99 | Desktop load test and cost report | Publish [two 30-minute trials](architecture/benchmarks.md#thirty-minutes) with 100 bots in four groups on four desktop threads, including connection losses, and a [modeled hosting comparison](architecture/costs.md) | 98 | ✅ |
+| 100 | Source publication and release readiness | Record the platform and library licenses, governance, contribution and security policies, and complete the applicable [launch checks](launch-checklist.md) | 99 | 🔄 |
 
-Step 99 was accepted on 4 threads of a desktop processor instead of a rented server, because the owner chose
-that machine for all measurements on 23 December 2026. The [status](STATUS.md#other-limits-and-follow-ups)
-says what this does not show.
+The first step 99 run lost two connections and the second lost none. Both used a placeholder Studio bundle and
+a local bot driver. No replica or node failure was simulated. The
+[full VPS test](requirements/cloud.md#cl-050-single-host-fixture) remains open, including a rented VPS with at
+most four virtual CPUs and 8 GiB for €20 per month or less, three 30-minute runs with 100 bots each across ten
+groups, external bots, full Studio, parties, packs, rollout and rollback, tick percentiles, a separate failure
+drill and saturation testing. Neither VPS sizing nor sustainable concurrency has been verified.
 
-Step 97 no longer includes the optional container and Kubernetes/Agones drivers ([CL-037](requirements/cloud.md#deployment-and-durable-worlds)): Atoll is meant to run without Kubernetes, and the owner dropped them on 22 December 2026. What is still open in the step is listed in [the status](STATUS.md#known-issues-and-follow-ups).
+Step 97 uses native process supervision. The [container examples](guide/containers.md) package those
+processes. Atoll has no container or Kubernetes/Agones scheduling driver
+([CL-037](requirements/cloud.md#deployment-and-durable-worlds)). See
+[known issues](STATUS.md#known-issues-and-follow-ups) for open work.

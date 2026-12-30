@@ -1,76 +1,89 @@
 # Upload models, textures and sounds
 
-At the end, your own model, texture or sound is in the library of your network,
-and you can use it in an item, a block, a piece of furniture or a creature. You
-need the role **Developer**, **Administrator** or **Owner**. A **Builder** can
-upload files, but not change items. To upload a world, see
-[Add a map](maps.md).
+You'll add artwork or audio to your network's library. You can then use it
+in an item, block, mob or sound.
 
-## What you can upload
-
-| File | Use it for |
-| --- | --- |
-| `.bbmodel` | A Blockbench project, with its textures and animations |
-| `.png` | A picture for an item, a block or a font |
-| `.ogg` | A sound of up to ten minutes, in the format Ogg Vorbis with one or two channels |
-| `.json` | A Java model of a block or an item. Upload its pictures as well. |
-| `.schem` | A building that you paste [in the game](build-commands.md#copy-and-paste). Upload it [from the command line](#from-the-command-line): Studio has no page for it. |
-
-A file can have 32 MiB, a `.bbmodel` or `.json` 4 MiB. A network holds 512 MiB.
-Pictures for items and blocks must be square, with a side of 16, 32, 64 pixels
-and so on.
+**You need** files you have permission to use. A **Builder** can upload files.
+Use **Developer**, **Administrator** or **Owner** to edit items. For a world
+ZIP, see [Add a map](maps.md).
 
 ## Give an item a picture
 
-1. In Studio, open **Content** and open or create an item.
-2. Choose **Use a picture** and choose a square PNG with 16 to 512 pixels on
-   each side.
-3. Look at the preview. The item saves itself.
-4. Choose **Publish 1 change**. Players get the item only after you
-   [publish it](publish-content.md).
+1. Open or [make an item](publish-content.md#make-the-item) in **Content**.
+2. Choose **Use a picture**.
+3. Select a square PNG with sides from 16 to 512 pixels. Studio rounds
+   intermediate sizes up to the next supported size.
+4. Check the preview and wait for **Saved**.
+5. [Publish the item](publish-content.md#publish-it) so players get the change.
 
 ## Give an item a model
 
-1. In Studio, open **Content** and open or create an item.
-2. Choose **Use a model (.bbmodel or .json)**.
-3. In the list of models, choose **Upload a new file…** and choose the file.
-4. Choose **Save to library** or **Upload to library**. Atoll checks the file
-   and says what is wrong if it cannot use it.
-5. Look at the preview. The item saves itself.
-6. Choose **Publish 1 change**, as for a picture.
+1. Open an item in **Content**.
+2. Choose **Use a model (.bbmodel or .json)**. If a model is already set,
+   open the existing model field.
+3. Choose **Upload a new file…** and select the file.
+4. Check the suggested path, such as `custom:models/lantern.bbmodel`.
+   To change it, open **File destination** and edit **Library path**.
+5. Choose **Upload to library**.
+6. Check the preview before [publishing](publish-content.md#publish-it).
 
-Atoll gives the file a name in the library, such as
-`custom:models/lantern.bbmodel`. To choose the name yourself, open **File
-destination** first.
-
-If a `.bbmodel` holds its own textures, you need to upload nothing else.
+**It worked if the saved item shows the new artwork in its preview.**
+If a Java model lacks textures, upload the pictures at the paths the model
+uses. A Blockbench file with embedded textures already carries its pictures.
 
 ## Upload a model on its own
 
-1. Open **Content**, then **More actions**, then **Model editor**.
-2. Choose a `.bbmodel` file. The page shows the model and what Atoll found.
-3. Choose **Save to library**.
+1. Open **Content** → **More actions** → **Model editor**.
+2. Select your `.bbmodel` under **Blockbench project**.
+3. Check how the model looks and which parts Studio found.
+4. Choose **Save to library**.
+
+## Upload a sound
+
+1. Open **Content** → **New** → **More kinds** → **Sound**.
+2. Enter a name and choose your Ogg Vorbis file under **Sound file**.
+3. Choose **Create sound**. To play it at a location, add a
+   **Sound placement** too. See [Sounds](../development/sounds.md).
 
 ## Replace a file
 
-Open **File destination**, enter the name of the old file and switch on
-**Replace an existing file at this path**. For a `.bbmodel` this also replaces
-the textures inside it.
+1. Open **File destination** before uploading the replacement.
+2. Set **Library path** to the old file's path.
+3. Turn on **Replace an existing file at this path**.
+4. Choose **Replace file**.
 
-Items that already use the old file keep it until you choose the file again.
-Pictures that a model finds by name are different: the next version of the
-content that you publish takes the new picture.
+This also replaces textures embedded in a `.bbmodel`. An item tied to a
+specific file version keeps it until you choose the file again. A model
+that looks up a picture by path gets the replacement the next time a
+release rebuilds the pack.
+
+## File limits
+
+| File | What to check |
+| --- | --- |
+| `.bbmodel` | Blockbench project with textures and animations, up to 4 MiB |
+| `.json` | Java block or item model, up to 4 MiB. Upload referenced pictures too. |
+| `.png` | For a standalone item or block texture use a square with power-of-two sides, such as 16, 32 or 64 pixels. |
+| `.ogg` | Ogg Vorbis, mono or stereo, up to ten minutes |
+| `.schem` | Sponge version 3 building for [pasting in game](build-commands.md#copy-and-paste). Upload from the terminal. |
+
+The default limit is 32 MiB per file unless a smaller limit applies.
+A network has 512 MiB including pending assets and up to 4,096 library paths.
 
 ## From the command line
 
-Replace `your-sign-in-name`. Without `--handle` you sign in as `owner`. Replace
-`net_...` with the ID from `atoll ops call network.list`. If that is refused,
-ask the owner for the ID.
+From source, run commands in the `atoll` folder. Replace the first `atoll`
+with `cargo run --locked -p atoll --`.
 
-```sh
-atoll auth login --handle your-sign-in-name
-atoll ops upload lantern.bbmodel --path mynetwork:models/lantern.bbmodel --scope '{"network":"net_..."}'
-```
+1. Replace `your-sign-in-name` and run `atoll auth login --handle your-sign-in-name`.
+   Without `--handle`, you sign in as `owner`.
+2. Run `atoll ops call network.list`. Copy the network ID for `net_...`
+   below. If you cannot list networks, ask the owner for the ID.
+3. Use your own file and library path in this example.
+
+   ```sh
+   atoll ops upload lantern.bbmodel --path mynetwork:models/lantern.bbmodel --scope '{"network":"net_..."}'
+   ```
 
 Atoll guesses from the name of the file what it is for. To say it yourself, add
 for example `--as item_texture`. `--replace` replaces a file. This command
@@ -79,3 +92,8 @@ columns and rows. Use the operation `asset.register` for that.
 
 [Upload files](../api/README.md#upload-files-and-manage-the-asset-library)
 lists every check and the operations for programs.
+
+## Next
+
+- [Publish an item](publish-content.md) gives you a way to try the artwork in game.
+- [Publish a mob](publish-creature.md) uses an animated Blockbench model.

@@ -90,7 +90,7 @@ pub enum ItemError {
     /// No free inventory slot. Nothing was inserted.
     #[error("player inventory is full")]
     InventoryFull,
-    /// The engine stopped before the delivery ran.
+    /// The engine or the player's inventory is temporarily unavailable.
     #[error("engine unavailable")]
     Unavailable,
 }
@@ -127,6 +127,22 @@ fn worn_slot(slot: EquipmentSlot) -> Option<EngineSlot> {
     })
 }
 
+/// Death drops and respawn both clear these slots. Check after locking so
+/// neither can clear the inventory between the check and the delivery.
+pub(crate) fn delivery_slots(
+    player: &Player,
+) -> Result<std::sync::RwLockWriteGuard<'_, [ItemStack; PlayerInventory::MAIN_SIZE]>, ItemError> {
+    let slots = player
+        .inventory()
+        .main_inventory
+        .write()
+        .map_err(|_| ItemError::Unavailable)?;
+    if player.living_entity.is_dead_or_dying() || player.is_respawning() {
+        return Err(ItemError::Unavailable);
+    }
+    Ok(slots)
+}
+
 impl ItemGiver {
     /// Give all stacks to an online player at the next tick boundary, or
     /// change nothing. A stack whose place is taken goes to the first free
@@ -158,10 +174,7 @@ impl ItemGiver {
                     return Err(ItemError::PackUnavailable);
                 }
                 let inventory = online.inventory();
-                let mut slots = inventory
-                    .main_inventory
-                    .write()
-                    .map_err(|_| ItemError::Unavailable)?;
+                let mut slots = delivery_slots(&online)?;
                 let mut worn = inventory
                     .entity_equipment
                     .lock()
@@ -827,6 +840,17 @@ impl Installed {
             .is_some_and(|expected| same_stack(&expected, stack))
     }
 
+    // A full inventory can probe the same drop every tick. Compare the
+    // borrowed template (including its identity and schema) before cloning
+    // components or encoding them as NBT. Wear and loads take the usual path.
+    fn unchanged_template(&self, id: ContentId, stack: &ItemStack) -> bool {
+        self.templates.get(&id).is_some_and(|template| {
+            stack.item_count > 0
+                && stack.item_count <= template.get_max_stack_size()
+                && template.are_items_and_components_equal(stack)
+        })
+    }
+
     /// The stack this release defines for a saved or held stack: the same ID
     /// and count, the template's components and the stack's valid wear and load.
     /// `None` when the definition is absent, incompatible or cannot hold
@@ -1272,6 +1296,9 @@ impl ItemHook for Hook {
             return false;
         };
         let visible = !active.needs_pack(identity.id) || active.has_pack(player);
+        if visible && active.unchanged_template(identity.id, stack) {
+            return false;
+        }
         let current = active
             .canonical(identity, stack)
             .filter(|_| visible)
@@ -1548,12 +1575,8 @@ impl RunningEngine {
                 if !active.visible(id, &server, player) {
                     return Err(ItemError::PackUnavailable);
                 }
-                let inventory = online.inventory();
                 // Reserve and replace one empty slot under the same lock.
-                let mut slots = inventory
-                    .main_inventory
-                    .write()
-                    .map_err(|_| ItemError::Unavailable)?;
+                let mut slots = delivery_slots(&online)?;
                 let slot = slots
                     .iter_mut()
                     .find(|old| old.is_empty())
@@ -1649,6 +1672,8 @@ mod pack_tests {
         let name = release.game_id("hall:mask").unwrap();
         let stack = game_stack(Some(&release), &name, 1).unwrap();
         assert!(same_stack(&stack, &release.stack(id, 1).unwrap()));
+        assert!(release.unchanged_template(id, &stack));
+        assert!(!release.unchanged_template(id, &stack.copy_with_count(2)));
         assert_eq!(game_item_name(&stack), Some(id.to_string()));
         assert!(game_stack(Some(&release), &name, 2).is_none());
         assert!(game_stack(None, &name, 1).is_none());
@@ -1679,6 +1704,8 @@ mod pack_tests {
             .0;
         assert!(deleted.canonical(identity, &stack).is_none());
         let saved = fallback(&stack, identity);
+        assert!(!old.unchanged_template(id, &stack));
+        assert!(!old.unchanged_template(id, &saved));
         assert_eq!(
             classify(&saved),
             Classified::Custom {

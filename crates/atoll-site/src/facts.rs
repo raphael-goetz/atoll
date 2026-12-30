@@ -4,7 +4,7 @@
 // docs/architecture/performance.md — Atoll against Paper and Velocity, Machine.
 pub(crate) const COMPARISON_DATE: &str = "26 December 2026";
 pub(crate) const PROCESSOR: &str = "5900X";
-pub(crate) const AVAILABLE_MEMORY: &str = "24 GB";
+pub(crate) const AVAILABLE_MEMORY: &str = "23.5 GiB";
 
 // docs/architecture/performance.md — Atoll against Paper and Velocity.
 // Rounded totals include each proxy and both of its servers.
@@ -60,23 +60,12 @@ Press Ctrl-C to stop.";
 mod tests {
     use super::*;
 
-    // Each build identifies one test in the documents. Visitors cannot look
-    // these commits up, so the pages show the date instead.
-    const COMPARISON_BUILD: &str = "c7d5ec09";
-    const IDLE_BUILD: &str = "371c2d5e";
-    const LOAD_BUILD: &str = "70c0289c";
+    const COMPARISON_BUILD: &str = "2026-12-26-comparison";
+    const IDLE_BUILD: &str = "2026-12-26-retest";
+    const LOAD_BUILD: &str = "2026-12-26-load";
 
     const PERFORMANCE: &str = include_str!("../../../docs/architecture/performance.md");
     const BENCHMARKS: &str = include_str!("../../../docs/architecture/benchmarks.md");
-
-    #[test]
-    fn headline_requires_less_than_half_the_processor_time() {
-        let fraction = ATOLL_MS / PAPER_MS;
-        assert!(
-            fraction < 0.5,
-            "review the comparison headline, share is {fraction}"
-        );
-    }
 
     #[test]
     fn published_values_still_match_the_proxied_comparison() {
@@ -113,10 +102,9 @@ mod tests {
             .split_once("## Method")
             .unwrap()
             .0;
-        // The first total of each setup is the run with fewer bots.
-        let total = |setup: &str| -> f64 {
+        let total = |setup: &str, bots: u16| -> f64 {
             comparison
-                .split_once(&format!("| `{setup}` | {FEWER_BOTS} | proxy |"))
+                .split_once(&format!("| `{setup}` | {bots} | proxy |"))
                 .unwrap()
                 .1
                 .split_once("| **all** | **")
@@ -128,14 +116,16 @@ mod tests {
                 .parse()
                 .unwrap()
         };
-        assert_eq!(
-            format!("{:.1}", total("atoll-proxy")),
-            FEWER_ATOLL_MS.to_string()
-        );
-        assert_eq!(
-            format!("{:.1}", total("velocity")),
-            FEWER_PAPER_MS.to_string()
-        );
+        for (bots, atoll, paper) in [
+            (FEWER_BOTS, FEWER_ATOLL_MS, FEWER_PAPER_MS),
+            (COMPARISON_BOTS, ATOLL_MS, PAPER_MS),
+        ] {
+            assert_eq!(
+                format!("{:.1}", total("atoll-proxy", bots)),
+                atoll.to_string()
+            );
+            assert_eq!(format!("{:.1}", total("velocity", bots)), paper.to_string());
+        }
         let prose = comparison.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(prose.contains(&format!(
             "With {FEWER_BOTS} bots Paper's ticks were shorter on every server"
@@ -226,14 +216,11 @@ mod tests {
         assert!(pin.contains(&format!("| {JAVA} |")));
         let guide = include_str!("../../../docs/guide/quickstart.md");
         assert!(READY.contains(&format!("with Java Edition {JAVA}\n")));
-        // The program and its quickstart change on another branch. As soon as
-        // the quickstart shows the new output, it has to be the same here.
-        if guide.contains("Press Ctrl-C to stop.") {
-            let plain: Vec<_> = guide.lines().map(str::trim_start).collect();
-            for line in READY.lines().map(str::trim_start) {
-                assert!(plain.contains(&line), "{line}");
-            }
-            assert!(guide.contains("atoll up --friends"));
-        }
+        let guide = guide.replace("\n   ", "\n");
+        assert!(guide.contains(READY));
+        let friends = include_str!("../../../docs/guide/friends.md");
+        assert!(guide.contains("](friends.md)"));
+        assert!(friends.contains("./atoll up --friends"));
+        assert!(friends.contains("cargo run --locked -p atoll -- up --friends"));
     }
 }

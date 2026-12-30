@@ -253,7 +253,7 @@ mod tests {
     fn personal_data_is_masked_and_mentions_are_neutralized() {
         let player = PlayerRef::generate();
         let text = format!(
-            "steve@example.com from 203.0.113.9:25565 as 069a79f4-44e9-4726-a5be-fca90e38aaf5 \
+            "steve@example.com from 203.0.113.9:25565 as bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb \
              ({player}) pinged @everyone and <@1234>, digest {}",
             "ab".repeat(32)
         );
@@ -261,7 +261,7 @@ mod tests {
         for leaked in [
             "steve@",
             "203.0.113",
-            "069a79f4",
+            "bbbbbbbb",
             &player.to_string(),
             "@everyone",
             "<@1234>",

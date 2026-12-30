@@ -148,6 +148,42 @@ async fn administer(
     Ok(())
 }
 
+#[test]
+fn renewal_previews_the_expiry_it_writes() -> atoll_store::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let now = Timestamp::now();
+    let day = |n| now.checked_add(retention::days(n)).unwrap();
+    store.write(|tx| {
+        let id = Retention::load(tx, now)?.protect(
+            tx,
+            "audit",
+            &1_u64,
+            Grounds::SecurityAudit,
+            day(1),
+            Some(day(2)),
+        )?;
+        let renew = Change::Renew {
+            id,
+            reason: Grounds::LegalObligation,
+            review_at: day(3),
+        };
+        let plan = retention::review(tx, &renew, now)?.impact.changes;
+        assert_eq!(plan["hold"]["reason"], "security_audit");
+        assert_eq!(plan["hold"]["review_at"], json!(day(1)));
+        assert_eq!(plan["hold"]["until"], json!(day(2)));
+        assert_eq!(plan["renewed_until"], json!(day(3)));
+        retention::change(tx, renew)?;
+        let release = Change::Release {
+            id,
+            expected_revision: 2,
+        };
+        let saved = retention::review(tx, &release, now)?.impact.changes;
+        assert_eq!(saved["hold"]["until"], plan["renewed_until"]);
+        Ok(())
+    })
+}
+
 #[tokio::test]
 async fn preview_clock_holds_review_and_atomic_enforcement() {
     let dir = tempfile::tempdir().unwrap();
@@ -432,6 +468,15 @@ async fn insights_history_is_hidden_on_configuration_and_pruned_on_the_next_swee
 
 #[test]
 fn insights_scheduler_resumes_an_interrupted_cleanup_before_the_next_deadline() {
+    check_interrupted_cleanup(false);
+}
+
+#[test]
+fn restored_insights_cleanup_waits_for_review() {
+    check_interrupted_cleanup(true);
+}
+
+fn check_interrupted_cleanup(restored: bool) {
     use atoll_store::insights::{self, Fact};
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -453,7 +498,18 @@ fn insights_scheduler_resumes_an_interrupted_cleanup_before_the_next_deadline() 
         .unwrap();
     drop(store);
     let store = Store::open(dir.path()).unwrap();
-    registry.maintain(&store, now).unwrap();
+    let resume = if restored {
+        store
+            .write(|tx| tx.put(atoll_store::backup::REVIEW_PENDING, &(), &(), None))
+            .unwrap();
+        registry.replay(&store).unwrap();
+        registry.maintain(&store, now).unwrap();
+        assert!(store.read(insights::cleanup_pending).unwrap());
+        store.read(restore_review_until).unwrap().unwrap()
+    } else {
+        now
+    };
+    registry.maintain(&store, resume).unwrap();
     assert!(!store.read(insights::cleanup_pending).unwrap());
     assert_eq!(store.read(|tx| insights::expired(tx, now, 1)).unwrap(), 0);
 }

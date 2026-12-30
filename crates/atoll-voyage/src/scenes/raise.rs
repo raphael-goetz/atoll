@@ -1,0 +1,287 @@
+//! One command, a whole network. The five lifts are functions of scroll
+//! position alone. The local clock only changes the surface and small details.
+
+mod departure;
+mod island;
+mod layout;
+mod light;
+mod plans;
+mod water;
+
+use atoll_tide::{
+    Frame, Mood, Rect,
+    ease::{smooth, span, wave},
+    ink::*,
+};
+
+use crate::{
+    Input, Out, Scene, Side, Sound,
+    world::{
+        sea::{self, Sea},
+        sky,
+    },
+};
+use layout::{BACK_TO_FRONT, Layout, risen, stage};
+
+/// Begin with an empty blue-hour sea.
+pub fn new() -> Box<dyn Scene> {
+    Box::new(Raise::default())
+}
+
+#[derive(Default)]
+struct Raise {
+    sea: Sea,
+    last: Option<f32>,
+    dimensions: (i32, i32),
+}
+
+impl Scene for Raise {
+    fn resize(&mut self, w: i32, h: i32, _side: Side) {
+        self.dimensions = (w, h);
+        self.sea = Sea::default();
+    }
+
+    fn step(&mut self, input: &Input<'_>, out: &mut Out) {
+        let at = progress(input);
+        if input.calm {
+            self.sea = Sea::default();
+        } else {
+            self.sea.step(input.dt);
+            if let Some((x, y)) = input.pointer
+                && input.tap
+            {
+                let (w, h) = self.dimensions;
+                let view = Layout::new(w, h, at);
+                if view.open_water(x, y) {
+                    self.sea.touch(x, y, 0.7);
+                    out.sound(Sound::Plop);
+                }
+            }
+            if let Some(prev) = self.last {
+                if (0..5).any(|i| stage(prev, i) < 0.26 && stage(at, i) >= 0.26) {
+                    out.sound(Sound::Splash);
+                } else if risen(prev) < risen(at) {
+                    out.sound(Sound::Lamp);
+                } else if prev < 0.93 && at >= 0.93 {
+                    out.sound(Sound::Chime);
+                }
+            }
+        }
+        self.last = Some(at);
+    }
+
+    fn draw(&self, frame: &mut Frame, input: &Input<'_>) {
+        let at = progress(input);
+        let t = if input.calm { 2.8 } else { input.time };
+        let view = Layout::new(frame.w(), frame.h(), at);
+        backdrop(frame, &view, at, t);
+        light::beacon(frame, view.islands[1], t);
+        self.sea.band(frame, view.horizon, view.cut, sky::BLUE, t);
+        if at < 0.39 {
+            let r = (frame.w() / 22).clamp(6, 16) as f32;
+            let half = (r * (1. - smooth(span(at, 0.30, 0.39)))) as i32;
+            if half > 0 {
+                sea::shine(
+                    frame,
+                    frame.w() / 6,
+                    view.horizon,
+                    half,
+                    view.cut - view.horizon,
+                    GOLD_2,
+                    t,
+                );
+            }
+        }
+        if !input.calm {
+            self.sea.rings(frame);
+        }
+        for i in BACK_TO_FRONT {
+            if i == 0 && (0.83..departure::TURN).contains(&at) {
+                departure::launch(frame, &view, at, t, &self.sea);
+            }
+            let item = view.islands[i];
+            if item.phase <= 0. {
+                continue;
+            }
+            island::paint(frame, item, t);
+            if item.grass() < item.water {
+                let area = Rect::new(
+                    item.left(),
+                    item.top(),
+                    item.width(),
+                    item.water - item.top(),
+                );
+                self.sea.reflect(frame, area, sky::BLUE, t);
+            }
+            light::reflection(frame, item, view.cut, t);
+            water::surface(frame, item, view.cut, t);
+        }
+        departure::connect(frame, &view, at, t);
+        if at >= departure::TURN {
+            departure::launch(frame, &view, at, t, &self.sea);
+        }
+        // The near face of the sea cuts off all surface reflections.
+        water::depths(frame, view.cut, t);
+        for i in BACK_TO_FRONT {
+            island::root(frame, view.islands[i], view.cut, t);
+        }
+        frame.rect(0, view.cut, frame.w(), 1, BLUE_16);
+    }
+
+    fn mood(&self, _: &Input<'_>) -> Mood {
+        Mood {
+            shade: [0.83, 0.89, 1.0],
+            lamp: [1.32, 1.18, 1.04],
+            fog: 0.015,
+            ..Mood::BLUE_HOUR
+        }
+    }
+}
+
+fn progress(input: &Input<'_>) -> f32 {
+    if input.calm {
+        1.
+    } else {
+        input.at.clamp(0., 1.)
+    }
+}
+
+fn backdrop(f: &mut Frame, view: &Layout, at: f32, t: f32) {
+    let w = f.w();
+    let y = view.horizon;
+    sky::gradient(f, y, sky::BLUE);
+    sky::stars(f, f.h() * 56 / 100, sky::BLUE, t);
+    let drift = (wave(t, 103.) * 14.) as i32;
+    let size = if w >= 350 && f.h() >= 160 {
+        2
+    } else if w >= 180 {
+        1
+    } else {
+        0
+    };
+    // Let the rim lead the eye up from the swell to the lit gate. Keep the
+    // highest step clear of the crop while the sea opens up behind the lifts.
+    let (bank, base) = match size {
+        2 => (w * 52 / 100, (y - 6).max(96)),
+        1 => (w * 67 / 100, (y - 6).max(56)),
+        _ => (w * 63 / 100, (y - 4).max(28)),
+    };
+    sky::cloud(f, bank + drift, base, size, sky::BLUE, false);
+    if w >= 240 {
+        sky::cloud(f, w / 6 - drift / 2, y * 2 / 5, 0, sky::BLUE, true);
+    }
+    let light = 1. - smooth(span(at, 0.275, 0.438));
+    if light > 0. {
+        let x = w / 6;
+        let r = (w / 22).clamp(6, 16);
+        let center = y - 2 * r / 3 + ((1. - light) * (r * 3) as f32) as i32;
+        sky::sun(f, x, center, r);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_lights_in_both_scroll_directions() {
+        let mut scene = new();
+        let mut out = Out::default();
+        for n in [0, 1, 2, 3, 4, 5, 4, 3, 2, 1, 0] {
+            let at = if n == 0 {
+                0.
+            } else {
+                [0.31, 0.61, 0.652, 0.72, 0.80][n - 1]
+            };
+            let input = Input {
+                at,
+                ..Input::default()
+            };
+            scene.step(&input, &mut out);
+            assert_eq!(risen(at), n);
+            out.clear();
+            scene.step(&input, &mut out);
+            assert!(out.sounds.is_empty());
+        }
+    }
+
+    #[test]
+    fn taps_stay_on_the_surface_and_calm_mode_clears_the_waves() {
+        let mut scene = new();
+        let mut out = Out::default();
+        let (w, h) = (200, 150);
+        scene.resize(w, h, Side::Middle);
+        let layout = Layout::new(w, h, 1.);
+        let tower = layout.islands[1];
+        let mut input = Input {
+            at: 1.,
+            tap: true,
+            side: Side::Middle,
+            dt: 0.05,
+            ..Input::default()
+        };
+        for (y, wet) in [
+            (tower.grass(), false),
+            (layout.cut, false),
+            (tower.water + 1, true),
+        ] {
+            out.clear();
+            input.pointer = Some((tower.x, y));
+            scene.step(&input, &mut out);
+            assert_eq!(out.sounds.contains(&Sound::Plop), wet);
+        }
+        input.tap = false;
+        scene.step(&input, &mut out);
+        input.calm = true;
+        out.clear();
+        scene.step(&input, &mut out);
+        assert!(out.sounds.is_empty());
+        let mut still = Frame::new(w, h);
+        let mut after_tap = Frame::new(w, h);
+        new().draw(&mut still, &input);
+        scene.draw(&mut after_tap, &input);
+        for y in 0..h {
+            assert_eq!(still.row(y), after_tap.row(y));
+        }
+    }
+
+    #[test]
+    fn framed_views_cover_every_pixel_and_scrub_back() {
+        let mut scene = new();
+        let mut out = Out::default();
+        for (w, h) in [(110, 80), (130, 110), (200, 150), (400, 190), (480, 270)] {
+            let side = Side::Middle;
+            scene.resize(w, h, side);
+            for calm in [false, true] {
+                let mut frame = Frame::new(w, h);
+                let mut snapshots = [None::<Frame>, None, None];
+                for position in [0, 1, 2, 1, 0] {
+                    let input = Input {
+                        at: position as f32 * 0.5,
+                        time: 2.5,
+                        side,
+                        calm,
+                        ..Input::default()
+                    };
+                    out.clear();
+                    scene.step(&input, &mut out);
+                    frame.clear(0);
+                    scene.draw(&mut frame, &input);
+                    let previous = &mut snapshots[if calm { 0 } else { position }];
+                    for y in 0..h {
+                        assert!(!frame.row(y).contains(&0));
+                        if let Some(previous) = previous.as_mut() {
+                            assert_eq!(frame.row(y), previous.row(y));
+                            for x in 0..w {
+                                assert_eq!(frame.light_at(x, y), previous.light_at(x, y));
+                            }
+                        }
+                    }
+                    if previous.is_none() {
+                        *previous = Some(frame.clone());
+                    }
+                }
+            }
+        }
+    }
+}

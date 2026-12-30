@@ -561,7 +561,17 @@ async fn a_report_is_closed_with_the_reason_that_was_typed() {
 
 #[tokio::test]
 async fn an_answer_to_an_appeal_takes_it_by_itself() {
+    answer_appeal(false).await;
+}
+
+#[tokio::test]
+async fn the_next_appeal_in_the_same_case_starts_with_an_empty_answer() {
+    answer_appeal(true).await;
+}
+
+async fn answer_appeal(another_pending: bool) {
     use atoll_moderation::appeals;
+    use atoll_types::moderation::SanctionKind;
     let job = job().await;
     let moderator = member(
         &job.host.owner,
@@ -573,41 +583,66 @@ async fn an_answer_to_an_appeal_takes_it_by_itself() {
     .await
     .with_scope(Scope::Network(job.network));
     let case = job.report().await;
+    let file = |issued: &Value, statement: &str| {
+        job.store
+            .write(|tx| {
+                Ok(appeals::file(
+                    tx,
+                    job.network,
+                    job.player,
+                    serde_json::from_value(issued["id"].clone()).unwrap(),
+                    statement,
+                    appeals::Via::Game,
+                    atoll_types::Timestamp::now(),
+                )?)
+            })
+            .unwrap();
+    };
+    if another_pending {
+        let mute = crate::staff::sanctions::issue_input(
+            job.player,
+            0,
+            Some(case.parse().unwrap()),
+            "Spam",
+            SanctionKind::Mute {
+                channels: ["public".into()].into(),
+            },
+            Some(600),
+        );
+        file(
+            &change(&moderator, "sanction.issue", mute).await,
+            "Wrong chat",
+        );
+    }
     let issue = crate::staff::sanctions::issue_input(
         job.player,
-        0,
+        u64::from(another_pending),
         Some(case.parse().unwrap()),
         "Griefing",
-        atoll_types::moderation::SanctionKind::Ban,
+        SanctionKind::Ban,
         Some(604_800),
     );
     let issued = change(&moderator, "sanction.issue", issue).await;
-    job.store
-        .write(|tx| {
-            Ok(appeals::file(
-                tx,
-                job.network,
-                job.player,
-                serde_json::from_value(issued["id"].clone()).unwrap(),
-                "It was my brother",
-                appeals::Via::Game,
-                atoll_types::Timestamp::now(),
-            )?)
-        })
-        .unwrap();
+    file(&issued, "It was my brother");
     job.host.applied();
+    if !another_pending {
+        // The case can load even when the first workspace refresh is busy.
+        job.host.refuse(&["network.join"]);
+    }
     let mut dom = job.show(
         &job.host.owner,
         &format!("/support?network={}&case={case}", job.network),
     );
-    // Two people share this work, so one can say that they are on it.
+    // The menu is visible even while disconnected. Its trigger becomes
+    // available when the workspace can accept changes.
     settle(&mut dom, "the appeal and its answers", |html| {
-        html.contains("report-actions")
+        ready(html, "report-actions-trigger")
             && html.contains("It was my brother")
             && html.contains(">Keep the ban<")
             && html.contains(">Take back the ban<")
     })
     .await;
+    assert!(job.host.busy.lock().unwrap().is_empty());
     interact(&mut dom, "appeal-outcome", Some("lift"));
     interact(&mut dom, "appeal-reason", Some("Believable"));
     interact(&mut dom, "appeal-response", Some("Welcome back"));
@@ -625,15 +660,30 @@ async fn an_answer_to_an_appeal_takes_it_by_itself() {
     if dioxus::ssr::render(&dom).contains("action-retry") {
         interact(&mut dom, "action-retry", None);
     }
-    settle(&mut dom, "the decided appeal", |html| {
-        html.contains("Welcome back") && !html.contains("appeal-decide")
+    let page = settle(&mut dom, "the decided appeal", |html| {
+        html.contains("Taken back</strong>")
+            && if another_pending {
+                html.contains("Wrong chat") && html.contains(">Keep the mute<")
+            } else {
+                !html.contains("appeal-decide")
+            }
     })
     .await;
+    assert!(page.contains("Welcome back"));
+    if another_pending {
+        assert!(!page.contains("value=\"Believable\""));
+        assert!(!page.contains("value=\"Welcome back\""));
+        assert!(!ready(&page, "appeal-decide"));
+    }
     assert_eq!(
         job.host.names(),
         ["moderation.case.claim", "moderation.appeal.decide"]
     );
     let decided = job.decisions().await;
-    assert_eq!(decided[0]["adjustments"].as_array().unwrap().len(), 1);
+    let ban = decided
+        .iter()
+        .find(|row| row["original"]["id"] == issued["id"])
+        .unwrap();
+    assert_eq!(ban["adjustments"].as_array().unwrap().len(), 1);
     job.host.server.abort();
 }

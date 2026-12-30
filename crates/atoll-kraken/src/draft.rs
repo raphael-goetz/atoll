@@ -22,6 +22,7 @@ atoll_types::define_id!(DraftId, "drf");
 #[serde(rename_all = "snake_case")]
 pub enum DraftEdit {
     /// Select an immutable authored revision. A tombstone stages removal.
+    /// Submission rejects pins that would undo a deployed schema migration.
     Pin(RevisionRef),
     /// Remove from this environment without retiring the authored identity.
     Remove(ContentId),

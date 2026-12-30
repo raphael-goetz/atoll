@@ -757,17 +757,37 @@ impl Cluster {
                 result(ticket)
             }
             Operation::Positions(keys) => {
-                if keys.len() > BATCH
-                    || keys.iter().any(|(key, _)| {
-                        state
-                            .owners
-                            .get(&key.player())
-                            .is_none_or(|l| l.proxy != proxy)
-                    })
-                {
+                if keys.len() > BATCH {
                     return Err(SeatError::Stale);
                 }
-                result(seats.queue_positions(&keys)?)
+                let owned = |key: &Attachment| {
+                    state
+                        .owners
+                        .get(&key.player())
+                        .is_some_and(|l| l.proxy == proxy)
+                };
+                if keys.iter().all(|(key, _)| owned(key)) {
+                    return result(seats.queue_positions(&keys)?);
+                }
+                // A player can leave after the listener collects its batch.
+                // Renew only owned tickets and preserve every reply's position.
+                let valid: Vec<_> = keys.iter().filter(|(key, _)| owned(key)).copied().collect();
+                if valid.is_empty() {
+                    return Err(SeatError::Stale);
+                }
+                let mut pulse = seats.queue_positions(&valid)?;
+                let mut replies = pulse.positions.into_iter();
+                pulse.positions = keys
+                    .iter()
+                    .map(|(key, _)| {
+                        if owned(key) {
+                            replies.next().unwrap_or(Err(SeatError::Unavailable))
+                        } else {
+                            Err(SeatError::Stale)
+                        }
+                    })
+                    .collect();
+                result(pulse)
             }
             Operation::Leave { key, retain } => {
                 if state

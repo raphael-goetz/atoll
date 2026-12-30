@@ -63,7 +63,11 @@ pub(crate) fn parse(command: &str) -> Option<Result<Appeal, &'static str>> {
 }
 
 fn label(standing: &Standing) -> String {
-    let state = if standing.active { "active" } else { "ended" };
+    let state = if standing.active {
+        "active"
+    } else {
+        "inactive"
+    };
     let appeal = match standing.appeals.last() {
         None if standing.appealable => "no appeal yet".to_string(),
         None => "not appealable".to_string(),

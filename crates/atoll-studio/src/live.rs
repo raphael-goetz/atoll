@@ -168,10 +168,10 @@ impl Live {
         self.api_ok && !self.unavailable && self.failed.is_empty()
     }
 
-    fn disconnected(&mut self, operation: &str, forbidden: bool) {
+    fn disconnected(&mut self, operation: &str, code: ErrorCode) {
         self.open.remove(operation);
         self.failed.insert(operation.into());
-        if forbidden {
+        if matches!(code, ErrorCode::Forbidden | ErrorCode::Conflict) {
             self.positions.remove(operation);
             self.latest.events.retain(|_, name| name != operation);
             self.latest
@@ -316,9 +316,14 @@ pub(super) fn use_refresh(
                 let allowed =
                     network.is_some() && crate::insights::offers(&catalog.peek(), "network.join");
                 if join.due(allowed) {
-                    let address = client
-                        .read::<JoinAddress>("network.join", &serde_json::json!({}))
-                        .await;
+                    // This read also gates changes while the page opens. It
+                    // competes with the page's own reads for the same slots.
+                    let address = reads::patient(async || {
+                        client
+                            .read::<JoinAddress>("network.join", &serde_json::json!({}))
+                            .await
+                    })
+                    .await;
                     match address {
                         Ok(response) => {
                             if live.peek().join.as_ref() != Some(&response.output) {
@@ -429,8 +434,7 @@ pub(super) fn Watch(
                     wait(1_000).await;
                     continue;
                 }
-                live.write()
-                    .disconnected(&operation, error.code == ErrorCode::Forbidden);
+                live.write().disconnected(&operation, error.code);
                 match error.code {
                     ErrorCode::Unauthorized => {
                         on_expired.call(());
@@ -517,8 +521,21 @@ mod tests {
         live.retain(&["group.scale".to_string()]);
         assert_eq!(live.latest.events.len(), 1);
         assert_eq!(live.latest.occurred.len(), 1);
-        live.disconnected("group.scale", true);
+        live.disconnected("group.scale", ErrorCode::Forbidden);
         assert!(live.latest.events.is_empty() && live.latest.occurred.is_empty());
+    }
+
+    #[test]
+    fn a_restored_history_can_resume_at_a_lower_cursor() {
+        let mut live = Live::default();
+        live.record("group.scale", 10, Timestamp::now());
+        live.disconnected("group.scale", ErrorCode::Unavailable);
+        assert_eq!(live.positions["group.scale"], 10);
+        live.disconnected("group.scale", ErrorCode::Conflict);
+        live.record("group.scale", 2, Timestamp::now());
+        assert_eq!(live.positions["group.scale"], 2);
+        assert_eq!(live.latest.events.len(), 1);
+        assert_eq!(live.latest.events[&2], "group.scale");
     }
 
     #[test]
@@ -536,7 +553,7 @@ mod tests {
         assert!(!live.throttled);
         assert!(live.connection(&[]).is_connected());
         assert!(live.updates_available());
-        live.disconnected("group.scale", false);
+        live.disconnected("group.scale", ErrorCode::Unavailable);
         assert!(!live.updates_available());
     }
 }

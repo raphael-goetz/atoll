@@ -1121,6 +1121,8 @@ mod tests {
                 .is_some_and(|html| html.contains("Players have version 6"))
         };
         assert!(shown(&game) && !shown(&open("seven", "seven")));
+        game.live.as_mut().unwrap().state = "draining".into();
+        assert!(!shown(&game));
         game.live.as_mut().unwrap().state = "failed".into();
         assert!(!shown(&game));
     }

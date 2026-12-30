@@ -471,7 +471,7 @@ fn unclaimed(directory: &Path) -> io::Result<Option<File>> {
     Ok(Some(lease))
 }
 
-/// Recover a credential handoff whose helper belongs to a previous agent.
+/// Recover a handoff whose original helper may still be starting.
 /// A monitor holding the lock can still publish its own claim. Otherwise
 /// fence any delayed helper with a terminal receipt before allowing a retry.
 pub(crate) fn recover_handoff(directory: &Path) -> io::Result<()> {
@@ -480,7 +480,12 @@ pub(crate) fn recover_handoff(directory: &Path) -> io::Result<()> {
     };
     let _server = server_lease(directory)?;
     let launch = Launch::read(directory)?;
-    Status::new(&launch).finish(directory, "secret_handoff_failed")
+    let reason = if launch.secret_names.is_empty() {
+        "spawn_failed"
+    } else {
+        "secret_handoff_failed"
+    };
+    Status::new(&launch).finish(directory, reason)
 }
 
 /// Run one generation's detached monitor. Concurrent invocations and retries

@@ -909,6 +909,8 @@ struct Checked {
     after: Exam,
 }
 
+type PushCheck = Result<Arc<Checked>, ApiError>;
+
 struct Push;
 
 impl Push {
@@ -1027,8 +1029,9 @@ impl Mutation for Push {
     }
 
     fn prepare(&self, ctx: &Context, input: &PushInput) -> Result<Context, ApiError> {
-        // The bytes wait here for the plan and its approval.
-        let checked = Arc::new(Self::check(ctx, input)?);
+        super::network(ctx)?;
+        // Defer validation errors until after the receipt lookup.
+        let checked = Self::check(ctx, input).map(Arc::new);
         Ok(ctx.clone().with_service(checked))
     }
 
@@ -1038,8 +1041,8 @@ impl Mutation for Push {
         input: &PushInput,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let checked = match ctx.service::<Arc<Checked>>() {
-            Ok(checked) => checked.clone(),
+        let checked = match ctx.service::<PushCheck>() {
+            Ok(result) => result.clone()?,
             Err(_) => Arc::new(Self::check(ctx, input)?),
         };
         let network = super::network(ctx)?;
@@ -1089,7 +1092,7 @@ impl Mutation for Push {
         let cms = kraken::service(ctx)?;
         let maps = MapStore::new(ctx.service::<WriteServices>()?.store.clone());
         uploads::consume(tx, &ctx.principal, input.upload)?;
-        keep(ctx, &ctx.service::<Arc<Checked>>()?.bytes)?;
+        keep(ctx, &ctx.service::<PushCheck>()?.clone()?.bytes)?;
         let pushed = Pushed {
             capabilities: input
                 .capabilities

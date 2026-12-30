@@ -15,7 +15,7 @@ use crate::{
     art::PICTURES,
     assets, audit,
     config::{self, Publish},
-    hosting, notices, numbers,
+    docs, hosting, notices, numbers,
     page::{self, Page},
     press, style,
 };
@@ -52,17 +52,98 @@ fn stylesheet(root: &Path, files: &mut Files, issues: &mut Vec<String>) -> Resul
                 }
             }
             css.push_str("@font-face {");
-            css.push_str(face);
+            // The headline is preloaded. Keep it hidden through the short
+            // initial exchange instead of painting a wider system face.
+            if url == page::HEADLINE_FONT {
+                css.push_str(&face.replace("font-display: swap", "font-display: block"));
+            } else {
+                css.push_str(face);
+            }
             css.push('}');
         }
         css.push_str(rest);
     }
+    // The document explicitly selects dark mode. Neither Studio’s light
+    // theme nor its system preference override can match this page.
+    let light = css
+        .find("[data-theme=\"light\"] {")
+        .context("missing light theme")?;
+    let motion = css[light..]
+        .find("@media (prefers-reduced-motion: reduce)")
+        .context("missing motion preferences")?;
+    css.replace_range(light..light + motion, "");
+    // The public page uses the same component rules as Studio. Keep whole
+    // rule groups, without sending the editor or inspector to every visitor.
+    let library = atoll_ui::stylesheet();
+    for (first, next) in [
+        (".ui-tag {", ".ui .ui-kbd {"),
+        (".ui-pane-bar,.ui-pane-foot {", ".ui-pane-filters {"),
+        (".ui-section-container {", ".ui-hero {"),
+        (".ui-feature-grid {", ".ui-bento-media {"),
+        (
+            ".ui-bento-content { margin-block-start:auto;",
+            ".ui-bento-link {",
+        ),
+        (".ui-stats-band {", ".ui-logo-wall {"),
+        (".ui-footer {", ".ui-chat-bed {"),
+        (".ui-field {\n    --field-extra", "/* Keep the input still"),
+        (
+            ".ui-field :is(input,textarea)::placeholder",
+            ".ui-field-help,",
+        ),
+        (".ui-input-row { display:flex;", "/* Reserve the reveal"),
+        (
+            "\n.ui-field-box { flex:1 1 auto;",
+            ".ui-field-box[data-trailing]",
+        ),
+        (".ui-slider {\n    --thumb-size", ".ui-slider[data-invalid]"),
+        // The hotbar uses a div around a button and radio. The slot itself
+        // never takes button states. Studio's frame holds a still picture.
+        (".ui-item-slot {", ".ui-item-slot:enabled:hover"),
+        (".ui-media-frame {", ".ui-media-frame > video"),
+        (
+            ":is(.ui-field,.ui-row-selector) input.ui-check {",
+            ".ui-check[type=radio]::before",
+        ),
+        (
+            "@media (prefers-reduced-motion:no-preference) {\n  .ui-reveal",
+            ".ui-animated-link {",
+        ),
+    ] {
+        let start = library
+            .find(first)
+            .with_context(|| format!("missing {first}"))?;
+        let (rules, _) = library[start..]
+            .split_once(next)
+            .with_context(|| format!("missing {next}"))?;
+        css.push_str(rules);
+    }
     css.push_str(style::CSS);
+    css.push_str(docs::EVENING_CSS);
     css.push_str(&page::positions());
     css.push_str(press::CSS);
     css.push_str(numbers::CSS);
     css.push_str(notices::CSS);
-    Ok(css)
+    // The shared sheets put their explanatory comments between rules.
+    // Leave those in the sources, including when a comment spans lines.
+    let mut parts = css.split("/*");
+    let mut rules = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (_, rest) = part.split_once("*/").context("unfinished CSS comment")?;
+        rules.push('\n');
+        rules.push_str(rest);
+    }
+    // Line boundaries keep adjacent selectors and values separate.
+    Ok(rules
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("; ", ";")
+        .replace(";\n", ";")
+        .replace(" {", "{")
+        .replace(" }", "}"))
 }
 
 fn check(issues: Vec<String>) -> Result<()> {
@@ -78,7 +159,7 @@ pub(crate) fn build(
     mut issues: Vec<String>,
 ) -> Result<Files> {
     let mut files = assets::pictures(root, &mut issues);
-    files.extend(assets::icons()?);
+    files.extend(assets::icons());
     for picture in PICTURES {
         files.insert(picture.file().into(), picture.svg().into_bytes());
     }
@@ -87,14 +168,12 @@ pub(crate) fn build(
     }
     let css = stylesheet(root, &mut files, &mut issues)?;
     files.insert("site.css".into(), css.into_bytes());
-    let mut pages = vec![Page::Home, Page::Press, Page::Numbers];
+    let mut pages = vec![Page::Home, Page::Press, Page::Numbers, Page::Licenses];
     if let Some(config) = config {
         pages.extend([Page::Privacy, Page::Missing]);
         if config.imprint.is_some() {
             pages.push(Page::Imprint);
         }
-    } else {
-        pages.push(Page::Preview);
     }
     for &page in &pages {
         files.insert(
@@ -102,6 +181,10 @@ pub(crate) fn build(
             page::render(page, config, None)?.into_bytes(),
         );
     }
+    if let Err(error) = docs::add(root, config, &mut files) {
+        issues.push(format!("Could not render the docs. {error:#}"));
+    }
+    crate::program::add(&mut files)?;
     if let Some(config) = config {
         hosting::add(&mut files, config, &pages)?;
     }
@@ -218,7 +301,7 @@ pub(crate) fn single(root: &Path, file: &Path) -> Result<()> {
             Some("woff2") => "font/woff2",
             _ => continue,
         };
-        for key in ["src", "href"] {
+        for key in ["src", "srcset", "href"] {
             let attr = format!("{key}=\"{name}\"");
             if html.contains(&attr) {
                 html = html.replace(&attr, &format!("{key}=\"{}\"", data(mime, bytes)));

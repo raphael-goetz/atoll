@@ -338,6 +338,9 @@ pub fn select_ready(
         .iter()
         .filter(|e| e.group == group && e.rules == rules)
     {
+        if entry.players.iter().any(|p| !tickets.insert(p.id)) {
+            return Err(Deferred::Invalid);
+        }
         let team = match entry.team(rules) {
             Ok(team) => team,
             Err(reason) => {
@@ -346,12 +349,9 @@ pub fn select_ready(
                 continue;
             }
         };
-        if entry.players.iter().any(|p| !tickets.insert(p.id)) {
-            return Err(Deferred::Invalid);
-        }
         search.entries.push((entry, team));
     }
-    let maximum = rules.seats().min(tickets.len() as u32);
+    let maximum = rules.seats().min((tickets.len() - deferred.len()) as u32);
     search.entries.sort_by_key(|(e, _)| e.sequence);
     // The roster has at most 16 seats. Prune impossible sizes without
     // changing ticket order, rating windows or the search budget.

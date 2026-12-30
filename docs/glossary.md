@@ -27,7 +27,7 @@ These definitions describe the [planned product](vision.md). The source column l
 | **ADR (architecture decision record)** | A document that records a design choice, its status, rationale, consequences and verification steps. | [Roadmap] |
 | **Affinity** | A placement rule that puts related workloads together. Anti-affinity spreads them apart, for example across machines that can fail independently. | [Cloud] |
 | **Agent** | An AI agent works on a requester’s behalf. A node agent supervises processes on a machine. | [AI], [Cloud] |
-| **Agones** | An optional system for running fleets of game servers on Kubernetes. | [Cloud] |
+| **Agones** | A system for running fleets of game servers on Kubernetes. Atoll has no Agones driver. | [Cloud] |
 | **AI agent** | A software client that inspects state, proposes changes and invokes allowed operations on a user’s behalf. | [AI] |
 | **All-in-one mode** | The local installation started by `atoll up` that runs the network services together and supervises game servers on one machine. | [Cloud] |
 | **Allocatable capacity** | The resources a node can offer after setting aside room for its operating system and safety margin. | [Cloud] |
@@ -283,7 +283,7 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Kick** | A one-time instruction to disconnect a particular session. It does not bar a later login. | [Moderation] |
 | **Kit** | A named set of equipment, quantities, default slots and restrictions available to a player. | [Games] |
 | **Kraken** | Atoll’s CMS for authored content and configuration. Player progress, live occupancy and case records have separate owners. | [CMS] |
-| **Kubernetes** | An optional cluster manager that schedules and supervises container workloads across machines. | [Cloud] |
+| **Kubernetes** | A cluster manager that schedules and supervises container workloads across machines. Atoll has no Kubernetes driver. | [Cloud] |
 
 ## L
 

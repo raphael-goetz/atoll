@@ -62,14 +62,18 @@ The acceptance thresholds and interaction patterns follow `docs/style-guide/READ
 
 ## Build, licensing and release evidence
 
-Pumpkin declares its workspace license in `Pumpkin-MC/Pumpkin/Cargo.toml`, with inheritance in `Pumpkin-MC/Pumpkin/crates/pumpkin-protocol/Cargo.toml`. Review `Pumpkin-MC/Pumpkin/LICENSE`, `Pumpkin-MC/Pumpkin/crates/pumpkin-plugin-api/Cargo.toml` and `Pumpkin-MC/Pumpkin/assets/NOTICE.md` separately. The crate map gives the working license split pending owner confirmation at step 100.
+[ADR-0012](../adr/0012-licensing.md) explains the license split. The
+[crate map](../architecture/crate-map.md) lists the license of each crate. Review
+[Pumpkin's license](../../vendor/pumpkin/LICENSE), its
+[plugin API](../../vendor/pumpkin/crates/pumpkin-plugin-api/Cargo.toml)
+and [asset notices](../../vendor/pumpkin/assets/NOTICE.md) separately.
 
 | ID | Priority | Requirement | Verified by | Steps |
 |---|---|---|---|---|
 | PL-035 | MUST | Gate changes on formatting, Clippy with warnings denied, tests, cargo-deny, browser WASM builds and guest-target checks in CI. | Review a green main-branch run and introduce one controlled failure for each gate to verify detection. | 5, 6, 92 |
-| PL-036 | MUST | Apply the crate map’s GPL-3.0-only distribution boundary to Pumpkin-linked code and binaries and prepare corresponding source, patch history, build instructions and notices. | Review a release archive against its source revision, dependency licenses and reproducible build instructions before distribution. | 4, 7, 98, 100 |
-| PL-037 | MUST | Keep `atoll-types`, `atoll-client` and `atoll-game-sdk` permissive and free of direct or transitive GPL dependencies across supported feature sets. | Walk resolved dependency graphs for native, browser and guest builds and test rejection of an indirect GPL dependency. | 4, 5, 6, 92, 100 |
-| PL-038 | MUST | Record provenance, license and redistribution permission for packaged assets, generated game data and optional model weights and exclude unapproved material. | Review the asset inventory and build a release with a deliberately unapproved fixture to confirm exclusion or a blocking diagnostic. | 7, 32, 96, 98, 100 |
+| PL-036 | MUST | Distribute the platform and all Pumpkin-linked binaries under `GPL-3.0-only` with corresponding source, patch history, build instructions and notices. | Match the archive’s `COPYING` to [LICENSE](../../LICENSE) and verify the source revision, dependency licenses and rebuild instructions. | 4, 7, 98, 100 |
+| PL-037 | MUST | License `atoll-types`, `atoll-client` and `atoll-game-sdk` under `MIT OR Apache-2.0` and keep their dependency trees free of GPL code across supported feature sets. | Check both texts in each crate, walk resolved dependency graphs for native, browser and guest builds and test rejection of an indirect GPL dependency. | 4, 5, 6, 92, 100 |
+| PL-038 | MUST | Record provenance, license and redistribution permission for packaged assets, generated game data and optional model weights and exclude unapproved material. | Review the [asset inventory](../../packaging/assets.toml) and test that an unapproved fixture blocks packaging. | 7, 32, 96, 98, 100 |
 | PL-039 | MUST | Publish Linux and macOS single-binary releases, optional systemd units and container images, and an mdBook quickstart covering local startup, upgrade and recovery. | Follow the quickstart on clean hosts, run each packaging smoke test and verify the default installation needs none of the optional packaging. | 97, 98 |
 | PL-040 | MUST | Maintain a public-safe requirements index, vision, glossary and architecture decisions that identify scope, users, non-goals, cost targets and component boundaries. | Review every roadmap step against the ID index, check defined terms and reconcile architectural choices with the crate map. | 1, 3, 4 |
-| PL-041 | MUST | Obtain owner confirmation of the final license set and publish governance, contribution, vulnerability reporting and launch documents before the public release. | Review the recorded decision, packaged notices, contributor instructions and completed launch checklist against the acceptance and cost report. | 99, 100 |
+| PL-041 | MUST | Publish the accepted licensing decision, governance, contribution rules, private vulnerability reporting instructions and [launch checklist](../launch-checklist.md) with the source. | Check the decision, notices and contributor instructions against the public tree. Before publishing binaries, review the release checklist and [cost report](../architecture/costs.md). | 99, 100 |

@@ -6,7 +6,8 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-const TEMPLATES: [&str; 4] = ["capture", "ring", "parkour", "ghost-house"];
+pub(super) const TEMPLATES: [&str; 4] = ["capture", "ring", "parkour", "ghost-house"];
+pub(super) const TARGET: &str = "wasm32-wasip2";
 
 /// Compile the reference games of the SDK into `target/games`. Returns their
 /// digests for the release manifest.
@@ -16,7 +17,7 @@ pub(super) fn build(root: &Path) -> Result<Vec<Value>> {
     let mut command = Command::new(env!("CARGO"));
     command
         .args(["build", "--release", "--locked", "-p", "atoll-game-sdk"])
-        .args(["--target", "wasm32-wasip2", "--target-dir"])
+        .args(["--target", TARGET, "--target-dir"])
         .arg(&target);
     for name in TEMPLATES {
         command.args(["--example", name]);
@@ -37,7 +38,7 @@ pub(super) fn build(root: &Path) -> Result<Vec<Value>> {
         let file = format!("{name}.wasm");
         // Use the example name for distribution even when the cdylib
         // artifact carries the Rust crate name.
-        let examples = target.join("wasm32-wasip2/release/examples");
+        let examples = target.join(TARGET).join("release/examples");
         let library = examples.join(file.replace('-', "_"));
         let artifact = if library.is_file() {
             library

@@ -115,7 +115,11 @@ fn resolve_changes(
             }
         }
     }
-    graph::resolve(tx, network, pins, &removed, pending)
+    let content = graph::resolve(tx, network, pins, &removed, pending)?;
+    if let Some(head) = head {
+        crate::restore::keeps_migrations(&content, head)?;
+    }
+    Ok(content)
 }
 
 enum Inputs {
@@ -234,7 +238,7 @@ fn inputs(
             }
             let source = release(tx, network, source)?;
             if let Some(head) = env.active {
-                crate::restore::keeps_migrations(&source, &release(tx, network, head)?)?;
+                crate::restore::keeps_migrations(&source.content, &release(tx, network, head)?)?;
             }
             Inputs::Retained(Box::new(source))
         }
@@ -387,6 +391,13 @@ pub(crate) fn check_submission(
 ) -> Result<()> {
     item.check_version(proposal.edit_version)?;
     check_target(proposal, env)?;
+    // Stored candidates may predate the check during resolution.
+    if item.kind == ReleaseKind::Changes
+        && let Some(id) = env.active
+    {
+        let head = release(tx, network, id)?;
+        crate::restore::keeps_migrations(&proposal.manifest.content, &head)?;
+    }
     let pending = crate::operations::pending(tx, network, item.id)?;
     check_pending(tx, network, item, env, &pending)?;
     if candidate_digest(network, item, env, &proposal.manifest, &pending)? != proposal.digest {

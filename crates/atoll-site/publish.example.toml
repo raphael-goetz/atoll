@@ -3,11 +3,11 @@
 address = "https://islands.example.invalid"
 email = "contact@example.invalid"
 
-# Optional, but only together. Remove both lines while nobody can get the code.
+# Set both fields together. See docs/development/site.md for Atoll's public values.
 repository = "https://code.example.invalid/islands"
 licence = "Example licence line"
 
-# Optional. Remove the entire join section for a button to “Where it stands”.
+# Optional. Remove this section to omit the invitation beside the main buttons.
 [join]
 label = "Example invitation"
 link = "https://chat.example.invalid/invite"

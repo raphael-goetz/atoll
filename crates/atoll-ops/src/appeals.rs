@@ -330,7 +330,7 @@ impl Operation for DecideAppeal {
     type Output = Decision;
     const NAME: &'static str = "moderation.appeal.decide";
     const SUMMARY: &'static str = "Uphold, reduce or lift an appealed sanction";
-    const DESCRIPTION: &'static str = "Claim the appeal's case first and supply its revision. Apply requires a staff-confirmed plan. Neither the requester nor the reviewer may have issued the sanction. A reduction or lift reaches every proxy through the sanction journal and closes the case.";
+    const DESCRIPTION: &'static str = "Claim the appeal's case first and supply its revision. Apply requires a staff-confirmed plan. Neither the requester nor the reviewer may have issued the sanction. A reduction or lift reaches every proxy through the sanction journal. The case closes after the last pending appeal is decided.";
     const RISK: Risk = Risk::Write;
     const CAPABILITY: &'static str = "moderation.sanction";
     const IDEMPOTENT: bool = true;

@@ -208,9 +208,19 @@ pub(super) fn check(
     key: Key,
     node: NodeId,
     record: &GameRecord,
+    now: Timestamp,
 ) -> Result<BlobId, ApiError> {
-    let Some(start) = tx
-        .get(STARTS, &key)?
+    let stored = tx.get(STARTS, &key)?;
+    if stored.is_none()
+        && record.round == 1
+        && crate::queues::load(tx, key.0)?.awaiting_start_record(key.1, key.2, key.3, now)
+    {
+        return Err(ApiError::new(
+            atoll_types::ErrorCode::Unavailable,
+            "Waiting for the queue to restore this round's start record",
+        ));
+    }
+    let Some(start) = stored
         .map(|row| row.value)
         .filter(|s| s.node == node && s.started && (!s.queued || record.round == 1))
     else {

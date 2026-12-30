@@ -540,5 +540,28 @@ async fn item_edits_save_by_themselves_and_a_restore_keeps_both_published_versio
     let reopened = read(&staff, "draft.get", json!({"draft_id":restored})).await;
     assert!(reopened["candidate"].is_null());
     assert_eq!(reopened["edit_version"], 2);
+
+    // Leave before autosave. History replaces the saved version only.
+    interact(&mut dom, name, Some("Unsent compass"));
+    drop(dom);
+    let (mut dom, _) = mount(View::History {
+        id: id.clone(),
+        draft: restored.as_str().unwrap().into(),
+    });
+    settle(&mut dom, "item history again", |html| {
+        html.contains("kr-inspect-1")
+    })
+    .await;
+    interact(&mut dom, "kr-inspect-1", None);
+    settle(&mut dom, "restore action", |html| {
+        html.contains("kr-restore-1")
+    })
+    .await;
+    interact(&mut dom, "kr-restore-1", None);
+    settle(&mut dom, "local edits after restore", |html| {
+        html.contains("Somebody changed the same thing") && html.contains("Unsent compass")
+    })
+    .await;
+    assert_eq!(read_name(&restored).await, "Compass");
     server.abort();
 }

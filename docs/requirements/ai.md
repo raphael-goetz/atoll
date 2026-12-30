@@ -75,7 +75,7 @@ The **provisional** planning inventory is 76 operations. Count equivalent capabi
 
 | ID | Priority | Requirement | Verified by | Steps |
 |---|---|---|---|---|
-| AI-037 | MUST | Default paid spending to zero and enforce per-job and cumulative limits before invoking a user-configured provider. | Race two jobs for the remaining budget and verify that combined reserved spending stays within the ceiling. | 96 |
+| AI-037 | MUST | Default paid spending to zero and enforce per-job and cumulative limits before invoking a user-configured provider. | Race two jobs for the remaining budget and verify that combined reservations fit. Then report usage above the budget, check that the full charge is recorded and refuse the next paid request. | 96 |
 | AI-038 | MUST | Require explicit permission before remote disclosure of project material and exclude personal data and moderation evidence from remote inference by default. | Capture requests with a mock provider under denied and approved scopes and compare fields with the selected context. | 89, 96 |
 | AI-039 | MUST | Keep provider credentials server-side and out of WASM, prompts, tool results, logs and exported traces. | Use synthetic markers in a provider test and inspect browser assets, errors, traces and tool responses for leaks. | 96, 97 |
 | AI-040 | MUST | Report estimated and actual usage, model, remaining budget and uncertain charges without automatically repeating potentially billable calls. | Disconnect after provider acceptance, cancel and retry, then reconcile the recorded charge and count requests. | 96 |

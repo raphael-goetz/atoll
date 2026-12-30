@@ -14,7 +14,11 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+#[path = "../../crates/atoll-game-sdk/tests/support/spdx.rs"]
+mod spdx;
+
 use crate::{
+    games,
     inventory::{Inventory, Scope},
     studio, tarball, tokens,
 };
@@ -30,7 +34,7 @@ const BINARIES: [(&str, &[&str]); 2] = [
 
 /// Archive members copied verbatim from the repository.
 const COPIED: [(&str, &str, bool); 9] = [
-    ("COPYING", "vendor/pumpkin/LICENSE", false),
+    ("COPYING", "LICENSE", false),
     ("README.md", "packaging/archive-readme.md", false),
     ("PATCHES.md", "vendor/PATCHES.md", false),
     (
@@ -75,6 +79,8 @@ const CANONICAL: [&str; 2] = ["Apache-2.0", "MIT"];
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Options {
+    release: bool,
+    dry_run: bool,
     target: Option<String>,
     out: Option<PathBuf>,
     max_glibc: Option<(u32, u32)>,
@@ -86,6 +92,8 @@ pub(crate) fn parse(args: &[&str]) -> Result<Options> {
     while let Some(arg) = args.next() {
         let mut value = || args.next().copied().context(format!("{arg} needs a value"));
         match *arg {
+            "--release" => options.release = true,
+            "--dry-run" => options.dry_run = true,
             "--target" => options.target = Some(value()?.to_owned()),
             "--out" => options.out = Some(PathBuf::from(value()?)),
             "--max-glibc" => options.max_glibc = Some(version_pair(value()?)?),
@@ -100,44 +108,102 @@ fn version_pair(text: &str) -> Result<(u32, u32)> {
     Ok((major.parse()?, minor.parse()?))
 }
 
-/// The commit the archive is built from.
+/// The checkout used to build the binaries. A personal build can also
+/// start from an unpacked source tree with no Git metadata.
 struct Source {
     revision: String,
-    dirty: bool,
     date: String,
     timestamp: u64,
+    dirty: bool,
 }
 
 impl Source {
-    fn detect(root: &Path) -> Result<Self> {
+    fn detect(root: &Path, release: bool) -> Result<Self> {
+        if !release && !root.join(".git").exists() {
+            return Ok(Self {
+                revision: "unknown".into(),
+                date: "unknown".into(),
+                timestamp: 0,
+                dirty: false,
+            });
+        }
+        // An extracted archive inside another repository must never package
+        // its parent's history or files as Atoll's corresponding source.
+        ensure!(
+            git(root, &["rev-parse", "--show-prefix"])
+                .context(
+                    "dist --release needs a clean Git checkout of Atoll at the release revision"
+                )?
+                .is_empty(),
+            "dist must run from an Atoll checkout, not a subdirectory of another repository"
+        );
         let revision = git(root, &["rev-parse", "HEAD"])?;
-        let dirty = !git(root, &["status", "--porcelain"])?.is_empty();
-        let date = git(root, &["log", "-1", "--format=%cs", "HEAD"])?;
-        let timestamp = git(root, &["log", "-1", "--format=%ct", "HEAD"])?.parse()?;
+        let dirty = check_checkout(root, &revision, release)?;
+        let date = git(root, &["log", "-1", "--format=%cs", &revision])?;
+        let timestamp = git(root, &["log", "-1", "--format=%ct", &revision])?.parse()?;
         ensure!(
             revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit()),
             "unexpected revision {revision}"
         );
         Ok(Self {
             revision,
-            dirty,
             date,
             timestamp,
+            dirty,
         })
     }
+}
 
-    /// The value compiled into `atoll --version`.
-    fn label(&self) -> String {
-        if self.dirty {
-            format!("{}-dirty", self.revision)
-        } else {
-            self.revision.clone()
-        }
-    }
+fn check_checkout(root: &Path, revision: &str, release: bool) -> Result<bool> {
+    let status = git(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+    )?;
+    checkout_state(
+        revision,
+        &git(root, &["rev-parse", "HEAD"])?,
+        &status,
+        release,
+    )
+}
+
+fn checkout_state(revision: &str, head: &str, status: &str, release: bool) -> Result<bool> {
+    let dirty = !status.is_empty() || revision != head;
+    ensure!(
+        !release || !dirty,
+        "dist --release requires a clean, unchanged Git checkout. Review git status or use cargo xtask dist for your own machine"
+    );
+    Ok(dirty)
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String> {
     output(Command::new("git").arg("-C").arg(root).args(args))
+}
+
+/// Review exactly the committed source and rules, independently of a build.
+pub(crate) fn source_inventory(root: &Path, revision: &str) -> Result<Inventory> {
+    ensure!(
+        revision == "HEAD"
+            || (revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit())),
+        "supply a full Git commit ID"
+    );
+    let commit = git(
+        root,
+        &["rev-parse", "--verify", &format!("{revision}^{{commit}}")],
+    )?;
+    let inventory = Inventory::parse(&git(
+        root,
+        &["show", &format!("{commit}:packaging/assets.toml")],
+    )?)?;
+    let listing = git(root, &["ls-tree", "-r", "-t", "-z", "--full-tree", &commit])?;
+    let count = inventory.check_source(&listing)?;
+    println!("Checked {count} source files at {commit}");
+    Ok(inventory)
 }
 
 fn output(command: &mut Command) -> Result<String> {
@@ -153,36 +219,58 @@ fn output(command: &mut Command) -> Result<String> {
     Ok(String::from_utf8(result.stdout)?.trim().to_owned())
 }
 
-pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
-    // Cargo reports canonical manifest paths. Compare against the same form.
-    let root = &fs::canonicalize(root)?;
-    let host = output(Command::new("rustc").arg("-vV").current_dir(root))?
+fn host_platform(root: &Path) -> Result<String> {
+    output(Command::new(env!("CARGO")).arg("-vV").current_dir(root))?
         .lines()
         .find_map(|line| line.strip_prefix("host: "))
         .map(str::to_owned)
-        .context("rustc did not report its host")?;
+        .context("Cargo did not report its host")
+}
+
+pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
+    // Cargo reports canonical manifest paths. Compare against the same form.
+    let root = &fs::canonicalize(root)?;
+    let mut source = Source::detect(root, options.release)?;
+    let inventory = if options.release {
+        source_inventory(root, &source.revision)?
+    } else {
+        Inventory::load(root)?
+    };
+    let warning = inventory.distribution_warning(options.release)?;
+    if let Some(line) = &warning {
+        eprintln!("{line}");
+    }
+    if options.dry_run {
+        return Ok(());
+    }
+    let host = host_platform(root)?;
     let target = options.target.clone().unwrap_or_else(|| host.clone());
     let cross = target != host;
     let rustc = output(Command::new("rustc").arg("-V").current_dir(root))?;
     let version = workspace_version(root)?;
-    let source = Source::detect(root)?;
-    if source.dirty {
-        eprintln!("warning: the working tree has uncommitted changes; the manifest records this");
-    }
-    // Fail on inventory problems before the slow build.
-    let inventory = Inventory::load(root)?;
-
     tokens::run(&root.join("design"), true)?;
     studio::build(root)?;
     let bundle = root.join("target/studio");
     let studio_files = names(&bundle)?;
-    let studio_assets: Vec<Value> = inventory
-        .admit(Scope::Studio, studio_files.iter().map(String::as_str))?
-        .into_iter()
-        .map(|(file, asset)| json!({"file": file, "asset": asset.id}))
+    if options.release {
+        inventory.admit(Scope::Studio, studio_files.iter().map(String::as_str))?;
+    }
+    let studio_assets: Vec<Value> = studio_files
+        .iter()
+        .map(|file| {
+            let entry = inventory.entry(Scope::Studio, file).map(|asset| &asset.id);
+            json!({"file": file, "asset": entry})
+        })
         .collect();
 
     let games = crate::games::build(root)?;
+    if options.release {
+        let components = games
+            .iter()
+            .map(|game| game["file"].as_str().context("missing game file"))
+            .collect::<Result<Vec<_>>>()?;
+        inventory.admit(Scope::Game, components)?;
+    }
     let (command, built) = build(root, cross.then_some(target.as_str()), &source)?;
     let name = format!("atoll-{version}-{target}");
     let mut files = Files::default();
@@ -203,9 +291,12 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
         "COPYING must hold the GPL-3.0 text"
     );
 
-    let provisional = provisional(&version);
-    let dependencies = licenses(root, &target, &inventory, provisional, &mut files)?;
+    let dependencies = licenses(root, &host, &target, &inventory, &mut files)?;
     let lockfile = fs::read(root.join("Cargo.lock"))?;
+    // Recheck after the slow builds, before recording the state in SOURCE.md.
+    if source.revision != "unknown" {
+        source.dirty |= check_checkout(root, &source.revision, options.release)?;
+    }
     let sources = SourceDoc {
         version: &version,
         target: &target,
@@ -213,13 +304,15 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
         rustc: &rustc,
         command: &command,
         lockfile: &hex(&Sha256::digest(&lockfile)),
-        provisional,
+        warning: warning.as_deref(),
     };
     files.add("SOURCE.md", sources.render().into_bytes(), false)?;
-    inventory.admit(
-        Scope::Archive,
-        files.0.keys().map(String::as_str).chain(["manifest.json"]),
-    )?;
+    if options.release {
+        inventory.admit(
+            Scope::Archive,
+            files.0.keys().map(String::as_str).chain(["manifest.json"]),
+        )?;
+    }
 
     let mut binaries = Vec::new();
     let mut glibc = None;
@@ -270,7 +363,7 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
             "dirty": source.dirty,
             "commit_date": source.date,
             "lockfile_sha256": sources.lockfile,
-            "archive": format!("atoll-{version}-source.tar.gz"),
+            "archive": options.release.then(|| format!("atoll-{version}-source.tar.gz")),
         },
         "build": {
             "command": command,
@@ -285,7 +378,8 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
         "embedded": {"studio": studio_assets, "games": games, "notices": notices},
         "inventory": inventory.assets(),
         "dependencies": dependencies,
-        "licensing": if provisional { "provisional" } else { "final" },
+        "distribution": if options.release { "release" } else { "personal" },
+        "licensing": if options.release { "final" } else { "personal" },
     });
     files.add(
         "manifest.json",
@@ -301,49 +395,53 @@ pub(crate) fn run(root: &Path, options: Options) -> Result<()> {
     if !cross {
         smoke(&staged, &version, &source)?;
     }
-    let archive = out.join(format!("{name}.tar.gz"));
+    let archive = stage.path().join(format!("{name}.tar.gz"));
     let entries = files.entries(&name);
-    let mut bytes = Vec::new();
-    tarball::write(&mut bytes, &entries, source.timestamp)?;
+    tarball::write(fs::File::create(&archive)?, &entries, source.timestamp)?;
+    let bytes = fs::read(&archive)?;
     verify(&bytes, &entries)?;
-    fs::write(&archive, &bytes)?;
-    checksum(&archive)?;
+    checksum(&archive, &bytes)?;
 
-    // Corresponding source for the GPL binaries: the committed tree.
-    let source_archive = out.join(format!("atoll-{version}-source.tar.gz"));
-    let prefix = format!("--prefix=atoll-{version}-source/");
-    git(
-        root,
-        &[
-            "archive",
-            "--format=tar.gz",
-            &prefix,
-            "-o",
-            &source_archive.to_string_lossy(),
-            "HEAD",
-        ],
-    )?;
-    checksum(&source_archive)?;
-    if source.dirty {
-        eprintln!("warning: the source archive holds HEAD without the uncommitted changes");
+    let mut archives = Vec::new();
+    if options.release {
+        // Never pair locally edited binaries with the unmodified commit.
+        let source_archive = stage.path().join(format!("atoll-{version}-source.tar.gz"));
+        let prefix = format!("--prefix=atoll-{version}-source/");
+        git(
+            root,
+            &[
+                "archive",
+                "--format=tar.gz",
+                &prefix,
+                "-o",
+                &source_archive.to_string_lossy(),
+                &source.revision,
+            ],
+        )?;
+        checksum(&source_archive, &fs::read(&source_archive)?)?;
+        archives.push(source_archive);
     }
-    println!("Built {}", archive.display());
-    println!("Built {}", source_archive.display());
+    archives.push(archive);
+    // Finish all archives and their checksums before publishing any file.
+    publish(&out, archives)
+}
+
+fn publish(out: &Path, archives: Vec<PathBuf>) -> Result<()> {
+    let owner = fs::File::open(out)?;
+    owner
+        .try_lock()
+        .context("Cannot lock the distribution directory for publication")?;
+    for path in archives {
+        let dest = out.join(path.file_name().context("missing archive name")?);
+        fs::rename(&path, &dest)?;
+        fs::rename(
+            path.with_added_extension("sha256"),
+            dest.with_added_extension("sha256"),
+        )?;
+        println!("Built {}", dest.display());
+    }
     Ok(())
 }
-
-/// Until the owner confirms the license set in roadmap step 100, every
-/// pre-release (major version 0 or a `-` suffix) marks its license texts as
-/// provisional.
-fn provisional(version: &str) -> bool {
-    version.starts_with("0.") || version.contains('-')
-}
-
-/// Shown in `SOURCE.md` and `licenses/README.md` of provisional archives.
-const PROVISIONAL: &str = "**Provisional licensing.** This is a pre-release. The license \
-    texts and notices here apply to this build. The final license set is confirmed by the \
-    owner in roadmap step 100 (`docs/adr/0012-licensing.md` in the source archive) and may \
-    differ for later releases.";
 
 fn workspace_version(root: &Path) -> Result<String> {
     let manifest: toml::Table = fs::read_to_string(root.join("Cargo.toml"))?.parse()?;
@@ -400,7 +498,7 @@ fn build(
     let result = Command::new(env!("CARGO"))
         .args(&args)
         .arg("--message-format=json-render-diagnostics")
-        .env("ATOLL_BUILD_REVISION", source.label())
+        .env("ATOLL_BUILD_REVISION", &source.revision)
         .env("ATOLL_BUILD_DATE", &source.date)
         .current_dir(root)
         .stderr(Stdio::inherit())
@@ -510,7 +608,7 @@ fn smoke(dir: &Path, version: &str, source: &Source) -> Result<()> {
         );
         if binary == "atoll" {
             ensure!(
-                text.contains(&source.label()) && text.contains("studio    embedded"),
+                text.contains(&source.revision) && text.contains("studio    embedded"),
                 "atoll --version lacks the build metadata: {text}"
             );
         }
@@ -524,19 +622,19 @@ fn verify(archive: &[u8], entries: &[tarball::Entry<'_>]) -> Result<()> {
     flate2::read::GzDecoder::new(archive).read_to_end(&mut tar)?;
     let listed = tarball::list(&tar)?;
     ensure!(listed.len() == entries.len(), "archive lost members");
-    for ((path, size, _), entry) in listed.iter().zip(entries) {
-        let expected = entry.data.map_or(0, <[u8]>::len) as u64;
+    for (member, expected) in listed.iter().zip(entries) {
         ensure!(
-            path.trim_end_matches('/') == entry.path && *size == expected,
-            "archive member {path} does not match the staged file"
+            member == expected,
+            "archive member {} does not match the staged file",
+            expected.path
         );
     }
     Ok(())
 }
 
 /// Write `<file>.sha256` in the format `sha256sum -c` and `shasum -a 256 -c` read.
-fn checksum(file: &Path) -> Result<()> {
-    let digest = hex(&Sha256::digest(fs::read(file)?));
+fn checksum(file: &Path, bytes: &[u8]) -> Result<()> {
+    let digest = hex(&Sha256::digest(bytes));
     let name = file.file_name().context("archive name")?.to_string_lossy();
     let mut path = file.as_os_str().to_owned();
     path.push(".sha256");
@@ -582,24 +680,31 @@ struct Package {
 /// Build the license bundle and return the dependency list for the manifest.
 fn licenses(
     root: &Path,
+    host: &str,
     target: &str,
     inventory: &Inventory,
-    provisional: bool,
     files: &mut Files,
 ) -> Result<Vec<Value>> {
-    let mut used: BTreeMap<(String, String), BTreeSet<&str>> = BTreeMap::new();
-    for (binary, features) in BINARIES {
+    let mut used: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    // Cargo cannot see through the include_bytes! boundary. Query each build
+    // for its own platform. Examples can also use the SDK's dev dependencies.
+    let native = BINARIES.map(|(package, features)| (package, features, target));
+    for (package, features, platform) in native.into_iter().chain([
+        ("atoll-studio", &[][..], studio::TARGET),
+        ("atoll-game-sdk", &[][..], games::TARGET),
+    ]) {
+        let (edges, consumers) = if package == "atoll-game-sdk" {
+            (
+                "normal,build,dev",
+                games::TEMPLATES.map(|name| format!("{name}.wasm")).to_vec(),
+            )
+        } else {
+            ("normal,build", vec![package.to_owned()])
+        };
         let mut command = Command::new(env!("CARGO"));
         command
             .args([
-                "tree",
-                "--locked",
-                "-p",
-                binary,
-                "-e",
-                "normal,build",
-                "--target",
-                target,
+                "tree", "--locked", "-p", package, "-e", edges, "--target", platform,
             ])
             .args(["--prefix", "none", "--format", "{p}"])
             .current_dir(root);
@@ -608,9 +713,13 @@ fn licenses(
             command.args(["--features", joined.as_str()]);
         }
         for (name, version) in tree(&output(&mut command)?)? {
-            used.entry((name, version)).or_default().insert(binary);
+            used.entry((name, version))
+                .or_default()
+                .extend(consumers.iter().cloned());
         }
     }
+    // Build scripts and procedural macros use host libraries even when the
+    // release target is different.
     let metadata: Value = serde_json::from_str(&output(
         Command::new(env!("CARGO"))
             .args([
@@ -619,7 +728,13 @@ fn licenses(
                 "--format-version",
                 "1",
                 "--filter-platform",
+                host,
+                "--filter-platform",
                 target,
+                "--filter-platform",
+                studio::TARGET,
+                "--filter-platform",
+                games::TARGET,
             ])
             .current_dir(root),
     )?)?;
@@ -649,8 +764,25 @@ fn licenses(
 
     for id in CANONICAL {
         let text = fs::read(root.join(format!("packaging/licenses/{id}.txt")))?;
+        ensure!(!text.is_empty(), "empty canonical license for {id}");
         files.add(&format!("licenses/canonical/{id}.txt"), text, false)?;
     }
+    // Several Cranelift and Wasmtime subcrates omit the shared license.
+    // Point them to the complete text from the same locked build.
+    let llvm = used
+        .keys()
+        .find(|(name, _)| name == "wasmtime")
+        .and_then(|key| packages.get(key).map(|package| (key, package)))
+        .map(|((name, version), package)| -> Result<String> {
+            let text = fs::read(package.directory.join("LICENSE"))?;
+            ensure!(
+                hex(&Sha256::digest(text))
+                    == "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
+                "review the changed Wasmtime license and LLVM exception"
+            );
+            Ok(format!("crates/{name}-{version}/LICENSE"))
+        })
+        .transpose()?;
     for notice in &inventory.notice {
         let source = root.join(&notice.source);
         for (relative, data) in notice_files(&source)? {
@@ -663,43 +795,42 @@ fn licenses(
     }
 
     let mut index = String::from(
-        "# Third-party licenses\n\n\
-         Every crate compiled into the binaries, from the resolved dependency tree. \
+        "# Crate licenses and notices\n\n\
+         Resolved dependencies for the native binaries, embedded Studio and game components. \
+         Game components share the SDK example dependency tree. \
          Paths are relative to this directory. `COPYING` is the GPL-3.0 text at the \
          archive root. Notices for embedded data and fonts are under `notices/`.\n\n",
     );
-    if provisional {
-        index.push_str(PROVISIONAL);
-        index.push_str("\n\n");
-    }
     index.push_str("| Crate | Version | License | Texts | Used by |\n|---|---|---|---|---|\n");
     let mut dependencies = Vec::new();
     let mut uncovered = Vec::new();
-    for ((name, version), binaries) in &used {
+    for ((name, version), users) in &used {
         let package = packages
             .get(&(name.clone(), version.clone()))
             .with_context(|| format!("{name} {version} is missing from cargo metadata"))?;
         let expression = package.license.clone().unwrap_or_default();
         let mut texts = Vec::new();
         let shipped = shipped_licenses(package)?;
+        let complete = if expression.is_empty() {
+            package
+                .license_file
+                .as_ref()
+                .is_some_and(|path| path.is_file())
+        } else {
+            license_coverage(&expression, &shipped, llvm.as_deref(), &mut texts)
+        };
         for (file, data) in shipped {
+            ensure!(!data.is_empty(), "empty {file} for {name} {version}");
             let path = format!("crates/{name}-{version}/{file}");
             files.add(&format!("licenses/{path}"), data, false)?;
             texts.push(path);
         }
-        if texts.is_empty() {
-            for id in spdx_ids(&expression) {
-                if id == "GPL-3.0-only" {
-                    texts.push("../COPYING".to_owned());
-                } else if CANONICAL.contains(&id) {
-                    texts.push(format!("canonical/{id}.txt"));
-                }
-            }
-        }
-        if (expression.is_empty() && package.license_file.is_none()) || texts.is_empty() {
+        texts.sort();
+        texts.dedup();
+        if !complete || texts.is_empty() {
             uncovered.push(format!("{name} {version} ({expression})"));
         }
-        let users: Vec<&str> = binaries.iter().copied().collect();
+        let users: Vec<&str> = users.iter().map(String::as_str).collect();
         index.push_str(&format!(
             "| {name} | {version} | {} | {} | {} |\n",
             if expression.is_empty() {
@@ -733,7 +864,7 @@ fn licenses(
     }
     ensure!(
         uncovered.is_empty(),
-        "no license text for:\n  {}\nAdd the canonical text to packaging/licenses",
+        "no complete license alternative for:\n  {}\nReview the required texts and attribution before packaging",
         uncovered.join("\n  ")
     );
     files.add("licenses/README.md", index.into_bytes(), false)?;
@@ -842,12 +973,63 @@ fn notice_files(source: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(found)
 }
 
-/// The license identifiers in an SPDX expression, including the old `/` form.
-fn spdx_ids(expression: &str) -> Vec<&str> {
-    expression
-        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '/'))
-        .filter(|id| !id.is_empty() && !matches!(*id, "OR" | "AND" | "WITH"))
-        .collect()
+/// A package's own license file covers a single declared license. For a
+/// compound expression, require evidence for every term in one alternative.
+/// A NOTICE or COPYRIGHT alone cannot stand in for a license.
+fn license_coverage(
+    expression: &str,
+    shipped: &[(String, Vec<u8>)],
+    llvm: Option<&str>,
+    supplements: &mut Vec<String>,
+) -> bool {
+    let mut supplied = BTreeSet::new();
+    for (name, data) in shipped {
+        let name = name.to_ascii_lowercase();
+        if data.is_empty() || name.starts_with("notice") || name.starts_with("copyright") {
+            continue;
+        }
+        if !expression.contains(char::is_whitespace) && !expression.contains('/') {
+            supplied.insert(expression);
+        } else {
+            supplied.extend(reviewed_terms(data).iter().copied());
+        }
+    }
+    spdx::covered(expression, |term| {
+        if supplied.contains(term) {
+            return true;
+        }
+        match term {
+            "GPL-3.0-only" => supplements.push("../COPYING".to_owned()),
+            "Apache-2.0 WITH LLVM-exception" => {
+                let Some(path) = llvm else { return false };
+                supplements.push(path.to_owned());
+            }
+            id if CANONICAL.contains(&id) => supplements.push(format!("canonical/{id}.txt")),
+            _ => return false,
+        }
+        true
+    })
+}
+
+/// Reviewed non-canonical terms in composite licenses from Cargo.lock.
+/// Some packages combine several grants and attributions in a single file.
+/// A changed text must be inspected again, even if the filename is unchanged.
+fn reviewed_terms(data: &[u8]) -> &'static [&'static str] {
+    match hex(&Sha256::digest(data)).as_str() {
+        // unicode-ident and unicode-normalization, LICENSE-UNICODE
+        "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1" => &["Unicode-3.0"],
+        // encoding_rs LICENSE-WHATWG and matchit LICENSE.httprouter
+        "838118388fe5c2e7f1dbbaeed13e1c7f3ebf88be91319c7c1d77c18e987d1a50"
+        | "162ce11ad71338d0a0c6ebaf5c48af72c6ae237b468859d3656fe2d9ed3f3a85" => &["BSD-3-Clause"],
+        // ring LICENSE-other-bits and aws-lc-rs LICENSE
+        "f025ccfb7dfb6bdfedc75ca0f67acc69e6fb4998143d834f7c2f38a29989680f"
+        | "b50b376e7d24a0598488b730c3034ffcd0b58dd36c0913a24b9903a3cfd04bf7" => &["ISC"],
+        // aws-lc-sys LICENSE
+        "728536b4160e051f86d7c9c388f704866b3d512cd7df97ac3516c65279523c4e" => {
+            &["ISC", "Apache-2.0", "MIT", "BSD-3-Clause"]
+        }
+        _ => &[],
+    }
 }
 
 /// The `SOURCE.md` shipped with each archive.
@@ -858,52 +1040,76 @@ struct SourceDoc<'a> {
     rustc: &'a str,
     command: &'a str,
     lockfile: &'a str,
-    provisional: bool,
+    warning: Option<&'a str>,
 }
 
 impl SourceDoc<'_> {
     fn render(&self) -> String {
+        let revision = &self.source.revision;
         let state = if self.source.dirty {
-            "built from a working tree with uncommitted changes"
+            "local changes included. Keep this working copy to rebuild them"
+        } else if revision == "unknown" {
+            "no Git metadata"
         } else {
             "clean checkout"
         };
-        let licensing = if self.provisional {
-            format!("{PROVISIONAL}\n\n")
+        let (heading, archive, first_step, packaging) = if let Some(warning) = self.warning {
+            (
+                format!("Personal build\n\n{warning}"),
+                "No source archive was generated".to_owned(),
+                "Use the same local source files, including any edits.",
+                "Run `cargo xtask dist` for another personal archive.".to_owned(),
+            )
         } else {
-            String::new()
+            (
+                "Corresponding source".to_owned(),
+                format!(
+                    "`atoll-{}-source.tar.gz`, published with this archive",
+                    self.version
+                ),
+                "Extract the source archive or check out the revision above.",
+                format!(
+                    "To recreate the archives too, run `cargo xtask dist --release` in a clean Git checkout of exactly `{revision}`. The extracted source archive has no Git history."
+                ),
+            )
         };
         format!(
-            "# Corresponding source\n\n\
+            "# {heading}\n\n\
              The binaries in this archive are licensed under GPL-3.0-only. `COPYING` holds \
-             the license text. Third-party licenses are listed in `licenses/README.md`.\n\n\
-             {licensing}\
+             the license text. The source libraries `atoll-types`, `atoll-client` and \
+             `atoll-game-sdk` are available under MIT OR Apache-2.0. See `licenses/README.md` \
+             for the dependency licenses and third-party notices.\n\n\
              | Field | Value |\n|---|---|\n\
              | Version | {version} |\n\
              | Target | {target} |\n\
              | Revision | `{revision}` ({state}) |\n\
              | Commit date | {date} |\n\
-             | Source archive | `atoll-{version}-source.tar.gz`, published with this archive |\n\
+             | Source archive | {archive} |\n\
              | Cargo.lock SHA-256 | `{lockfile}` |\n\
              | Toolchain | {rustc} |\n\n\
              ## Rebuild\n\n\
-             1. Extract the source archive or check out the revision above.\n\
+             1. {first_step}\n\
              2. Install Rust with rustup. `rust-toolchain.toml` selects the toolchain.\n\
-             3. Run `cargo xtask dist` from the repository root. It builds the Studio bundle, \
-             then runs `{command}` with `ATOLL_BUILD_REVISION` and `ATOLL_BUILD_DATE` set to \
-             the revision and commit date above.\n\n\
+             3. Build the binaries from the source root on the target platform.\n\n\
+             ```sh\n\
+             cargo xtask studio\n\
+             cargo xtask games\n\
+             ATOLL_BUILD_REVISION={revision} ATOLL_BUILD_DATE={date} {command}\n\
+             ```\n\n\
+             These steps work without Git. {packaging}\n\n\
              `Cargo.lock` pins every dependency. `manifest.json` lists each crate with its \
              version, registry checksum and license. `cargo vendor` fetches their sources. \
-             Pumpkin's build reads the vanilla server data for the pinned Minecraft release. \
-             It downloads that data from Mojang unless `PUMPKIN_MINECRAFT_SERVER_JAR` points \
-             to a local server JAR. That data is not part of the source archive and is not \
-             covered by the GPL. See `licenses/notices/pumpkin-game-data`.\n\n\
+             The source includes converted Minecraft structures, Java and Bedrock text, \
+             mappings and generated game tables. The server JAR is separate. To extract \
+             the missing Java data pack, Pumpkin downloads the JAR from Mojang or reads \
+             a local copy set with `PUMPKIN_MINECRAFT_SERVER_JAR`. Minecraft material is \
+             outside the GPL grant. See `licenses/notices/pumpkin-game-data` and \
+             `licenses/notices/bedrock-data`.\n\n\
              ## Patch history\n\n\
              `PATCHES.md` lists every change made to the vendored Pumpkin tree, with the \
              files, upstream status and reason.\n",
             version = self.version,
             target = self.target,
-            revision = self.source.revision,
             date = self.source.date,
             lockfile = self.lockfile,
             rustc = self.rustc,
@@ -917,6 +1123,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn verify_checks_content_and_mode_independently() -> Result<()> {
+        let member = |data: &'static [u8], executable| tarball::Entry {
+            path: "top/atoll".into(),
+            data: Some(data),
+            executable,
+        };
+        let expected = [member(b"bin", true)];
+        let mut bytes = Vec::new();
+        tarball::write(&mut bytes, &expected, 0)?;
+        verify(&bytes, &expected)?;
+        for wrong in [member(b"bad", true), member(b"bin", false)] {
+            bytes.clear();
+            tarball::write(&mut bytes, &[wrong], 0)?;
+            assert!(verify(&bytes, &expected).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn options_parse_and_reject_unknown_flags() -> Result<()> {
         assert_eq!(parse(&[])?, Options::default());
         let options = parse(&[
@@ -927,37 +1152,203 @@ mod tests {
         ])?;
         assert_eq!(options.target.as_deref(), Some("x86_64-unknown-linux-gnu"));
         assert_eq!(options.max_glibc, Some((2, 35)));
-        assert!(parse(&["--release"]).is_err());
+        assert!(!parse(&[])?.release);
+        assert!(parse(&["--release", "--max-glibc", "2.35"])?.release);
+        assert!(parse(&["--dry-run"])?.dry_run);
+        assert!(parse(&["--publish"]).is_err());
         assert!(parse(&["--out"]).is_err());
         assert!(parse(&["--max-glibc", "2"]).is_err());
         Ok(())
     }
 
     #[test]
-    fn pre_releases_mark_their_licensing_as_provisional() {
-        assert!(provisional("0.0.0"));
-        assert!(provisional("1.0.0-rc.1"));
-        assert!(!provisional("1.0.0"));
+    fn personal_dry_run_works_without_git_or_clearance() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::create_dir(root.path().join("packaging"))?;
+        fs::write(
+            root.path().join("packaging/assets.toml"),
+            r#"
+            [[notice]]
+            id = "unresolved"
+            source = "notice.md"
+            provenance = "fixture"
+            license = "unknown"
+            redistribution = "pending"
+            approved = false
+        "#,
+        )?;
+        run(root.path(), parse(&["--dry-run"])?)?;
+        assert!(!root.path().join("target").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_release_requires_a_clean_unchanged_checkout() -> Result<()> {
+        assert!(!checkout_state("a", "a", "", true)?);
+        for status in [" M Cargo.toml", "M  Cargo.toml", "?? new.rs", "D  file"] {
+            assert!(checkout_state("a", "a", status, true).is_err());
+            assert!(checkout_state("a", "a", status, false)?);
+        }
+        assert!(checkout_state("a", "b", "", true).is_err());
+        assert!(checkout_state("a", "b", "", false)?);
+        Ok(())
+    }
+
+    #[test]
+    fn pre_release_source_doc_names_the_licenses_and_rebuilds_without_git() {
         let source = Source {
             revision: "0".repeat(40),
-            dirty: false,
             date: "2026-01-01".to_owned(),
             timestamp: 0,
+            dirty: false,
         };
-        let doc = |provisional| SourceDoc {
+        let doc = SourceDoc {
             version: "0.0.0",
             target: "x86_64-unknown-linux-gnu",
             source: &source,
             rustc: "rustc",
             command: "cargo build",
             lockfile: "00",
-            provisional,
+            warning: None,
+        }
+        .render();
+        assert!(doc.contains("GPL-3.0-only"));
+        assert!(doc.contains("MIT OR Apache-2.0"));
+        assert!(doc.contains("converted Minecraft structures, Java and Bedrock text"));
+        assert!(doc.contains("licenses/notices/pumpkin-game-data"));
+        assert!(doc.contains("cargo xtask studio\ncargo xtask games\nATOLL_BUILD_REVISION="));
+        assert!(doc.contains("ATOLL_BUILD_DATE=2026-01-01 cargo build"));
+        assert!(doc.contains(&format!(
+            "clean Git checkout of exactly `{}`",
+            source.revision
+        )));
+        assert!(!doc.to_lowercase().contains("provisional"));
+        assert!(doc.contains("cargo xtask dist --release"));
+    }
+
+    #[test]
+    fn a_personal_archive_names_edits_without_claiming_corresponding_source() {
+        let source = Source {
+            revision: "0".repeat(40),
+            date: "2026-01-01".to_owned(),
+            timestamp: 0,
+            dirty: true,
         };
-        let marked = doc(true).render();
-        assert!(marked.contains("**Provisional licensing.**"));
-        assert!(marked.contains("step 100"));
-        assert!(marked.contains("\n| Field | Value |"));
-        assert!(!doc(false).render().contains("Provisional"));
+        let doc = SourceDoc {
+            version: "0.0.0",
+            target: "x86_64-unknown-linux-gnu",
+            source: &source,
+            rustc: "rustc",
+            command: "cargo build",
+            lockfile: "00",
+            warning: Some("For your own computer only."),
+        }
+        .render();
+        assert!(doc.contains("For your own computer only."));
+        assert!(doc.contains("local changes"));
+        assert!(!doc.contains("-source.tar.gz"));
+        assert!(!doc.contains("clean checkout"));
+    }
+
+    #[test]
+    fn release_notices_cover_embedded_browser_and_guest_dependencies() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .canonicalize()?;
+        let mut files = Files::default();
+        let dependencies = licenses(
+            &root,
+            &host_platform(&root)?,
+            "x86_64-unknown-linux-gnu",
+            &Inventory::load(&root)?,
+            &mut files,
+        )?;
+        let index = std::str::from_utf8(files.get("licenses/README.md")?)?;
+        let unicode = dependencies
+            .iter()
+            .find(|row| row["name"] == "unicode-ident")
+            .context("missing unicode-ident")?;
+        let text = unicode["license_texts"]
+            .as_array()
+            .context("missing Unicode texts")?
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|path| path.ends_with("/LICENSE-UNICODE"))
+            .context("missing mandatory Unicode notice")?;
+        let notice = files.get(text)?;
+        assert!(license_coverage(
+            "(MIT OR Apache-2.0) AND Unicode-3.0",
+            &[("LICENSE-UNICODE".into(), notice.to_vec())],
+            None,
+            &mut Vec::new()
+        ));
+        let artwork =
+            std::str::from_utf8(files.get("licenses/notices/pumpkin-artwork/README.md")?)?;
+        for image in ["default_icon.png", "icon.ico", "pumpkin-chunk-loading.webp"] {
+            assert!(artwork.contains(image), "missing attribution for {image}");
+        }
+        for (name, users) in [
+            ("wgpu", vec!["atoll-studio".to_owned()]),
+            (
+                "wit-bindgen",
+                games::TEMPLATES.map(|name| format!("{name}.wasm")).to_vec(),
+            ),
+        ] {
+            let dependency = dependencies
+                .iter()
+                .find(|row| row["name"] == name)
+                .with_context(|| format!("missing {name}"))?;
+            assert!(index.contains(&format!("| {name} |")));
+            let consumers = dependency["used_by"]
+                .as_array()
+                .context("missing consumers")?;
+            for user in users {
+                assert!(consumers.contains(&json!(user)), "{name} missing {user}");
+            }
+            let paths = dependency["license_texts"]
+                .as_array()
+                .context("missing texts")?;
+            assert!(!paths.is_empty());
+            for path in paths {
+                assert!(
+                    !files
+                        .get(path.as_str().context("license path")?)?
+                        .is_empty()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn license_bundle_includes_both_choices_for_each_public_library() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        assert_eq!(
+            fs::read(root.join("LICENSE"))?,
+            fs::read(root.join("vendor/pumpkin/LICENSE"))?
+        );
+        let mit = fs::read(root.join("packaging/licenses/MIT.txt"))?;
+        let apache = fs::read(root.join("packaging/licenses/Apache-2.0.txt"))?;
+        for name in ["atoll-types", "atoll-client", "atoll-game-sdk"] {
+            let directory = root.join("crates").join(name);
+            let manifest: toml::Table =
+                fs::read_to_string(directory.join("Cargo.toml"))?.parse()?;
+            let package = Package {
+                directory,
+                license: manifest["package"]["license"].as_str().map(str::to_owned),
+                license_file: None,
+                source: None,
+            };
+            assert_eq!(
+                package.license.as_deref(),
+                Some("MIT OR Apache-2.0"),
+                "{name}"
+            );
+            let texts: BTreeMap<_, _> = shipped_licenses(&package)?.into_iter().collect();
+            assert_eq!(texts["LICENSE-APACHE"], apache, "{name}");
+            assert!(texts["LICENSE-MIT"].ends_with(&mit), "{name}");
+        }
+        Ok(())
     }
 
     #[test]
@@ -968,16 +1359,31 @@ mod tests {
     }
 
     #[test]
-    fn spdx_identifiers_cover_old_and_new_forms() {
-        assert_eq!(spdx_ids("MIT/Apache-2.0"), ["MIT", "Apache-2.0"]);
-        assert_eq!(
-            spdx_ids("(MIT OR Apache-2.0) AND Unicode-3.0"),
-            ["MIT", "Apache-2.0", "Unicode-3.0"]
-        );
-        assert_eq!(
-            spdx_ids("Apache-2.0 WITH LLVM-exception OR MIT"),
-            ["Apache-2.0", "LLVM-exception", "MIT"]
-        );
+    fn one_whole_license_alternative_must_be_present() {
+        let covered = |expression| license_coverage(expression, &[], None, &mut Vec::new());
+        assert!(covered("MIT/Apache-2.0"));
+        assert!(covered("Apache-2.0 WITH LLVM-exception OR MIT"));
+        assert!(covered("MIT AND (GPL-3.0-only OR Unicode-3.0)"));
+        assert!(covered("(MIT AND Unicode-3.0) OR Apache-2.0"));
+        assert!(!covered("Apache-2.0 WITH LLVM-exception"));
+        assert!(!covered("(MIT OR Apache-2.0) AND Unicode-3.0"));
+        assert!(!covered("MIT OR (Apache-2.0 AND Unicode-3.0"));
+        assert!(!covered("MIT OR"));
+        let partial = [("LICENSE-MIT".into(), b"MIT".to_vec())];
+        assert!(!license_coverage(
+            "(MIT OR Apache-2.0) AND Unicode-3.0",
+            &partial,
+            None,
+            &mut Vec::new()
+        ));
+        let mut texts = Vec::new();
+        assert!(license_coverage(
+            "Apache-2.0 WITH LLVM-exception",
+            &[],
+            Some("wasmtime/LICENSE"),
+            &mut texts
+        ));
+        assert_eq!(texts, ["wasmtime/LICENSE"]);
     }
 
     #[test]
@@ -1017,6 +1423,29 @@ mod tests {
             4
         );
         assert!(fonts.iter().all(|(path, _)| !path.ends_with(".woff2")));
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_publisher_cannot_replace_half_a_pair() -> Result<()> {
+        let out = tempfile::tempdir()?;
+        let stage = tempfile::tempdir_in(out.path())?;
+        let file = stage.path().join("build.tar.gz");
+        let dest = out.path().join("build.tar.gz");
+        fs::write(&file, b"new")?;
+        fs::write(file.with_added_extension("sha256"), b"new sum")?;
+        fs::write(&dest, b"old")?;
+        let sum = dest.with_added_extension("sha256");
+        fs::write(&sum, b"old sum")?;
+        let other = fs::File::open(out.path())?;
+        other.try_lock()?;
+        assert!(publish(out.path(), vec![file.clone()]).is_err());
+        assert_eq!(fs::read(&dest)?, b"old");
+        assert_eq!(fs::read(&sum)?, b"old sum");
+        drop(other);
+        publish(out.path(), vec![file])?;
+        assert_eq!(fs::read(dest)?, b"new");
+        assert_eq!(fs::read(sum)?, b"new sum");
         Ok(())
     }
 
