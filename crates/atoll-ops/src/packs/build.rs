@@ -1274,6 +1274,11 @@ mod tests {
                 pause();
             };
             let mut pack = compiled.pack.unwrap();
+            // These releases predate Bedrock. A companion built today would
+            // still refer to the revision before the registry rewrite below.
+            pack.bedrock = None;
+            pack.manifest.bedrock = None;
+            pack.manifest.bedrock_omission = None;
             let mut registry: Value = serde_json::from_slice(&pack.registry).unwrap();
             for (path, digest) in &inputs.library {
                 registry["content"]["assets"][path] = json!(digest);
@@ -1706,8 +1711,8 @@ mod tests {
         assert!(!old.bound);
         f.earlier_build(old.release);
         let plain = f.release(&[DraftEdit::Pin(ticket.reference())]);
-        let manifest = f.cms.release(plain).unwrap();
-        assert!(manifest.bound && manifest.artifacts.is_empty());
+        let plain_release = f.cms.release(plain).unwrap();
+        assert!(plain_release.bound && plain_release.artifacts.is_empty());
         let both = f.release(&[DraftEdit::Pin(coin.reference())]);
         for release in [old.release, plain, both] {
             let build = f.follow(release);
@@ -1715,6 +1720,8 @@ mod tests {
             let registry = String::from_utf8(registry).unwrap();
             // The old build stays what it was, and no reviewed release takes it.
             assert_eq!(registry.contains("surprise"), release == old.release);
+            let saved = manifest(&f.store, build.manifest).unwrap();
+            assert_eq!(saved.bedrock.is_some(), release != old.release);
             if release == old.release {
                 continue;
             }
