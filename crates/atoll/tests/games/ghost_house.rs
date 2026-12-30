@@ -274,12 +274,18 @@ fn crowded_round(cooperative: bool) {
     }
     night.extend(through(&mut game, 421));
     assert_eq!(writes(&night, vault("unlocking", true)), closed);
+    // A view with no safe footing forces a fresh floor check per player.
+    // They must still leave room to read and light three lamps each tick.
     let light = through(&mut game, 481);
     let lamps = writes(
         &light,
         game_block_state("minecraft:redstone_lamp[lit=true]").unwrap(),
     );
-    assert_eq!(lamps.len(), 160);
+    assert_eq!(
+        lamps.len(),
+        160,
+        "the wave must finish within three seconds"
+    );
     let open = vault("ejecting", false);
     let mut turned = writes(&night, open);
     turned.extend(writes(&light, open));
