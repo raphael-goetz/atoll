@@ -1891,11 +1891,40 @@ async fn verify_says_when_an_entry_was_released_after_the_draft_was_opened() {
     );
     release(&user, draft).await;
 
-    // A draft that retires the model of a mob cannot be reviewed.
+    // The editor catches a reference before staging a permanent retirement.
     let opened = open_draft(&user).await;
     let draft = &opened["draft_id"];
     let input = json!({"draft_id":draft,"expected":opened["edit_version"],"id":rig});
-    user.change("kraken.draft.tombstone", input).await.unwrap();
+    let error = user
+        .change("kraken.draft.tombstone", input)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(error.details["id"], added["entry_id"]);
+    assert_eq!(error.details["path"], "/model");
+    assert!(error.message.contains("demo:wolf"), "{error}");
+
+    // An explicit unpin can still leave an incomplete release. Tern must
+    // distinguish it from a dependency published after the draft opened.
+    let unpin = f
+        .cms
+        .create_draft(
+            "dev",
+            "Unpin the model",
+            user.ctx.principal.id.parse().unwrap(),
+        )
+        .unwrap();
+    let draft = f
+        .cms
+        .save_draft(
+            unpin.id,
+            unpin.edit_version,
+            &[atoll_kraken::DraftEdit::Remove(
+                serde_json::from_value(rig).unwrap(),
+            )],
+        )
+        .unwrap()
+        .id;
     let turn = user
         .turn(json!({"mode":"verify","draft_id":draft}))
         .await
