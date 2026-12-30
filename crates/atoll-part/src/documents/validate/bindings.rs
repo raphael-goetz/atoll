@@ -50,18 +50,20 @@ fn ports(schema: &Value) -> Option<Ports> {
         .collect()
 }
 
+fn action(item: &crate::HostItem) -> Option<Signature> {
+    (item.kind == HostKind::Action).then_some(())?;
+    Some(Signature {
+        scope: Execution::Network,
+        inputs: ports(&item.input)?,
+        outputs: ports(&item.output)?,
+    })
+}
+
 impl Scope<'_> {
     fn step(&self, id: &str) -> Option<Signature> {
         self.owners()
             .find_map(|(part, docs)| declared(part, docs, id))
-            .or_else(|| {
-                let item = self.host_item(id).filter(|h| h.kind == HostKind::Action)?;
-                Some(Signature {
-                    scope: Execution::Network,
-                    inputs: ports(&item.input)?,
-                    outputs: ports(&item.output)?,
-                })
-            })
+            .or_else(|| action(self.host_item(id)?))
     }
 
     fn event(&self, on: &Subscription) -> bool {
@@ -93,11 +95,15 @@ impl Scope<'_> {
                 .recipe(&change.recipe)
                 .and_then(|r| r.steps.iter().find(|s| s.id == change.step));
             let original = target.and_then(|s| {
-                self.step(&s.uses).or_else(|| {
-                    dependencies
-                        .iter()
-                        .find_map(|d| declared(&d.manifest, &d.documents, &s.uses))
-                })
+                // The original owner already authorized its step. Comparing
+                // the interface does not grant that action to the replacement.
+                self.step(&s.uses)
+                    .or_else(|| self.host.get(&s.uses).and_then(action))
+                    .or_else(|| {
+                        dependencies
+                            .iter()
+                            .find_map(|d| declared(&d.manifest, &d.documents, &s.uses))
+                    })
             });
             let substitute = self
                 .recipe(&change.with)

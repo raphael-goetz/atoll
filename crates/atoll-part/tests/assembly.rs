@@ -80,3 +80,13 @@ provide=[{kind="recipe",id="demo.a",file="a.json"},{kind="recipe",id="demo.b",fi
         );
     }
 }
+
+#[test]
+fn replacing_a_step_does_not_inherit_the_original_owners_rights() {
+    let dir = folder(
+        "reader",
+        "[[provide]]\nkind='recipe'\nid='demo.action'\nfile='show.json'",
+    );
+    fs::write(dir.path().join("show.json"),r#"{"version":1,"inputs":{},"outputs":{},"connections":[],"steps":[{"id":"show","uses":"atoll.notify","constants":{"message":"Hello"}}]}"#).unwrap();
+    assert!(check(dir.path()).is_err());
+}
