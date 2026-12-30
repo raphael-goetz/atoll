@@ -1,0 +1,50 @@
+# Beacon Quests
+
+Accept **Light the beacon** in the lobby, win on the Lighthouse arena, then
+return to the beacon for ten tokens. The folder contains the quest and place
+types, a player progress record, a Rust service, two Studio views and the
+recipes that connect them.
+
+Run `atoll part check beacon-quests` from the directory above this one.
+It lists what your host supports. A successful check alone cannot start a quest.
+
+## Change a quest
+
+1. Open [the sample](tests/lighthouse.json). Replace the fixture IDs with
+   your arena, lobby, beacon place and reviewed reward. A place pairs a map
+   with a marker. Keep each step's ID when you reorder it.
+2. Keep one or more wins followed by a return. Change the
+   [qualification recipe](recipes/qualify.json) to replace what counts as
+   a win. The surrounding [advance recipe](recipes/advance.json) accepts
+   the same named decision from a different implementation.
+3. The [form](studio/quest-form.json) describes the map and place pickers,
+   ordering and preview. The [overview](studio/quests-page.json) puts live
+   and draft revisions, participation and actual server acknowledgements
+   together. It counts players who explicitly left each step separately
+   from those still playing. A published version can still be waiting for
+   a server.
+4. The service proposes a conditional progress change and names a reward
+   slot. The host must pin the quest and reward at enrolment, check the
+   evidence and issue a single receipt for that slot. Stop new enrolments
+   before retirement and let existing players finish their pinned version.
+
+## Build the service
+
+The only Atoll dependency is the public Rust SDK. Until it is published,
+point Cargo at a local SDK source directory. For example, use the SDK from
+a generated game project as a sibling named `atoll-game-sdk`. From this
+folder, run
+
+```sh
+cargo test --locked --manifest-path rust/Cargo.toml --config 'patch.crates-io.atoll-game-sdk.path="../atoll-game-sdk"'
+cargo build --locked --manifest-path rust/Cargo.toml --target wasm32-wasip2 --config 'patch.crates-io.atoll-game-sdk.path="../atoll-game-sdk"'
+```
+
+Keep Cargo output outside the folder you share. Put the resulting
+`quests.wasm` in `components/`. After an intentional change, move the
+old lock aside, run `atoll part check beacon-quests --lock` from the parent
+directory and compare the file digests before saving a new `part.lock`.
+The tests exercise proposals in memory. Concurrent settlement and recovery
+require the host.
+
+The example source and original assets are available under the MIT license.
