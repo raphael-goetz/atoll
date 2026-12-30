@@ -403,7 +403,18 @@ pub(super) fn references(files: &Files, index: &BedrockIndex) -> Result<(), Diag
                     catalog.block(&permutation["components"]).ok_or_else(bad)?;
                 }
             }
-            Kind::Sound if !catalog.sounds.remove(name) => return Err(invalid(SOUNDS)),
+            Kind::Sound => {
+                if !catalog.sounds.remove(name) {
+                    return Err(invalid(SOUNDS));
+                }
+                if let Some(channels) = index.sound_channels.get(name) {
+                    for event in channels.values().filter(|e| *e != name) {
+                        if !catalog.sounds.remove(event) {
+                            return Err(invalid(SOUNDS));
+                        }
+                    }
+                }
+            }
             Kind::Mob | Kind::Furniture | Kind::Rig => {
                 labels.insert(format!("entity.{name}.name"));
             }

@@ -1,6 +1,7 @@
 //! A view of the world built from the packets a player actually receives.
 
 mod actors;
+mod camera;
 mod hud;
 mod inventory;
 
@@ -14,6 +15,7 @@ use uuid::Uuid;
 use super::{Error, Result, Terrain, actions::EYE_HEIGHT, codec::Reader};
 
 pub use actors::{Entity, SkinShape};
+pub use camera::Camera;
 pub use hud::{Bar, Score, Sidebar, Sound, Titles};
 pub use inventory::{Item, Recipe};
 
@@ -104,8 +106,16 @@ pub struct State {
     pub bars: BTreeMap<i64, Bar>,
     /// Title, subtitle and action bar text.
     pub titles: Titles,
+    /// Free camera target and timing, if the player is watching a scene.
+    pub camera: Option<Camera>,
+    /// Last registered camera preset and its parent.
+    pub camera_preset: Option<(String, String)>,
+    /// Most recent fade in, hold and fade out durations in seconds.
+    pub fade: Option<[f32; 3]>,
     /// Most recent 128 sound events.
     pub sounds: VecDeque<Sound>,
+    /// Named sounds stopped most recently, or None for a reset of the world.
+    pub stopped_sounds: VecDeque<Option<String>>,
     /// Most recent 128 messages, including system and command feedback.
     pub chat: VecDeque<String>,
     /// Command roots and argument names in a palette without fixed enums.
@@ -242,7 +252,11 @@ impl State {
                     input.string()?
                 })
             }
-            9 | 74 | 86 | 88 | 106..=108 | 123 | 331 => return self.observe_hud(id, input),
+            9 | 74 | 86..=88 | 106..=108 | 123 | 331 => return self.observe_hud(id, input),
+            198 | 300 => {
+                self.observe_camera(id, input)?;
+                return Ok(None);
+            }
             76 => {
                 self.commands.clear();
                 self.command_choices.clear();
@@ -344,6 +358,10 @@ impl State {
                 port: input.u16()?,
                 reload_world: input.bool()?,
             },
+            310 => {
+                self.form = None;
+                Event::Hud
+            }
             100 => {
                 let form = Form {
                     id: input.var()?,
@@ -362,6 +380,8 @@ impl State {
     }
 
     fn clear_world(&mut self) {
+        self.camera = None;
+        self.fade = None;
         self.terrain = Terrain::default();
         self.entities.clear();
         self.armor.clear();

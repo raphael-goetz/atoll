@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use atoll_content::CameraPose;
+use atoll_wire::bedrock::world::camera;
 use pumpkin_core::{
     entity::{Entity, player::Player},
     net::java::Enqueued,
@@ -28,6 +29,7 @@ pub(super) struct Camera {
     target: Option<Target>,
     waiting_since: Option<u64>,
     remote_view: bool,
+    free: bool,
 }
 
 struct Target {
@@ -73,6 +75,13 @@ impl Camera {
         let (a, b) = (chunk(start), chunk(end));
         let watched = player.watched_section.load();
         if !watched.is_within_distance(a.x, a.y) || !watched.is_within_distance(b.x, b.y) {
+            // The Bedrock publisher follows the body. Never park the viewer
+            // in missing terrain or move their real character for a shot.
+            if player.client.bedrock().is_some() {
+                self.restore_free_view(player);
+                self.waiting_since = None;
+                return Ok(true);
+            }
             // The body and its simulation ticket stay behind. Only move the
             // streaming center when the existing view can't supply the window.
             player.set_view_center(Some(b));
@@ -86,6 +95,33 @@ impl Camera {
                 .is_ok_and(|sender| sender.is_chunk_ready(&a) && sender.is_chunk_ready(&b))
         {
             return Ok(false);
+        }
+        if let Some(client) = player.client.bedrock() {
+            let send = |packet: std::io::Result<Vec<u8>>| {
+                if packet.is_ok_and(|bytes| client.try_enqueue_packet_data(bytes.into())) {
+                    Ok(())
+                } else {
+                    Err(SceneError::Delivery)
+                }
+            };
+            let point = |p: Vector3<f64>, pose: &CameraPose, ticks| {
+                camera::point(
+                    [p.x as f32, p.y as f32, p.z as f32],
+                    pose.pitch,
+                    pose.yaw,
+                    ticks,
+                )
+            };
+            if !self.free {
+                send(camera::presets())?;
+                send(point(start, from, 0))?;
+                self.free = true;
+            }
+            if duration > 0 {
+                send(point(end, to, duration))?;
+            }
+            self.waiting_since = None;
+            return Ok(true);
         }
         let java = player.client.java().ok_or(SceneError::Offline)?;
         let target = self.target.get_or_insert_with(|| {
@@ -142,7 +178,17 @@ impl Camera {
         Ok(true)
     }
 
-    pub(super) fn release(self, player: &Arc<Player>) {
+    fn restore_free_view(&mut self, player: &Player) {
+        if std::mem::take(&mut self.free)
+            && let Some(client) = player.client.bedrock()
+            && let Ok(packet) = camera::clear()
+        {
+            client.try_enqueue_packet_data(packet.into());
+        }
+    }
+
+    pub(super) fn release(mut self, player: &Arc<Player>) {
+        self.restore_free_view(player);
         if let Some(target) = self.target {
             if target.attached {
                 player.release_private_camera(target.id);

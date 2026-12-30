@@ -4,6 +4,7 @@
 //! Actions outside the game go to the control plane, see [`crate::network`].
 
 mod cast;
+mod player_list;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -199,6 +200,7 @@ struct State {
     given: HashMap<(PlayerId, ContentId), Instant>,
     open: BTreeMap<PlayerId, Open>,
     cast: Cast,
+    list: player_list::Captions,
 }
 
 /// Menu runtime of one managed generation.
@@ -431,6 +433,7 @@ impl State {
             given: HashMap::new(),
             open: BTreeMap::new(),
             cast: Cast::default(),
+            list: player_list::Captions::default(),
         }
     }
 
@@ -889,7 +892,9 @@ fn definitions(
             .filter_map(|(id, piece)| Some((id, piece.on_use.clone()?)))
             .collect(),
     };
-    Ok(State::new(content, items, huds, Some(release), network))
+    let mut state = State::new(content, items, huds, Some(release), network);
+    state.list.load(view);
+    Ok(state)
 }
 
 /// Whether both releases have this entry with the same content.
@@ -970,6 +975,7 @@ impl Commands {
             &mut *next.bindings.lock().unwrap_or_else(PoisonError::into_inner),
         );
         state.cast.replace(&mut next.cast, release);
+        state.list.replace(&mut next.list);
         activate();
         Ok(true)
     }
@@ -1059,6 +1065,7 @@ fn start(
                 }
                 _ = answers.tick() => {
                     let mut state = lock(&shared);
+                    state.refresh_captions(&pump);
                     if state.network.waits() {
                         state.network.read();
                         state.answers(&pump);

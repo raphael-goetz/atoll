@@ -1,5 +1,7 @@
 //! Connection-local opt-in, shared immutable registry. Nothing touches this
 //! cache for Java players, default worlds or declined optional packs.
+mod text;
+
 use atoll_wire::bedrock::{
     link::Link,
     world::resources::{Pin, Registry},
@@ -15,7 +17,7 @@ use pumpkin_protocol::bedrock::{
     client::{BlockProperty, ItemData},
     network_item::ItemStackWrapper,
 };
-use pumpkin_util::translation::Locale;
+use pumpkin_util::{text::TextComponent, translation::Locale};
 use std::{
     collections::HashMap,
     io,
@@ -48,6 +50,19 @@ fn slot(pin: Pin) -> io::Result<Arc<Slot>> {
 fn installed(client: &BedrockClient) -> Option<&Installed> {
     let resources: &dyn std::any::Any = client.resources.get()?.as_ref();
     resources.downcast_ref::<Installed>()
+}
+
+/// Use the recipient's locale and page assignments at the last possible step.
+pub(super) fn line(player: &pumpkin_core::entity::player::Player, text: &TextComponent) -> String {
+    if let Some(resources) = player.client.bedrock().and_then(|client| installed(client)) {
+        return resources.line(text);
+    }
+    let locale = player.config.load().locale.parse().unwrap_or(Locale::EnUs);
+    text.0.to_bedrock_legacy(locale)
+}
+
+pub(super) fn active(client: &BedrockClient) -> Option<&Registry> {
+    Some(&installed(client)?.registry)
 }
 
 pub(super) fn gate(client: &BedrockClient) -> Option<Arc<crate::PackGate>> {
@@ -154,7 +169,21 @@ pub(crate) async fn install(
         .map_err(|_| io::ErrorKind::AlreadyExists.into())
 }
 
+impl Installed {
+    fn line(&self, source: &TextComponent) -> String {
+        self.component(source)
+            .as_ref()
+            .unwrap_or(source)
+            .0
+            .to_bedrock_legacy(self.locale)
+    }
+}
+
 impl BedrockResources for Installed {
+    fn component(&self, source: &TextComponent) -> Option<TextComponent> {
+        text::mapped(&self.registry, source)
+    }
+
     fn item(&self, stack: &ItemStack) -> Option<ItemStackWrapper> {
         // Only the engine stack carries Atoll identity. No contents of the
         // private custom data compound are copied to the phone.
@@ -166,16 +195,14 @@ impl BedrockResources for Installed {
         let id = self.registry.item(&key)?;
         let mut display = NbtCompound::new();
         if let Some(name) = stack.get_data_component::<CustomNameImpl>() {
-            display.put_string("Name", name.name.0.to_bedrock_legacy(self.locale));
+            display.put_string("Name", self.line(&name.name));
         }
         if let Some(lore) = stack.get_data_component::<LoreImpl>() {
             display.put_list(
                 "Lore",
                 lore.lines
                     .iter()
-                    .map(|line| {
-                        NbtTag::String(line.0.to_bedrock_legacy(self.locale).into_boxed_str())
-                    })
+                    .map(|line| NbtTag::String(self.line(line).into_boxed_str()))
                     .collect(),
             );
         }

@@ -32,7 +32,7 @@ use pumpkin_core::{
 };
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_protocol::{
-    ClientPacket, ConnectionState, IdOr, SoundEvent, VarInt,
+    ClientPacket, IdOr, SoundEvent, VarInt,
     java::client::play::{CEntitySoundEffect, CSoundEffect, CStopSound},
 };
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
@@ -154,6 +154,43 @@ fn send(player: &Player, packet: &impl ClientPacket) {
 }
 
 pub(crate) fn deliver(player: &Player, command: &SoundCommand) {
+    if let Some(client) = player.client.bedrock() {
+        use atoll_wire::bedrock::world::audio;
+        let (event, channel) = match command {
+            SoundCommand::Play { event, channel, .. }
+            | SoundCommand::Stop { event, channel, .. } => (event, channel),
+        };
+        let name = match crate::bedrock_resources::active(client) {
+            Some(table) => match table.sound(event.as_str(), channel.name()) {
+                Some(name) => name,
+                None if event.namespace() == "minecraft" => event.path(),
+                None => return,
+            },
+            None => event.as_str(),
+        };
+        let packet = match command {
+            SoundCommand::Play {
+                origin,
+                volume,
+                pitch,
+                ..
+            } => {
+                let (at, follow) = match origin {
+                    SoundOrigin::At(pos) => (*pos, None),
+                    SoundOrigin::Follow => {
+                        let p = player.position();
+                        ([p.x, p.y, p.z], Some(player.entity_id() as u64))
+                    }
+                };
+                audio::play(name, at, *volume, *pitch, follow)
+            }
+            SoundCommand::Stop { .. } => audio::stop(Some(name)),
+        };
+        if let Ok(packet) = packet {
+            client.try_enqueue_packet_data(packet.into());
+        }
+        return;
+    }
     match command {
         SoundCommand::Play {
             event,
@@ -215,14 +252,17 @@ impl Inner {
 
     /// Whether this client is in play and knows the release's events.
     fn hears(&self, player: &Player, release: Option<ReleaseId>) -> bool {
-        let Some(java) = player.client.java() else {
-            return false;
-        };
-        if java.is_closed() || java.connection_state.load() != ConnectionState::Play {
+        if !crate::scenes::connected(player) {
             return false;
         }
         let Some(release) = release else {
             return self.direct_pack;
+        };
+        if let Some(client) = player.client.bedrock() {
+            return crate::bedrock_resources::registry(client, Some(release)).is_some();
+        }
+        let Some(java) = player.client.java() else {
+            return false;
         };
         let gate = java.pack_state.load();
         gate.as_deref()

@@ -12,6 +12,13 @@ use crate::{WireError, play::component, read_varint};
 /// One decoded HUD packet.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HudPacket {
+    /// Header and footer around the native player list.
+    PlayerList {
+        /// Text above the players.
+        header: String,
+        /// Text below the players.
+        footer: String,
+    },
     /// Action bar overlay text.
     ActionBar(String),
     /// Main title line.
@@ -92,6 +99,10 @@ pub fn decode(mut input: &[u8]) -> Result<Option<HudPacket>, WireError> {
     let packet_id = PacketId(read_varint(&mut input)?);
     let input = &mut input;
     Ok(Some(match packet_id {
+        id::TAB_LIST => HudPacket::PlayerList {
+            header: component(input)?,
+            footer: component(input)?,
+        },
         id::SET_ACTION_BAR_TEXT => HudPacket::ActionBar(component(input)?),
         id::SET_TITLE_TEXT => HudPacket::Title(component(input)?),
         id::SET_SUBTITLE_TEXT => HudPacket::Subtitle(component(input)?),

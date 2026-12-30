@@ -98,11 +98,9 @@ impl PackConfig {
                 tokio::task::spawn_blocking(move || {
                     match config.host.bedrock_transfer(&config.scope, release, None) {
                         Ok(transfer) => {
-                            let index = config
+                            let data = config
                                 .host
-                                .bedrock_index(&config.scope, release)
-                                .map_err(|_| ProxyError::PackUnavailable)?;
-                            let data = serde_json::to_vec(&index)
+                                .bedrock_document(&config.scope, release)
                                 .map_err(|_| ProxyError::PackUnavailable)?;
                             let pin = Pin::new(&data, transfer.offer().sha256)?;
                             let registry = Registry::decode(&data)?;

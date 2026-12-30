@@ -25,6 +25,10 @@ pub struct BedrockIndex {
     pub blocks: BTreeMap<ContentId, BlockDefinition>,
     /// Actor identifiers and clip names for rigs, creatures and furniture.
     pub entities: BTreeMap<ContentId, EntityDefinition>,
+    /// Per-slider event identifiers keyed by the base name. A stock client
+    /// stops by event, so two channels must never share a playback name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sound_channels: BTreeMap<String, BTreeMap<String, String>>,
     /// Bitmap characters by font ID and glyph name. Spaces have no bitmap.
     pub pictures: BTreeMap<ContentId, BTreeMap<String, Picture>>,
 }

@@ -178,6 +178,16 @@ fn nested_recordings_share_bytes_and_keep_relative_chances_and_effects() {
         );
     }
     assert_eq!(events["atoll:ring"]["sounds"][0]["is3D"], true);
+    let channels = &pack.index.sound_channels["atoll:ring"];
+    assert_eq!(channels.len(), 11);
+    let music = &events[channels["music"].as_str()];
+    let block = &events[channels["blocks"].as_str()];
+    assert_eq!(music["category"], "music");
+    assert_eq!(block["category"], "block");
+    assert_eq!(music["sounds"][0]["is3D"], false);
+    assert_eq!(block["sounds"][0]["is3D"], true);
+    assert_eq!(music["sounds"][0]["name"], block["sounds"][0]["name"]);
+    assert_ne!(channels["voice"], channels["neutral"]);
 }
 
 #[test]

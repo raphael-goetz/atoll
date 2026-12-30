@@ -2,6 +2,8 @@
 use super::*;
 use std::collections::VecDeque;
 
+const MENU_ID: u32 = 1 << 30;
+
 // Several dialogs can be in flight while the client reports a busy screen.
 // Keep only recent requests and consume each answer (including cancel) once.
 #[derive(Default)]
@@ -34,6 +36,12 @@ impl PendingForms {
 }
 
 impl BedrockClient {
+    /// A separate range lets a late reply to a retired menu be ignored
+    /// without forwarding it to a plugin or invalidating the connection.
+    pub fn next_menu_form(&self) -> u32 {
+        MENU_ID | (self.next_form_id.fetch_add(1, Ordering::Relaxed) & (MENU_ID - 1))
+    }
+
     // Called on the primary writer after outgoing hooks and translation.
     pub(in crate::net::bedrock) fn record_form(
         &self,
@@ -61,7 +69,30 @@ impl BedrockClient {
         server: &Arc<Server>,
         packet: pumpkin_protocol::bedrock::server::modal_form_response::SModalFormResponse<'_>,
     ) {
-        if !self.pending_forms.take(packet.form_id.0) {
+        let id = packet.form_id.0;
+        if id & MENU_ID != 0 {
+            if !self.pending_forms.take(id) {
+                return;
+            }
+            let current = player
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let mut handler = current
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let sync_id = handler.sync_id();
+            let answer = packet.json_response.as_deref().filter(|s| *s != "null");
+            if let Some(menu) = handler.bedrock_menu()
+                && menu.answer(id, answer, packet.form_cancel_reason == Some(1))
+            {
+                drop(handler);
+                player.on_window_closed(i32::from(sync_id));
+            }
+            return;
+        }
+        if !self.pending_forms.take(id) {
             self.try_kick(
                 DisconnectReason::BadPacket,
                 "Unexpected form response".into(),

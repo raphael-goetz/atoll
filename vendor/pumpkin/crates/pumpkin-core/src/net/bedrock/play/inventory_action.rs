@@ -35,6 +35,20 @@ impl BedrockClient {
         // A host can also supply item definitions to a direct connection.
         // Its custom stacks need the same authoritative checks and use hooks.
         let mut packet = packet;
+        if !packet.actions.is_empty() || !packet.legacy_set_item_slots.is_empty() {
+            let current = player
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let mut handler = current
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(menu) = handler.bedrock_menu() {
+                menu.click(None);
+                return;
+            }
+        }
         let managed = self.forwarded_entity_id().is_some() || self.resources.get().is_some();
         if managed {
             if !packet.actions.is_empty() || !packet.legacy_set_item_slots.is_empty() {

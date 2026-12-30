@@ -72,6 +72,7 @@ fn write_slot(packet: &mut Vec<u8>, name: u8, slot: u8, id: i32) {
 #[derive(Clone, Copy)]
 enum Change {
     Transfer(Slot, Slot, u8),
+    Menu(u8, i32),
     Swap(Slot, Slot),
     Drop(Slot, u8),
     Craft(u32, u8, Slot),
@@ -89,6 +90,11 @@ fn request(state: &State, id: i32, change: Change) -> Result<Vec<u8>> {
     match change {
         Change::Transfer(_, _, 0) | Change::Drop(_, 0) | Change::Craft(_, 0, _) => {
             return Err(Error::Invalid("item count must be positive"));
+        }
+        Change::Menu(slot, seen) => {
+            packet.extend([0, 0, 1]);
+            write_slot(&mut packet, 7, slot, seen);
+            write_slot(&mut packet, 59, 0, 0);
         }
         Change::Transfer(source, destination, count) => {
             let action = u8::from(source == Slot::Cursor); // Take or place.
@@ -164,6 +170,11 @@ impl Bot {
     pub async fn move_stack(&self, source: Slot, destination: Slot, count: u8) -> Result<i32> {
         self.stack_request(Change::Transfer(source, destination, count))
             .await
+    }
+
+    /// Click a menu stack as seen before a possible page or value update.
+    pub async fn click_seen(&self, slot: u8, seen: i32) -> Result<i32> {
+        self.stack_request(Change::Menu(slot, seen)).await
     }
 
     /// Swap two stacks and return the request ID.

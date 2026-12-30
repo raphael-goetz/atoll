@@ -10,6 +10,9 @@
 //! viewer leaves this server, a match scope also when the viewer leaves the
 //! world it was opened in. A respawn sends every live presentation again.
 
+mod bedrock;
+mod player_list;
+
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex, PoisonError, RwLock, Weak},
@@ -159,6 +162,7 @@ struct Sent {
     title: Option<TextComponent>,
     subtitle: Option<TextComponent>,
     sidebar: bool,
+    list: Option<[TextComponent; 2]>,
 }
 
 /// Remove every child drawn in a custom font: icons, bars and spaces. What
@@ -195,6 +199,32 @@ fn send(player: &Player, packet: &impl pumpkin_protocol::ClientPacket) {
     {
         // A full queue closes the connection. Its leave event drops the viewer.
         let _ = java.try_send_packet(packet);
+    }
+}
+
+/// Both persistent HUDs and games own bars, including their lifetime. The
+/// recipient determines only how to display a particular change.
+pub(crate) fn boss(player: &Player, id: Uuid, action: BosseventAction) {
+    if let Some(client) = player.client.bedrock() {
+        bedrock::boss(client, player, id, action);
+    } else {
+        send(player, &CBossEvent::new(&id, action));
+    }
+}
+
+fn action_bar(player: &Player, line: &TextComponent) {
+    if let Some(client) = player.client.bedrock() {
+        bedrock::action(client, player, line);
+    } else {
+        send(player, &CActionBar::new(line));
+    }
+}
+
+fn clear_sidebar(player: &Player) {
+    if let Some(client) = player.client.bedrock() {
+        bedrock::remove_sidebar(client);
+    } else {
+        send(player, &remove_sidebar());
     }
 }
 
@@ -309,7 +339,7 @@ impl Viewer {
         };
         if self.game_action.is_none() && due(&self.sent.action_bar) {
             let line = action.clone().unwrap_or_else(empty);
-            send(player, &CActionBar::new(&line));
+            action_bar(player, &line);
             self.sent.action_bar = action.map(|line| (line, now));
         }
         let title = self.top(&[HudSurface::Title]).map(|s| s.component.clone());
@@ -325,6 +355,17 @@ impl Viewer {
     }
 
     fn sidebar_row(&mut self, player: &Player, shown: &Shown) {
+        // Higher scores sort first: older rows stay on top.
+        let value = i32::try_from(shown.order).map_or(i32::MIN, |order| -order);
+        if let Some(client) = player.client.bedrock() {
+            if !self.sent.sidebar {
+                bedrock::sidebar(client);
+                self.sent.sidebar = true;
+            }
+            let label = crate::bedrock_resources::line(player, &shown.component);
+            bedrock::score(client, shown, Some((value, label)));
+            return;
+        }
         if !self.sent.sidebar {
             send(
                 player,
@@ -342,8 +383,6 @@ impl Viewer {
             );
             self.sent.sidebar = true;
         }
-        // Higher scores sort first: older rows stay on top.
-        let value = i32::try_from(shown.order).map_or(i32::MIN, |order| -order);
         send(
             player,
             &CUpdateScore::new(
@@ -363,7 +402,6 @@ impl Viewer {
         };
         match shown.surface {
             HudSurface::BossBar => {
-                let uuid = bar_uuid(&shown.handle);
                 let action = if fresh {
                     BosseventAction::Add {
                         title: shown.component.clone(),
@@ -375,7 +413,7 @@ impl Viewer {
                 } else {
                     BosseventAction::UpdateTile(shown.component.clone())
                 };
-                send(player, &CBossEvent::new(&uuid, action));
+                boss(player, bar_uuid(&shown.handle), action);
             }
             HudSurface::Sidebar => self.sidebar_row(player, &shown),
             _ => {}
@@ -385,22 +423,23 @@ impl Viewer {
 
     fn hide(&mut self, player: &Player, shown: &Shown) {
         match shown.surface {
-            HudSurface::BossBar => send(
-                player,
-                &CBossEvent::new(&bar_uuid(&shown.handle), BosseventAction::Remove),
-            ),
+            HudSurface::BossBar => boss(player, bar_uuid(&shown.handle), BosseventAction::Remove),
             HudSurface::Sidebar => {
-                send(
-                    player,
-                    &CResetScore::new(row(&shown.handle), Some(SIDEBAR.into())),
-                );
+                if let Some(client) = player.client.bedrock() {
+                    bedrock::score(client, shown, None);
+                } else {
+                    send(
+                        player,
+                        &CResetScore::new(row(&shown.handle), Some(SIDEBAR.into())),
+                    );
+                }
                 if self.sent.sidebar
                     && !self
                         .shown
                         .values()
                         .any(|s| s.surface == HudSurface::Sidebar)
                 {
-                    send(player, &remove_sidebar());
+                    clear_sidebar(player);
                     self.sent.sidebar = false;
                 }
             }
@@ -411,8 +450,11 @@ impl Viewer {
     /// Send everything again, for a client that lost its HUD state.
     fn restore(&mut self, player: &Player, now: Instant) {
         if self.sent.sidebar {
-            send(player, &remove_sidebar());
+            clear_sidebar(player);
             self.sent.sidebar = false;
+        }
+        if let Some(lines) = self.sent.list.take() {
+            self.list(player, Some(lines));
         }
         // Clients stack boss bars in arrival order. Handle IDs do not keep it.
         let mut ids: Vec<_> = self.shown.iter().map(|(id, s)| (s.order, *id)).collect();
@@ -431,6 +473,9 @@ pub(crate) fn write_card(
     title: &TextComponent,
     subtitle: &TextComponent,
 ) {
+    if let Some(client) = player.client.bedrock() {
+        return bedrock::card(client, player, [fade_in, stay, fade_out], title, subtitle);
+    }
     send(player, &CTitleAnimation::new(fade_in, stay, fade_out));
     send(player, &CSubtitle::new(subtitle));
     send(player, &CTitleText::new(title));
@@ -445,10 +490,7 @@ pub(crate) fn game_action(huds: Option<&Huds>, player: &Player, owner: Uuid, tex
         if let Some(viewers) = &mut viewers {
             viewers.entry(id).or_default().game_action = Some(owner);
         }
-        send(
-            player,
-            &CActionBar::new(&TextComponent::text(text.to_owned())),
-        );
+        action_bar(player, &TextComponent::text(text.to_owned()));
         return;
     }
     let connected = crate::scenes::connected(player);
@@ -470,16 +512,31 @@ pub(crate) fn game_action(huds: Option<&Huds>, player: &Player, owner: Uuid, tex
                 .map(|s| s.component.clone());
         }
         viewer.sent.action_bar = line.clone().map(|text| (text, Instant::now()));
-        if viewer.scopes.is_empty() && viewer.shown.is_empty() {
+        if viewer.scopes.is_empty() && viewer.shown.is_empty() && viewer.sent.list.is_none() {
             viewers.remove(&id);
         }
     }
     if connected {
-        send(player, &CActionBar::new(&line.unwrap_or_else(empty)));
+        action_bar(player, &line.unwrap_or_else(empty));
     }
 }
 
 fn write_title(player: &Player, title: Option<&TextComponent>, subtitle: Option<&TextComponent>) {
+    if let Some(client) = player.client.bedrock() {
+        if title.is_none() && subtitle.is_none() {
+            bedrock::clear(client);
+        } else {
+            let blank = empty();
+            bedrock::card(
+                client,
+                player,
+                [0, TITLE_STAY, 0],
+                title.unwrap_or(&blank),
+                subtitle.unwrap_or(&blank),
+            );
+        }
+        return;
+    }
     if title.is_none() && subtitle.is_none() {
         send(player, &CClearTitle::new(false));
     } else {
@@ -510,7 +567,11 @@ pub(crate) fn restore_title(huds: Option<&Huds>, player: &Player, owner: Uuid, k
     if !crate::scenes::connected(player) {
         return;
     }
-    send(player, &CClearTitle::new(true));
+    if let Some(client) = player.client.bedrock() {
+        bedrock::clear(client);
+    } else {
+        send(player, &CClearTitle::new(true));
+    }
     if let Some(viewer) = viewers.as_ref().and_then(|v| v.get(&player.gameprofile.id))
         && (viewer.sent.title.is_some() || viewer.sent.subtitle.is_some())
     {
@@ -595,7 +656,7 @@ impl Huds {
         let player = server
             .get_player_by_uuid(viewer.0)
             .ok_or(HudDeliveryError::Offline)?;
-        if player.client.java().is_none_or(|java| java.is_closed()) {
+        if player.client.closed() {
             return Err(HudDeliveryError::Offline);
         }
         Ok(player)

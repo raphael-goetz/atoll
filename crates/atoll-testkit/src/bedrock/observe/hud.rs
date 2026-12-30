@@ -55,6 +55,12 @@ pub struct Sound {
     pub name: String,
     /// Sound source in blocks.
     pub position: [f32; 3],
+    /// Requested gain before the recording's own multiplier.
+    pub volume: f32,
+    /// Requested pitch before the recording's own multiplier.
+    pub pitch: f32,
+    /// Runtime ID for a moving sound.
+    pub attached: Option<u64>,
 }
 
 impl State {
@@ -130,9 +136,37 @@ impl State {
                 } else {
                     block_pos(input)?.map(|v| v as f32 / 8.0)
                 };
-                let sound = Sound { name, position };
+                let mut sound = Sound {
+                    name,
+                    position,
+                    volume: 1.,
+                    pitch: 1.,
+                    attached: None,
+                };
+                if id != 123 {
+                    sound.volume = input.f32()?;
+                    sound.pitch = input.f32()?;
+                    if id == 86 {
+                        input.signed()?; // loop count
+                    }
+                    input.bool()?; // bypass range
+                    for length in [8, 4, 4] {
+                        if input.bool()? {
+                            input.take(length)?;
+                        }
+                    }
+                    if input.bool()? {
+                        sound.attached = Some(input.long()?);
+                    }
+                }
                 remember(&mut self.sounds, sound.clone());
                 return Ok(Some(Event::Sound(sound)));
+            }
+            87 => {
+                let name = input.string()?;
+                let all = input.bool()?;
+                input.bool()?; // stop legacy music
+                remember(&mut self.stopped_sounds, (!all).then_some(name));
             }
             88 => {
                 let action = input.signed()?;

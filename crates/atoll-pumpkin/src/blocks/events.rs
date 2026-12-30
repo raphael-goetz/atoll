@@ -7,6 +7,7 @@ use std::sync::Arc;
 use atoll_content::{
     BlockAxis, ContentId, HorizontalFacing, ItemIdentity, LogicalBlockState, RegisteredBlock,
 };
+use atoll_content::{SoundChannel, SoundCommand, SoundOrigin};
 use pumpkin_core::{
     entity::{EntityBase, player::Player},
     plugin::{
@@ -28,10 +29,8 @@ use pumpkin_data::{
     data_component_impl::CustomDataImpl,
     item::Item,
     item_stack::ItemStack,
-    sound::SoundCategory,
     tag::{RegistryKey, get_tag_ids},
 };
-use pumpkin_protocol::{IdOr, SoundEvent, java::client::play::CSoundEffect};
 use pumpkin_util::{GameMode, Hand, math::position::BlockPos};
 use rand::RngExt;
 
@@ -104,10 +103,6 @@ fn axis(face: BlockDirection) -> BlockAxis {
     }
 }
 
-fn center(position: &BlockPos) -> pumpkin_util::math::vector3::Vector3<f64> {
-    position.to_centered_f64()
-}
-
 /// Take back what the acting client predicted. Nobody else saw it.
 pub(crate) fn resync(
     player: &Player,
@@ -128,22 +123,22 @@ impl Hooks {
     fn play(&self, world: &Arc<World>, position: &BlockPos, sound: Option<ContentId>) {
         if let Some(key) = sound.and_then(|id| self.0.registry().sound(id)) {
             let release = self.0.release();
-            let packet = CSoundEffect::new(
-                IdOr::Value(SoundEvent {
-                    sound_name: key.to_string(),
-                    range: None,
-                }),
-                SoundCategory::Blocks,
-                &center(position),
-                1.0,
-                1.0,
-                rand::random(),
-            );
+            let at = position.to_centered_f64();
+            let seed = rand::random();
             for player in world.players.load().iter() {
-                if self.0.pack_applied(player, release)
-                    && let Some(client) = player.client.java()
-                {
-                    let _ = client.try_send_packet(&packet);
+                if self.0.pack_applied(player, release) {
+                    crate::sounds::deliver(
+                        player,
+                        &SoundCommand::Play {
+                            viewer: atoll_types::PlayerId(player.gameprofile.id),
+                            event: key.clone(),
+                            channel: SoundChannel::Blocks,
+                            origin: SoundOrigin::At([at.x, at.y, at.z]),
+                            volume: 1.,
+                            pitch: 1.,
+                            seed,
+                        },
+                    );
                 }
             }
         }

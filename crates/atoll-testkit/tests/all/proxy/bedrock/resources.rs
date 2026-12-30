@@ -25,6 +25,9 @@ fn content(store: &Store) -> Result<ContentSet> {
     let pixels = store.blobs().put(include_bytes!(
         "../../../../../atoll-game-sdk/examples/ghost-house/look/textures/item/key.png"
     ))?;
+    let tune = store.blobs().put(include_bytes!(
+        "../../../../../atoll-pack/tests/fixtures/short.ogg"
+    ))?;
     let icon = store
         .blobs()
         .put(br#"{"parent":"minecraft:item/generated","textures":{"layer0":"demo:item/blue"}}"#)?;
@@ -32,7 +35,7 @@ fn content(store: &Store) -> Result<ContentSet> {
         .blobs()
         .put(br#"{"parent":"minecraft:block/cube_all"}"#)?;
     Ok(serde_json::from_value(json!({
-        "assets":{"demo:ghost.bbmodel":ghost,"demo:textures/item/blue.png":pixels,"demo:token.json":icon,"demo:base.json":base},
+        "assets":{"demo:ghost.bbmodel":ghost,"demo:textures/item/blue.png":pixels,"demo:token.json":icon,"demo:base.json":base,"demo:tune.ogg":tune},
         "entries":[
             {"id":id(0)?,"key":"atoll:token","schema_version":1,"definition":{"kind":"item","data":{
                 "display_name":[{"text":"Token"}],"lore":[[{"text":"Lights the way."}]],"model":{"path":"demo:token.json","hash":icon},"material":"minecraft:paper"
@@ -50,6 +53,16 @@ fn content(store: &Store) -> Result<ContentSet> {
             {"id":id(3)?,"key":"atoll:cap","schema_version":1,"definition":{"kind":"item","data":{
                 "display_name":[{"text":"Cap"}],"model":{"path":"demo:token.json","hash":icon},
                 "material":"minecraft:paper","components":{"max_stack_size":1,"equippable":{"slot":"head"}}
+            }}},
+            {"id":id(4)?,"key":"demo:icons","schema_version":1,"definition":{"kind":"font","data":{
+                "glyphs":{"coin":{"kind":"bitmap","source":{"path":"demo:textures/item/blue.png","hash":pixels},"height":8,"ascent":7}}
+            }}},
+            {"id":id(5)?,"key":"demo:prize","schema_version":1,"definition":{"kind":"hud","data":{
+                "surface":"title","elements":[{"parts":[{"kind":"text","packaged":"Bonus "},
+                    {"kind":"icon","glyph":{"font":id(4)?,"glyph":"coin"},"y":1}]}]
+            }}},
+            {"id":id(6)?,"key":"demo:tune","schema_version":1,"definition":{"kind":"sound","data":{
+                "variants":[{"source":{"kind":"file","asset":{"path":"demo:tune.ogg","hash":tune},"stream":true}}]
             }}}
         ]
     }))?)
@@ -57,6 +70,12 @@ fn content(store: &Store) -> Result<ContentSet> {
 
 fn publish_pack(store: &Store, required: bool) -> Result<(ReleaseId, CompiledPack, PackHost)> {
     let release = ReleaseId::generate();
+    // Retain a different slot on the phone so a test cannot pass just by
+    // forwarding Java private characters unchanged.
+    let mut previous = atoll_pack::compiler::bedrock::BedrockAllocations::default();
+    previous
+        .glyphs
+        .insert(id(4)?, [("coin".into(), '\u{f8fe}')].into());
     let pack = compile_release(
         &content(store)?,
         store.blobs(),
@@ -64,7 +83,7 @@ fn publish_pack(store: &Store, required: bool) -> Result<(ReleaseId, CompiledPac
             required,
             ..CompileOptions::new(JAVA)
         },
-        &Default::default(),
+        &previous,
     )?;
     let host = PackHost::new(store.clone());
     host.stage("test", release, &pack)?;
@@ -87,6 +106,42 @@ struct Visit<'a> {
 
 async fn mixed(required: bool, web: bool, check: impl AsyncFnOnce(Visit<'_>) -> Result) -> Result {
     mixed_in(required, web, Distro::Lobby.settings(), check).await
+}
+
+/// Exercise the same signed release, gates and public listener as the item tests.
+pub(crate) async fn screen_visit(
+    check: impl AsyncFnOnce(
+        &RunningEngine,
+        &mut Bot,
+        &bedrock::Bot,
+        Uuid,
+        &CompiledPack,
+        ReleaseId,
+    ) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut settings = Distro::Lobby.settings();
+    settings.capabilities.commands = true; // Exercise the real tellraw component parser.
+    mixed_in(true, false, settings, async |mut visit| {
+        let engine = &visit.lobby.engine;
+        ready(engine, &visit.pair).await?;
+        let pair = &mut visit.pair;
+        let release = engine
+            .pack_gate(PlayerId(pair.player))
+            .context("missing pack")?
+            .release;
+        check(
+            engine,
+            &mut pair.java,
+            &pair.bed,
+            pair.player,
+            visit.pack,
+            release,
+        )
+        .await?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!(e.to_string()))
 }
 
 async fn mixed_in(

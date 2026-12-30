@@ -96,6 +96,14 @@ struct Index {
     items: BTreeMap<String, Value>,
     blocks: BTreeMap<String, Block>,
     entities: BTreeMap<ContentId, Actor>,
+    #[serde(default)]
+    models: BTreeMap<String, String>,
+    #[serde(default)]
+    fonts: BTreeMap<String, BTreeMap<char, char>>,
+    #[serde(default)]
+    sounds: BTreeMap<String, String>,
+    #[serde(default)]
+    sound_channels: BTreeMap<String, BTreeMap<String, String>>,
 }
 #[derive(Deserialize)]
 struct Entry {
@@ -127,6 +135,11 @@ pub struct Registry {
     properties: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     placement: BTreeMap<String, u32>,
     actors: Option<Vec<u8>>,
+    models: BTreeMap<String, String>,
+    icons: BTreeMap<String, String>,
+    fonts: BTreeMap<String, BTreeMap<char, char>>,
+    sounds: BTreeMap<String, String>,
+    sound_channels: BTreeMap<String, BTreeMap<String, String>>,
     entities: BTreeMap<ContentId, Actor>,
 }
 
@@ -134,7 +147,13 @@ impl Registry {
     /// Build the same initial tables for limbo and a real world.
     pub fn decode(data: &[u8]) -> io::Result<Self> {
         let index: Index = serde_json::from_slice(data).map_err(|_| invalid())?;
-        let mut result = Self::default();
+        let mut result = Self {
+            models: index.models,
+            fonts: index.fonts,
+            sounds: index.sounds,
+            sound_channels: index.sound_channels,
+            ..Self::default()
+        };
         let mut placed = BTreeMap::new();
         for (id, components) in index.items {
             if let Some(name) = components["minecraft:block_placer"]["block"].as_str() {
@@ -143,6 +162,13 @@ impl Registry {
             let entry = index.entries.get(&id).ok_or_else(invalid)?;
             let number = i16::try_from(entry.number).map_err(|_| invalid())?;
             let component_data = item::definition(entry, &components)?;
+            if let Some(icon) = components["minecraft:icon"]["textures"]["default"].as_str()
+                && icon == format!("atoll_i{number}")
+            {
+                result
+                    .icons
+                    .insert(id.clone(), format!("textures/items/i{number}"));
+            }
             result.items.insert(
                 id,
                 ItemData {
@@ -220,6 +246,41 @@ impl Registry {
     pub fn item(&self, id: &str) -> Option<i16> {
         self.items.get(id).map(|i| i.item_id)
     }
+    /// Resolve a server-rendered menu selector to a registered item.
+    pub fn model(&self, selector: &str) -> Option<i16> {
+        self.item(self.models.get(selector)?)
+    }
+
+    /// Path of the same pack image for a form button.
+    pub fn icon(&self, selector: &str) -> Option<&str> {
+        self.icons
+            .get(self.models.get(selector)?)
+            .map(String::as_str)
+    }
+
+    /// Translate a named sound to the identifier in sound_definitions.
+    pub fn sound(&self, key: &str, channel: &str) -> Option<&str> {
+        let base = self.sounds.get(key)?;
+        // Published packs from before channel-specific names use one event.
+        Some(
+            self.sound_channels
+                .get(base)
+                .and_then(|names| names.get(channel))
+                .unwrap_or(base)
+                .as_str(),
+        )
+    }
+
+    /// A shifted font has the same pictures as its base. Cursor shifts and
+    /// advances have no image on a stock phone client.
+    pub fn pictures(&self, font: &str) -> Option<&BTreeMap<char, char>> {
+        let name = font
+            .strip_prefix("atoll:shift/")
+            .and_then(|value| value.split_once('/'))
+            .map_or(font, |(id, _)| id);
+        self.fonts.get(name)
+    }
+
     /// Default block state advertised on the stack of a placing item.
     pub fn placement(&self, id: &str) -> Option<u32> {
         self.placement.get(id).copied()

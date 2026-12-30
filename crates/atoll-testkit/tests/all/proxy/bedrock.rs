@@ -4,7 +4,7 @@
 #[path = "bedrock/rejoin.rs"]
 mod rejoin;
 #[path = "bedrock/resources.rs"]
-mod resources;
+pub(crate) mod resources;
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
@@ -293,6 +293,7 @@ impl Pair {
                 BotOptions {
                     connect_timeout: WAIT,
                     observe_blocks: true,
+                    observe_sounds: true,
                     pack_responses: vec![vec![atoll_wire::packs::Status::Loaded]],
                     ..BotOptions::named("Walker")
                 }

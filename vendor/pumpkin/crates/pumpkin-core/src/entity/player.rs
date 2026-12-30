@@ -8507,7 +8507,12 @@ impl Player {
     pub fn send_system_message_raw(&self, text: &TextComponent, overlay: bool) {
         let je_packet = CSystemChatMessage::new(text, overlay);
         let locale = Locale::from_str(&self.config.load().locale).unwrap_or(Locale::EnUs);
-        let be_packet = World::component_to_bedrock_text(text, locale);
+        let mapped = self
+            .client
+            .bedrock()
+            .and_then(|client| client.resources.get())
+            .and_then(|resources| resources.component(text));
+        let be_packet = World::component_to_bedrock_text(mapped.as_ref().unwrap_or(text), locale);
         self.try_enqueue_packet_editioned(&je_packet, &be_packet);
     }
 
@@ -9442,9 +9447,24 @@ impl Player {
             self.close_handled_screen();
         }
 
-        let screen_handler_temp = screen_handler
+        let mut screen_handler_temp = screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.client.bedrock().is_some() && screen_handler_temp.bedrock_menu().is_some() {
+            drop(screen_handler_temp);
+            *self
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler.clone();
+            self.open_container_pos.store(None);
+            let mut handler = screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(menu) = handler.bedrock_menu() {
+                menu.open();
+            }
+            return;
+        }
         let sync_id = screen_handler_temp.sync_id();
         let Some(window_type) = screen_handler_temp.window_type() else {
             return;

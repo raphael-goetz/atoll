@@ -94,6 +94,60 @@ impl PackHost {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
+    /// Bind the active desktop selectors to this release's phone resources.
+    /// The private document travels with the tables. Retired reservations,
+    /// authored content and the full build manifest stay on the host.
+    pub fn bedrock_document(&self, scope: &str, release: ReleaseId) -> Result<Vec<u8>, HostError> {
+        use std::collections::BTreeMap;
+        #[derive(Serialize)]
+        struct Document {
+            #[serde(flatten)]
+            index: BedrockIndex,
+            models: BTreeMap<String, String>,
+            fonts: BTreeMap<String, BTreeMap<char, char>>,
+            sounds: BTreeMap<String, String>,
+        }
+        let index = self.bedrock_index(scope, release)?;
+        let info = self.get(scope, release, Target::Java26_4_1)?;
+        let blobs = self.store.blobs().clone().with_verify_on_read(true);
+        let manifest: super::PackManifest = serde_json::from_slice(&blobs.get(info.manifest)?)?;
+        let mut fonts = BTreeMap::new();
+        for (id, pictures) in &index.pictures {
+            let font = index.entries.get(id).ok_or(BlobError::Corrupt)?;
+            let mut chars = BTreeMap::new();
+            for (name, picture) in pictures {
+                let from = manifest
+                    .allocations
+                    .glyphs
+                    .get(id)
+                    .and_then(|values| values.get(name))
+                    .ok_or(BlobError::Corrupt)?;
+                chars.insert(*from, picture.character);
+            }
+            fonts.insert(font.key.to_string(), chars.clone());
+            fonts.insert(id.to_string().to_ascii_lowercase(), chars);
+        }
+        let models = manifest
+            .allocations
+            .item_models
+            .iter()
+            .filter(|(id, _)| index.items.contains_key(*id))
+            .map(|(id, key)| (key.to_string(), id.to_string()))
+            .collect();
+        let sounds = index
+            .entries
+            .values()
+            .filter(|entry| entry.kind == atoll_content::Kind::Sound)
+            .map(|entry| (entry.key.to_string(), entry.name.clone()))
+            .collect();
+        Ok(serde_json::to_vec(&Document {
+            index,
+            models,
+            fonts,
+            sounds,
+        })?)
+    }
+
     /// Prepare a published offer and the matching chunk reader. Pass no public
     /// base when the game port is the only service reachable by players.
     pub fn bedrock_transfer(

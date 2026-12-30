@@ -7,6 +7,8 @@
 //! together with the server-owned view revision. Patch P064 exposes the state
 //! ID the client clicked against.
 
+mod bedrock;
+
 use std::{
     any::Any,
     collections::{BTreeMap, HashMap},
@@ -260,6 +262,7 @@ fn is_current(player: &Player, handler: &Arc<Mutex<MenuHandler>>) -> bool {
 }
 
 struct MenuHandler {
+    presentation: Option<Box<bedrock::Window>>,
     this: Weak<Mutex<MenuHandler>>,
     open: Weak<OpenMenus>,
     behaviour: ScreenHandlerBehaviour,
@@ -360,11 +363,33 @@ impl MenuHandler {
     /// Send the contents. Clicks against earlier ones stay valid only if
     /// asked for, and not long enough for the state counter to come round.
     fn sync(&mut self, keep: bool) {
+        if let Some(window) = &mut self.presentation {
+            window.draw(&self.inventory, self.behaviour.sync_id, keep);
+            return;
+        }
         self.sync_state();
         let state = self.state();
         if !keep || state.wrapping_sub(self.since) & STATES > STATES / 2 {
             self.since = state;
         }
+    }
+
+    fn select(&mut self, index: Option<usize>) {
+        if self.closed {
+            return;
+        }
+        let action = index.and_then(|i| self.actions.get(&i)).copied();
+        let admitted = self.limits.admit(self.viewer.0, Instant::now());
+        if admitted {
+            self.emit(action.map_or(MenuEventKind::Refused, MenuEventKind::Action));
+        }
+        // Undo every prediction. A successful click retires the view's tokens.
+        *self
+            .behaviour
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = ItemStack::EMPTY.clone();
+        self.sync(!admitted || action.is_none());
     }
 
     fn emit(&self, kind: MenuEventKind) {
@@ -378,6 +403,11 @@ impl MenuHandler {
 }
 
 impl ScreenHandler for MenuHandler {
+    fn bedrock_menu(&mut self) -> Option<&mut dyn pumpkin_inventory::screen_handler::BedrockMenu> {
+        self.presentation.as_ref()?;
+        Some(self)
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -412,25 +442,16 @@ impl ScreenHandler for MenuHandler {
     ) {
         let click = self.behaviour.click_revision.take();
         let fresh = click.is_some_and(|click| self.is_fresh(click));
-        let action =
+        self.select(
             (fresh && action_type == SlotActionType::Pickup && button == 0 && slot_index >= 0)
-                .then(|| self.actions.get(&(slot_index as usize)).copied())
-                .flatten();
-        let admitted = self.limits.admit(self.viewer.0, Instant::now());
-        if admitted {
-            self.emit(action.map_or(MenuEventKind::Refused, MenuEventKind::Action));
-        }
-        // Undo every client prediction: the cursor stays empty and no stack
-        // leaves its slot, in the menu or in the player's inventory.
-        *self
-            .behaviour
-            .cursor_stack
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = ItemStack::EMPTY.clone();
-        self.sync(!admitted || action.is_none());
+                .then_some(slot_index as usize),
+        );
     }
 
     fn on_closed(&mut self, _: &dyn InventoryPlayer) {
+        if let Some(window) = &mut self.presentation {
+            window.close();
+        }
         // The cursor never holds a menu stack, so nothing is handed out.
         *self
             .behaviour
@@ -546,6 +567,7 @@ impl Menus {
         behaviour.container_slots = inventory.size();
         let revision = self.next_revision();
         let mut handler = MenuHandler {
+            presentation: bedrock::Window::new(&player, view, &title),
             this: Weak::new(),
             open: Arc::downgrade(&self.open),
             behaviour,
@@ -611,7 +633,13 @@ impl Menus {
         if menu.closed {
             return Err(MenuError::NotOpen);
         }
-        if menu.rows != view.rows || menu.title != view.title {
+        if menu.rows != view.rows
+            || menu.title != view.title
+            || menu
+                .presentation
+                .as_ref()
+                .is_some_and(|window| !window.matches(view))
+        {
             menu.closed = true;
             drop(menu);
             return self.open(viewer, view);
