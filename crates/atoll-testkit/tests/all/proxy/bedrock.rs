@@ -11,7 +11,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::Context;
@@ -357,7 +357,30 @@ impl Pair {
         // Send Bedrock ahead so both clients can check that the other has
         // left, before the Java connection follows into the new world.
         let replica = &to.backend.replica;
-        edge.switches.switch(self.player, replica).await?;
+        // Measure the client's spawn notification independently of the
+        // control plane's proof. Neither event implies the other arrived.
+        let mut events = self.bed.events().resubscribe();
+        let start = Instant::now();
+        let arrived = async {
+            let mut dimensions = Vec::new();
+            loop {
+                match events.recv().await? {
+                    bedrock::Event::DimensionAcknowledged(id) => dimensions.push(id),
+                    bedrock::Event::Spawned => {
+                        assert_eq!(dimensions, [1, 0]);
+                        return Result::Ok(start.elapsed());
+                    }
+                    bedrock::Event::Disconnected(reason) => return Err(reason.into()),
+                    _ => {}
+                }
+            }
+        };
+        let (moved, seen) = tokio::join!(
+            edge.switches.switch(self.player, replica),
+            timeout(WAIT, arrived),
+        );
+        moved.context("Bedrock arrival proof")?;
+        let bedrock = seen.context("Bedrock sees destination spawn")??;
         self.java
             .wait_for(
                 |e| matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&self.entity)),
@@ -377,7 +400,22 @@ impl Pair {
             )
             .await
             .context("Bedrock clears the previous world's actors and list")?;
-        edge.switches.switch(self.java.uuid(), replica).await?;
+        let mut events = self.java.events().resubscribe();
+        let start = Instant::now();
+        let arrived = async {
+            while !matches!(events.recv().await?, BotEvent::Reconfigured { .. }) {}
+            Result::Ok(start.elapsed())
+        };
+        let (moved, seen) = tokio::join!(
+            edge.switches.switch(self.java.uuid(), replica),
+            timeout(WAIT, arrived),
+        );
+        moved.context("Java arrival proof")?;
+        let java = seen.context("Java confirms destination position")??;
+        eprintln!(
+            "Switch to x={} took {:.1?} for Bedrock and {:.1?} for Java",
+            to.spawn_x, bedrock, java,
+        );
         seated(edge, seats, to).await?;
         until(|| from.engine.online_players().is_empty()).await?;
         self.together(to).await?;
@@ -447,6 +485,7 @@ async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result 
         pair.travel(&edge, &seats, &game, &lobby).await?;
 
         // A loss after cutover needs fresh fallback and one seat per player.
+        let start = Instant::now();
         game.lose_proof.store(true, Ordering::SeqCst);
         assert_eq!(
             edge.switches
@@ -458,6 +497,10 @@ async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result 
         seated(&edge, &seats, &lobby).await?;
         until(|| game.engine.online_players().is_empty()).await?;
         pair.together(&lobby).await?;
+        eprintln!(
+            "Both players see each other after lost proof in {:.1?}",
+            start.elapsed()
+        );
         pair.bed.move_to(2.5, 64., 0.5).await?;
         pair.java
             .wait_for(
