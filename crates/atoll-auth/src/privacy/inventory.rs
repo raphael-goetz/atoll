@@ -38,7 +38,7 @@ const OTHER: &str = "
     control.seat_receipt_log control.seat_receipts control.transitions
     up.followed_lobbies up.local_resources up.local_ports
 
-    assets.index parts.files
+    assets.index parts.files parts.cursor parts.failures
     import.octopus.latest import.octopus.owners import.octopus.reports
     import.octopus.runs import.octopus.versions
     kraken.audit_tail kraken.blobs kraken.cache.active kraken.candidates
