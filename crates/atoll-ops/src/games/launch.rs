@@ -300,8 +300,18 @@ fn kept_players(
     (custom.and_then(|r| r.minimum).unwrap_or(kept), capacity)
 }
 
+// Only the queue can admit another ticket. Once the roster freezes, the
+// guest can only wait for the players already on their way to the arena.
+pub(super) fn countdown(template: super::Template) -> u32 {
+    match template {
+        super::Template::GhostHouse => 5,
+        _ => 2,
+    }
+}
+
 fn waiting_room(
     input: &LaunchInput,
+    template: super::Template,
     game: &Definition,
     group: GroupId,
     previous: Option<&RoomPolicy>,
@@ -311,7 +321,8 @@ fn waiting_room(
     let (minimum, capacity) = kept_players(custom, game.players, previous, earlier);
     let countdown_seconds = custom
         .and_then(|r| r.countdown_seconds)
-        .unwrap_or_else(|| previous.map_or(2, |room| room.countdown_seconds));
+        .or_else(|| previous.map(|room| room.countdown_seconds))
+        .unwrap_or_else(|| countdown(template));
     let shorten_at = previous
         .filter(|room| room.shorten_at != room.capacity)
         .map_or(capacity, |room| room.shorten_at.min(capacity).max(minimum));
@@ -527,7 +538,7 @@ impl Mutation for Launch {
         };
         let old_room = current.policy.rooms.iter().find(|r| r.group == id);
         let earlier = earlier_players(ctx, tx, &known, &input.key, previous_release)?;
-        let room = waiting_room(input, &game, id, old_room, earlier)?;
+        let room = waiting_room(input, known.template, &game, id, old_room, earlier)?;
         let change = room_change(ctx, tx, network_id, &current, &room)?;
         let group = CreateGroup {
             network_id,

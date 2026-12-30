@@ -2112,7 +2112,7 @@ async fn the_first_manor_deployment_opens_one_room_and_preserves_operator_edits(
     assert_eq!(first["minimum"], 1);
     assert_eq!(first["capacity"], 8);
     assert_eq!(first["matchmaking"]["team_size"], 8);
-    assert_eq!(first["countdown_seconds"], 2);
+    assert_eq!(first["countdown_seconds"], 5);
     let before = f.read("queue.settings.get", network.clone()).await;
     assert_eq!(before["policy"]["rooms"], json!([]));
     f.change("game.deploy", game.clone()).await;
