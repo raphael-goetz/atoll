@@ -203,9 +203,9 @@ enum Route {
     Chat { network: Option<String> },
     #[route("/operations?:network")]
     Operations { network: Option<String> },
-    #[route("/parts/:address?:network&:environment&:entry&:draft&:revision&:expected")]
+    #[route("/parts/:name?:network&:environment&:entry&:draft&:revision&:expected")]
     PartPage {
-        address: RouteName,
+        name: RouteName,
         network: Option<String>,
         environment: Option<String>,
         entry: Option<String>,
@@ -213,9 +213,9 @@ enum Route {
         revision: Option<String>,
         expected: Option<String>,
     },
-    #[route("/recipes/:recipe?:network")]
+    #[route("/recipes/:name?:network")]
     RecipeEditor {
-        recipe: RouteName,
+        name: RouteName,
         network: Option<String>,
     },
     // The host serves named operation workspaces directly, including on reload.
@@ -368,8 +368,8 @@ impl Route {
             Self::Kraken { .. } => Self::kraken(id),
             // A selection belongs to just one network. Resolve the address
             // against the destination's permitted directory from scratch.
-            Self::PartPage { address, .. } => Self::PartPage {
-                address: address.clone(),
+            Self::PartPage { name, .. } => Self::PartPage {
+                name: name.clone(),
                 network: id.map(|id| id.to_string()),
                 environment: None,
                 entry: None,
@@ -377,8 +377,8 @@ impl Route {
                 revision: None,
                 expected: None,
             },
-            Self::RecipeEditor { recipe, .. } => Self::RecipeEditor {
-                recipe: recipe.clone(),
+            Self::RecipeEditor { name, .. } => Self::RecipeEditor {
+                name: name.clone(),
                 network: id.map(|id| id.to_string()),
             },
             Self::Groups { .. } | Self::Group { .. } | Self::Instance { .. } => Self::groups(id),
@@ -498,7 +498,7 @@ fn Session(network: Option<NetworkId>) -> Element {
 
 #[component]
 fn PartPage(
-    address: RouteName,
+    name: RouteName,
     network: Option<String>,
     environment: Option<String>,
     entry: Option<String>,
@@ -510,7 +510,7 @@ fn PartPage(
 }
 
 #[component]
-fn RecipeEditor(recipe: RouteName, network: Option<String>) -> Element {
+fn RecipeEditor(name: RouteName, network: Option<String>) -> Element {
     rsx! { parts::Open {} }
 }
 

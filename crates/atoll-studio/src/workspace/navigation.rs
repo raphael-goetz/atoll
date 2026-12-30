@@ -121,10 +121,12 @@ impl Navigation {
             let mut target = item.route(network);
             // Carry the selected entry and draft from a list to its editor.
             // Keep the address of the destination and the current network.
-            if let (Route::PartPage { address, .. }, Route::PartPage { .. }) = (&target, route) {
+            if let (Route::PartPage { name: address, .. }, Route::PartPage { .. }) =
+                (&target, route)
+            {
                 let name = address.clone();
                 target = route.clone();
-                if let Route::PartPage { address, .. } = &mut target {
+                if let Route::PartPage { name: address, .. } = &mut target {
                     *address = name;
                 }
             }
@@ -467,10 +469,10 @@ pub(super) fn commands(
                     _ => "page",
                 };
                 match p.href.parse::<Route>() {
-                    Ok(Route::PartPage { address, .. }) if prefix == "page" => {
+                    Ok(Route::PartPage { name: address, .. }) if prefix == "page" => {
                         format!("part-{}", address.0)
                     }
-                    Ok(Route::RecipeEditor { recipe, .. }) if prefix == "page" => {
+                    Ok(Route::RecipeEditor { name: recipe, .. }) if prefix == "page" => {
                         format!("recipe-{}", recipe.0)
                     }
                     _ => format!("{prefix}-{}", p.name.to_lowercase().replace(' ', "-")),

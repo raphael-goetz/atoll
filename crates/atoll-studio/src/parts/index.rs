@@ -54,7 +54,7 @@ impl Listing {
         let network = Some(network.to_string());
         match &self.target {
             Target::Page { address, .. } => Route::PartPage {
-                address: RouteName(address.clone()),
+                name: RouteName(address.clone()),
                 network,
                 environment: None,
                 entry: None,
@@ -63,7 +63,7 @@ impl Listing {
                 expected: None,
             },
             Target::Recipe { recipe } => Route::RecipeEditor {
-                recipe: RouteName(recipe.clone()),
+                name: RouteName(recipe.clone()),
                 network,
             },
         }
@@ -71,12 +71,8 @@ impl Listing {
 
     pub(crate) fn selected(&self, route: &Route) -> bool {
         match (&self.target, route) {
-            (Target::Page { address, .. }, Route::PartPage { address: name, .. }) => {
-                address == &name.0
-            }
-            (Target::Recipe { recipe }, Route::RecipeEditor { recipe: name, .. }) => {
-                recipe == &name.0
-            }
+            (Target::Page { address, .. }, Route::PartPage { name, .. }) => address == &name.0,
+            (Target::Recipe { recipe }, Route::RecipeEditor { name, .. }) => recipe == &name.0,
             _ => false,
         }
     }
@@ -164,6 +160,28 @@ pub(crate) fn use_directory(session: Session, heartbeat: Signal<live::Heartbeat>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_network_switch_keeps_the_name_and_drops_the_old_selection() {
+        let destination = NetworkId::generate();
+        let original = NetworkId::generate();
+        for path in ["/parts/garden", "/recipes/garden.arrive"] {
+            let extra = if path.starts_with("/parts/") {
+                "&environment=live&draft=old&entry=old&expected=4&revision=5"
+            } else {
+                ""
+            };
+            let route = format!("{path}?network={original}{extra}")
+                .parse::<Route>()
+                .unwrap();
+            let next = route.with_network(Some(destination));
+            let expected = format!("{path}?network={destination}")
+                .parse::<Route>()
+                .unwrap();
+            assert_eq!(next, expected);
+            assert_eq!(next.to_string().parse::<Route>().unwrap(), expected);
+        }
+    }
 
     #[test]
     fn a_new_page_round_trips_by_address_and_disappears_on_revocation() {
