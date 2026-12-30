@@ -5,16 +5,18 @@
 use std::collections::BTreeMap;
 
 use atoll_model::rig::Volume;
+use atoll_types::play::{PropBody, PropTransform};
 use bytes::Bytes;
 use pumpkin_core::net::bedrock::BedrockClient;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_protocol::{
     BClientPacket,
     bedrock::client::{
-        CAddActor, CMoveActorDelta, CRemoveActor, CSetActorData,
-        MOVE_ACTOR_DELTA_FLAG_HAS_HEAD_YAW, MOVE_ACTOR_DELTA_FLAG_HAS_X,
-        MOVE_ACTOR_DELTA_FLAG_HAS_Y, MOVE_ACTOR_DELTA_FLAG_HAS_YAW, MOVE_ACTOR_DELTA_FLAG_HAS_Z,
-        MetadataValue as Value, SyncedActorDataList, entity_data_flag as flag,
-        entity_data_key as key,
+        CAddActor, CAddItemActor, CMobArmorEquipment, CMoveActorDelta, CRemoveActor, CSetActorData,
+        MOVE_ACTOR_DELTA_FLAG_HAS_HEAD_YAW, MOVE_ACTOR_DELTA_FLAG_HAS_PITCH,
+        MOVE_ACTOR_DELTA_FLAG_HAS_X, MOVE_ACTOR_DELTA_FLAG_HAS_Y, MOVE_ACTOR_DELTA_FLAG_HAS_YAW,
+        MOVE_ACTOR_DELTA_FLAG_HAS_Z, MetadataValue as Value, SyncedActorDataList,
+        entity_data_flag as flag, entity_data_key as key,
     },
     bedrock::server::actor_event::{ActorEventID, SActorEvent},
     codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
@@ -59,6 +61,7 @@ struct Model {
     entity: i32,
     at: [f64; 3],
     yaw: f32,
+    pitch: f32,
 }
 
 impl Model {
@@ -75,6 +78,10 @@ impl Model {
             data.set(key::ALWAYS_SHOW_NAME_TAG, Value::Byte(1));
             data.set(key::NAME, Value::String(name.into()));
         }
+        self.add(identifier, data)
+    }
+
+    fn add(&self, identifier: &str, data: SyncedActorDataList) -> Option<Bytes> {
         let [x, y, z] = self.at.map(|v| v as f32);
         encode(&CAddActor {
             target_actor_id: VarLong(i64::from(self.entity)),
@@ -82,7 +89,7 @@ impl Model {
             actor_type: identifier.to_owned(),
             position: Vector3::new(x, y, z),
             velocity: Vector3::default(),
-            rotation: Vector2::new(0., self.yaw),
+            rotation: Vector2::new(self.pitch, self.yaw),
             y_head_rotation: self.yaw,
             y_body_rotation: self.yaw,
             attributes_list: Vec::new(),
@@ -101,16 +108,104 @@ impl Model {
             MOVE_ACTOR_DELTA_FLAG_HAS_X
                 | MOVE_ACTOR_DELTA_FLAG_HAS_Y
                 | MOVE_ACTOR_DELTA_FLAG_HAS_Z
+                | MOVE_ACTOR_DELTA_FLAG_HAS_PITCH
                 | MOVE_ACTOR_DELTA_FLAG_HAS_YAW
                 | MOVE_ACTOR_DELTA_FLAG_HAS_HEAD_YAW,
             x,
             y,
             z,
-            0,
+            (self.pitch.rem_euclid(360.) * (256. / 360.)) as u8,
             yaw,
             yaw,
         ))
     }
+}
+
+pub(crate) fn remove(entity: i32) -> Option<Bytes> {
+    encode(&CRemoveActor::new(VarLong(i64::from(entity))))
+}
+
+// Head attachables already include the 5/8 head transform. Position the
+// stand's head pivot at the authored point on every spawn and glide.
+fn prop_model(entity: i32, body: &PropBody) -> (Model, f32) {
+    let mut at = body.at;
+    let scale = match body.transform {
+        PropTransform::Head => {
+            let scale = body.scale / 0.625;
+            at[1] -= 1.5 * f64::from(scale);
+            scale
+        }
+        PropTransform::Fixed => body.scale,
+    };
+    (
+        Model {
+            entity,
+            at,
+            yaw: body.yaw,
+            pitch: body.pitch,
+        },
+        scale,
+    )
+}
+
+pub(crate) fn glide(entity: i32, body: &PropBody) -> Option<Bytes> {
+    prop_model(entity, body).0.travel()
+}
+
+/// Reuse the viewer's inventory mapping. A fixed prop is a packet-only
+/// item, never a pickup. A worn prop needs a head bone for its attachable.
+pub(crate) fn prop(
+    client: &BedrockClient,
+    entity: i32,
+    body: &PropBody,
+    stack: &ItemStack,
+    refresh: bool,
+) -> Option<Vec<Bytes>> {
+    let (model, scale) = prop_model(entity, body);
+    let mut data = SyncedActorDataList::new();
+    data.set_actor_flag(flag::NO_AI, true);
+    data.set_actor_flag(flag::SILENT, true);
+    data.set(key::SCALE, Value::Float(scale));
+    data.set(key::WIDTH, Value::Float(0.));
+    data.set(key::HEIGHT, Value::Float(0.));
+    let target_runtime_id = VarULong(entity as u64);
+    let mut packets = Vec::with_capacity(2);
+    match body.transform {
+        PropTransform::Head => {
+            if !refresh {
+                data.set_actor_flag(flag::INVISIBLE, true);
+                packets.push(model.add("minecraft:armor_stand", data)?);
+            }
+            packets.push(encode(&CMobArmorEquipment {
+                target_runtime_id,
+                head: client.item_descriptor(stack),
+                chest: Default::default(),
+                legs: Default::default(),
+                feet: Default::default(),
+                body: Default::default(),
+            })?);
+        }
+        PropTransform::Fixed => {
+            if refresh {
+                packets.push(remove(entity)?);
+            }
+            let [x, y, z] = model.at.map(|v| v as f32);
+            packets.push(encode(&CAddItemActor {
+                target_actor_id: VarLong(i64::from(entity)),
+                target_runtime_id,
+                item: client
+                    .resources
+                    .get()
+                    .and_then(|r| r.item(stack))
+                    .unwrap_or_else(|| stack.into()),
+                position: Vector3::new(x, y, z),
+                velocity: Vector3::default(),
+                entity_data: data,
+                is_from_fishing: false,
+            })?);
+        }
+    }
+    Some(packets)
 }
 
 pub(super) fn project(
@@ -133,6 +228,7 @@ pub(super) fn project(
     let model = Model {
         entity,
         at: actor.instance.transform.translation,
+        pitch: 0.,
         // The rig at rest looks north. Minecraft yaw zero faces south.
         yaw: (180. - actor.yaw - turn) as f32,
     };
@@ -162,7 +258,7 @@ pub(super) fn project(
                         actor.creature.as_ref().map(|c| c.text.as_str()),
                     )
                 }
-                DisplayChange::Remove(_) => encode(&CRemoveActor::new(VarLong(i64::from(entity)))),
+                DisplayChange::Remove(_) => remove(entity),
                 DisplayChange::Update { .. } if step.tick <= actor.travel_until => {
                     motion.get_or_init(|| model.travel()).clone()
                 }

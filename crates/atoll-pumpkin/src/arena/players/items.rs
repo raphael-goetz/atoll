@@ -99,7 +99,7 @@ fn load(player: &Player, slots: Kit, screen: Vec<ItemStack>) {
     for stack in screen {
         player.inventory.offer(stack, false, player);
     }
-    if crate::scenes::connected(player) {
+    if crate::arrival::connected(player) {
         player.sync_inventory_to_client();
     }
 }

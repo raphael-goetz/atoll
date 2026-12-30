@@ -12,6 +12,7 @@
 //! on one visit, and only while the player can see its figure.
 
 mod wire;
+pub(crate) use wire::send as send_display;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -493,7 +494,7 @@ impl Inner {
         let mut sessions = BTreeMap::new();
         for world in server.worlds.load().iter() {
             for player in world.players.load().iter() {
-                if !wire::connected(player) {
+                if !crate::arrival::connected(player) {
                     continue;
                 }
                 let at = player.position();

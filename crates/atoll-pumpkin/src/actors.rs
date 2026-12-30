@@ -9,7 +9,7 @@
 //! drives Studio previews. This module only gathers viewers, steps each actor
 //! once per tick at the tick boundary and encodes the planned changes.
 
-mod bedrock;
+pub(crate) mod bedrock;
 mod creature;
 mod driver;
 mod hitboxes;

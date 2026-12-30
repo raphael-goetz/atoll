@@ -15,6 +15,20 @@ const WAIT: Duration = Duration::from_secs(30);
 static WORLDS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 async fn scenario(test: impl AsyncFnOnce(&RunningEngine, SocketAddr) -> Result<()>) -> Result<()> {
+    scenario_with(
+        EngineConfig {
+            world: WorldKind::Flat,
+            ..Default::default()
+        },
+        test,
+    )
+    .await
+}
+
+async fn scenario_with(
+    config: EngineConfig,
+    test: impl AsyncFnOnce(&RunningEngine, SocketAddr) -> Result<()>,
+) -> Result<()> {
     let _permit = WORLDS.acquire().await?;
     let dir = tempfile::tempdir()?;
     let (server, address) = Engine::start_bedrock_test(EngineConfig {
@@ -22,10 +36,9 @@ async fn scenario(test: impl AsyncFnOnce(&RunningEngine, SocketAddr) -> Result<(
         port: 0,
         online_mode: false,
         april_fools: false,
-        world: WorldKind::Flat,
         view_distance: 4,
         simulation_distance: 2,
-        ..Default::default()
+        ..config
     })
     .await?;
     let result = timeout(Duration::from_secs(120), test(&server, address)).await;

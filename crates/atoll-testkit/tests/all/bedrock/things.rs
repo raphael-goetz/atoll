@@ -1,5 +1,7 @@
 //! Two clients at one placement. Only the packet observation differs.
 
+mod house;
+
 use std::{io::Write, net::SocketAddr, sync::Arc};
 
 use anyhow::{Context, Result, ensure};

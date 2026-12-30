@@ -60,6 +60,24 @@ fn sign(key: &SigningKey, header: Value, payload: Value, detached: bool) -> Resu
     ))
 }
 
+impl BotOptions {
+    fn account(&self) -> u64 {
+        self.xuid.unwrap_or_else(|| {
+            let hash = blake3::hash(self.name.as_bytes());
+            let mut first = [0; 8];
+            first.copy_from_slice(&hash.as_bytes()[..8]);
+            u64::from_be_bytes(first) & i64::MAX as u64
+        })
+    }
+
+    /// The offline test identity, for placing this player before login.
+    pub fn uuid(&self) -> Uuid {
+        let xid = self.account();
+        uuid::Builder::from_md5_bytes(md5::compute(format!("pocket-auth-1-xuid:{xid}")).0)
+            .into_uuid()
+    }
+}
+
 impl Identity {
     pub(super) fn new(options: &BotOptions) -> Result<Self> {
         let key = SigningKey::from_slice(&rand::random::<[u8; 48]>())
@@ -68,18 +86,8 @@ impl Identity {
             .to_public_key_der()
             .map_err(|_| Error::Invalid("invalid public key"))?;
         let cpk = STANDARD.encode(der.as_bytes());
-        let xid = options
-            .xuid
-            .unwrap_or_else(|| {
-                let hash = blake3::hash(options.name.as_bytes());
-                let mut first = [0; 8];
-                first.copy_from_slice(&hash.as_bytes()[..8]);
-                u64::from_be_bytes(first) & i64::MAX as u64
-            })
-            .to_string();
-        let uuid =
-            uuid::Builder::from_md5_bytes(md5::compute(format!("pocket-auth-1-xuid:{xid}")).0)
-                .into_uuid();
+        let xid = options.account().to_string();
+        let uuid = options.uuid();
         let t = now()?;
         let token = sign(
             &key,

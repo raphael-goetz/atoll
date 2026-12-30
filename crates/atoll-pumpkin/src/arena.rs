@@ -282,7 +282,7 @@ impl Audience<'_> {
             .filter(|player| {
                 !player.is_observing()
                     && player.world().uuid == self.world.uuid
-                    && crate::scenes::connected(player)
+                    && crate::arrival::connected(player)
             })
             .cloned()
             .collect()
@@ -292,7 +292,7 @@ impl Audience<'_> {
         self.world.get_player_by_uuid(id).filter(|p| {
             !p.is_observing()
                 && p.world().uuid == self.world.uuid
-                && crate::scenes::connected(p)
+                && crate::arrival::connected(p)
                 && self
                     .sessions
                     .is_none_or(|sessions| sessions.get(&id) == Some(&p.entity_id()))
@@ -379,7 +379,7 @@ impl MatchActions<'_> {
         }
         let mut sent = 0;
         for player in recipients {
-            if crate::scenes::connected(&player) {
+            if crate::arrival::connected(&player) {
                 player.send_system_message(&text);
                 sent += 1;
             }
