@@ -116,7 +116,7 @@ fn gallery(f: &Fixture, house: &Platform) -> Value {
 }
 
 #[tokio::test]
-async fn a_solo_draw_of_one_key_always_leaves_a_doorway_open() {
+async fn solo_draws_keep_a_doorway_open_even_when_two_vaults_can_seal_the_wall() {
     let f = Fixture::new().await;
     let mut map = corridor(false);
     // Two openings in the dividing wall. Even the doorway vaults have
@@ -134,12 +134,22 @@ async fn a_solo_draw_of_one_key_always_leaves_a_doorway_open() {
         vault.position.xyz = [205.5, 65., z];
         map.metadata.markers.get_mut(id).unwrap().position.xyz = [206.5, 64., z];
     }
-    let mut setup = house("gallery");
-    setup["map"] = gallery(&f, &map);
-    setup["values"] = json!({"players":1,"numbers":{"keys":1}});
-    let built = f.change("game.scaffold", setup).await;
-    assert_eq!(built["manifest"]["scenario"]["players"], 1);
-    assert!(built["manifest"]["guest"]["settings"]["vault_draws"].is_string());
+    let revision = gallery(&f, &map);
+    for (key, keys) in [("single", 1_usize), ("pair", 2)] {
+        let mut setup = house(key);
+        setup["map"] = revision.clone();
+        setup["values"] = json!({"players":1,"numbers":{"keys":keys,"quota":100}});
+        let built = f.change("game.scaffold", setup).await;
+        assert_eq!(built["manifest"]["scenario"]["players"], 1);
+        let rows = built["manifest"]["guest"]["settings"]["vault_draws"]
+            .as_str()
+            .unwrap();
+        for row in rows.split(';') {
+            let sites: Vec<_> = row.split(',').collect();
+            assert_eq!(sites.len(), keys);
+            assert!(!(sites.contains(&"0") && sites.contains(&"1")), "{row}");
+        }
+    }
 }
 
 #[tokio::test]
