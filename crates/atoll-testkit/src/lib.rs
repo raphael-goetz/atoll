@@ -93,7 +93,8 @@ pub struct BotOptions {
     pub observe_effects: bool,
     /// Deadline for initial connection and for each subsequent reconfiguration.
     pub connect_timeout: Duration,
-    /// Include chunk and light update packets. Read levels with [`BotEvent::light_at`].
+    /// Include terrain, light, clock, weather, border and motion packets.
+    /// Read light levels with [`BotEvent::light_at`].
     /// Off for load tests so idle bots do not retain terrain.
     pub observe_chunks: bool,
     /// Include block changes in the event stream without the terrain packets.
@@ -383,6 +384,24 @@ pub enum BotEvent {
     /// The server changed this client's game mode (0 survival, 1 creative,
     /// 2 adventure, 3 spectator).
     GameMode(u8),
+    /// Overworld clock in ticks, when observing chunks.
+    DayTime(i64),
+    /// Target world border diameter in blocks, when observing chunks.
+    BorderDiameter(f64),
+    /// Weather intensity in the range from zero to one, when observing chunks.
+    Weather {
+        /// Thunder intensity if true, otherwise rain.
+        thunder: bool,
+        /// Strength at the time of this packet.
+        level: f32,
+    },
+    /// Server-assigned motion when observing chunks.
+    Motion {
+        /// Entity receiving the motion.
+        entity_id: i32,
+        /// Blocks per tick.
+        velocity: [f64; 3],
+    },
     /// The server attached the camera to this entity ID. The bot's own ID
     /// means its own view.
     Camera(i32),
