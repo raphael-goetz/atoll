@@ -35,6 +35,20 @@ impl BedrockClient {
         // changes are predictions, never instructions to create a stack.
         let mut packet = packet;
         let forwarded = self.forwarded_entity_id().is_some();
+        if !packet.actions.is_empty() || !packet.legacy_set_item_slots.is_empty() {
+            let current = player
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let mut handler = current
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(menu) = handler.bedrock_menu() {
+                menu.click(None);
+                return;
+            }
+        }
         if forwarded {
             if !packet.actions.is_empty() || !packet.legacy_set_item_slots.is_empty() {
                 packet.actions.clear();

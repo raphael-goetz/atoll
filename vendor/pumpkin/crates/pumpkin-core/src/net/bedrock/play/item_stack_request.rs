@@ -37,6 +37,40 @@ impl BedrockClient {
 
             let mut responses = Vec::with_capacity(packet.requests.len());
 
+            if let Some(menu) = screen_handler.bedrock_menu() {
+                // A virtual slot never transfers a stack. Roll back the
+                // prediction first, then let the owner resend its current view.
+                for request in packet.requests {
+                    let take = match request.actions.as_slice() {
+                        [
+                            ItemStackRequestAction::Take {
+                                count,
+                                source,
+                                destination,
+                            },
+                        ] if source.container_name.container_name == ContainerName::LevelEntity
+                            && source.container_name.dynamic_id.is_none()
+                            && destination.container_name.container_name
+                                == ContainerName::Cursor
+                            && destination.slot_id == 0
+                            && destination.stack_id == 0 =>
+                        {
+                            Some((source.slot_id, source.stack_id, *count))
+                        }
+                        _ => None,
+                    };
+                    self.try_enqueue_client_packet(&CItemStackResponse {
+                        responses: vec![ItemStackResponseInfo {
+                            result: 1,
+                            client_request_id: request.request_id,
+                            containers: Vec::new(),
+                        }],
+                    });
+                    menu.click(take);
+                }
+                return;
+            }
+
             for mut request in packet.requests {
                 let mut created_item: Option<ItemStack> = None;
                 let mut crafting_inputs_consumed = false;

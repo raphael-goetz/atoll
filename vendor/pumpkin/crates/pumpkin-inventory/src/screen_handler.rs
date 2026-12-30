@@ -274,6 +274,13 @@ pub fn offer_or_drop_stack(player: &dyn InventoryPlayer, stack: ItemStack) {
     player.get_inventory().offer_or_drop_stack(stack, player);
 }
 
+/// A read-only host screen. Its owner supplies the view and validates each
+/// click against the exact stack ID sent to this viewer.
+pub trait BedrockMenu {
+    fn open(&mut self);
+    fn click(&mut self, take: Option<(u8, i32, u8)>);
+}
+
 /// The main trait for container screen handlers.
 ///
 /// Screen handlers manage the server-side state of container UIs like chests,
@@ -292,6 +299,10 @@ pub fn offer_or_drop_stack(player: &dyn InventoryPlayer, stack: ItemStack) {
 // ScreenHandler.java
 // TODO: Fully implement this
 pub trait ScreenHandler: Send + Sync {
+    fn bedrock_menu(&mut self) -> Option<&mut dyn BedrockMenu> {
+        None
+    }
+
     // --- Synchronous Methods ---
 
     /// Gets the window type for this screen handler.

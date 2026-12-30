@@ -9436,9 +9436,24 @@ impl Player {
             self.close_handled_screen();
         }
 
-        let screen_handler_temp = screen_handler
+        let mut screen_handler_temp = screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.client.bedrock().is_some() && screen_handler_temp.bedrock_menu().is_some() {
+            drop(screen_handler_temp);
+            *self
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler.clone();
+            self.open_container_pos.store(None);
+            let mut handler = screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(menu) = handler.bedrock_menu() {
+                menu.open();
+            }
+            return;
+        }
         let sync_id = screen_handler_temp.sync_id();
         let Some(window_type) = screen_handler_temp.window_type() else {
             return;
