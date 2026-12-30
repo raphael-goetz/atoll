@@ -344,7 +344,12 @@ async fn openapi(
     tokio::task::spawn_blocking(move || {
         let catalog = api.registry.catalog(&ctx)?;
         let items = catalog.descriptors();
-        Ok::<_, ApiError>(Json(document(items.iter().map(|item| item.as_ref()))))
+        let mut doc = document(items.iter().map(|item| item.as_ref()));
+        let events = api.registry.public_events(&ctx)?;
+        if !events.is_empty() {
+            doc["x-atoll-events"] = serde_json::to_value(events).map_err(|_| internal())?;
+        }
+        Ok::<_, ApiError>(Json(doc))
     })
     .await
     .map_err(|_| Failure::new(trace, internal()))?
