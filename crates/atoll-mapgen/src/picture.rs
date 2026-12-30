@@ -1,6 +1,7 @@
 //! An offline camera. Keep the client and decoded meshes out of the store,
 //! including when the source is a locally saved revision.
 mod raster;
+pub(crate) use raster::Cards;
 
 use crate::{Error, RenderConfig, Result, TileId, mesh, render, resources::Resources};
 use atoll_store::{BlobId, Storage, Store};

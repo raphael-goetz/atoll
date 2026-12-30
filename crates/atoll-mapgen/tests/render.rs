@@ -505,7 +505,21 @@ fn local_client_pixels_stay_private_and_project_overrides_win() -> Result {
         vanilla: VanillaSource::Local { path },
         ..Default::default()
     };
-    let private = detail(&store, &render(&store, client_only, &config)?, 0)?;
+    let report = render(&store, client_only, &config)?;
+    for image in [report.thumbnail, report.isometric.ok_or("missing angle")?] {
+        let png = store.blobs().get(image)?;
+        let rgba = image::load_from_memory(&png)?.into_rgba8();
+        assert_eq!(rgba.dimensions(), (512, 512));
+        assert!(rgba.pixels().any(|p| p[3] == 0));
+        assert!(
+            rgba.pixels()
+                .any(|p| p[2] > p[0] && p[0] > p[1] && p[3] == 255)
+        );
+    }
+    let cached = render(&store, client_only, &config)?;
+    assert_eq!(cached.thumbnail, report.thumbnail);
+    assert_eq!(cached.isometric, report.isometric);
+    let private = detail(&store, &report, 0)?;
     let sprite = &private.materials[usize::from(private.passes[0][0].material)];
     assert_eq!(
         sprite.vanilla_path.as_deref(),

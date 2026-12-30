@@ -1,6 +1,10 @@
 //! Draw one detail tile at a time. Clip before projection and interpolate
 //! reciprocal depth, UV and light in screen space. Keep the nearest sheet
 //! of glass or water separately so later tiles can still appear behind it.
+mod cards;
+
+pub(crate) use cards::Cards;
+
 use super::{Instant, Picture, PictureCamera, check_time};
 use crate::{
     Error, Result, TileId,
@@ -87,6 +91,7 @@ pub(super) struct Frame {
     eye: [f64; 3],
     axes: [Vector; 3],
     focal: f32,
+    projection: Projection,
     width: usize,
     height: usize,
     scale: usize,
@@ -94,6 +99,12 @@ pub(super) struct Frame {
     pixels: Vec<Pixel>,
     start: Instant,
     work_left: u64,
+}
+
+#[derive(Clone, Copy)]
+enum Projection {
+    Perspective,
+    Orthographic { depth_bias: f32 },
 }
 
 struct Sprite<'a> {
@@ -205,6 +216,7 @@ impl Frame {
             night: view.night,
             start,
             focal: height as f32 * 0.5 / slope,
+            projection: Projection::Perspective,
             pixels: vec![Pixel::default(); width * height],
             work_left: 2_000_000_000,
         })
@@ -217,12 +229,10 @@ impl Frame {
     }
 
     pub(super) fn draw(&mut self, detail: &Detail, resources: &mut Resources) -> Result<()> {
-        let [x, z] = detail.grid.map(|v| f64::from(v) * 32.);
-        let offset = [
-            (x - self.eye[0]) as f32,
-            -self.eye[1] as f32,
-            (z - self.eye[2]) as f32,
-        ];
+        Self::draw_views(std::slice::from_mut(self), detail, resources)
+    }
+
+    fn draw_views(views: &mut [Self], detail: &Detail, resources: &mut Resources) -> Result<()> {
         let textures: Vec<_> = detail
             .materials
             .iter()
@@ -254,6 +264,19 @@ impl Frame {
                 },
             })
             .collect();
+        for view in views {
+            view.draw_faces(detail, &sprites)?;
+        }
+        Ok(())
+    }
+
+    fn draw_faces(&mut self, detail: &Detail, sprites: &[Sprite<'_>]) -> Result<()> {
+        let [x, z] = detail.grid.map(|v| f64::from(v) * 32.);
+        let offset = [
+            (x - self.eye[0]) as f32,
+            -self.eye[1] as f32,
+            (z - self.eye[2]) as f32,
+        ];
         for (pass, faces) in detail.passes.iter().enumerate() {
             for (index, face) in faces.iter().enumerate() {
                 if index.is_multiple_of(1024) {
@@ -269,7 +292,12 @@ impl Frame {
                         attr: [v.uv[0], v.uv[1], r, g, b],
                     }
                 });
-                self.polygon(points, sprite, pass)?;
+                match self.projection {
+                    Projection::Perspective => self.polygon(points, sprite, pass)?,
+                    Projection::Orthographic { depth_bias } => {
+                        self.orthographic(points, sprite, pass, depth_bias)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -305,12 +333,17 @@ impl Frame {
             point.attr = point.attr.map(|v| v * depth);
         }
         for i in 2..count {
-            self.triangle([polygon[0], polygon[i - 1], polygon[i]], sprite, pass)?;
+            self.triangle::<true>([polygon[0], polygon[i - 1], polygon[i]], sprite, pass)?;
         }
         Ok(())
     }
 
-    fn triangle(&mut self, [a, b, c]: [Point; 3], sprite: &Sprite<'_>, pass: usize) -> Result<()> {
+    fn triangle<const PERSPECTIVE: bool>(
+        &mut self,
+        [a, b, c]: [Point; 3],
+        sprite: &Sprite<'_>,
+        pass: usize,
+    ) -> Result<()> {
         let [ax, ay, az] = a.xyz;
         let [bx, by, bz] = b.xyz;
         let [cx, cy, cz] = c.xyz;
@@ -352,7 +385,7 @@ impl Frame {
                 if depth < pixel.depth * 0.999999 || (pass == 2 && depth <= pixel.sheet) {
                     continue;
                 }
-                let z = depth.recip();
+                let z = if PERSPECTIVE { depth.recip() } else { 1. };
                 let attr = |i: usize| (wa * a.attr[i] + wb * b.attr[i] + wc * c.attr[i]) * z;
                 let [r, g, b, alpha] = sprite.sample(attr(0), attr(1));
                 if alpha == 0 || (pass == 1 && alpha < 128) {
@@ -407,17 +440,24 @@ impl Frame {
             }
         }
         drop(self.pixels);
-        let mut bytes = Vec::new();
-        let mut encoder = png::Encoder::new(&mut bytes, width as u32, height as u32);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().map_err(|_| Error::Format)?;
-        writer
-            .write_image_data(&pixels)
-            .map_err(|_| Error::Format)?;
-        writer.finish().map_err(|_| Error::Format)?;
-        Ok(bytes)
+        encode_png(width, height, png::ColorType::Rgb, &pixels)
     }
+}
+
+fn encode_png(
+    width: usize,
+    height: usize,
+    color: png::ColorType,
+    pixels: &[u8],
+) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width as u32, height as u32);
+    encoder.set_color(color);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|_| Error::Format)?;
+    writer.write_image_data(pixels).map_err(|_| Error::Format)?;
+    writer.finish().map_err(|_| Error::Format)?;
+    Ok(bytes)
 }
 
 #[cfg(test)]

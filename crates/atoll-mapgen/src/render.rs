@@ -1,5 +1,7 @@
 //! A work plan contains spatial addresses and frozen inputs. Each replayable
 //! batch stages only small cache records. Large products live in the blob pool.
+mod photographs;
+use photographs::{Extent, Photographs};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Mutex,
@@ -47,6 +49,8 @@ pub(super) struct Built {
     pub core: BlobId,
     pub samples: BlobId,
     pub messages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extent: Option<Extent>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,6 +205,8 @@ struct Cursor {
     done: usize,
     pages: Vec<BlobId>,
     thumbnail_parts: Vec<BlobId>,
+    #[serde(default)]
+    pictures: Photographs,
 }
 
 // Immutable pages make progress replayable without retaining a permanent
@@ -373,6 +379,7 @@ impl Batch<'_> {
             core: key,
             samples,
             messages: product.messages.into_iter().collect(),
+            extent: self.plan.client.and_then(|_| Extent::of(&product.detail)),
         };
         Ok((lookup, built))
     }
@@ -405,6 +412,21 @@ impl Batch<'_> {
         Ok((lookup, surface::build(self.store.blobs(), tile, &inputs)?))
     }
 
+    fn resources<'a>(
+        &self,
+        pool: &'a mut Option<(BlobId, Resources)>,
+        binding: BlobId,
+    ) -> Result<&'a mut Resources> {
+        if pool.as_ref().map(|(id, _)| *id) != Some(binding) {
+            *pool = None;
+            *pool = Some((
+                binding,
+                read_pack(self.store, self.manifest, self.plan.client)?,
+            ));
+        }
+        Ok(&mut pool.as_mut().ok_or(Error::Format)?.1)
+    }
+
     fn run(&self, cursor: &mut Cursor, pool: &mut Option<(BlobId, Resources)>) -> Result<()> {
         let start = Instant::now();
         let level = self.plan.tasks[cursor.done].level;
@@ -415,13 +437,7 @@ impl Batch<'_> {
         ))?;
         let mut placements: BTreeMap<TileId, BTreeMap<String, Placement>> = BTreeMap::new();
         if level == 0 {
-            if pool.as_ref().map(|(id, _)| *id) != Some(binding) {
-                *pool = None;
-                *pool = Some((
-                    binding,
-                    read_pack(self.store, self.manifest, self.plan.client)?,
-                ));
-            }
+            self.resources(pool, binding)?;
             for (id, p) in MapStore::new(self.store.clone())
                 .metadata(self.plan.revision)?
                 .placements
@@ -472,7 +488,16 @@ impl Batch<'_> {
             }
             Ok(())
         })?;
+        if level == 0
+            && self.plan.client.is_some()
+            && let Some(dim) = self.plan.picture_dimension()
+        {
+            for (_, tile) in &completed {
+                cursor.pictures.include(tile, dim);
+            }
+        }
         if level > 0
+            && self.plan.client.is_none()
             && let Some(part) =
                 surface::project_batch(self.store.blobs(), &self.plan.tasks, &completed)?
         {
@@ -519,8 +544,10 @@ impl Batch<'_> {
                 message: "Diagnostic limit reached".into(),
             });
         }
-        let [thumbnail, isometric] =
-            surface::thumbnails(self.store.blobs(), &cursor.thumbnail_parts)?;
+        let [thumbnail, isometric] = match cursor.pictures.images() {
+            Some(images) => images,
+            None => surface::thumbnails(self.store.blobs(), &cursor.thumbnail_parts)?,
+        };
         let report = RenderReport {
             revision: self.plan.revision,
             renderer: RENDERER_VERSION,
@@ -565,6 +592,7 @@ pub fn render_step(
             done: 0,
             pages: Vec::new(),
             thumbnail_parts: Vec::new(),
+            pictures: Photographs::default(),
         };
         return Ok((blobs.put(&serde_json::to_vec(&cursor)?)?, 1));
     };
@@ -581,6 +609,9 @@ pub fn render_step(
         manifest: &manifest,
     };
     if cursor.done == plan.tasks.len() {
+        if batch.photograph(&mut cursor, &mut pool)? {
+            return Ok((blobs.put(&serde_json::to_vec(&cursor)?)?, 99));
+        }
         *pool = None;
         return Ok((batch.finish(&cursor)?, 100));
     }
