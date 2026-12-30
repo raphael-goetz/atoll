@@ -77,10 +77,11 @@ height), `average` (four RGBA bytes) and nullable `vanilla_path`. Atlas
 rectangles exclude a one-pixel replicated gutter. For normalized UVs, use
 `(rect.xy + uv * rect.zw) / atlas_size`. Apply sprite-local wrapping for
 out-of-range model coordinates. A vanilla reference has a zero rectangle.
-Resolve its resource path inside a locally supplied client archive or use
-the swatch. Never treat the path as a URL or extract it onto the filesystem.
-The server keeps vanilla pixels out of the transmitted atlas. Only project,
-generated and original palette sprites are embedded.
+Never treat the path as a URL or extract it onto the filesystem. Each detail
+tile embeds only project, generated and palette sprites. With the installation
+switch on, Studio resolves the other IDs through a private atlas for the
+report. This lets staff see texture detail without a local client in the
+browser or a copy of the same pixels in every tile.
 
 To match a local vanilla sprite, let `H` denote BLAKE3 with its 32-byte
 binary output. Concatenate `H(PNG bytes)`, a single byte of value 1, the
@@ -95,6 +96,23 @@ The placement object is keyed by permanent placement ID. Values retain the
 rows. Vertex positions already include the transform, rig hierarchy and
 display compensation. Draw a placement once from its anchor tile. Geometry
 may extend outside that tile.
+
+## Private sprite atlas, ATMA
+
+The optional `atlas` field of `tiles.status` is the BLAKE3 digest of this
+payload. Fetch it once per report through the [authorized map
+route](map-preview-jobs.md#render-and-read-a-revision). The server collects
+the client sprites referenced by faces across the map's dimensions. A
+project override stays in the tile. The atlas contains no archive paths.
+
+The header is `ATMA`, little-endian u16 version 1 and a little-endian u16
+sprite count. Each entry has a 64-byte lowercase ASCII material ID, u16
+width and height in little-endian order and straight-alpha RGBA8 rows
+from the top. Entries are sorted by ID. Limits are 4,096 unique sprites,
+128 pixels per axis per sprite and 1,048,576 pixels in total. The browser
+checks the digest and framing before upload, selects individual texels up
+close and filters isolated mip levels at a distance. Picking uses the
+original alpha. The palette path needs no shared atlas.
 
 ## Surface payload, ATMS
 
@@ -132,8 +150,9 @@ using the coarser edge for the transition.
 
 ## Rendering and reuse
 
-1. Load only blockstates, models, items and textures from the optional
-   operator client and the pinned compiled pack. The [pack compiler](../../crates/atoll-pack/src/compiler/mod.rs)
+1. Load blockstates, models, items and textures from the optional
+   operator client and the pinned compiled pack. Read biome definitions
+   from the client for climate colors. The [pack compiler](../../crates/atoll-pack/src/compiler/mod.rs)
    already merges ordered project overlays and generated carriers. The
    winning file replaces earlier layers at that path. The registry supplies
    exact rig graphs, allocation mappings and placement identity checks.
@@ -144,29 +163,39 @@ using the coarser edge for the transition.
    original cube colors and basic cube parents. Missing or oversized models
    produce a visible magenta marker and a tile-scoped diagnostic.
 3. Read the shared Anvil projection in three horizontal layers with a
-   one-block cardinal apron. Cull faces against complete opaque cubes and
+   one-block apron, including diagonal neighbors for textured corners.
+   Cull faces against complete opaque cubes and
    compatible translucent neighbors. Flat face lighting takes the brighter
    value in each channel from the emitting block and the exposed neighboring
    cell. As in the game, sky light is 15 above the highest section of a
    chunk that stores any, and 0 in a lower section without its own array.
    A chunk that stores none at all counts its blocks as 15 and lends its
-   neighbors nothing. Missing block light is 0. Named biome groups tint
-   foliage and water. Fluids have a fixed 8/9-block surface, including a
+   neighbors nothing in palette mode. With the client enabled, fill omitted
+   block properties and recover missing overworld light with the platform
+   light baker over at most 4 × 4 chunks. Preserve saved channels. Average
+   light at exposed corners and darken corners near solid faces. Use biome
+   overrides and climate maps for water, foliage and grass, with named groups
+   as a fallback. Fluids have a fixed 8/9-block surface, including a
    separate water layer on waterlogged models. Entity-specific banner
-   patterns, player skins, flowing-fluid simulation and animation playback
+   patterns, sign text, player skins, flowing-fluid simulation and animation playback
    are outside this preview. Build saves Java NBT in the same frames as
    generated platforms.
    Older PCHK revisions need a new save in Build before they can be rendered.
 4. Composite surface colors top down. Reuse 32 × 32 column summaries for
-   level 1, then reduce four children per parent. The 256 × 256 thumbnails
-   use the overworld when present, otherwise the first available dimension.
+   level 1, then reduce four children per parent. Both cameras use the
+   overworld when present, otherwise the first available dimension.
+   Palette previews are 256 × 256.
    The overhead view fits the saved extent north-up and retains transparent
    holes. The isometric view projects the same height field back to front,
    shading exposed sides and fitting the relief within a 96-pixel range.
    It shows surface relief only. Caves and overhangs require the detail viewer.
    The worker stages per-batch integer color, light and height sums at the
    selected level so the final step can merge them without loading the entire
-   pyramid. See [map review](map-review.md) for keys and camera presets.
+   pyramid. With real blocks enabled, both 512 × 512 views fit the bounds
+   of the actual geometry. Replay the detail tiles through the CPU rasterizer
+   in batches. A checkpoint of at most 8 MiB preserves both cameras' depth,
+   color and nearest transparent layer. See [map review](map-review.md)
+   for keys and camera presets.
 5. The [render worker](../../crates/atoll-mapgen/src/render.rs) compares
    terrain stamps with the first parent to report changed and removed
    chunks. Imported revisions report all saved terrain. Timestamps, markers
@@ -197,6 +226,14 @@ the tile quad or atlas limit emits a marker and continues
 with other tiles. Oversized work plans and resource pools fail the job.
 
 ## Local inspection
+
+The [offline camera](../../crates/atoll-mapgen/src/picture.rs) draws
+[private perspective pictures](../guide/maps.md#draw-a-private-png) from
+the same meshes. It clips faces at the near plane and interpolates texture
+coordinates and lighting with perspective correction. It takes four samples
+per pixel up to 1.5 million output pixels and one above that. Night reduces
+sky light independently of block light. Game-drawn details such as chests,
+heads and bells use simplified geometry with the selected client sprites.
 
 For an offline timing and size comparison, run
 `cargo test -p atoll-mapgen --test render sparse_and_dense_step_costs_and_checkpoint_replay -- --nocapture`.
