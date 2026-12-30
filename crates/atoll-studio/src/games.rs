@@ -440,7 +440,7 @@ fn GameCard(
     } else if failed {
         Some((Mood::Bad, "Can’t read the game files".into()))
     } else if let Some(game) = game
-        && people.read().is_some()
+        && matches!(&*people.read(), Some(Ok(_)))
     {
         let counts = people
             .read()

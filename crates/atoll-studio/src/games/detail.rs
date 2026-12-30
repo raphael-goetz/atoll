@@ -119,7 +119,7 @@ pub(super) fn Detail(game_key: String, tab: String) -> Element {
                     let version = verified().filter(|_| !templates.pending() && templates_delay().is_none());
                     rsx! {
                         GamePage { game:game.clone(),template:game.template(choices).cloned(),
-                            tab, counts, refresh, version, counted:people.read().is_some() }
+                            tab, counts, refresh, version, counted:matches!(&*people.read(),Some(Ok(_))) }
                     }
                 },
                 _ => rsx! { PageHead { title:"Game",back:back(session.network) } Waiting { what:"the game" } },
@@ -172,7 +172,7 @@ fn GamePage(
         .map_or_else(|| "overview".into(), |t| t.label.to_lowercase());
     let current = game_route(session.network, &game.key, &tab).to_string();
     let mut pressed = use_signal(|| Main::Nothing);
-    let known = counted && history.read().is_some();
+    let known = counted && matches!(&*history.read(), Some(Ok(_)));
     rsx! {
         if let Some(version) = version {
             for generation in [version] {
