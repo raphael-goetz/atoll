@@ -59,6 +59,25 @@ pub(crate) fn versions(tx: &impl ReadTransaction, network: NetworkId) -> Result<
         .unwrap_or_default())
 }
 
+/// Exact part bindings in the published development release. Pending
+/// installations and discarded imports have no effect on these files.
+pub fn published_files(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> Result<BTreeMap<String, atoll_store::BlobId>> {
+    let Some(id) = crate::release::environment(tx, network, "dev")?.active else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(crate::release::release(tx, network, id)?
+        .artifacts
+        .into_iter()
+        .filter_map(|(name, pin)| {
+            let path = crate::release::library_file(&name)?;
+            path.starts_with("part/").then(|| (path.to_owned(), pin))
+        })
+        .collect())
+}
+
 /// Families actually installed by each provider, including retired ones.
 /// A folder updated while switched off can declare types it never owned.
 pub fn type_owners(

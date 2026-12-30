@@ -2096,6 +2096,39 @@ async fn restoring_the_only_changed_text_does_not_restore_the_old_part_pack()
 }
 
 #[tokio::test]
+async fn uninstall_reproposes_a_discarded_pack_removal() -> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let cms = with_part_check(
+        atoll_kraken::Kraken::new(n.store.clone(), n.network),
+        n.store.clone(),
+    );
+    let publish = |draft: atoll_kraken::Draft| {
+        let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+        cms.publish(draft.id, candidate.digest, draft.author)
+    };
+    n.change("part.install", n.upload(&labels())).await?;
+    let live = publish(editing_import(&n.store, n.network)?)?;
+    assert!(!live.artifacts.is_empty());
+    n.change("part.disable", json!({"id":"test.labels"}))
+        .await?;
+    let pending = editing_import(&n.store, n.network)?;
+    n.change(
+        "kraken.draft.discard",
+        json!({"draft_id":pending.id,"expected":pending.edit_version}),
+    )
+    .await?;
+    let removed = n
+        .change("part.remove", json!({"id":"test.labels","data":"keep"}))
+        .await?;
+    let retry = editing_import(&n.store, n.network)?;
+    assert_eq!(removed["draft_id"], json!(retry.id));
+    assert_ne!(retry.id, pending.id);
+    assert_eq!(cms.active_release("dev")?, Some(live));
+    assert!(publish(retry)?.artifacts.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn pack_only_reviews_name_every_change_and_refuse_an_empty_release()
 -> Result<(), Box<dyn std::error::Error>> {
     use atoll_kraken::Kraken;

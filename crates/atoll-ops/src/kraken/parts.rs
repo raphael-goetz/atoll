@@ -73,7 +73,13 @@ impl PartContent {
     ) -> Result<bool, ApiError> {
         // A sibling's new pack must never close this part's text review.
         let prefix = format!("part/{origin}/");
-        let current = PartAssets::active(tx, self.network)?;
+        // A discarded draft did not change the release. In particular,
+        // uninstall after a discarded disable must offer removal again.
+        let current = if self.texts[origin].open_import(tx)?.is_some() {
+            PartAssets::active(tx, self.network)?
+        } else {
+            atoll_kraken::parts::published_files(tx, self.network)?
+        };
         Ok(current
             .iter()
             .filter(|(name, _)| name.starts_with(&prefix))

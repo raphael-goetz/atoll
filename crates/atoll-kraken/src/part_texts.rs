@@ -440,15 +440,11 @@ impl PartTexts {
             .collect();
         if let Some(files) = files {
             let prefix = format!("part/{}/", self.origin);
-            let active = crate::release::environment(tx, n, "dev")?
-                .active
-                .map(|id| crate::release::release(tx, n, id))
-                .transpose()?;
+            let active = crate::parts::published_files(tx, n)?;
             let old = active
                 .iter()
-                .flat_map(|m| &m.artifacts)
-                .filter_map(|(name, digest)| Some((crate::release::library_file(name)?, digest)))
-                .filter(|(path, _)| path.starts_with(&prefix));
+                .filter(|(path, _)| path.starts_with(&prefix))
+                .map(|(name, digest)| (name.as_str(), digest));
             let new = files
                 .iter()
                 .filter(|(path, _)| path.starts_with(&prefix))
