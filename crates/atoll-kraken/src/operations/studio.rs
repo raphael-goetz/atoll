@@ -446,27 +446,14 @@ impl Change for RegisterSchema {
         }
         // These types have their own validators, renderer bindings or
         // compiler contracts. A custom document cannot install one of them.
-        if builtin::validation::supported(&schema.id, schema.version)
-            || matches!(
-                schema.id.as_str(),
-                builtin::MESSAGE
-                    | builtin::SIDEBAR
-                    | builtin::TAB_LIST
-                    | builtin::MOTD
-                    | builtin::SERVER_LIST
-                    | builtin::FURNITURE
-                    | builtin::ITEM
-                    | builtin::BLOCK
-                    | builtin::FONT
-                    | builtin::HUD
-                    | builtin::MOB
-                    | builtin::RIG
-                    | builtin::SOUND
-                    | builtin::SOUND_EMITTER
-                    | builtin::SCENE
-            )
-        {
+        if builtin::validation::native_version(&schema.id).is_some() {
             let mut error = invalid("choose a custom schema ID outside the built-in families");
+            error.details = json!({"path":"/id", "schema":schema.id});
+            return Err(error);
+        }
+
+        if crate::parts::versions(tx, n)?.contains_key(&schema.id) {
+            let mut error = invalid("Update this type through the part that provides it");
             error.details = json!({"path":"/id", "schema":schema.id});
             return Err(error);
         }

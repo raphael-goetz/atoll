@@ -13,8 +13,17 @@ use crate::{
     Kraken, Result, RevisionMetadata, Schema, history, release::conflict, schema::invalid,
 };
 
-type Versions = BTreeMap<String, u32>;
+// A retired family remains reserved so reinstalling a part cannot take
+// over a family someone else authored in the meantime.
+type Versions = BTreeMap<String, Option<u32>>;
 const VERSIONS: Table<NetworkId, Versions> = Table::new("kraken.part_types", 1);
+
+pub(crate) fn versions(tx: &impl ReadTransaction, network: NetworkId) -> Result<Versions> {
+    Ok(tx
+        .get(VERSIONS, &network)?
+        .map(|row| row.value)
+        .unwrap_or_default())
+}
 
 /// Checked content definitions only. Records, facts and public events never
 /// enter the content catalogue.
@@ -43,7 +52,7 @@ impl PartTypes {
                 if item.id.starts_with("atoll.")
                     || types
                         .versions
-                        .insert(item.id.clone(), definition.version)
+                        .insert(item.id.clone(), Some(definition.version))
                         .is_some()
                 {
                     return Err(conflict("Select one provider for each content type"));
@@ -69,13 +78,29 @@ impl PartTypes {
         who: history::Attribution,
     ) -> Result<()> {
         let network = cms.network;
-        let before = tx
-            .get(VERSIONS, &network)?
-            .map(|row| row.value)
-            .unwrap_or_default();
+        let before = versions(tx, network)?;
+        let mut after = self.versions.clone();
+        for id in before.keys() {
+            after.entry(id.clone()).or_default();
+        }
+        if let Some(catalog) = tx.get(crate::operations::CATALOG, &network)? {
+            for (id, _) in catalog.value {
+                if let Some(Some(version)) = after.get(&id)
+                    && !before.contains_key(&id)
+                    && tx
+                        .get(crate::storage::SCHEMAS, &(network, id.clone(), *version))?
+                        .is_none()
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::Conflict,
+                        format!("The network already has its own type {id}"),
+                    ));
+                }
+            }
+        }
         crate::install(tx, network, &self.schemas, true)?;
-        if before != self.versions {
-            tx.put(VERSIONS, &network, &self.versions, None)?;
+        if before != after {
+            tx.put(VERSIONS, &network, &after, None)?;
             history::record(
                 tx,
                 network,
@@ -83,7 +108,7 @@ impl PartTypes {
                 "kraken.schema.register",
                 &network,
                 &before,
-                &self.versions,
+                &after,
             )?;
         }
         Ok(())
@@ -103,6 +128,17 @@ pub(crate) fn check_versions(
     for row in content.values() {
         let Some(&version) = active.value.get(&row.schema) else {
             continue;
+        };
+        let Some(version) = version else {
+            let mut error = ApiError::new(
+                ErrorCode::InvalidInput,
+                format!(
+                    "Restore the part that provides {} or remove {} from the release",
+                    row.schema, row.key
+                ),
+            );
+            error.details = json!({"id": row.id, "schema":row.schema, "path":"/schema"});
+            return Err(error);
         };
         if version == row.schema_version {
             continue;
@@ -201,7 +237,32 @@ mod tests {
         let next = cms.update(place.id, 1, 3, json!({"label3":"A"}))?;
         let migrated = submit(next.reference())?;
         cms.publish(migrated.draft, migrated.digest, author)?;
+        let visible = || -> Result<_> {
+            use crate::operations::{ListSchemas, Query};
+            let list: ListSchemas = serde_json::from_value(json!({})).unwrap();
+            Ok(store.read(|tx| Ok(json!(list.query(tx, &cms, None)?.items)))?)
+        };
+        assert_eq!(
+            visible()?,
+            json!([{"schema":"trail.place","version":3},{"schema":"trail.quest","version":1}])
+        );
+        store.write(|tx| {
+            Ok(PartTypes::default().install(tx, &cms, history::Attribution::account(author))?)
+        })?;
+        assert_eq!(visible()?, json!([]));
+        assert!(
+            cms.register_schema(Schema::new("trail.place", 4, json!({})))
+                .is_err()
+        );
+        assert!(
+            submit(next.reference())
+                .unwrap_err()
+                .message
+                .contains("Restore the part")
+        );
         assert_eq!(cms.get(place.id, Some(1))?, Some(place));
+        install(&docs)?;
+        submit(next.reference())?;
         Ok(())
     }
 }

@@ -692,6 +692,17 @@ fn install(
     allow_identical: bool,
 ) -> atoll_store::Result<()> {
     retention::initialize(tx, network)?;
+    if !allow_identical {
+        let managed = parts::versions(tx, network)?;
+        if schemas
+            .iter()
+            .any(|schema| managed.contains_key(&schema.id))
+        {
+            return Err(
+                schema::invalid("Update this type through the part that provides it").into(),
+            );
+        }
+    }
     let mut catalog = tx
         .get(operations::CATALOG, &network)?
         .map(|r| r.value)

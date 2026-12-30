@@ -101,15 +101,17 @@ impl Query for ListSchemas {
         authoring(grant)?;
         let catalog = tx.get(CATALOG, &cms.network)?;
         let version = catalog.as_ref().map(|r| r.version);
+        let managed = crate::parts::versions(tx, cms.network)?;
         let rows = catalog
             .into_iter()
             .flat_map(|r| r.value)
+            .filter(|(id, version)| managed.get(id).is_none_or(|v| *v == Some(*version)))
             .map(|(schema, version)| GetSchema { schema, version });
         page(
             rows,
             self.limit,
             self.cursor.as_ref(),
-            (cms.network, version),
+            (cms.network, version, &managed),
         )
     }
 }
