@@ -786,3 +786,36 @@ async fn both_players_can_wear_a_cap_and_java_can_pick_up_the_bedrock_drop() -> 
     })
     .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_a_destination_release_cancels_its_pending_download() -> Result {
+    mixed(true, true, async |mut visit| {
+        visit.pair.together(visit.lobby).await?;
+        ready(&visit.lobby.engine, &visit.pair).await?;
+        while visit.reports.try_recv().is_ok() {}
+        let mut slow = Box::pin(bedrock::Bot::connect(
+            visit.address,
+            bedrock::BotOptions {
+                packs: bedrock::PackPolicy::PauseDownload,
+                ..bedrock::BotOptions::named("Waiting")
+            },
+        ));
+        let pending = tokio::select! {
+            _ = &mut slow => return Err("download ended before the release changed".into()),
+            report = pack_report(&mut visit.reports, Response::Accepted) => report?,
+        };
+        let mut replacement = visit.lobby.backend.clone();
+        replacement.release = Some(ReleaseId::generate().to_string());
+        visit
+            .publish
+            .replace(Snapshot::new(2, vec![replacement])?)?;
+        assert!(
+            matches!(timeout(WAIT, slow).await?, Err(bedrock::Error::Disconnected(ref reason))
+                if reason == "Backend unavailable")
+        );
+        let discarded = pack_report(&mut visit.reports, Response::Discarded).await?;
+        assert_eq!(pending.offer.session, discarded.offer.session);
+        Ok(())
+    })
+    .await
+}

@@ -243,11 +243,31 @@ impl Proxy {
                 emit(Change::Action(action));
             }
         };
-        let outcome = timeout(
-            config.timeout,
-            exchange(client, &resources, &resource, &mut report),
-        )
-        .await;
+        // A held seat belongs to a particular destination and release. A
+        // stalled download must not keep it after that destination changes.
+        let changed = async {
+            let Some(mut updates) = self.directory.pack_updates() else {
+                return std::future::pending().await;
+            };
+            loop {
+                if let Err(error) = target.check().await {
+                    return error;
+                }
+                if target.server.is_none()
+                    && !matches!(self.companion(None).await, Ok(Some(current))
+                        if current.transfer.offer().release == offer.release)
+                {
+                    return ProxyError::Backend;
+                }
+                if updates.changed().await.is_err() {
+                    return ProxyError::Backend;
+                }
+            }
+        };
+        let outcome = tokio::select! {
+            error = changed => Ok(Err(error)),
+            result = timeout(config.timeout, exchange(client, &resources, &resource, &mut report)) => result,
+        };
         let response = match outcome {
             Ok(Ok(response)) => response,
             Ok(Err(ProxyError::PackUnavailable)) => Response::FailedDownload,
@@ -257,6 +277,10 @@ impl Proxy {
             }
             Err(_) => Response::Timeout,
         };
+        if let Err(error) = target.check().await {
+            report(Response::Discarded);
+            return Err(error);
+        }
         report(response);
         if matches!(session.gate(), Gate::Held { .. }) {
             return Err(ProxyError::Refused(
