@@ -749,8 +749,7 @@ impl Editing {
                 id: record.id,
                 draft: record.draft,
             };
-            cms.nav
-                .replace(view.route(Some(cms.network), &cms.environment()));
+            cms.nav.replace(view.route(Some(cms.network), cms.env));
         }
         Ok(())
     }
