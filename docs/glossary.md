@@ -210,6 +210,7 @@ These definitions describe the [planned product](vision.md). The source column l
 
 | Term | Meaning | Source |
 |---|---|---|
+| **Fact** | A named value or comparison the host reads from one record for an authorized caller. A wardrobe can check whether someone finished a quest without seeing their progress. | [Parts] |
 | **Failure domain** | A set of resources that can fail together, such as all the processes on one machine. | [Cloud] |
 | **Fallback** | The next permitted destination when a move fails or a backend becomes unavailable, usually a lobby or limbo. | [Network] |
 | **Feature flag** | A versioned setting that enables or disables behavior for a defined target. | [CMS] |
@@ -398,7 +399,7 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Palette** | A local table of values, such as block states, that a chunk section or schematic refers to by index. | [Maps] |
 | **Paper** | A JVM-based Minecraft Java server used here as an example of a conventional game process. | [Vision] |
 | **Parkour** | A movement challenge in which players navigate a course, used as the reference activity in the lobby. | [Games] |
-| **Part** | A folder a team installs as a unit. It can bring types, state, behavior, events, operations, recipes, Studio pages, texts, pack files and tests. | [Parts] |
+| **Part** | A folder a team installs as a unit. It can bring types, state, facts, behavior, events, operations, recipes, Studio pages, texts, pack files and tests. | [Parts] |
 | **Participant** | A player admitted to compete in a match and counted against its playing capacity. | [Games] |
 | **Participant capacity** | The maximum number of active players permitted to compete, counted separately from spectators and total connections. | [Network] |
 | **Particle** | A short-lived visual effect, such as a spark, sent to selected viewers at a world position. | [Content] |
@@ -570,7 +571,7 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Staging** | Preparing and verifying a release before activation. The name also refers to an environment used for pre-production checks. | [CMS] |
 | **Stale plan** | A proposal whose expected state, dependencies or policy have changed since review. Applying it requires a fresh plan and any required approval. | [AI] |
 | **Standard library** | The reusable game primitives supplied with the SDK, such as team management, timers, kits and objectives. | [Games] |
-| **State** | A value with an owner, scope and lifetime. A change can require an expected version and yield a durable receipt. | [Parts] |
+| **State** | A value with an owner, key, version and lifetime. The key can identify a player and a quest together. Changes require the version read by the recipe. | [Parts] |
 | **State machine** | A set of named states and allowed transitions, used for tasks such as choosing an actor’s animation or advancing a match. | [Content], [Games] |
 | **Statistic** | A recorded measure of play, such as completed matches, that can be aggregated across games or seasons. | [Games] |
 | **Studio** | Atoll’s browser application for creating content, operating the network, reviewing releases and helping players. | [Platform] |

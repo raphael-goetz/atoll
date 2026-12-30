@@ -24,19 +24,22 @@ interfaces. Add a missing capability publicly or do without it.
 
 - Accept a folder or a Git address pinned to a full commit. Lock exact versions
   and file digests for offline use. Resolve ownership, dependencies, references,
-  replacements and rights before activation. A failed check keeps the last
-  working set. Version stored values separately and retain pinned readers.
+  replacements and rights before activation. A substitute must supply every
+  contract in use. A failed check keeps the last working set.
 - Ship types, texts, pack files, tests, recipes and pages alongside Rust
-  WebAssembly components. A game serves one match. A service runs on demand
+  WebAssembly components. A game is a match recipe of one or more callable
+  steps. Declare each function's ports once. A service runs on demand
   for a network event or operation, receives pinned definitions and permitted
   state, and returns proposals. Inactive services keep only an index entry and
   do no tick work. Bound the work of the entire assembly. Keep 20 ticks per
   second and idle management memory below 256 MiB.
-- Keep player, entry and network state outside Kraken. Check expected versions
-  and commit changes, payment, receipt, audit and pending notifications together.
-  A payment belongs to one enrolment and reward slot, even across content
-  restores. The host handles export, erasure and retention. Only reviewed
-  public fields may reach subscribers, with a replay cursor.
+- Keep keyed records outside Kraken. The host supplies only declared reads
+  and authorized facts. Freeze the entire recipe's reads. Check every version
+  and commit changes, receipts, audit and pending notifications together.
+  Apply a delivery once per recipe and record. Pay once per enrolment and
+  slot, even across restores. Only the host moves money, within approved
+  prices and limits. It handles export, erasure and retention. Public events
+  carry only reviewed fields and a replay cursor.
 - Give each operation its own name, schemas, risk and right in the shared
   registry. Check the intersection of caller, installation policy and part
   grants at execution. Dependencies confer no authority. Render descriptions

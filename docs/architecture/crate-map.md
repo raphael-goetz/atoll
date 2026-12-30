@@ -25,7 +25,7 @@ out of the three permissive libraries, including transitive dependencies.
 | `atoll-content` | lib | Content definitions (items, blocks, furniture, mobs, sounds, fonts and HUD, menus, scenes), stable logical IDs, validation, carrier allocation | GPL | no | yes |
 | `atoll-model` | lib | Blockbench `.bbmodel` and Java model JSON import, model IR, animation sampler, scene timelines and baking, shared by server and Studio | GPL | no | yes |
 | `atoll-pack` | lib | Deterministic multi-target resource pack compiler and the embedded pack host | GPL | no | no |
-| [`atoll-part`](../../crates/atoll-part/README.md) | lib | Offline manifest, dependency and file checks, locks, typed page and recipe descriptions and their JSON Schemas. No engine, Kraken, guest execution or network access | GPL | no | descriptions only |
+| [`atoll-part`](../../crates/atoll-part/README.md) | lib | Offline catalogue, manifest, provider, record and file checks, locks, typed page and recipe descriptions and their JSON Schemas. No engine, Kraken, guest execution or network access | GPL | no | descriptions only |
 | `atoll-kraken` | lib | Kraken CMS: schemas, revisions, drafts, reviews, immutable releases, environments, distribution; `client` feature for servers and proxies | GPL | no | no |
 | `atoll-import` | lib | Read-only Octopus sources and reviewed imports into Kraken development drafts | GPL | no | no |
 | `atoll-world` | lib | World formats (Anvil, Pumpkin storage), immutable map snapshots, schematics, map metadata. Its build script reads the block list in `vendor/pumpkin/assets` as data, without a dependency on the engine | GPL | no | no |
@@ -34,7 +34,7 @@ out of the three permissive libraries, including transitive dependencies.
 | `atoll-mapview` | lib | 3D map renderer for Studio (wgpu on WebGPU with WebGL2 fallback) | GPL | no | yes |
 | `atoll-moderation` | lib | Cases, sanctions, appeals, reports, chat filtering and evidence, live support conversations, privacy export and erasure registry | GPL | no | no |
 | `atoll-chat` | lib | Channel policy, message filtering, rate limits, delivery decisions and evidence buffers | GPL | no | no |
-| `atoll-game-sdk` | lib | Guest SDK for games and network services compiled to WASM components, WIT bindings, macros and standard game primitives | permissive | no | yes (wasip2) |
+| `atoll-game-sdk` | lib | Guest SDK for games, match steps and network services compiled to WASM components, WIT bindings, macros and standard game primitives | permissive | no | yes (wasip2) |
 | `atoll-game-host` | lib | Wasmtime component host: matches as the unit of execution, capabilities, budgets, hot reload | GPL | no | no |
 | `atoll-testkit` | lib | Headless bot clients, virtual clock, scenario runner, load tests | GPL | via `atoll-wire` | no |
 | `atoll-mcp` | lib | MCP server (rmcp) generated from `atoll-ops`: tools, resources, prompts | GPL | no | no |

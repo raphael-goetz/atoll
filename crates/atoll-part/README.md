@@ -4,90 +4,131 @@ From the repository root, run
 
 ```sh
 atoll part check examples/parts/beacon-quests
+atoll part catalogue
 ```
 
 The check reads a folder offline and lists what the current host can use.
 It never runs a component, changes a network or grants a right. Use
 `--json` for the two lists or for problems with relative files and one-based
-lines. Use `--lock` to print the calculated lock alone. Review the output
-outside the folder before saving it as `part.lock`. An existing lock must
-match. When intentionally editing a part, move the old lock aside first and
-compare both locks before replacing it.
+lines. To check a part with dependencies, run
+`atoll part check wardrobe --with quests --with rewards`. Supply every
+dependency folder, in any order. Nothing is fetched.
+
+The [catalogue](catalogue.json) lists host names, kinds, versions, rights,
+risks and schemas. The command generates it from the operation registry,
+built-in content types and the public guest contracts. Review and save the
+new output when one of these changes. The checker uses the installed copy.
 
 ## Author a folder
 
 Start with [Beacon Quests](../../examples/parts/beacon-quests/README.md).
-`part.toml` names a part, its exact semantic version and the compatible
-versions of this contract. The initial host interface is 1.0.0. A part can
-provide any subset of the following files.
+`part.toml` gives the part a permanent dotted ID, an exact semantic
+`version` and the compatible `host` range. The initial contract is 1.0.0.
+Use lowercase letters, digits and underscores, starting each segment with
+a letter. Separate segments with dots. Local names such as steps have one
+segment. File names may also contain hyphens.
 
-| `kind` | `file` and extra fields |
+Each `provide` item has its own dotted `id`, a relative `file` and one
+`kind`. Reserve `atoll.*` for the public catalogue. Request exact `rights`
+at the top level. Dependencies supply no authority.
+
+| Kind | File and extra fields |
 | --- | --- |
-| `type` | JSON with positive `version`, `json_schema`, optional `references` and `migrations` from earlier versions. A reference such as `/steps/*/map` crosses each array member. |
-| `state` | The same schema shape, with `scope` of `player`, `entry` or `network` and positive `retention_days` on the declaration. `per_enrolment` narrows a player record to a pinned entry and enrolment. |
-| `event` | A versioned schema for reviewed, public fields only and a subscription `right`. The host supplies the event ID, source and replay cursor. |
-| `service` | A [service component](../atoll-game-sdk/wit/service/service.wit) and the permitted `definitions` and `state` families. The host supplies the authenticated delivery. |
-| `game` | A [match component](../atoll-game-sdk/wit/game.wit), a typed `settings` family and the starting `recipe`. |
-| `operation` | JSON with `version`, `summary`, `service`, `right`, `risk` and self-contained `input` and `output` schemas. The manifest ID is the operation name. |
-| `page` | [Page JSON Schema](schema/page.json). Bind named reads and actions to controls. Arguments are field paths, constants are strings and labels are plain text. The default area is Content. |
+| `type` | JSON with positive `version`, `json_schema`, optional `references`, `players` and `migrations` from earlier versions. A reference such as `/steps/*/map` crosses each array member. |
+| `state` | The same schema shape, with an ordered `key` and positive `retention_days` on the declaration. Mark fields holding player IDs in `players` so the host can export and erase them. |
+| `fact` | JSON with `version`, `state`, a scalar `field`, a read `right` and optional `equals`. The host evaluates the projection privately. |
+| `event` | A versioned schema for reviewed public fields and a subscription `right`. Explicitly list and close each object. Omit private references and player fields. |
+| `service` | A [network component](../atoll-game-sdk/wit/service/service.wit), permitted `definitions` and declared `functions`. |
+| `game` | A [match component](../atoll-game-sdk/wit/game.wit) with typed `settings`, `functions`, separate `start` and `end` functions and named `capabilities`. |
+| `operation` | JSON with `version`, `summary`, the function it `uses`, `right`, `risk`, optional caller fact in `requires` and self-contained `input` and `output` schemas. |
+| `page` | [Page JSON Schema](schema/page.json). Bind named reads and actions to controls. Content and the standard loading, empty, stale and error messages are defaults. |
 | `recipe` | [Recipe JSON Schema](schema/recipe.json). Connect named ports of the same type. A recipe with `on` subscribes to an event. Omit it on an inner recipe. |
 | `texts` | JSON map of message IDs to text for one locale. |
 | `pack` | An asset with a namespaced `target` relative to the pack's assets directory. |
-| `test` | A JSON fixture. The checker reads it. Its assertions belong to the part's tests. |
 
-Each `[[provide]]` has a unique dotted `id`, a relative `file` and one
-`kind`. Request exact rights at the top level. Dependencies supply no
-authority. Use lowercase names starting with a letter, followed by letters,
-digits, underscores or hyphens. Keep the IDs of steps, connections and
-columns stable across edits. Bind an inner recipe by its step ID, for example
+Keep examples and Rust tests beside the descriptions. They are locked like
+other files. Run them with your own test suite. During development,
+`check_draft` checks the descriptions before the binaries exist. A draft
+cannot be used as a checked installation.
+
+## Connect a service and a page
+
+Declare a function once under its component with named `inputs` and
+`outputs`, `reads`, authorized `facts`, `accounts` and permitted `effects`.
+All six default to empty. A step names the function as
+`component_id.local_name`, another recipe, a fact or a catalogue action.
+Give each step and connection a permanent ID. Supply inputs by wire or by
+typed constants. Never make a player, delivery or proposal from a constant.
+A recipe runs in the network by default. A game is a `match` recipe and
+uses the match component's lifecycle and declared imports.
+
+A record key is an ordered list of named `player`, `entry`, `text` or
+`number` fields. An entry names its definition family. An empty list
+selects a single network record. Here is a read of one player's progress
+in the [quest manifest](../../examples/parts/beacon-quests/part.toml).
+
+```toml
+reads = { progress = { state="trail.progress", key={quest="event.entry", player="subject"} } }
+```
+
+Use a typed input, the authenticated `caller`, the affected `subject` or a
+delivery field. The host resolves `event.entry` from the addressed entry
+or the enrolment being processed. A round can be delivered once to each
+matching enrolment. An optional `cutoff` names a bound entry key and a
+field of UTC milliseconds. An event at or after that time is too late.
+
+For an overview, bind only the beginning of a key and supply `limit`.
+The function must back a read operation. The host selects one page and
+supplies `next_cursor`. Use the optional string `cursor` on the next request.
+An account names a player or one exact record. A fact uses a complete
+key. For example, [finished](../../examples/parts/beacon-quests/types/finished.json)
+returns a boolean without disclosing progress. A fact used to authorize an
+operation must bind every player key to the authenticated caller.
+
+The SDK's `service::Guest` receives the local function name, named JSON
+arguments, authenticated event, pinned definitions and permitted records.
+The [advance recipe](../../examples/parts/beacon-quests/recipes/advance.json)
+connects the `eligible` decision to the action. The host must freeze every
+step's reads, check versions and record delivery receipts together with the
+changes. A payment names a supplied enrolment, its pinned reward and slot.
+Only the host can determine the recipient and amount. The WIT contract
+defines the consent, limits and receipts for transfers and reversals.
+
+Page arguments use paths such as `selection.id` and `context.environment`.
+Use a read name or form ID for another binding. Constants are strings.
+An entry form can load a `source` such as `draft.payload`. An
+`operation_form` edits fields from the operation's input schema. Bind the
+values to a separate action. The host always controls confirmation.
+
+## Replace and share
 
 ```toml
 [[require]]
 id = "trail.rules"
 version = "^2"
-optional = false
 git = { url = "https://example.org/trail/rules", commit = "0123456789abcdef0123456789abcdef01234567" }
 
 [[replace]]
 recipe = "trail.advance"
 step = "win"
-with = "trail.tournament-win"
+with = "trail.tournament_win"
 ```
 
-Leave out `git` to use local files. Each dependency pin records the exact
-version, Git source if specified and BLAKE3 of its compact JSON lock, including
-its own pins. Transfer each folder with its lock. Check the dependencies first
-and pass the checked set and the operation registry lookup to `check_with`.
-The resolver accepts an explicit set of versions. It rejects missing
-required parts, cycles, duplicate owners,
-incompatible versions, conflicting pins and ambiguous replacements. Missing
-optional dependencies appear in `skipped`. The CLI checks a single folder
-and does not fetch dependencies. A file digest detects changes against a
-trusted lock. It does not authenticate the publisher.
+Leave out `git` to use local files. A replacement must match the step's
+scope and named inputs and outputs. A different part can declare
+`stands-in = { id = "trail.rules", version = "2.1.0" }` at the top level.
+It keeps its own ID and release. It must supply every used name with a
+compatible contract. Only one provider and one replacement per step are
+allowed in the proposed installation.
 
-## Connect a service and a page
-
-The [advance recipe](../../examples/parts/beacon-quests/recipes/advance.json)
-starts on a confirmed round result. `input.event` is the authenticated
-delivery. The `win` step calls an inner recipe and connects its `eligible`
-output to the same named input on `advance`. A replacement must have the
-same signature. The condition returns only values. The action returns a
-proposal, including a change against a supplied state handle and version.
-The host must recheck the evidence, rights and versions before accepting it.
-
-The SDK's `service::Guest` receives the function name and named arguments
-as JSON alongside the original event, pinned definitions and permitted
-snapshots. An operation uses its dotted name as the function and its input
-as the arguments. A read returns only output. A service has no direct access
-to storage or payments. A payment names a pinned reward and slot. The host
-determines the enrolment, recipient, amount and receipt identity.
-
-A page reads from named operations. A binding such as `selection.id` uses
-the current selection and `context.environment` uses the host context.
-Other bindings begin with a read name, or a form ID for an action. A form's
-optional `source` selects its initial value, for example `draft.payload`.
-The renderer passes edits through the registered operation. Labels are
-plain text and the host keeps control of approval.
+Use `--lock` to print the calculated lock alone. Review it outside the
+folder before saving it as `part.lock`. An existing lock must match. Move
+it aside before an intentional change and compare both locks. Keep text
+line endings stable. Every byte matters. Each dependency pin includes its
+actual provider, version, Git source if specified and BLAKE3 of its compact
+JSON lock, including its own pins. Transfer each folder with its lock.
+Digests detect changes against a trusted lock. They cannot authenticate
+the publisher.
 
 ## Bounds
 
@@ -99,10 +140,14 @@ plain text and the host keeps control of approval.
 | 256 parts, 32 direct dependencies, 64 rights, 128 contributions and 64 replacements per part | Keep dependency resolution, permission review and the startup index bounded. |
 | 8 MiB per component and 256 KiB per JSON description | Match the game compilation guard and ordinary management request size. |
 | 32 KiB per page, 16 reads, 128 controls, eight levels and 32 columns per table | Keep on-demand loading, layout and keyboard traversal manageable. |
-| 128 steps and 512 connections per recipe | Bound planning, graph traversal and review. Execution needs its own host budgets. |
+| Eight key fields, 96 bytes per text key, one page of at most 256 records | Bound index width and the host's read set. |
+| 128 functions per component, 128 inputs and 128 outputs per signature | Keep function lookup and argument review manageable. |
+| 128 steps, 512 connections and 1,024 total ports or constants per recipe | Bound planning, graph traversal and review. Execution needs its own host budgets. |
+| 32 local schema jumps per lookup | Stop cycles and repeated expansion of shared fields. |
+| 256 problems, 1 KiB per field and 64 KiB of diagnostic text | Preserve space for a notice when a folder has too many errors to show at once. |
 
-The checker verifies component structure and the named export. The sandbox
+The checker verifies component structure and named exports. The sandbox
 must still check the full interface, imports and budgets. The registry must
-check the caller, scope, arguments and current authority on each use.
-Publication must resolve actual content IDs and versions against a release.
-See [ADR-0015](../../docs/adr/0015-parts-and-recipes.md).
+check the caller, scope, arguments and authority on each use. Publication
+must resolve actual content IDs, migration code and stored versions against
+a release. See [ADR-0015](../../docs/adr/0015-parts-and-recipes.md).
