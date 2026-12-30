@@ -38,6 +38,12 @@ pub enum LoginError {
     /// The client uses another packet set.
     #[error("Please use Minecraft Bedrock 26.70 or 26.71 to join this server.")]
     Version,
+    /// The client uses an earlier packet set.
+    #[error("Update Minecraft Bedrock to 26.70 or 26.71 to join this server.")]
+    Older,
+    /// The client uses a later packet set.
+    #[error("Your Minecraft Bedrock is newer than this server, which supports 26.70 and 26.71.")]
+    Newer,
     /// The packet sequence, framing or client data is invalid.
     #[error("The server could not read the Bedrock connection.")]
     Malformed,

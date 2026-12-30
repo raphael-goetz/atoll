@@ -21,6 +21,14 @@ const THRESHOLD: u16 = 256;
 const MAX_FRAME: usize = 256 * 10_000;
 const MAX_PACKETS: usize = 512;
 
+fn check_version(version: i32) -> Result<(), LoginError> {
+    match version.cmp(&PROTOCOL) {
+        std::cmp::Ordering::Less => Err(LoginError::Older),
+        std::cmp::Ordering::Greater => Err(LoginError::Newer),
+        std::cmp::Ordering::Equal => Ok(()),
+    }
+}
+
 fn varuint(input: &mut &[u8]) -> Result<u32, LoginError> {
     let before = input.len();
     let value = VarUInt::read(input).map_err(|_| LoginError::Malformed)?;
@@ -57,9 +65,7 @@ pub fn settings(mut batch: &[u8]) -> Result<Vec<u8>, LoginError> {
         _ => return Err(LoginError::Malformed),
     }
     let request = SRequestNetworkSettings::read(&mut packet).map_err(|_| LoginError::Malformed)?;
-    if request.client_network_version != PROTOCOL {
-        return Err(LoginError::Version);
-    }
+    check_version(request.client_network_version)?;
     if !batch.is_empty() || !packet.is_empty() {
         return Err(LoginError::Malformed);
     }
@@ -192,9 +198,7 @@ pub(super) fn login(batch: &[u8]) -> Result<SLogin, LoginError> {
     }
     let mut body = input;
     let protocol = i32::read_be(&mut body).map_err(|_| LoginError::Malformed)?;
-    if protocol != PROTOCOL {
-        return Err(LoginError::Version);
-    }
+    check_version(protocol)?;
     // Check the whole connection-request length before allocating its JWTs.
     if varuint(&mut body)? as usize != body.len() {
         return Err(LoginError::Malformed);
