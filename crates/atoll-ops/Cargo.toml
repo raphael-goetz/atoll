@@ -44,6 +44,7 @@ uuid.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+atoll-game-sdk.workspace = true
 atoll-ai = { workspace = true, features = ["fake"] }
 atoll-kraken.workspace = true
 atoll-auth.workspace = true

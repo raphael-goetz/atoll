@@ -3,6 +3,7 @@
 
 use super::tests::{author, publish, reviewed_world};
 use super::*;
+use atoll_game_sdk::steps::Guest;
 use atoll_kraken::{
     DraftEdit, Schema,
     builtin::{GAME, MAP, MapImport, REWARD},
@@ -14,6 +15,48 @@ use atoll_kraken::{
 use atoll_part::Kind;
 use atoll_types::AccountId;
 use std::{path::Path, sync::Arc};
+
+// Use the SDK's generated lifecycle signature. The guest sees only its
+// string input, without any access to the store or the host's View.
+struct Route;
+
+impl Guest for Route {
+    fn start(name: String, settings: String) -> Result<(), String> {
+        #[derive(serde::Deserialize)]
+        struct Step {
+            id: String,
+            map: String,
+            place: Option<String>,
+        }
+        assert_eq!(name, "start");
+        let wire: Value = serde_json::from_str(&settings).map_err(|e| e.to_string())?;
+        let entries = &wire["entries"];
+        let root = &entries[wire["root"]["id"].as_str().unwrap()];
+        assert_eq!(root["revision"], wire["root"]["revision"]);
+        let steps: Vec<Step> =
+            serde_json::from_value(root["payload"]["steps"].clone()).map_err(|e| e.to_string())?;
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].id, "harbour");
+        for (step, key) in steps
+            .iter()
+            .zip(["test:harbour", "test:first", "test:harbour"])
+        {
+            assert_eq!(entries[&step.map]["key"], key);
+        }
+        let place = &entries[steps[2].place.as_ref().unwrap()];
+        assert_eq!(place["payload"]["map"], steps[2].map);
+        assert_eq!(place["payload"]["marker"], "beacon");
+        Ok(())
+    }
+
+    fn invoke(_: String, arguments: String) -> Result<String, String> {
+        Ok(arguments)
+    }
+
+    fn finish(_: String) -> Result<(), String> {
+        Ok(())
+    }
+}
 
 #[tokio::test]
 async fn reordered_steps_reach_two_servers_a_match_and_only_the_authorized_service()
@@ -130,11 +173,10 @@ async fn reordered_steps_reach_two_servers_a_match_and_only_the_authorized_servi
         let pins = view.game_settings(&game, changed.reference())?;
         assert_eq!(pins.release, live.release);
         assert_eq!(pins.entries.len(), 5);
-        let wire: Value = serde_json::from_str(&pins.settings_json()?)?;
-        assert_eq!(
-            wire["entries"][quest.id.to_string()]["payload"]["steps"][0]["id"],
-            "harbour"
-        );
+        let Kind::Game { start, .. } = &game else {
+            unreachable!()
+        };
+        Route::start(start.clone(), pins.settings_json()?)?;
         for (index, expected) in [&renamed, &first, &renamed].into_iter().enumerate() {
             assert_eq!(
                 pins.target(quest.id, &format!("/steps/{index}/map")),

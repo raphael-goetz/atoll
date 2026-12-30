@@ -35,6 +35,7 @@ atoll-observe = { path = "crates/atoll-observe" }
 atoll-store = { path = "crates/atoll-store" }
 atoll-types = { path = "crates/atoll-types" }
 atoll-ops = { path = "crates/atoll-ops" }
+atoll-game-sdk = { path = "crates/atoll-game-sdk" }
 atoll-ai = { path = "crates/atoll-ai" }
 atoll-control = { path = "crates/atoll-control" }
 atoll-routing = { path = "crates/atoll-routing" }

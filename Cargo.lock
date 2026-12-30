@@ -803,6 +803,7 @@ dependencies = [
  "atoll-chat",
  "atoll-content",
  "atoll-control",
+ "atoll-game-sdk",
  "atoll-import",
  "atoll-kraken",
  "atoll-mapgen",
