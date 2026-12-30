@@ -207,6 +207,16 @@ impl MapStore {
         Ok(objects)
     }
 
+    /// Materialize a local bot trial from the same bounded snapshot a match
+    /// receives. No editor history is needed to play this saved version.
+    pub fn export_arena(&self, revision: BlobId, destination: &Path) -> Result<()> {
+        if destination.try_exists()? || destination.is_symlink() {
+            return Err(WorldError::Conflict);
+        }
+        self.arena_tree(revision)?;
+        self.write_arena(revision, destination).map(drop)
+    }
+
     /// Rebuild the private tree from content-addressed bytes under a trusted
     /// launch directory. Only the exact deployment graph is accepted. Return
     /// the spawn blocks the engine must load before acknowledging the pin, and
@@ -246,10 +256,18 @@ impl MapStore {
         if maps.arena_tree(revision)?.len() != count {
             return Err(invalid("map", "unexpected arena objects"));
         }
-        let metadata = maps.metadata(revision)?;
+        maps.write_arena(revision, destination)
+    }
+
+    fn write_arena(
+        &self,
+        revision: BlobId,
+        destination: &Path,
+    ) -> Result<(Vec<[i32; 3]>, crate::MapMetadata)> {
+        let metadata = self.metadata(revision)?;
         metadata.validate()?;
         let spawns = arena_starts(&metadata)?;
-        maps.write_snapshot(&maps.manifest(revision)?, destination)?;
+        self.write_snapshot(&self.manifest(revision)?, destination)?;
         Ok((spawns, metadata))
     }
 }
@@ -278,6 +296,36 @@ pub(crate) fn arena_starts(metadata: &crate::MapMetadata) -> Result<Vec<[i32; 3]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trial_reads_only_the_bounded_snapshot_and_never_replaces_a_world() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let maps = MapStore::new(Store::open(dir.path())?);
+        let world = maps.stage_platform(&crate::manor::generate(1))?;
+        let mut m = maps.manifest(world.id())?;
+        m.parents
+            .push(BlobId::digest(b"editor history is elsewhere"));
+        let revision = maps.put(&m)?;
+        let destination = dir.path().join("trial");
+        maps.export_arena(revision, &destination)?;
+        assert!(destination.join("level.dat").is_file());
+        assert!(matches!(
+            maps.export_arena(revision, &destination),
+            Err(WorldError::Conflict)
+        ));
+        let index = *m.regions.values().next().unwrap();
+        for i in 0..257 {
+            m.regions.insert(format!("region/r.{i}.0.pump"), index);
+        }
+        let oversized = maps.put(&m)?;
+        let other = dir.path().join("other");
+        assert!(matches!(
+            maps.export_arena(oversized, &other),
+            Err(WorldError::Invalid { reason, .. }) if reason.contains("256 region")
+        ));
+        assert!(!other.exists());
+        Ok(())
+    }
 
     #[test]
     fn a_checked_revision_is_not_read_again_before_its_delivery() -> Result<()> {
