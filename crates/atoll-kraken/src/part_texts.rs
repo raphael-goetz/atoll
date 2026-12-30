@@ -232,7 +232,7 @@ impl PartTexts {
             )
         });
         if let Some(row) = &open {
-            crate::parts::ownership::check_discard(tx, self.network, &row.value)?;
+            crate::parts::ownership::check_import_change(tx, self.network, &row.value)?;
         }
         if open
             .as_ref()

@@ -429,6 +429,7 @@ pub(crate) fn submit(
     proposal: &Candidate,
 ) -> Result<Draft> {
     let mut item = draft(tx, network, original.id)?;
+    crate::parts::ownership::check_import_change(tx, network, &item)?;
     if item.author != original.author
         || item.agent != original.agent
         || item.candidate != original.candidate

@@ -221,6 +221,7 @@ fn stage(
     let n = cms.network;
     let before = draft::draft(tx, n, draft_id)?;
     actor.owns(&before)?;
+    crate::parts::ownership::check_import_change(tx, n, &before)?;
     let mut after = before.clone();
     draft::advance(&mut after, expected)?;
     let mut rows = pending(tx, n, draft_id)?;
