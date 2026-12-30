@@ -669,7 +669,8 @@ impl Proxy {
             ProxyError::Denied => "Access denied".into(),
             ProxyError::Refused(reason) => reason.clone(),
             ProxyError::Restricted(reason) => {
-                reason.disconnect_text(self.web_appeals.as_ref()).await
+                let text = reason.disconnect_text(self.web_appeals.as_ref());
+                text.await.into_owned()
             }
             ProxyError::Unverified => sanctions::UNVERIFIED.into(),
             _ => "Backend unavailable".into(),
