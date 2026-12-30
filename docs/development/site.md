@@ -150,12 +150,16 @@ once more. To take the pages offline, use **Settings → Pages** and set
    the invitation link if you added one.
 5. Read the imprint, if enabled, and both languages of the privacy notice.
    Check that the email address is readable there and in the press kit.
+   **Contact** at the bottom of a page leads to the address in the imprint. A
+   site without an imprint opens the visitor's mail program instead.
 6. The home page loads its controls and, when motion is enabled, the renderer.
    Guide pages load only the reader from `voyage/`. Press `/` to focus search
    and check that the browser requests the guide index only then. Press a page
    in the list beside the text. Only the text changes, and the browser requests
    that one page. Go back and check that you are where you were reading. Go to the
-   home page and the press kit. The header stays where it is. Check that
+   home page and the press kit. The header stays where it is. Press the picture
+   of Studio Home. It opens large on the page and closes with **Close**, with
+   Escape or with a press beside it. Check that
    the host added no other scripts. Turn scripts off and confirm the text,
    pictures and links still work.
 7. Open the browser’s developer tools and check that the site has set no cookie.
@@ -185,8 +189,9 @@ and the canonical address. The header, the search field and the list of all
 pages stay. A pointer, a finger or the keyboard focus on a link gets its page
 early unless the browser saves data. The browser loads the address the normal
 way if the page cannot be read, takes longer than three seconds, or needs
-another program or style sheet than the open one. **Learn Atoll** has another
-layout and always loads normally.
+another program or style sheet than the open one. The build puts a version into
+the addresses of both, so a visitor gets the new look with the next page after
+an update. **Learn Atoll** has another layout and always loads normally.
 
 **Moving between all other pages.** These pages load normally. The shared style
 sheet asks the browser to fade the content for 140 milliseconds and to leave the
