@@ -15,6 +15,10 @@ pub const FILES: Table<(NetworkId, BlobId), BTreeMap<String, BlobId>> =
     Table::new("parts.files", 1);
 /// Durable notice for consumers to refresh their snapshot.
 pub const CHANGED: &str = "parts.changed";
+/// Last consumed outbox position per provider. Starting at the activation
+/// notice excludes historical events, even if the host stops before the
+/// worker observes the installation.
+pub const CURSORS: Table<(NetworkId, String), u64> = Table::new("parts.cursor", 1);
 
 /// Never delete an empty set. Its generation fences old plans and callers.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -60,7 +64,7 @@ pub struct Changed {
 /// Switch the entire set in the same writer as the audit and receipt.
 pub fn save(tx: &mut WriteTx, network: NetworkId, set: &InstalledSet, expected: u64) -> Result<()> {
     let current = tx.get(SETS, &network)?;
-    let previous = current.map_or(0, |row| row.value.generation);
+    let previous = current.as_ref().map_or(0, |row| row.value.generation);
     if previous.checked_add(1).ok_or(Error::Exhausted)? != set.generation {
         return Err(Error::Conflict {
             expected: set.generation.saturating_sub(1),
@@ -68,13 +72,26 @@ pub fn save(tx: &mut WriteTx, network: NetworkId, set: &InstalledSet, expected: 
         });
     }
     tx.put(SETS, &network, set, Some(expected))?;
-    tx.append(
+    let position = tx.append(
         CHANGED,
         Changed {
             network,
             generation: set.generation,
         },
     )?;
+    for (id, part) in &set.parts {
+        let prior = current.as_ref().and_then(|row| row.value.parts.get(id));
+        if part.enabled && prior.is_none_or(|old| !old.enabled) {
+            tx.put(CURSORS, &(network, id.clone()), &position, None)?;
+        }
+    }
+    if let Some(old) = current {
+        for id in old.value.parts.into_keys() {
+            if !set.parts.contains_key(&id) {
+                tx.delete(CURSORS, &(network, id), None)?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -91,6 +108,43 @@ pub fn roots(tx: &impl ReadTransaction, live: &mut HashSet<BlobId>) -> Result<()
 mod tests {
     use super::*;
     use crate::{Storage, Store};
+
+    #[test]
+    fn activation_skips_history_but_an_update_keeps_pending_work() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network = NetworkId::generate();
+        let key = (network, "garden.events".to_owned());
+        let mut set = InstalledSet {
+            generation: 1,
+            ..Default::default()
+        };
+        set.parts.insert(
+            key.1.clone(),
+            InstalledPart {
+                enabled: true,
+                version: "1.0.0".into(),
+                release: BlobId::digest(b"release"),
+                issuer: "reviewer".into(),
+                grants: Default::default(),
+                exports: Default::default(),
+                choices: Default::default(),
+                requires: Default::default(),
+                git: None,
+            },
+        );
+        store.write(|tx| {
+            tx.append("past.event", ())?;
+            save(tx, network, &set, 0)?;
+            assert_eq!(tx.get(CURSORS, &key)?.unwrap().value, 2);
+            tx.append("new.event", ())?;
+            let version = tx.get(SETS, &network)?.unwrap().version;
+            set.generation += 1;
+            save(tx, network, &set, version)?;
+            assert_eq!(tx.get(CURSORS, &key)?.unwrap().value, 2);
+            Ok(())
+        })
+    }
 
     #[test]
     fn failure_after_switch_and_stale_generation_cannot_publish() -> Result<()> {
