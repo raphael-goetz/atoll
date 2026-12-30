@@ -475,7 +475,7 @@ kind="page"
 id="trail.edit"
 file="form.json"
 "#;
-    fs::write(root.path().join("part.toml"), text).unwrap();
+    fs::write(root.path().join("part.toml"), &text).unwrap();
     let write = |name, data: &str| fs::write(root.path().join(name), data).unwrap();
     let quest = fs::read_to_string(example.join("types/quest.json")).unwrap();
     let form = fs::read_to_string(example.join("studio/quest-form.json")).unwrap();
@@ -485,6 +485,16 @@ file="form.json"
     );
     write("quest.json", &quest);
     write("form.json", &form);
+    let denied = check(root.path()).unwrap_err();
+    assert!(
+        denied
+            .iter()
+            .any(|e| e.file == "form.json" && e.message.contains("cms.write"))
+    );
+    write(
+        "part.toml",
+        &text.replace(r#""content.read""#, r#""content.read","cms.write""#),
+    );
     let staged = check(root.path()).unwrap();
     let t = &staged.documents.definitions["trail.quest"];
     assert!(t.field("/steps/*/map").is_some());
