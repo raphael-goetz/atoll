@@ -16,12 +16,12 @@ use crate::{
 };
 
 impl Compiler {
-    /// The compiler of a game server on a managed network: the built-in
-    /// families it reads, with packs delivered by the proxy. The node, the
-    /// server and the server's grant all start from this one profile.
+    /// Managed servers read the complete granted graph. Native readers
+    /// additionally compile the values they use. The proxy delivers packs.
     pub fn server(catalog: &BindingCatalog) -> Result<Self> {
         let mut compiler = Self::default();
         compiler.register_builtins(catalog)?;
+        compiler.accept_projected_types();
         compiler.external_packs();
         Ok(compiler)
     }

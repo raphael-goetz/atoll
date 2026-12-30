@@ -22,6 +22,10 @@ pub(super) struct Content {
     consumer: String,
     environment: String,
     projection: BlobId,
+    /// Additional families required by a standalone server. Managed
+    /// projections also enforce the template declaration before staging.
+    #[serde(default)]
+    types: BTreeSet<String>,
     #[serde(default)]
     required_entry: Option<ContentId>,
     #[serde(default)]
@@ -39,6 +43,7 @@ impl Content {
             consumer: instance.to_string(),
             environment: source.environment.clone(),
             projection: source.projection,
+            types: BTreeSet::new(),
             required_entry,
             schema,
         }
@@ -63,6 +68,9 @@ impl Content {
             cursor: None,
         };
         let mut compiler = Compiler::server(&BindingCatalog::default())?;
+        for family in &self.types {
+            compiler.require_type(family)?;
+        }
         match (self.required_entry, &self.schema) {
             (Some(entry), Some(schema)) => compiler.require_entry(entry, schema)?,
             (None, None) => {}
@@ -153,6 +161,7 @@ mod tests {
             consumer: "hub".into(),
             environment: "dev".into(),
             projection: pin.projection,
+            types: BTreeSet::new(),
             required_entry: Some(pin.entry),
             schema: Some(MESSAGE.into()),
         };
@@ -228,6 +237,7 @@ mod tests {
             consumer: "hub".into(),
             environment: "dev".into(),
             projection,
+            types: BTreeSet::new(),
             required_entry: Some(entry),
             schema: Some(MESSAGE.into()),
         };
@@ -282,6 +292,11 @@ mod tests {
             ..config()
         };
         assert!(restore(Some(half), Some(release)).await.is_err());
+        let absent = Content {
+            types: BTreeSet::from(["test.absent".into()]),
+            ..managed()
+        };
+        assert!(restore(Some(absent), Some(release)).await.is_err());
 
         // With no binary artifacts, the only blob is the cached manifest.
         let mut shards = fs::read_dir(data.join("kraken-cache-v1/blobs"))?;
