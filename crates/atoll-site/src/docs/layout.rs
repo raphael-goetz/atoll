@@ -94,10 +94,10 @@ fn search() -> Element {
 
 pub(super) fn start(parts: &[Part<'_>], repo: &str) -> Element {
     let developer = [
-        ("Rust SDK", "crates/atoll-game-sdk/README.md"),
-        ("Architecture", "docs/architecture/overview.md"),
-        ("Management API", "docs/api/README.md"),
-        ("Contributing", "CONTRIBUTING.md"),
+        ("Code tour", "code-tour"),
+        ("Make your first change", "first-change"),
+        ("Add a game template", "add-a-template"),
+        ("Game SDK rules", "game-rules"),
     ];
     rsx! {
         main { class: "wide doc-start", id: "main", tabindex: "-1",
@@ -138,9 +138,10 @@ pub(super) fn start(parts: &[Part<'_>], repo: &str) -> Element {
             }
             section { class: "dev-links",
                 h2 { {home::sign("map")} "For developers" }
-                for (label, file) in developer {
-                    a { href: "{repo}/blob/main/{file}", "{label}" Icon { glyph: Glyph::ArrowRight } }
+                for (label, slug) in developer {
+                    a { href: "{slug}.html", "{label}" Icon { glyph: Glyph::ArrowRight } }
                 }
+                a { href: repo, "Source code" Icon { glyph: Glyph::ArrowRight } }
             }
         }
     }

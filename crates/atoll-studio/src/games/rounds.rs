@@ -174,52 +174,61 @@ fn best_value(stat: &str, value: i64) -> String {
 fn PlayerName(player: String, rank: usize, minute: Memo<u64>) -> Element {
     let session = use_context::<Session>();
     let permitted = use_memo(move || allowed(session, "player.resolve"));
-    let mut keep = super::refresh::use_last("player names");
-    let name = use_resource(move || {
-        let input = json!({"player":player});
-        async move {
-            minute();
-            if !permitted() {
-                return keep("", Ok(None)).ok().flatten();
+    let key = player.clone();
+    let (name, _) = super::refresh::use_display(
+        "player names",
+        move || session.query("player.resolve", json!({"player":key})),
+        move || {
+            let input = json!({"player":player});
+            async move {
+                minute();
+                if !permitted() {
+                    return Ok(None);
+                }
+                let identity = read::<Value>(&(session.client)(), "player.resolve", &input).await;
+                identity.map(|data| data["profile"]["name"].as_str().map(str::to_owned))
             }
-            let identity = read::<Value>(&(session.client)(), "player.resolve", &input).await;
-            keep(
-                "",
-                identity.map(|data| data["profile"]["name"].as_str().map(str::to_owned)),
-            )
-            .ok()
-            .flatten()
-        }
-    });
+        },
+    );
     let label = name
         .read()
         .as_ref()
-        .and_then(Clone::clone)
-        .unwrap_or_else(|| format!("Player {rank}"));
+        .map(|answer| {
+            answer
+                .as_ref()
+                .ok()
+                .and_then(Clone::clone)
+                .unwrap_or_else(|| format!("Player {rank}"))
+        })
+        .unwrap_or_default();
     rsx! { "{label}" }
 }
 
 #[component]
 fn Standings(game_key: String, stat: String, low: bool, refresh: Signal<u64>) -> Element {
     let session = use_context::<Session>();
-    let mut keep = super::refresh::use_last("personal bests");
-    let mut result = use_resource(use_reactive(
-        (&stat, &game_key, &low),
-        move |(stat, game, low)| async move {
-            refresh();
-            let input = json!({"network_id":session.network,"game":game,"stat":stat,
+    let key = json!({"network_id":session.network,"game":game_key,"stat":stat,"order":order(low)});
+    let (mut result, _) = super::refresh::use_display(
+        "personal bests",
+        move || session.query("game.results.best", key.clone()),
+        use_reactive(
+            (&stat, &game_key, &low),
+            move |(stat, game, low)| async move {
+                refresh();
+                let input = json!({"network_id":session.network,"game":game,"stat":stat,
             "order":order(low)});
-            let rows = control::list::<Best>(&(session.client)(), "game.results.best", input).await;
-            let rows = keep(&format!("{stat}/{low}"), rows);
-            ((stat, low), rows)
-        },
-    ));
+                let rows =
+                    control::list::<Best>(&(session.client)(), "game.results.best", input).await;
+                rows.map(|rows| ((stat, low), rows))
+            },
+        ),
+    );
     rsx! {
         match &*result.read() {
-            Some(((name, ascending), _)) if name!=&stat || *ascending!=low => rsx! { Waiting { what:"the best scores" } },
-            Some((_,Err(error))) => rsx! { Trouble { title:"Couldn’t load the best scores", body:error.message.clone(), on_retry:move |_| result.restart() } },
-            Some((_,Ok(rows))) if rows.is_empty() => rsx! { p { "No finished round has this score yet." } },
-            Some((_,Ok(rows))) => rsx! { BestRows { stat, rows:rows.clone(),refresh } },
+            Some(Ok(((name, ascending), _))) if name!=&stat || *ascending!=low => rsx! { Waiting { what:"the best scores" } },
+            Some(Err(error)) => rsx! { Trouble { title:"Couldn’t load the best scores", body:error.message.clone(), on_retry:move |_| result.restart() } },
+            Some(Ok((_,rows))) if rows.is_empty() => rsx! { p { "No finished round has this score yet." } },
+            Some(Ok((_,rows))) => rsx! { BestRows { stat, rows:rows.clone(),refresh } },
             None => rsx! { Waiting { what:"the best scores" } },
         }
     }
@@ -311,32 +320,48 @@ pub(super) fn Rounds(
     let session = use_context::<Session>();
     let mut expanded = use_signal(|| show_all);
     let mut dev = use_signal(|| false);
-    let mut keep = super::refresh::use_last("the rounds");
     use_effect(use_reactive((&show_all,), move |(show_all,)| {
         expanded.set(show_all);
         if show_all {
             crate::maps::focus("game-rounds");
         }
     }));
-    let mut result = use_resource({
-        let game_key = game_key.clone();
-        move || {
-            refresh();
-            let game = if dev() {
-                format!("dev.{game_key}")
-            } else {
-                game_key.clone()
-            };
-            async move {
-                let input = json!({"network_id":session.network,"game":game});
-                let result =
-                    control::list::<ResultRow>(&(session.client)(), "game.results.list", input)
-                        .await
-                        .map(std::rc::Rc::new);
-                keep(&game, result).map(|rows| (game, rows))
+    let (mut result, _) = super::refresh::use_display(
+        "the rounds",
+        {
+            let key = game_key.clone();
+            move || {
+                let game = if dev() {
+                    format!("dev.{key}")
+                } else {
+                    key.clone()
+                };
+                session.query(
+                    "game.results.list",
+                    json!({"network_id":session.network,"game":game}),
+                )
             }
-        }
-    });
+        },
+        {
+            let game_key = game_key.clone();
+            move || {
+                refresh();
+                let game = if dev() {
+                    format!("dev.{game_key}")
+                } else {
+                    game_key.clone()
+                };
+                async move {
+                    let input = json!({"network_id":session.network,"game":game});
+                    let result =
+                        control::list::<ResultRow>(&(session.client)(), "game.results.list", input)
+                            .await
+                            .map(std::rc::Rc::new);
+                    result.map(|rows| (game, rows))
+                }
+            }
+        },
+    );
     let key = if dev() {
         format!("dev.{game_key}")
     } else {

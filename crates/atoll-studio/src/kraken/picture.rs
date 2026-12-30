@@ -168,7 +168,7 @@ pub(super) fn Picture(schema: String, payload: Value) -> Element {
     rsx! {
         span { class: "k-picture",
             match picture() {
-                None => rsx! { span { class: "ui-field-help", "Loading picture…" } },
+                None => rsx! { span { class: "ui-field-help ui-loading", "Loading picture…" } },
                 Some(None) => rsx! { span { class: "ui-field-help", "Picture unavailable" } },
                 Some(Some(frame)) => rsx! { Pixels { frame } },
             }

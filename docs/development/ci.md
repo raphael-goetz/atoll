@@ -138,7 +138,7 @@ can count shared pages twice.
 ## Keeping runner minutes down
 
 - **Classify changes** uses a sparse checkout and Git diffs. A docs-only PR
-  still gets a check result without starting a Rust runner.
+  skips Fast checks and Engine. The separate Docs workflow still builds the book.
 - **Fast checks** share one Linux runner, toolchain setup, cache restore and
   target directory. Named steps identify the failing command. CI downloads
   a prebuilt cargo-deny binary. Only Clippy and rustdoc deny warnings, so
@@ -268,8 +268,8 @@ before publishing.
   nothing is published. Turning `dry-run` off is accepted only on a version
   tag with all four targets selected.
 - [Docs](../../.github/workflows/docs.yml) runs `cargo xtask docs` on changes
-  to Markdown, `docs/`, `xtask/` or `packaging/` and uploads the rendered book
-  as an artifact.
+  to Markdown, `docs/`, `xtask/`, `packaging/` or `.github/workflows/docs.yml`
+  and uploads the rendered book as an artifact.
 - [Site](../../.github/workflows/site.yml) builds the landing page and the guide
   when a change on `main` touches them and puts them online with GitHub Pages.
   It runs only where the repository variable `PUBLISH_SITE` is `true`. The build

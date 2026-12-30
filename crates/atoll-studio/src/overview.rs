@@ -174,7 +174,9 @@ fn readings(
     rsx! {
         if !home.needs.is_empty() { Needs { items: home.needs } }
         {figures}
-        if !home.open.is_empty() { OpenPlaces { items: home.open } }
+        if !home.open.is_empty() && (facts.complete || !access.reads.contains("map.list")) {
+            OpenPlaces { items: home.open }
+        }
         else if network.is_some() && facts.complete && home.servers == Some(0) && access.actions.contains("group.create") {
             div { Button { label: "Add servers", shell_link: true,
                 href: Route::groups(network).to_string() } }

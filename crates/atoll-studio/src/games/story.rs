@@ -152,10 +152,15 @@ pub(super) fn Outcome(
 ) -> Element {
     let session = use_context::<Session>();
     let input = json!({"key": game_key, "id": report.id});
-    let mut result = use_resource(move || {
-        let input = input.clone();
-        async move { read::<Tested>(&(session.client)(), "game.report", &input).await }
-    });
+    let key = input.clone();
+    let (mut result, _) = super::refresh::use_display(
+        "the bot report",
+        move || session.query("game.report", key.clone()),
+        move || {
+            let input = input.clone();
+            async move { read::<Tested>(&(session.client)(), "game.report", &input).await }
+        },
+    );
     let label = if previous {
         "Test of an earlier version"
     } else if report.passed() {

@@ -336,13 +336,17 @@ fn Here(copies: Vec<InstanceId>) -> Element {
         [server] => Some(*server),
         _ => None,
     };
-    let (list, mut poll) = super::polling::use_poll(60_000, move |client| async move {
-        let mut input = json!({"limit":500});
-        if let Some(server) = server {
-            input["server"] = json!(server);
-        }
-        read::<Directory>(&client, "player.directory", &input).await
-    });
+    let (list, mut poll, _) = super::polling::use_list(
+        session.query("player.directory", json!({"limit":500, "server":server})),
+        60_000,
+        async move |client, _: &mut ()| {
+            let mut input = json!({"limit":500});
+            if let Some(server) = server {
+                input["server"] = json!(server);
+            }
+            read::<Directory>(&client, "player.directory", &input).await
+        },
+    );
     let data = list.read();
     let Some(directory) = &data.value else {
         return match &data.error {

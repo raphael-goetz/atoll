@@ -325,7 +325,7 @@ pub fn DataTable(
                 div { class: "ui-row",
                     h3 { id: "{id}-title", class: "ui-data-heading", tabindex: "-1", "{title}" }
                     if loading {
-                        span { class: "ui-data-caption", role: "status", "Loading rows…" }
+                        span { class: "ui-data-caption ui-loading", role: "status", "Loading rows…" }
                     }
                     if let ReadState::Stale { last_updated, .. } = &rows {
                         span { role: "status", title: last_updated.clone(),

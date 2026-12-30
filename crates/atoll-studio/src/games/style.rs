@@ -3,6 +3,7 @@ r#"
 .games-gallery,.games-choices,.games-fields,.games-sections,.games-section,.games-overview,
 .games-wizard,.games-story-body,.games-entry,.games-error { display:grid; grid-template-columns:minmax(0,1fr) }
 .games-gallery { grid-template-columns:repeat(auto-fill,minmax(min(100%,19rem),1fr)); gap:1.25rem; margin-block-end:var(--space-6) }
+.games-card-state { min-block-size:1lh }
 .games-picture { display:block; position:relative; inline-size:100%; aspect-ratio:18/11; overflow:hidden }
 .ui-thing-picture .games-picture { block-size:100%; aspect-ratio:auto }
 .games-picture > :is(canvas,svg) { position:absolute; inset:0; inline-size:100%; block-size:100%; image-rendering:pixelated }
