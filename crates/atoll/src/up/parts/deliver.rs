@@ -205,7 +205,7 @@ impl Host {
             event: &event,
             caller: Caller::Clock,
             subject: None,
-            pins: None,
+            pins: alarm.pins.as_ref(),
         };
         let deliver = || {
             let mut plans = Vec::new();

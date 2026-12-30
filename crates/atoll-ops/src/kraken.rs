@@ -249,6 +249,9 @@ fn in_use(
     releases.extend(atoll_control::settlement::records::retained_releases(
         tx, network,
     )?);
+    releases.extend(atoll_control::settlement::clock::retained_releases(
+        tx, network,
+    )?);
     let sources = PackHost::sources(tx, &ctx.principal.scope, &releases)?;
     releases.extend(sources);
     Ok(cms.with_releases_in_use(releases))

@@ -269,7 +269,15 @@ impl Effects {
                     amount,
                 } => movements.push(ledger.transfer(tx, name, from, to, *amount, approval)?),
                 Action::Reverse(r) => movements.push(ledger.reverse(tx, &r.name, &r.receipt)?),
-                Action::Wake(w) => clock::set(tx, network, part, &w.name, w.at, &w.body)?,
+                Action::Wake(w) => clock::set_with_pins(
+                    tx,
+                    network,
+                    part,
+                    &w.name,
+                    w.at,
+                    &w.body,
+                    request.pins.as_ref(),
+                )?,
                 Action::Publish {
                     history,
                     kind,

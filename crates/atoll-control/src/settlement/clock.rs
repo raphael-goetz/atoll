@@ -11,10 +11,11 @@ use std::{
     time::Duration,
 };
 
+use super::Pins;
 use atoll_store::{
     Error, EventStream, ReadTransaction, Result, Storage, Store, Table, WriteTransaction, WriteTx,
 };
-use atoll_types::{NetworkId, Timestamp, players::PlayerRef};
+use atoll_types::{NetworkId, ReleaseId, Timestamp, players::PlayerRef};
 use serde::{Deserialize, Serialize};
 use tokio::task::{JoinSet, spawn_blocking};
 
@@ -53,6 +54,9 @@ pub struct Alarm {
     pub body: String,
     /// Stable host delivery ID for receipt lookup.
     pub id: String,
+    /// Host-selected entry at scheduling time. The body cannot change it.
+    #[serde(default)]
+    pub pins: Option<Pins>,
 }
 
 impl Alarm {
@@ -121,6 +125,20 @@ pub fn set(
     at: Option<u64>,
     body: &str,
 ) -> Result<()> {
+    set_with_pins(tx, network, part, name, at, body, None)
+}
+
+/// Keep the same entry graph even when the network publishes a replacement
+/// before this alarm wakes. Cancel and replace release the previous pin.
+pub fn set_with_pins(
+    tx: &mut WriteTx,
+    network: NetworkId,
+    part: &str,
+    name: &str,
+    at: Option<u64>,
+    body: &str,
+    pins: Option<&Pins>,
+) -> Result<()> {
     if name.trim().is_empty() || name.len() > 96 || name.chars().any(char::is_control) {
         return Err(crate::invalid("name", "Choose an alarm name of up to 96 bytes").into());
     }
@@ -134,6 +152,9 @@ pub fn set(
     };
     if body.len() > MAX_BODY_BYTES {
         return Err(crate::invalid("body", "Keep the alarm message within 8 KiB").into());
+    }
+    if let Some(pins) = pins {
+        atoll_kraken::retention::require_retained(tx, network, pins.release)?;
     }
     if let Some(row) = previous {
         tx.delete(DEADLINES, &row.value.index(), None)?;
@@ -154,6 +175,7 @@ pub fn set(
             name: name.to_owned(),
             at,
             body: body.to_owned(),
+            pins: pins.cloned(),
             id,
         },
         next: at,
@@ -162,6 +184,22 @@ pub fn set(
     tx.put(ALARMS, &key, &scheduled, None)?;
     tx.put(DEADLINES, &scheduled.index(), &(), Some(0))?;
     Ok(())
+}
+
+/// Roots to include in release collection under the same writer. An alarm
+/// can be the last reference, even if its part has no state declarations.
+pub fn retained_releases(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> Result<BTreeSet<ReleaseId>> {
+    let mut releases = BTreeSet::new();
+    tx.visit_group(ALARMS, &network, |_, row| {
+        if let Some(pins) = row.value.alarm.pins {
+            releases.insert(pins.release);
+        }
+        Ok(())
+    })?;
+    Ok(releases)
 }
 
 /// Consume an occurrence in the writer that records its receipt, before

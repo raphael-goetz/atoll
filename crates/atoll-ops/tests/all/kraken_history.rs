@@ -313,7 +313,7 @@ async fn delegated_audit_and_confirmed_collection_use_the_authenticated_scope() 
 
 #[tokio::test]
 async fn enrolment_after_review_keeps_the_release_until_the_last_record_is_gone() -> TestResult {
-    use atoll_control::settlement::{Pins, records::State};
+    use atoll_control::settlement::{Pins, clock, records::State};
     use atoll_store::Storage;
     use atoll_types::{Timestamp, players::PlayerRef};
 
@@ -373,6 +373,26 @@ async fn enrolment_after_review_keeps_the_release_until_the_last_record_is_gone(
     let unpinned = f.read(&staff, inspect, json!({"policy":policy})).await?;
     assert_eq!(unpinned["releases"], json!([old.release]));
 
+    // An alarm can be the only remaining reader of an old entry.
+    let schedule = |tx: &mut atoll_store::WriteTx| {
+        clock::set_with_pins(
+            tx,
+            f.network,
+            "test.part",
+            "close",
+            Some(1),
+            "",
+            Some(&pins),
+        )
+    };
+    f.store.write(schedule)?;
+    let sleeping = f.read(&staff, inspect, json!({"policy":policy})).await?;
+    assert_eq!(sleeping["releases"], json!([]));
+    f.store
+        .write(|tx| clock::set(tx, f.network, "test.part", "close", None, ""))?;
+    let unpinned = f.read(&staff, inspect, json!({"policy":policy})).await?;
+    assert_eq!(unpinned["releases"], json!([old.release]));
+
     // The opposite interleaving must fail too. A delivery prepared against
     // the old graph may not resurrect its enrolment after collection.
     let prepared = f.store.read(|tx| record.get(tx, &key))?;
@@ -395,6 +415,10 @@ async fn enrolment_after_review_keeps_the_release_until_the_last_record_is_gone(
         )
     });
     assert_eq!(ApiError::from(late.unwrap_err()).code, ErrorCode::Conflict);
+    assert_eq!(
+        ApiError::from(f.store.write(schedule).unwrap_err()).code,
+        ErrorCode::Conflict
+    );
     f.store.read(|tx| prepared.recheck(tx))?;
     Ok(())
 }
