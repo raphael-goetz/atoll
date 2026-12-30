@@ -152,12 +152,10 @@ fn check(path: &Path) -> Result<BlobId, ApiError> {
 
 impl Choice {
     fn validate(&self, ctx: &Context) -> Result<(), ApiError> {
-        if self.accept_minecraft_eula
-            && (ctx.principal.kind() != PrincipalKind::Staff || ctx.agent_surface().is_some())
-        {
+        if ctx.principal.kind() != PrincipalKind::Staff || ctx.agent_surface().is_some() {
             return Err(ApiError::new(
                 ErrorCode::Forbidden,
-                "A person must accept the Minecraft EULA. Sign in to Studio and open Real blocks in map pictures under Settings.",
+                "Sign in to Studio to change Real blocks in map pictures under Settings.",
             ));
         }
         if self.accept_minecraft_eula != (self.source == Source::Mojang) {
@@ -498,6 +496,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn picture_settings_require_a_person_for_every_change_even_with_a_staff_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let registry = Registry::standard().unwrap();
+        let staff = actor(&store, PrincipalKind::Staff);
+        let off = json!({"source":"disabled"});
+        let apply = proposal(&registry, &staff, off.clone()).await.unwrap();
+        for other in [
+            actor(&store, PrincipalKind::Api),
+            actor(&store, PrincipalKind::Agent),
+            actor(&store, PrincipalKind::Local),
+            staff.clone().with_agent_surface("mcp"),
+            staff.clone().with_agent_surface("assistant"),
+        ] {
+            for input in [off.clone(), json!({"source":"local","path":"invalid"})] {
+                assert_eq!(
+                    proposal(&registry, &other, input).await.unwrap_err().code,
+                    ErrorCode::Forbidden
+                );
+            }
+            assert_eq!(
+                registry
+                    .dispatch(&other.fresh(), Configure::NAME, apply.clone())
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Forbidden
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn picture_settings_are_hidden_and_refused_without_installation_access() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -579,11 +609,10 @@ mod tests {
         let file = dir.path().join("private-file.jar");
         let registry = Registry::standard().unwrap();
         let staff = actor(&store, PrincipalKind::Staff);
-        let agent = staff.clone().with_agent_surface("mcp");
         let input = json!({"source":"local","path": file});
         let schema = &registry.descriptor(Configure::NAME).unwrap().input_schema;
         assert_eq!(audit::redact(schema, &input)["path"], audit::REDACTED);
-        let error = proposal(&registry, &agent, input.clone())
+        let error = proposal(&registry, &staff, input.clone())
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidInput);

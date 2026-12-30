@@ -17,7 +17,7 @@ use atoll_types::{ApiError, ErrorCode};
 const CUSTOM: Table<str, Role> = Table::new("auth.roles", 1);
 const NAMES: Table<(), BTreeSet<String>> = Table::new("auth.role_names", 1);
 // Only an installation owner or administrator may choose a file on this host.
-const PICTURE_SETTINGS: &str = "maps.pictures.manage";
+pub(crate) const PICTURE_SETTINGS: &str = "maps.pictures.manage";
 
 /// Retired. Its account issued the API token that confirmed Discord links
 /// before a signed interaction proved them. Existing assignments still name it.
