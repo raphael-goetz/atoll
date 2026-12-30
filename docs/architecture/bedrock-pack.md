@@ -25,7 +25,7 @@ Always look up the name, even when the key seems easy to predict.
 | --- | --- |
 | `entries` | Read the name and number for each entry. Play sound events by name. |
 | `items` | Pair the entry's name and number with its component object. |
-| `blocks` | Send properties with default values first, base components and ordered permutations. Use `block_state_token` for authored names and values. Compute state positions against the client's full palette. |
+| `blocks` | Send properties with default values first, base components and ordered permutations. Use `block_state_token` for authored names and values. Hash the identifier and sorted states for the runtime ID. |
 | `entities` | Register the actor type and use its clip map to trigger named animations. Each spawned instance still needs its own ID. |
 | `pictures` | Resolve a font ID and local name with `character`. The Unicode value is the picture's number. |
 
@@ -66,19 +66,47 @@ and index alongside the Java build. Publication exposes both editions' ZIPs
 together. The index stays private. Use the trusted network scope and release
 with `PackHost::bedrock_index` and `PackHost::bedrock_transfer` after publication.
 
-1. Read `offer()` for the ID, version, required flag, length, SHA-256 and chunk
-   counts. With a public base URL the offer also points to the existing
-   [pack host](pack-hosting.md) at `/packs/<digest>.zip`.
-2. Without a public base URL, serve `chunk(pack_id, index)` on the game
-   connection. Each response gives the byte offset and up to 256 KiB. Requests
-   can repeat or arrive out of order. An unrelated ID, stale version or invalid
-   position fails before reading.
-3. Keep the offer and index together on the connection. Compare the private
-   index digest separately when moving between servers. A changed registration
-   can require fresh tables even if the player already has the ZIP.
+The [proxy](../../crates/atoll-proxy/src/packs/bedrock.rs) selects the same
+published release as Java, including a configured lobby override. The
+Bedrock offer contains the manifest UUID, version, size and required flag.
+With a public base URL it also advertises the [pack host](pack-hosting.md)
+at `/packs/<digest>.zip`. A phone can use its cache or request pieces over
+the game connection. Without a public URL only the latter two choices are
+available. Java needs a reachable web address.
 
-The connection adapter owns the exchange with the client. Preparing a transfer
-does not send packets or establish that a player applied the pack.
+The proxy reads one verified piece at a time off the connection task, up to
+256 KiB per piece. It checks the ID, version and position before reading.
+Connections share the catalog and index. No connection holds a ZIP in memory.
+A changed destination invalidates a pending download. The default pack
+deadline is 20 seconds. Declining a required pack or failing to load it
+ends the login with the same reason as Java. If the player declines an
+optional pack or it fails to load, the proxy sends an empty stack and waits
+for confirmation. That player receives only built-in definitions.
+
+The [private link](bedrock.md#joining-a-game-server) carries the decision
+and the index digest. A managed server without the matching definitions
+requests the index in 128 KiB frames, with an 8 MiB total limit. Both
+registry fingerprints include the index and ZIP digests. Matching worlds
+reuse the confirmed tables. A different index or ZIP triggers a reload at
+the same proxy. A new release ID alone does not force a reload.
+
+## What the world sends
+
+The [wire adapter](../../crates/atoll-wire/src/bedrock/world/resources.rs)
+builds item components, block properties and permutations, and actor type
+identifiers for the waiting room and managed servers. Registering an actor
+type does not spawn it. A custom item keeps its server identity through
+moves, drops, pickup and equipment changes. The client sees its own item
+number, count, name and lore. A use names the selected slot and stack.
+The server checks its own inventory before dispatching the game action.
+
+For blocks, the [world adapter](../../crates/atoll-pumpkin/src/blocks/bedrock.rs)
+checks the logical record and physical state together. A vanilla block that
+shares a carrier stays vanilla. Initial chunks, edits and prediction
+corrections use the same oriented state. Bedrock receives the authored
+light and collision components. The server uses the carrier's collision
+class and the custom hardness for Bedrock mining. Device rendering and
+lighting still need the phone checks below.
 
 Sorted paths, canonical JSON and fixed ZIP metadata make the bytes repeatable.
 The [manifest](https://learn.microsoft.com/en-us/minecraft/creator/reference/content/addonsreference/packmanifest?view=minecraft-bedrock-stable)
