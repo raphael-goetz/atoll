@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 mod launch;
+mod map_rights;
 mod saved_map;
 
 use std::{
