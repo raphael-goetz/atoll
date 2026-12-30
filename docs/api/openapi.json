@@ -97993,20 +97993,6 @@
       },
       "webhook.create.Input": {
         "$defs": {
-          "EventType": {
-            "enum": [
-              "kraken.release.published",
-              "kraken.release.rolled_back",
-              "map.release.published",
-              "sanction.decided",
-              "case.opened",
-              "case.escalated",
-              "appeal.filed",
-              "appeal.decided",
-              "webhook.test"
-            ],
-            "type": "string"
-          },
           "Format": {
             "description": "Body format of a destination.",
             "oneOf": [
@@ -98050,7 +98036,7 @@
           },
           "events": {
             "items": {
-              "$ref": "#/components/schemas/webhook.create.Input/$defs/EventType"
+              "type": "string"
             },
             "type": "array",
             "uniqueItems": true
@@ -98241,20 +98227,6 @@
       },
       "webhook.get.Output": {
         "$defs": {
-          "EventType": {
-            "enum": [
-              "kraken.release.published",
-              "kraken.release.rolled_back",
-              "map.release.published",
-              "sanction.decided",
-              "case.opened",
-              "case.escalated",
-              "appeal.filed",
-              "appeal.decided",
-              "webhook.test"
-            ],
-            "type": "string"
-          },
           "Format": {
             "description": "Body format of a destination.",
             "oneOf": [
@@ -98312,7 +98284,7 @@
           },
           "events": {
             "items": {
-              "$ref": "#/components/schemas/webhook.get.Output/$defs/EventType"
+              "type": "string"
             },
             "type": "array",
             "uniqueItems": true
@@ -98442,10 +98414,6 @@
       },
       "webhook.history.Output": {
         "$defs": {
-          "AppealId": {
-            "pattern": "^apl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "type": "string"
-          },
           "Attempt": {
             "properties": {
               "at": {
@@ -98492,22 +98460,6 @@
               "error"
             ],
             "type": "object"
-          },
-          "CaseId": {
-            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "type": "string"
-          },
-          "Category": {
-            "enum": [
-              "warn",
-              "kick",
-              "mute",
-              "ban",
-              "confine",
-              "revoke",
-              "reduce"
-            ],
-            "type": "string"
           },
           "Delivery": {
             "properties": {
@@ -98588,15 +98540,12 @@
               "occurred_at": {
                 "$ref": "#/components/schemas/webhook.history.Output/$defs/Timestamp"
               },
-              "payload": {
-                "$ref": "#/components/schemas/webhook.history.Output/$defs/Payload"
-              },
+              "payload": true,
               "type": {
-                "$ref": "#/components/schemas/webhook.history.Output/$defs/EventType"
+                "type": "string"
               },
               "version": {
-                "format": "uint8",
-                "maximum": 255,
+                "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
               }
@@ -98610,181 +98559,6 @@
               "payload"
             ],
             "type": "object"
-          },
-          "EventType": {
-            "enum": [
-              "kraken.release.published",
-              "kraken.release.rolled_back",
-              "map.release.published",
-              "sanction.decided",
-              "case.opened",
-              "case.escalated",
-              "appeal.filed",
-              "appeal.decided",
-              "webhook.test"
-            ],
-            "type": "string"
-          },
-          "MapId": {
-            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "type": "string"
-          },
-          "MapReleaseId": {
-            "pattern": "^mrel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "type": "string"
-          },
-          "OutcomeCategory": {
-            "description": "Outcome without the new end date or the response text.",
-            "oneOf": [
-              {
-                "const": "upheld",
-                "description": "The sanction stays.",
-                "type": "string"
-              },
-              {
-                "const": "reduced",
-                "description": "The sanction ends earlier.",
-                "type": "string"
-              },
-              {
-                "const": "lifted",
-                "description": "The sanction is withdrawn.",
-                "type": "string"
-              }
-            ]
-          },
-          "Payload": {
-            "anyOf": [
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "generation": {
-                    "format": "uint64",
-                    "minimum": 0,
-                    "type": "integer"
-                  },
-                  "release": {
-                    "$ref": "#/components/schemas/webhook.history.Output/$defs/ReleaseId"
-                  }
-                },
-                "required": [
-                  "release",
-                  "generation"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "map": {
-                    "$ref": "#/components/schemas/webhook.history.Output/$defs/MapId"
-                  },
-                  "release": {
-                    "$ref": "#/components/schemas/webhook.history.Output/$defs/MapReleaseId"
-                  }
-                },
-                "required": [
-                  "map",
-                  "release"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "category": {
-                    "$ref": "#/components/schemas/webhook.history.Output/$defs/Category"
-                  },
-                  "reference": {
-                    "$ref": "#/components/schemas/webhook.history.Output/$defs/SanctionId"
-                  }
-                },
-                "required": [
-                  "reference",
-                  "category"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "case": {
-                    "$ref": "#/components/schemas/webhook.history.Output/$defs/CaseId"
-                  },
-                  "priority": {
-                    "$ref": "#/components/schemas/webhook.history.Output/$defs/Priority"
-                  },
-                  "reference": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "case",
-                  "reference",
-                  "priority"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "appeal": {
-                    "$ref": "#/components/schemas/webhook.history.Output/$defs/AppealId"
-                  },
-                  "case": {
-                    "$ref": "#/components/schemas/webhook.history.Output/$defs/CaseId"
-                  },
-                  "outcome": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/components/schemas/webhook.history.Output/$defs/OutcomeCategory"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  },
-                  "reference": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "appeal",
-                  "case",
-                  "reference",
-                  "outcome"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "type": "object"
-              }
-            ],
-            "description": "Recipient-safe fields only. Moderation payloads carry an opaque digest\nreference, the record ID a Studio link needs and closed categories."
-          },
-          "Priority": {
-            "description": "Triage order. Report counts raise priority but never impose a sanction.",
-            "oneOf": [
-              {
-                "const": "normal",
-                "description": "One or two independent reporters.",
-                "type": "string"
-              },
-              {
-                "const": "high",
-                "description": "Three or more independent reporters.",
-                "type": "string"
-              }
-            ]
-          },
-          "ReleaseId": {
-            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "type": "string"
-          },
-          "SanctionId": {
-            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "type": "string"
           },
           "Status": {
             "enum": [
@@ -98815,20 +98589,6 @@
       },
       "webhook.list.Output": {
         "$defs": {
-          "EventType": {
-            "enum": [
-              "kraken.release.published",
-              "kraken.release.rolled_back",
-              "map.release.published",
-              "sanction.decided",
-              "case.opened",
-              "case.escalated",
-              "appeal.filed",
-              "appeal.decided",
-              "webhook.test"
-            ],
-            "type": "string"
-          },
           "Format": {
             "description": "Body format of a destination.",
             "oneOf": [
@@ -98886,7 +98646,7 @@
               },
               "events": {
                 "items": {
-                  "$ref": "#/components/schemas/webhook.list.Output/$defs/EventType"
+                  "type": "string"
                 },
                 "type": "array",
                 "uniqueItems": true
@@ -99256,20 +99016,6 @@
       },
       "webhook.update.Input": {
         "$defs": {
-          "EventType": {
-            "enum": [
-              "kraken.release.published",
-              "kraken.release.rolled_back",
-              "map.release.published",
-              "sanction.decided",
-              "case.opened",
-              "case.escalated",
-              "appeal.filed",
-              "appeal.decided",
-              "webhook.test"
-            ],
-            "type": "string"
-          },
           "Format": {
             "description": "Body format of a destination.",
             "oneOf": [
@@ -99310,7 +99056,7 @@
           },
           "events": {
             "items": {
-              "$ref": "#/components/schemas/webhook.update.Input/$defs/EventType"
+              "type": "string"
             },
             "type": "array",
             "uniqueItems": true
