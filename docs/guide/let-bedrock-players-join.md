@@ -50,8 +50,17 @@ mark under **More options**. It does not change the player's account.
 Players can walk together and move between compatible game servers without
 signing in again. If a server uses different block or item numbers, Minecraft
 reconnects to the proxy to load them. Custom packs, skins, menus and scenery
-can look different or be missing. The proxy currently offers an empty pack
-list. [Bedrock support](../architecture/bedrock.md) lists the tested features.
+can look different or be missing. If the network offers a resource pack,
+accept it to see the network's artwork. Declining a required pack stops
+the join. A direct Bedrock server entry carries the name and player count.
+It has no field for the Java server picture.
+
+The same chat filter, mutes and message limits apply to both editions.
+Type `/` to see commands. Use `/msg <player> <message>` for private chat,
+`/report <player> <reason>` to report a problem and `/support <message>` to
+contact staff. The live **Players** list shows the edition beside each
+player's location. [Bedrock support](../architecture/bedrock.md) lists
+the features covered by tests.
 
 ## If joining stops
 
