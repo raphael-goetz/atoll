@@ -749,6 +749,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "atoll-nethernet"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "getrandom 0.4.4",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "p384",
+ "rtc-ice",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "webrtc",
+]
+
+[[package]]
 name = "atoll-node"
 version = "0.0.0"
 dependencies = [
