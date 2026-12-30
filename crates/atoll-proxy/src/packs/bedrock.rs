@@ -1,0 +1,277 @@
+//! One immutable release per world opening. The catalog coalesces lookups,
+//! never archive bytes. Only one bounded read is outstanding per connection.
+
+use std::{net::IpAddr, sync::Arc, time::Duration};
+
+use atoll_pack::{
+    host::{BedrockTransfer, DeliveryPack, HostError},
+    offer::{Gate, PackSession, Phase, Response},
+};
+use atoll_types::ReleaseId;
+use atoll_wire::bedrock::world::{
+    self,
+    packs::{self, Reply, Resource},
+};
+use tokio::{
+    sync::watch,
+    time::{Instant, timeout},
+};
+use uuid::Uuid;
+
+use super::{Change, PackConfig, PackEvent};
+use crate::{Backend, Proxy, ProxyError, bedrock::Client, placement::Target};
+
+pub(crate) struct Companion {
+    transfer: BedrockTransfer,
+}
+
+impl PackConfig {
+    async fn companion(
+        self: &Arc<Self>,
+        release: ReleaseId,
+    ) -> Result<Option<Arc<Companion>>, ProxyError> {
+        let Some(entry) = self.published(release).await? else {
+            return Ok(None);
+        };
+        let companion = entry
+            .companion
+            .get_or_try_init(|| async {
+                let config = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    match config.host.bedrock_transfer(&config.scope, release, None) {
+                        Ok(transfer) => Ok(Some(Arc::new(Companion { transfer }))),
+                        // Published legacy and capacity-limited builds are Java-only.
+                        Err(HostError::NotFound) => Ok(None),
+                        Err(_) => Err(ProxyError::PackUnavailable),
+                    }
+                })
+                .await
+                .map_err(|_| ProxyError::PackUnavailable)?
+            })
+            .await?;
+        Ok(companion.clone())
+    }
+}
+
+impl Proxy {
+    pub(crate) async fn companion(
+        &self,
+        backend: Option<&Backend>,
+    ) -> Result<Option<Arc<Companion>>, ProxyError> {
+        let Some(config) = &self.packs else {
+            return Ok(None);
+        };
+        let pin = if let Some(server) = backend {
+            config.pin(server)?
+        } else if let Some((_, release)) = config.lobby_pack {
+            Some(release)
+        } else {
+            // A waiting room has no destination of its own. Only inherit a
+            // common lobby pin, never a pack from an arbitrary game server.
+            let view = self.directory.snapshot();
+            let mut lobbies = view.backends().iter().filter(|b| b.lobby);
+            let Some(first) = lobbies.next() else {
+                return Ok(None);
+            };
+            let pin = config.pin(first)?;
+            for other in lobbies {
+                if config.pin(other)? != pin {
+                    return Ok(None);
+                }
+            }
+            pin
+        };
+        match pin {
+            Some(release) => config.companion(release).await,
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) async fn offer_bedrock(
+        &self,
+        client: &mut Client,
+        target: &Target<'_>,
+        host: &str,
+        ip: IpAddr,
+        arrived: IpAddr,
+        deadline: &watch::Sender<Instant>,
+    ) -> Result<(), ProxyError> {
+        let Some(config) = &self.packs else {
+            return client.packs().await;
+        };
+        let backend = target.server.as_ref().map(|s| &s.assignment.backend);
+        let Some(resources) = self.companion(backend).await? else {
+            return client.packs().await;
+        };
+        deadline.send_modify(|at| *at += config.timeout);
+        let offer = resources.transfer.offer();
+        let url = config
+            .base_for(host, ip, arrived)
+            .map(|base| base.pack_url(offer.digest));
+        let resource = Resource {
+            uuid: offer.uuid,
+            version: offer.version,
+            required: offer.required,
+            size: offer.size,
+            url: url.as_deref(),
+        };
+        let layer = DeliveryPack {
+            name: "base".into(),
+            order: 0,
+            dependencies: Vec::new(),
+            uuid: offer.uuid,
+            required: offer.required,
+            size: offer.size,
+            digest: offer.digest,
+            url: url.clone().unwrap_or_default(),
+            // The common gate compares digests. Only Java uses a SHA-1.
+            sha1: String::new(),
+        };
+        let mut session = PackSession::new(Uuid::new_v4());
+        let phase = Phase::Configuration;
+        let start = Instant::now();
+        let actions = session
+            .register(
+                offer.release,
+                &[layer],
+                phase,
+                Duration::ZERO,
+                config.timeout,
+            )
+            .map_err(|_| ProxyError::PackUnavailable)?;
+        let push = session.offer().ok_or(ProxyError::PackUnavailable)?;
+        let player = client.player_id();
+        let emit = |change| {
+            if let Some(observer) = &config.observe {
+                observer(PackEvent {
+                    player,
+                    offer: push,
+                    phase,
+                    change,
+                });
+            }
+        };
+        for action in actions {
+            emit(Change::Action(action));
+        }
+        let mut report = |response| {
+            let now = start.elapsed();
+            let response = if now >= config.timeout {
+                Response::Timeout
+            } else {
+                response
+            };
+            emit(Change::Response(offer.uuid, response));
+            for action in session.respond(push.session, offer.release, offer.uuid, response, now) {
+                emit(Change::Action(action));
+            }
+        };
+        let outcome = timeout(
+            config.timeout,
+            exchange(client, &resources, &resource, &mut report),
+        )
+        .await;
+        let response = match outcome {
+            Ok(Ok(response)) => response,
+            Ok(Err(ProxyError::PackUnavailable)) => Response::FailedDownload,
+            Ok(Err(error)) => {
+                report(Response::Discarded);
+                return Err(error);
+            }
+            Err(_) => Response::Timeout,
+        };
+        report(response);
+        if matches!(session.gate(), Gate::Held { .. }) {
+            return Err(ProxyError::Refused(
+                if response == Response::Declined {
+                    "This server requires a custom resource pack"
+                } else {
+                    "Server resource pack couldn't be applied"
+                }
+                .into(),
+            ));
+        }
+        if !session.fully_applied() {
+            client.send(&world::pack_stack()?).await?;
+            loop {
+                let packet = client.receive().await?;
+                match packs::reply(&packet)? {
+                    Some(Reply::Applied) => break,
+                    None => continue,
+                    _ => return Err(ProxyError::Denied),
+                }
+            }
+        }
+        target.check().await?;
+        Ok(())
+    }
+}
+
+async fn exchange(
+    client: &mut Client,
+    resources: &Arc<Companion>,
+    resource: &Resource<'_>,
+    report: &mut (impl FnMut(Response) + Send),
+) -> Result<Response, ProxyError> {
+    for packet in resource.login()? {
+        client.send(&packet).await?;
+    }
+    let offer = resources.transfer.offer();
+    let bare = offer.uuid.to_string();
+    let full = format!("{bare}_{}", offer.version);
+    let mut download = None;
+    let mut stacked = false;
+    let mut remaining = offer.chunk_count.saturating_mul(2).saturating_add(16);
+    loop {
+        let packet = client.receive().await?;
+        let reply = packs::reply(&packet).map_err(|_| ProxyError::PackUnavailable)?;
+        match reply {
+            None => continue,
+            Some(Reply::Refuse) => {
+                return Ok(if stacked {
+                    Response::FailedReload
+                } else if download.is_some() {
+                    Response::FailedDownload
+                } else {
+                    Response::Declined
+                });
+            }
+            Some(Reply::Download(id))
+                if download.is_none() && !stacked && (id == bare || id == full) =>
+            {
+                report(Response::Accepted);
+                download = Some(id.to_owned());
+                client
+                    .send(&resource.info(id, offer.chunk_size, offer.chunk_count, offer.sha256)?)
+                    .await?;
+            }
+            Some(Reply::Chunk(id, index))
+                if !stacked
+                    && remaining > 0
+                    && download.as_deref() == Some(id)
+                    && index < offer.chunk_count =>
+            {
+                remaining -= 1;
+                let shared = resources.clone();
+                let id = id.to_owned();
+                let packet = tokio::task::spawn_blocking(move || {
+                    let piece = shared
+                        .transfer
+                        .chunk(&id, index)
+                        .map_err(|_| ProxyError::PackUnavailable)?;
+                    Ok::<_, ProxyError>(packs::chunk(&id, index, piece.offset, piece.data)?)
+                })
+                .await
+                .map_err(|_| ProxyError::PackUnavailable)??;
+                client.send(&packet).await?;
+            }
+            Some(Reply::Ready) if !stacked => {
+                report(Response::Downloaded);
+                client.send(&resource.stack()?).await?;
+                stacked = true;
+            }
+            Some(Reply::Applied) if stacked => return Ok(Response::Loaded),
+            _ => return Err(ProxyError::PackUnavailable),
+        }
+    }
+}

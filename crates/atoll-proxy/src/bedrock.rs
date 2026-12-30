@@ -222,10 +222,18 @@ impl Proxy {
                 receipt: Default::default(),
             });
             let mut client = Client::new(socket.clone(), passport.clone());
-            client.packs().await?;
             let (registration, (target, _)) = self
                 .admit_player(&profile, ip, &mut host, &deadline, Entry::Bedrock(passport))
                 .await?;
+            self.offer_bedrock(
+                &mut client,
+                &target,
+                &host,
+                ip,
+                socket.advertised_addr().ip(),
+                &deadline,
+            )
+            .await?;
             Session::start(
                 self,
                 Peer::Bedrock(Box::new(client)),

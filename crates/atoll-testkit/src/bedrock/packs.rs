@@ -34,6 +34,8 @@ pub struct Pack {
     pub version: String,
     /// Expected archive length in bytes.
     pub size: u64,
+    /// Address advertised by the server, empty for an in-band-only offer.
+    pub url: String,
 }
 
 impl Pack {
@@ -142,10 +144,11 @@ impl Packs {
         }
         let mut budget = MAX_BYTES;
         for _ in 0..count {
-            let pack = Pack {
+            let mut pack = Pack {
                 uuid: input.uuid()?,
                 version: input.string()?,
                 size: input.u64()?,
+                url: String::new(),
             };
             if self.offered.iter().any(|other| other.uuid == pack.uuid) {
                 return Err(Error::Invalid("duplicate resource pack"));
@@ -159,12 +162,16 @@ impl Packs {
             input.bytes()?; // Sub-pack.
             input.bytes()?; // Content identity.
             input.take(3)?; // Scripts, add-on, ray tracing.
-            input.bytes()?; // CDN URL.
+            pack.url = input.string()?;
             self.offered.push(pack);
         }
         match policy {
             PackPolicy::Refuse if count > 0 => {
-                self.stage = Stage::Refused;
+                self.stage = if self.required {
+                    Stage::Refused
+                } else {
+                    Stage::AwaitingStack
+                };
                 Ok(response(0, "refused", &[]))
             }
             PackPolicy::Download if count > 0 => {
@@ -253,7 +260,9 @@ impl Packs {
     fn apply(&mut self, input: &mut Reader<'_>) -> Result<Reply> {
         self.required |= input.bool()?;
         let count = input.var()?;
-        if count as usize > self.offered.len() {
+        if count as usize > self.offered.len()
+            || (self.required && count as usize != self.offered.len())
+        {
             return Err(Error::Invalid("too many packs in resource pack stack"));
         }
         let mut stack = Vec::new();
@@ -438,11 +447,22 @@ mod tests {
         assert!(recv(&mut packs, 7, &stack(&[Uuid::nil()])).is_err());
         recv(&mut packs, 7, &stack(&[a]))?;
         assert!(packs.archives.is_empty());
+        assert_eq!(packs.stack[0].url, "https://example.invalid/fixture");
         assert_eq!(
             packs.receive(PackPolicy::Refuse, 6, &mut Reader::new(&body))?,
             Some((8, b"\x00\x07refused".to_vec()))
         );
         assert!(recv(&mut packs, 7, &stack(&[a])).is_err());
+        let mut optional = body;
+        optional[0] = 0;
+        let mut packs = Packs::default();
+        packs.receive(PackPolicy::Refuse, 6, &mut Reader::new(&optional))?;
+        let mut empty = stack(&[]);
+        empty[0] = 0;
+        assert_eq!(
+            recv(&mut packs, 7, &empty)?,
+            Some((8, b"\x03\x09completed".to_vec()))
+        );
         Ok(())
     }
 }

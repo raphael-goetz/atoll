@@ -163,6 +163,10 @@ impl Client {
         &self.passport.identity.language
     }
 
+    pub(crate) fn player_id(&self) -> uuid::Uuid {
+        self.passport.identity.player.0
+    }
+
     pub(crate) async fn dismiss(&mut self, reason: &str) -> Result<(), ProxyError> {
         if !self.dismissed {
             self.dismissed = true;
@@ -219,7 +223,7 @@ impl Client {
         Ok(())
     }
 
-    pub(super) async fn packs(&mut self) -> Result<(), ProxyError> {
+    pub(crate) async fn packs(&mut self) -> Result<(), ProxyError> {
         for packet in world::login()? {
             self.send(&packet).await?;
         }
