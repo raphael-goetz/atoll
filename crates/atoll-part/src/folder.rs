@@ -221,20 +221,20 @@ fn inspect(
     };
     let documents =
         validate::documents(&part, &files, dependencies, verified.is_none(), &mut errors);
-    let pins = verified
-        .map(|set| verify_pins(&part, set, &mut errors))
-        .unwrap_or_default();
-    let lock = Lock {
+    let mut lock = Lock {
         format: FORMAT,
         id: part.id.clone(),
         version: part.version.clone(),
-        dependencies: pins,
+        dependencies: BTreeMap::new(),
         files: files
             .iter()
             .filter(|(p, _)| *p != "part.lock")
             .map(|(p, b)| (p.clone(), blake3::hash(b).to_hex().to_string()))
             .collect(),
     };
+    if let Some(set) = verified {
+        verify_pins(&part, &mut lock, set, &mut errors);
+    }
     if verified.is_some()
         && let Some(data) = files.get("part.lock")
         && let Some(previous) = validate::json::<Lock>("part.lock", data, &mut errors)
@@ -300,52 +300,31 @@ fn inspect(
 // same release. Recheck every edge against the one set about to be installed.
 fn verify_pins(
     part: &Manifest,
+    lock: &mut Lock,
     dependencies: &[Checked],
     errors: &mut crate::Problems,
-) -> BTreeMap<String, Pin> {
+) {
     let mut available = BTreeMap::new();
     for dep in dependencies {
-        match serde_json::to_vec(&dep.lock) {
-            Ok(encoded) => {
-                available.insert(
-                    dep.lock.id.as_str(),
-                    Pin {
-                        provider: dep.lock.id.clone(),
-                        version: dep.lock.version.clone(),
-                        git: None,
-                        digest: blake3::hash(&encoded).to_hex().to_string(),
-                    },
-                );
-            }
-            Err(_) => errors.push(Problem::new(
-                &format!("{}/part.lock", dep.lock.id),
-                1,
-                "Could not encode the dependency lock",
-            )),
-        }
+        add_provider(&mut available, &dep.manifest, &dep.lock, errors);
     }
-    let pins = |manifest: &Manifest| {
+    let pins = |manifest: &Manifest, providers: &BTreeMap<String, Pin>| {
         manifest
             .require
             .iter()
             .filter_map(|(_, requirement)| {
-                let provider = dependencies
-                    .iter()
-                    .find(|d| {
-                        d.manifest
-                            .stands_in
-                            .as_ref()
-                            .is_some_and(|alias| alias.id == requirement.id)
-                    })
-                    .map_or(requirement.id.as_str(), |d| d.manifest.id.as_str());
-                let mut pin = available.get(provider)?.clone();
+                let mut pin = providers.get(&requirement.id)?.clone();
                 pin.git.clone_from(&requirement.git);
                 Some((requirement.id.clone(), pin))
             })
             .collect()
     };
+    lock.dependencies = pins(part, &available);
+    // A previous consumer may itself depend on this folder or the
+    // contract it fulfils. Its earlier lock must still describe that edge.
+    add_provider(&mut available, part, lock, errors);
     for dep in dependencies {
-        if dep.lock.dependencies != pins(&dep.manifest) {
+        if dep.lock.dependencies != pins(&dep.manifest, &available) {
             errors.push(Problem::new(
                 &format!("{}/part.lock", dep.lock.id),
                 1,
@@ -353,7 +332,32 @@ fn verify_pins(
             ));
         }
     }
-    pins(part)
+}
+
+fn add_provider(
+    available: &mut BTreeMap<String, Pin>,
+    manifest: &Manifest,
+    lock: &Lock,
+    errors: &mut crate::Problems,
+) {
+    let Ok(encoded) = serde_json::to_vec(lock) else {
+        errors.push(Problem::new(
+            &format!("{}/part.lock", lock.id),
+            1,
+            "Could not encode the dependency lock",
+        ));
+        return;
+    };
+    let pin = Pin {
+        provider: lock.id.clone(),
+        version: lock.version.clone(),
+        git: None,
+        digest: blake3::hash(&encoded).to_hex().to_string(),
+    };
+    if let Some(alias) = &manifest.stands_in {
+        available.insert(alias.id.clone(), pin.clone());
+    }
+    available.insert(lock.id.clone(), pin);
 }
 
 // NOFOLLOW protects only the final component of one open. Pin each directory

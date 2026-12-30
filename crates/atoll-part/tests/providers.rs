@@ -66,3 +66,20 @@ fn the_lock_pins_the_actual_provider_and_a_missing_or_mistyped_export_fails() {
     write(root, "select.json", &child.replace("label", "another"));
     assert!(inspect().is_err());
 }
+
+#[test]
+fn the_current_folder_is_included_when_rechecking_a_consumers_pins() {
+    let provider = tempfile::tempdir().unwrap();
+    let user = tempfile::tempdir().unwrap();
+    fs::write(
+        provider.path().join("part.toml"),
+        header("new.rules") + ALIAS,
+    )
+    .unwrap();
+    fs::write(user.path().join("part.toml"), header("user.room") + DEP).unwrap();
+    let mut earlier = check_with(user.path(), &[check(provider.path()).unwrap()]).unwrap();
+    assert!(check_with(provider.path(), std::slice::from_ref(&earlier)).is_ok());
+    earlier.lock.dependencies.clear();
+    let errors = check_with(provider.path(), &[earlier]).unwrap_err();
+    assert!(errors.iter().any(|e| e.file == "user.room/part.lock"));
+}
