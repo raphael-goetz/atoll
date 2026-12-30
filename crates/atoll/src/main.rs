@@ -8,6 +8,7 @@ mod friendly;
 mod games;
 mod mcp;
 mod node;
+mod part;
 mod remote;
 mod serve;
 mod session;
@@ -58,6 +59,8 @@ async fn main() -> anyhow::Result<ExitCode> {
     };
     let result = if let Err(error) = remote::check_leading(&cli, &matches) {
         Err(error)
+    } else if let Some(args) = matches.subcommand_matches("part") {
+        return part::run(args, matches.get_flag("json"), &registry);
     } else if let Some(result) = session::run(&matches).await {
         result
     } else if let Some(args) = matches.subcommand_matches("up") {
@@ -264,6 +267,7 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
         .subcommand(backup::restore_command())
         .subcommand(remote::options(ops, &remote::OPTIONS))
         .subcommand(games::project::command())
+        .subcommand(part::command())
         .subcommand(mcp::agent_command())
         .subcommand(mcp::command());
     for descriptor in registry.descriptors(&ctx.principal) {
