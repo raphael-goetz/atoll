@@ -63,7 +63,6 @@ jobs:
               - '!crates/atoll-site/**'
               - '!crates/atoll-studio/**'
               - '!crates/atoll-tide/**'
-              - '!crates/atoll-ui/**'
               - '!crates/atoll-voyage/**'
               - 'vendor/**'
               - 'Cargo.toml'
