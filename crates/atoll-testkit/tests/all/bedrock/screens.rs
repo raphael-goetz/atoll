@@ -1,5 +1,6 @@
 //! Compare the actual packets delivered to two players in the same world.
 mod menus;
+mod scenes;
 mod sounds;
 
 use super::*;
@@ -13,6 +14,7 @@ async fn join(server: &RunningEngine, address: SocketAddr) -> Result<(Bot, bedro
                 server.local_addr(),
                 BotOptions {
                     observe_sounds: true,
+                    observe_effects: true,
                     connect_timeout: WAIT,
                     ..BotOptions::named("Reader")
                 },

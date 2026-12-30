@@ -30,6 +30,7 @@ use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use uuid::Uuid;
 
 pub mod audio;
+pub mod camera;
 mod input;
 mod limbo;
 pub mod packs;
@@ -413,6 +414,7 @@ impl World {
         packets.push(close_forms);
         // The old server may have gone away before it could stop its music.
         packets.push(audio::stop(None)?);
+        packets.push(camera::clear()?);
         for (id, name, size) in [
             (59, ContainerName::Cursor, 1),
             (0, ContainerName::Inventory, 36),
