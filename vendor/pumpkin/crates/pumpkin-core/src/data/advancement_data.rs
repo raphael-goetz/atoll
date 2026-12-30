@@ -2,10 +2,11 @@ use crate::entity::player::Player;
 use crate::entity::player::advancement::{AdvancementDataError, PlayerAdvancement};
 use pumpkin_data::Advancement;
 use pumpkin_util::identifier::Identifier;
+use std::collections::HashMap;
 use std::fs::create_dir_all;
 use std::path::{Path, PathBuf};
 use std::slice;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use tracing::error;
 use uuid::Uuid;
 
@@ -14,9 +15,9 @@ pub struct AdvancementManager {
     pub advancement_path: PathBuf,
     pub enabled: bool,
     pub save_enabled: bool,
-    /// One save at a time. Two of the same player would share a temporary file,
-    /// and the older one could end last.
-    pub(crate) writes: tokio::sync::Mutex<()>,
+    /// Only writers of the same file share a temporary name. Retain no
+    /// strong references here, including when a waiting task is cancelled.
+    writes: Mutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>>,
 }
 
 impl AdvancementManager {
@@ -37,7 +38,7 @@ impl AdvancementManager {
             advancement_path: path,
             enabled,
             save_enabled: enabled && save_enabled,
-            writes: tokio::sync::Mutex::default(),
+            writes: Mutex::default(),
         }
     }
 
@@ -55,6 +56,24 @@ impl AdvancementManager {
         PlayerAdvancement::new(self, owner)
     }
 
+    pub(crate) async fn write_for(&self, path: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut active = self
+                .writes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(lock) = active.get(path).and_then(Weak::upgrade) {
+                lock
+            } else {
+                active.retain(|_, entry| entry.strong_count() != 0);
+                let lock = Arc::new(tokio::sync::Mutex::new(()));
+                active.insert(path.to_owned(), Arc::downgrade(&lock));
+                lock
+            }
+        };
+        lock.lock_owned().await
+    }
+
     /// Saves the advancements of all provided players.
     pub async fn save_all_players(
         &self,
@@ -63,29 +82,31 @@ impl AdvancementManager {
         if !self.save_enabled {
             return Ok(());
         }
-        let _writes = self.writes.lock().await;
-        let mut to_write = Vec::with_capacity(players.len());
+        let mut directory_ready = false;
         for player in players
             .iter()
             .filter(|player| player.client.should_persist_player_data())
         {
-            let guard = player
+            let path = player
                 .advancements
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(json) = guard.serialize_for_save()? {
-                to_write.push((guard.path.clone(), json));
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .path
+                .clone();
+            // Take the snapshot after earlier writes of this file finish.
+            let _write = self.write_for(&path).await;
+            let json = player
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .serialize_for_save()?;
+            let Some(json) = json else { continue };
+            if !directory_ready {
+                tokio::fs::create_dir_all(&self.advancement_path)
+                    .await
+                    .map_err(AdvancementDataError::Io)?;
+                directory_ready = true;
             }
-        }
-        if to_write.is_empty() {
-            return Ok(());
-        }
-
-        if let Err(e) = tokio::fs::create_dir_all(&self.advancement_path).await {
-            error!("Failed to create player advancement directory : {e}");
-            return Err(AdvancementDataError::Io(e));
-        }
-        for (path, json) in to_write {
             replace_file(&path, json)
                 .await
                 .map_err(AdvancementDataError::Io)?;
@@ -117,6 +138,27 @@ pub(crate) async fn replace_file(path: &Path, json: String) -> std::io::Result<(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn a_busy_advancement_file_only_delays_its_own_player() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Arc::new(AdvancementManager::new(dir.path(), true, true));
+        let first = manager.clone().new_player_advancement(Uuid::new_v4());
+        let second = manager.clone().new_player_advancement(Uuid::new_v4());
+        let writing = manager.write_for(&first.path).await;
+        let same = first.save();
+        tokio::pin!(same);
+        assert!(futures::poll!(&mut same).is_pending());
+        tokio::time::timeout(std::time::Duration::from_secs(5), second.save())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(second.path.is_file());
+        assert!(!first.path.exists());
+        drop(writing);
+        same.await.unwrap();
+        assert!(first.path.is_file());
+    }
 
     #[test]
     fn advancement_manager_new() {
