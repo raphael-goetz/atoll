@@ -116,6 +116,7 @@ glam = "0.34.3"
 naga = { version = "31.0.0", features = ["wgsl-in", "glsl-out"] }
 atoll-model = { path = "crates/atoll-model" }
 atoll-pack = { path = "crates/atoll-pack" }
+atoll-part = { path = "crates/atoll-part" }
 atoll-world = { path = "crates/atoll-world" }
 lz4_flex = { version = "0.11.7", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 xxhash-rust = { version = "0.8.21", features = ["xxh32", "xxh64"] }
@@ -134,6 +135,8 @@ similar = { version = "2.7", default-features = false, features = ["text"] }
 wasmtime = { version = "51.0.2", default-features = false, features = ["component-model", "cranelift", "runtime", "std"] }
 wasmtime-wasi = { version = "51.0.2", default-features = false }
 wit-bindgen = { version = "0.64.1", default-features = false, features = ["macros", "realloc"] }
+semver = { version = "1.0.28", features = ["serde"] }
+wasmparser = { version = "0.263.0", default-features = false, features = ["component-model", "validate", "features", "std", "simd", "hash-collections"] }
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "webgl", "webgpu", "wgsl"] }
 zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

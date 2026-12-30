@@ -1,0 +1,64 @@
+//! Offline parts contract. Nothing here installs code, opens a network
+//! connection, grants rights or executes a guest.
+//!
+//! Use [`parse`] and [`resolve`] on manifests for a proposed installation.
+
+mod manifest;
+mod resolve;
+
+pub use manifest::{Contribution, Dependency, Git, Kind, Manifest, Replacement, Scope, parse};
+pub use resolve::{Resolution, resolve};
+
+use serde::Serialize;
+
+/// An author can fix independent problems together. Paths are relative to the
+/// part. Line one is used for a missing file or a binary.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, thiserror::Error)]
+#[error("{file}:{line}: {message}")]
+pub struct Problem {
+    /// File within the folder.
+    pub file: String,
+    /// One-based line number.
+    pub line: usize,
+    /// What to change.
+    pub message: String,
+}
+
+impl Problem {
+    fn new(file: &str, line: usize, message: impl Into<String>) -> Self {
+        Self {
+            file: file.into(),
+            line: line.max(1),
+            message: message.into(),
+        }
+    }
+
+    fn manifest(line: usize, message: impl Into<String>) -> Self {
+        Self::new("part.toml", line, message)
+    }
+}
+
+fn name(s: &str) -> bool {
+    // IDs appear in paths, bindings and diagnostics. Keep them portable.
+    s.len() <= 96
+        && s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
+}
+
+fn qualified(s: &str) -> bool {
+    s.len() <= 96 && s.contains('.') && s.split('.').all(name)
+}
+
+fn path(s: &str) -> bool {
+    // Bound traversal depth and fit portable archive paths. Never clean up
+    // an alias such as a/../b, since that changes the bytes named by a lock.
+    s.len() <= 240
+        && s.split('/').count() <= 12
+        && s.split('/').all(|segment| {
+            !matches!(segment, "" | "." | "..")
+                && segment
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+        })
+}

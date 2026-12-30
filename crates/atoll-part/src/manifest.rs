@@ -1,0 +1,383 @@
+use std::collections::BTreeSet;
+
+use semver::{Version, VersionReq};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use toml::Spanned;
+
+use crate::{Problem, name, path, qualified};
+
+/// One format, also used to check the part's host requirement. The Atoll
+/// executable has its own version and may support several interfaces.
+pub(crate) const FORMAT: u32 = 1;
+/// Bound parser allocation, including malformed TOML before counting rows.
+pub(crate) const MAX_MANIFEST: usize = 64 * 1024;
+
+/// A pinned repository. An installer obtains bytes separately. A commit
+/// identifies a checkout, while the lock verifies the files actually used.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Git {
+    /// Public HTTPS repository address without credentials.
+    pub url: String,
+    /// Full lowercase Git object ID (SHA-1 or SHA-256).
+    pub commit: String,
+}
+
+impl Git {
+    fn valid(&self) -> bool {
+        self.url.len() <= 512
+            && self
+                .url
+                .strip_prefix("https://")
+                .and_then(|s| s.split_once('/'))
+                .is_some_and(|(host, repo)| {
+                    !host.is_empty()
+                        && host
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+                        && path(repo)
+                })
+            && matches!(self.commit.len(), 40 | 64)
+            && self
+                .commit
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    }
+}
+
+/// A startup prerequisite. No rights flow along this edge.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dependency {
+    /// Permanent part identity.
+    pub id: String,
+    /// Accepted semantic versions.
+    pub version: VersionReq,
+    /// Omit this integration when the part is absent.
+    #[serde(default)]
+    pub optional: bool,
+    /// A folder can satisfy the requirement offline when no source is given.
+    pub git: Option<Git>,
+}
+
+/// Replace one inner recipe at its stable step ID.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Replacement {
+    /// Owner recipe.
+    pub recipe: String,
+    /// Permanent ID within that recipe.
+    pub step: String,
+    /// New recipe with the same ports.
+    pub with: String,
+}
+
+/// Host-managed lifetime and ownership. Every key also includes the network.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    /// Per opaque player, optionally narrowed to an entry and enrolment.
+    Player,
+    /// Per permanent content entry.
+    Entry,
+    /// One record for the network.
+    Network,
+}
+
+/// Where a file attaches. The host checks the requested rights again on use.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Kind {
+    /// Versioned content schema.
+    Type {},
+    /// Locale and message keys.
+    Texts {},
+    /// Resource pack file at a namespaced path.
+    Pack {
+        /// Destination relative to assets.
+        target: String,
+    },
+    /// A conditional record, separate from authored content.
+    State {
+        /// Who owns a record.
+        scope: Scope,
+        /// Narrow a player record to a host enrolment for this entry type.
+        /// Pin the entry and its references when creating the record.
+        per_enrolment: Option<String>,
+        /// Positive retention period after the record becomes inactive.
+        retention_days: u32,
+    },
+    /// Schema of a redacted public event. Authorized readers can replay
+    /// deliveries from a host cursor. Publishing is always a proposal.
+    Event {
+        /// Right checked at subscription, replay and delivery.
+        right: String,
+    },
+    /// A guest loaded on a recipe or operation call.
+    Service {
+        /// Definition families to pin and supply.
+        definitions: Vec<String>,
+        /// Declared state families available for this delivery.
+        state: Vec<String>,
+    },
+    /// A component invoked for the lifetime of a match.
+    Game {
+        /// Definition family for typed settings, maps and other references.
+        settings: String,
+        /// Root of the match's editable rules.
+        recipe: String,
+    },
+    /// A named, individually authorized read or planned change.
+    Operation {},
+    /// Studio description, including forms.
+    Page {},
+    /// Saved connections and optional event subscription.
+    Recipe {},
+    /// An acceptance fixture.
+    Test {},
+}
+
+/// One permanent export and the relative file containing it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Contribution {
+    /// Namespaced identity independent of filename and version.
+    pub id: String,
+    /// File in this folder.
+    pub file: String,
+    /// Place and contract.
+    #[serde(flatten)]
+    pub kind: Kind,
+}
+
+/// A parsed, checked description. Source lines are kept for resolution errors.
+#[derive(Clone, Debug)]
+pub struct Manifest {
+    /// Permanent part identity.
+    pub id: String,
+    /// Exact release of this folder.
+    pub version: Version,
+    /// Compatible versions of the parts contract.
+    pub host: VersionReq,
+    /// Requested capabilities. Installation must grant them separately.
+    pub rights: BTreeSet<String>,
+    /// Direct dependencies with their manifest lines.
+    pub require: Vec<(usize, Dependency)>,
+    /// Exports with their manifest lines.
+    pub provide: Vec<(usize, Contribution)>,
+    /// Proposed changes to named steps with their manifest lines.
+    pub replace: Vec<(usize, Replacement)>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Raw {
+    format: Spanned<u32>,
+    id: Spanned<String>,
+    version: Spanned<String>,
+    host: Spanned<String>,
+    #[serde(default)]
+    rights: Vec<Spanned<String>>,
+    #[serde(default)]
+    require: Vec<Spanned<toml::Table>>,
+    #[serde(default)]
+    provide: Vec<Spanned<toml::Table>>,
+    #[serde(default)]
+    replace: Vec<Spanned<toml::Table>>,
+}
+
+/// Parse bounded TOML and return all independently identifiable errors.
+/// A syntax error that prevents reading the document is reported on its own.
+pub fn parse(text: &str) -> Result<Manifest, Vec<Problem>> {
+    let mut errors = Vec::new();
+    match read(text, &mut errors) {
+        Some(part) if errors.is_empty() => Ok(part),
+        _ => Err(errors),
+    }
+}
+
+pub(crate) fn read(text: &str, errors: &mut Vec<Problem>) -> Option<Manifest> {
+    if text.len() > MAX_MANIFEST {
+        errors.push(Problem::manifest(1, "Keep part.toml within 64 KiB"));
+        return None;
+    }
+    let line = |offset: usize| {
+        1 + text.as_bytes()[..offset.min(text.len())]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count()
+    };
+    let raw: Raw = match toml::from_str(text) {
+        Ok(raw) => raw,
+        Err(e) => {
+            errors.push(Problem::manifest(
+                e.span().map_or(1, |s| line(s.start)),
+                e.message(),
+            ));
+            return None;
+        }
+    };
+    if *raw.format.get_ref() != FORMAT {
+        errors.push(Problem::manifest(
+            line(raw.format.span().start),
+            "Use part format 1",
+        ));
+    }
+    if !qualified(raw.id.get_ref()) {
+        errors.push(Problem::manifest(
+            line(raw.id.span().start),
+            "Give the part a lowercase dotted ID such as trail.quests",
+        ));
+    }
+    let version = Version::parse(raw.version.get_ref()).map_err(|_| {
+        errors.push(Problem::manifest(
+            line(raw.version.span().start),
+            "Give an exact version such as 1.0.0",
+        ));
+    });
+    let host = VersionReq::parse(raw.host.get_ref()).map_err(|_| {
+        errors.push(Problem::manifest(
+            line(raw.host.span().start),
+            "Give a host version range such as ^1",
+        ));
+    });
+    if let Ok(ref req) = host
+        && !req.matches(&Version::new(1, 0, 0))
+    {
+        errors.push(Problem::manifest(
+            line(raw.host.span().start),
+            "This host provides parts 1.0.0. Choose a compatible part",
+        ));
+    }
+
+    // Bound the permission review, graph fan-out, index and replacement diff.
+    if raw.rights.len() > 64
+        || raw.require.len() > 32
+        || raw.provide.len() > 128
+        || raw.replace.len() > 64
+    {
+        errors.push(Problem::manifest(
+            1,
+            "Use at most 64 rights, 32 dependencies, 128 contributions and 64 replacements",
+        ));
+        return None;
+    }
+    let mut rights = BTreeSet::new();
+    for right in raw.rights {
+        let n = line(right.span().start);
+        if !qualified(right.get_ref())
+            || right.get_ref().contains('-')
+            || !rights.insert(right.into_inner())
+        {
+            errors.push(Problem::manifest(
+                n,
+                "Request each right once with a dotted name",
+            ));
+        }
+    }
+    let require = rows::<Dependency>(raw.require, line, errors);
+    let provide = rows::<Contribution>(raw.provide, line, errors);
+    let replace = rows::<Replacement>(raw.replace, line, errors);
+    let mut seen = BTreeSet::new();
+    for (n, dep) in &require {
+        if !qualified(&dep.id) || !seen.insert(&dep.id) {
+            errors.push(Problem::manifest(
+                *n,
+                "Name each dependency once with a dotted ID",
+            ));
+        }
+        if dep.git.as_ref().is_some_and(|git| !git.valid()) {
+            errors.push(Problem::manifest(
+                *n,
+                "Give a public HTTPS Git address and a full lowercase commit ID",
+            ));
+        }
+    }
+    seen.clear();
+    for (n, item) in &provide {
+        if !qualified(&item.id) || !seen.insert(&item.id) {
+            errors.push(Problem::manifest(
+                *n,
+                "Give each contribution its own dotted ID",
+            ));
+        }
+        if !path(&item.file) || matches!(item.file.as_str(), "part.toml" | "part.lock") {
+            errors.push(Problem::manifest(
+                *n,
+                "Name a relative file inside the part",
+            ));
+        }
+        let message = match &item.kind {
+            Kind::Operation {} if item.id.contains('-') => {
+                Some("Use underscores instead of hyphens in operation names")
+            }
+            Kind::State {
+                scope,
+                per_enrolment: Some(id),
+                ..
+            } if *scope != Scope::Player || !qualified(id) => {
+                Some("Use a player and a named entry type for enrolments")
+            }
+            Kind::State {
+                retention_days: 0, ..
+            } => Some("Give state a positive retention period in days"),
+            Kind::Pack { target } if !path(target) || !target.contains('/') => {
+                Some("Name the pack namespace and path")
+            }
+            Kind::Game { settings, recipe } if !qualified(settings) || !qualified(recipe) => {
+                Some("Name the settings type and the game's recipe")
+            }
+            Kind::Event { right } if !rights.contains(right) => {
+                Some("Declare the event's read right in rights")
+            }
+            Kind::Service { definitions, state }
+                if !definitions.iter().chain(state).all(|s| qualified(s)) =>
+            {
+                Some("Use dotted IDs for definitions and state")
+            }
+            _ => None,
+        };
+        if let Some(message) = message {
+            errors.push(Problem::manifest(*n, message));
+        }
+    }
+    for (n, binding) in &replace {
+        if !qualified(&binding.recipe) || !name(&binding.step) || !qualified(&binding.with) {
+            errors.push(Problem::manifest(
+                *n,
+                "Name a recipe, a permanent step and its replacement recipe",
+            ));
+        }
+    }
+    Some(Manifest {
+        id: raw.id.into_inner(),
+        // Continue checking files after an invalid version. Invalid manifests
+        // never leave the parser or folder checker as successful results.
+        version: version.unwrap_or_else(|()| Version::new(0, 0, 0)),
+        host: host.unwrap_or(VersionReq::STAR),
+        rights,
+        require,
+        provide,
+        replace,
+    })
+}
+
+// Deserialize each table separately. A bad declaration must not hide the rest.
+fn rows<T: DeserializeOwned>(
+    items: Vec<Spanned<toml::Table>>,
+    line: impl Fn(usize) -> usize,
+    errors: &mut Vec<Problem>,
+) -> Vec<(usize, T)> {
+    items
+        .into_iter()
+        .filter_map(|row| {
+            let n = line(row.span().start);
+            match toml::Value::Table(row.into_inner()).try_into() {
+                Ok(value) => Some((n, value)),
+                Err(e) => {
+                    errors.push(Problem::manifest(n, e.message()));
+                    None
+                }
+            }
+        })
+        .collect()
+}
