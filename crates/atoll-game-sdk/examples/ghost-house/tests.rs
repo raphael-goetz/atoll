@@ -440,6 +440,24 @@ fn keys_and_one_result_survive_random_departures_deaths_and_pickups() {
 }
 
 #[test]
+fn the_last_turn_sends_every_survivors_final_health_within_one_callback() {
+    let mut g = with_options(16, &[("house", "2"), ("keys", "1"), ("quota", "100")]);
+    begin_hunt(&mut g);
+    for i in 0..16 {
+        turn(&mut g, i, i);
+    }
+    g.mock().take();
+    g.tick(state(&g).since + 60);
+    assert_eq!(state(&g).phase, Phase::Lights);
+    let effects = g.mock().take();
+    assert!(effects.len() <= 64);
+    for s in &state(&g).seats {
+        assert!(effects.contains(&Action::Effect(s.id, Status::Darkness, 0, 1)));
+        assert!(effects.contains(&Action::SetHealth(s.id, s.hp)));
+    }
+}
+
+#[test]
 fn ghosts_ignore_other_ghosts_and_the_dark_house_protects_them_from_falls() {
     let mut g = with_options(3, &[("ghosts", "2"), ("keys", "1")]);
     begin_hunt(&mut g);

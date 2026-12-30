@@ -61,9 +61,9 @@ pub(super) fn lights(ctx: &Ctx, r: &mut Round, gear: &Gear) {
             check(ctx, ctx.effect(s.id, Status::Darkness, 0, 1));
             s.equipped = gear.equip(ctx, s, r.phase);
         }
-        if s.ghost || ctx.health(s.id).is_ok_and(|hp| hp.current != s.hp.current) {
-            check(ctx, ctx.set_health(s.id, s.hp));
-        }
+        // A house strike in this callback is still absent from the host
+        // sample. Send the final value even if it matches that sample.
+        check(ctx, ctx.set_health(s.id, s.hp));
     }
     if r.seats.len() <= 8 {
         outlines(ctx, r, 14);
