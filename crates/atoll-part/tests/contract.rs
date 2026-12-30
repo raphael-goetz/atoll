@@ -117,6 +117,30 @@ git = { url = "https://example.org/team/project", commit = "main" }
 }
 
 #[test]
+fn omitted_and_mistyped_headers_do_not_hide_issues_in_other_files() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("part.toml"),
+        "id = 42\nversion = true\nrights = [7]\n[[provide]]\nkind='type'\nid='demo.quest'\nfile='quest.json'\n",
+    ).unwrap();
+    fs::write(dir.path().join("quest.json"), "{\n!}").unwrap();
+    let errors = check(dir.path()).unwrap_err();
+    for reason in [
+        "format 1",
+        "dotted ID",
+        "exact version",
+        "host version",
+        "each right",
+    ] {
+        assert!(
+            errors.iter().any(|e| e.message.contains(reason)),
+            "{errors:?}"
+        );
+    }
+    assert!(errors.iter().any(|e| e.file == "quest.json" && e.line == 2));
+}
+
+#[test]
 fn optional_is_visible_but_wrong_versions_and_multiple_writers_are_not_silent() {
     let needs = part(
         "trail.quest",

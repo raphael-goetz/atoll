@@ -171,18 +171,32 @@ pub struct Manifest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Raw {
-    format: Spanned<u32>,
-    id: Spanned<String>,
-    version: Spanned<String>,
-    host: Spanned<String>,
+    #[serde(default = "missing_header")]
+    format: Spanned<toml::Value>,
+    #[serde(default = "missing_header")]
+    id: Spanned<toml::Value>,
+    #[serde(default = "missing_header")]
+    version: Spanned<toml::Value>,
+    #[serde(default = "missing_header")]
+    host: Spanned<toml::Value>,
     #[serde(default)]
-    rights: Vec<Spanned<String>>,
+    rights: Vec<Spanned<toml::Value>>,
     #[serde(default)]
-    require: Vec<Spanned<toml::Table>>,
+    require: Vec<Spanned<toml::Value>>,
     #[serde(default)]
-    provide: Vec<Spanned<toml::Table>>,
+    provide: Vec<Spanned<toml::Value>>,
     #[serde(default)]
-    replace: Vec<Spanned<toml::Table>>,
+    replace: Vec<Spanned<toml::Value>>,
+}
+
+// An empty string is invalid for every header field. Report omissions at
+// line one while still checking all declarations and their files.
+fn missing_header() -> Spanned<toml::Value> {
+    Spanned::new(0..0, toml::Value::String(String::new()))
+}
+
+fn string(value: &Spanned<toml::Value>) -> &str {
+    value.get_ref().as_str().unwrap_or_default()
 }
 
 /// Parse bounded TOML and return all independently identifiable errors.
@@ -216,25 +230,25 @@ pub(crate) fn read(text: &str, errors: &mut Vec<Problem>) -> Option<Manifest> {
             return None;
         }
     };
-    if *raw.format.get_ref() != FORMAT {
+    if raw.format.get_ref().as_integer() != Some(i64::from(FORMAT)) {
         errors.push(Problem::manifest(
             line(raw.format.span().start),
             "Use part format 1",
         ));
     }
-    if !qualified(raw.id.get_ref()) {
+    if !qualified(string(&raw.id)) {
         errors.push(Problem::manifest(
             line(raw.id.span().start),
             "Give the part a lowercase dotted ID such as trail.quests",
         ));
     }
-    let version = Version::parse(raw.version.get_ref()).map_err(|_| {
+    let version = Version::parse(string(&raw.version)).map_err(|_| {
         errors.push(Problem::manifest(
             line(raw.version.span().start),
             "Give an exact version such as 1.0.0",
         ));
     });
-    let host = VersionReq::parse(raw.host.get_ref()).map_err(|_| {
+    let host = VersionReq::parse(string(&raw.host)).map_err(|_| {
         errors.push(Problem::manifest(
             line(raw.host.span().start),
             "Give a host version range such as ^1",
@@ -264,10 +278,8 @@ pub(crate) fn read(text: &str, errors: &mut Vec<Problem>) -> Option<Manifest> {
     let mut rights = BTreeSet::new();
     for right in raw.rights {
         let n = line(right.span().start);
-        if !qualified(right.get_ref())
-            || right.get_ref().contains('-')
-            || !rights.insert(right.into_inner())
-        {
+        let value = string(&right);
+        if !qualified(value) || value.contains('-') || !rights.insert(value.to_owned()) {
             errors.push(Problem::manifest(
                 n,
                 "Request each right once with a dotted name",
@@ -349,7 +361,7 @@ pub(crate) fn read(text: &str, errors: &mut Vec<Problem>) -> Option<Manifest> {
         }
     }
     Some(Manifest {
-        id: raw.id.into_inner(),
+        id: string(&raw.id).to_owned(),
         // Continue checking files after an invalid version. Invalid manifests
         // never leave the parser or folder checker as successful results.
         version: version.unwrap_or_else(|()| Version::new(0, 0, 0)),
@@ -363,7 +375,7 @@ pub(crate) fn read(text: &str, errors: &mut Vec<Problem>) -> Option<Manifest> {
 
 // Deserialize each table separately. A bad declaration must not hide the rest.
 fn rows<T: DeserializeOwned>(
-    items: Vec<Spanned<toml::Table>>,
+    items: Vec<Spanned<toml::Value>>,
     line: impl Fn(usize) -> usize,
     errors: &mut Vec<Problem>,
 ) -> Vec<(usize, T)> {
@@ -371,7 +383,7 @@ fn rows<T: DeserializeOwned>(
         .into_iter()
         .filter_map(|row| {
             let n = line(row.span().start);
-            match toml::Value::Table(row.into_inner()).try_into() {
+            match row.into_inner().try_into() {
                 Ok(value) => Some((n, value)),
                 Err(e) => {
                     errors.push(Problem::manifest(n, e.message()));
