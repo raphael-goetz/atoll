@@ -2,7 +2,7 @@
 
 mod sections;
 
-use super::page::{Result, copies, each, listen};
+use super::page::{Result, copies, each, listen, status};
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{Document, Element, Event, HtmlInputElement, Window};
 
@@ -82,11 +82,7 @@ fn demos(doc: &Document, root: &Element) -> Result<()> {
     if root.query_selector("details[data-demo]")?.is_none() {
         return Ok(());
     }
-    let status = doc.create_element("span")?;
-    status.set_class_name("ui-sr-only");
-    status.set_attribute("role", "status")?;
-    status.set_attribute("aria-atomic", "true")?;
-    doc.body().ok_or("body")?.append_child(&status)?;
+    let status = status(doc)?;
     each(root, "details[data-demo]", |details| {
         let result = details
             .query_selector(":scope > p")?

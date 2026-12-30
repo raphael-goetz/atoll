@@ -5,7 +5,7 @@ use super::{
     reveal,
     search::{Hit, Index, Query, Section},
 };
-use crate::page::{Result, listen};
+use crate::page::{Result, listen, status};
 use js_sys::{Array, Promise, Reflect};
 use std::{
     cell::{Cell, RefCell},
@@ -309,16 +309,11 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
     input.set_attribute("aria-controls", &list.id())?;
     input.set_attribute("aria-autocomplete", "list")?;
     input.set_attribute("aria-keyshortcuts", "/")?;
-    let count = doc.create_element("span")?;
-    count.set_class_name("ui-sr-only");
-    count.set_attribute("role", "status")?;
-    count.set_attribute("aria-live", "polite")?;
-    doc.body().ok_or("body")?.append_child(&count)?;
     let finder = Rc::new(Finder {
         doc: doc.clone(),
         input: input.clone().dyn_into()?,
         list: list.clone(),
-        count,
+        count: status(doc)?,
         load: RefCell::new(Load::Idle),
         rendered: RefCell::new(None),
         selected: Cell::new(None),

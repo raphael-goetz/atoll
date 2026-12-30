@@ -30,6 +30,17 @@ pub(super) fn listen(
     element.add_event_listener_with_callback(event, handle.into_js_value().unchecked_ref())
 }
 
+/// An invisible line that screen readers read out whenever its text changes.
+pub(super) fn status(doc: &Document) -> Result<Element> {
+    let status = doc.create_element("span")?;
+    status.set_class_name("ui-sr-only");
+    status.set_attribute("role", "status")?;
+    status.set_attribute("aria-live", "polite")?;
+    status.set_attribute("aria-atomic", "true")?;
+    doc.body().ok_or("body")?.append_child(&status)?;
+    Ok(status)
+}
+
 fn select_command(source: &Element, status: &Element) {
     let selected = source
         .owner_document()
