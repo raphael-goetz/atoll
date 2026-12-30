@@ -227,7 +227,8 @@ async fn releasing_a_survivor_returns_the_inventory_from_before_the_first_kit() 
         let p = &bot.player;
         p.inventory.set_selected_slot(3);
         p.inventory.set_stack(3, ItemStack::new(7, &Item::APPLE));
-        p.inventory.set_stack(39, ItemStack::new(1, &Item::IRON_HELMET));
+        p.inventory
+            .set_stack(39, ItemStack::new(1, &Item::IRON_HELMET));
         p.inventory.set_stack(40, ItemStack::new(1, &Item::TORCH));
         {
             let screen = lock(&p.player_screen_handler);
