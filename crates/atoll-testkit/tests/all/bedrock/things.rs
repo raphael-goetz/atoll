@@ -1,6 +1,6 @@
 //! Two clients at one placement. Only the packet observation differs.
 
-use std::net::SocketAddr;
+use std::{io::Write, net::SocketAddr};
 
 use anyhow::{Context, Result, ensure};
 use atoll_content::{
@@ -13,6 +13,7 @@ use atoll_pumpkin::{
 use atoll_testkit::{BotEvent, InteractionChange};
 use atoll_types::{PlayerId, TemplateId};
 use atoll_wire::figures::FigurePacket;
+use flate2::{Compression, Crc, write::ZlibEncoder};
 use serde_json::json;
 use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
 
@@ -20,6 +21,30 @@ use super::{
     WAIT, scenario,
     world::{Pair, near},
 };
+
+// A 64 × 64 solid teal test texture. Build the three PNG chunks in memory.
+fn skin_png() -> Result<Vec<u8>> {
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |kind: &[u8; 4], bytes: &[u8]| {
+        let mut crc = Crc::new();
+        crc.update(kind);
+        crc.update(bytes);
+        png.extend((bytes.len() as u32).to_be_bytes());
+        png.extend(kind);
+        png.extend(bytes);
+        png.extend(crc.sum().to_be_bytes());
+    };
+    chunk(b"IHDR", &[0, 0, 0, 64, 0, 0, 0, 64, 8, 2, 0, 0, 0]);
+    let mut data = ZlibEncoder::new(Vec::new(), Compression::fast());
+    let row = [0, 144, 128].repeat(64);
+    for _ in 0..64 {
+        data.write_all(&[0])?;
+        data.write_all(&row)?;
+    }
+    chunk(b"IDAT", &data.finish()?);
+    chunk(b"IEND", &[]);
+    Ok(png)
+}
 
 struct Scene {
     pair: Pair,
@@ -38,6 +63,15 @@ impl Scene {
             template: Some(template),
             release: None,
         })?;
+        if let Body::Character {
+            skin: Some(texture),
+            ..
+        } = &body
+        {
+            let png = skin_png()?;
+            let texture = texture.clone();
+            figures.skin_source(move || [(texture, png)].into());
+        }
         let position = [0.5, y, 2.5];
         let sign = matches!(body, Body::Text { .. });
         let id = figures.show(FigureSpec {
@@ -81,6 +115,10 @@ impl Scene {
             target
         } else {
             ensure!(kind == "mannequin");
+            pair.java.wait_for(|event| {
+                matches!(event, BotEvent::Figure(FigurePacket::Data { entity, data })
+                    if *entity == display && data.skin.as_ref().and_then(Option::as_deref) == Some("atoll:npc/guide"))
+            }, WAIT).await.context("Java guide texture")?;
             display
         };
         let mut scene = Self {
@@ -146,10 +184,10 @@ impl Scene {
     }
 
     async fn read(&mut self, java: &str, bed: &str) -> Result<()> {
-        self.pair.java.wait_for(|e| matches!(e,
-            BotEvent::Figure(FigurePacket::Data {entity,data})
-            if *entity == self.display && data.name.as_ref().or(data.text.as_ref()).is_some_and(|text| text == java)
-        ), WAIT).await.with_context(|| format!("Java caption {java:?}"))?;
+        self.pair.java.wait_for(|e| {
+            matches!(e, BotEvent::Figure(FigurePacket::Data { entity, data })
+                if *entity == self.display && data.name.as_deref().or(data.text.as_deref()) == Some(java))
+        }, WAIT).await.with_context(|| format!("Java caption {java:?}"))?;
         self.pair
             .bed
             .wait_until(
@@ -173,7 +211,7 @@ async fn figures_turn_and_take_the_same_dialogue_choice() -> Result<()> {
 
 async fn figures(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     let body = Body::Character {
-        skin: None,
+        skin: Some("atoll:npc/guide".into()),
         slim: true,
         follow_viewer: true,
     };
@@ -194,8 +232,8 @@ async fn figures(server: &RunningEngine, address: SocketAddr) -> Result<()> {
                 s.entities.get(&scene.target).is_some_and(|e| {
                     e.kind == "minecraft:player"
                         && e.skin
-                            .is_some_and(|skin| skin.slim && skin.size == [64, 64])
-                        && (-156. ..-150.).contains(&e.head_yaw)
+                            .is_some_and(|skin| skin.colored && skin.slim && skin.size == [64, 64])
+                        && (-156.0..-150.0).contains(&e.head_yaw)
                 }) && !s.players.values().any(String::is_empty)
             },
             WAIT,

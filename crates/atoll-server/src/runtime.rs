@@ -348,7 +348,7 @@ async fn serve(
     actors.menu = crate::menus::install(
         &engine,
         pinned.as_ref(),
-        staged.as_deref(),
+        staged.clone(),
         games.clone(),
         network,
         crate::menus::Site {

@@ -7,6 +7,8 @@ pub struct SkinShape {
     pub size: [u32; 2],
     /// Whether the skin uses narrow arms.
     pub slim: bool,
+    /// Whether any pixel has colour. The engine's blank fallback is white.
+    pub colored: bool,
 }
 
 /// A player, dropped stack or other visible actor.
@@ -339,7 +341,10 @@ fn skin_shape(input: &mut Reader<'_>) -> Result<SkinShape> {
     input.bytes()?;
     input.bytes()?;
     let size = [input.u32()?, input.u32()?];
-    input.bytes()?;
+    let colored = input
+        .bytes()?
+        .chunks_exact(4)
+        .any(|p| p[0] != p[1] || p[1] != p[2]);
     for _ in 0..input.var()? {
         input.take(8)?;
         input.bytes()?;
@@ -365,5 +370,9 @@ fn skin_shape(input: &mut Reader<'_>) -> Result<SkinShape> {
     input.take(5)?;
     input.bytes()?;
     input.bytes()?;
-    Ok(SkinShape { size, slim })
+    Ok(SkinShape {
+        size,
+        slim,
+        colored,
+    })
 }

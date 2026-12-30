@@ -2,6 +2,8 @@
 
 mod bedrock;
 
+pub(super) use bedrock::Skins;
+
 use bytes::Bytes;
 use pumpkin_core::entity::player::Player;
 use pumpkin_data::{
@@ -47,9 +49,9 @@ pub(super) fn send(player: &Player, packets: impl IntoIterator<Item = Bytes>) {
     }
 }
 
-pub(super) fn enter(queue: &mut Vec<Bytes>, shown: &Shown, session: &Session) {
+pub(super) fn enter(queue: &mut Vec<Bytes>, shown: &Shown, session: &Session, skins: &Skins) {
     if session.player.client.bedrock().is_some() {
-        bedrock::spawn(queue, shown);
+        bedrock::spawn(queue, shown, session.pack, skins);
         return;
     }
     queue.extend(spawn(shown.entity, shown.uuid, &shown.spec, session.pack));

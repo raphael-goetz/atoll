@@ -206,6 +206,7 @@ struct Inner {
 
 #[derive(Default)]
 struct State {
+    skins: wire::Skins,
     visits: Arc<crate::transport::Visits>,
     release: Option<ReleaseId>,
     tick: u64,
@@ -386,13 +387,18 @@ impl Shown {
         &mut self,
         id: FigureId,
         sessions: &BTreeMap<ViewerId, Session>,
+        skins: &mut wire::Skins,
         near: &[ViewerId],
         packets: &mut BTreeMap<ViewerId, Vec<Bytes>>,
         events: &mut Vec<FigureEvent>,
     ) {
         let viewers: BTreeSet<_> = near
             .iter()
-            .filter(|viewer| sessions.get(viewer).is_some_and(|s| self.sees(s)))
+            .filter(|viewer| {
+                sessions
+                    .get(viewer)
+                    .is_some_and(|s| self.sees(s) && skins.ready(s, &self.spec.body))
+            })
             .copied()
             .collect();
         let (entered, left) = self.boxes.pair(viewers);
@@ -416,7 +422,7 @@ impl Shown {
             let Some(session) = sessions.get(&viewer) else {
                 continue;
             };
-            wire::enter(packets.entry(viewer).or_default(), self, session);
+            wire::enter(packets.entry(viewer).or_default(), self, session, skins);
             let player = PlayerId(session.player.gameprofile.id);
             let skinned = session.pack;
             let head = pack_degrees(self.spec.yaw);
@@ -657,11 +663,19 @@ impl Inner {
         // Before the figures change: a click refers to what its viewer had.
         Self::judge(&mut state, &sessions, &mut events);
         for (id, mut shown) in self.settle(server, &mut state) {
-            shown.step(id, &sessions, &[], &mut packets, &mut events);
+            shown.step(
+                id,
+                &sessions,
+                &mut state.skins,
+                &[],
+                &mut packets,
+                &mut events,
+            );
         }
-        for ((id, world), shown) in &mut state.shown {
+        let State { shown, skins, .. } = &mut *state;
+        for ((id, world), shown) in shown {
             let near = worlds.get(world).map(Vec::as_slice).unwrap_or_default();
-            shown.step(*id, &sessions, near, &mut packets, &mut events);
+            shown.step(*id, &sessions, skins, near, &mut packets, &mut events);
         }
         for event in &events {
             if let FigureEvent::Unpaired(player, figure) = event
@@ -815,6 +829,13 @@ impl Figures {
             .upgrade()
             .filter(|server| !server.stop_token.is_cancelled())
             .ok_or(FigureError::Stopped)
+    }
+
+    /// Supply the pinned release's PNGs by texture name before showing any
+    /// figures. The loader runs once off the tick, only for a client which
+    /// needs native player profiles. Missing textures use the default look.
+    pub fn skin_source(&self, load: impl FnOnce() -> BTreeMap<String, Vec<u8>> + Send + 'static) {
+        lock(&self.inner.state).skins = wire::Skins::Waiting(Box::new(load));
     }
 
     /// Show a figure in every world of its place from the next tick on.

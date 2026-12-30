@@ -1,6 +1,6 @@
 //! Native projections of the same packet-only figures and their dialogues.
 
-use std::sync::atomic::Ordering;
+use std::{collections::BTreeMap, sync::atomic::Ordering};
 
 use bytes::Bytes;
 use pumpkin_core::{entity::player::Player, net::bedrock::BedrockClient};
@@ -21,8 +21,61 @@ use pumpkin_util::{
     translation::Locale,
 };
 use serde_json::{Value as Json, json};
+use tokio::sync::oneshot;
 
-use super::{Body, Dialogue, FigureError, Shown, component};
+use super::{Body, Dialogue, FigureError, Session, Shown, component};
+
+type Images = BTreeMap<String, Vec<u8>>;
+
+/// Keep only the checked RGBA pixels once loaded. Geometry and arm style
+/// belong to the figure, so one image can serve several different figures.
+#[derive(Default)]
+pub(in crate::figures) enum Skins {
+    #[default]
+    Absent,
+    Waiting(Box<dyn FnOnce() -> Images + Send>),
+    Loading(oneshot::Receiver<Images>),
+    Ready(Images),
+}
+
+impl Skins {
+    pub(in crate::figures) fn ready(&mut self, session: &Session, body: &Body) -> bool {
+        if matches!(self, Self::Absent | Self::Ready(_))
+            || !session.pack
+            || !matches!(body, Body::Character { skin: Some(_), .. })
+            || session.player.client.bedrock().is_none()
+        {
+            return true;
+        }
+        match self {
+            Self::Waiting(_) => {
+                let Some(server) = session.player.world().server.upgrade() else {
+                    return false;
+                };
+                let (tx, rx) = oneshot::channel();
+                if let Self::Waiting(load) = std::mem::replace(self, Self::Loading(rx)) {
+                    drop(server.runtime.spawn_blocking(move || {
+                        let images = load()
+                            .into_iter()
+                            .filter_map(|(name, png)| {
+                                let skin = Player::skin_from_png(&png, name.clone(), false)?;
+                                (skin.image_height == 64).then_some((name, skin.skin_data))
+                            })
+                            .collect();
+                        let _ = tx.send(images);
+                    }));
+                }
+            }
+            Self::Loading(rx) => match rx.try_recv() {
+                Ok(images) => *self = Self::Ready(images),
+                Err(oneshot::error::TryRecvError::Closed) => *self = Self::Absent,
+                Err(oneshot::error::TryRecvError::Empty) => {}
+            },
+            _ => {}
+        }
+        !matches!(self, Self::Loading(_))
+    }
+}
 
 fn encode(packet: &impl BClientPacket) -> Option<Bytes> {
     let mut bytes = Vec::new();
@@ -55,7 +108,7 @@ fn actor(shown: &Shown) -> i32 {
     shown.target().unwrap_or(shown.entity)
 }
 
-pub(super) fn spawn(queue: &mut Vec<Bytes>, shown: &Shown) {
+pub(super) fn spawn(queue: &mut Vec<Bytes>, shown: &Shown, pack: bool, skins: &Skins) {
     let spec = &shown.spec;
     let [x, y, z] = spec.position.map(|n| n as f32);
     let id = i64::from(actor(shown));
@@ -63,8 +116,14 @@ pub(super) fn spawn(queue: &mut Vec<Bytes>, shown: &Shown) {
     let rotation = Vector2::new(0., spec.yaw);
     let mut data = metadata();
     match spec.body {
-        Body::Character { slim, .. } => {
+        Body::Character { ref skin, slim, .. } => {
+            let texture = skin.as_ref().filter(|_| pack);
             let mut skin = Skin::steve();
+            if let (Skins::Ready(images), Some(name)) = (skins, texture)
+                && let Some(pixels) = images.get(name)
+            {
+                skin.skin_data.clone_from(pixels);
+            }
             skin.set_slim(slim);
             skin.skin_id = format!("atoll:{}", shown.uuid);
             skin.full_id.clone_from(&skin.skin_id);
