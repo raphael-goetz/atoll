@@ -787,6 +787,29 @@ fn the_last_sample_counts_a_swing_and_a_candlestick_use_alike() {
 }
 
 #[test]
+fn the_weapon_announcements_match_the_slots_at_night_and_at_lights() {
+    for count in [1, 2] {
+        let mut g = with_options(count, &[("keys", "1")]);
+        let haunted = state(&g).seats.len() - 1;
+        g.tick(state(&g).deadline);
+        let night = g.mock().take();
+        if count == 2 {
+            assert!(night.iter().any(|a| matches!(a, Action::Message(None, text)
+                if text.contains("sickle in slot 1"))));
+            assert!(night.iter().any(|a| matches!(a, Action::Equip(_, _, items)
+                if items.iter().any(|e| e.slot == 0 && e.item == assets::SICKLE))));
+        }
+        turn(&mut g, haunted, 0);
+        g.tick(state(&g).since + state(&g).settings.turn);
+        let lit = g.mock().take();
+        assert!(lit.iter().any(|a| matches!(a, Action::Message(None, text)
+            if text.contains("candlestick in slot 2") && (count == 2 || text.contains("three times")))));
+        assert!(lit.iter().any(|a| matches!(a, Action::Equip(_, _, items)
+            if items.iter().any(|e| e.slot == 1 && e.item == assets::CANDLESTICK))));
+    }
+}
+
+#[test]
 fn the_first_haunted_message_explains_the_configured_turn() {
     for (setting, expected) in [
         ("1", "1 second."),

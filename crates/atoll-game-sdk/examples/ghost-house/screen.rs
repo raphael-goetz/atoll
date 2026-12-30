@@ -23,7 +23,10 @@ pub(super) fn role(ctx: &Ctx, s: &Seat, turn: u64) {
     if s.ghost {
         check(
             ctx,
-            ctx.send(s.id, "You are a ghost. Hunt when the doors slam."),
+            ctx.send(
+                s.id,
+                "You are a ghost. When the doors slam, hunt with the sickle in slot 1.",
+            ),
         );
     } else {
         let seconds = turn / SECOND;
@@ -33,7 +36,7 @@ pub(super) fn role(ctx: &Ctx, s: &Seat, turn: u64) {
         )));
         check(
             ctx,
-            ctx.send(s.id, "Use slot 9 and keep looking at the block."),
+            ctx.send(s.id, "Keys are in slot 9. Keep looking at the block. When the lights come on, switch to the candlestick in slot 2."),
         );
     }
     let choices = abilities::Kind::choices(s.ghost)
@@ -58,14 +61,24 @@ pub(super) fn turn(ctx: &Ctx, r: &Round) {
         }
         Phase::Night => {
             title(ctx, None, "The night begins", "");
-            check(ctx, ctx.broadcast("The night begins"));
+            let line = if r.hunter.is_some() {
+                "The night begins. Select a key in slot 9."
+            } else {
+                "The night begins. Ghosts, select the sickle in slot 1. Haunted, use keys in slot 9."
+            };
+            check(ctx, ctx.broadcast(line));
         }
         Phase::Lights => {
             title(ctx, None, "The lights are on", "Fight back");
             for s in r.seats.iter().filter(|s| s.active() && s.ghost) {
                 title(ctx, Some(s.id), "The lights are on", "Run or finish them");
             }
-            check(ctx, ctx.broadcast("The lights are on"));
+            let line = if r.hunter.is_some() {
+                "The lights are on. Select the candlestick in slot 2. Strike the figure three times to win."
+            } else {
+                "The lights are on. Haunted, select the candlestick in slot 2 and attack the ghosts."
+            };
+            check(ctx, ctx.broadcast(line));
         }
         Phase::End => {
             let Some(v) = r.verdict else { return };
