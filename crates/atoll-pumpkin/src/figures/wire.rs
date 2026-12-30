@@ -114,6 +114,13 @@ pub(super) fn open(
     }
 }
 
+pub(super) fn latest_form(player: &Player, id: u32) -> bool {
+    player
+        .client
+        .bedrock()
+        .is_some_and(|client| bedrock::latest(client, id))
+}
+
 pub(super) fn close(player: &Player, open: &Open) -> Option<Bytes> {
     if open.viewer != super::viewer_id(player) {
         return None;

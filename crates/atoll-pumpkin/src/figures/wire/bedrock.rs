@@ -269,9 +269,13 @@ pub(super) fn dialogue(
     Ok((packet, id))
 }
 
+pub(super) fn latest(client: &BedrockClient, form: u32) -> bool {
+    client.next_form_id.load(Ordering::Relaxed) == form.wrapping_add(1)
+}
+
 pub(super) fn clear(client: &BedrockClient, form: u32) -> Option<Bytes> {
     // CloseForm clears the entire stack. Do not close a newer menu.
-    if client.next_form_id.load(Ordering::Relaxed) != form.wrapping_add(1) {
+    if !latest(client, form) {
         return None;
     }
     let mut bytes = Vec::new();

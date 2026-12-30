@@ -228,7 +228,10 @@ async fn figures(server: &RunningEngine, address: SocketAddr) -> Result<()> {
                 let BotEvent::Figure(FigurePacket::Data { entity, data }) = event else {
                     return false;
                 };
-                *entity == display && data.head_yaw.is_some_and(|yaw| (150.0..156.0).contains(&yaw))
+                *entity == display
+                    && data
+                        .head_yaw
+                        .is_some_and(|yaw| (150.0..156.0).contains(&yaw))
             },
             WAIT,
         )
@@ -263,7 +266,7 @@ async fn figures(server: &RunningEngine, address: SocketAddr) -> Result<()> {
         choices: vec![json!({"text":"Lobby"}), json!({"text":"Games"})],
     };
     let java = scene.figures.open_dialogue(west, id, &talk)?;
-    let bed = scene.figures.open_dialogue(east, id, &talk)?;
+    scene.figures.open_dialogue(east, id, &talk)?;
     let event = scene
         .pair
         .java
@@ -287,6 +290,25 @@ async fn figures(server: &RunningEngine, address: SocketAddr) -> Result<()> {
         .form
         .clone()
         .context("missing dialogue")?;
+    // The old answer may cross its replacement in flight. It must neither
+    // dispatch an action nor consume the new screen.
+    let bed = scene.figures.open_dialogue(east, id, &talk)?;
+    scene
+        .pair
+        .bed
+        .wait_until(
+            |s| s.form.as_ref().is_some_and(|next| next.id != form.id),
+            WAIT,
+        )
+        .await?;
+    scene.pair.bed.answer_form(form.id, Some(&json!(0))).await?;
+    let form = scene
+        .pair
+        .bed
+        .state()
+        .form
+        .clone()
+        .context("missing replacement")?;
     ensure!(form.content["title"] == screen.title && form.content["content"] == screen.text);
     ensure!(
         form.content["buttons"][1]["text"] == screen.buttons[1].0 && screen.buttons[1].0 == "Games"

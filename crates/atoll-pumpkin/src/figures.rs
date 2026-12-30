@@ -749,7 +749,7 @@ impl Inner {
                     // Another form owner, or a reply to a replaced screen.
                     return;
                 };
-                if data.is_none() || open.choices == 0 {
+                if data.is_none() || open.choices == 0 || !wire::latest_form(connection, id) {
                     state.dialogues.remove(&player);
                     return;
                 }
