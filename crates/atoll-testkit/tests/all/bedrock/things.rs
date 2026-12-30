@@ -613,3 +613,240 @@ async fn furniture(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     ensure!(timeout(WAIT, uses.recv()).await? == Some((placed[0].id, PlayerId(pair.java.uuid()))));
     pair.leave().await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn creature_moves_plays_clips_and_takes_side_and_top_hits() -> Result<()> {
+    scenario(creature).await
+}
+
+async fn animation(pair: &mut Pair, entity: i32, action: &str) -> Result<()> {
+    let name = format!("animation.atoll.guard.{action}");
+    pair.bed
+        .wait_for(
+            |event| {
+                matches!(event,
+                    atoll_testkit::bedrock::Event::Animation { clip, targets }
+                        if clip == &name && targets.as_slice() == [entity]
+                )
+            },
+            WAIT,
+        )
+        .await
+        .with_context(|| format!("Bedrock {action} clip"))?;
+    Ok(())
+}
+
+async fn creature(server: &RunningEngine, address: SocketAddr) -> Result<()> {
+    use atoll_model::LoopMode;
+    use atoll_pumpkin::mobs::{MobContent, MobKind};
+    let mut pair = Pair::join_with_locale(server, address, "en_US").await?;
+    server.run_console_command("gamemode creative @a").await?;
+    pair.bed.wait_until(|s| s.gamemode == 1, WAIT).await?;
+    let id = ContentId::generate();
+    let mut rig = graph()?;
+    let mut arm = rig.nodes[0].clone();
+    arm.id = "bone:arm".into();
+    arm.parent = Some(0);
+    arm.pivot = [4., 4., 0.];
+    rig.nodes.push(arm);
+    let mut clips = Vec::new();
+    let mut animations = json!({});
+    for name in ["idle", "walk", "attack", "hurt", "death"] {
+        let mut clip = super::super::actors::wave();
+        clip.name = name.into();
+        if !matches!(name, "idle" | "walk") {
+            clip.loop_mode = LoopMode::Once;
+        }
+        animations[name] = json!(format!("animation.atoll.guard.{name}"));
+        clips.push(clip);
+    }
+    let kind = MobKind::new(
+        id,
+        "test:guard".parse()?,
+        serde_json::from_value(json!({
+            "model":ContentId::generate(),
+            "stats":{"max_health":6., "movement_speed":0.2,"attack_damage":1.,"hurt_cooldown_ticks":0},
+            "goals":[{"kind":"melee","reach":1.,"cooldown_ticks":200,"range":16.}],
+            "animations":{"idle":"idle","walk":"walk"},
+            "hitboxes":[
+                {"min":[-0.5,0,-0.5],"max":[0.5,1,0.5]},
+                {"min":[-0.5,1.4,-0.5],"max":[0.5,2.4,0.5],"damage":2.}
+            ]
+        }))?,
+        rig,
+        clips,
+        &Default::default(),
+    )?;
+    index(
+        server,
+        &pair,
+        id,
+        json!({"identifier":"atoll:guard","runtime_id":10302,"animations":animations}),
+        None,
+    )?;
+    let mobs = server.install_mobs(MobContent {
+        release: None,
+        kinds: vec![kind],
+    })?;
+    let start = [1.5, 70., 4.5];
+    mobs.spawn(id, start, 0.)?;
+    let actor = mobs.list()[0].actor;
+    let actors = server.actors();
+    let boxes = actors.hitbox_entities(actor)?;
+    let parts = actors.display_entities(actor)?;
+    ensure!(boxes.len() == 2 && parts.len() == 2);
+    let entity = boxes[0];
+    let mut spawned = Vec::new();
+    pair.java.wait_for(|event| {
+        if let BotEvent::DisplaySpawned { entity_id, position, .. } = event
+            && parts.contains(entity_id) && near(*position, start) {
+            spawned.push(*entity_id);
+        }
+        matches!(event, BotEvent::Interaction(InteractionChange::Spawned(id, _)) if *id == boxes[1])
+    }, WAIT).await.context("Java rig and both hitboxes")?;
+    ensure!(spawned == parts);
+    pair.bed
+        .wait_until(
+            |s| {
+                s.entities.get(&entity).is_some_and(|e| {
+                    e.kind == "atoll:guard"
+                        && near(e.position, start)
+                        && e.name == "guard  6/6 ♥"
+                        && (e.size[1] - 2.4).abs() < 0.01
+                }) && s
+                    .entities
+                    .values()
+                    .filter(|e| e.kind == "atoll:guard")
+                    .count()
+                    == 1
+                    && !s.entities.contains_key(&boxes[1])
+                    && !parts.iter().any(|id| s.entities.contains_key(id))
+            },
+            WAIT,
+        )
+        .await
+        .context("one Bedrock guard with full health")?;
+    // Only the east player can be targeted. Watch the same advance and turn.
+    server.run_console_command("gamemode survival East").await?;
+    pair.java
+        .wait_for(
+            |event| {
+                matches!(event, BotEvent::Interaction(InteractionChange::Moved(id, at))
+                    if *id == entity && at[2] < 3.5)
+            },
+            WAIT,
+        )
+        .await
+        .context("Java movement")?;
+    pair.bed
+        .wait_until(
+            |s| {
+                s.entities
+                    .get(&entity)
+                    .is_some_and(|e| e.position[2] < 3.5 && e.head_yaw.abs() > 90.)
+            },
+            WAIT,
+        )
+        .await
+        .context("Bedrock movement and turn")?;
+    animation(&mut pair, entity, "attack").await?;
+    pair.bed
+        .wait_until(|s| s.health < 20., WAIT)
+        .await
+        .context("guard struck East")?;
+    server.run_console_command("gamemode creative East").await?;
+    pair.bed.wait_until(|s| s.gamemode == 1, WAIT).await?;
+    let idle = async || {
+        timeout(WAIT, async {
+            while actors.state(actor)?.as_deref() != Some("idle") {
+                server.commands().try_enqueue(|_| ())?.wait().await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .context("return to idle")?
+    };
+    idle().await?;
+    let [x, y, z] = mobs.list()[0].position;
+    pair.bed
+        .wait_until(
+            |s| {
+                s.entities
+                    .get(&entity)
+                    .is_some_and(|e| near(e.position, [x, y, z]))
+            },
+            WAIT,
+        )
+        .await?;
+    // Two opposite horizontal rays meet the same double-damage head. Bedrock
+    // names one actor even when the box hit isn't the first one.
+    server
+        .run_console_command(&format!("tp West {} {y} {z}", x - 2.))
+        .await?;
+    pair.java
+        .wait_for(
+            |event| {
+                matches!(event, BotEvent::PositionSync { position, .. }
+                    if near(*position, [x - 2., y, z]))
+            },
+            WAIT,
+        )
+        .await?;
+    pair.java.look(-90., 0.).await?;
+    pair.java.attack(boxes[1]).await?;
+    animation(&mut pair, entity, "hurt").await?;
+    ensure!(mobs.list()[0].health == 4.);
+    pair.bed
+        .wait_until(
+            |s| {
+                s.entities
+                    .get(&entity)
+                    .is_some_and(|e| e.name == "guard  4/6 ♥")
+            },
+            WAIT,
+        )
+        .await?;
+    idle().await?;
+    server
+        .run_console_command(&format!("tp East {} {y} {z}", x + 2.))
+        .await?;
+    pair.bed
+        .wait_until(|s| near(s.position, [x + 2., y, z]), WAIT)
+        .await?;
+    pair.bed.look(90., 0.).await?;
+    pair.bed.attack(entity).await?;
+    animation(&mut pair, entity, "hurt").await?;
+    ensure!(mobs.list()[0].health == 2.);
+    pair.java
+        .wait_for(
+            |event| {
+                matches!(event, BotEvent::Figure(FigurePacket::Data { data, .. })
+                    if data.text.as_deref() == Some("guard  2/6 ♥"))
+            },
+            WAIT,
+        )
+        .await
+        .context("Java health label")?;
+    idle().await?;
+    // The top face belongs to that same head box.
+    server
+        .run_console_command(&format!("tp East {x} {} {z}", y + 3.))
+        .await?;
+    pair.bed
+        .wait_until(|s| near(s.position, [x, y + 3., z]), WAIT)
+        .await?;
+    pair.bed.look(0., 90.).await?;
+    pair.bed.attack(entity).await?;
+    animation(&mut pair, entity, "death").await?;
+    ensure!(mobs.list().is_empty() && mobs.totals().deaths == 1);
+    pair.java
+        .wait_for(
+            |e| matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&entity)),
+            WAIT,
+        )
+        .await?;
+    pair.bed
+        .wait_until(|s| !s.entities.contains_key(&entity), WAIT)
+        .await?;
+    pair.leave().await
+}

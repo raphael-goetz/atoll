@@ -102,6 +102,8 @@ pub(super) struct Children {
     pub(super) permission: Option<String>,
     /// Volumes the paired viewers have.
     feed: VolumeFeed,
+    /// Last target dimensions advertised by a single-entity renderer.
+    size: Option<(f32, f32)>,
     players: BTreeMap<ViewerId, PlayerId>,
 }
 
@@ -127,6 +129,7 @@ impl Children {
             entities,
             permission,
             feed: VolumeFeed::default(),
+            size: None,
             players: BTreeMap::new(),
         }
     }
@@ -206,6 +209,28 @@ impl Children {
             }
         }
 
+        if step.native
+            && let Some(&(entity, _)) = self.entities.first()
+        {
+            let size = super::bedrock::bounds(instance.transform.translation, &volumes);
+            if self
+                .size
+                .is_some_and(|(w, h)| (size.0 - w).abs().max((size.1 - h).abs()) > 1. / 64.)
+            {
+                let packet = std::cell::OnceCell::new();
+                for viewer in self.players.keys().filter(|id| !step.java(id)) {
+                    let packet = packet.get_or_init(|| super::bedrock::resize(entity, size));
+                    queues
+                        .entry(*viewer)
+                        .or_default()
+                        .packets
+                        .extend(packet.iter().cloned());
+                }
+                self.size = Some(size);
+            } else if self.size.is_none() {
+                self.size = Some(size);
+            }
+        }
         if entered.is_empty() {
             return;
         }
@@ -382,7 +407,7 @@ fn decide(
     let Some(children) = state
         .actors
         .get(&click.actor)
-        .filter(|actor| !actor.removing)
+        .filter(|actor| !actor.removing && !actor.creature.as_ref().is_some_and(|c| c.dying))
         .and_then(|actor| actor.children.as_ref())
     else {
         return Some(Err(Refusal::Stale));

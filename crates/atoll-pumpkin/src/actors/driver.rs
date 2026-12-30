@@ -135,6 +135,11 @@ impl Program {
         name != REST && self.clips.iter().any(|clip| clip.name == name)
     }
 
+    pub(super) fn clip_ticks(&self, name: &str) -> Option<u64> {
+        let clip = self.clips.iter().find(|c| c.name == name)?;
+        Some(((clip.start_delay + clip.length) / super::TICK.as_secs_f64()).ceil() as u64)
+    }
+
     /// Input that selects a clip, or the bind pose for `None`.
     pub(crate) fn input(clip: Option<&str>) -> (String, Parameter) {
         (

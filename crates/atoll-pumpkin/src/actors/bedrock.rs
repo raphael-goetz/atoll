@@ -10,16 +10,19 @@ use pumpkin_core::net::bedrock::BedrockClient;
 use pumpkin_protocol::{
     BClientPacket,
     bedrock::client::{
-        CAddActor, CMoveActorDelta, CRemoveActor, MOVE_ACTOR_DELTA_FLAG_HAS_HEAD_YAW,
-        MOVE_ACTOR_DELTA_FLAG_HAS_X, MOVE_ACTOR_DELTA_FLAG_HAS_Y, MOVE_ACTOR_DELTA_FLAG_HAS_YAW,
-        MOVE_ACTOR_DELTA_FLAG_HAS_Z, MetadataValue as Value, SyncedActorDataList,
-        entity_data_flag as flag, entity_data_key as key,
+        CAddActor, CMoveActorDelta, CRemoveActor, CSetActorData,
+        MOVE_ACTOR_DELTA_FLAG_HAS_HEAD_YAW, MOVE_ACTOR_DELTA_FLAG_HAS_X,
+        MOVE_ACTOR_DELTA_FLAG_HAS_Y, MOVE_ACTOR_DELTA_FLAG_HAS_YAW, MOVE_ACTOR_DELTA_FLAG_HAS_Z,
+        MetadataValue as Value, SyncedActorDataList, entity_data_flag as flag,
+        entity_data_key as key,
     },
-    codec::{var_long::VarLong, var_ulong::VarULong},
+    bedrock::server::actor_event::{ActorEventID, SActorEvent},
+    codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
+    serial::PacketWrite,
 };
 use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 
-use super::{Actor, DisplayChange, Queue, Session, TickPlan, ViewerId};
+use super::{Actor, DisplayChange, Queue, Reaction, Step, TickPlan, ViewerId};
 
 fn encode(packet: &impl BClientPacket) -> Option<Bytes> {
     let mut bytes = Vec::new();
@@ -29,7 +32,7 @@ fn encode(packet: &impl BClientPacket) -> Option<Bytes> {
 
 // Bedrock targets a single upright square prism centred on the model.
 // Enclose off-centre boxes too. The extra space can never score a hit.
-fn bounds([x, y, z]: [f64; 3], volumes: &[Volume]) -> (f32, f32) {
+pub(super) fn bounds([x, y, z]: [f64; 3], volumes: &[Volume]) -> (f32, f32) {
     let mut width = 0_f32;
     let mut height = 0_f32;
     for volume in volumes {
@@ -40,6 +43,18 @@ fn bounds([x, y, z]: [f64; 3], volumes: &[Volume]) -> (f32, f32) {
     (width, height)
 }
 
+pub(super) fn resize(entity: i32, (width, height): (f32, f32)) -> Option<Bytes> {
+    let mut actor_data = SyncedActorDataList::new();
+    actor_data.set(key::WIDTH, Value::Float(width));
+    actor_data.set(key::HEIGHT, Value::Float(height));
+    encode(&CSetActorData {
+        target_runtime_id: VarULong(entity as u64),
+        actor_data,
+        synced_properties: Default::default(),
+        tick: VarULong(0),
+    })
+}
+
 struct Model {
     entity: i32,
     at: [f64; 3],
@@ -47,13 +62,19 @@ struct Model {
 }
 
 impl Model {
-    fn spawn(&self, identifier: &str, boxes: &[Volume]) -> Option<Bytes> {
+    fn spawn(&self, identifier: &str, boxes: &[Volume], name: Option<&str>) -> Option<Bytes> {
         let (width, height) = bounds(self.at, boxes);
         let mut data = SyncedActorDataList::new();
         data.set_actor_flag(flag::NO_AI, true);
         data.set_actor_flag(flag::SILENT, true);
         data.set(key::WIDTH, Value::Float(width));
         data.set(key::HEIGHT, Value::Float(height));
+        if let Some(name) = name {
+            data.set_actor_flag(flag::SHOW_NAME, true);
+            data.set_actor_flag(flag::ALWAYS_SHOW_NAME, true);
+            data.set(key::ALWAYS_SHOW_NAME_TAG, Value::Byte(1));
+            data.set(key::NAME, Value::String(name.into()));
+        }
         let [x, y, z] = self.at.map(|v| v as f32);
         encode(&CAddActor {
             target_actor_id: VarLong(i64::from(self.entity)),
@@ -95,7 +116,7 @@ impl Model {
 pub(super) fn project(
     actor: &Actor,
     plan: &TickPlan,
-    sessions: &BTreeMap<ViewerId, Session>,
+    step: &Step<'_>,
     queues: &mut BTreeMap<ViewerId, Queue>,
 ) {
     let Some((id, turn)) = actor.model else {
@@ -123,7 +144,7 @@ pub(super) fn project(
             continue;
         };
         for viewer in &batch.viewers {
-            let Some(tables) = sessions.get(viewer).and_then(|s| s.native.as_ref()) else {
+            let Some(tables) = step.sessions.get(viewer).and_then(|s| s.native.as_ref()) else {
                 continue;
             };
             let packet = match change {
@@ -135,10 +156,14 @@ pub(super) fn project(
                         .children
                         .as_ref()
                         .map_or(&[][..], |c| c.visible(*viewer));
-                    model.spawn(&definition.identifier, volumes)
+                    model.spawn(
+                        &definition.identifier,
+                        volumes,
+                        actor.creature.as_ref().map(|c| c.text.as_str()),
+                    )
                 }
                 DisplayChange::Remove(_) => encode(&CRemoveActor::new(VarLong(i64::from(entity)))),
-                DisplayChange::Update { .. } if actor.travels => {
+                DisplayChange::Update { .. } if step.tick <= actor.travel_until => {
                     motion.get_or_init(|| model.travel()).clone()
                 }
                 DisplayChange::Update { .. } => None,
@@ -147,5 +172,55 @@ pub(super) fn project(
                 queues.entry(*viewer).or_default().packets.push(packet);
             }
         }
+    }
+}
+
+// Protocol 2259, AnimateEntityPacket. Unlike locomotion (the client entity's
+// speed controller), these clips are one-shots triggered by the shared clock.
+fn animate(entity: i32, animation: &str) -> Option<Bytes> {
+    let mut bytes = Vec::new();
+    VarUInt(158).write(&mut bytes).ok()?;
+    animation.write(&mut bytes).ok()?;
+    "default".write(&mut bytes).ok()?;
+    "query.any_animation_finished".write(&mut bytes).ok()?;
+    0_i32.write(&mut bytes).ok()?;
+    "controller.animation.atoll.action".write(&mut bytes).ok()?;
+    0.1_f32.write(&mut bytes).ok()?;
+    VarUInt(1).write(&mut bytes).ok()?;
+    VarULong(entity as u64).write(&mut bytes).ok()?;
+    Some(bytes.into())
+}
+
+pub(super) fn reaction(
+    queue: &mut Vec<Bytes>,
+    entity: i32,
+    cue: Reaction,
+    clip: Option<&str>,
+    text: &str,
+) {
+    let runtime = VarULong(entity as u64);
+    if cue != Reaction::Attack {
+        let mut actor_data = SyncedActorDataList::new();
+        actor_data.set(key::NAME, Value::String(text.into()));
+        queue.extend(encode(&CSetActorData {
+            target_runtime_id: runtime,
+            actor_data,
+            synced_properties: Default::default(),
+            tick: VarULong(0),
+        }));
+    }
+    if let Some(clip) = clip {
+        queue.extend(animate(entity, clip));
+    } else {
+        queue.extend(encode(&SActorEvent {
+            target_runtime_id: runtime,
+            event_id: match cue {
+                Reaction::Attack => ActorEventID::StartAttacking,
+                Reaction::Hurt => ActorEventID::Hurt,
+                Reaction::Death => ActorEventID::Death,
+            },
+            data: VarInt(0),
+            fire_at_position: None,
+        }));
     }
 }

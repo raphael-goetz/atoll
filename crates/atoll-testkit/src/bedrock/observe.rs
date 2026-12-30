@@ -159,6 +159,13 @@ pub enum Event {
     },
     /// An actor was added, changed or removed. Look up its ID in [`State::entities`].
     Entity(i32),
+    /// A named animation triggered on one or more actors.
+    Animation {
+        /// Full animation resource name from the pack.
+        clip: String,
+        /// Runtime IDs targeted by the animation.
+        targets: Vec<i32>,
+    },
     /// Animation or status such as hurt (2) or death (3).
     Actor {
         /// Runtime ID.
@@ -239,7 +246,7 @@ impl State {
                 self.start_game(input)?;
                 Event::Position(self.position)
             }
-            12..=15 | 17..=19 | 27 | 29 | 31 | 32 | 39 | 40 | 63 | 111 | 161 => {
+            12..=15 | 17..=19 | 27 | 29 | 31 | 32 | 39 | 40 | 63 | 111 | 158 | 161 => {
                 return self.observe_actor(id, input);
             }
             25 => {

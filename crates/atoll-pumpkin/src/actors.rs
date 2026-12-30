@@ -10,6 +10,7 @@
 //! once per tick at the tick boundary and encodes the planned changes.
 
 mod bedrock;
+mod creature;
 mod driver;
 mod hitboxes;
 mod wire;
@@ -48,6 +49,8 @@ use pumpkin_util::math::vector2::Vector2;
 use uuid::Uuid;
 
 use crate::RunningEngine;
+use creature::Creature;
+pub(crate) use creature::Reaction;
 use driver::{Driver, Program, Request};
 use hitboxes::{Children, Click, Clicks};
 
@@ -336,6 +339,7 @@ impl SceneClock {
 }
 
 struct Actor {
+    creature: Option<Box<Creature>>,
     model: Option<(ContentId, f64)>,
     yaw: f64,
     instance: RigInstance,
@@ -343,10 +347,8 @@ struct Actor {
     scene: Option<SceneClock>,
     program: Arc<Program>,
     chunk: Vector2<i32>,
-    /// Set by the first [`Actors::place`]. Every later display update then
-    /// carries the anchor, because distant viewers skip ticks and may have
-    /// missed any number of moves.
-    travels: bool,
+    /// Keep a new anchor through the next distant sampling window.
+    travel_until: u64,
     release: Option<ReleaseId>,
     /// Entity ID and UUID per display node, shared by all viewers.
     entities: BTreeMap<usize, (i32, Uuid)>,
@@ -441,7 +443,7 @@ impl Actors {
 
     /// Place an actor in the bind pose. Viewers pair on the next tick.
     pub fn spawn(&self, spec: ActorSpec) -> Result<ActorId, ActorError> {
-        self.spawn_inner(spec, None)
+        self.spawn_inner(spec, None, None)
     }
 
     pub(crate) fn spawn_in_scene(
@@ -455,13 +457,14 @@ impl Actors {
             sampled: frame.load(Relaxed),
             frame,
         };
-        self.spawn_inner(spec, Some(scene))
+        self.spawn_inner(spec, Some(scene), None)
     }
 
     fn spawn_inner(
         &self,
         spec: ActorSpec,
         scene: Option<SceneClock>,
+        creature: Option<Box<Creature>>,
     ) -> Result<ActorId, ActorError> {
         spec.tracking.validate()?;
         if !spec.position.iter().all(|v| v.is_finite())
@@ -540,6 +543,7 @@ impl Actors {
         state.actors.insert(
             id,
             Actor {
+                creature,
                 model: spec.model,
                 yaw: spec.yaw,
                 instance,
@@ -547,7 +551,7 @@ impl Actors {
                 scene,
                 program,
                 chunk,
-                travels: false,
+                travel_until: 0,
                 release: spec.release,
                 entities,
                 children,
@@ -599,6 +603,7 @@ impl Actors {
             return Err(ActorError::Invalid("non-finite position or facing"));
         }
         let mut state = lock(&self.inner.state);
+        let tick = state.tick;
         let actor = state
             .actors
             .get_mut(&actor)
@@ -607,7 +612,7 @@ impl Actors {
         actor.instance.transform = facing(position, yaw);
         actor.yaw = yaw;
         actor.chunk = chunk_of(position);
-        actor.travels = true;
+        actor.travel_until = tick + u64::from(actor.instance.tracking.far_ticks);
         Ok(())
     }
 
@@ -890,6 +895,9 @@ impl Inner {
             };
             let mut finished = Vec::new();
             for (&id, actor) in &mut state.actors {
+                if actor.creature.as_ref().is_some_and(|c| c.expired(tick)) {
+                    actor.removing = true;
+                }
                 let result = if actor.removing {
                     finished.push(id);
                     Ok((actor.instance.clear(), Vec::new()))
@@ -926,8 +934,9 @@ impl Inner {
                     );
                 }
                 if step.native {
-                    bedrock::project(actor, &plan, &sessions, &mut queues);
+                    bedrock::project(actor, &plan, &step, &mut queues);
                 }
+                actor.react(&sessions, &mut queues);
             }
             for id in finished {
                 let children = state.actors.remove(&id).and_then(|actor| actor.children);
@@ -1004,7 +1013,7 @@ impl Inner {
                         {
                             packets.push(packet);
                             updates += 1;
-                            if actor.travels
+                            if step.tick <= actor.travel_until
                                 && let Some(way) = wire::travel(entity, display, *interpolation)
                             {
                                 packets.extend(way);
@@ -1018,8 +1027,18 @@ impl Inner {
                     }
                 }
             }
+            let gone = removed.len() as u64;
+            if let Some(creature) = &actor.creature {
+                creature.label(
+                    actor,
+                    step.tick,
+                    batch.changes.first(),
+                    &mut packets,
+                    &mut removed,
+                );
+            }
             for viewer in java {
-                actor.paired = (actor.paired + spawns).saturating_sub(removed.len() as u64);
+                actor.paired = (actor.paired + spawns).saturating_sub(gone);
                 let queue = queues.entry(*viewer).or_default();
                 queue.removed.extend(&removed);
                 queue.packets.extend(packets.iter().cloned());
@@ -1119,10 +1138,11 @@ impl Step<'_> {
         };
         // Even a private actor with no eligible viewers must advance markers.
         let sample = actor.instance.has_viewer(self.index, ready);
+        let input = actor.input(self.tick);
         let reply = actor.clock.step(Request {
             delta,
             sample,
-            input: actor.pending.take(),
+            input,
         })?;
         actor.state.clone_from(&reply.state);
         let exact = sample

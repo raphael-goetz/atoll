@@ -200,6 +200,19 @@ impl State {
                 }
                 Event::Players
             }
+            158 => {
+                let clip = input.string()?;
+                input.bytes()?; // next state
+                input.bytes()?; // stop expression
+                input.i32()?; // expression version
+                input.bytes()?; // controller
+                input.f32()?; // blend-out
+                let mut targets = Vec::new();
+                for _ in 0..input.var()? {
+                    targets.push(runtime_id(input)?);
+                }
+                Event::Animation { clip, targets }
+            }
             161 => {
                 if input.byte()? != 0 {
                     return Ok(None);
