@@ -11418,7 +11418,7 @@ impl InventoryPlayer for Player {
                         .read()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .iter()
-                        .map(NetworkItemStackDescriptor::from)
+                        .map(|stack| bedrock.item_descriptor(stack))
                         .collect();
                     let inv_packet = CInventoryContent {
                         container_id: VarUInt(0),
@@ -11436,12 +11436,12 @@ impl InventoryPlayer for Player {
                     let armor_slots = if packet.slot_data.len() >= 9 {
                         packet.slot_data[5..9]
                             .iter()
-                            .map(|stack| NetworkItemStackDescriptor::from(&*stack.0))
+                            .map(|stack| bedrock.item_descriptor(&stack.0))
                             .collect()
                     } else {
                         (0..4)
                             .map(|i| {
-                                NetworkItemStackDescriptor::from(&self.inventory.get_slot(39 - i))
+                                bedrock.item_descriptor(&self.inventory.get_slot(39 - i))
                             })
                             .collect()
                     };
@@ -11459,9 +11459,9 @@ impl InventoryPlayer for Player {
                     }
 
                     let offhand_desc = if packet.slot_data.len() > 45 {
-                        NetworkItemStackDescriptor::from(&*packet.slot_data[45].0)
+                        bedrock.item_descriptor(&packet.slot_data[45].0)
                     } else {
-                        NetworkItemStackDescriptor::from(
+                        bedrock.item_descriptor(
                             &self.inventory.get_slot(PlayerInventory::OFF_HAND_SLOT),
                         )
                     };
@@ -11514,7 +11514,7 @@ impl InventoryPlayer for Player {
                         packet.slot_data.len().saturating_sub(trailing_slots);
                     let slots = packet.slot_data[..container_slot_count]
                         .iter()
-                        .map(|stack| NetworkItemStackDescriptor::from(&*stack.0))
+                        .map(|stack| bedrock.item_descriptor(&stack.0))
                         .collect();
                     let bedrock_packet = CInventoryContent {
                         container_id: VarUInt(window_id),
@@ -11550,7 +11550,7 @@ impl InventoryPlayer for Player {
                                     dynamic_id: None,
                                 }),
                                 storage_item: None,
-                                item: NetworkItemStackDescriptor::from(&*stack.0),
+                                item: bedrock.item_descriptor(&stack.0),
                             };
                             if let Ok(data) = bedrock.serialize_packet(&bedrock_packet) {
                                 bedrock.try_enqueue_packet(data);
@@ -11579,7 +11579,7 @@ impl InventoryPlayer for Player {
             ClientPlatform::Bedrock(bedrock) => {
                 use pumpkin_protocol::bedrock::{
                     client::inventory_slot::CInventorySlot,
-                    network_item::{ContainerName, FullContainerName, NetworkItemStackDescriptor},
+                    network_item::{ContainerName, FullContainerName},
                 };
                 use pumpkin_protocol::codec::var_uint::VarUInt;
 
@@ -11590,7 +11590,7 @@ impl InventoryPlayer for Player {
                     }
                 } else {
                     let slot_idx = packet.slot as usize;
-                    let item_desc = NetworkItemStackDescriptor::from(&*packet.slot_data.0);
+                    let item_desc = bedrock.item_descriptor(&packet.slot_data.0);
 
                     let trailing_slots = if window_type == Some(WindowType::Crafter3x3) {
                         PlayerInventory::MAIN_SIZE + 1
@@ -11658,7 +11658,7 @@ impl InventoryPlayer for Player {
                 };
                 use pumpkin_protocol::codec::var_uint::VarUInt;
 
-                let item_desc = NetworkItemStackDescriptor::from(&*packet.stack.0);
+                let item_desc = bedrock.item_descriptor(&packet.stack.0);
                 let bedrock_packet = CInventoryContent {
                     container_id: VarUInt(59),
                     slots: vec![item_desc],

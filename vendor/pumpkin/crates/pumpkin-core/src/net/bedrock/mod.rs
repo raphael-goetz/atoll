@@ -212,6 +212,12 @@ pub trait BedrockResources: Send + Sync + std::any::Any {
     fn blocks(&self, entries: &mut Vec<pumpkin_protocol::bedrock::client::BlockProperty>);
     fn items(&self, entries: &mut Vec<pumpkin_protocol::bedrock::client::ItemData>);
     fn actor_identifiers(&self) -> Option<Bytes>;
+    fn item(
+        &self,
+        _stack: &pumpkin_data::item_stack::ItemStack,
+    ) -> Option<pumpkin_protocol::bedrock::network_item::ItemStackWrapper> {
+        None
+    }
 }
 
 pub struct BedrockClient {
