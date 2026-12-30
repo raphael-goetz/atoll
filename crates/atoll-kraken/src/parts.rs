@@ -110,7 +110,7 @@ pub fn visit_open_entries(
     Ok(())
 }
 
-// Historical schemas remain readable. They do not authorize a new entry.
+// Historical schemas remain readable. Only an active version can be a new destination.
 // Check again inside the writer in case a part changed after planning.
 pub(crate) fn check_active(
     tx: &impl ReadTransaction,
@@ -124,9 +124,13 @@ pub(crate) fn check_active(
     {
         let message = match active {
             Some(current) => {
-                format!("Use the active version {current} of {family} for new entries")
+                format!(
+                    "Use the active version {current} of {family} for new entries and migrations"
+                )
             }
-            None => format!("Turn on the part that provides {family} before adding entries"),
+            None => format!(
+                "Turn on the part that provides {family} before adding or migrating entries"
+            ),
         };
         return Err(ApiError::new(ErrorCode::Conflict, message));
     }

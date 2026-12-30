@@ -355,7 +355,12 @@ fn stage(
         return Err(conflict("content key is already in use"));
     }
     crate::parts::ownership::writable(tx, n, &row.schema, id)?;
-    if parent.is_none() {
+    let selects_version = parent.is_none()
+        || rows
+            .get(&id)
+            .or(head.as_ref())
+            .is_some_and(|prior| prior.schema_version != row.schema_version);
+    if selects_version {
         crate::parts::check_active(tx, n, &row.schema, row.schema_version)?;
     }
     let def = schema(tx, n, &row.schema, row.schema_version)?;
@@ -418,7 +423,7 @@ fn stage(
     Ok(Prepared::new(observed, impact, move |tx| {
         if let Some(row) = rows.get(&id) {
             crate::parts::ownership::writable(tx, n, &row.schema, id)?;
-            if row.parent.is_none() {
+            if selects_version {
                 crate::parts::check_active(tx, n, &row.schema, row.schema_version)?;
             }
         }

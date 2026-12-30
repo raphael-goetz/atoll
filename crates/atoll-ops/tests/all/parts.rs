@@ -856,6 +856,58 @@ async fn installing_an_identical_type_cannot_claim_a_network_family()
 }
 
 #[tokio::test]
+async fn a_late_edit_cannot_move_a_v1_head_to_an_inactive_intermediate_version()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{Kraken, operations::DraftBatch};
+    let n = Network::new();
+    let files = rules();
+    n.change("part.install", n.upload(&files)).await?;
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let entry = cms.create("hub:old".parse()?, "demo.rule", 1, json!({}))?;
+    let draft = n
+        .change(
+            "kraken.draft.create",
+            json!({"environment":"dev","name":"Earlier migration"}),
+        )
+        .await?;
+    let patch =
+        json!({"draft_id":draft["draft_id"],"expected":0,"id":entry.id,"version":2,"edits":[]});
+    let op = "kraken.draft.patch";
+    let upgrade = |minor: u32| {
+        let mut next = files.clone();
+        version(&mut next, &format!("1.{minor}.0"));
+        next.insert(
+            "rule.json".into(),
+            serde_json::to_vec(&json!({
+                "version":minor,"migrations":{"1":"demo.expand"},"json_schema":{"type":"object"}
+            }))
+            .unwrap(),
+        );
+        json!({"id":"demo.rules","upload":n.upload(&next)["upload"]})
+    };
+    n.change("part.update", upgrade(2)).await?;
+    let stale = n.plan(op, &patch).await;
+    n.change("part.update", upgrade(3)).await?;
+    let (ctx, call) = n.approve(&stale, patch.clone());
+    assert!(n.registry.dispatch(&ctx, op, call).await.is_err());
+    let refused = n.refused_plan(op, patch).await;
+    assert!(refused.message.contains("active version 3"));
+    let v2 = cms.schema("demo.rule", 2)?.unwrap();
+    let proposal = n.store.read(|tx| {
+        let batch = DraftBatch::load(tx, &cms, None)?;
+        Ok(batch.propose(tx, entry.id, entry.key.clone(), &v2, &json!({})))
+    })?;
+    assert!(proposal.unwrap_err().message.contains("active version 3"));
+    let error = cms
+        .update(entry.id, entry.revision, 2, json!({}))
+        .unwrap_err();
+    assert!(error.message.contains("active version 3"));
+    let migrated = cms.update(entry.id, entry.revision, 3, json!({}))?;
+    assert_eq!(migrated.schema_version, 3);
+    Ok(())
+}
+
+#[tokio::test]
 async fn upgrading_requires_a_direct_migration_for_saved_published_and_provisional_versions()
 -> Result<(), Box<dyn std::error::Error>> {
     use atoll_kraken::{DraftEdit, Kraken};
