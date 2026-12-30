@@ -229,6 +229,7 @@ pub struct World {
     objectives: BTreeSet<String>,
     windows: BTreeMap<u8, u8>,
     effects: BTreeSet<i32>,
+    camera_used: bool,
 }
 
 impl World {
@@ -245,6 +246,8 @@ impl World {
             // Only the edge can choose a public destination. A game server
             // must never redirect a client away from this listener.
             CTransfer::PACKET_ID => return Err(invalid()),
+            // A fade can outlive a camera cut or even be the only scene cue.
+            camera::INSTRUCTION => self.camera_used = true,
             CStartGame::PACKET_ID => {
                 if self.spawn.is_some() {
                     return Err(invalid());
@@ -418,7 +421,10 @@ impl World {
         packets.push(close_forms);
         // The old server may have gone away before it could stop its music.
         packets.push(audio::stop(None)?);
-        packets.push(camera::clear()?);
+        if self.camera_used {
+            packets.push(camera::fade([0; 3])?);
+            packets.push(camera::clear()?);
+        }
         for (id, name, size) in [
             (59, ContainerName::Cursor, 1),
             (0, ContainerName::Inventory, 36),
