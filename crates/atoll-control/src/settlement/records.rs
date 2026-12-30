@@ -184,8 +184,9 @@ impl State {
         })
     }
 
-    /// Read one page under a proper prefix of the declared columns. Bind
-    /// continuation to that scope without putting player keys in the cursor.
+    /// Read one page under a proper prefix of the declared columns. When
+    /// records belong to entries, bind the entry shown in each snapshot.
+    /// Continuations keep that scope without putting player keys in the cursor.
     pub fn page(
         &self,
         tx: &impl ReadTransaction,
@@ -197,6 +198,11 @@ impl State {
             return Err(invalid("Choose a page of 1 to 256 records"));
         }
         let start = self.encode(prefix, true)?;
+        if let Some(entry) = self.columns.iter().find(|c| c.kind == KeyKind::Entry)
+            && prefix.get(&entry.name).is_none()
+        {
+            return Err(invalid("Select one entry before listing its records"));
+        }
         let scope = digest(&(&self.group, &start))?;
         let version = tx.get(PREFIXES, &scope)?.map_or(0, |v| v.version);
         let token = |id: BlobId| -> Result<String> {
