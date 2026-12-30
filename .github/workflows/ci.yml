@@ -105,18 +105,23 @@ jobs:
           cargo deny --locked --all-features --manifest-path crates/atoll-types/Cargo.toml --config deny-permissive.toml check licenses
           cargo deny --locked --all-features --manifest-path crates/atoll-client/Cargo.toml --config deny-permissive.toml check licenses
           cargo deny --locked --all-features --manifest-path crates/atoll-game-sdk/Cargo.toml --config deny-permissive.toml check licenses
+      # Lists the findings of every package in one run instead of stopping at the first.
       - name: Clippy
+        env:
+          CARGO_BUILD_WARNINGS: deny
         run: >-
-          cargo clippy --locked --workspace
+          cargo clippy --locked --keep-going --workspace
           --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server --exclude atoll-build
           --exclude atoll-testkit --exclude atoll-proxy --exclude atoll
-          --all-targets -- -D warnings
+          --all-targets
       - name: Tests
+        if: ${{ !cancelled() }}
         run: >-
           cargo test --locked --no-fail-fast --workspace
           --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server --exclude atoll-build
           --exclude atoll-testkit --exclude atoll-proxy --exclude atoll
       - name: Browser WASM
+        if: ${{ !cancelled() }}
         run: >-
           cargo build --locked --target wasm32-unknown-unknown
           -p atoll-types -p atoll-client -p atoll-content -p atoll-model
@@ -161,16 +166,21 @@ jobs:
           shared-key: atoll-engine
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-bin: false
+      # Lists the findings of every package in one run instead of stopping at the first.
       - name: Clippy
+        env:
+          CARGO_BUILD_WARNINGS: deny
         run: >-
-          cargo clippy --locked
+          cargo clippy --locked --keep-going
           -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll
-          --all-targets -- -D warnings
+          --all-targets
       - name: Build
+        if: ${{ !cancelled() }}
         run: >-
           cargo build --locked
           -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll
       - name: Tests
+        if: ${{ !cancelled() }}
         run: >-
           cargo test --locked --no-fail-fast
           -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll
