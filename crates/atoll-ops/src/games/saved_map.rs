@@ -218,6 +218,11 @@ pub(crate) fn preview_places(
     let store = &ctx.service::<WriteServices>()?.store;
     store.read(|tx| Ok(check(ctx, &atoll_store::View::Snapshot(tx))?))?;
     let problem = match checked_blocks(ctx, template, revision, metadata) {
+        Ok(blocks) if template == Template::GhostHouse => {
+            super::template::check_vaults(metadata, |at| blocks.get(&at))
+                .err()
+                .map(|issue| refuse(&[issue]).message)
+        }
         Ok(_) => None,
         Err(e) if e.code == ErrorCode::InvalidInput => Some(e.message),
         Err(e) => return Err(e),

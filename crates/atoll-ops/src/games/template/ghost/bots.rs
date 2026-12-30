@@ -127,6 +127,41 @@ fn unreachable(ids: &[&str]) -> Issue {
     )
 }
 
+// A live draw may include any of the sites, even those the preview skips.
+// Check every approach from the solo start with all vaults in the way.
+// The bot script still walks the actual draw on the pinned terrain.
+pub(in crate::games) fn check_vaults<S: AsRef<str>>(
+    map: &MapMetadata,
+    block: impl FnMut(Tile) -> Option<S>,
+) -> Result<(), Issue> {
+    let start = map
+        .spawns
+        .get("haunted_1")
+        .ok_or_else(|| unreachable(&["haunted_1"]))?;
+    let from = tile(start.position.xyz);
+    let bounds = map
+        .dimensions
+        .get("minecraft:overworld")
+        .and_then(|d| d.bounds);
+    let mut grid = Grid::new(block).within(bounds);
+    let locks = sites(map, "lock");
+    for &id in &locks {
+        grid.possible_vault(tile(map.objectives[id].position.xyz));
+    }
+    let mut blocked = Vec::new();
+    for id in locks {
+        let approach = map.markers.get(id).map(|p| tile(p.position.xyz));
+        if approach.and_then(|to| grid.reach(from, to)).is_none() {
+            blocked.push(id);
+        }
+    }
+    if blocked.is_empty() {
+        Ok(())
+    } else {
+        Err(unreachable(&blocked))
+    }
+}
+
 pub(in crate::games::template) fn on_map<S: AsRef<str>>(
     settings: &Settings,
     seed: u64,

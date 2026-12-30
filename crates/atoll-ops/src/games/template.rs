@@ -4,6 +4,8 @@
 
 mod ghost;
 
+pub(super) use ghost::check_vaults;
+
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -1038,10 +1040,7 @@ impl Template {
         };
         Ok(match self {
             Self::GhostHouse => {
-                let blocks = map
-                    .blocks
-                    .as_ref()
-                    .ok_or_else(|| Issue::new("/map", "The saved terrain is missing."))?;
+                let blocks = map.terrain()?;
                 return ghost::on_map(settings, seed, &map.metadata, |at| blocks.get(&at));
             }
             Self::Capture => Scenario {
