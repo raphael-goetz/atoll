@@ -6,7 +6,7 @@ use super::{
     house::{Hunter, Noise, Person},
     manor::distance2,
 };
-use atoll_game_sdk::{Ctx, DownInfo, PlayerId, Sound, Vec3};
+use atoll_game_sdk::{Ctx, PlayerId, Sound, Vec3};
 
 fn eye(at: Vec3) -> Vec3 {
     Vec3 {
@@ -41,7 +41,7 @@ fn hit(ctx: &Ctx, hunter: &mut Hunter, seat: &mut Seat) {
 // Display props have no attack hitbox. The candlestick's use action
 // works even on clients that cannot report a main-hand swing.
 pub(super) fn strike(ctx: &Ctx, r: &mut Round, player: PlayerId) {
-    if r.phase != Phase::Lights || ctx.tick() >= r.deadline {
+    if r.phase != Phase::Lights || ctx.tick() > r.deadline {
         return;
     }
     let Some(i) = r.seat(player) else { return };
@@ -124,15 +124,7 @@ fn touch(ctx: &Ctx, r: &mut Round, gear: &Gear, player: PlayerId, from: Vec3) {
     s.opening = None;
     let health = s.hp.current - r.settings.damage;
     if health <= 0. {
-        combat::catch(
-            ctx,
-            r,
-            gear,
-            DownInfo {
-                player,
-                attacker: None,
-            },
-        );
+        combat::caught(ctx, r, gear, i, Some("The house".into()));
         return;
     }
     s.hp.current = health;
@@ -184,7 +176,7 @@ pub(super) fn tick(ctx: &Ctx, r: &mut Round, manor: &Manor, gear: &Gear, people:
             }
         } else {
             sight(ctx, at, people);
-            if r.lights && now < r.deadline {
+            if r.lights && now <= r.deadline {
                 if let Some(p) = people.iter().find(|p| p.clear && p.blow)
                     && let Some(s) = r.seats.iter_mut().find(|s| s.id == p.id)
                 {
@@ -204,7 +196,11 @@ pub(super) fn tick(ctx: &Ctx, r: &mut Round, manor: &Manor, gear: &Gear, people:
             }
         }
     }
-    if let (Some(player), Some(from)) = (hunter.step(manor, now, r.lights, solid, people), at) {
+    // The final sample accepts the same strike as the last input batch.
+    // The house gets no extra step after the clock runs out.
+    if now < r.deadline
+        && let (Some(player), Some(from)) = (hunter.step(manor, now, r.lights, solid, people), at)
+    {
         touch(ctx, r, gear, player, from);
     }
 }

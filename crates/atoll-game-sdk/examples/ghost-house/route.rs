@@ -1,12 +1,25 @@
 //! The game and the walking bots use the same draw, independent of the lot.
 
-pub(super) fn keys(override_count: usize, haunted: usize) -> usize {
+pub(super) fn haunted(players: usize, ghosts: usize, house: u8) -> usize {
+    if house == 2 || (players == 1 && house == 1) {
+        return players;
+    }
+    let count = if ghosts == 0 {
+        players.div_ceil(8)
+    } else {
+        ghosts
+    };
+    players - count.min(players.saturating_sub(1))
+}
+
+pub(super) fn keys(override_count: usize, haunted: usize, places: usize) -> usize {
     match (override_count, haunted) {
         (0, 1) => 4,
         (0, 2..=4) => 3,
         (0, _) => 2,
         (count, _) => count.min(4),
     }
+    .min(places / haunted.max(1))
 }
 
 /// Visit each occupied floor once before drawing a second site on any floor.

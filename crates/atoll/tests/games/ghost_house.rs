@@ -92,6 +92,27 @@ fn writes(effects: &[Effect], state: u16) -> BTreeSet<[i32; 3]> {
 }
 
 #[test]
+fn the_last_departure_seals_one_result_before_the_queue_closes() {
+    let guest = manor();
+    let host = host();
+    let name = guest.game.clone();
+    host.activate(guest, &ghost_guest::bytes().unwrap())
+        .unwrap();
+    let mut game = host.create_match(1, 1, &name).unwrap();
+    let players = roster(&mut game, 3);
+    game.set_world(Arc::new(Catalog::default()));
+    through(&mut game, 401);
+    assert!(game.players_left(&players));
+    assert!(!game.round_active());
+    game.close();
+    let records = game.take_unsettled();
+    assert_eq!(records.len(), 1);
+    let result = records[0].result.as_ref().unwrap();
+    assert_eq!(result.winner.as_deref(), Some("ghost"));
+    assert!(result.placements.is_empty());
+}
+
+#[test]
 fn a_full_house_turns_every_key_and_brings_down_all_three_ghosts() {
     crowded_round(false);
 }
@@ -99,6 +120,105 @@ fn a_full_house_turns_every_key_and_brings_down_all_three_ghosts() {
 #[test]
 fn sixteen_cooperative_turns_and_the_full_lamp_wave_fit_the_host_budget() {
     crowded_round(true);
+}
+
+#[test]
+fn eight_last_second_hides_and_the_light_fit_a_single_delivery_batch() {
+    let mut guest = manor();
+    for (name, value) in [
+        ("house", "2"),
+        ("quota", "50"),
+        ("keys", "1"),
+        ("turn_seconds", "1"),
+    ] {
+        guest.settings.insert(name.into(), value.into());
+    }
+    let locks = (0..16)
+        .map(|x| format!("{x} 65 2 N"))
+        .collect::<Vec<_>>()
+        .join(";");
+    guest.settings.insert("lock".into(), locks);
+    let host = host();
+    let name = guest.game.clone();
+    host.activate(guest, &ghost_guest::bytes().unwrap())
+        .unwrap();
+    let mut game = host.create_match(1, 1, &name).unwrap();
+    roster(&mut game, 16);
+    let catalog = release();
+    game.set_world(catalog.clone());
+    // On tick 419 every fourth seat gets a progress bar if turning.
+    // Choose alternating seats in the drawn order so that sample is
+    // quiet and the eight global hides really spend all 1,024 units.
+    let players: Vec<_> = through(&mut game, 20)
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::Teleport { player, .. } => Some(player),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(players.len(), 16);
+    for &player in players.iter().skip(1).step_by(2) {
+        game.set_position(player, [0.5, 64., -20.5]);
+    }
+    let catalog = &catalog;
+    let vanish = |slot| {
+        players
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .map(move |&player| MatchInput::ItemUsed {
+                player,
+                item: catalog.0["ghost_house:vanish"].clone(),
+                slot,
+            })
+    };
+    assert_eq!(game.inputs(vanish(2)).len(), 8);
+    through(&mut game, 400);
+    for (x, &player) in players.iter().step_by(2).enumerate() {
+        game.set_position(player, [x as f64 + 0.5, 64., 0.5]);
+        assert!(game.input(MatchInput::BlockUsed {
+            player,
+            pos: [x as i32, 65, 2]
+        }));
+        assert!(game.input(MatchInput::ItemUsed {
+            player,
+            item: catalog.0["ghost_house:key"].clone(),
+            slot: 8,
+        }));
+    }
+    through(&mut game, 419);
+    // Do not drain effects between the inputs and the decisive guest tick.
+    assert_eq!(game.inputs(vanish(0)).len(), 8);
+    game.tick();
+    let mut batch = game.take_effects();
+    let hides = |batch: &[Effect], value: bool| {
+        batch
+            .iter()
+            .filter(|e| {
+                matches!(e, Effect::Player(PlayerAction::Hide { hidden, .. }) if *hidden == value)
+            })
+            .count()
+    };
+    assert_eq!(hides(&batch, true), 8);
+    for &player in &players {
+        assert!(batch.contains(&Effect::Player(PlayerAction::Effect {
+            player,
+            kind: Status::Darkness,
+            ticks: 0,
+            level: 1,
+        })));
+    }
+    batch.extend(through(&mut game, 422));
+    assert_eq!(hides(&batch, false), 8);
+    for player in players {
+        assert!(
+            game.loadout(player)
+                .unwrap()
+                .slots
+                .iter()
+                .any(|e| e.slot == 1 && e.item == catalog.0["ghost_house:candlestick"])
+        );
+    }
 }
 
 fn crowded_round(cooperative: bool) {
@@ -169,12 +289,18 @@ fn crowded_round(cooperative: bool) {
     }
     night.extend(through(&mut game, 421));
     assert_eq!(writes(&night, vault("unlocking", true)), closed);
+    // A view with no safe footing forces a fresh floor check per player.
+    // They must still leave room to read and light three lamps each tick.
     let light = through(&mut game, 481);
     let lamps = writes(
         &light,
         game_block_state("minecraft:redstone_lamp[lit=true]").unwrap(),
     );
-    assert_eq!(lamps.len(), 160);
+    assert_eq!(
+        lamps.len(),
+        160,
+        "the wave must finish within three seconds"
+    );
     let open = vault("ejecting", false);
     let mut turned = writes(&night, open);
     turned.extend(writes(&light, open));

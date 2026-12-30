@@ -1,8 +1,6 @@
 //! The round has no host calls. All players' changes for one tick are
 //! recorded before choosing a winner or testing the lock quota.
 
-use std::collections::BTreeMap;
-
 use super::{
     Manor,
     abilities::{Kind, Power},
@@ -74,6 +72,10 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    pub(super) fn fits(self, players: usize, manor: &Manor) -> bool {
+        route::haunted(players, self.ghosts, self.house) <= manor.locks.len()
+    }
+
     pub(super) fn read(ctx: &Ctx) -> Self {
         let seconds =
             |name, default, min, max| ctx.setting_or::<u64>(name, default).clamp(min, max) * SECOND;
@@ -112,10 +114,10 @@ pub(super) struct Seat {
     pub(super) kind: Option<Kind>,
     pub(super) power: Power,
     pub(super) pos: Vec3,
+    pub(super) last_safe: Vec3,
     pub(super) previous: Vec3,
     pub(super) swings: Option<u32>,
-    // On rejoin the current engine sample still shows the arrival tile.
-    // The teleport back to this seat applies at the next boundary.
+    // Nonzero until a sample confirms the return teleport.
     pub(super) resume_at: u64,
     pub(super) hp: Vitality,
     pub(super) keys: usize,
@@ -140,6 +142,9 @@ impl Seat {
         self.life = life;
         self.opening = None;
         self.dropped = std::mem::take(&mut self.keys);
+        if self.dropped > 0 {
+            self.pos = self.last_safe;
+        }
     }
 
     pub(super) fn sample_position(&mut self, ctx: &Ctx) -> bool {
@@ -150,45 +155,18 @@ impl Seat {
             self.opening = None;
             return false;
         };
+        if self.resume_at != 0 {
+            if super::manor::distance2(at, self.pos) > 0.25 {
+                return false;
+            }
+            self.resume_at = 0;
+        }
         self.pos = at;
         true
     }
 }
-// Players who waited another round gain another ticket. The history lasts
-// exactly as long as this match instance, including through a reconnect.
-pub(super) type History = BTreeMap<String, u64>;
-
-fn draw_ghosts(
-    roster: &mut [(PlayerId, String)],
-    history: &mut History,
-    count: usize,
-    rng: &mut Rng,
-) {
-    history.retain(|name, _| roster.iter().any(|(_, n)| n == name));
-    for (_, name) in roster.iter() {
-        let weight = history.entry(name.clone()).or_default();
-        *weight = weight.saturating_add(1).min(1_000_000);
-    }
-    for i in 0..count {
-        let end = roster.len();
-        let sum = roster[i..end].iter().map(|(_, n)| history[n]).sum();
-        let mut ticket = rng.below(sum);
-        for j in i..end {
-            let weight = history[&roster[j].1];
-            if ticket < weight {
-                roster.swap(i, j);
-                break;
-            }
-            ticket -= weight;
-        }
-    }
-    for (_, name) in &roster[..count] {
-        history.insert(name.clone(), 0);
-    }
-    rng.shuffle(&mut roster[count..]);
-}
-
 pub(super) struct Round {
+    pub(super) bounds: super::manor::Bounds,
     pub(super) seats: Vec<Seat>,
     pub(super) phase: Phase,
     pub(super) settings: Settings,
@@ -198,6 +176,7 @@ pub(super) struct Round {
     pub(super) committed: bool,
     pub(super) result_shown: bool,
     pub(super) lights: bool,
+    pub(super) change: super::combat::LightChange,
     pub(super) rng: Rng,
     pub(super) target: usize,
     pub(super) vaults: Vec<Vault>,
@@ -207,28 +186,18 @@ pub(super) struct Round {
 }
 
 impl Round {
-    pub(super) fn start(
-        ctx: &Ctx,
-        settings: Settings,
-        manor: &Manor,
-        history: &mut History,
-    ) -> Self {
+    pub(super) fn start(ctx: &Ctx, settings: Settings, manor: &Manor) -> Self {
         let mut roster: Vec<_> = ctx
             .players()
             .filter_map(|id| Some((id, ctx.name(id)?.to_owned())))
             .collect();
         let n = roster.len();
-        let house = settings.house == 2 || (n == 1 && settings.house == 1);
-        let ghosts = if house {
-            0
-        } else if settings.ghosts == 0 {
-            n.div_ceil(8)
-        } else {
-            settings.ghosts.min(n - 1)
-        };
-        let haunted = n - ghosts;
+        let haunted = route::haunted(n, settings.ghosts, settings.house);
+        let ghosts = n - haunted;
+        let house = ghosts == 0;
         let mut rng = ctx.rng();
-        let dealt = (route::keys(settings.keys, haunted) * haunted).min(manor.locks.len());
+        let each = route::keys(settings.keys, haunted, manor.locks.len());
+        let dealt = each * haunted;
         let target = (dealt * settings.quota).div_ceil(100);
         let order = route::draw(manor.locks.iter().map(|p| p.y.floor() as i32), |v| {
             rng.shuffle(v)
@@ -241,7 +210,7 @@ impl Round {
                 Vault::new(at, manor.face(at).unwrap_or([0., -1.]))
             })
             .collect();
-        draw_ghosts(&mut roster, history, ghosts, &mut rng);
+        rng.shuffle(&mut roster);
         let seats = roster
             .into_iter()
             .enumerate()
@@ -264,6 +233,7 @@ impl Round {
                     kind: None,
                     power: Power::default(),
                     pos,
+                    last_safe: pos,
                     previous: pos,
                     swings: None,
                     resume_at: 0,
@@ -271,11 +241,7 @@ impl Round {
                         current: maximum,
                         maximum,
                     },
-                    keys: if ghost {
-                        0
-                    } else {
-                        dealt / haunted + usize::from(number < dealt % haunted)
-                    },
+                    keys: if ghost { 0 } else { each },
                     dropped: 0,
                     completed: 0,
                     clicked: None,
@@ -292,6 +258,7 @@ impl Round {
         let now = ctx.tick();
         let hunter = house.then(|| super::house::Hunter::new(rng.next_u64(), now + settings.hide));
         Self {
+            bounds: manor.bounds,
             hunter,
             seats,
             phase: Phase::Hiding,
@@ -302,6 +269,7 @@ impl Round {
             committed: false,
             result_shown: false,
             lights: false,
+            change: Default::default(),
             rng,
             target,
             vaults,
@@ -350,7 +318,9 @@ impl Round {
         self.seats[i].id = id;
         self.seats[i].until = None;
         self.seats[i].pending_body = false;
-        self.seats[i].resume_at = now + 1;
+        // The next sample can still be the lobby, before the queued move.
+        self.seats[i].resume_at = now + 2;
+        self.seats[i].pos = self.seats[i].last_safe;
         self.seats[i].previous = self.seats[i].pos;
         self.seats[i].corrected_hit = None;
         self.seats[i].swings = None;
@@ -397,6 +367,15 @@ impl Round {
             });
         }
         None
+    }
+
+    pub(super) fn abandon(&mut self, now: u64) {
+        // A final blow can already have settled the contest in this batch.
+        if self.phase != Phase::End && self.winner(now).is_none() {
+            self.expire(u64::MAX);
+        }
+        self.advance(now);
+        self.deadline = now;
     }
 
     pub(super) fn advance(&mut self, now: u64) -> bool {

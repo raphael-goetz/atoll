@@ -133,7 +133,7 @@ pub(super) fn use_item(g: &mut Game, i: usize, item: &str, slot: u8) {
     }));
 }
 
-fn turn(g: &mut Game, i: usize, v: usize) {
+pub(super) fn turn(g: &mut Game, i: usize, v: usize) {
     let r = state(g);
     let at = r.vaults[v].at;
     let pos = r.vaults[v].block();
@@ -345,6 +345,33 @@ fn the_clock_never_accepts_a_late_turn_or_a_second_verdict() {
     );
 }
 
+#[test]
+fn the_deal_caps_every_hand_before_counting_the_quota() {
+    let g = with_options(16, &[("keys", "4")]);
+    let r = state(&g);
+    assert_eq!(
+        r.seats.iter().filter(|s| s.keys == 2 && !s.ghost).count(),
+        14
+    );
+    assert_eq!((r.vaults.len(), r.target), (28, 21));
+    ledger(r);
+
+    let locks = (0..12)
+        .map(|i| format!("{i} 65 30 N"))
+        .collect::<Vec<_>>()
+        .join(";");
+    let mut g = Game::create(info(&[("lock", &locks)])).unwrap();
+    for id in 1..=16 {
+        g.player_joined(Player {
+            id,
+            name: format!("Guest{id}"),
+        });
+    }
+    g.round_started(1);
+    assert!(g.game().round.is_none());
+    assert!(g.mock().take().contains(&Action::FinishRound));
+}
+
 fn ledger(r: &Round) {
     assert_eq!(r.vaults.iter().filter(|v| v.open).count(), r.turned());
     assert_eq!(
@@ -524,21 +551,6 @@ fn ghosts_ignore_other_ghosts_and_the_dark_house_protects_them_from_falls() {
 }
 
 #[test]
-fn the_draw_gives_more_tickets_to_players_who_waited_longer() {
-    let mut draws = [0; 2];
-    for seed in 0..200 {
-        let mut game = create(2, seed, &[]);
-        let previous = state(&game).seats[0].name.clone();
-        let other = state(&game).seats[1].name.clone();
-        assert_eq!(game.game().history[&previous], 0);
-        assert_eq!(game.game().history[&other], 1);
-        game.round_started(2);
-        draws[usize::from(state(&game).seats[0].name == other)] += 1;
-    }
-    assert!(draws[0] > 0 && draws[1] > draws[0], "{draws:?}");
-}
-
-#[test]
 fn several_piles_are_private_and_reappear_for_a_returning_player() {
     let mut g = with_options(5, &[]);
     begin_hunt(&mut g);
@@ -565,4 +577,225 @@ fn several_piles_are_private_and_reappear_for_a_returning_player() {
     reconnect(&mut g, 3, 100);
     g.tick(now + 2);
     assert_eq!(count(&mut g, 100), 2);
+}
+
+#[test]
+fn the_last_key_clears_mist_speed_and_vanish_before_the_reveal_even_while_away() {
+    use crate::abilities::Kind;
+    for away in [false, true] {
+        let mut g = with_options(3, &[("keys", "1"), ("quota", "50")]);
+        use_item(&mut g, 0, Kind::Mist.item(), 2);
+        use_item(&mut g, 1, Kind::Vanish.item(), 2);
+        begin_hunt(&mut g);
+        let now = state(&g).since;
+        let ghost = state(&g).seats[0].id;
+        let runner = state(&g).seats[1].id;
+        turn(&mut g, 2, 0);
+        g.tick(now + 59);
+        use_item(&mut g, 0, Kind::Mist.item(), 1);
+        use_item(&mut g, 1, Kind::Vanish.item(), 0);
+        if away {
+            g.player_left(ghost);
+            g.player_left(runner);
+        }
+        g.mock().take();
+        g.tick(now + 60);
+        assert!(state(&g).lights);
+        assert!(
+            state(&g)
+                .seats
+                .iter()
+                .all(|s| !crate::abilities::concealed(s, now + 60))
+        );
+        if away {
+            reconnect(&mut g, 0, 99);
+            reconnect(&mut g, 1, 100);
+            let calls = g.mock().take();
+            assert!(!calls.iter().any(|a| matches!(
+                a,
+                Action::Hide(_, None, true)
+                    | Action::Side(_, 3)
+                    | Action::Effect(_, Status::Speed, 1.., _)
+            )));
+        } else {
+            let calls = g.mock().take();
+            let at = |a| calls.iter().position(|event| *event == a).unwrap();
+            let glow = at(Action::Glow(ghost, runner, true));
+            assert!(at(Action::Effect(ghost, Status::Speed, 0, 1)) < glow);
+            assert!(at(Action::Side(ghost, 1)) < glow);
+            assert!(at(Action::Hide(ghost, None, false)) < glow);
+            assert!(at(Action::Hide(runner, None, false)) < glow);
+            hit(&mut g, 2, 0);
+            assert_eq!(state(&g).seats[0].hp.current, 26.);
+        }
+    }
+}
+
+#[test]
+fn a_key_completion_cannot_delay_an_expired_hide() {
+    use crate::abilities::Kind;
+    let mut g = with_options(2, &[]);
+    use_item(&mut g, 0, Kind::Mist.item(), 2);
+    begin_hunt(&mut g);
+    let now = state(&g).since;
+    let id = state(&g).seats[0].id;
+    use_item(&mut g, 0, Kind::Mist.item(), 1);
+    g.tick(now + 40);
+    turn(&mut g, 1, 0);
+    g.mock().take();
+    g.tick(now + 100);
+    assert_eq!(state(&g).turned(), 1);
+    assert!(g.mock().take().contains(&Action::Hide(id, None, false)));
+}
+
+#[test]
+fn eight_simultaneous_hides_leave_room_for_the_light_and_every_weapon() {
+    use crate::abilities::Kind;
+    let mut g = with_options(16, &[("house", "2"), ("keys", "1"), ("quota", "50")]);
+    for i in 8..16 {
+        use_item(&mut g, i, Kind::Vanish.item(), 2);
+    }
+    begin_hunt(&mut g);
+    let now = state(&g).since;
+    for i in 0..8 {
+        turn(&mut g, i, i);
+    }
+    g.tick(now + 59);
+    for i in 8..16 {
+        use_item(&mut g, i, Kind::Vanish.item(), 0);
+    }
+    g.mock().take();
+    g.tick(now + 60);
+    let mut calls = g.mock().take();
+    assert!(calls.len() <= 64);
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|a| matches!(a, Action::Hide(_, None, false)))
+            .count(),
+        7
+    );
+    for s in &state(&g).seats {
+        assert!(calls.contains(&Action::Effect(s.id, Status::Darkness, 0, 1)));
+        assert!(calls.contains(&Action::SetHealth(s.id, s.hp)));
+    }
+    // A refused kit must catch up without sending any accepted one twice.
+    g.mock()
+        .refuse_next
+        .set(Some(atoll_game_sdk::HostError::LimitExceeded));
+    for elapsed in [61, 62] {
+        g.tick(now + elapsed);
+        calls.extend(g.mock().take());
+    }
+    for s in &state(&g).seats {
+        assert!(s.equipped);
+        assert_eq!(calls.iter().filter(|a| matches!(a, Action::Equip(id, _, items) if *id == s.id && items.iter().any(|e| e.slot == 1 && e.item == assets::CANDLESTICK))).count(), 1);
+    }
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|a| matches!(a, Action::Hide(_, None, false)))
+            .count(),
+        8
+    );
+}
+
+#[test]
+fn the_last_sample_counts_a_swing_and_a_candlestick_use_alike() {
+    for swing in [false, true] {
+        let mut g = lights(1);
+        let id = state(&g).seats[0].id;
+        let end = state(&g).deadline;
+        g.mock().motion.insert(id, (false, false, 0));
+        for n in 0..3 {
+            let at = end - 1 - (2 - n) * (8 * SECOND + 2);
+            g.tick(at - 1);
+            let figure = state(&g).hunter.as_ref().unwrap().at.unwrap();
+            move_to(&mut g, 0, figure);
+            g.tick(at);
+            if n == 2 && swing {
+                g.mock().motion.insert(id, (false, false, 1));
+            } else {
+                use_item(&mut g, 0, assets::CANDLESTICK, 1);
+            }
+            g.tick(at + 1);
+            assert_eq!(u64::from(state(&g).hunter.as_ref().unwrap().hits), n + 1);
+        }
+        assert_eq!(state(&g).verdict, Some(Verdict::GhostsDead));
+    }
+}
+
+#[test]
+fn the_first_haunted_message_explains_the_configured_turn() {
+    for (setting, expected) in [
+        ("1", "1 second."),
+        ("3", "3 seconds."),
+        ("10", "10 seconds."),
+    ] {
+        let mut g = Game::create(info(&[("turn_seconds", setting)])).unwrap();
+        load(&mut g);
+        for id in 1..=2 {
+            g.player_joined(Player {
+                id,
+                name: format!("Guest{id}"),
+            });
+        }
+        g.round_started(1);
+        let id = state(&g).seats[1].id;
+        g.tick(1);
+        let first = g
+            .mock()
+            .take()
+            .into_iter()
+            .find_map(|a| match a {
+                Action::Message(Some(who), text) if who == id => Some(text),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            first,
+            format!(
+                "You are haunted. Hold the key, right-click a key block and keep still for {expected}"
+            )
+        );
+    }
+}
+
+#[test]
+fn only_contact_with_the_figure_credits_the_house() {
+    for contact in [false, true] {
+        let mut g = with_options(1, &[("ghost_damage", "20")]);
+        begin_hunt(&mut g);
+        let id = state(&g).seats[0].id;
+        let now = state(&g).since;
+        if contact {
+            g.tick(now + 10 * SECOND);
+            let figure = state(&g).hunter.as_ref().unwrap().at.unwrap();
+            move_to(&mut g, 0, figure);
+            let mut tick = now + 10 * SECOND;
+            while state(&g).phase == Phase::Night {
+                tick += 1;
+                g.tick(tick);
+            }
+        } else {
+            g.on_input(InputEvent::Down(DownInfo {
+                player: id,
+                attacker: None,
+            }));
+            g.tick(now + 1);
+        }
+        let seat = &state(&g).seats[0];
+        assert_eq!(seat.life, Life::Dead);
+        assert_eq!(seat.caught_by.as_deref(), contact.then_some("The house"));
+        let name = seat.name.clone();
+        g.tick(state(&g).since + SECOND);
+        let caught = format!("The house caught {name}");
+        assert_eq!(
+            g.mock()
+                .take()
+                .iter()
+                .any(|a| matches!(a, Action::Message(_, line) if line.contains(&caught))),
+            contact
+        );
+    }
 }

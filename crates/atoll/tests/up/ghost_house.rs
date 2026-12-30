@@ -37,8 +37,59 @@ async fn ghost_lobby_two_visitors_draw_opposite_sides_and_choose_kits() -> Resul
     run_manor(Visit::ForecourtPair).await
 }
 
+#[tokio::test]
+#[ignore = "Set ATOLL_TEST_MAP_DIR to a directory with world.zip and places.json"]
+async fn ghost_house_publishes_an_imported_map_with_the_stock_bots() -> Result<()> {
+    run_manor(Visit::Imported).await
+}
+
+async fn import_house(staff: &Client) -> Result<Value> {
+    let dir =
+        PathBuf::from(std::env::var_os("ATOLL_TEST_MAP_DIR").context("missing map directory")?);
+    let bytes = fs::read(dir.join("world.zip"))?;
+    let metadata: atoll_world::MapMetadata =
+        serde_json::from_slice(&fs::read(dir.join("places.json"))?)?;
+    let upload: Value = staff.upload("world", Some("world.zip"), bytes).await?;
+    let job = change(
+        staff,
+        "map.import",
+        json!({
+            "name": "Test estate", "category": "Ghost House", "upload": upload["map_upload"]
+        }),
+    )
+    .await?;
+    timeout(WAIT * 3, async {
+        loop {
+            let state = staff
+                .read::<Value>("job.get", &json!({"job_id":job["job_id"]}))
+                .await?
+                .output;
+            match state["state"].as_str() {
+                Some("committed") => return Ok::<(), anyhow::Error>(()),
+                Some("running" | "queued") => sleep(Duration::from_millis(250)).await,
+                _ => anyhow::bail!("Map import stopped: {}", state["diagnostic"]),
+            }
+        }
+    })
+    .await??;
+    let maps = staff
+        .read::<Vec<Value>>("map.list", &json!({}))
+        .await?
+        .output;
+    let map = maps
+        .iter()
+        .find(|row| row["name"] == "Test estate")
+        .context("missing imported map")?;
+    let branch = json!({"map":map["id"], "branch":"main"});
+    change(staff, "map.metadata.update", json!({
+        "map":map["id"], "branch":"main", "revision":map["branches"]["main"], "metadata":metadata
+    })).await?;
+    Ok(branch)
+}
+
 #[derive(PartialEq)]
 enum Visit {
+    Imported,
     Solo,
     PublishedSolo,
     Pair,
@@ -59,7 +110,7 @@ async fn run_manor(visit: Visit) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let password = bootstrap(dir.path(), true).await?;
     let range = free_ports(match visit {
-        Visit::Solo | Visit::PublishedSolo => 18_310..18_315,
+        Visit::Solo | Visit::PublishedSolo | Visit::Imported => 18_310..18_315,
         Visit::Pair => 18_315..18_320,
         Visit::Forecourt => 18_320..18_325,
         Visit::ForecourtPair => 18_325..18_330,
@@ -82,6 +133,7 @@ async fn run_manor(visit: Visit) -> Result<()> {
         Visit::Solo | Visit::Forecourt => {
             input["values"] = json!({"numbers":{"hide_seconds":10}});
         }
+        Visit::Imported => input["map"] = import_house(&staff).await?,
         Visit::PublishedSolo => {}
         Visit::Pair | Visit::ForecourtPair => {
             input["values"] = json!({"players":2,"numbers":{
@@ -110,6 +162,13 @@ async fn run_manor(visit: Visit) -> Result<()> {
         play.contains("haunted won") && play.contains("ghost won"),
         "{report}"
     );
+    if matches!(visit, Visit::Imported) {
+        ensure!(report["report"]["candidate"]["world"] == written["manifest"]["world"]);
+        ensure!(report["report"]["suite"] == "template");
+        eprintln!("Imported house playability: {play}");
+        change(&staff, "game.publish", json!({"key":"manor"})).await?;
+        return network.shutdown().await;
+    }
     if matches!(visit, Visit::Forecourt | Visit::ForecourtPair) {
         open_forecourt(&ready, &staff, visit).await?;
         return network.shutdown().await;

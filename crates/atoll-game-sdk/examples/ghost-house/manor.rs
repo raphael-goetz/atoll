@@ -3,6 +3,36 @@
 
 use atoll_game_sdk::{Ctx, MatchInfo, Vec3};
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Bounds(Option<[i32; 6]>);
+
+impl Bounds {
+    fn read(info: &MatchInfo) -> Result<Self, String> {
+        let Some(row) = info.setting("bounds") else {
+            return Ok(Self::default());
+        };
+        let bad = || "Check the playable area of this map.".to_owned();
+        let mut fields = row.split_whitespace();
+        let mut limits = [0; 6];
+        for value in &mut limits {
+            *value = fields.next().and_then(|v| v.parse().ok()).ok_or_else(bad)?;
+        }
+        if fields.next().is_some() || (0..3).any(|axis| limits[axis] > limits[axis + 3]) {
+            return Err(bad());
+        }
+        Ok(Self(Some(limits)))
+    }
+
+    pub(super) fn contains(self, at: Vec3) -> bool {
+        (-64.0..320.0).contains(&at.y)
+            && self.0.is_none_or(|limits| {
+                [at.x, at.y, at.z].iter().enumerate().all(|(i, v)| {
+                    (f64::from(limits[i])..=f64::from(limits[i + 3])).contains(&v.floor())
+                })
+            })
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Sounds {
     pub(super) outside: Vec<Vec3>,
@@ -12,6 +42,7 @@ pub(super) struct Sounds {
 
 #[derive(Default)]
 pub(super) struct Manor {
+    pub(super) bounds: Bounds,
     pub(super) ghosts: Vec<Vec3>,
     pub(super) haunted: Vec<Vec3>,
     pub(super) locks: Vec<Vec3>,
@@ -29,7 +60,10 @@ impl Manor {
     }
 
     fn parse(info: &MatchInfo) -> Result<Self, String> {
-        let mut map = Self::default();
+        let mut map = Self {
+            bounds: Bounds::read(info)?,
+            ..Self::default()
+        };
         for (key, min, max, points) in [
             ("ghost", 3, 12, &mut map.ghosts),
             ("haunted", 4, 16, &mut map.haunted),

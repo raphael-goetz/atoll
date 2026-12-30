@@ -94,7 +94,7 @@ pub use sounds::{SoundClock, SoundContent, SoundDeliveryError, SoundWorld, Sound
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode, copy_build_world};
 pub use tick::{
     CommandError, CommandQueue, CommandReceipt, MatchPlayer, TickContext, TickMetrics,
-    game_block_state, game_kit_item, game_passable,
+    game_block_state, game_kit_item, game_passable, game_sight_through,
 };
 pub use transport::{AdmissionGate, ManagedArrival};
 pub use wand::{BuilderPose, WandClick, WandListener};

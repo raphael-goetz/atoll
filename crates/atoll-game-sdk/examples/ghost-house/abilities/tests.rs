@@ -119,9 +119,15 @@ fn a_wall_stops_the_glide_and_a_blocked_launch_costs_nothing() {
     assert!(
         calls
             .iter()
-            .any(|a| matches!(a, Action::Push(id, v) if *id == jumper && v.x > 1. && v.y > 1.))
+            .any(|a| matches!(a, Action::Leap(id, v) if *id == jumper && v.x > 1. && v.y > 1.))
     );
-    assert!(calls.contains(&Action::Effect(jumper, Status::JumpBoost, 60, 10)));
+    // Only the engine knows whether a hit came from this landing.
+    g.on_input(atoll_game_sdk::InputEvent::Hit(atoll_game_sdk::HitInfo {
+        player: jumper,
+        attacker: None,
+        damage: 4.,
+    }));
+    assert_eq!(state(&g).seats[1].hp.current, 16.);
     g.tick(now + 2);
     assert!(
         g.mock()
@@ -219,12 +225,15 @@ fn a_published_kit_keeps_the_key_count_and_the_same_choice_slots() -> Result<(),
         assert_eq!(material(assets::SKULL).starts_with("cnt_"), full);
         let head = material(assets::SKULL);
         let sickle = material(assets::SICKLE);
+        let candlestick = material(assets::CANDLESTICK);
         let key = material(assets::KEY);
         let dash = material(Kind::Dash.item());
         let sprint = material(Kind::Sprint.item());
         let ghost = state(&g).seats[0].id;
         let haunted = state(&g).seats[1].id;
         let calls = g.mock().take();
+        assert!(calls.contains(&Action::RequireWeapon(ghost, Some(sickle.clone()))));
+        assert!(calls.contains(&Action::RequireWeapon(haunted, Some(candlestick))));
         let given =
             |id, slot, item: &str, count| {
                 calls.iter().any(|a| matches!(a,
@@ -275,4 +284,76 @@ fn the_sickle_cannot_cut_a_sprint_short() {
             .take()
             .contains(&Action::Effect(runner, Status::Speed, 20, 2))
     );
+}
+
+#[test]
+fn shriek_reaches_another_ghost_only_in_the_light() {
+    for light in [false, true] {
+        let mut g = with_options(3, &[("keys", "1"), ("ghosts", "2")]);
+        click(&mut g, 0, Kind::Shriek.item(), 3);
+        begin_hunt(&mut g);
+        if light {
+            crate::tests::turn(&mut g, 2, 0);
+            g.tick(state(&g).since + 60);
+        }
+        let caster = state(&g).seats[0].id;
+        let other = state(&g).seats[1].id;
+        move_to(&mut g, 0, HALL);
+        move_to(
+            &mut g,
+            1,
+            Vec3 {
+                x: HALL.x + 8.,
+                ..HALL
+            },
+        );
+        g.mock().take();
+        click(&mut g, 0, Kind::Shriek.item(), 1);
+        let actions = g.mock().take();
+        assert_eq!(
+            actions.contains(&Action::Effect(other, Status::Blindness, 40, 1)),
+            light
+        );
+        assert_eq!(
+            actions.contains(&Action::Effect(other, Status::Slowness, 40, 3)),
+            light
+        );
+        assert_eq!(
+            actions.contains(&Action::Push(other, Vec3 { y: 0.35, ..EAST })),
+            light
+        );
+        assert!(
+            !actions.iter().any(
+                |a| matches!(a, Action::Push(id, _) | Action::Effect(id, ..) if *id == caster)
+            )
+        );
+    }
+}
+
+#[test]
+fn neither_power_launches_towards_an_unsafe_landing_or_beyond_the_estate() {
+    for bounded in [false, true] {
+        let mut g = with_options(2, &[("bounds", "-30 0 -30 5 99 30")]);
+        for (i, kind) in [Kind::Dash, Kind::Leap].into_iter().enumerate() {
+            let player = state(&g).seats[i].id;
+            click(&mut g, i, kind.item(), kind as u8 % 4);
+            move_to(&mut g, i, HALL);
+            g.mock().look.insert(player, EAST);
+        }
+        begin_hunt(&mut g);
+        g.mock().unsafe_ground = !bounded;
+        g.mock().destination = Some(Vec3 {
+            x: if bounded { 10.5 } else { 4.5 },
+            ..HALL
+        });
+        click(&mut g, 0, Kind::Dash.item(), 1);
+        click(&mut g, 1, Kind::Leap.item(), 0);
+        assert!(state(&g).seats.iter().all(|s| s.power.ready == 0));
+        assert!(
+            !g.mock()
+                .take()
+                .iter()
+                .any(|a| matches!(a, Action::Leap(..) | Action::Push(..)))
+        );
+    }
 }

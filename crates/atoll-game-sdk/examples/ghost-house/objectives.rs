@@ -227,9 +227,7 @@ pub(super) fn progress(ctx: &Ctx, r: &mut Round) -> bool {
             combat::stat(ctx, s.id, "locks", 1);
         }
     }
-    if r.turned() >= r.target {
-        show_open(r);
-    } else {
+    if r.turned() < r.target {
         for (i, v) in r.vaults.iter_mut().enumerate() {
             v.show(if v.open {
                 2
@@ -286,7 +284,7 @@ pub(super) fn hint(ctx: &Ctx, r: &Round, i: usize) {
     }
 }
 
-// Pick up a whole pile once. The seat that died keeps its last position,
+// Pick up a whole pile once. The seat that died keeps its last safe position,
 // so the ledger needs at most one pile per player, even after a chain of deaths.
 pub(super) fn pickup(ctx: &Ctx, r: &mut Round, gear: &Gear) {
     for i in 0..r.seats.len() {
@@ -294,9 +292,11 @@ pub(super) fn pickup(ctx: &Ctx, r: &mut Round, gear: &Gear) {
             continue;
         }
         let pos = r.seats[i].pos;
-        if let Some(j) = r.seats.iter().position(|s| {
-            s.active() && !s.ghost && ctx.tick() >= s.resume_at && distance2(s.pos, pos) <= 1.
-        }) {
+        if let Some(j) = r
+            .seats
+            .iter()
+            .position(|s| s.active() && !s.ghost && s.resume_at == 0 && distance2(s.pos, pos) <= 1.)
+        {
             let count = std::mem::take(&mut r.seats[i].dropped);
             let s = &mut r.seats[j];
             s.keys += count;

@@ -130,10 +130,10 @@ has used up the allowance.
 | `particles` | 128 / 256 | Individual dust samples, at most 32 per call |
 | `condition` | 64 / 128 | Status, health, heal, velocity or movement lock |
 | `visibility` | 64 / 128 | Body visibility or a viewer's outline |
-| `combat` | 64 / 128 | Side assignment, directional damage rule or lethal interception |
+| `combat` | 64 / 128 | Side assignment, damage rules, required weapons or lethal interception |
 | `events` | 1 / 16 | One callback per input, including each half of a lethal pair |
 | `watching` | 64 / 128 | Change spectator state or revive at a point |
-| `world-view` | 64 / 128 | One per look, block, name, motion or arrow query. Eight per free path. One for a ray plus one per started eight blocks. |
+| `world-view` | 64 / 128 | One per look, block, name, footing, motion or arrow query. Eight per free path. One for a ray plus one per started eight blocks. |
 | `items` | 64 / 128 | Slot lock or item cooldown, at most 41 active cooldown names per player |
 | `props` | 64 / 128 | Show, glide or remove a display in one of 32 slots |
 | `rules` | 8 / 16 | Restriction set, fixed sky or lightning flash, at least 20 ticks between flashes |
@@ -166,8 +166,13 @@ player changes, fixed sky, lightning and figure switches also use this
 allowance. Figure switches have a second ceiling of 64 per boundary.
 These are work estimates. Inventory sync, tracking and block notifications
 can produce more packets. Cleanup, including releasing an intercepted
-player, can proceed even when the allowance is gone. Other calls can pass
-host validation and still be dropped at delivery.
+player, can proceed even when the allowance is gone.
+
+Global body visibility changes leave 128 units for later player changes
+in the batch. At capture the arena retries deferred kits, health, statuses
+and global visibility before pairing displays. Only the latest request for
+each change on the same connection survives, and ending the round cancels
+it. Other calls can pass host validation and still be dropped at delivery.
 
 A trap, exhausted fuel or a memory overrun ends only that match. The host
 drops the instance, clears the roster and timers and keeps the `EndReason`
@@ -231,24 +236,35 @@ cleanup cannot clear the new connection's claims.
 The world owns a 16 by 16 table of directional damage permissions. An
 unassigned player is on side zero. Initially every pair is allowed. During
 a hit the engine reads this table and the active player states locally.
+A player on a nonzero side cannot push or be pushed by contact while side
+zero and every assigned side are barred from hurting that player. The
+arena sends the same collision rule to Java clients and restores prior
+scoreboard membership when the protection ends.
+
 The guest sees accepted hits afterwards, with the damage and the attacker's
 handle when available. An item event uses the actual inventory slot and
 item. Only the main hand reports a block click. The ordinary queue holds 64
 pending inputs per match and at most eight per producer. A hit counts
-against its attacker, or the victim for environmental damage. At capacity,
-a quieter player can displace the newest input of the busiest player when
-their counts differ by at least two. Other excess inputs are dropped.
+against its attacker, or the victim for environmental damage. A hit can
+replace a click when either limit is reached. A quieter player can displace
+the busiest player's newest click when their counts differ by at least two.
+Other excess inputs are dropped.
 
 The host accepts up to 16 inputs per batch. It leaves the next batch in
 the engine while a previous one is deferred. Before starting an input it
 checks for enough fuel for two callbacks and the tick. A confirmed adjacent
-`Hit` and `Down` for one victim are admitted together. The host waits for
-the admitted batch before settling a finish or advancing the guest clock
-and its timers. If the attacker has left or started watching, both events
-report no attacker. A departed victim loses their pending events. A trap,
-abort or world change can still interrupt delivery.
-The engine reserves space for deaths. When it promotes a lethal pair ahead
-of a backlog it discards older actions and hits involving that victim.
+`Hit` and `Down` for one victim are admitted together. When a batch fills,
+hits and deaths go ahead of clicks and keep their order. The guest clock
+and timers wait until combat has drained. A down discards any earlier
+clicks it overtook from the victim.
+
+The host resolves pending combat against the original connections before
+delivering departures. A replacement gets none of the old player's private
+effects. Departing players lose their queued clicks. An attacker who has
+started watching gets no kill credit. A trap, abort or world change can
+still interrupt delivery.
+
+The engine reserves space for deaths.
 A normal lethal hit is confirmed after the totem check. If the hit was
 already delivered, only the confirmed `Down` follows.
 
@@ -260,6 +276,11 @@ the last waiting kit and start teleport draw from the delivery allowance
 before prop catch-up. They wait for room for both, then the kit goes first.
 A revoked round or departing connection loses both. The guest cannot heal
 or seat a dead player. Active slot locks protect equipment through respawn.
+
+With `combat.require-weapon`, only a player holding the named item in the
+main hand can hurt another player or advance the swing counter. The engine
+checks the selected stack when the attack happens. A released item has its
+own ID, distinct from its vanilla carrier. Passing `none` clears the rule.
 
 Interception requires `combat`, `watching` and an active `events` export.
 The engine closes the inventory and keeps the victim alive and unable to
@@ -284,7 +305,9 @@ has changed the player's mode, the game no longer owns their position.
 An eliminated player normally returns to world spawn at full health.
 A direct revive sets the destination. Returning to spawn or reviving
 resets motion, fall distance, fire and frost. An upward game push resets
-the flight counter.
+the flight counter. `condition.leap` adds fall protection for that landing.
+The engine allows 40 ticks for takeoff. Protection lasts through the
+descent and leaves other damage unchanged.
 For Java movement the flight check compares the final accepted height
 with the height before the first move of the tick. A net descent greater
 than 1/32 block clears the floating count. Exactly 1/32 still counts as
@@ -356,7 +379,9 @@ world alive or causing a load. An unavailable block answers
 block body in steps of at most a quarter block, up to 32 blocks. Any
 collision shape occupies its entire block for this check. Unknown terrain
 stops the path. This query does not reserve a destination or test for
-support below it.
+support below it. `world-view.can-stand` checks loaded ground, hazards
+and headroom using collision shapes. Sight rays use the shapes too, so
+the gap in an open doorway is clear even when its panel blocks a ray.
 
 Arena worlds already freeze the day and weather cycles. The game can now
 select the time and weather and send a two-tick visual lightning bolt
@@ -368,6 +393,13 @@ projectiles. Placement restrictions also cover boats and rafts. A locked
 hand cannot transfer a stack into a frame or stand. Suspending hunger
 keeps the existing food level. Cleanup restores the previous rule values
 and sky.
+
+When a live round forbids both breaking and placing, the arena records
+original block states before changes by the guest or players. It can hold
+512 changed cells at once. It refuses further new cells until one is
+restored. Cleanup and live replacement restore these states. Unloaded
+cells wait for their chunks to return. Block entity data is outside this
+record.
 
 ## Progress and results
 
@@ -381,7 +413,9 @@ queues an engine effect:
   The kit stacks are set (slots 0 to 35 main, 36 to 39 armor, 40 offhand) and the
   inventory is sent to the client. Slots are distinct, with namespaced item
   IDs and stacks of 1 to 99. A player's loadout is released when they leave
-  or the match ends.
+  or the match ends. The arena puts back the inventory, armour, offhand
+  and selected slot it saved before the first kit. Screen items return as
+  they would on closing the screen.
 - `stats.add-stat` adds to a player's statistic and returns the match total.
   It accepts changes from round start through the `round-ended` callback.
   Between rounds it returns `invalid-argument` and leaves both totals unchanged.
@@ -657,7 +691,7 @@ objective. Results go to the temporary directory.
 Scripts can also use a held item, click a block or hit another bot.
 Virtual checks model inventory, watching, hiding, sides, health, cooldowns
 and block writes. Empty terrain starts as air, a permitted hit deals one
-point and a push moves once. On a real death the input callbacks see zero
+point and a push or leap moves once. On a real death the input callbacks see zero
 health. The bot then respawns before the next tick. An intercepted bot
 stays at one health point until the game or the host decides what to do.
 These checks exercise the same input export and record the intended

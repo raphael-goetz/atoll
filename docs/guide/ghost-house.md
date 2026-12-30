@@ -23,15 +23,16 @@ gear and a skull. Type `/pictures off` to skip the picture and lightning.
 
 ## Play a round
 
-The draw favours players who have waited longest to be a ghost.
+The game picks the ghosts at random each round.
 Right-click a kit in slots 1–4 during the first 20 seconds or get one at random.
 The haunted can run while the ghosts wait blind.
 
 **Haunted** — Listen for ticking within eight blocks and look for sparks
 within four. Right-click a vault with a key in slot 9 and keep aiming for
-three seconds. A hit, a step away or a glance aside stops the turn.
+three seconds without moving. A hit, a step away or a glance aside stops the turn.
 Walk over fallen keys to pick them up. At 75% of the keys, the lamps light
-up and you gain four hearts and a candlestick in slot 2.
+up and you gain up to four hearts and a candlestick in slot 2.
+The lights end Mist and Vanish.
 Kill every ghost within two minutes to win.
 Against the house, swing or right-click with the candlestick when the
 figure comes close. Three strikes win, and each drives it away for eight seconds.
@@ -41,7 +42,8 @@ slot 1. Three hits kill. You win if you catch everyone, keep the manor dark for 
 or survive the two minutes of light.
 
 Dead players and late arrivals watch. A disconnect holds your seat for
-30 seconds, then drops your keys. The results stay up for ten seconds.
+30 seconds, then leaves your keys at your last safe spot. If everyone
+leaves, the round ends at once.
 
 ## Kits
 
@@ -56,7 +58,7 @@ Right-click slot 1 if haunted or slot 2 if a ghost.
 | Ghost | Agility · Dash | Glide up to 10 blocks, stopping at walls. | 14 s |
 | Ghost | Agility · Rush | Run faster for 6 s as hearts beat louder. | 28 s |
 | Ghost | Escape · Mist | Hide and move quickly for 5 s. Neither side can hit the other through mist. | 35 s |
-| Ghost | Escape · Shriek | Push back the haunted within 8 blocks, blind and slow them for 2 s and darken nearby lamps for 5 s. | 30 s |
+| Ghost | Escape · Shriek | Push, blind and slow others within 8 blocks for 2 s. Ghosts are safe in the dark. Lamps go out for 5 s. | 30 s |
 
 ## Settings
 
@@ -83,14 +85,16 @@ the underscore.
 
 - Place 12–32 `lock_N` objectives in walls. Add a marker of the same name
   where a player can stand in front of each vault. Each takes one key.
-  The game deals at most as many keys as there are places.
+  Allow at least one place per haunted player. Everyone on that side gets
+  the same number of keys. Fewer places mean fewer keys per player.
 - Place 1–160 `lamp_N` objectives at unlit lamps. The optional text field
   `on` defaults to `minecraft:redstone_lamp[lit=true]`.
 - Add up to 24 `candle_N` and 24 `door_N` objectives. Add up to eight markers
   each for `sound_outside_N`, `sound_upstairs_N` and `sound_cellar_N`.
 
 The [bot walk](../../crates/atoll-ops/src/games/template/ghost/bots.rs)
-uses the generated manor. Update the route in `game.json` for another layout.
+uses the saved floors, stairs and doors. If too few key blocks are reachable,
+the check names the places to fix. A custom walk in `game.json` takes priority.
 To edit the [round](../../crates/atoll-game-sdk/examples/ghost-house/rules.rs),
 run `atoll game new manor --template ghost-house`.
 See [Write your own rules](game-rules.md) or

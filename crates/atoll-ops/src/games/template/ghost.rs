@@ -1,6 +1,8 @@
 //! Ghost House reads the same numbered places on any pinned map.
 
 mod bots;
+#[path = "../../../../atoll-game-sdk/examples/ghost-house/route.rs"]
+mod route;
 
 #[allow(dead_code)]
 #[path = "../../../../atoll-game-sdk/examples/ghost-house/assets.rs"]
@@ -14,6 +16,7 @@ use atoll_world::{GameField, MapMetadata};
 
 use super::{Issue, KitItem, Number, NumberGroup, Values, number, stack};
 
+pub(in crate::games) use bots::pinned;
 pub(super) use bots::scenario;
 
 pub(super) const EARLIER: &str =
@@ -111,7 +114,27 @@ pub(super) fn settings(
         settings.insert(format!("kit.{side}"), kit.clone());
     }
     settings.insert("origin".into(), "0 0 0".into());
-    places(settings, map)
+    places(settings, map)?;
+    check_deal(settings, game.players.max, sites(map, "lock").len())
+}
+
+fn check_deal(settings: &Settings, players: u32, locks: usize) -> Result<(), Issue> {
+    let ghosts = settings
+        .get("ghosts")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    let house = settings
+        .get("house")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(1);
+    let haunted = route::haunted(players as usize, ghosts, house);
+    if haunted > locks {
+        return Err(Issue::new(
+            "/map/objectives",
+            format!("Add key blocks for all {haunted} haunted players or allow fewer players."),
+        ));
+    }
+    Ok(())
 }
 
 fn check_rules(settings: &Settings, players: u32) -> Result<(), Issue> {
@@ -154,6 +177,15 @@ fn places(settings: &mut Settings, map: &MapMetadata) -> Result<(), Issue> {
     let metadata = serde_json::to_value(map)
         .map_err(|_| Issue::new("/map", "Cannot read the map description."))?;
     check_places(&rules, &metadata).map_err(|e| Issue::new("/map", e.to_string()))?;
+    if let Some(bounds) = map
+        .dimensions
+        .get("minecraft:overworld")
+        .and_then(|d| d.bounds)
+    {
+        let [x, y, z] = bounds.min;
+        let [x2, y2, z2] = bounds.max;
+        settings.insert("bounds".into(), format!("{x} {y} {z} {x2} {y2} {z2}"));
+    }
     for rule in rules {
         let group = rule.name.as_str();
         let mut points = Vec::new();
@@ -245,6 +277,21 @@ mod tests {
     }
 
     #[test]
+    fn the_estate_follows_the_playable_volume_of_the_pinned_map() {
+        let mut map = manor::generate(1).metadata;
+        map.dimensions
+            .get_mut("minecraft:overworld")
+            .unwrap()
+            .bounds = Some(atoll_world::MapBounds {
+            min: [-90, 2, -54],
+            max: [80, 105, 67],
+        });
+        let mut settings = Settings::new();
+        places(&mut settings, &map).unwrap();
+        assert_eq!(settings["bounds"], "-90 2 -54 80 105 67");
+    }
+
+    #[test]
     fn a_map_needs_only_numbered_starts_locks_and_lamps() {
         let mut map = manor::generate(1).metadata;
         map.dimensions
@@ -290,6 +337,23 @@ mod tests {
         }
         assert_eq!(lamps.len(), 160);
         assert_eq!(lamps[159], "510 -20 12 minecraft:sea_lantern");
+    }
+
+    #[test]
+    fn every_haunted_player_needs_a_key_block() {
+        let mut settings = Settings::new();
+        assert!(
+            check_deal(&settings, 16, 12)
+                .unwrap_err()
+                .message
+                .contains("14 haunted")
+        );
+        check_deal(&settings, 16, 14).unwrap();
+        settings.insert("house".into(), "2".into());
+        assert!(check_deal(&settings, 16, 15).is_err());
+        settings.insert("house".into(), "1".into());
+        settings.insert("ghosts".into(), "3".into());
+        check_deal(&settings, 16, 13).unwrap();
     }
 
     #[test]

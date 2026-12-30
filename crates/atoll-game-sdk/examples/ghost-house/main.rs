@@ -13,6 +13,7 @@ mod objectives;
 mod pursuit;
 mod route;
 mod rules;
+mod safety;
 mod screen;
 
 #[cfg(test)]
@@ -23,13 +24,12 @@ use atoll_game_sdk::{Ctx, Game, HostError, InputEvent, PlayerId, RoundOutcome, e
 use gear::Gear;
 use haunting::{Haunting, Presence};
 use manor::Manor;
-use rules::{History, Life, Phase, Round, SECOND, Seat, Settings};
+use rules::{Life, Phase, Round, SECOND, Seat, Settings};
 
 struct House {
     settings: Settings,
     manor: Manor,
     gear: Gear,
-    history: History,
     round: Option<Round>,
     haunting: Option<Haunting>,
     body: body::Body,
@@ -58,7 +58,7 @@ fn setup(ctx: &Ctx, r: &mut Round, gear: &Gear) {
         gear.enter(ctx, s, r.phase);
         if s.equipped && !s.introduced {
             check(ctx, ctx.set_health(s.id, s.hp));
-            screen::role(ctx, s);
+            screen::role(ctx, s, r.settings.turn);
             s.introduced = true;
         }
     }
@@ -112,7 +112,6 @@ impl Game for House {
             settings: Settings::read(ctx),
             manor: Manor::read(ctx)?,
             gear: Gear::read(ctx)?,
-            history: History::default(),
             round: None,
             haunting: None,
             body: body::Body::default(),
@@ -155,7 +154,15 @@ impl Game for House {
             return;
         }
         self.waiting = false;
-        let r = Round::start(ctx, self.settings, &self.manor, &mut self.history);
+        if !self.settings.fits(ctx.player_count(), &self.manor) {
+            check(
+                ctx,
+                ctx.broadcast("Add a key block for each haunted player or allow fewer players."),
+            );
+            check(ctx, ctx.finish_round());
+            return;
+        }
+        let r = Round::start(ctx, self.settings, &self.manor);
         self.gear.prepared = false;
         self.haunting = Some(Haunting::new(ctx, &self.manor));
         combat::begin(ctx);
@@ -204,6 +211,17 @@ impl Game for House {
         self.pending_watchers.retain(|&pending| pending != id);
         if let Some(r) = &mut self.round {
             r.leave(id, ctx.tick() + 30 * SECOND);
+            if ctx.player_count() == 0 {
+                // There is no audience for the results interval. Settle
+                // before the managed queue can retire an empty arena.
+                if !r.committed {
+                    r.abandon(ctx.tick());
+                    combat::settle(ctx, r);
+                }
+                if r.committed {
+                    check(ctx, ctx.finish_round());
+                }
+            }
         }
     }
 
@@ -266,8 +284,14 @@ impl Game for House {
         // A turn costs look + a short ray. The house samples motion for
         // everyone else and spends up to 13 more units on sight.
         let mut spare = 64 - 3 * turns;
-        if r.hunter.is_some() && r.phase != Phase::Hiding && now < r.deadline {
+        let hunting = r.hunter.is_some()
+            && r.phase != Phase::Hiding
+            && (now < r.deadline || (r.lights && now == r.deadline));
+        if hunting {
             spare = spare.saturating_sub(13 + 16 - turns + if r.lights { 16 } else { 0 });
+        }
+        safety::track(ctx, r, &mut spare);
+        if hunting {
             pursuit::tick(ctx, r, &self.manor, &self.gear, &mut self.signals);
         }
         let changed = r.phase == Phase::Night && objectives::progress(ctx, r);
@@ -311,6 +335,12 @@ impl Game for House {
                 combat::vision(ctx, s, !r.lights && r.settings.darkness);
             }
         }
+        if r.phase != Phase::Hiding {
+            abilities::tick(ctx, r);
+        }
+        if r.lights {
+            combat::sync_light(ctx, r, &self.gear, 16);
+        }
         if changed {
             for s in r.seats.iter_mut().filter(|s| s.active() && !s.equipped) {
                 s.equipped = self.gear.equip(ctx, s, r.phase);
@@ -324,9 +354,6 @@ impl Game for House {
             self.body.draw(ctx, hunter, &self.signals);
         }
         setup(ctx, r, &self.gear);
-        if r.phase != Phase::Hiding {
-            abilities::tick(ctx, r);
-        }
         if !r.lights {
             objectives::pickup(ctx, r, &self.gear);
         }
