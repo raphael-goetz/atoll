@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::item::registry::should_try_block_placement;
+use crate::plugin::player::player_interact_unknown_entity_event::PlayerInteractUnknownEntityEvent;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_protocol::bedrock::server::inventory_transaction::HandSlot;
 
@@ -525,15 +526,23 @@ impl BedrockClient {
                 };
 
                 let world = player.world();
+                let Some(server) = world.server.upgrade() else {
+                    return;
+                };
                 let Some(target) = world.get_entity_by_id(target_runtime_id) else {
+                    // A host can show an actor to one viewer without adding it
+                    // to the world. The host checks visibility, aim and reach.
+                    if player.has_client_loaded() && !player.living_entity.is_dead_or_dying() {
+                        server.plugin_manager.fire_blocking(
+                            &server,
+                            PlayerInteractUnknownEntityEvent::new(player, target_runtime_id, action),
+                        );
+                    }
                     return;
                 };
                 if !player.can_interact_with_entity(target.as_ref(), 1.0) {
                     return;
                 }
-                let Some(server) = world.server.upgrade() else {
-                    return;
-                };
 
                 let mut event = PlayerInteractEntityEvent::new(
                     player,
