@@ -356,6 +356,7 @@ dependencies = [
  "atoll-observe",
  "atoll-ops",
  "atoll-pack",
+ "atoll-part",
  "atoll-proxy",
  "atoll-pumpkin",
  "atoll-server",
@@ -853,6 +854,24 @@ dependencies = [
  "url",
  "uuid",
  "zip",
+]
+
+[[package]]
+name = "atoll-part"
+version = "0.0.0"
+dependencies = [
+ "atoll-types",
+ "blake3",
+ "jsonschema",
+ "rustix",
+ "schemars",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
+ "wasmparser 0.263.0",
 ]
 
 [[package]]
