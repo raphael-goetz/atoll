@@ -303,6 +303,8 @@ async fn an_answer_without_a_connection_releases_its_permit_and_peer() {
         let report = reports.try_recv().unwrap();
         assert_eq!(report.failure, Some("No connection."));
         assert_eq!(report.stages[0].0, "answer");
+        assert_eq!(report.stages[1].0, "failed");
+        assert!(report.stages[1].1 >= CHANNEL_DEADLINE.as_millis() as u64);
         assert!(report.elapsed_ms >= CHANNEL_DEADLINE.as_millis() as u64);
         assert!(reports.try_recv().is_err());
         assert!(listener.state.incoming.lock().unwrap().is_empty());

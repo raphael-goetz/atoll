@@ -10,7 +10,7 @@ pub type Reporter = Arc<dyn Fn(Report) + Send + Sync>;
 /// Durations are in milliseconds. Each step starts where the previous one ended.
 #[derive(Debug)]
 pub struct Report {
-    /// Completed steps, in wire order.
+    /// Completed steps, followed on failure by the time spent on the unfinished step.
     pub stages: Vec<(&'static str, u64)>,
     /// Total time through confirmation or abandonment.
     pub elapsed_ms: u64,
@@ -111,10 +111,15 @@ impl Drop for Trail {
 }
 
 impl Progress {
-    fn send(self, failure: Option<&'static str>) {
+    fn send(mut self, failure: Option<&'static str>) {
+        let now = Instant::now();
+        if failure.is_some() {
+            self.stages
+                .push(("failed", (now - self.last).as_millis() as u64));
+        }
         (self.report)(Report {
             stages: self.stages,
-            elapsed_ms: self.started.elapsed().as_millis() as u64,
+            elapsed_ms: (now - self.started).as_millis() as u64,
             protocol: self.protocol,
             failure,
         });
