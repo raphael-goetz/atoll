@@ -43,6 +43,36 @@ and `revoke`. The projection omits player identities, addresses, chat,
 decision reasons, evidence, staff identities and release contents. Treat
 references as sensitive and require separate authorization for any lookup.
 
+## Subscribe to a public event
+
+Fetch `/v1/openapi.json` in the network scope. The `x-atoll-events` object
+lists each event you can receive with its name, version, required right and
+body schema. It is absent when there are no visible events. Built-in
+projections require `webhooks.manage`. The test send has one destination
+and cannot be selected as a subscription.
+
+Use the name in the `events` array of `webhook.create` or `webhook.update`.
+Part events also require the declared listener right. The worker checks the
+authorizing account or token and the approved declaration before sending.
+If authority is lost, check the permissions, update the subscription and
+resume it. History and replay also check the listener right. A changed
+declaration cannot release a queued body approved under the old one.
+Choose the Atoll envelope format to receive the fields of a part event.
+Discord messages for part events show only the event name.
+
+For a WebSocket, post the name in `operation` to `/v1/events/ticket` with
+`after` set to the last processed cursor, or zero to start. Open
+`/v1/events` with protocols `atoll.v1` and `ticket.<ticket>`. A public event
+has the usual `type: event` envelope plus `version` and `body`. Its
+`topic` is the public name. Store the cursor with the effect, then send
+`{"cursor":123}` using the cursor you received. Acknowledge in order.
+Other events can use intervening cursor numbers. After a disconnect, get a
+new ticket using your saved cursor. The server resumes strictly after it.
+
+A part service must publish through the host's checked outbox in the same
+transaction as its effects. Registration alone produces no events. The
+service runtime is still pending in this build.
+
 ## Verify a delivery
 
 The [sender](../../crates/atoll-ops/src/hooks/transport.rs) supplies four
