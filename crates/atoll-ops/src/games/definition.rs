@@ -1,7 +1,10 @@
 //! From chosen values to Kraken entries, and from saved entries back to the
 //! exact thing that is tested, deployed and published.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 
 use atoll_kraken::{
     ContentKey, Kraken, ReleaseManifest, RevisionMetadata,
@@ -186,6 +189,21 @@ impl BotMap {
             None => template.scenario_for(&guest.settings, seed, self),
         }
     }
+}
+
+// Publish checks the game during preparation, preview and submission, and
+// deploy and reload check it again on apply. Keep at most one terrain in
+// memory for this action, even when a draft contains many games.
+struct Walk {
+    world: BlobId,
+    seed: u64,
+    settings: BTreeMap<String, String>,
+    map: Arc<BotMap>,
+    scenario: Scenario,
+}
+
+pub(super) fn with_walk(ctx: &crate::Context) -> crate::Context {
+    ctx.clone().with_service(OnceLock::<Walk>::new())
 }
 
 pub(super) struct Source<'a> {
@@ -529,7 +547,7 @@ fn collect_from(
 /// A game that passed every check of its definition.
 pub(super) struct Definition {
     /// A push can restore the stock walk and publish the checked snapshot.
-    pub(super) bot_map: Box<BotMap>,
+    pub(super) bot_map: Arc<BotMap>,
     pub(super) source_map: Option<super::saved_map::Pin>,
     /// Optional resources of the game, including those brought by a template.
     pub(super) resources: BTreeMap<ContentId, BlobId>,
@@ -695,10 +713,31 @@ fn derive(
         secrets: pushed.map(|p| p.secrets.clone()).unwrap_or_default(),
         settings,
     };
-    let bot_map = Box::new(BotMap::load(store, record.template, world, metadata)?);
-    let scenario = match bot_map.scenario(record.template, &guest, record.seed, pushed) {
-        Ok(scenario) => scenario,
-        Err(issue) => return Ok(Err(at_game(issue))),
+    let suite = SuiteBy::of(pushed.and_then(|pushed| pushed.scenario.as_ref()));
+    let stock = record.template == Template::GhostHouse && suite == SuiteBy::Template;
+    let prepared = ctx.service::<OnceLock<Walk>>().ok().filter(|_| stock);
+    let (bot_map, scenario) = if let Some(walk) = prepared.and_then(OnceLock::get)
+        && walk.world == world
+        && walk.seed == record.seed
+        && walk.settings == guest.settings
+    {
+        (walk.map.clone(), walk.scenario.clone())
+    } else {
+        let map = Arc::new(BotMap::load(store, record.template, world, metadata)?);
+        let scenario = match map.scenario(record.template, &guest, record.seed, pushed) {
+            Ok(scenario) => scenario,
+            Err(issue) => return Ok(Err(at_game(issue))),
+        };
+        if let Some(slot) = prepared {
+            slot.get_or_init(|| Walk {
+                world,
+                seed: record.seed,
+                settings: guest.settings.clone(),
+                map: map.clone(),
+                scenario: scenario.clone(),
+            });
+        }
+        (map, scenario)
     };
     if let Err(issues) = scenario.check(&guest.settings) {
         return Ok(Err(issues.into_iter().next().unwrap_or_else(|| {
@@ -707,8 +746,7 @@ fn derive(
     }
     // A changed walk invalidates evidence even on the same revision. A
     // different world or rule can also change play without moving a waypoint.
-    let suite = SuiteBy::of(pushed.and_then(|pushed| pushed.scenario.as_ref()));
-    let scenario_digest = if record.template == Template::GhostHouse && suite == SuiteBy::Template {
+    let scenario_digest = if stock {
         hash(&(
             SUITE_VERSION,
             record.template,

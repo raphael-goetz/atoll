@@ -279,6 +279,10 @@ impl Operation for Reload {
 }
 
 impl Mutation for Reload {
+    fn prepare(&self, ctx: &Context, _: &ReloadInput) -> Result<Context, ApiError> {
+        Ok(super::definition::with_walk(ctx))
+    }
+
     fn normalized_input(input: &ReloadInput, _: &Value) -> Result<Value, ApiError> {
         crate::encode(input)
     }

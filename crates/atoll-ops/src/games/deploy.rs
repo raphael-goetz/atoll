@@ -402,6 +402,10 @@ impl Operation for Deploy {
 }
 
 impl Mutation for Deploy {
+    fn prepare(&self, ctx: &Context, _: &DeployInput) -> Result<Context, ApiError> {
+        Ok(super::definition::with_walk(ctx))
+    }
+
     fn normalized_input(input: &DeployInput, _: &Value) -> Result<Value, ApiError> {
         crate::encode(input)
     }
@@ -1043,7 +1047,7 @@ impl Mutation for Publish {
     }
 
     fn prepare(&self, ctx: &Context, input: &GameRef) -> Result<Context, ApiError> {
-        kraken::inspect_ahead(self, ctx, input)
+        kraken::inspect_ahead(self, &super::definition::with_walk(ctx), input)
     }
 
     fn preview(
