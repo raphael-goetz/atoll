@@ -67,6 +67,7 @@ impl Place {
             | Route::AppearanceSettings { .. }
             | Route::JoiningSettings { .. }
             | Route::TeamSettings { .. }
+            | Route::PartsSettings { .. }
             | Route::NetworkSettings { .. }
             | Route::TernSettings { .. }
             | Route::IntegrationSettings { .. }
@@ -111,6 +112,7 @@ fn tab(route: &Route) -> usize {
         Route::Operations { .. } | Route::Operation { .. } => 6,
         Route::RetentionSettings { .. } => 7,
         Route::JoiningSettings { .. } => 8,
+        Route::PartsSettings { .. } => 9,
         _ => 0,
     }
 }
@@ -160,6 +162,16 @@ pub(crate) fn settings_pages(
             "Team",
             Route::TeamSettings { network: scope() },
             Glyph::Shield,
+        ));
+    }
+    if network.is_some() && catalog.iter().any(|op| op.name == "part.list") {
+        pages.push(page(
+            "Parts",
+            Route::PartsSettings {
+                network: scope(),
+                part: None,
+            },
+            Glyph::Box,
         ));
     }
     crate::assistant::settings::navigation(network, catalog, &mut pages);
@@ -314,6 +326,7 @@ fn words(route: &Route) -> &'static str {
             "invite friends guest list whitelist address router server list description picture"
         }
         Route::TeamSettings { .. } => "team and rights accounts roles moderators staff tokens",
+        Route::PartsSettings { .. } => "install add update remove parts recipes",
         Route::TernSettings { .. } => "connections assistant ai key",
         Route::IntegrationSettings { .. } => "discord and webhooks integrations",
         Route::NetworkSettings { .. } => "networks version data folder",

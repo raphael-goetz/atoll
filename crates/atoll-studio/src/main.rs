@@ -44,7 +44,9 @@ use dioxus::router::{FromRouteSegments, ToRouteSegments};
 use insights::Insights;
 use integrations::{
     IntegrationSettings,
-    settings::{AppearanceSettings, JoiningSettings, NetworkSettings, Settings, TeamSettings},
+    settings::{
+        AppearanceSettings, JoiningSettings, NetworkSettings, PartsSettings, Settings, TeamSettings,
+    },
 };
 use kraken::Kraken;
 use maps::{MapViewer, Maps};
@@ -160,6 +162,11 @@ enum Route {
     JoiningSettings { network: Option<String> },
     #[route("/settings/team?:network")]
     TeamSettings { network: Option<String> },
+    #[route("/settings/parts?:network&:part")]
+    PartsSettings {
+        network: Option<String>,
+        part: Option<String>,
+    },
     // `open=backups` leads straight into setting up backups.
     #[route("/settings/networks?:network&:open")]
     NetworkSettings {
@@ -252,6 +259,7 @@ impl Route {
             | Self::AppearanceSettings { network }
             | Self::JoiningSettings { network }
             | Self::TeamSettings { network }
+            | Self::PartsSettings { network, .. }
             | Self::NetworkSettings { network, .. }
             | Self::Players { network }
             | Self::Chat { network }
@@ -315,6 +323,10 @@ impl Route {
             },
             Self::TeamSettings { .. } => Self::TeamSettings {
                 network: id.map(|id| id.to_string()),
+            },
+            Self::PartsSettings { .. } => Self::PartsSettings {
+                network: id.map(|id| id.to_string()),
+                part: None,
             },
             Self::NetworkSettings { .. } => Self::NetworkSettings {
                 network: id.map(|id| id.to_string()),
@@ -551,6 +563,7 @@ mod tests {
             "/settings/appearance",
             "/settings/joining",
             "/settings/team",
+            "/settings/parts",
             "/settings/networks",
             "/settings/tern",
             "/settings/integrations",
@@ -568,6 +581,12 @@ mod tests {
                 assert!(!route.with_network(None).to_string().contains("history"));
             }
         }
+        let part = "/settings/parts?part=events.lobby"
+            .parse::<Route>()
+            .unwrap()
+            .in_network(network);
+        assert_eq!(part.to_string().parse::<Route>().unwrap(), part);
+        assert!(!part.with_network(None).to_string().contains("events.lobby"));
     }
 
     #[test]

@@ -1,0 +1,119 @@
+//! Exercise the real network client and review through a mounted file picker.
+use super::{backups::mount, *};
+use std::collections::BTreeMap;
+
+fn choose(dom: &mut VirtualDom, files: BTreeMap<String, Vec<u8>>) {
+    use dioxus_html::{
+        PlatformEventData, SerializedFileData, SerializedFormData, SerializedFormObject,
+        SerializedHtmlEventConverter, set_event_converter,
+    };
+    set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let input = control(dom, dom.base_scope().root_node(), "part-folder").unwrap();
+    let files = files
+        .into_iter()
+        .map(|(name, bytes)| SerializedFormObject {
+            key: "part-folder".into(),
+            text: None,
+            file: Some(SerializedFileData {
+                path: format!("local-folder/{name}").into(),
+                size: bytes.len() as u64,
+                last_modified: 0,
+                content_type: None,
+                contents: Some(bytes.into()),
+            }),
+        })
+        .collect();
+    let data = PlatformEventData::new(Box::new(SerializedFormData::new(String::new(), files)));
+    let event = Event::new(Rc::new(data) as Rc<dyn Any>, true);
+    dom.runtime().handle_event("change", event, input);
+    dom.render_immediate(&mut NoOpMutations);
+}
+
+async fn review(dom: &mut VirtualDom, button: &str, action: &str) -> String {
+    settle(dom, button, |html| ready(html, button)).await;
+    interact(dom, button, None);
+    let confirm = |html: &str| {
+        html.split("id=\"")
+            .filter_map(|text| text.split_once('"').map(|(id, _)| id))
+            .find(|id| {
+                id.starts_with("plan-review-") && id.ends_with("-confirm") && ready(html, id)
+            })
+            .map(str::to_owned)
+    };
+    let html = settle_within(30, dom, action, |html| {
+        html.contains("What will happen") && html.contains(action) && confirm(html).is_some()
+    })
+    .await;
+    confirm(&html).unwrap()
+}
+
+#[tokio::test]
+async fn beacon_quests_folder_needs_review_for_install_update_switch_and_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (owner, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let client = owner.clone().with_scope(Scope::Network(network));
+    let list = format!("/settings/parts?network={network}");
+    let mut dom = mount(&owner, &format!("{list}&part=add"));
+    settle(&mut dom, "the folder picker", |html| {
+        html.contains("webkitdirectory") && html.contains("part-folder")
+    })
+    .await;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/parts/beacon-quests")
+        .canonicalize()
+        .unwrap();
+    let mut files = atoll_part::read_folder(&root).unwrap();
+    files.insert(".git/config".into(), b"local-only".to_vec());
+    choose(&mut dom, files.clone());
+    let approve = review(&mut dom, "part-review", "Install").await;
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("trail.quest") && html.contains("rewards.settle"));
+    let before = client.read::<Value>("part.list", &json!({})).await.unwrap();
+    assert_eq!(before.output["items"], json!([]));
+    interact(&mut dom, &approve, None);
+    settle(&mut dom, "the installed part", |html| {
+        html.contains("Beacon quests · 1.0.0") && html.contains("part-add")
+    })
+    .await;
+    drop(dom);
+
+    let mut dom = mount(&owner, &format!("{list}&part=trail.beacon_quests"));
+    settle(&mut dom, "the part after reload", |html| {
+        html.contains("trail.quest")
+            && html.contains("rewards.settle")
+            && html.contains("part-folder")
+    })
+    .await;
+    files.remove("part.lock");
+    let manifest = String::from_utf8(files.remove("part.toml").unwrap()).unwrap();
+    files.insert(
+        "part.toml".into(),
+        manifest.replacen("1.0.0", "1.1.0", 1).into_bytes(),
+    );
+    choose(&mut dom, files);
+    let approve = review(&mut dom, "part-review", "Update").await;
+    interact(&mut dom, &approve, None);
+    settle(&mut dom, "the new version", |html| {
+        html.contains("Version 1.1.0")
+    })
+    .await;
+
+    let approve = review(&mut dom, "part-toggle", "Turn off").await;
+    interact(&mut dom, &approve, None);
+    settle(&mut dom, "the part switched off", |html| {
+        html.contains("Turn on")
+    })
+    .await;
+    assert!(!ready(&dioxus::ssr::render(&dom), "part-remove"));
+    interact(&mut dom, "part-keep", Some("true"));
+    let approve = review(&mut dom, "part-remove", "Remove").await;
+    assert!(dioxus::ssr::render(&dom).contains("saved progress stay"));
+    interact(&mut dom, &approve, None);
+    settle(&mut dom, "no parts", |html| {
+        html.contains("This network has no parts yet.")
+    })
+    .await;
+    server.abort();
+}

@@ -139,6 +139,7 @@ pub(crate) fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
                     "joining-who-option-team",
                     "studio-show-technical",
                     "recovery-found",
+                    "part-keep",
                     "invite-where",
                     "profile-length",
                     "report-length",

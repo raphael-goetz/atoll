@@ -2,6 +2,7 @@ use super::*;
 
 mod backups;
 mod invite;
+mod parts;
 mod passwords;
 
 #[tokio::test]
@@ -32,7 +33,7 @@ async fn console_index_does_not_run_or_select_an_operation() {
 }
 
 #[tokio::test]
-async fn network_settings_show_the_four_destinations_and_load_installation_controls_in_place() {
+async fn network_settings_show_the_destinations_and_load_installation_controls_in_place() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
     let (owner, server) = serve(&store, Limits::default()).await;
@@ -42,6 +43,7 @@ async fn network_settings_show_the_four_destinations_and_load_installation_contr
         &format!("/settings?network={id}"),
         &[
             "Just you",
+            "What this network uses",
             "Connections",
             "Tern is off",
             "Discord is not connected",
@@ -228,6 +230,7 @@ async fn a_scoped_builder_changes_display_choices_without_installation_access() 
     .await;
     for path in [
         "/settings/team",
+        "/settings/parts",
         "/settings/retention",
         "/settings/tern",
         "/settings/integrations",

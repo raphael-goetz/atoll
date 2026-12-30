@@ -18,7 +18,7 @@ pub(crate) struct Change {
     pub destructive: bool,
 }
 
-/// Why the host refused backup settings, in its own words. Only a request
+/// Why the host refused a change, in its own words. Only a request
 /// that got no answer is about a machine that may be offline.
 pub(crate) fn refusal(error: &ApiError) -> String {
     if error.code == ErrorCode::InvalidInput
@@ -98,7 +98,7 @@ pub(crate) fn Save(
                 Modal { id: "settings-planning", title: "Checking the change", on_dismiss: dismiss,
                     if let Some(Err(error)) = other {
                         p { role: "alert",
-                            if change.op == "backup.configure" { {refusal(error)} }
+                            if change.op == "backup.configure" || change.op.starts_with("part.") { {refusal(error)} }
                             else if error.details["reason"] == "password_known" {
                                 "Somebody who doesn’t have this role still knows the password of this person, and could use it. Give the person a new password yourself first, then the role."
                             } else { {failure(error)} }
@@ -130,7 +130,11 @@ pub(crate) fn Save(
                 on_review: move |_| uncertain.set(None), on_cancel: dismiss }
         };
     }
-    let mut sentences = vec![change.summary];
+    let mut sentences = if change.op.starts_with("part.") {
+        super::parts::review(change.op, &plan.impact.changes)
+    } else {
+        vec![change.summary]
+    };
     if change.op == "backup.configure" && !plan.impact.changes["before"].is_null() {
         sentences.push("Saving cancels any queued backup or cleanup request.".into());
     }
@@ -191,6 +195,11 @@ pub(crate) fn Save(
                                     "map.create" => "Created a map.",
                                     "map.clone" => "Copied the map.",
                                     "map.candidate.submit" => "Submitted the map for review.",
+                                    "part.install" => "Installed the part.",
+                                    "part.update" => "Updated the part.",
+                                    "part.enable" => "Turned on the part.",
+                                    "part.disable" => "Turned off the part.",
+                                    "part.remove" => "Removed the part and kept its data.",
                                     crate::retention::CHANGE => "Updated data retention.",
                                     _ => "Saved settings.",
                                 }, destination);
@@ -203,7 +212,7 @@ pub(crate) fn Save(
                             if let Some(mut unsure) = unsure { unsure.set(true); }
                             uncertain.set(Some(failure(&e)));
                         }
-                        Err(e) => refused.set(Some(if change.op == "backup.configure" { refusal(&e) } else { failure(&e) })),
+                        Err(e) => refused.set(Some(if change.op == "backup.configure" || change.op.starts_with("part.") { refusal(&e) } else { failure(&e) })),
                     }
                 });
             }
