@@ -240,7 +240,7 @@ impl Round {
         let order = route::draw(manor.locks.iter().map(|p| p.y.floor() as i32), |v| {
             rng.shuffle(v)
         });
-        let vaults = order
+        let vaults = route::playable(order, ctx.setting("vault_draws"), dealt)
             .into_iter()
             .take(dealt)
             .map(|i| {

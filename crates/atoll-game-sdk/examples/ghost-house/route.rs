@@ -41,6 +41,45 @@ pub(super) fn draw(
     passes.into_iter().flatten().collect()
 }
 
+// On a map with competing doorways the planner supplies floor-balanced
+// orders whose longest playable prefix has been walked. A smaller deal
+// can use any prefix because a route never needs an undrawn vault as floor.
+pub(super) fn playable(order: Vec<usize>, layouts: Option<&str>, dealt: usize) -> Vec<usize> {
+    let Some(layouts) = layouts else { return order };
+    let choices: Vec<_> = layouts.split(';').collect();
+    let index = order.first().copied().unwrap_or_default() % choices.len();
+    let mut redraw = None;
+    for (row, layout) in choices.iter().enumerate() {
+        let mut selected = Vec::new();
+        for field in layout.split(',') {
+            let Ok(site) = field.parse::<usize>() else {
+                return order;
+            };
+            if site >= order.len() || selected.contains(&site) {
+                return order;
+            }
+            selected.push(site);
+        }
+        if order.iter().take(dealt).all(|site| selected.contains(site)) {
+            return order;
+        }
+        if row == index && selected.len() >= dealt {
+            redraw = Some(selected);
+        }
+    }
+    redraw.unwrap_or(order)
+}
+
+#[test]
+fn a_redraw_uses_a_checked_order_even_if_the_original_would_seal_both_doors() {
+    for first in 0..4 {
+        let mut order = vec![0, 1, 2, 3];
+        order.rotate_left(first);
+        let selected = playable(order, Some("0,2,3;1,3,2"), 3);
+        assert!(!selected[..3].contains(&0) || !selected[..3].contains(&1));
+    }
+}
+
 #[test]
 fn each_pass_uses_only_distinct_floors_even_when_one_runs_out() {
     let floors = [3, 3, 3, 5, 5, 8];
