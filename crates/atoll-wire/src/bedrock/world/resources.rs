@@ -14,6 +14,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use super::invalid;
 use crate::bedrock::link::Link;
 
+mod block;
 mod item;
 
 const MAX_INDEX: usize = 8 << 20;
@@ -154,21 +155,11 @@ impl Registry {
                 initial.insert(name.clone(), values.first().ok_or_else(invalid)?.clone());
             }
             defaults.insert(entry.name.clone(), state_id(&entry.name, &initial));
-            let properties: Vec<_> = block
-                .properties
-                .iter()
-                .map(|(name, values)| json!({"name":name,"enum":values}))
-                .collect();
-            let definition = json!({
-                "components":block.components,"permutations":block.permutations,"properties":properties,
-                "menu_category":{"category":"none","group":""},
-                "molangVersion": 10, "vanilla_block_data":{"block_id":entry.number}
-            });
+            let definition = block::definition(entry.number, &block)?;
             result.properties.insert(id.clone(), block.properties);
-            result.blocks.insert(
-                id,
-                BlockProperty::new(entry.name.clone(), compound(&definition)?),
-            );
+            result
+                .blocks
+                .insert(id, BlockProperty::new(entry.name.clone(), definition));
         }
         for (item, block) in placed {
             result
