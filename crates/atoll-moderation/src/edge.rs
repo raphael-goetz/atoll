@@ -11,7 +11,9 @@ use std::{
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction};
 use atoll_types::{
     ApiError, ErrorCode, NetworkId, Timestamp,
-    moderation::{AddressRange, Check, CheckContext, PolicyDecision, SanctionId, SanctionKind},
+    moderation::{
+        AddressRange, Check, CheckContext, PolicyDecision, Restriction, SanctionId, SanctionKind,
+    },
     players::PlayerRef,
 };
 use serde::{Deserialize, Serialize};
@@ -86,6 +88,8 @@ pub struct EdgeCache {
     connected: bool,
     policies: BTreeMap<PlayerRef, Projection>,
     ranges: BTreeMap<AddressRange, BTreeSet<PlayerRef>>,
+    // A previous link can still have an expired projection until retention.
+    ban_sources: BTreeMap<PlayerRef, BTreeMap<PlayerRef, Vec<Restriction>>>,
     consumed: BTreeSet<SanctionId>,
 }
 
@@ -134,6 +138,7 @@ impl EdgeCache {
             connected: false,
             policies: BTreeMap::new(),
             ranges: BTreeMap::new(),
+            ban_sources: BTreeMap::new(),
             consumed,
         };
         edge.update_index(policies);
@@ -179,7 +184,9 @@ impl EdgeCache {
         if self.policies.iter().any(|(subject, old)| {
             if let Some(new) = snapshot.policies.get(subject) {
                 new.revision < old.revision
-                    || (new.revision == old.revision && new.restrictions != old.restrictions)
+                    || (new.revision == old.revision
+                        && (new.restrictions != old.restrictions
+                            || new.ban_partner != old.ban_partner))
             } else {
                 // The old view was already checked against its cursor.
                 missing += old.revision;
@@ -224,6 +231,7 @@ impl EdgeCache {
             if cursor.checked_add(1) != Some(change.cursor)
                 || change.cursor > page.head
                 || previous.checked_add(1) != Some(change.projection.revision)
+                || change.projection.ban_partner == Some(subject)
                 || change
                     .projection
                     .restrictions
@@ -338,6 +346,7 @@ impl EdgeCache {
         if replacement.is_some() {
             self.policies.clear();
             self.ranges.clear();
+            self.ban_sources.clear();
         }
         self.update_index(updates);
         Ok(())
@@ -346,6 +355,14 @@ impl EdgeCache {
     fn update_index(&mut self, policies: BTreeMap<PlayerRef, Projection>) {
         for (subject, projection) in policies {
             if let Some(old) = self.policies.remove(&subject) {
+                if let Some(peer) = old.ban_partner
+                    && let Some(sources) = self.ban_sources.get_mut(&peer)
+                {
+                    sources.remove(&subject);
+                    if sources.is_empty() {
+                        self.ban_sources.remove(&peer);
+                    }
+                }
                 for range in old.restrictions.iter().filter_map(|r| r.address.as_ref()) {
                     if let Some(subjects) = self.ranges.get_mut(range) {
                         subjects.remove(&subject);
@@ -361,6 +378,13 @@ impl EdgeCache {
                 .filter_map(|r| r.address.as_ref())
             {
                 self.ranges.entry(*range).or_default().insert(subject);
+            }
+            if let Some(peer) = projection.ban_partner {
+                let bans = crate::feed::pairs::shared_bans(&projection.restrictions, peer);
+                self.ban_sources
+                    .entry(peer)
+                    .or_default()
+                    .insert(subject, bans);
             }
             self.policies.insert(subject, projection);
         }
@@ -380,12 +404,21 @@ impl EdgeCache {
                 subjects.extend(self.ranges.values().flatten());
             }
         }
+        let linked = self.ban_sources.get(&context.subject);
         let terms = subjects
             .iter()
             .filter_map(|p| self.policies.get(p))
             .flat_map(|p| &p.restrictions)
-            .filter(|r| !self.consumed.contains(&r.id));
-        policy::evaluate(terms, context, now)
+            .filter(|r| !self.consumed.contains(&r.id))
+            // The same ban can also match by address. Present it only once.
+            .filter(|r| {
+                !(r.kind == SanctionKind::Ban
+                    && linked.is_some_and(|sources| sources.contains_key(&r.subject)))
+            });
+        let shared = linked
+            .into_iter()
+            .flat_map(|sources| sources.values().flatten());
+        policy::evaluate(terms.chain(shared), context, now)
     }
 
     /// The mutes issued against this player that apply where they are now. A
@@ -485,6 +518,7 @@ fn validate_snapshot(
     let mut total = retired;
     for (subject, projection) in policies {
         if projection.revision == 0
+            || projection.ban_partner == Some(*subject)
             || projection
                 .restrictions
                 .iter()

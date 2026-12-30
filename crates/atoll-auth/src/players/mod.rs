@@ -120,6 +120,10 @@ struct PlayerRecord {
 // Session here, and a login (even on the same proxy) carries no receipt.
 #[derive(Clone, Serialize, Deserialize)]
 struct LiveSession {
+    // The issuing epoch owns this one-use offer. It names only the exact
+    // other live epoch and is discarded on any move or disconnect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ban_offer: Option<(atoll_types::players::SessionEpoch, Timestamp)>,
     #[serde(flatten)]
     session: Session,
     #[serde(default, skip_serializing_if = "java_connection")]

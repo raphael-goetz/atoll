@@ -72,6 +72,14 @@ needs a test name and a path so another contributor can repeat it.
   each other move. This covers game servers. Restarting the proxy
   itself closes its connections. Changed item or block tables require a rejoin.
 
+- Enforce bans across linked accounts: [`a_ban_follows_a_mutual_account_link_on_both_connections_and_rejoin`](../../crates/atoll/tests/up/bedrock_chat.rs)
+  links a Java and a Bedrock character, bans the Bedrock account and checks
+  both disconnects and both refused returns. A Java namesake on the same
+  address stays in play. [`linked_bans_survive_replay_but_do_not_share_warnings_or_outlive_revocation`](../../crates/atoll-moderation/src/feed.rs)
+  checks delayed enforcement, reopening the cache and lifting the ban.
+  [`sharing_bans_needs_both_current_connections_and_never_uses_an_old_offer`](../../crates/atoll-auth/src/players/sessions.rs)
+  checks that moving before consent invalidates the request.
+
 ## Connection plan
 
 The optional listener belongs to the proxy. The usual Bedrock port is 19132
