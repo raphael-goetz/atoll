@@ -24,7 +24,10 @@ async fn a_round_updates_one_progress_bar_for_both_players() -> Result<()> {
     scenario_with(Distro::Arena.settings(), round).await
 }
 
-async fn round(server: &RunningEngine, address: SocketAddr) -> Result<()> {
+async fn players(
+    server: &RunningEngine,
+    address: SocketAddr,
+) -> Result<(MatchId, Bot, bedrock::Bot)> {
     let id = server
         .create_match(MatchTemplate {
             map: "courtyard".into(),
@@ -40,7 +43,7 @@ async fn round(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     for player in [left, right] {
         server.place_player(player, id)?;
     }
-    let (mut java, bed) = join(server, address).await?;
+    let (java, bed) = join(server, address).await?;
     timeout(WAIT, async {
         loop {
             let (_, ready) = server
@@ -58,6 +61,84 @@ async fn round(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     })
     .await
     .context("both players in the match")??;
+    Ok((id, java, bed))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_round_plays_and_stops_the_same_stock_bell_on_both_clients() -> Result<()> {
+    scenario_with(Distro::Arena.settings(), bell).await
+}
+
+async fn bell(server: &RunningEngine, address: SocketAddr) -> Result<()> {
+    use atoll_types::play::Category;
+    use atoll_wire::sounds::SoundPacket;
+
+    const EVENT: &str = "minecraft:block.note_block.bell";
+    let (id, mut java, bed) = players(server, address).await?;
+    present(
+        server,
+        id,
+        Presentation::Play {
+            viewer: None,
+            name: EVENT.into(),
+            at: None,
+            channel: Category::Ambient,
+            volume: 0.5,
+            pitch: 1.5,
+        },
+    )
+    .await?;
+    java.wait_for(
+        |e| {
+            matches!(e, BotEvent::Heard(SoundPacket::Play {
+        name, channel, volume: 0.5, pitch: 1.5, ..
+    }) if name == EVENT && channel == "ambient")
+        },
+        WAIT,
+    )
+    .await?;
+    bed.wait_until(
+        |s| {
+            s.sounds.iter().any(|e| {
+                e.name == "note.bell"
+                    && e.volume == 0.5
+                    && e.pitch == 1.5
+                    && e.attached == Some(s.entity_id as u64)
+            })
+        },
+        WAIT,
+    )
+    .await?;
+
+    present(
+        server,
+        id,
+        Presentation::Stop {
+            viewer: None,
+            name: Some(EVENT.into()),
+            channel: Some(Category::Ambient),
+        },
+    )
+    .await?;
+    java.wait_for(
+        |e| {
+            matches!(e, BotEvent::Heard(SoundPacket::Stop {
+        name: Some(name), channel: Some(channel)
+    }) if name == EVENT && channel == "ambient")
+        },
+        WAIT,
+    )
+    .await?;
+    bed.wait_until(
+        |s| s.stopped_sounds.iter().flatten().any(|e| e == "note.bell"),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn round(server: &RunningEngine, address: SocketAddr) -> Result<()> {
+    let (id, mut java, bed) = players(server, address).await?;
 
     let bar = |value| Presentation::BossBar {
         viewer: None,
