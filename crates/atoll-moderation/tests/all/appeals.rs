@@ -1198,6 +1198,35 @@ mod web {
     }
 
     #[test]
+    fn taking_back_an_ended_ban_does_not_revive_its_code() {
+        let net = Net::new();
+        let player = PlayerRef::generate();
+        let case = CaseId::generate();
+        let ban = net.sanction(player, SanctionKind::Ban, case);
+        let token = issue(&net, player, ban);
+        let id = file(&net, &token, "Please check", 1).unwrap();
+        // The ban runs out before anybody answers, and no sweep runs until then.
+        let end = status(&net, &token, net.now).unwrap().expires_at.unwrap();
+        let late = after(end, 60);
+        net.claim(case, net.reviewer, late).unwrap();
+        let appeal = net
+            .store
+            .read(|tx| Ok(appeals::get(tx, net.network, id)?))
+            .unwrap();
+        net.decide(
+            (&appeal).into(),
+            net.reviewer,
+            net.reviewer,
+            Outcome::Lift,
+            late,
+        )
+        .unwrap();
+        assert_eq!(code(status(&net, &token, late)), Some(ErrorCode::NotFound));
+        let expired = net.store.read(|tx| Ok(codes::preview(tx, late)?)).unwrap();
+        assert_eq!(expired, 1);
+    }
+
+    #[test]
     fn a_sweep_does_not_grant_another_filing_and_erasure_revokes_the_code() {
         let net = Net::new();
         let player = PlayerRef::generate();

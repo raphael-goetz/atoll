@@ -101,14 +101,18 @@ fn active(record: &Sanction, now: Timestamp) -> bool {
 
 // A lift takes effect immediately. For one day the player can still collect
 // the result, without the previous restriction, reason or any filing rights.
-// Natural expiry has no grace period.
+// Natural expiry has no grace period, and a later lift gives none either.
 fn receipt(record: &Sanction, now: Timestamp) -> bool {
-    record.adjustments.last().is_some_and(|change| {
-        change.expires_at.is_none()
-            && now
-                .duration_since(change.decision.decided_at)
-                .is_some_and(|age| age < RECEIPT)
-    })
+    let Some((lift, earlier)) = record.adjustments.split_last() else {
+        return false;
+    };
+    let at = lift.decision.decided_at;
+    let end = earlier
+        .last()
+        .map_or(record.original.expires_at, |change| change.expires_at);
+    lift.expires_at.is_none()
+        && end.is_none_or(|end| at < end)
+        && now.duration_since(at).is_some_and(|age| age < RECEIPT)
 }
 
 impl Issuer {
