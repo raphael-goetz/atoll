@@ -73,10 +73,17 @@ advertised to players differs from the local address. Retain the private
 file named by `identity_key` (default `data/bedrock.key`) in protected
 backups. It is separate from the forwarding secret.
 
-The listener limits pending requests and starts per address before
-processing offers. A pending offer expires even if the player never opens
-the game channels. Draining stops new offers and keeps existing players
-connected. The proxy checks the Xbox identity and binds the signed client
+If the standalone proxy cannot open Bedrock or fetch the Xbox keys, Java
+stays available. The proxy logs the problem and retries after five seconds.
+The listener allows 128 pending requests, up to four at once and 16 starts
+per second from one address. Players behind the same router share those
+limits. A pending offer expires even if the player never opens the game
+channels. Up to eight sign-ins run at once. Others wait within their login
+deadline. When `max_connections` exceeds one, Bedrock can use all but one
+of those slots so Java can still answer a status request or accept a login.
+
+Draining stops new offers and keeps existing players connected.
+The proxy checks the Xbox identity and binds the signed client
 data to the key in the offer. A verified XUID identifies the player even
 after a rename. Local offline players have a separate ID range. The default
 name mark is `.`. Changing `username_prefix` changes the displayed name only.
@@ -97,6 +104,14 @@ number. This provides integrity on a trusted network. It does not encrypt
 the link. The header includes the account, marked name, verification
 status, client address, signed client data (including language, device and
 skin), seat epoch, expiry and spectator role. Login tokens stay at the edge.
+
+The game uses the configured player limit, view and simulation distances
+for forwarded players. The proxy accepts at most 256 KiB per play input.
+Each game client can queue at most 4 MiB of Bedrock input, including a
+charge per packet, and at most 4,096 packets. An oversized input or a
+kick for a bad packet ends that visit. If the destination stalls after
+the dimension change or sends a world packet that cannot be framed for
+the client, the proxy tries another lobby.
 
 | State | Where it lives and why |
 | --- | --- |
@@ -157,6 +172,9 @@ this route once. The proxy checks access again and requests a new seat.
 If the destination has gone away or filled up, ordinary login routing
 applies. A failed transfer does not report a successful move. Draining
 listeners and follow requests tied to the old session cannot start a reload.
+Changing only the name mark keeps the return route. Once the old visit
+releases its seat and registration, its closing socket no longer occupies
+the slot needed for the return.
 
 Both fingerprints cover Pumpkin's built-in data, the private index and the
 Bedrock ZIP. The proxy uses the [same release selection](bedrock-pack.md#delivery-and-integrity)
@@ -169,7 +187,7 @@ decision without another download. A required offer cannot reuse a refusal.
 
 The Engine job includes the [mixed proxy scenarios](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs),
 [pack, inventory and block scenarios](../../crates/atoll-testkit/tests/all/proxy/bedrock/resources.rs)
-and the [table change scenario](../../crates/atoll-testkit/tests/all/proxy/bedrock/rejoin.rs).
+and [queue, stalled move and table change scenarios](../../crates/atoll-testkit/tests/all/proxy/bedrock/rejoin.rs).
 Use `cargo test -p atoll-testkit --test all proxy::bedrock` to run this group.
 Two embedded servers exercise ordinary moves. Two small signed peers
 simulate builds with different tables for the reload check.
