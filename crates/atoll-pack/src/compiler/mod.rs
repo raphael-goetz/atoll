@@ -42,6 +42,7 @@
 
 mod allocation;
 mod archive;
+pub mod bedrock;
 mod carriers;
 mod fonts;
 mod layers;

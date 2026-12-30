@@ -8,3 +8,5 @@ pub mod assets;
 pub mod compiler;
 pub mod host;
 pub mod offer;
+
+pub use compiler::bedrock;
