@@ -833,6 +833,19 @@ impl<'a> Session<'a> {
         }
     }
 
+    async fn reload_fallback(&mut self, target: Target<'a>) -> Result<bool, ProxyError> {
+        let server = target.server.as_ref().ok_or(ProxyError::Backend)?;
+        let backend = &server.assignment.backend;
+        let key = (backend.replica.clone(), backend.generation);
+        if self.rejoin(target, None).await? {
+            return Ok(true);
+        }
+        // The listener may be draining, closed or out of return tickets.
+        // Let another compatible lobby have the next attempt.
+        self.remember(key);
+        Ok(false)
+    }
+
     async fn rejoin(
         &mut self,
         target: Target<'a>,
@@ -1100,7 +1113,7 @@ impl<'a> Session<'a> {
                 }
             };
             if target.needs_rejoin() {
-                if self.rejoin(target, None).await? {
+                if self.reload_fallback(target).await? {
                     return Ok(());
                 }
                 continue;
@@ -2169,6 +2182,60 @@ mod tests {
         )
         .await?;
         Ok((session, writer))
+    }
+
+    #[tokio::test]
+    async fn unavailable_reload_excludes_only_that_lobby_generation() -> anyhow::Result<()> {
+        use crate::{
+            Backend, StaticDirectory,
+            placement::Server,
+            transport::{Link, Phase, Side},
+        };
+        use std::{net::Ipv4Addr, sync::Arc};
+        use tokio::net::{TcpListener, TcpStream};
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let addr = listener.local_addr()?;
+        let mut proxy = queue_proxy().await?;
+        proxy.directory = Arc::new(StaticDirectory::new(vec![Backend::ready(
+            "lobby", 9, addr, 4,
+        )])?);
+        let (mut session, _writer) = queue_session(&proxy).await?;
+        let mut assignment = proxy
+            .assign(
+                proxy.route_request(session.profile.id, "", Purpose::Fallback),
+                Attempt {
+                    id: RequestId::generate(),
+                    registration: &session.registration,
+                    action: Check::Fallback,
+                    source: None,
+                    failed: &[],
+                    grant: None,
+                    evacuates: false,
+                },
+            )
+            .await?;
+        let _server = TcpStream::connect(addr).await?;
+        let mut link = Link::new(
+            listener.accept().await?.0,
+            Side::Backend,
+            &proxy.metrics.backend,
+        )?;
+        link.transition(Phase::Login)?;
+        let target = Target {
+            gate: std::mem::take(&mut assignment.gate),
+            admission: assignment.admission.take(),
+            server: Some(Box::new(Server {
+                link: link.acknowledge(None, None).await?,
+                proof: None,
+                assignment,
+                first: None,
+            })),
+        };
+        proxy.switches.start_drain();
+        assert!(!session.reload_fallback(target).await?);
+        assert_eq!(session.recent, vec![("lobby".to_owned(), 9)]);
+        Ok(())
     }
 
     #[tokio::test]
