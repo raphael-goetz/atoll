@@ -270,9 +270,6 @@ impl Engine {
             bedrock.nethernet.enabled = true;
             bedrock.nethernet.address = SocketAddr::from(([127, 0, 0, 1], 0));
             bedrock.nethernet.identity_key = config.data_dir.join("test-nethernet.der");
-            bedrock.view_distance = advanced.networking.java.view_distance;
-            bedrock.simulation_distance = advanced.networking.java.simulation_distance;
-            bedrock.max_players = config.max_players;
         }
         if build.is_some() {
             // Admission and interaction privileges come from the project.
