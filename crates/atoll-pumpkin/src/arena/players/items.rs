@@ -31,7 +31,7 @@ use crate::items::{game_item_name, game_stack};
 
 /// Slot changes are predicted locally while the server ignores interactions.
 pub(super) fn sync_selected(player: &Player) {
-    if !crate::scenes::connected(player) {
+    if !crate::arrival::connected(player) {
         return;
     }
     let slot = player.inventory.get_selected_slot();

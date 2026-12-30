@@ -26,7 +26,7 @@ impl Reaction {
 pub(super) struct Creature {
     label: i32,
     uuid: Uuid,
-    height: f64,
+    pub(super) height: f64,
     pub(super) text: String,
     cue: Option<Reaction>,
     until: u64,
@@ -38,8 +38,13 @@ impl Actors {
         &self,
         spec: ActorSpec,
         text: String,
+        body_height: f32,
     ) -> Result<ActorId, ActorError> {
-        let height = spec.hitboxes.iter().map(|b| b.max[1]).fold(0., f64::max);
+        let height = spec
+            .hitboxes
+            .iter()
+            .map(|b| b.max[1])
+            .fold(f64::from(body_height), f64::max);
         let creature = Creature {
             label: pumpkin_core::entity::Entity::reserve_ids(1),
             uuid: Uuid::new_v4(),
@@ -99,10 +104,10 @@ impl Actor {
         sessions: &BTreeMap<ViewerId, Session>,
         queues: &mut BTreeMap<ViewerId, Queue>,
     ) {
-        let Some(creature) = &mut self.creature else {
+        let Some(cue) = self.creature.as_mut().and_then(|c| c.cue.take()) else {
             return;
         };
-        let Some(cue) = creature.cue.take() else {
+        let Some(creature) = &self.creature else {
             return;
         };
         let label = std::cell::OnceCell::new();
@@ -112,8 +117,7 @@ impl Actor {
             };
             if let Some(tables) = &session.native {
                 let Some((id, _)) = self.model else { continue };
-                let Some(&(entity, _)) = self.children.as_ref().and_then(|c| c.entities.first())
-                else {
+                let Some(entity) = self.bedrock_entity() else {
                     continue;
                 };
                 let clip = tables

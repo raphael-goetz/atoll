@@ -414,12 +414,11 @@ fn graph() -> Result<RuntimeRig> {
 fn index(
     server: &RunningEngine,
     pair: &Pair,
-    id: ContentId,
-    definition: serde_json::Value,
+    entities: serde_json::Value,
     item: Option<ContentId>,
 ) -> Result<()> {
     let mut index = json!({
-        "entries": {}, "blocks": {}, "items": {}, "entities": {(id.to_string()):definition}
+        "entries": {}, "blocks": {}, "items": {}, "entities": entities
     });
     if let Some(item) = item {
         index["entries"][item.to_string()] = json!({"name":"atoll:post_item", "number":12142});
@@ -501,8 +500,7 @@ async fn furniture(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     index(
         server,
         &pair,
-        id,
-        json!({"identifier":"atoll:post","runtime_id":10301}),
+        json!({(id.to_string()):{"identifier":"atoll:post","runtime_id":10301}}),
         Some(item),
     )?;
     pair.bed
@@ -527,6 +525,31 @@ async fn furniture(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     ensure!(timeout(WAIT, uses.recv()).await? == Some((piece, PlayerId(pair.java.uuid()))));
     pair.bed.interact(target).await?;
     ensure!(timeout(WAIT, uses.recv()).await? == Some((piece, PlayerId(pair.bed.uuid()))));
+
+    // Cross both the view radius and the chunk boundary. Re-entry must
+    // replay the current turn even when the static model has not changed.
+    server.run_console_command("gamemode creative East").await?;
+    server.run_console_command("tp East 81.5 70 0.5").await?;
+    pair.bed
+        .wait_until(
+            |s| near(s.position, [81.5, 70., 0.5]) && !s.entities.contains_key(&target),
+            WAIT,
+        )
+        .await
+        .context("post out of range")?;
+    server.run_console_command("tp East 1.5 70 0.5").await?;
+    pair.bed
+        .wait_until(
+            |s| {
+                near(s.position, [1.5, 70., 0.5])
+                    && s.entities.get(&target).is_some_and(|e| {
+                        near(e.position, at) && e.head_yaw == 90. && e.kind == "atoll:post"
+                    })
+            },
+            WAIT,
+        )
+        .await
+        .context("post on return")?;
 
     // Each viewer gets a private copy. A later public removal fences both streams.
     let mut private = ActorSpec::new(Arc::new(Rig::new(graph()?)?), Vec::new(), [2.5, 70., 2.5]);
@@ -558,14 +581,24 @@ async fn furniture(server: &RunningEngine, address: SocketAddr) -> Result<()> {
         .context("furniture")?
         .await?;
     ensure!(removal.removed == 1);
+    let (mut gone, mut clear) = (false, false);
     pair.java
         .wait_for(
-            |e| matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&display)),
+            |e| {
+                gone |= matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&display));
+                clear |= matches!(e, BotEvent::BlocksChanged { states, .. }
+                    if states.contains(&([0, 70, 2], 0)));
+                gone && clear
+            },
             WAIT,
         )
         .await?;
+    let [air, _] = atoll_pumpkin::Engine::bedrock_test_layers(0).context("air")?;
     pair.bed
-        .wait_until(|s| !s.entities.contains_key(&target), WAIT)
+        .wait_until(
+            |s| !s.entities.contains_key(&target) && s.terrain.block([0, 70, 2]) == Some(air),
+            WAIT,
+        )
         .await?;
     ensure!(!leaked && !pair.bed.state().entities.contains_key(&west_id));
     ensure!(actors.remove(east) && actors.remove(west));
@@ -679,16 +712,31 @@ async fn creature(server: &RunningEngine, address: SocketAddr) -> Result<()> {
         clips,
         &Default::default(),
     )?;
+    let sentry = ContentId::generate();
+    let untargetable = MobKind::new(
+        sentry,
+        "test:sentry".parse()?,
+        serde_json::from_value(json!({
+            "model":ContentId::generate(), "hitboxes":[],
+            "stats":{"max_health":2., "movement_speed":0., "attack_damage":1.},
+            "goals":[{"kind":"melee","reach":2.,"cooldown_ticks":200,"range":16.}]
+        }))?,
+        graph()?,
+        Vec::new(),
+        &Default::default(),
+    )?;
     index(
         server,
         &pair,
-        id,
-        json!({"identifier":"atoll:guard","runtime_id":10302,"animations":animations}),
+        json!({
+            (id.to_string()):{"identifier":"atoll:guard","runtime_id":10302,"animations":animations},
+            (sentry.to_string()):{"identifier":"atoll:sentry","runtime_id":10303}
+        }),
         None,
     )?;
     let mobs = server.install_mobs(MobContent {
         release: None,
-        kinds: vec![kind],
+        kinds: vec![kind, untargetable],
     })?;
     let start = [1.5, 70., 4.5];
     mobs.spawn(id, start, 0.)?;
@@ -850,5 +898,30 @@ async fn creature(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     pair.bed
         .wait_until(|s| !s.entities.contains_key(&entity), WAIT)
         .await?;
+    // A sentry without a damage target still attacks. Its one visual
+    // receives the native swing event when the pack has no attack clip.
+    mobs.spawn(sentry, [x, y, z], 0.)?;
+    let actor = mobs.list()[0].actor;
+    ensure!(actors.hitbox_entities(actor)?.is_empty());
+    let display = actors.display_entities(actor)?[0];
+    pair.java
+        .wait_for(
+            |e| matches!(e, BotEvent::DisplaySpawned { entity_id, .. } if *entity_id == display),
+            WAIT,
+        )
+        .await?;
+    pair.bed
+        .wait_until(
+            |s| {
+                s.entities
+                    .get(&display)
+                    .is_some_and(|e| e.kind == "atoll:sentry" && e.size == [0., 1.8])
+            },
+            WAIT,
+        )
+        .await?;
+    server.run_console_command("gamemode survival West").await?;
+    pair.bed.wait_for(|e| matches!(e, atoll_testkit::bedrock::Event::Actor { id, action: 4 } if *id == display), WAIT)
+        .await.context("sentry attack without a damage target")?;
     pair.leave().await
 }
