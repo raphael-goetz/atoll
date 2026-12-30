@@ -16,7 +16,11 @@ use tokio::{
 };
 
 use super::{Passport, dismiss, refusal};
-use crate::{ProxyError, packs::bedrock::Companion, transport::Peer};
+use crate::{
+    ProxyError,
+    packs::bedrock::{Companion, Decision},
+    transport::Peer,
+};
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -66,7 +70,12 @@ impl Game {
             tables,
             pending: None,
         };
-        if header.compatible_with(tables) {
+        if header.compatible_with(tables)
+            && (dimension < 0
+                || resources
+                    .as_ref()
+                    .is_none_or(|r| r.reusable(passport.resources.get())))
+        {
             game.pending = resources;
             if dimension >= 0 || game.pending.is_none() {
                 game.open(passport).await?;
@@ -77,11 +86,8 @@ impl Game {
 
     async fn open(&mut self, passport: &Passport) -> io::Result<()> {
         if let Some(pack) = self.pending.take() {
-            pack.supply(
-                &mut self.link,
-                passport.resources.get().map(|(_, session)| *session),
-            )
-            .await?;
+            pack.supply(&mut self.link, passport.resources.get())
+                .await?;
         }
         let opening = &mut self.opening;
         let mut bytes = 0;
@@ -177,10 +183,8 @@ impl Client {
         &self.passport.identity.language
     }
 
-    pub(crate) fn install_pack(&self, resources: Arc<Companion>, session: Option<uuid::Uuid>) {
-        if let Some(session) = session {
-            self.passport.resources.get_or_init(|| (resources, session));
-        }
+    pub(crate) fn install_pack(&self, decision: Decision) {
+        self.passport.resources.get_or_init(|| decision);
     }
 
     pub(crate) fn player_id(&self) -> uuid::Uuid {
@@ -349,12 +353,12 @@ impl Client {
         if self.resumed {
             self.switch(world::limbo_spawn(entity)).await?;
         } else {
-            let registry = self.passport.resources.get().map(|(r, _)| &r.registry);
+            let registry = self.passport.resources.get().and_then(Decision::registry);
             for packet in world::limbo_with(entity, registry)? {
                 self.deliver(&packet).await?;
             }
             self.passport.tables.get_or_init(|| {
-                TABLES.with_resources(self.passport.resources.get().map(|(r, _)| r.pin))
+                TABLES.with_resources(self.passport.resources.get().map(|d| d.pack.pin))
             });
             while world::radius(&self.receive().await?).is_none() {}
         }

@@ -124,7 +124,7 @@ pub(super) struct Passport {
     entity: i32,
     dimension: AtomicI32,
     tables: OnceLock<atoll_wire::bedrock::link::Tables>,
-    resources: OnceLock<(Arc<crate::packs::bedrock::Companion>, uuid::Uuid)>,
+    resources: OnceLock<crate::packs::bedrock::Decision>,
     returns: Arc<rejoin::Returns>,
     receipt: std::sync::Mutex<Option<rejoin::Receipt>>,
 }

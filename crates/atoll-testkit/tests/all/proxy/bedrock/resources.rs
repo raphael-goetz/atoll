@@ -53,6 +53,9 @@ fn content(store: &Store) -> Result<ContentSet> {
 struct Visit<'a> {
     pair: Pair,
     lobby: &'a Server,
+    game: &'a Server,
+    seats: &'a Authority,
+    edge: &'a Edge,
     address: SocketAddr,
     pack: &'a CompiledPack,
 }
@@ -114,6 +117,7 @@ async fn mixed_in(
     } else {
         PackConfig::game_port(host, "test")
     };
+    let seats = Authority::managed(store.clone(), node.network);
     let proxy = Proxy::new(
         offline(),
         key,
@@ -121,7 +125,7 @@ async fn mixed_in(
         Arc::new(Sessions::default()),
     )
     .await?
-    .with_authority(Authority::managed(store.clone(), node.network))
+    .with_authority(seats.clone())
     .with_packs(packs)?;
     let (edge, address) = listen(proxy, root.path()).await?;
     let run = async {
@@ -129,6 +133,9 @@ async fn mixed_in(
         check(Visit {
             pair,
             lobby: &lobby,
+            game: &game,
+            edge: &edge,
+            seats: &seats,
             address,
             pack: &pack,
         })
@@ -281,18 +288,23 @@ async fn the_opening_world_registers_the_same_release_for_both_players() -> Resu
             .pack_gate(atoll_types::PlayerId(visit.pair.player))
             .context("missing Bedrock gate")?;
         assert!(bed.base_usable(bed.release));
-        timeout(WAIT, async {
-            loop {
-                if engine
-                    .pack_gate(atoll_types::PlayerId(visit.pair.java.uuid()))
-                    .is_some_and(|gate| gate.base_usable(bed.release))
-                {
-                    break;
-                }
-                sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await?;
+        ready(engine, &visit.pair).await?;
+        seated(visit.edge, visit.seats, visit.lobby).await?;
+        let names = visit.pair.bed.state().item_names.clone();
+        visit
+            .pair
+            .travel(visit.edge, visit.seats, visit.lobby, visit.game)
+            .await?;
+        ready(&visit.game.engine, &visit.pair).await?;
+        // A second ItemRegistry or a reconnect would replace this table.
+        assert!(Arc::ptr_eq(&names, &visit.pair.bed.state().item_names));
+        let next = visit
+            .game
+            .engine
+            .pack_gate(PlayerId(visit.pair.player))
+            .context("missing game gate")?;
+        assert_eq!(next.session, bed.session);
+        assert!(next.base_usable(bed.release));
         Ok(())
     })
     .await

@@ -25,19 +25,42 @@ use crate::{Backend, Proxy, ProxyError, bedrock::Client, placement::Target};
 pub(crate) struct Companion {
     transfer: BedrockTransfer,
     pub(crate) pin: Pin,
-    pub(crate) data: Vec<u8>,
-    pub(crate) registry: Registry,
+    data: Vec<u8>,
+    registry: Registry,
+}
+
+/// Record the decision even on an optional refusal. Limbo and a real
+/// destination must agree on what was offered, and a required destination
+/// may not reuse a refusal of the very same archive.
+pub(crate) struct Decision {
+    pub(crate) pack: Arc<Companion>,
+    session: Option<Uuid>,
+}
+
+impl Decision {
+    pub(crate) fn registry(&self) -> Option<&Registry> {
+        self.session.map(|_| &self.pack.registry)
+    }
 }
 
 impl Companion {
+    pub(crate) fn reusable(&self, decision: Option<&Decision>) -> bool {
+        decision.is_some_and(|d| {
+            d.pack.pin == self.pin && (d.session.is_some() || !self.transfer.offer().required)
+        })
+    }
+
     pub(crate) async fn supply(
         &self,
         link: &mut atoll_wire::bedrock::link::Link<tokio::net::TcpStream>,
-        session: Option<Uuid>,
+        decision: Option<&Decision>,
     ) -> std::io::Result<()> {
         use atoll_wire::pack_gate::{Layer, Snapshot};
         let offer = self.transfer.offer();
-        let data = if let Some(session) = session {
+        if !self.reusable(decision) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        let data = if let Some(session) = decision.and_then(|d| d.session) {
             let snapshot = Snapshot {
                 session,
                 revision: 1,
@@ -256,7 +279,10 @@ impl Proxy {
                 }
             }
         }
-        client.install_pack(resources, session.fully_applied().then_some(push.session));
+        client.install_pack(Decision {
+            pack: resources,
+            session: session.fully_applied().then_some(push.session),
+        });
         target.check().await?;
         Ok(())
     }
