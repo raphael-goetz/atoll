@@ -28,7 +28,7 @@
       }
     },
     "states": {
-      "description": "Loading and recovery text.",
+      "description": "Omit to use Studio's loading and recovery text.",
       "$ref": "#/$defs/States"
     },
     "title": {
@@ -48,7 +48,6 @@
     "title",
     "address",
     "reads",
-    "states",
     "blocks"
   ],
   "$defs": {
@@ -171,7 +170,7 @@
       ]
     },
     "Field": {
-      "description": "Editor control for a JSON Pointer pattern in an authored value.",
+      "description": "Editor control for a JSON Pointer pattern in a value or operation input.",
       "type": "object",
       "properties": {
         "label": {
@@ -204,33 +203,39 @@
       ]
     },
     "States": {
-      "description": "Labels for all non-ready states. Stale data must stay visibly marked.",
+      "description": "Optional text overrides. Studio supplies each omitted label and keeps\nstale data visibly marked even when a page supplies its own text.",
       "type": "object",
       "properties": {
         "empty": {
           "description": "No rows.",
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "error": {
           "description": "Failure with recovery advice.",
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "loading": {
           "description": "Read in progress.",
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "stale": {
           "description": "Last known result.",
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
-      "additionalProperties": false,
-      "required": [
-        "loading",
-        "empty",
-        "stale",
-        "error"
-      ]
+      "additionalProperties": false
     },
     "Widget": {
       "description": "Closed set of controls. Actions go through the trusted operation client.",
@@ -368,6 +373,33 @@
           "required": [
             "kind",
             "definition",
+            "fields"
+          ]
+        },
+        {
+          "description": "Collect typed arguments for a registered operation. A separate action\nbinds each argument to `form_id.argument`. The host handles approval.",
+          "type": "object",
+          "properties": {
+            "fields": {
+              "description": "Editable paths within the operation input.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Field"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "operation_form"
+            },
+            "operation": {
+              "description": "Operation whose input schema describes these fields.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "operation",
             "fields"
           ]
         },

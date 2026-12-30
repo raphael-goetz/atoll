@@ -36,6 +36,18 @@
         "type": "string"
       }
     },
+    "scope": {
+      "description": "Network by default. A game is a recipe scoped to a match.",
+      "$ref": "#/$defs/Execution",
+      "default": "network"
+    },
+    "settings": {
+      "description": "Type of the game's settings, when this recipe starts a game.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "steps": {
       "description": "Stable presentation order. Connections determine data dependencies.",
       "type": "array",
@@ -59,56 +71,6 @@
     "connections"
   ],
   "$defs": {
-    "Concept": {
-      "description": "The public vocabulary shared by games, services and views.",
-      "oneOf": [
-        {
-          "description": "An immutable typed value or reference.",
-          "type": "string",
-          "const": "definition"
-        },
-        {
-          "description": "Who is involved.",
-          "type": "string",
-          "const": "subject"
-        },
-        {
-          "description": "A named point, region or destination.",
-          "type": "string",
-          "const": "place"
-        },
-        {
-          "description": "A scoped, conditional value.",
-          "type": "string",
-          "const": "state"
-        },
-        {
-          "description": "An authenticated fact.",
-          "type": "string",
-          "const": "event"
-        },
-        {
-          "description": "A read-only decision.",
-          "type": "string",
-          "const": "condition"
-        },
-        {
-          "description": "A proposed change with an outcome.",
-          "type": "string",
-          "const": "action"
-        },
-        {
-          "description": "Authority checked at execution.",
-          "type": "string",
-          "const": "right"
-        },
-        {
-          "description": "An authorized presentation.",
-          "type": "string",
-          "const": "view"
-        }
-      ]
-    },
     "Connection": {
       "description": "A single edge in an acyclic graph.",
       "type": "object",
@@ -133,51 +95,44 @@
         "to"
       ]
     },
+    "Execution": {
+      "description": "Where a recipe and all of its steps run.",
+      "oneOf": [
+        {
+          "description": "One delivery in the network, with host-managed state.",
+          "type": "string",
+          "const": "network"
+        },
+        {
+          "description": "The lifetime of one match.",
+          "type": "string",
+          "const": "match"
+        }
+      ]
+    },
     "Step": {
-      "description": "A replaceable use of a concept.",
+      "description": "A replaceable use of a declared signature.",
       "type": "object",
       "properties": {
-        "concept": {
-          "description": "How to present and constrain this step.",
-          "$ref": "#/$defs/Concept"
-        },
-        "function": {
-          "description": "Named function of a service, when applicable.",
-          "type": [
-            "string",
-            "null"
-          ]
+        "constants": {
+          "description": "Fixed values for named inputs that do not receive a connection.",
+          "type": "object",
+          "additionalProperties": true,
+          "default": {}
         },
         "id": {
           "description": "Permanent within the recipe.",
           "type": "string"
         },
-        "inputs": {
-          "description": "Caller-visible inputs.",
-          "type": "object",
-          "additionalProperties": {
-            "type": "string"
-          }
-        },
-        "outputs": {
-          "description": "Caller-visible outputs.",
-          "type": "object",
-          "additionalProperties": {
-            "type": "string"
-          }
-        },
         "uses": {
-          "description": "Named inner recipe, service, game or host primitive.",
+          "description": "Dotted name of a function, fact, inner recipe or host primitive.",
           "type": "string"
         }
       },
       "additionalProperties": false,
       "required": [
         "id",
-        "concept",
-        "uses",
-        "inputs",
-        "outputs"
+        "uses"
       ]
     },
     "Subscription": {
