@@ -186,6 +186,20 @@ impl PartTypes {
                 }
             }
         }
+        for schema in &self.schemas {
+            let key = (network, schema.id.clone(), schema.version);
+            if let Some(saved) = tx.get(crate::storage::SCHEMAS, &key)?
+                && !schema.matches_saved(&saved.value)
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    format!(
+                        "Give {} a new schema version because version {} already has a different definition.",
+                        schema.id, schema.version
+                    ),
+                ));
+            }
+        }
         let updating = self
             .schemas
             .iter()

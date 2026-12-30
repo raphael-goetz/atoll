@@ -196,6 +196,25 @@ impl<'a> AssetPipeline<'a> {
         declared_kind: DeclaredKind<'_>,
         limits: &Limits,
     ) -> Result<AssetRecord, Diagnostics> {
+        let (kind, metadata) = Self::validate(bytes, declared_kind, limits)?;
+        let hash = self.blobs.put(bytes).map_err(|error| match error {
+            BlobError::TooLarge { .. } => invalid("asset exceeds the blob store byte limit"),
+            _ => ApiError::new(ErrorCode::Unavailable, "asset storage failed"),
+        })?;
+        Ok(AssetRecord {
+            hash,
+            kind,
+            size: bytes.len() as u64,
+            metadata,
+        })
+    }
+
+    /// Check the entire asset without publishing bytes during an installation plan.
+    pub(crate) fn validate(
+        bytes: &[u8],
+        declared_kind: DeclaredKind<'_>,
+        limits: &Limits,
+    ) -> Result<(AssetKind, AssetMetadata), Diagnostics> {
         let sidecar_size = match declared_kind {
             DeclaredKind::Texture {
                 mcmeta: Some(data), ..
@@ -246,15 +265,6 @@ impl<'a> AssetPipeline<'a> {
             return Err(invalid("unrecognized asset format"));
         };
 
-        let hash = self.blobs.put(bytes).map_err(|error| match error {
-            BlobError::TooLarge { .. } => invalid("asset exceeds the blob store byte limit"),
-            _ => ApiError::new(ErrorCode::Unavailable, "asset storage failed"),
-        })?;
-        Ok(AssetRecord {
-            hash,
-            kind,
-            size: bytes.len() as u64,
-            metadata,
-        })
+        Ok((kind, metadata))
     }
 }

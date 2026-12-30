@@ -1085,3 +1085,90 @@ async fn pack_only_reviews_name_every_change_and_refuse_an_empty_release()
     assert!(reason.message.contains("add a draft change"), "{reason:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn planning_checks_translations_pack_bytes_and_saved_schema_versions()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let mut bad = words("languages", "");
+    let header = String::from_utf8(bad.remove("part.toml").unwrap())?.replace(
+        "file=\"en.json\"}]",
+        "file=\"en.json\"}, {id=\"test.german\",kind=\"texts\",file=\"de.json\"}]",
+    );
+    bad.insert("part.toml".into(), header.into_bytes());
+    bad.insert("en.json".into(), br#"{"hello":"Hello <name>"}"#.to_vec());
+    bad.insert(
+        "de.json".into(),
+        br#"{"hello":"Hallo <name:int>"}"#.to_vec(),
+    );
+    let error = n.refused_plan("part.install", n.upload(&bad)).await;
+    assert!(error.message.contains("hello"), "{error:?}");
+    let mut corrupt = labels();
+    corrupt.insert("label.json".into(), b"{".to_vec());
+    let error = n.refused_plan("part.install", n.upload(&corrupt)).await;
+    assert!(error.message.contains("test.labels"), "{error:?}");
+    let mut files = rules();
+    n.change("part.install", n.upload(&files)).await?;
+    version(&mut files, "1.1.0");
+    files.insert(
+        "rule.json".into(),
+        br#"{"version":1,"json_schema":{"type":"object","properties":{"label":{"type":"string"}}}}"#.to_vec(),
+    );
+    for enabled in [true, false] {
+        if !enabled {
+            n.change("part.disable", json!({"id":"demo.rules"})).await?;
+        }
+        let error = n
+            .refused_plan(
+                "part.update",
+                json!({"id":"demo.rules","upload":n.upload(&files)["upload"]}),
+            )
+            .await;
+        assert!(
+            error.message.contains("demo.rule") && error.message.contains("version 1"),
+            "{error:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_intervening_translation_edit_blocks_apply_and_the_next_plan()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::Kraken;
+    let n = Network::new();
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let mut files = words("first", "");
+    n.change("part.install", n.upload(&files)).await?;
+    let draft = editing_import(&n.store, n.network)?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    cms.publish(draft.id, candidate.digest, draft.author)?;
+    version(&mut files, "1.1.0");
+    files.insert("en.json".into(), br#"{"hello":"Welcome"}"#.to_vec());
+    let input = json!({"id":"test.first","upload":n.upload(&files)["upload"]});
+    let plan = n.plan("part.update", &input).await;
+    let row = cms.get_by_key(&"test.first:hello".parse()?, None)?.unwrap();
+    let mut local = row.payload;
+    local["text"]["translations"]["en"] = "Good morning".into();
+    let saved = cms.update(row.id, row.revision, row.schema_version, local)?;
+    let (ctx, call) = n.approve(&plan, input.clone());
+    assert!(
+        n.registry
+            .dispatch(&ctx, "part.update", call)
+            .await
+            .is_err()
+    );
+    let problem = n.refused_plan("part.update", input).await;
+    assert!(problem.message.contains("test.first:hello"), "{problem:?}");
+    assert_eq!(cms.get(row.id, None)?, Some(saved));
+    assert_eq!(
+        active(&n.store, n.network)?
+            .part("test.first")
+            .unwrap()
+            .lock
+            .version
+            .to_string(),
+        "1.0.0"
+    );
+    Ok(())
+}

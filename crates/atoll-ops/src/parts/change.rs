@@ -211,6 +211,11 @@ struct Changes {
     blocked: Vec<String>,
 }
 
+struct DisabledUpdate {
+    types: atoll_kraken::parts::PartTypes,
+    texts: atoll_kraken::part_texts::PartTexts,
+}
+
 struct Proposal {
     network: NetworkId,
     expected: u64,
@@ -221,7 +226,7 @@ struct Proposal {
     pins: BTreeMap<String, BlobId>,
     _hold: Option<BlobHold>,
     content: Option<PartContent>,
-    disabled_update: Option<atoll_kraken::parts::PartTypes>,
+    disabled_update: Option<DisabledUpdate>,
     changes: Changes,
     grant: bool,
     removed_types: Vec<String>,
@@ -477,10 +482,17 @@ impl Proposal {
                 .as_ref()
                 .and_then(|parts| parts.iter().find(|p| p.lock.id == id))
                 .ok_or_else(damaged)?;
-            Some(atoll_kraken::parts::PartTypes::prepare([(
-                &incoming.manifest,
-                &incoming.documents,
-            )])?)
+            let files = stage.as_ref().ok_or_else(damaged)?;
+            let read = |_: &str, path: &str| files.get(path).cloned().ok_or_else(damaged);
+            let folder = [(&incoming.manifest, &incoming.lock)];
+            atoll_pack::parts::PartAssets::planned(folder, read)?;
+            Some(DisabledUpdate {
+                types: atoll_kraken::parts::PartTypes::prepare([(
+                    &incoming.manifest,
+                    &incoming.documents,
+                )])?,
+                texts: atoll_kraken::part_texts::PartTexts::prepare(network, &id, folder, read)?,
+            })
         } else {
             None
         };
@@ -558,9 +570,15 @@ impl Proposal {
             content
                 .types
                 .check_install(tx, self.network, self.can_read)?;
+            content
+                .texts
+                .check_install(tx, &cms, content.files_changed(tx)?)?;
         }
-        if let Some(types) = &self.disabled_update {
-            types.check_install(tx, self.network, self.can_read)?;
+        if let Some(disabled) = &self.disabled_update {
+            disabled
+                .types
+                .check_install(tx, self.network, self.can_read)?;
+            disabled.texts.check_install(tx, &cms, false)?;
         }
         let mut text_review = None;
         if let Some(content) = &self.content

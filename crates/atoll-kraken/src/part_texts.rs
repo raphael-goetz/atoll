@@ -16,7 +16,14 @@ use crate::{
     operations::DraftBatch,
 };
 
-use crate::parts::ownership::IMPORTS;
+use crate::parts::ownership::{IMPORTS, Imports};
+
+struct PreparedTexts {
+    batch: DraftBatch,
+    changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
+    retire: Vec<RevisionMetadata>,
+    missing_schema: Option<crate::Schema>,
+}
 
 pub(crate) fn published(
     tx: &mut impl WriteTransaction,
@@ -224,6 +231,109 @@ impl PartTexts {
         Ok(open)
     }
 
+    /// Resolve conflicts and validate the same proposals as the installer,
+    /// without registering a schema, storing payloads or changing a draft.
+    pub fn check_install(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        files_changed: bool,
+    ) -> Result<()> {
+        if cms.network != self.network {
+            return Err(ApiError::new(
+                ErrorCode::Forbidden,
+                "Part texts belong to another network",
+            ));
+        }
+        let mut imports = tx
+            .get(IMPORTS, &self.network)?
+            .and_then(|mut row| row.value.0.remove(&self.origin))
+            .unwrap_or_default();
+        if files_changed || imports.requested != self.wanted() {
+            self.proposals(tx, cms, &mut imports)?;
+        }
+        Ok(())
+    }
+
+    fn proposals(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        imports: &mut Imports,
+    ) -> Result<PreparedTexts> {
+        let batch = DraftBatch::load(tx, cms, None)?;
+        let mut changes = BTreeMap::new();
+        let mut retire = Vec::new();
+        for (key, pin) in &imports.owned {
+            if !self.messages.contains_key(key)
+                && let Some(row) = batch.lookup(tx, key)?
+                && row.reference() == *pin
+                && !row.tombstone
+            {
+                retire.push(row);
+            }
+        }
+        let mut missing_schema = None;
+        if !self.messages.is_empty() {
+            let schema = match tx.get(
+                crate::storage::SCHEMAS,
+                &(self.network, MESSAGE.to_owned(), VERSION),
+            )? {
+                Some(saved) => saved.value,
+                None => {
+                    let schema = BindingCatalog::default()
+                        .schemas()
+                        .into_iter()
+                        .find(|s| s.id == MESSAGE && s.version == VERSION)
+                        .ok_or_else(|| invalid("Missing message schema"))?;
+                    missing_schema = Some(schema.clone());
+                    schema
+                }
+            };
+            for (key, (digest, payload)) in &self.messages {
+                let id = match batch.lookup(tx, key)? {
+                    None => ContentId::generate(),
+                    Some(row)
+                        if row.schema == MESSAGE
+                            && !row.tombstone
+                            && row.schema_version == VERSION =>
+                    {
+                        if row.digest == *digest {
+                            // Equal authored data is still network-owned. Keep
+                            // the source for comparison without claiming its pin.
+                            imports.provided.insert(key.clone(), (row.id, *digest));
+                            continue;
+                        }
+                        if imports.owned.get(key) != Some(&row.reference()) {
+                            if imports.provided.get(key) == Some(&(row.id, *digest)) {
+                                continue;
+                            }
+                            return Err(ApiError::new(
+                                ErrorCode::Conflict,
+                                format!("{key} has been edited. Review the network text first"),
+                            ));
+                        }
+                        row.id
+                    }
+                    Some(_) => {
+                        return Err(ApiError::new(
+                            ErrorCode::Conflict,
+                            format!("{key} is already in use"),
+                        ));
+                    }
+                };
+                let row = batch.preview_import(tx, id, key.clone(), &schema, payload)?;
+                changes.insert(id, (row, payload.clone()));
+            }
+        }
+        Ok(PreparedTexts {
+            batch,
+            changes,
+            retire,
+            missing_schema,
+        })
+    }
+
     /// Replace the previous automatic import in the installer's transaction.
     /// A person must still review and publish the resulting development draft.
     /// Never discard an edited draft or retire an entry edited by the network.
@@ -275,66 +385,14 @@ impl PartTexts {
                 &closed,
             )?;
         }
-        let batch = DraftBatch::load(tx, cms, None)?;
-        let mut changes = BTreeMap::new();
-        let mut retire = Vec::new();
-        for (key, pin) in &imports.owned {
-            if !self.messages.contains_key(key)
-                && let Some(row) = batch.lookup(tx, key)?
-                && row.reference() == *pin
-                && !row.tombstone
-            {
-                retire.push(row);
-            }
-        }
-        if !self.messages.is_empty() {
-            if tx
-                .get(crate::storage::SCHEMAS, &(n, MESSAGE.to_owned(), VERSION))?
-                .is_none()
-            {
-                let schema = BindingCatalog::default()
-                    .schemas()
-                    .into_iter()
-                    .find(|s| s.id == MESSAGE)
-                    .ok_or_else(|| invalid("Missing message schema"))?;
-                crate::install(tx, n, &[schema], true)?;
-            }
-            let schema = batch.schema(tx, MESSAGE, VERSION)?;
-            for (key, (digest, payload)) in &self.messages {
-                let id = match batch.lookup(tx, key)? {
-                    None => ContentId::generate(),
-                    Some(row)
-                        if row.schema == MESSAGE
-                            && !row.tombstone
-                            && row.schema_version == VERSION =>
-                    {
-                        if row.digest == *digest {
-                            // Equal authored data is still network-owned. Keep
-                            // the source for comparison without claiming its pin.
-                            imports.provided.insert(key.clone(), (row.id, *digest));
-                            continue;
-                        }
-                        if imports.owned.get(key) != Some(&row.reference()) {
-                            if imports.provided.get(key) == Some(&(row.id, *digest)) {
-                                continue;
-                            }
-                            return Err(ApiError::new(
-                                ErrorCode::Conflict,
-                                format!("{key} has been edited. Review the network text first"),
-                            ));
-                        }
-                        row.id
-                    }
-                    Some(_) => {
-                        return Err(ApiError::new(
-                            ErrorCode::Conflict,
-                            format!("{key} is already in use"),
-                        ));
-                    }
-                };
-                let row = batch.propose(tx, id, key.clone(), &schema, payload)?;
-                changes.insert(id, (row, payload.clone()));
-            }
+        let PreparedTexts {
+            batch,
+            changes,
+            retire,
+            missing_schema,
+        } = self.proposals(tx, cms, imports)?;
+        if let Some(schema) = missing_schema {
+            crate::install(tx, n, &[schema], true)?;
         }
         imports.proposed = changes
             .values()

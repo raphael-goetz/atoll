@@ -38,11 +38,15 @@ impl PartContent {
         let assets = blobs
             .map(|blobs| PartAssets::stage(network, blobs, files(), read))
             .transpose()?;
+        let files = match &assets {
+            Some(staged) => staged.files().clone(),
+            None => PartAssets::planned(files(), read)?,
+        };
         Ok(Self {
             types,
             texts,
             assets,
-            files: PartAssets::planned(files())?,
+            files,
             network,
         })
     }
