@@ -53,6 +53,9 @@ pub(super) fn night(ctx: &Ctx, r: &mut Round, gear: &Gear) {
 }
 
 pub(super) fn lights(ctx: &Ctx, r: &mut Round, gear: &Gear) {
+    for s in &mut r.seats {
+        abilities::reveal(ctx, s);
+    }
     check(ctx, ctx.allow_damage(HAUNTED, GHOST, true));
     for s in r.seats.iter_mut().filter(|s| s.active()) {
         if s.ghost {
@@ -116,7 +119,7 @@ pub(super) fn outlines(ctx: &Ctx, r: &mut Round, mut budget: usize) {
         if !ghost.ghost || ghost.until.is_some() {
             continue;
         }
-        let show = pulse && ghost.active() && !abilities::immune(ghost, ctx.tick());
+        let show = pulse && ghost.active() && !abilities::revealing(ghost);
         let mut sent = ghost.glow;
         for (j, viewer) in r.seats.iter().enumerate() {
             if budget == 0 {

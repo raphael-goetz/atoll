@@ -578,3 +578,72 @@ fn several_piles_are_private_and_reappear_for_a_returning_player() {
     g.tick(now + 2);
     assert_eq!(count(&mut g, 100), 2);
 }
+
+#[test]
+fn the_last_key_clears_mist_speed_and_vanish_before_the_reveal_even_while_away() {
+    use crate::abilities::Kind;
+    for away in [false, true] {
+        let mut g = with_options(3, &[("keys", "1"), ("quota", "50")]);
+        use_item(&mut g, 0, Kind::Mist.item(), 2);
+        use_item(&mut g, 1, Kind::Vanish.item(), 2);
+        begin_hunt(&mut g);
+        let now = state(&g).since;
+        let ghost = state(&g).seats[0].id;
+        let runner = state(&g).seats[1].id;
+        turn(&mut g, 2, 0);
+        g.tick(now + 59);
+        use_item(&mut g, 0, Kind::Mist.item(), 1);
+        use_item(&mut g, 1, Kind::Vanish.item(), 0);
+        if away {
+            g.player_left(ghost);
+            g.player_left(runner);
+        }
+        g.mock().take();
+        g.tick(now + 60);
+        assert!(state(&g).lights);
+        assert!(
+            state(&g)
+                .seats
+                .iter()
+                .all(|s| !crate::abilities::concealed(s, now + 60))
+        );
+        if away {
+            reconnect(&mut g, 0, 99);
+            reconnect(&mut g, 1, 100);
+            let calls = g.mock().take();
+            assert!(!calls.iter().any(|a| matches!(
+                a,
+                Action::Hide(_, None, true)
+                    | Action::Side(_, 3)
+                    | Action::Effect(_, Status::Speed, 1.., _)
+            )));
+        } else {
+            let calls = g.mock().take();
+            let at = |a| calls.iter().position(|event| *event == a).unwrap();
+            let glow = at(Action::Glow(ghost, runner, true));
+            assert!(at(Action::Effect(ghost, Status::Speed, 0, 1)) < glow);
+            assert!(at(Action::Side(ghost, 1)) < glow);
+            assert!(at(Action::Hide(ghost, None, false)) < glow);
+            assert!(at(Action::Hide(runner, None, false)) < glow);
+            hit(&mut g, 2, 0);
+            assert_eq!(state(&g).seats[0].hp.current, 26.);
+        }
+    }
+}
+
+#[test]
+fn a_key_completion_cannot_delay_an_expired_hide() {
+    use crate::abilities::Kind;
+    let mut g = with_options(2, &[]);
+    use_item(&mut g, 0, Kind::Mist.item(), 2);
+    begin_hunt(&mut g);
+    let now = state(&g).since;
+    let id = state(&g).seats[0].id;
+    use_item(&mut g, 0, Kind::Mist.item(), 1);
+    g.tick(now + 40);
+    turn(&mut g, 1, 0);
+    g.mock().take();
+    g.tick(now + 100);
+    assert_eq!(state(&g).turned(), 1);
+    assert!(g.mock().take().contains(&Action::Hide(id, None, false)));
+}

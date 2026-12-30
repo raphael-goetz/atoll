@@ -333,6 +333,9 @@ impl Game for House {
                 combat::vision(ctx, s, !r.lights && r.settings.darkness);
             }
         }
+        if r.phase != Phase::Hiding {
+            abilities::tick(ctx, r);
+        }
         if changed {
             for s in r.seats.iter_mut().filter(|s| s.active() && !s.equipped) {
                 s.equipped = self.gear.equip(ctx, s, r.phase);
@@ -346,9 +349,6 @@ impl Game for House {
             self.body.draw(ctx, hunter, &self.signals);
         }
         setup(ctx, r, &self.gear);
-        if r.phase != Phase::Hiding {
-            abilities::tick(ctx, r);
-        }
         if !r.lights {
             objectives::pickup(ctx, r, &self.gear);
         }

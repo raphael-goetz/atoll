@@ -121,9 +121,22 @@ pub(super) fn reveal(ctx: &Ctx, seat: &mut Seat) {
     }
     seat.power.until = 0;
     // Keep retrying a refused clear, including the side change.
-    if ctx.hide(seat.id, None, false).is_ok() && (!seat.ghost || ctx.side(seat.id, 1).is_ok()) {
+    if !seat.active() {
+        // Release already cleared the disconnected body. Never replay a
+        // concealment that ended while that player was away.
         seat.power.hidden = false;
+        return;
     }
+    if seat.ghost
+        && (ctx.effect(seat.id, Status::Speed, 0, 1).is_err() || ctx.side(seat.id, 1).is_err())
+    {
+        return;
+    }
+    seat.power.hidden = ctx.hide(seat.id, None, false).is_err();
+}
+
+pub(super) fn revealing(seat: &Seat) -> bool {
+    seat.power.hidden
 }
 
 fn hinder(ctx: &Ctx, seat: &Seat, ticks: u32) {
