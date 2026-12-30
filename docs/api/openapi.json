@@ -16384,7 +16384,7 @@
               },
               {
                 "const": "ghost-house",
-                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "description": "Turn keys to light the manor and fight the ghosts.",
                 "type": "string"
               }
             ]
@@ -16851,7 +16851,7 @@
               },
               {
                 "const": "ghost-house",
-                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "description": "Turn keys to light the manor and fight the ghosts.",
                 "type": "string"
               }
             ]
@@ -18183,7 +18183,7 @@
               },
               {
                 "const": "ghost-house",
-                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "description": "Turn keys to light the manor and fight the ghosts.",
                 "type": "string"
               }
             ]
@@ -18770,7 +18770,7 @@
               },
               {
                 "const": "ghost-house",
-                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "description": "Turn keys to light the manor and fight the ghosts.",
                 "type": "string"
               }
             ]
@@ -19035,7 +19035,7 @@
               },
               {
                 "const": "ghost-house",
-                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "description": "Turn keys to light the manor and fight the ghosts.",
                 "type": "string"
               }
             ]
