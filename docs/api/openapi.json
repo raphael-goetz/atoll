@@ -80752,6 +80752,9 @@
           },
           "Issue": {
             "properties": {
+              "bedrock_only": {
+                "type": "boolean"
+              },
               "entry": {
                 "anyOf": [
                   {
@@ -80788,7 +80791,8 @@
               "path",
               "entry",
               "schema",
-              "version"
+              "version",
+              "bedrock_only"
             ],
             "type": "object"
           },

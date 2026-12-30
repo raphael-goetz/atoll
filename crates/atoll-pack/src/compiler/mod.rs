@@ -231,6 +231,8 @@ pub enum DiagnosticCode {
     Storage,
     /// Target cannot express the requested feature.
     UnsupportedFeature,
+    /// A non-blocking difference specific to the Bedrock companion.
+    BedrockDifference,
     /// Invalid or conflicting retained assignment.
     AllocationConflict,
     /// No more free glyphs.

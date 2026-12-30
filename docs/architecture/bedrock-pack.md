@@ -2,8 +2,10 @@
 
 The standard Java 26.4.1 release build also makes a Bedrock resource pack and a
 private index. Authors keep one set of entries. Run `pack.check` on a draft to see
-where Bedrock will look or sound different. Each warning points to the entry.
-The same warnings are available when checking the built release.
+where Bedrock will look or sound different. The same warnings are available
+when checking the built release. Studio groups findings marked `bedrock_only`
+under **Bedrock compatibility** in the pack report. Open it to see the warnings
+and follow links to affected entries. Build failures stay in the main report.
 
 The [compiler](../../crates/atoll-pack/src/compiler/mod.rs) validates the shared
 snapshot and resolves imports once. `compile_release` builds the companion from

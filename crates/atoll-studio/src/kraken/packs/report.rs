@@ -27,6 +27,8 @@ struct Issue {
     entry: Option<String>,
     schema: Option<String>,
     version: Option<u32>,
+    #[serde(default)]
+    bedrock_only: bool,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -83,6 +85,12 @@ fn exact(bytes: u64) -> String {
 }
 
 impl Check {
+    fn findings(&self) -> (Vec<&Issue>, Vec<&Issue>) {
+        self.diagnostics
+            .iter()
+            .partition(|issue| !issue.bedrock_only)
+    }
+
     pub(super) fn action(&self, source: &Source) -> Option<Action> {
         if source.draft || self.summary.is_none() || self.published {
             return None;
@@ -126,6 +134,31 @@ impl Issue {
     }
 }
 
+fn issue_list(
+    issues: &[&Issue],
+    source: &Source,
+    network: Option<atoll_types::NetworkId>,
+    environment: &str,
+) -> Element {
+    rsx! {
+        for issue in issues {
+            if let Some(view) = issue.destination(source) {
+                atoll_ui::page::Row { title:issue.message.clone(),
+                    href:view.route(network,environment).to_string() }
+            } else {
+                p { "{issue.message}" }
+            }
+        }
+        if issues.iter().any(|issue| !issue.path.is_empty()) {
+            Details { label:"Affected fields",
+                for issue in issues.iter().filter(|issue| !issue.path.is_empty()) {
+                    p { code { "{issue.path}" } " · {issue.message}" }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 pub(super) fn Report(
     data: Rc<Check>,
@@ -136,6 +169,7 @@ pub(super) fn Report(
 ) -> Element {
     let profile = &data.profile;
     let (mood, status) = data.status();
+    let (general, bedrock) = data.findings();
     rsx! {
         div { class: "k-stack",
             div { class: "k-pack-result",
@@ -156,23 +190,16 @@ pub(super) fn Report(
                 p { class: "k-pack-note", "Servers on this version offer the pack when players join." }
             }
         }
-        if !data.diagnostics.is_empty() {
+        if !general.is_empty() {
             section { class: "k-stack k-pack-section",
                 h2 { if data.summary.is_some() { "Worth checking" } else { "What needs fixing" } }
-                for issue in &data.diagnostics {
-                    if let Some(view) = issue.destination(&source) {
-                        atoll_ui::page::Row { title:issue.message.clone(),
-                            href:view.route(network,&environment).to_string() }
-                    } else {
-                        p { "{issue.message}" }
-                    }
-                }
-                if data.diagnostics.iter().any(|issue| !issue.path.is_empty()) {
-                    Details { label:"Affected fields",
-                        for issue in data.diagnostics.iter().filter(|issue| !issue.path.is_empty()) {
-                            p { code { "{issue.path}" } " · {issue.message}" }
-                        }
-                    }
+                {issue_list(&general, &source, network, &environment)}
+            }
+        }
+        if !bedrock.is_empty() {
+            Details { label: "Bedrock compatibility",
+                div { class: "k-stack",
+                    {issue_list(&bedrock, &source, network, &environment)}
                 }
             }
         }
@@ -247,7 +274,8 @@ pub(in crate::kraken) fn render_draft(
     };
     let data: Check = serde_json::from_value(result.clone())?;
     let destination = data
-        .diagnostics
+        .findings()
+        .0
         .first()
         .and_then(|issue| issue.destination(&source));
     #[component]

@@ -1,5 +1,7 @@
 //! Use the same bundles, publication operations and release IDs as a network.
 
+use std::collections::BTreeSet;
+
 use atoll_content::Kind;
 use atoll_ops::games::Template;
 use atoll_pack::{
@@ -7,7 +9,7 @@ use atoll_pack::{
     host::PackHost,
 };
 use atoll_store::Storage;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::opened_lobby;
 
@@ -21,23 +23,54 @@ async fn ghost_house_and_its_lobby_share_items_sounds_and_the_caught_picture() {
     let first = serde_json::from_value(game["release_id"].clone()).unwrap();
     let house = host.bedrock_index(scope, first).unwrap();
     let items = host.item_registry(scope, first, target).unwrap();
-    assert_eq!(house.items.len(), 21);
+    let look: Vec<Value> = serde_json::from_slice(include_bytes!(
+        "../../../atoll-game-sdk/examples/ghost-house/look/entries.json"
+    ))
+    .unwrap();
+    let bundled = |schema: &str| {
+        look.iter()
+            .filter(|row| row["schema"] == schema)
+            .map(|row| row["key"].as_str().unwrap())
+            .collect::<BTreeSet<_>>()
+    };
+    let mut models = bundled("atoll.item");
+    // Both starting kits use the same sword. The scaffold registers each
+    // distinct vanilla material once, in addition to the bundled models.
+    let mut kit = BTreeSet::from([
+        "iron_sword",
+        "amethyst_shard",
+        "prismarine_crystals",
+        "blaze_powder",
+        "phantom_membrane",
+        "bow",
+        "arrow",
+    ]);
     assert_eq!(items.iter().count(), house.items.len());
     for item in items.iter() {
         assert_eq!(house.entries[&item.id].key, item.key);
         let icon = &house.items[&item.id]["minecraft:icon"]["textures"]["default"];
-        assert!(
-            icon.as_str().is_some_and(|key| key.starts_with("atoll_")),
-            "{}",
-            item.key
-        );
+        if let Some(material) = item.key.as_str().strip_prefix("games:manor/item/") {
+            assert!(kit.remove(material), "{}", item.key);
+            assert_eq!(icon, material, "{}", item.key);
+        } else {
+            assert!(models.remove(item.key.as_str()), "{}", item.key);
+            assert!(
+                icon.as_str().is_some_and(|key| key.starts_with("atoll_")),
+                "{}",
+                item.key
+            );
+        }
     }
+    assert!(models.is_empty(), "Missing models: {models:?}");
+    assert!(kit.is_empty(), "Missing kit items: {kit:?}");
     let huds = host.hud_registry(scope, first, target).unwrap();
     let title = huds
         .huds()
         .find(|hud| hud.key.as_str() == "ghost_house:caught")
         .unwrap();
     let face = &title.hud.layers[0].glyph;
+    assert_eq!(house.entries[&face.font].key.as_str(), "ghost_house:face");
+    assert_eq!(face.glyph, "caught");
     let character = house.character(face).unwrap();
 
     // The title image is much larger than one character cell. Its warning
@@ -91,6 +124,7 @@ async fn ghost_house_and_its_lobby_share_items_sounds_and_the_caught_picture() {
     );
     let lobby = host.bedrock_index(scope, second).unwrap();
     assert_eq!(lobby.character(face), Some(character));
+    assert_eq!(lobby.items, house.items);
     for (id, resource) in &house.entries {
         assert_eq!(&lobby.entries[id], resource);
     }
@@ -100,12 +134,15 @@ async fn ghost_house_and_its_lobby_share_items_sounds_and_the_caught_picture() {
     let release = host.get(scope, second, target).unwrap();
     let registry = f.store.blobs().get(release.registry).unwrap();
     let sounds = release_sound_registry(&registry).unwrap().unwrap();
-    assert_eq!(sounds.sounds().count(), 11);
+    let mut recordings = bundled("atoll.sound");
     assert_eq!(sounds.emitters().count(), 5);
     for event in sounds.sounds() {
+        assert!(recordings.remove(event.key.as_str()), "{}", event.key);
+        assert_eq!(house.entries[&event.id].key, event.key);
         assert_eq!(lobby.entries[&event.id].key, event.key);
         assert_eq!(lobby.entries[&event.id].kind, Kind::Sound);
     }
+    assert!(recordings.is_empty(), "Missing sounds: {recordings:?}");
     let actors = release_mobs(&registry).unwrap();
     assert_eq!(actors.scenes.len(), 2);
     for (id, (key, scene)) in actors.scenes {
