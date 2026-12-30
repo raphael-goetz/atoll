@@ -4,6 +4,155 @@ use pumpkin_core::entity::player::{ClientMove, ClientMoveOutcome};
 use pumpkin_data::{effect::StatusEffect, potion::Effect};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn full_audience_hides_leave_room_for_health_equipment_and_sight() -> Result {
+    use pumpkin_data::item::Item;
+    use pumpkin_inventory::Inventory as _;
+    let f = Fixture::new().await?;
+    let players = (0..16).map(|_| f.bot(4.)).collect::<Result<Vec<_>>>()?;
+    let presentation = f.game.presentation.get().ok_or("presentation")?;
+    let darkness = |player, ticks| PlayerAction::Effect {
+        player,
+        kind: Status::Darkness,
+        ticks,
+        level: 1,
+    };
+    for bot in &players {
+        f.apply(darkness(bot.id(), 80));
+        assert!(bot.player.has_effect(&StatusEffect::DARKNESS));
+    }
+    presentation.begin_tick(1);
+    for bot in &players[..8] {
+        f.apply(PlayerAction::Hide {
+            player: bot.id(),
+            viewer: None,
+            hidden: true,
+        });
+    }
+    for bot in &players {
+        let player = bot.id();
+        f.apply(darkness(player, 0));
+        f.apply(PlayerAction::Health {
+            player,
+            current: 8.,
+            maximum: 12.,
+        });
+        assert!(f.game.equip(
+            &f.world,
+            player,
+            vec![(0, ItemStack::new(1, &Item::IRON_SWORD))]
+        ));
+        assert!(!bot.player.has_effect(&StatusEffect::DARKNESS));
+        assert_eq!(bot.player.living_entity.health.load(), 8.);
+        assert_eq!(bot.player.inventory.get_stack(0).item, &Item::IRON_SWORD);
+    }
+    let owner = Some((1, 0));
+    f.game.tick(&f.world, owner);
+    let visible = |i: usize| f.game.visible_to(&players[i].player, &players[15].player);
+    assert!(visible(7));
+    presentation.begin_tick(2);
+    f.game.tick(&f.world, owner);
+    assert!((0..8).all(|i| !visible(i)));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deferred_player_changes_follow_the_latest_intent_and_round() -> Result {
+    use pumpkin_data::item::Item;
+    use pumpkin_inventory::Inventory as _;
+    let f = Fixture::new().await?;
+    let bot = f.bot(4.)?;
+    let viewer = f.bot(5.)?;
+    let presentation = f.game.presentation.get().ok_or("presentation")?;
+    let player = bot.id();
+    let round = Arc::new(());
+    let lease = Arc::downgrade(&round);
+    let audience = || crate::arena::Audience {
+        world: &f.world,
+        sessions: None,
+        delivery: Some(&lease),
+    };
+    let update = |current, hidden| {
+        assert!(f.game.apply(
+            audience(),
+            PlayerAction::Health {
+                player,
+                current,
+                maximum: 12.,
+            }
+        ));
+        assert!(f.game.apply(
+            audience(),
+            PlayerAction::Hide {
+                player,
+                viewer: None,
+                hidden,
+            }
+        ));
+        assert!(f.game.apply(
+            audience(),
+            PlayerAction::Effect {
+                player,
+                kind: Status::Darkness,
+                ticks: if hidden { 80 } else { 0 },
+                level: 1,
+            }
+        ));
+    };
+    assert!(presentation.reserve(1024));
+    update(4., false);
+    update(8., true);
+    assert!(f.game.equip(
+        audience(),
+        player,
+        vec![(0, ItemStack::new(1, &Item::TORCH))]
+    ));
+    assert_eq!(bot.player.living_entity.health.load(), 20.);
+    presentation.begin_tick(1);
+    f.game.tick(&f.world, Some((1, 0)));
+    assert_eq!(bot.player.living_entity.health.load(), 8.);
+    assert_eq!(bot.player.inventory.get_stack(0).item, &Item::TORCH);
+    assert!(!f.game.visible_to(&bot.player, &viewer.player));
+    assert!(bot.player.has_effect(&StatusEffect::DARKNESS));
+    presentation.begin_tick(2);
+    assert!(presentation.reserve(1024));
+    update(4., false);
+    drop(round);
+    presentation.begin_tick(3);
+    f.game.tick(&f.world, Some((2, 0)));
+    assert_eq!(bot.player.living_entity.health.load(), 8.);
+    assert!(!f.game.visible_to(&bot.player, &viewer.player));
+    assert!(bot.player.has_effect(&StatusEffect::DARKNESS));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delayed_health_does_not_cross_a_down_or_a_real_death() -> Result {
+    let f = Fixture::new().await?;
+    let mut dead = f.bot(4.)?;
+    let down = f.bot(5.)?;
+    let presentation = f.game.presentation.get().ok_or("presentation")?;
+    assert!(presentation.reserve(1024));
+    for bot in [&dead, &down] {
+        f.apply(PlayerAction::Health {
+            player: bot.id(),
+            current: 4.,
+            maximum: 8.,
+        });
+    }
+    dead.player.kill();
+    assert!(dead.read().await?.killed);
+    dead.click_respawn(&f.server).await?;
+    f.apply(PlayerAction::Intercept { enabled: true });
+    assert!(f.game.hit(&down.player, None, 25., true));
+    presentation.begin_tick(1);
+    f.game.tick(&f.world, Some((1, 0)));
+    for bot in [&dead, &down] {
+        assert_eq!(bot.player.living_entity.get_max_health(), 20.);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cleanup_during_configuration_restores_state_without_any_play_frame() -> Result {
     use pumpkin_protocol::ConnectionState;
     let f = Fixture::new().await?;

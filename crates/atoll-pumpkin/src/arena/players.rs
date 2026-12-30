@@ -55,6 +55,7 @@ struct Actor {
     connection: Weak<Player>,
     start: Option<Pending<Vector3<f64>>>,
     kit: Option<Pending<Kit>>,
+    deferred: BTreeMap<Change, Pending<PlayerAction>>,
     team: u8,
     down: bool,
     condition: Condition,
@@ -63,6 +64,15 @@ struct Actor {
 }
 
 type Kit = Vec<(usize, ItemStack)>;
+
+// Only absolute changes can be coalesced and replayed safely. The finite
+// set of keys bounds pending work even if many batches arrive together.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Change {
+    Health,
+    Effect(atoll_types::play::Status),
+    Visibility,
+}
 
 // Keep the same revocable lease as the originating batch. The next
 // capture can precede the cleanup command for a just-ended round.
@@ -594,6 +604,7 @@ impl GamePlayers {
                 if let Some(at) = start {
                     player.request_teleport(at.value, 0., 0.);
                 }
+                self.retry(world, player);
             }
         }
         let mut state = self.state();
@@ -629,6 +640,26 @@ impl GamePlayers {
         self.presentation.get().is_some_and(|p| p.reserve(cost))
     }
 
+    fn retry(&self, world: &World, player: &Player) {
+        let changes = self
+            .state()
+            .get_mut(player)
+            .map(|actor| std::mem::take(&mut actor.deferred))
+            .unwrap_or_default();
+        if changes.is_empty() {
+            return;
+        }
+        let sessions = BTreeMap::from([(player.gameprofile.id, player.entity_id())]);
+        for change in changes.into_values().filter(Pending::current) {
+            let audience = super::Audience {
+                world,
+                sessions: Some(&sessions),
+                delivery: change.delivery.as_ref(),
+            };
+            self.deliver(&audience, change.value, true);
+        }
+    }
+
     fn awaiting_spawn(&self, player: &Player) -> bool {
         player.living_entity.is_dead_or_dying()
             || player.is_respawning()
@@ -655,16 +686,17 @@ impl GamePlayers {
         if *retired {
             return false;
         }
-        if self.awaiting_spawn(&player) {
+        let waiting = self.awaiting_spawn(&player);
+        if waiting || !self.reserve_delivery(1) {
             self.state().actor(&player).kit = Some(Pending {
                 value: kit,
                 delivery: world.delivery.cloned(),
             });
-            player.request_respawn();
-        } else if self.reserve_delivery(1) {
-            self.equip_now(&player, kit);
+            if waiting {
+                player.request_respawn();
+            }
         } else {
-            return false;
+            self.equip_now(&player, kit);
         }
         true
     }
@@ -756,8 +788,13 @@ impl GamePlayers {
         world: impl Into<super::Audience<'a>>,
         action: PlayerAction,
     ) -> bool {
+        let retired = lock(&self.retired);
+        !*retired && self.deliver(&world.into(), action, false)
+    }
+
+    // Both the initial batch and capture hold the retirement guard.
+    fn deliver(&self, world: &super::Audience<'_>, action: PlayerAction, retry: bool) -> bool {
         use PlayerAction as A;
-        let world: &super::Audience<'_> = &world.into();
         let work = match &action {
             A::Hide { viewer: None, .. } | A::Watch { .. } | A::Revive { .. } => {
                 world.public().len().saturating_mul(8)
@@ -770,13 +807,46 @@ impl GamePlayers {
             | A::Lock { .. } => 0,
             _ => 1,
         };
-        let charged = self.reserve_delivery(work);
-        let retired = lock(&self.retired);
-        if *retired {
-            return false;
-        }
+        let change = match action {
+            A::Hide {
+                player,
+                viewer: None,
+                ..
+            } => Some((player, Change::Visibility)),
+            A::Effect { player, kind, .. } => Some((player, Change::Effect(kind))),
+            A::Health { player, .. } => Some((player, Change::Health)),
+            _ => None,
+        };
+        let charged = if !retry && matches!(change, Some((_, Change::Visibility))) {
+            self.presentation
+                .get()
+                .is_some_and(|p| p.reserve_visibility(work))
+        } else {
+            self.reserve_delivery(work)
+        };
         let online = |id| world.member(id);
-        if !charged {
+        if let Some((id, key)) = change {
+            let Some(player) = online(id) else {
+                return false;
+            };
+            let mut state = self.state();
+            if !charged {
+                if key == Change::Health && player.living_entity.is_dead_or_dying() {
+                    return false;
+                }
+                state.actor(&player).deferred.insert(
+                    key,
+                    Pending {
+                        value: action,
+                        delivery: world.delivery.cloned(),
+                    },
+                );
+                return true;
+            }
+            if let Some(actor) = state.get_mut(&player) {
+                actor.deferred.remove(&key);
+            }
+        } else if !charged {
             // Giving control back to a held body is mandatory cleanup. In
             // particular, a flood must not suppress the host's deadline.
             let (A::Watch { player, .. } | A::Revive { player, .. }) = &action else {
@@ -974,6 +1044,7 @@ impl PlayerPolicy for GamePlayers {
             let actor = state.actor(&connection);
             if !actor.down {
                 actor.down = true;
+                actor.deferred.remove(&Change::Health);
                 actor.condition.down(victim);
                 state.inputs.reserve(player, attacker, damage);
                 drop(state);
@@ -989,6 +1060,7 @@ impl PlayerPolicy for GamePlayers {
     fn died(&self, victim: &Player, attacker: Option<&Player>) {
         let mut state = self.state();
         if let Some(actor) = state.get_mut(victim) {
+            actor.deferred.remove(&Change::Health);
             actor.condition.after_death();
         }
         if state.inputs.owner.is_none() || self.attached(victim).is_none() {
