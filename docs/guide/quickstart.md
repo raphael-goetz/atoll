@@ -112,7 +112,7 @@ This example has 13 players online. On a new server, look for your own count bel
 ## Open your first game
 
 1. In Studio, go to **Games** and choose **New game**.
-2. Pick **Parkour**. You can play it alone.
+2. **Parkour** is already picked. You can play it alone.
 3. Choose **Next: name it** and give your course a name.
 4. Choose **Next: who plays** and set **Players needed** to 1.
 5. Choose **Make the game**. Test players called bots try the course.

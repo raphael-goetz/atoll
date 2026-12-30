@@ -13,7 +13,7 @@ external service or AI model.
 
 1. Open **Games**.
 2. Choose **New game**.
-3. Pick a template. Try **Parkour** if you're playing alone.
+3. Pick a template. **Parkour** is already picked, and you can play it alone.
 
 ![Capture shows two flags, Ring shows an arena and Parkour shows a path of steps](../../crates/atoll-site/pictures/studio-new-game.webp)
 
@@ -21,9 +21,9 @@ These three cards show how many people can play. Parkour starts with one, Captur
 
 | Template | How to win |
 | --- | --- |
+| **Parkour** | Run through the checkpoints in the shortest time. |
 | **Capture** | Hold the hill until your team reaches the points target. |
 | **Ring** | Push the other team out of the ring and win the most rounds. |
-| **Parkour** | Run through the checkpoints in the shortest time. |
 | **Ghost House** | Escape a haunted manor alone or with friends, or play the ghost. See the [example in development](ghost-house.md). |
 
 ## Name it and test it
