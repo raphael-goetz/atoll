@@ -90,6 +90,13 @@ fn corridor(f: &Fixture, closed: bool) -> Value {
                 max: [223, 63, 6],
                 block: "minecraft:stone",
             },
+            // The vaults have a brick walkway. It must pass both the
+            // standing marker check and the planner's test for solid ground.
+            Cuboid {
+                min: [207, 63, 1],
+                max: [218, 63, 1],
+                block: "minecraft:deepslate_bricks",
+            },
             Cuboid {
                 min: [205, 64, 0],
                 max: [205, 68, if closed { 6 } else { 5 }],

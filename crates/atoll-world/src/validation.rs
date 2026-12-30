@@ -512,6 +512,7 @@ pub fn standing_floor(state: &str) -> bool {
                 name,
                 "minecraft:mossy_stone_bricks"
                     | "minecraft:cracked_stone_bricks"
+                    | "minecraft:deepslate_bricks"
                     | "minecraft:polished_diorite"
                     | "minecraft:redstone_lamp"
             )

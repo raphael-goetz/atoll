@@ -79,7 +79,14 @@ fn imported_house_walks() {
     atoll_types::game::check_places_with(
         &Template::GhostHouse.map_places(),
         &serde_json::to_value(&map).unwrap(),
-        |at| blocks.can_stand(at),
+        |at @ [x, y, z]| {
+            let safe = blocks.can_stand(at);
+            if !safe {
+                let column = [y - 1, y, y + 1].map(|h| blocks.get(&[x, h, z]));
+                eprintln!("Standing place {at:?} has floor, feet and head {column:?}");
+            }
+            safe
+        },
     )
     .unwrap();
     maps.prepare_game_arena(&blocks.snapshot, BlobId::digest(b"test"))
