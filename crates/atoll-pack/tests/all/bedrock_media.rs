@@ -290,3 +290,35 @@ fn native_surfaces_keep_localized_text_and_segmented_bars_without_cursor_codes()
         );
     }
 }
+
+#[test]
+fn no_free_picture_slot_refuses_only_the_companion_and_keeps_all_reservations() {
+    let image = gray();
+    let hash = BlobId::digest(&image);
+    let set: ContentSet = serde_json::from_value(json!({
+        "assets":{"demo:icon.png":hash},
+        "entries":[entry(1,"demo:another","font",json!({
+            "glyphs":{"mark":{"kind":"bitmap","source":{"path":"demo:icon.png","hash":hash},"height":8,"ascent":8}}
+        }))]
+    })).unwrap();
+    let mut previous = BedrockAllocations::default();
+    previous.glyphs.insert(
+        id(2),
+        ('\u{e200}'..='\u{f8ff}')
+            .map(|c| (c.to_string(), c))
+            .collect(),
+    );
+    let pack = compile_release(
+        &set,
+        &HashMap::from([(hash, image)]),
+        CompileOptions::new(Target::Java26_4_1),
+        &previous,
+    )
+    .unwrap();
+    assert!(pack.bedrock.is_none());
+    assert_eq!(pack.manifest.bedrock_allocations(), Some(&previous));
+    assert!(pack.warnings.iter().any(|d| d.severity == Severity::Warning
+        && d.path.starts_with("/entries/0")
+        && d.message.contains("5,888")));
+    pack.verify().unwrap();
+}

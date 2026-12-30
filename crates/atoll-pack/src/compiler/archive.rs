@@ -98,6 +98,9 @@ pub struct PackManifest {
     /// Companion resources and private index for a dual-edition build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bedrock: Option<super::bedrock::BedrockManifest>,
+    /// Keep reservations if a Bedrock-only capacity limit prevented a download.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bedrock_omission: Option<super::bedrock::BedrockOmission>,
     /// Selected profile, capabilities and budgets.
     pub target: TargetProfile,
     /// Version of the pack generator.
@@ -393,6 +396,7 @@ pub(super) fn package(
     let registry = encode(&data)?;
     let manifest = PackManifest {
         bedrock: None,
+        bedrock_omission: None,
         target: data.target,
         compiler_version: data.compiler_version,
         compiler_revision: data.compiler_revision,
@@ -486,6 +490,9 @@ impl CompiledPack {
     pub fn verify(&self) -> Result<(), Diagnostic> {
         self.manifest
             .verify_all(&self.zips().collect::<Vec<_>>(), &self.registry)?;
+        if self.manifest.bedrock_omission.is_some() && self.manifest.bedrock.is_some() {
+            return Err(integrity("/bedrock"));
+        }
         match (&self.bedrock, &self.manifest.bedrock) {
             (None, None) => Ok(()),
             (Some(pack), Some(meta)) => {

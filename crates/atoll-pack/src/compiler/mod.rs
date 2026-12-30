@@ -316,7 +316,9 @@ pub fn compile(
 }
 
 /// Build both editions in one pass over the same validated snapshot.
-/// Pass the last [bedrock::BedrockManifest::allocations] on subsequent builds.
+/// Pass the last [PackManifest::bedrock_allocations] on subsequent builds.
+/// A Bedrock-only capacity limit leaves the Java edition available, with a
+/// warning and no Bedrock ZIP. Integrity and storage failures abort the build.
 pub fn compile_release(
     content: &ContentSet,
     blobs: &dyn AssetSource,
@@ -377,14 +379,31 @@ fn compile_targets(
     }
     output.merge(options.overlays)?;
     warnings.append(&mut output.warnings);
-    let companion = previous
-        .map(|last| bedrock::generate(&output, last))
-        .transpose()?;
+    let companion = previous.map(|last| (last, bedrock::generate(&output, last)));
     let mut pack = archive::package(output, &options, &selected, warnings)?;
-    if let Some((resources, meta)) = companion {
-        pack.warnings.extend(meta.diagnostics(content));
-        pack.bedrock = Some(resources);
-        pack.manifest.bedrock = Some(meta);
+    if let Some((last, result)) = companion {
+        match result {
+            Ok((resources, meta)) => {
+                pack.warnings.extend(meta.diagnostics(content));
+                pack.bedrock = Some(resources);
+                pack.manifest.bedrock = Some(meta);
+            }
+            Err(mut warning)
+                if matches!(
+                    warning.code,
+                    DiagnosticCode::GlyphExhausted | DiagnosticCode::LimitExceeded
+                ) =>
+            {
+                warning.severity = Severity::Warning;
+                warning.message = format!("Bedrock pack omitted. {}", warning.message);
+                pack.warnings.push(warning.clone());
+                pack.manifest.bedrock_omission = Some(bedrock::BedrockOmission {
+                    allocations: last.clone(),
+                    warning,
+                });
+            }
+            Err(error) => return Err(error.into()),
+        }
     }
     Ok(pack)
 }

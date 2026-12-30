@@ -25,8 +25,31 @@ use std::collections::BTreeMap;
 use atoll_content::{ContentId, ContentSet, Severity};
 use serde_json::Value;
 
-use super::{Diagnostic, DiagnosticCode, Files, TargetProfile, canonical_json, render::Renderer};
+use super::{
+    Diagnostic, DiagnosticCode, Files, PackManifest, TargetProfile, canonical_json,
+    render::Renderer,
+};
 pub use pack::{BedrockManifest, BedrockPack, VERSION};
+
+/// A Bedrock capacity failure must not invalidate a working Java release or
+/// let its successor reuse a number that was already issued.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BedrockOmission {
+    /// Last successful assignments, with no partially allocated numbers.
+    pub allocations: BedrockAllocations,
+    /// Why the companion pack could not be offered.
+    pub warning: Diagnostic,
+}
+
+impl PackManifest {
+    /// The reservations to pass to the next dual-edition build.
+    pub fn bedrock_allocations(&self) -> Option<&BedrockAllocations> {
+        self.bedrock
+            .as_ref()
+            .map(|m| &m.allocations)
+            .or_else(|| self.bedrock_omission.as_ref().map(|m| &m.allocations))
+    }
+}
 
 struct Builder<'a> {
     index: BedrockIndex,

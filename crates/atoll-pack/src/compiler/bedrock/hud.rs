@@ -85,14 +85,21 @@ impl BedrockHud<'_> {
 }
 
 pub(super) fn check(out: &mut Builder<'_>, content: &ContentSet) {
+    let positioned = |element: &atoll_content::HudElement| {
+        element.anchor != HudAnchor::Left
+            || element.x != 0
+            || element.parts.iter().any(|part| match part {
+                HudPart::Space { .. } => true,
+                HudPart::Icon { y, .. } => *y != 0,
+                _ => false,
+            })
+    };
     for entry in &content.entries {
         match &entry.definition {
-            Definition::Hud(h) if !h.layers.is_empty() || h.elements.len()>1 || h.elements.iter().any(|e| {
-                e.anchor != HudAnchor::Left || e.x != 0 || e.parts.iter().any(|p| matches!(
-                    p, HudPart::Space{..} | HudPart::Icon{y:1.. | ..=-1,..}
-                ))
-            }) => out.warn(entry.id,"Bedrock shows these parts in one line without exact positions or overlapping pictures."),
-            Definition::Menu(m) if m.background.is_some() => out.warn(entry.id,"Bedrock shows the menu without its custom background."),
+            Definition::Hud(h) if !h.layers.is_empty() || h.elements.len() > 1 || h.elements.iter().any(positioned) =>
+                out.warn(entry.id, "Bedrock shows these parts in one line without exact positions or overlapping pictures."),
+            Definition::Menu(m) if m.background.is_some() =>
+                out.warn(entry.id, "Bedrock shows the menu without its custom background."),
             _ => {}
         }
     }
