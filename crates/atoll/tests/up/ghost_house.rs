@@ -1,4 +1,4 @@
-//! Both sides play the generated manor through the network's game.test job.
+//! Play generated and imported houses through the network's game.test job.
 
 use super::*;
 use atoll_wire::{
@@ -81,10 +81,45 @@ async fn import_house(staff: &Client) -> Result<Value> {
         .find(|row| row["name"] == "Test estate")
         .context("missing imported map")?;
     let branch = json!({"map":map["id"], "branch":"main"});
-    change(staff, "map.metadata.update", json!({
-        "map":map["id"], "branch":"main", "revision":map["branches"]["main"], "metadata":metadata
-    })).await?;
-    Ok(branch)
+    // Imported Anvil regions need a native save. Preview the space at the
+    // first start without changing it, then wait for Build to save and close.
+    let [x, y, z] = metadata
+        .spawns
+        .get("haunted_1")
+        .context("missing haunted start")?
+        .position
+        .xyz
+        .map(|v| v.floor() as i32);
+    ensure!((-63..=318).contains(&y), "start outside the Overworld");
+    let preview = staff
+        .dry_run(
+            "build.edit",
+            &json!({
+                "map":map["id"], "branch":"main",
+                "edit":{"action":"clear","area":{"from":[x,y,z],"to":[x,y+1,z]}}
+            }),
+        )
+        .await?;
+    ensure!(
+        preview.changes["effect"]["blocks"] == 0,
+        "blocked haunted start"
+    );
+    let revision = timeout(WAIT * 4, async {
+        loop {
+            let saved = staff.read::<Value>("map.metadata", &branch).await?.output;
+            if saved["revision"] != map["branches"]["main"] {
+                let edit = json!({"map":map["id"],"branch":"main","revision":saved["revision"],"metadata":metadata});
+                match change(staff, "map.metadata.update", edit).await {
+                    Ok(updated) => return Ok::<_, anyhow::Error>(updated["revision"].clone()),
+                    Err(error) if error.downcast_ref::<ApiError>().is_some_and(|e|
+                        e.code == ErrorCode::Conflict && e.details["build_session"] == "main") => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    }).await.context("waiting for the native save")??;
+    Ok(json!({"map":map["id"],"branch":"main","revision":revision}))
 }
 
 #[derive(PartialEq)]
@@ -163,6 +198,7 @@ async fn run_manor(visit: Visit) -> Result<()> {
         "{report}"
     );
     if matches!(visit, Visit::Imported) {
+        ensure!(written["source_map"]["revision"] == written["manifest"]["world"]);
         ensure!(report["report"]["candidate"]["world"] == written["manifest"]["world"]);
         ensure!(report["report"]["suite"] == "template");
         eprintln!("Imported house playability: {play}");
