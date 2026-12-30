@@ -330,6 +330,9 @@ impl PendingResults {
             if retired(tx, self.network, &row.record.key)? || erasures.expired(&row.record) {
                 continue;
             }
+            // Removing a player's statistics must never turn a played
+            // round into an empty start eligible for a new wait.
+            changed |= book.finish_game(tx, self.network, row)?;
             let mut row = row.clone();
             erasures.scrub(self.network, &mut row.record);
             // Some(0) requires absence: a concurrent duplicate cannot overwrite.
@@ -339,7 +342,6 @@ impl PendingResults {
                 &row,
                 Some(0),
             )?;
-            changed |= book.finish_game(&row);
             starts::retire_queue(
                 tx,
                 (

@@ -184,6 +184,36 @@ fn reconnect(g: &mut Game, i: usize, new: u32) {
 }
 
 #[test]
+fn a_short_roster_gets_a_ghost_or_releases_the_arena_after_thirty_seconds() {
+    for returns in [false, true] {
+        let mut g = Game::create(info(&[("house", "0")])).unwrap();
+        let player = |id| Player {
+            id,
+            name: format!("Guest{id}"),
+        };
+        g.player_joined(player(1));
+        g.round_started(1);
+        g.tick(30 * SECOND - 1);
+        assert!(g.game().round.is_none());
+        assert!(!g.mock().take().contains(&Action::FinishRound));
+        if returns {
+            g.player_joined(player(2));
+        }
+        g.tick(30 * SECOND);
+        if returns {
+            assert_eq!(state(&g).seats.len(), 2);
+            assert!(state(&g).hunter.is_none());
+            assert!(!g.mock().take().contains(&Action::FinishRound));
+        } else {
+            g.tick(30 * SECOND + 1);
+            assert!(g.game().round.is_none());
+            assert_eq!(g.mock().take(), [Action::FinishRound]);
+        }
+    }
+    assert!(state(&with_options(1, &[])).hunter.is_some());
+}
+
+#[test]
 fn one_key_per_vault_requires_a_matching_click_and_continuous_aim() {
     let mut g = with_options(3, &[]);
     begin_hunt(&mut g);
