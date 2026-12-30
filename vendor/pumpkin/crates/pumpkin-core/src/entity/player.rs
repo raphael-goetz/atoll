@@ -1047,7 +1047,14 @@ impl Player {
 
         let player_uuid = gameprofile.id;
 
-        let living_entity = LivingEntity::new(Entity::from_uuid(
+        let entity_id = client
+            .bedrock()
+            .and_then(|bedrock| bedrock.forwarded_entity_id())
+            .unwrap_or_else(|| {
+                Entity::reserve_ids(super::r#type::entity_id_count(&EntityType::PLAYER))
+            });
+        let living_entity = LivingEntity::new(Entity::from_uuid_with_id(
+            entity_id,
             player_uuid,
             world.clone(),
             Vector3::new(0.0, 100.0, 0.0),
