@@ -63,6 +63,11 @@ how the client draws them.
   clients and a clickable sign with each viewer's name, language and two
   successive counts.
 
+- **Watch scenes with a moving camera** — [`camera_moves_and_returns_on_sneak_or_disconnect`](../../crates/atoll-testkit/tests/all/bedrock/screens/scenes.rs)
+  checks that the Java camera and the Bedrock free camera move to the same
+  world point. It checks the Bedrock timing, angles, title and fade, both
+  players skipping and cleanup after a mid-scene disconnect.
+
 ## Connection plan
 
 The optional listener belongs to the proxy. The usual Bedrock port is 19132
