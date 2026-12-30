@@ -208,13 +208,10 @@ fn roster(players: u32) -> Roster {
     }
 }
 
-#[test]
-fn a_bad_clock_is_refused_when_selecting_a_lobby_but_has_no_meaning_in_an_arena() {
+fn refused_in_lobby_only(field: &str, value: atoll_world::GameField) {
     let world = TestWorld::managed();
     let mut metadata = world.maps.metadata(world.base.id()).unwrap();
-    metadata
-        .fields
-        .insert("lobby_time".into(), atoll_world::GameField::Integer(24_000));
+    metadata.fields.insert(field.into(), value);
     let sources = [channel(&world.deploy(&metadata, None))];
     let players = roster(1);
     world.resolve_arena(&sources, &players).unwrap();
@@ -228,9 +225,25 @@ fn a_bad_clock_is_refused_when_selecting_a_lobby_but_has_no_meaning_in_an_arena(
         })
         .unwrap()
         .unwrap_err();
-    assert!(
-        matches!(refusal, WorldError::Undeliverable { reason, .. } if reason.contains("lobby_time"))
-    );
+    assert!(matches!(refusal, WorldError::Undeliverable { reason, .. } if reason.contains(field)));
+}
+
+#[test]
+fn a_bad_clock_is_refused_when_selecting_a_lobby_but_has_no_meaning_in_an_arena() {
+    refused_in_lobby_only("lobby_time", atoll_world::GameField::Integer(24_000));
+}
+
+#[test]
+fn lobby_view_distance_is_checked_before_deployment() {
+    use atoll_world::GameField;
+
+    for bad in [
+        GameField::Integer(1),
+        GameField::Integer(9),
+        GameField::Number(3.5),
+    ] {
+        refused_in_lobby_only("lobby_view_distance", bad);
+    }
 }
 
 #[test]
