@@ -5,7 +5,7 @@ use std::{
 
 use atoll_ops::Principal;
 use atoll_store::{Storage, Store};
-use atoll_testkit::{Bot, BotEvent, BotOptions};
+use atoll_testkit::{Bot, BotEvent, BotOptions, Terrain};
 use atoll_world::{
     Generator, MapAccess, MapAction, MapBounds, MapId, MapPolicy, MapStore, ProtectedRegion,
     RegionShape,
@@ -550,11 +550,18 @@ async fn a_bulk_edit_reaches_two_clients_and_is_undone_after_a_restart() -> Resu
             },
         )
         .await?;
-        bot.wait_for(|event| matches!(event, BotEvent::ChunkBatchFinished), WAIT)
-            .await?;
-        clients.push(bot);
+        let mut terrain = Terrain::default();
+        bot.wait_for(
+            |event| {
+                terrain.observe(event);
+                matches!(event, BotEvent::ChunkBatchFinished)
+            },
+            WAIT,
+        )
+        .await?;
+        clients.push((bot, terrain));
     }
-    let [x, y, z] = clients[0].position().map(|n| n.floor() as i32);
+    let [x, y, z] = clients[0].0.position().map(|n| n.floor() as i32);
     // Four blocks on each side of a chunk border, in the air.
     let border = (x >> 4) << 4;
     let area = Selection::new([border - 4, y + 3, z], [border + 3, y + 5, z + 1]);
@@ -571,8 +578,18 @@ async fn a_bulk_edit_reaches_two_clients_and_is_undone_after_a_restart() -> Resu
         },
         async {
             let state = state_from_name("minecraft:white_wool").ok_or("unknown state")?;
-            for bot in &mut clients {
-                sees(bot, area, state).await?;
+            // The new blocks come as changes to a chunk the client has, and
+            // inside a chunk that was still on its way.
+            for (bot, terrain) in &mut clients {
+                bot.wait_for(
+                    |event| {
+                        terrain.observe(event);
+                        area.positions()
+                            .all(|pos| terrain.block(pos) == Some(state))
+                    },
+                    WAIT,
+                )
+                .await?;
             }
             Ok::<_, Box<dyn std::error::Error>>(())
         },
@@ -588,7 +605,7 @@ async fn a_bulk_edit_reaches_two_clients_and_is_undone_after_a_restart() -> Resu
     // Somebody else changes one block, then everybody leaves.
     let kept = area.min();
     second.begin_edit()?.set_block(kept, STONE).await?;
-    for bot in clients {
+    for (bot, _) in clients {
         bot.disconnect().await?;
     }
     timeout(WAIT, async {

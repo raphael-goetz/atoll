@@ -280,11 +280,6 @@ impl Game for House {
 
     fn round_started(&mut self, ctx: &Ctx) {
         self.waiting = true;
-        // A live replacement gets its roster before the first tick of the
-        // new instance. Its local clock is still zero, but match time is not.
-        if ctx.round() > 1 && ctx.tick() == 0 {
-            return;
-        }
         if ctx.player_count() < 2 && self.wishes.take().is_some() {
             check(ctx, ctx.title(None, None));
             check(ctx, ctx.boss_bar(None, 0, None));

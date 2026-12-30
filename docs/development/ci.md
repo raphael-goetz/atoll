@@ -151,8 +151,9 @@ can count shared pages twice.
   [docs/architecture/crate-map.md](../architecture/crate-map.md).
   Cargo can still build an excluded package as a dependency of a selected one.
 - [.github/dependabot.yml](../../.github/dependabot.yml)
-  groups weekly version updates by ecosystem, one group for Actions and one
-  for Cargo. Both exclude the pinned `vendor/pumpkin/` subtree.
+  groups weekly version updates for Actions and excludes the pinned
+  `vendor/pumpkin/` subtree. Update Cargo dependencies by hand. Dependabot
+  resolves the workspace without the vendored engine and always fails.
 
 ## Build a release archive
 
