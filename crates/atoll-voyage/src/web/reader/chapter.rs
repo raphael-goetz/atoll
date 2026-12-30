@@ -94,12 +94,12 @@ mod tests {
 <title>Atoll Docs · Tern&#39;s &quot;one &amp; only&quot; &amp;lt;</title>
 <meta name="description" content="You&#39;ll restart a server.">
 <link rel="canonical" href="https://example.test/docs/restart.html">
-<link rel="stylesheet" href="../site.css">
-<link rel="stylesheet" href="docs.css">
+<link rel="stylesheet" href="../site.css?v=1">
+<link rel="stylesheet" href="docs.css?v=1">
 </head><body><header>Bar</header><div class="doc-layout"><aside><a href="quickstart.html">Try Atoll</a><a href="restart.html" aria-current="page">Restart a server</a></aside><main id="main" tabindex="-1"><article class="prose"><h1 id="top">Restart</h1><p>Turn it on =&quot;now&quot;.</p></article></main><nav class="doc-toc"><a href="#top">Restart</a></nav></div><div class="shore">Footer</div><script type="module" src="../voyage/reader-1.js" integrity="sha384-x"></script></body></html>"##;
 
     fn files() -> Vec<String> {
-        ["../site.css", "docs.css", "../voyage/reader-1.js"]
+        ["../site.css?v=1", "docs.css?v=1", "../voyage/reader-1.js"]
             .map(str::to_owned)
             .to_vec()
     }
@@ -135,7 +135,7 @@ mod tests {
         for (part, instead) in [
             // Another program, another style, one more style, none at all.
             ("reader-1.js", "reader-2.js"),
-            ("\"docs.css\"", "\"docs-2.css\""),
+            ("docs.css?v=1", "docs.css?v=2"),
             (
                 "</head>",
                 "<link rel=\"stylesheet\" href=\"new.css\"></head>",

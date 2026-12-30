@@ -42,13 +42,21 @@ impl Picture {
         }
     }
 
+    pub(crate) fn size(self) -> (u32, u32) {
+        match self {
+            Self::Map => (320, 224),
+            _ => (96, 72),
+        }
+    }
+
     pub(crate) fn svg(self) -> String {
-        let (width, height, drawing) = match self {
-            Self::Map => (320, 224, network()),
-            Self::Arena => (96, 72, Island::Arena.drawing()),
-            Self::Survival => (96, 72, Island::Survival.drawing()),
-            Self::Lobby => (96, 72, Island::Lobby.drawing()),
-            Self::Support => (96, 72, support()),
+        let (width, height) = self.size();
+        let drawing = match self {
+            Self::Map => network(),
+            Self::Arena => Island::Arena.drawing(),
+            Self::Survival => Island::Survival.drawing(),
+            Self::Lobby => Island::Lobby.drawing(),
+            Self::Support => support(),
         };
         format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" shape-rendering="crispEdges" role="img"><title>{}</title>{drawing}</svg>"#,

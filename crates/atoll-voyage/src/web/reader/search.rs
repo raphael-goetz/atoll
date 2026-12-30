@@ -191,16 +191,18 @@ impl Index {
                 *score = score.saturating_add(cost);
             }
         }
-        let mut ranked: Vec<_> = scores
-            .into_iter()
-            .enumerate()
-            .filter(|&(_, score)| score != u16::MAX)
-            .map(|(i, score)| (score, i))
-            .collect();
-        ranked.sort_unstable();
-        ranked.truncate(LIMIT);
-        // Keep the twelve best sections. Order groups by their strongest
-        // member and break ties in the guide's own reading order.
+        // Keep the twelve best sections in order. A sort of all of them would
+        // be another large routine in the program.
+        let mut ranked: Vec<(u16, usize)> = Vec::new();
+        for (i, score) in scores.into_iter().enumerate() {
+            if score != u16::MAX {
+                let place = ranked.partition_point(|&better| better < (score, i));
+                ranked.insert(place, (score, i));
+                ranked.truncate(LIMIT);
+            }
+        }
+        // Order groups by their strongest member and break ties in the
+        // guide's own reading order.
         let mut hits = Vec::new();
         while let Some(&(_, first)) = ranked.first() {
             let mut first_on_page = true;
