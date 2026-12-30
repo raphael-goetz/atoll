@@ -28,10 +28,19 @@ pub(crate) fn PickBlock(
         let page = read_page(&client, &selection).await?;
         Ok::<_, ApiError>((selection, page))
     }));
+    if !allowed(session, "map.metadata") || !allowed(session, "tiles.status") {
+        return rsx! { p { "You need access to maps to choose a block." } };
+    }
     match page.read().as_ref() {
         None => rsx! { p { role:"status", "Opening the map…" } },
+        Some(Ok((_, page))) if !page.can_show_textures(session) => rsx! {
+            p { "You need access to map pictures to choose a block." }
+        },
         Some(Ok((selection, page))) if page.report.is_some() => rsx! {
-            Scene { key:"{selection.revision}", selection:selection.clone(), page:page.clone(), dimension, on_pick }
+            for report in page.report.iter() {
+                Scene { key:"{selection.map}/{selection.revision}/{report.report}",
+                    selection:selection.clone(), page:page.clone(), dimension:dimension.clone(), on_pick }
+            }
         },
         Some(Ok(_)) => rsx! {
             p { "There is no picture of this map yet. Open it once in Maps to make one, or write the three numbers." }
@@ -71,6 +80,7 @@ fn Scene(
         progress: use_signal(|| [0; 4]),
         retry: use_signal(|| false),
         terrain: use_signal(|| true),
+        night: use_signal(|| false),
         graphics_error: use_signal(|| None),
         blocks: use_signal(|| None),
     };
@@ -105,7 +115,7 @@ fn Scene(
         div { class:"map-page map-pick",
             div { class:"map-scene",
                 if view.graphics_error.read().is_some() {
-                    p { role:"status", "This browser cannot draw the map. You can still write the three numbers." }
+                    p { role:"status", "The 3D view couldn’t load. You can still write the three numbers." }
                 } else {
                     Canvas { selection, report, view,
                         on_fit:move |_| view.camera.set(fit_map(&whole,&(view.dimension)(),(view.aspect)(),(view.blocks)().as_ref())),

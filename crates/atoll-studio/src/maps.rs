@@ -202,8 +202,32 @@ struct Diagnostic {
 struct Report {
     revision: String,
     report: String,
+    atlas: Option<String>,
     tiles: Vec<Source>,
     diagnostics: Vec<Diagnostic>,
+}
+
+impl Report {
+    fn matches(&self, selection: &Selection) -> bool {
+        self.revision == selection.revision
+            && digest(&self.revision)
+            && selection.map.parse::<Segment>().is_ok()
+            && digest(&self.report)
+            && self.atlas.as_deref().is_none_or(digest)
+            && self.tiles.iter().all(Source::valid)
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn atlas_request(&self, selection: &Selection) -> Option<(String, &str)> {
+        let expected = self.atlas.as_deref()?;
+        // The digest checks the bytes. Only the map, revision and report
+        // identify the authorized route, never an address in the blob store.
+        let url = format!(
+            "/v1/maps/{}/{}/atlas/{}",
+            selection.map, selection.revision, self.report
+        );
+        Some((url, expected))
+    }
 }
 
 #[derive(PartialEq)]
@@ -240,6 +264,13 @@ async fn read_page(client: &Client, selection: &Selection) -> Result<Rc<Page>, A
 }
 
 impl Page {
+    // Drop the private canvas if discovery withdraws access while it is open.
+    fn can_show_textures(&self, session: Session) -> bool {
+        self.report
+            .as_ref()
+            .is_none_or(|report| report.atlas.is_none() || allowed(session, "tiles.atlas"))
+    }
+
     // Render completion can race an edit on another client. Refresh only
     // the pinned preview, keeping the editor and its original base alive.
     async fn with_preview(
@@ -258,10 +289,7 @@ impl Page {
                 let data = result.output;
                 // The renderer version only names its cached tiles. Each
                 // tile states its own format, which the decoder checks.
-                if data.revision != selection.revision
-                    || !digest(&data.report)
-                    || data.tiles.iter().any(|tile| !tile.valid())
-                {
+                if !data.matches(selection) {
                     return Err(ApiError::new(
                         ErrorCode::InvalidInput,
                         "Unsupported or mismatched map preview.",
@@ -404,6 +432,10 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
         None => return rsx! { Spinner { label:"Opening map revision…" } },
     };
     let current = page_data.metadata.is_some();
+    if !page_data.can_show_textures(session) {
+        return rsx! { Alert { title:"This preview is unavailable.", tone:AlertTone::Danger,
+        body:"Ask an administrator for access to map pictures." } };
+    }
     let editable = current && !page_data.record.archived;
     rsx! {
         section { class:"ui-stack map-page", aria_label:"Map revision",
