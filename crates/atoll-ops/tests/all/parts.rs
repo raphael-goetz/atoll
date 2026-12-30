@@ -1,0 +1,291 @@
+//! Exercise the registry, including its writer, retry receipts and audit.
+use std::{collections::BTreeMap, path::Path};
+
+use atoll_auth::{Authenticator, Scope};
+use atoll_ops::{
+    AuditEvent, AuditSink, Call, Context, Mode, Plan, PrincipalKind, Registry, WriteServices,
+    parts::active,
+    uploads::{UploadKind, Uploads},
+};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTx, parts};
+use atoll_types::{ApiError, ErrorCode, NetworkId, OperationId};
+use serde_json::{Value, json};
+
+struct Network {
+    store: Store,
+    network: NetworkId,
+    registry: Registry,
+    ctx: Context,
+    dir: tempfile::TempDir,
+}
+
+type Files = BTreeMap<String, Vec<u8>>;
+
+impl Network {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let auth = Authenticator::new(store.clone());
+        let password = OperationId::generate().to_string();
+        auth.bootstrap("owner", "Owner", &password).unwrap();
+        let session = auth.login("owner", &password, "test").unwrap();
+        let staff = auth
+            .authenticate(
+                &session.token,
+                PrincipalKind::Staff,
+                Some(Scope::Network(network)),
+            )
+            .unwrap();
+        Self {
+            store,
+            network,
+            registry: atoll_auth::registry().unwrap(),
+            ctx: auth.context(staff),
+            dir,
+        }
+    }
+
+    fn upload(&self, files: &Files) -> Value {
+        let bytes = atoll_part::encode_folder(files).unwrap();
+        let receipt = Uploads::default()
+            .receive(
+                &self.store,
+                &self.ctx.principal,
+                UploadKind::Part,
+                None,
+                bytes.as_slice(),
+            )
+            .unwrap();
+        json!({"upload":receipt.upload.unwrap()})
+    }
+
+    async fn plan(&self, name: &str, input: &Value) -> Plan {
+        let call = Call {
+            mode: Mode::Plan,
+            input: input.clone(),
+            plan_id: None,
+        };
+        serde_json::from_value(
+            self.registry
+                .dispatch(&self.ctx.fresh(), name, call)
+                .await
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn approve(&self, plan: &Plan, input: Value) -> (Context, Call) {
+        (
+            self.ctx.fresh().with_approval(plan, &self.ctx.principal),
+            Call {
+                mode: Mode::Apply,
+                input,
+                plan_id: Some(plan.plan_id),
+            },
+        )
+    }
+
+    async fn change(&self, name: &str, input: Value) -> Result<Value, ApiError> {
+        let plan = self.plan(name, &input).await;
+        let (ctx, call) = self.approve(&plan, input);
+        self.registry.dispatch(&ctx, name, call).await
+    }
+
+    fn generation(&self) -> u64 {
+        active(&self.store, self.network).unwrap().generation()
+    }
+}
+
+fn words(id: &str, extra: &str) -> Files {
+    let header = format!(
+        r#"
+format = 1
+id = "test.{id}"
+version = "1.0.0"
+host = "^1"
+provide = [{{id="test.{id}_text",kind="texts",file="words.json"}}]
+{extra}
+"#
+    );
+    BTreeMap::from([
+        ("part.toml".into(), header.into_bytes()),
+        ("words.json".into(), br#"{"hello":"Hello"}"#.to_vec()),
+    ])
+}
+
+struct Unavailable;
+impl AuditSink for Unavailable {
+    fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+        Err(ApiError::new(ErrorCode::Unavailable, "Audit storage full"))
+    }
+}
+
+#[tokio::test]
+async fn competing_plans_and_a_failed_audit_publish_only_one_whole_generation() {
+    let n = Network::new();
+    let op = "part.install";
+    let inputs = [n.upload(&words("one", "")), n.upload(&words("two", ""))];
+    let mut calls = Vec::new();
+    for input in inputs {
+        let plan = n.plan(op, &input).await;
+        let (ctx, call) = n.approve(&plan, input);
+        calls.push((ctx, call));
+    }
+    let failure = calls[0]
+        .0
+        .clone()
+        .with_service(WriteServices::new(n.store.clone(), Unavailable));
+    let before = n.store.read(|tx| tx.outbox_tail()).unwrap();
+    let error = n
+        .registry
+        .dispatch(&failure, op, calls[0].1.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unavailable);
+    assert_eq!(n.generation(), 0);
+    assert_eq!(n.store.read(|tx| tx.outbox_tail()).unwrap(), before);
+    assert!(n.store.read(|tx| tx.scan(parts::FILES)).unwrap().is_empty());
+    let ((a, x), (b, y)) = (calls.remove(0), calls.remove(0));
+    let (one, two) = tokio::join!(
+        n.registry.dispatch(&a, op, x.clone()),
+        n.registry.dispatch(&b, op, y.clone())
+    );
+    let (ctx, call, winner, error) = match (one, two) {
+        (Ok(v), Err(e)) => (a, x, v, e),
+        (Err(e), Ok(v)) => (b, y, v, e),
+        other => panic!("expected exactly one winner, got {other:?}"),
+    };
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(n.registry.dispatch(&ctx, op, call).await.unwrap(), winner);
+    let set = active(&n.store, n.network).unwrap();
+    assert_eq!(set.generation(), 1);
+    assert_eq!(set.parts().count(), 1);
+    let part = set.part(winner["id"].as_str().unwrap()).unwrap();
+    assert_eq!(part.file("words.json").unwrap(), br#"{"hello":"Hello"}"#);
+    assert_eq!(n.store.read(|tx| tx.scan(parts::FILES)).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn missing_dependencies_and_dependents_are_named_even_when_off() {
+    let n = Network::new();
+    let consumer = words("consumer", r#"require = [{id="test.base",version="^1"}]"#);
+    let upload = n.upload(&consumer);
+    let plan = n.plan("part.install", &upload).await;
+    assert!(
+        plan.impact.changes["blocked"]
+            .to_string()
+            .contains("test.base")
+    );
+    assert!(n.change("part.install", upload.clone()).await.is_err());
+    n.change("part.install", n.upload(&words("base", "")))
+        .await
+        .unwrap();
+    n.change("part.install", upload).await.unwrap();
+    let disable = json!({"id":"test.base"});
+    assert!(
+        n.change("part.disable", disable)
+            .await
+            .unwrap_err()
+            .message
+            .contains("test.consumer")
+    );
+    n.change("part.disable", json!({"id":"test.consumer"}))
+        .await
+        .unwrap();
+    let remove = json!({"id":"test.base","data":"keep"});
+    assert!(
+        n.change("part.remove", remove)
+            .await
+            .unwrap_err()
+            .message
+            .contains("test.consumer")
+    );
+    assert_eq!(n.generation(), 3);
+}
+
+#[tokio::test]
+async fn corrupt_upload_and_wrong_grants_never_replace_a_working_part() {
+    let n = Network::new();
+    let files = words("base", "");
+    n.change("part.install", n.upload(&files)).await.unwrap();
+    let denied = words("forbidden", r#"rights = ["auth.admin"]"#);
+    let input = n.upload(&denied);
+    let plan = n.plan("part.install", &input).await;
+    assert_eq!(plan.impact.changes["denied"], json!(["auth.admin"]));
+    assert_eq!(
+        n.change("part.install", input).await.unwrap_err().code,
+        ErrorCode::Forbidden
+    );
+    let mut update = files;
+    version(&mut update, "1.1.0");
+    let mut input = n.upload(&update);
+    input["id"] = json!("test.base");
+    let plan = n.plan("part.update", &input).await;
+    let (ctx, call) = n.approve(&plan, input);
+    let id = BlobId::digest(&atoll_part::encode_folder(&update).unwrap()).to_string();
+    std::fs::write(
+        n.dir
+            .path()
+            .join("blobs/uploads")
+            .join(&id[..2])
+            .join(&id[2..]),
+        b"changed",
+    )
+    .unwrap();
+    assert!(
+        n.registry
+            .dispatch(&ctx, "part.update", call)
+            .await
+            .is_err()
+    );
+    assert_eq!(n.generation(), 1);
+}
+
+fn version(files: &mut Files, version: &str) {
+    let text = std::str::from_utf8(&files["part.toml"])
+        .unwrap()
+        .replacen("1.0.0", version, 1);
+    files.insert("part.toml".into(), text.into_bytes());
+    files.remove("part.lock");
+}
+
+#[tokio::test]
+async fn beacon_quests_rebases_local_choices_by_id_and_refuses_a_lost_step() {
+    let n = Network::new();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
+    let mut files = atoll_part::read_folder(&path).unwrap();
+    let id = "trail.beacon_quests";
+    version(&mut files, "1.0.0");
+    let mut header = std::str::from_utf8(&files["part.toml"]).unwrap().to_owned();
+    header.push_str("\n[[provide]]\nkind='recipe'\nid='trail.other'\nfile='other.json'\n");
+    files.insert("part.toml".into(), header.into_bytes());
+    files.insert("other.json".into(), files["recipes/qualify.json"].clone());
+    n.change("part.install", n.upload(&files)).await.unwrap();
+    let replace = json!({"id":id,"recipe":"trail.advance","step":"win","with":"trail.other"});
+    n.change("part.replace", replace).await.unwrap();
+    let old = active(&n.store, n.network).unwrap();
+    let update = |files: &Files| json!({"id":id,"upload":n.upload(files)["upload"]});
+    version(&mut files, "1.1.0");
+    n.change("part.update", update(&files)).await.unwrap();
+    let set = active(&n.store, n.network).unwrap();
+    assert_eq!(
+        set.resolution().bindings["trail.advance"]["win"],
+        "trail.other"
+    );
+    assert_eq!(old.part(id).unwrap().lock.version.to_string(), "1.0.0");
+    assert_eq!(set.part(id).unwrap().lock.version.to_string(), "1.1.0");
+    let recipe = std::str::from_utf8(&files["recipes/advance.json"])
+        .unwrap()
+        .replace("win", "winner");
+    files.insert("recipes/advance.json".into(), recipe.into_bytes());
+    let input = update(&files);
+    let plan = n.plan("part.update", &input).await;
+    assert!(
+        plan.impact.changes["blocked"]
+            .to_string()
+            .contains("trail.advance.win")
+    );
+    assert!(n.change("part.update", input).await.is_err());
+    assert_eq!(n.generation(), 3);
+}

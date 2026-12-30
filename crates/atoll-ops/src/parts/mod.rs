@@ -1,6 +1,9 @@
 //! Network part management. Fetching is separate from changing an active
 //! generation. An installation needs only the already staged folder.
+mod active;
+mod change;
 mod git;
+mod view;
 
 use atoll_part::Git;
 use atoll_store::{ReadTransaction, WriteTx};
@@ -14,10 +17,19 @@ use crate::{
     uploads::{FileUploadId, parts::Fetched},
 };
 
+pub use active::{active, authorize};
 pub use atoll_part::encode_folder;
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
-    registry.register_mutation(Fetch)
+    registry.register_mutation(Fetch)?;
+    registry.register_read(view::List)?;
+    registry.register_read(view::Inspect)?;
+    change::register(registry)
+}
+
+fn network(ctx: &Context) -> Result<atoll_types::NetworkId, ApiError> {
+    crate::kraken::unrestricted(ctx)?;
+    crate::kraken::network(ctx)
 }
 
 fn invalid(message: impl Into<String>) -> ApiError {
