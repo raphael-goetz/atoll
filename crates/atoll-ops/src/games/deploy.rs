@@ -805,7 +805,10 @@ impl Mutation for Rollback {
             dev_group(ctx, tx, &known)?.ok_or_else(|| conflict("This game runs on no server"))?;
         let build = target(&known.builds, group.revision, input.revision)?;
         let mut related_grants = vec![READ.into()];
-        if known.candidate_sources.contains_key(&build.candidate) {
+        if known
+            .candidate_sources
+            .contains_key(&build.candidate.to_string())
+        {
             related_grants.push("maps.read".into());
         }
         if !build.secrets.is_empty() {
@@ -827,7 +830,7 @@ impl Mutation for Rollback {
         let group =
             dev_group(ctx, tx, &known)?.ok_or_else(|| conflict("This game runs on no server"))?;
         let build = target(&known.builds, group.revision, input.revision)?;
-        if let Some(pin) = known.candidate_sources.get(&build.candidate) {
+        if let Some(pin) = known.candidate_sources.get(&build.candidate.to_string()) {
             pin.authorize(ctx, tx)?;
         }
         if !build.secrets.is_empty() {

@@ -1630,7 +1630,7 @@ fn view(ctx: &Context, tx: &impl ReadTransaction, input: GameRef) -> Result<Game
     };
     let mut reports = Vec::new();
     for report in known.reports {
-        if let Some(pin) = known.candidate_sources.get(&report.digest) {
+        if let Some(pin) = known.candidate_sources.get(&report.digest.to_string()) {
             match pin.authorize(ctx, tx) {
                 Err(error) if error.code == ErrorCode::Forbidden => continue,
                 Err(error) => return Err(error),

@@ -421,7 +421,7 @@ impl JobOperation for Test {
             pin.authorize(ctx, tx)?;
             known
                 .candidate_sources
-                .insert(finished.report.digest, pin.clone());
+                .insert(finished.report.digest.to_string(), pin.clone());
         }
         // Nobody else can save while this transaction holds the writer.
         let report = finished.settle(drafted_now(ctx, input, &known)?);
@@ -596,7 +596,10 @@ impl ReadOperation for GetReport {
                     .ok_or_else(|| {
                         conflict("No such report").with_guidance("Start one with game.test.")
                     })?;
-                let source = known.candidate_sources.get(&report.digest).cloned();
+                let source = known
+                    .candidate_sources
+                    .get(&report.digest.to_string())
+                    .cloned();
                 if let Some(pin) = &source {
                     pin.authorize(&ctx, tx)?;
                 }

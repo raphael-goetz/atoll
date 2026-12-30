@@ -229,7 +229,7 @@ struct Record {
     reports: Vec<Report>,
     /// Keep access checks for reports and dev builds across map changes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    candidate_sources: BTreeMap<BlobId, saved_map::Pin>,
+    candidate_sources: BTreeMap<String, saved_map::Pin>,
     /// Newest first.
     builds: Vec<Build>,
     servers: Option<Servers>,
@@ -357,10 +357,17 @@ fn save(
     key: &str,
     mut record: Record,
 ) -> Result<(), ApiError> {
-    record.candidate_sources.retain(|digest, _| {
-        record.reports.iter().any(|r| r.digest == *digest)
-            || record.builds.iter().any(|b| b.candidate == *digest)
-    });
+    if !record.candidate_sources.is_empty() {
+        let retained: BTreeSet<_> = record
+            .reports
+            .iter()
+            .map(|r| r.digest.to_string())
+            .chain(record.builds.iter().map(|b| b.candidate.to_string()))
+            .collect();
+        record
+            .candidate_sources
+            .retain(|digest, _| retained.contains(digest));
+    }
     let mut games = records(tx, network)?;
     games.insert(key.to_owned(), record);
     tx.put(GAMES, &network, &games, None)?;

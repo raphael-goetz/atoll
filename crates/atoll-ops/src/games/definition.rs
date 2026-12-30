@@ -816,7 +816,7 @@ pub(crate) fn note_publication(
             .filter(|report| report.releasable())
             .map(|report| report.digest);
         let source_map = verified
-            .and_then(|digest| record.candidate_sources.get(&digest))
+            .and_then(|digest| record.candidate_sources.get(&digest.to_string()))
             .cloned();
         record.published.insert(
             0,
