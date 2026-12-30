@@ -1642,6 +1642,10 @@ async fn verify(
                 // next to it did not stop the build.
                 let built = !output["summary"].is_null();
                 for row in output["diagnostics"].as_array().into_iter().flatten() {
+                    // Bedrock differences have their own section in the pack report.
+                    if check == "pack.check" && row["bedrock_only"] == true {
+                        continue;
+                    }
                     let (id, message) = (entry(&row["entry"]), text(&row["message"]));
                     if built {
                         warnings.push((id, message));

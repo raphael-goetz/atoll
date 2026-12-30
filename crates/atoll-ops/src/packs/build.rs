@@ -18,8 +18,8 @@ use atoll_kraken::{
 };
 use atoll_pack::{
     compiler::{
-        AssetSource, CompileOptions, CompiledPack, PackLayer, PackManifest, compile,
-        compile_release,
+        AssetSource, CompileOptions, CompiledPack, DiagnosticCode, PackLayer, PackManifest,
+        compile, compile_release,
     },
     host::PreparedBuild,
 };
@@ -58,6 +58,7 @@ struct Issue {
     entry: Option<ContentId>,
     schema: Option<String>,
     version: Option<u32>,
+    bedrock_only: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -334,6 +335,7 @@ fn check(site: &Site, source: DiffTarget, target: Target) -> Result<CheckResult,
                             Some(*id),
                             format!("/entries/{i}/definition/data"),
                             message.clone(),
+                            true,
                         ));
                     }
                 }
@@ -348,6 +350,7 @@ fn check(site: &Site, source: DiffTarget, target: Target) -> Result<CheckResult,
                 entry,
                 warning.path.clone(),
                 warning.message.clone(),
+                true,
             ));
         } else if target == pinned() {
             diagnostics.push(issue(
@@ -355,6 +358,7 @@ fn check(site: &Site, source: DiffTarget, target: Target) -> Result<CheckResult,
                 None,
                 "/bedrock".into(),
                 "This older release has only a Java pack.".into(),
+                true,
             ));
         }
         (Some(summary(&m, source.parent.as_ref())), diagnostics)
@@ -384,6 +388,7 @@ fn check(site: &Site, source: DiffTarget, target: Target) -> Result<CheckResult,
                     Some(menu.id),
                     edge.path.clone(),
                     "Bedrock shows the menu without its custom background.".into(),
+                    true,
                 ));
             }
         }
@@ -564,6 +569,7 @@ fn issue(
     entry: Option<ContentId>,
     path: String,
     message: String,
+    bedrock_only: bool,
 ) -> Issue {
     let source = entry.and_then(|id| snapshot.entries.get(&id));
     Issue {
@@ -572,6 +578,7 @@ fn issue(
         entry,
         schema: source.map(|s| s.schema.clone()),
         version: source.map(|s| s.schema_version),
+        bedrock_only,
     }
 }
 
@@ -878,7 +885,7 @@ fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compil
             let path = e.details["path"].as_str().unwrap_or_default().into();
             return Ok(Compiled {
                 pack: None,
-                issues: vec![issue(snapshot, entry, path, e.message)],
+                issues: vec![issue(snapshot, entry, path, e.message, false)],
                 files: Files::new(),
                 consulted: BTreeMap::new(),
             });
@@ -973,6 +980,16 @@ fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compil
             let entry = entry_index(&finding.path)
                 .and_then(|i| content.entries.get(i))
                 .map(|e| e.id);
+            // Capacity warnings keep their original code in the saved omission.
+            // Build failures always belong in the main report.
+            let bedrock_only = pack.as_ref().is_some_and(|pack| {
+                finding.code == DiagnosticCode::BedrockDifference
+                    || pack
+                        .manifest
+                        .bedrock_omission
+                        .as_ref()
+                        .is_some_and(|omission| omission.warning == finding)
+            });
             let mut message = finding.message;
             // The other entries of a partial restore cannot be edited in it.
             if finding.path.ends_with("/hash")
@@ -985,7 +1002,7 @@ fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compil
                     None => format!("{message}, because {user} already uses its current contents"),
                 };
             }
-            issue(snapshot, entry, finding.path, message)
+            issue(snapshot, entry, finding.path, message, bedrock_only)
         })
         .collect();
     let consulted = pack
@@ -1905,6 +1922,7 @@ mod tests {
             assert_eq!(
                 report.diagnostics.iter().any(|d| d.entry == Some(menu.id)
                     && d.path == "/pages/0/background/font"
+                    && d.bedrock_only
                     && d.message.contains("Bedrock")),
                 expected
             );

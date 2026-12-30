@@ -1738,6 +1738,10 @@ async fn a_warning_of_the_pack_build_is_a_note_and_no_problem() {
     let model = upload(&user, &bytes, path, "blockbench").await;
     let payload = json!({"model":{"path":path,"hash":model["hash"]}});
     released(&user, "demo:tall_rig", builtin::RIG, payload).await;
+    // The font produces a separate Bedrock spacing notice. Verification
+    // should still show just the Java geometry warning.
+    let font = json!({"glyphs":{"gap":{"kind":"space","advance":4}}});
+    released(&user, "demo:spacing", builtin::FONT, font).await;
 
     // The draft does not touch that rig.
     let opened = open_draft(&user).await;

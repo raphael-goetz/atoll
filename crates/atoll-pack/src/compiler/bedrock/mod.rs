@@ -102,7 +102,7 @@ impl BedrockManifest {
                 for message in messages {
                     findings.push(Diagnostic {
                         severity: Severity::Warning,
-                        code: DiagnosticCode::UnsupportedFeature,
+                        code: DiagnosticCode::BedrockDifference,
                         path: format!("/entries/{i}/definition/data"),
                         message: message.clone(),
                     });
