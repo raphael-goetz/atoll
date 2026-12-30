@@ -3,6 +3,82 @@
 use super::*;
 use atoll_testkit::bedrock::Event;
 
+#[tokio::test]
+async fn a_ban_follows_a_mutual_account_link_on_both_connections_and_rejoin() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let password = bootstrap(data.path(), true).await?;
+    let (network, ready) = Network::start(data.path(), true).await?;
+    let staff = ready
+        .studio(&password)
+        .await?
+        .with_scope(Scope::Network(ready.network_id));
+    let address = enable(&staff).await?;
+    let mut java = Bot::connect(ready.public, BotOptions::named("Observer")).await?;
+    plays(&mut java).await?;
+    let mut phone = Phone::connect(address, PhoneOptions::named("Visitor")).await?;
+    phone
+        .wait_until(|s| s.commands.contains_key("link"), WAIT)
+        .await?;
+    let subject = serde_json::from_value(located(&staff, ".Visitor").await?["reference"].clone())?;
+    // This player shares both the IP and the unmarked name. The phone
+    // reciprocates only the other Java player's request.
+    let mut witness = Bot::connect(ready.public, BotOptions::named("Visitor")).await?;
+    plays(&mut witness).await?;
+    answer(&mut witness, "link bans .Visitor", "Bans will apply").await?;
+    answer(&mut java, "link bans .Visitor", "Bans will apply").await?;
+    phone.command("link bans Observer").await?;
+    reads(&mut phone, "Accounts linked").await?;
+
+    let case = change(
+        &staff,
+        "moderation.case.open",
+        json!({"subject":subject,"reason":"Griefing"}),
+    )
+    .await?;
+    let proposal = timed(subject, &case["case_id"], 0, json!("ban"));
+    let plan = staff.plan("sanction.issue", &proposal).await?;
+    assert_eq!(plan.impact.affected_players, Some(2));
+    assert!(
+        plan.impact
+            .warnings
+            .iter()
+            .any(|w| w.contains("linked game account"))
+    );
+    staff
+        .clone()
+        .confirm(&plan.digest)
+        .apply::<Value>("sanction.issue", &proposal, plan.plan_id, None)
+        .await?;
+    java.wait_for(
+        |event| {
+            matches!(event, BotEvent::Disconnect { reason }
+        if reason == "A linked account is banned.")
+        },
+        WAIT,
+    )
+    .await?;
+    phone
+        .wait_for(
+            |event| {
+                matches!(event, Event::Disconnected(reason)
+        if reason.contains("Suspended for an hour"))
+            },
+            WAIT,
+        )
+        .await?;
+    lobby_echo(&ready, &staff, &mut witness, "same name still here").await?;
+    assert!(
+        matches!(Bot::connect(ready.public, BotOptions::named("Observer")).await,
+        Err(BotError::Disconnected(reason)) if reason == "A linked account is banned.")
+    );
+    assert!(
+        matches!(Phone::connect(address, PhoneOptions::named("Visitor")).await,
+        Err(PhoneError::Disconnected(reason)) if reason.contains("Suspended for an hour"))
+    );
+    witness.disconnect().await?;
+    network.shutdown().await
+}
+
 async fn reads(phone: &mut Phone, fragment: &str) -> Result<String> {
     let line = phone
         .wait_for(
@@ -52,11 +128,14 @@ async fn both_editions_share_filters_private_messages_reports_and_support() -> R
         .studio(&password)
         .await?
         .with_scope(Scope::Network(ready.network_id));
-    observe(&staff, |v| v.listening).await?;
+    let join = observe(&staff, |v| v.listening).await?;
+    assert_eq!(join.addresses, [Ipv4Addr::LOCALHOST]);
+    assert_eq!(join.settings.port, address.port());
+    let advertised = SocketAddr::new(join.addresses[0].into(), join.settings.port);
     let mut java = Bot::connect(ready.public, BotOptions::named("Observer")).await?;
     plays(&mut java).await?;
     let mut phone = Phone::connect(
-        address,
+        advertised,
         PhoneOptions {
             locale: "de_DE".into(),
             ..PhoneOptions::named("Visitor")

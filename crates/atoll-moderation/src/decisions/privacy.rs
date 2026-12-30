@@ -120,6 +120,7 @@ pub fn resume_reference(
     };
     tx.delete(BINDINGS, &key, Some(row.version))?;
     if !feed::privacy::has_restriction(tx, network, row.value, now)? {
+        feed::pairs::unlink(tx, network, row.value, now)?;
         return Ok(None);
     }
     // This reference has a live profile again. Keep its revision fence even
@@ -151,9 +152,10 @@ fn policy_matches(network: NetworkId, policy: &NetworkPolicy, who: Subject) -> b
 
 /// Include expired records, staff authority and indirect exemption references.
 pub fn discover(tx: &impl ReadTransaction, who: Subject) -> Result<bool, ApiError> {
-    let mut found = tx
-        .get(BINDINGS, &binding(who.network, who.player))?
-        .is_some()
+    let mut found = feed::pairs::partner(tx, who.network, who.reference)?.is_some()
+        || tx
+            .get(BINDINGS, &binding(who.network, who.player))?
+            .is_some()
         || tx
             .get(COUNT, &(who.network, Some(who.reference)))?
             .is_some();
@@ -222,6 +224,9 @@ pub fn export(
     cutoff: Timestamp,
 ) -> Result<Vec<Value>, ApiError> {
     let mut rows = vec![];
+    if feed::pairs::partner(tx, who.network, who.reference)?.is_some() {
+        rows.push(json!({"role":"linked_account","kind":"shared_bans"}));
+    }
     tx.visit(RECORDS, |(network, _), row| {
         let record = row.value;
         if network == who.network
@@ -360,7 +365,7 @@ pub fn erase_with(
     cleanup.forgotten.insert(who.reference);
     let mut update = vec![];
     let mut revoke_codes = vec![];
-    let mut required = false;
+    let mut required = !feed::pairs::erase(tx, who.network, who.reference, now)?;
     let mut lifted = BTreeSet::new();
     tx.visit(RECORDS, |key, row| {
         let record = &row.value;
@@ -477,6 +482,7 @@ pub fn retain(
     protection: impl Fn(Key) -> Result<Protection, ApiError>,
 ) -> Result<Vec<Key>, ApiError> {
     let removed = eligible(tx, now, cutoff, protection)?;
+    feed::pairs::retain(tx, now)?;
     let mut networks: BTreeMap<_, Cleanup> = BTreeMap::new();
     for &(network, id) in &removed {
         let cleanup = networks.entry(network).or_default();
@@ -488,6 +494,7 @@ pub fn retain(
     }
     for (key, row) in tx.scan(BINDINGS)? {
         if !feed::privacy::has_restriction(tx, key.0, row.value, now)? {
+            feed::pairs::unlink(tx, key.0, row.value, now)?;
             networks
                 .entry(key.0)
                 .or_default()

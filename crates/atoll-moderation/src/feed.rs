@@ -11,6 +11,7 @@ use atoll_types::{
 };
 use serde::{Deserialize, Serialize};
 
+pub mod pairs;
 pub(crate) mod privacy;
 
 const TOPIC: &str = "moderation.policy.changed";
@@ -27,6 +28,10 @@ const PAGE_SIZE: u64 = 128;
 /// still carries its revision to fence late deliveries after revocation.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Projection {
+    /// Also enforce this subject's bans on this consenting account. Other
+    /// restrictions, including one-shot actions, remain strictly personal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ban_partner: Option<PlayerRef>,
     /// Revision of the player's decision history.
     pub revision: u64,
     /// Includes timed terms. The edge applies start and expiry locally.
@@ -126,17 +131,22 @@ pub(crate) fn restrictions(
     subject: PlayerRef,
 ) -> Result<Vec<Restriction>, ApiError> {
     let mut result = for_subject(tx, network, subject)?;
+    let partner = pairs::partner(tx, network, subject)?;
+    if let Some(other) = partner {
+        result.extend(pairs::shared_bans(
+            &for_subject(tx, network, other)?,
+            subject,
+        ));
+    }
     if let Some(ranges) = tx.get(RANGE_SUBJECTS, &network)? {
         for other in ranges.value {
             if other != subject {
                 let entry = tx.get(CURRENT, &(network, other))?.ok_or_else(gap)?;
-                result.extend(
-                    entry
-                        .value
-                        .restrictions
-                        .into_iter()
-                        .filter(|r| r.address.is_some()),
-                );
+                result.extend(entry.value.restrictions.into_iter().filter(|r| {
+                    r.address.is_some()
+                        && !(partner == Some(other)
+                            && r.kind == atoll_types::moderation::SanctionKind::Ban)
+                }));
             }
         }
     }
@@ -186,7 +196,16 @@ pub(crate) fn publish(
             None,
         )?;
     }
+    let ban_partner = if restrictions
+        .iter()
+        .any(|r| r.kind == atoll_types::moderation::SanctionKind::Ban)
+    {
+        pairs::partner(tx, network, subject)?
+    } else {
+        None
+    };
     let projection = Projection {
+        ban_partner,
         revision,
         restrictions,
     };
@@ -367,6 +386,98 @@ mod tests {
             publish(tx, network, term.subject, 1, vec![term])?;
             Ok(())
         })
+    }
+
+    #[test]
+    fn linked_bans_survive_replay_but_do_not_share_warnings_or_outlive_revocation() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network = NetworkId::generate();
+        let feed = Feed::new(store.clone(), network);
+        let local = Store::open(dir.path().join("edge"))?;
+        let mut edge = EdgeCache::open(local.clone(), network, WINDOW)?;
+        let first = PlayerRef::generate();
+        let second = PlayerRef::generate();
+        let now = Timestamp::now();
+        store.write(|tx| {
+            pairs::link(tx, network, first, second, now)?;
+            assert_eq!(pairs::partner(tx, network, second)?, Some(first));
+            assert_eq!(pairs::partner(tx, NetworkId::generate(), first)?, None);
+            Ok(())
+        })?;
+        let live = CheckContext::new(second, Check::Live);
+        let warn = term(first, SanctionKind::Warn);
+        issue(&store, network, warn.clone())?;
+        edge.install(feed.snapshot()?)?;
+        assert!(
+            edge.check(&live, Timestamp::now())?
+                .policy
+                .effects
+                .is_empty()
+        );
+        let mut ban = term(first, SanctionKind::Ban);
+        ban.starts_at = now.checked_add(WINDOW).unwrap();
+        let start = ban.starts_at;
+        store.write(|tx| {
+            publish(tx, network, first, 2, vec![warn, ban])?;
+            assert!(!pairs::unlink(tx, network, second, now)?);
+            assert!(privacy::has_restriction(tx, network, second, now)?);
+            Ok(())
+        })?;
+        edge.apply(feed.deltas(edge.cursor())?)?;
+        assert!(edge.check(&live, now)?.policy.allowed);
+        let denied = edge.check(&live, start)?.policy;
+        assert!(!denied.allowed);
+        assert_eq!(denied.effects.len(), 1);
+        assert_eq!(denied.effects[0].message, "A linked account is banned.");
+        drop(edge);
+        let mut edge = EdgeCache::open(local, network, WINDOW)?;
+        assert!(!edge.check(&live, start)?.policy.allowed);
+        let mut changed = feed.snapshot()?;
+        changed.policies.get_mut(&first).unwrap().ban_partner = None;
+        assert!(edge.install(changed).is_err());
+        edge.install(feed.snapshot()?)?;
+        assert!(!edge.check(&live, start)?.policy.allowed);
+        store.write(|tx| {
+            publish(tx, network, first, 3, vec![])?;
+            assert!(pairs::unlink(tx, network, first, start)?);
+            assert_eq!(pairs::partner(tx, network, second)?, None);
+            Ok(())
+        })?;
+        edge.apply(feed.deltas(edge.cursor())?)?;
+        assert!(edge.check(&live, start)?.policy.allowed);
+        Ok(())
+    }
+
+    #[test]
+    fn erasing_a_link_does_not_lift_a_scheduled_ban_or_keep_it_past_expiry() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network = NetworkId::generate();
+        let first = PlayerRef::generate();
+        let second = PlayerRef::generate();
+        let mut ban = term(second, SanctionKind::Ban);
+        let now = Timestamp::now();
+        let start = now.checked_add(WINDOW).unwrap();
+        let end = start.checked_add(WINDOW).unwrap();
+        ban.starts_at = start;
+        ban.expires_at = Some(end);
+        store.write(|tx| {
+            pairs::link(tx, network, first, second, now)?;
+            publish(tx, network, second, 1, vec![ban])?;
+            assert!(!pairs::erase(tx, network, first, now)?);
+            pairs::retain(tx, start)?;
+            assert_eq!(pairs::partner(tx, network, first)?, Some(second));
+            let terms = restrictions(tx, network, first)?;
+            let live = CheckContext::new(first, Check::Live);
+            assert!(!crate::policy::evaluate(&terms, &live, start).allowed);
+            assert!(crate::policy::evaluate(&terms, &live, end).allowed);
+            pairs::retain(tx, end)?;
+            assert_eq!(pairs::partner(tx, network, second)?, None);
+            assert!(!privacy::has_restriction(tx, network, first, end)?);
+            Ok(())
+        })?;
+        Ok(())
     }
 
     #[test]

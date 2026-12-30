@@ -7,6 +7,8 @@ mod party;
 mod rejoin;
 #[path = "bedrock/resources.rs"]
 pub(crate) mod resources;
+#[path = "bedrock/support.rs"]
+mod support;
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
@@ -288,7 +290,7 @@ async fn next_spawn(events: &mut broadcast::Receiver<bedrock::Event>) -> Result 
 }
 
 impl Pair {
-    async fn join(edge: &Edge, address: SocketAddr, lobby: &Server) -> Result<Self> {
+    async fn join(edge: &Edge, address: SocketAddr, lobby: &Server, locale: &str) -> Result<Self> {
         let (java, bed) = tokio::join!(
             Bot::connect(
                 edge.addr,
@@ -300,7 +302,13 @@ impl Pair {
                     ..BotOptions::named("Walker")
                 }
             ),
-            bedrock::Bot::connect(address, bedrock::BotOptions::named("Walker")),
+            bedrock::Bot::connect(
+                address,
+                bedrock::BotOptions {
+                    locale: locale.into(),
+                    ..bedrock::BotOptions::named("Walker")
+                }
+            ),
         );
         let java = java.context("Java lobby login")?;
         let bed = bed.context("Bedrock lobby login")?;
@@ -477,11 +485,17 @@ async fn authenticated(
     Ok((edge, api))
 }
 
+struct Network<'a> {
+    store: &'a Store,
+    id: atoll_types::NetworkId,
+}
+
 /// Run a mixed visit with two managed servers, refreshing their leases
 /// through both moves. Each scenario must bring both clients back home.
 async fn mixed_visit(
     phase: Option<&str>,
-    check: impl AsyncFnOnce(&mut Pair, &Edge, &Authority, &Server, &Server) -> Result,
+    locale: &str,
+    check: impl AsyncFnOnce(&mut Pair, &Edge, &Authority, &Server, &Server, Network<'_>) -> Result,
 ) -> Result {
     let root = tempfile::tempdir()?;
     let store = Store::open(root.path().join("control"))?;
@@ -517,8 +531,22 @@ async fn mixed_visit(
         assert_eq!(entry.game_type, 2);
         assert_eq!(entry.max_players, offline().max_players);
         assert_eq!(entry.players, 0);
-        let mut pair = Pair::join(&edge, address, &lobby).await?;
+        let mut pair = Pair::join(&edge, address, &lobby, locale).await?;
         seated(&edge, &seats, &lobby).await?;
+        // The loopback bot signs its own claims. Neither its chosen UUID
+        // nor the Java account with the same display name may own this visit.
+        assert_ne!(pair.player, pair.bed.uuid());
+        assert!(edge.switches.identity(pair.bed.uuid()).is_none());
+        let java = edge
+            .switches
+            .identity(pair.java.uuid())
+            .ok_or("missing Java login")?;
+        let bed = edge
+            .switches
+            .identity(pair.player)
+            .ok_or("missing Bedrock login")?;
+        assert_ne!(java.0, bed.0);
+        assert_ne!(java.1, bed.1);
         assert_eq!(bedrock::server_info(address).await?.players, 2);
         pair.together(&lobby).await?;
         publish.replace(Snapshot::new(
@@ -526,7 +554,18 @@ async fn mixed_visit(
             vec![lobby.backend.clone(), game.backend.clone()],
         )?)?;
 
-        check(&mut pair, &edge, &seats, &lobby, &game).await?;
+        check(
+            &mut pair,
+            &edge,
+            &seats,
+            &lobby,
+            &game,
+            Network {
+                store: &store,
+                id: node.network,
+            },
+        )
+        .await?;
         assert!(
             edge.metrics
                 .render_prometheus()
@@ -557,7 +596,7 @@ async fn mixed_visit(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result {
-    mixed_visit(None, async |pair, edge, seats, lobby, game| {
+    mixed_visit(None, "en_US", async |pair, edge, seats, lobby, game, _| {
         // A refused admission must leave the original world usable.
         game.refuse.store(true, Ordering::SeqCst);
         assert_eq!(

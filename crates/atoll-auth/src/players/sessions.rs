@@ -222,6 +222,7 @@ fn start(
         now,
     )?;
     let live = LiveSession {
+        ban_offer: None,
         session,
         edition: attempt.edition,
         transferred_from,
@@ -538,6 +539,46 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn sharing_bans_needs_both_current_connections_and_never_uses_an_old_offer() {
+        use crate::players::game::Command;
+        let dir = tempfile::tempdir().unwrap();
+        let auth = Authenticator::new(Store::open(dir.path()).unwrap());
+        let player = subject();
+        let java = login(&auth, player);
+        let phone = auth
+            .player_login_attempt(
+                Subject {
+                    network: player.network,
+                    player: "61746f6c-6c00-8001-8000-000000000001".parse().unwrap(),
+                },
+                Profile {
+                    name: ".Mobile".into(),
+                    skin: None,
+                },
+                java.session().destination.clone(),
+                LoginAttempt::issue().with_edition(Edition::Bedrock),
+                Arrival::New,
+            )
+            .unwrap();
+        let offer = |from: &PlayerSession, to: &str| {
+            auth.game_command(from, Command::ShareBans(to.into()))
+                .unwrap()
+        };
+        assert!(offer(&java, ".Mobile").starts_with("Bans will"));
+        let moved = auth
+            .player_transfer(&phone, java.session().destination.clone())
+            .unwrap();
+        assert!(
+            auth.game_command(&phone, Command::ShareBans("Synthetic".into()))
+                .is_err()
+        );
+        assert!(offer(&moved, "Synthetic").starts_with("Bans will"));
+        assert!(offer(&java, ".Mobile").starts_with("Accounts linked"));
+        auth.game_command(&moved, Command::Separate).unwrap();
+        assert!(offer(&moved, "Synthetic").starts_with("Bans will"));
     }
 
     #[test]

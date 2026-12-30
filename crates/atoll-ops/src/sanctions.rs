@@ -435,16 +435,24 @@ impl<I: Proposal> Mutation for Decide<I> {
         if additional {
             warnings.push("This address selector can affect other players. Bound staff characters are exempt from indirect matches.".into());
         }
+        if assessment.ban_partner.is_some() {
+            warnings.push("This ban also applies to a linked game account.".into());
+        }
         Ok(Preview {
             observed: json!([
                 assessment.policy_revision,
                 assessment.excluded_reviewers,
+                assessment.ban_partner,
                 own
             ]),
             impact: Impact {
                 changes: json!({"before": assessment.before, "proposal": input, "policy_revision":assessment.policy_revision}),
                 resources: vec![terms.change().subject().to_string()],
-                affected_players: (!additional).then_some(1),
+                affected_players: (!additional).then_some(if assessment.ban_partner.is_some() {
+                    2
+                } else {
+                    1
+                }),
                 warnings,
                 recovery: vec![
                     "Review a separate corrective decision. History is preserved.".into(),

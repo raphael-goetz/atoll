@@ -19,7 +19,7 @@ const FRIEND: &str =
 const PARTY: &str = "Use /party <list|create|leave|disband>, /party <invite|kick|transfer|mute|unmute> <name>, or /party <accept|decline|revoke> <invitation>";
 const PRIVACY: &str =
     "Use /privacy <presence|requests|invites|messages|follow> <everyone|friends|nobody>";
-const LINK: &str = "Use /link discord to link a Discord account and /link discord remove to undo it. Staff use /link <code> with a code from Studio, /link confirm or /link remove";
+const LINK: &str = "Use /link bans <name> on both characters to share bans or /link separate to undo it. Use /link discord or /link discord remove for Discord. Staff use /link <code>, /link confirm or /link remove";
 const DENIED: &str = "Social action unavailable";
 
 fn parse(command: &str) -> Option<Result<Command, &'static str>> {
@@ -39,6 +39,9 @@ fn parse(command: &str) -> Option<Result<Command, &'static str>> {
     }
     let invitation = |id: &str| id.parse::<InviteId>().map_err(|_| PARTY);
     Some(match (verb, action, target) {
+        ("link", Some("bans"), Some(name)) => Ok(Command::ShareBans(name.into())),
+        ("link", Some("bans"), None) => Err(LINK),
+        ("link", Some("separate"), None) => Ok(Command::Separate),
         ("link", Some("confirm"), None) => Ok(Command::ConfirmLink),
         ("link", Some("discord"), None) => Ok(Command::LinkDiscord),
         ("link", Some("discord"), Some("remove")) => Ok(Command::RemoveDiscord),

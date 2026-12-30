@@ -92,7 +92,7 @@ impl Play<'_> {
                         Some("visibility"),
                     ),
                 ),
-                ("link", Optional("code")),
+                ("link", Optional("message")),
                 ("support", Optional("message")),
                 ("appeal", Optional("message")),
             ]);

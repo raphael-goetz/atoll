@@ -62,6 +62,20 @@ contact staff. The live **Players** list shows the edition beside each
 player's location. [Bedrock support](../architecture/bedrock.md) lists
 the features covered by tests.
 
+## Link your two game accounts
+
+Only link characters you control. A ban on either character will apply to
+both. This shares no staff rights, messages, items or progress.
+
+1. Join on both devices. Stay in the same game until you finish.
+2. On Java, type `/link bans .Sea_Otter` with your marked Bedrock name.
+3. Within five minutes, type `/link bans River` on Bedrock with your Java
+   name. Wait for the confirmation.
+
+Use `/link separate` on either device to cancel your request or remove
+the link. A current or scheduled ban must end first. Local test characters
+can only link to other local test characters.
+
 ## Play together
 
 Friends can form a party across editions. Use `/friend request <name>`

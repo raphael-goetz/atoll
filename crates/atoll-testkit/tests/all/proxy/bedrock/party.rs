@@ -127,29 +127,33 @@ async fn follow(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_joins_a_java_party_and_leads_it_home() -> Result {
-    mixed_visit(Some("waiting"), async |pair, edge, seats, lobby, game| {
-        join_party(pair).await?;
-        pair.bed.command("party chat ready to go").await?;
-        pair.java
-            .wait_for(
-                |event| {
-                    matches!(event, BotEvent::Chat { text, sender: None }
+    mixed_visit(
+        Some("waiting"),
+        "en_US",
+        async |pair, edge, seats, lobby, game, _| {
+            join_party(pair).await?;
+            pair.bed.command("party chat ready to go").await?;
+            pair.java
+                .wait_for(
+                    |event| {
+                        matches!(event, BotEvent::Chat { text, sender: None }
                     if text == "[Party] <.Walker> ready to go")
-                },
-                WAIT,
-            )
-            .await
-            .context("Java hears the new member in party chat")?;
-        let leader = pair.java.uuid();
-        follow(pair, edge, seats, leader, lobby, game).await?;
-        java(&mut pair.java, "party transfer .Walker").await?;
-        roster(&mut pair.bed, ".Walker").await?;
-        let leader = pair.player;
-        follow(pair, edge, seats, leader, game, lobby).await?;
-        roster(&mut pair.bed, ".Walker").await?;
-        pair.java.command("party chat back at the lobby").await?;
-        message(&mut pair.bed, "back at the lobby").await?;
-        Ok(())
-    })
+                    },
+                    WAIT,
+                )
+                .await
+                .context("Java hears the new member in party chat")?;
+            let leader = pair.java.uuid();
+            follow(pair, edge, seats, leader, lobby, game).await?;
+            java(&mut pair.java, "party transfer .Walker").await?;
+            roster(&mut pair.bed, ".Walker").await?;
+            let leader = pair.player;
+            follow(pair, edge, seats, leader, game, lobby).await?;
+            roster(&mut pair.bed, ".Walker").await?;
+            pair.java.command("party chat back at the lobby").await?;
+            message(&mut pair.bed, "back at the lobby").await?;
+            Ok(())
+        },
+    )
     .await
 }

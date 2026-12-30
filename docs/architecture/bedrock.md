@@ -36,6 +36,50 @@ needs a test name and a path so another contributor can repeat it.
 | See the edition, address and counts in Studio | — | — |
 | Update and restart servers without losing players | — | — |
 
+### Edge checks awaiting CI
+
+- Join by address and sign in: [`bedrock_walks_past_java_and_returns_on_the_same_connection`](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs)
+  connects both editions by address and checks distinct live accounts and sessions.
+  The bot uses loopback sign-in. [`binds_the_issuer_transport_and_client_data_to_the_same_key`](../../crates/atoll-wire/src/bedrock/login/tests.rs)
+  checks a signed login against a local issuer, including an XUID-preserving rename.
+  A live Xbox sign-in through the public endpoint is still unverified.
+
+- Server list name, count and picture: [`bedrock_walks_past_java_and_returns_on_the_same_connection`](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs)
+  checks the name, capacity and count before and after the mixed pair joins.
+  [Mojang's direct server response](https://mojang.github.io/bedrock-protocol-docs/guides/nether-net-onboarding-guide/)
+  defines no picture field. The Java icon does not reach that list. This part remains open.
+
+- Ask for support and receive a reply: [`bedrock_support_follows_the_player_and_stays_private_from_java`](../../crates/atoll-testkit/tests/all/proxy/bedrock/support.rs)
+  opens a ticket from Bedrock, moves both players and checks the staff reply,
+  acknowledgement and history. The Java namesake has no conversation and
+  neither player sees the staff note.
+
+- Read messages in the chosen language: [`german_bedrock_and_english_java_keep_their_language_across_moves`](../../crates/atoll-testkit/tests/all/proxy/bedrock/support.rs)
+  asks for the same instructions in the lobby, in another world and back.
+  [`live_lines_keep_their_ids_and_each_players_language`](../../crates/atoll-testkit/tests/all/bedrock/screens.rs)
+  also checks localized in-game text on both clients.
+
+- See edition, address and counts in Studio: [`both_editions_share_filters_private_messages_reports_and_support`](../../crates/atoll/tests/up/bedrock_chat.rs)
+  joins through the address returned to Studio and checks both live editions,
+  totals beyond page one and filtered counts. Studio's render tests
+  [`studio_only_offers_the_join_address_and_port_while_listening`](../../crates/atoll-studio/src/settings/joining/bedrock.rs)
+  and [`studio_shows_the_live_edition_and_totals_beyond_the_visible_page`](../../crates/atoll-studio/src/players_board.rs)
+  check the Joining and Players views. The address is the server's join address.
+
+- Update and restart without losing players: [`bedrock_and_java_stay_through_an_update_and_a_lobby_restart`](../../crates/atoll/tests/up/bedrock_rollout.rs)
+  publishes a compatible message release, stops the only lobby and brings it
+  back. Both sockets must stay open, regain seats for the same accounts and see
+  each other move. This covers game servers. Restarting the proxy
+  itself closes its connections. Changed item or block tables require a rejoin.
+
+- Enforce bans across linked accounts: [`a_ban_follows_a_mutual_account_link_on_both_connections_and_rejoin`](../../crates/atoll/tests/up/bedrock_chat.rs)
+  links a Java and a Bedrock character, bans the Bedrock account and checks
+  both disconnects and both refused returns. A Java namesake on the same
+  address stays in play. [`linked_bans_survive_replay_but_do_not_share_warnings_or_outlive_revocation`](../../crates/atoll-moderation/src/feed.rs)
+  checks delayed enforcement, reopening the cache and lifting the ban.
+  [`sharing_bans_needs_both_current_connections_and_never_uses_an_old_offer`](../../crates/atoll-auth/src/players/sessions.rs)
+  checks that moving before consent invalidates the request.
+
 ## Connection plan
 
 The optional listener belongs to the proxy. The usual Bedrock port is 19132

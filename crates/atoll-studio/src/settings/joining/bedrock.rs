@@ -72,6 +72,7 @@ pub(super) fn Bedrock() -> Element {
         }
     };
     let disabled = pending() || !session.connected() || !offers(&session.catalog.read(), SET);
+    let fields = join_fields(&view);
     let settings = view.settings;
     let port = settings.port;
     let mark = &settings.name_mark;
@@ -90,12 +91,7 @@ pub(super) fn Bedrock() -> Element {
             RefreshNotice { since }
             if settings.enabled {
                 p { role: "status", "{view.status}" }
-                if view.listening {
-                    for ip in &view.addresses {
-                        CopyField { key: "{ip}", label: "Bedrock address", value: ip.to_string() }
-                    }
-                    CopyField { label: "Bedrock port", value: port.to_string() }
-                }
+                {fields}
                 if !view.failures.is_empty() {
                     h3 { "Recent failed attempts" }
                     ul {
@@ -108,6 +104,17 @@ pub(super) fn Bedrock() -> Element {
             Details { label: "More options",
                 Advanced { key: "{port}-{mark}-{address}", settings: settings.clone(), disabled, on_save: move |value| save.call(value) }
             }
+        }
+    }
+}
+
+fn join_fields(view: &BedrockView) -> Element {
+    rsx! {
+        if view.settings.enabled && view.listening {
+            for ip in &view.addresses {
+                CopyField { key: "{ip}", label: "Bedrock address", value: ip.to_string() }
+            }
+            CopyField { label: "Bedrock port", value: view.settings.port.to_string() }
         }
     }
 }
@@ -142,4 +149,27 @@ fn Advanced(settings: BedrockSettings, disabled: bool, on_save: EventHandler<Val
                 on_press: move |_| on_save.call(json!({"enabled":enabled,"port":number,"name_mark":mark(),"public_address":address()})) }
         }
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn studio_only_offers_the_join_address_and_port_while_listening() {
+    let mut view = BedrockView {
+        settings: BedrockSettings {
+            enabled: true,
+            port: 19140,
+            ..Default::default()
+        },
+        listening: true,
+        accounts_checked: Some(false),
+        addresses: vec![std::net::Ipv4Addr::LOCALHOST],
+        status: String::new(),
+        failures: Vec::new(),
+    };
+    let html = dioxus::ssr::render_element(join_fields(&view));
+    assert!(html.contains("Bedrock address") && html.contains("127.0.0.1"));
+    assert!(html.contains("Bedrock port") && html.contains("19140"));
+    view.listening = false;
+    let closed = dioxus::ssr::render_element(join_fields(&view));
+    assert!(!closed.contains("127.0.0.1") && !closed.contains("19140"));
 }

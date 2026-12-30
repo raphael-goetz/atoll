@@ -9,6 +9,8 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
 #[path = "bedrock_chat.rs"]
 mod chat;
+#[path = "bedrock_rollout.rs"]
+mod rollout;
 
 const GET: &str = "network.bedrock.get";
 const SET: &str = "network.bedrock.set";
