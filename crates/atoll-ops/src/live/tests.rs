@@ -56,10 +56,13 @@ impl PartRuntime for Service {
         _: &Context,
         call: PartCall<'_>,
         fact: &FactUse,
-        _: Option<&Value>,
+        input: Option<&Value>,
         _: &WriteTx,
     ) -> Result<bool, ApiError> {
         assert_eq!(call.name, CHANGE);
+        if let Some(input) = input {
+            assert!(input["quest"].is_string());
+        }
         assert_eq!(fact.key["player"], "caller");
         Ok(self.member.load(Ordering::SeqCst))
     }
@@ -259,6 +262,19 @@ async fn part_writes_recheck_facts_grants_confirmation_and_receipts() {
     host.install(&store).await;
     host.service.member.store(true, Ordering::SeqCst);
     assert!(host.visible(CHANGE));
+    let invalid = host
+        .registry
+        .dispatch(
+            &host.ctx.fresh(),
+            CHANGE,
+            Call {
+                input: json!({"quest":42}),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(invalid.code, ErrorCode::InvalidInput);
     let (ctx, call) = host.plan(CHANGE, json!({"quest":"beacon"})).await;
     let apply = || host.registry.dispatch(&ctx, CHANGE, call.clone());
     assert_eq!(

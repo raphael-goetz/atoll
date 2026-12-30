@@ -121,6 +121,10 @@ struct Binding {
     owner: String,
     name: String,
     operation: Operation,
+    // These are immutable for the generation. Compile outside the effect's
+    // transaction, not while another caller is waiting to write.
+    input: jsonschema::Validator,
+    output: jsonschema::Validator,
     runtime: Option<Arc<dyn PartRuntime>>,
 }
 
@@ -199,7 +203,7 @@ impl Binding {
     }
 
     fn output(&self, value: Value) -> Response {
-        if !validator(&self.operation.output)?.is_valid(&value) {
+        if !self.output.is_valid(&value) {
             return Err(ApiError::new(
                 ErrorCode::Internal,
                 "The part returned a result outside its declared schema",
@@ -210,13 +214,15 @@ impl Binding {
 
     fn execute(self: Arc<Self>, ctx: &Context, call: Call) -> HandlerResult {
         let store = &ctx.service::<WriteServices>()?.store;
-        store.write(|tx| Ok(self.check(ctx, Some(&call.input), tx)?))?;
-        if !validator(&self.operation.input)?.is_valid(&call.input) {
+        if !self.input.is_valid(&call.input) {
             return Err(ApiError::new(
                 ErrorCode::InvalidInput,
                 "Check the input against this operation's schema",
             ));
         }
+        // Fact keys may refer to operation fields. Hand the provider only
+        // values that conform to the declared input contract.
+        store.write(|tx| Ok(self.check(ctx, Some(&call.input), tx)?))?;
         ctx.check_deadline()?;
         let input = call.input.clone();
         if self.operation.risk != Risk::Read {
@@ -380,6 +386,8 @@ impl Registry {
                         owner: part.manifest.id.clone(),
                         name: name.clone(),
                         operation: operation.clone(),
+                        input: validator(&operation.input)?,
+                        output: validator(&operation.output)?,
                         runtime: self.part_runtime.clone(),
                     }),
                 );
