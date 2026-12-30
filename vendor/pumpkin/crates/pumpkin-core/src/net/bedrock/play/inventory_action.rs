@@ -535,7 +535,11 @@ impl BedrockClient {
                     if player.has_client_loaded() && !player.living_entity.is_dead_or_dying() {
                         server.plugin_manager.fire_blocking(
                             &server,
-                            PlayerInteractUnknownEntityEvent::new(player, target_runtime_id, action),
+                            PlayerInteractUnknownEntityEvent::new(
+                                player,
+                                target_runtime_id,
+                                action,
+                            ),
                         );
                     }
                     return;
