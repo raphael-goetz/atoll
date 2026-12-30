@@ -45,6 +45,11 @@ They cannot confirm how a device draws a frame or plays audio.
   [`moved_items_keep_their_identity_and_both_clients_use_the_same_item`](../../crates/atoll-testkit/tests/all/proxy/bedrock/resources.rs)
   splits a stack, selects the moved token and checks the same use, interaction
   and hit events for both players. A stale hand cannot trigger a use.
+- **Place and break blocks** —
+  [`turning_and_mining_a_light_changes_one_cell_for_both_players`](../../crates/atoll-testkit/tests/all/proxy/bedrock/resources.rs)
+  places a light in two orientations and mines it each time. Both players
+  see the same cell change and return to air. A late arrival sees the
+  first orientation in the chunk.
 
 ## Connection plan
 
