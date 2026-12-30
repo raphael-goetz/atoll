@@ -38,6 +38,18 @@ pub enum Action {
         /// Name in the game's event list.
         event: String,
     },
+    /// Address an entry of this release with a named player interaction.
+    Interact {
+        /// Definition family of the addressed entry.
+        family: String,
+        /// Permanent entry ID, resolved to a revision at publication.
+        entry: ContentId,
+        /// Local action name delivered to listening recipes.
+        action: String,
+        /// Optional place for a figure. The entry must reference it and
+        /// its map must be the one assigned to the server.
+        place: Option<ContentId>,
+    },
     /// Equip a versioned kit. Its waiting time ends with the server process
     /// and does not follow a player to another server.
     GiveKit {
@@ -113,6 +125,8 @@ pub enum DestinationKind {
     OpenMenu,
     /// A named game event.
     EmitEvent,
+    /// A named interaction on a released definition.
+    Interact,
     /// A kit.
     GiveKit,
     /// A reward.
@@ -160,6 +174,7 @@ impl Default for ActionCatalog {
             destinations: [
                 (OpenMenu, "cms.write"),
                 (EmitEvent, "cms.write"),
+                (Interact, "cms.write"),
                 (GiveKit, "cms.write"),
                 (GiveReward, "rewards.give"),
                 (Transfer, "cms.write"),
@@ -275,6 +290,16 @@ impl ActionCatalog {
         self.restrict(DestinationKind::EmitEvent, game, Some(event), permission)
     }
 
+    /// Restrict interactions to explicitly registered entry and action pairs.
+    pub fn register_interaction(
+        &mut self,
+        entry: ContentId,
+        action: &str,
+        permission: &str,
+    ) -> Result<(), Problem> {
+        self.restrict(DestinationKind::Interact, entry, Some(action), permission)
+    }
+
     /// Expose a trusted operation with its exact capability and an explicit
     /// bounded subset of the input contract approved for player interactions.
     /// From the first registration on, only registered operations can be named.
@@ -341,6 +366,26 @@ impl ActionCatalog {
             ),
             Action::EmitEvent { game, event } => {
                 (EmitEvent, game, GAME, "game", Some(("event", event)))
+            }
+            Action::Interact {
+                family,
+                entry,
+                action,
+                ..
+            } => {
+                if !dotted(family) {
+                    return Err(Problem::new(
+                        format!("{path}/family"),
+                        "name the entry type",
+                    ));
+                }
+                (
+                    Interact,
+                    entry,
+                    family.as_str(),
+                    "entry",
+                    Some(("action", action)),
+                )
             }
             Action::RunOperation {
                 operation,

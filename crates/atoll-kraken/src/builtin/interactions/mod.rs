@@ -341,6 +341,12 @@ impl Menu {
                     path: format!("{path}/item"),
                 });
                 if let Some(action) = &slot.action {
+                    if matches!(action, Action::Interact { place: Some(_), .. }) {
+                        return Err(Problem::new(
+                            format!("{path}/action/place"),
+                            "Only a figure can confirm a place",
+                        ));
+                    }
                     check.action(action, &format!("{path}/action"))?;
                 }
             }
