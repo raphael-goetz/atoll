@@ -236,7 +236,7 @@ impl DraftBatch {
         who: Attribution,
         changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
     ) -> Result<Draft> {
-        self.save_changes(tx, cms, who, changes, false)
+        self.save_changes(tx, cms, who, changes, false, Vec::new())
     }
 
     /// Like [Self::save], but leave the author an editable draft even if
@@ -248,16 +248,17 @@ impl DraftBatch {
         who: Attribution,
         changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
     ) -> Result<Draft> {
-        self.save_changes(tx, cms, who, changes, true)
+        self.save_changes(tx, cms, who, changes, true, Vec::new())
     }
 
-    fn save_changes(
+    pub(crate) fn save_changes(
         self,
         tx: &mut WriteTx,
         cms: &Kraken,
         who: Attribution,
         changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
         open_empty: bool,
+        retire: Vec<RevisionMetadata>,
     ) -> Result<Draft> {
         let Subject::Account(author) = who.actor else {
             return Err(denied());
@@ -275,6 +276,22 @@ impl DraftBatch {
         }
         let n = self.network;
         let mut rows = self.pending.clone();
+        let retiring = !retire.is_empty();
+        for mut row in retire {
+            // A reinstalled part can use the original key again. Historical
+            // releases keep their exact IDs and keys, including after export.
+            row.key = format!(
+                "{}:retired/{}",
+                row.key.namespace(),
+                row.id.to_string().to_ascii_lowercase()
+            )
+            .parse()
+            .map_err(|_| invalid("Invalid retired message key"))?;
+            row.parent = Some(row.revision);
+            row.revision = next_revision(row.revision)?;
+            row.tombstone = true;
+            rows.insert(row.id, row);
+        }
         let mut blobs = Vec::new();
         for (id, (expected, payload)) in changes {
             let schema = self.schema(tx, &expected.schema, expected.schema_version)?;
@@ -290,7 +307,7 @@ impl DraftBatch {
                 rows.insert(id, row);
             }
         }
-        if blobs.is_empty() && (!open_empty || self.draft.is_some()) {
+        if !retiring && blobs.is_empty() && (!open_empty || self.draft.is_some()) {
             return self
                 .draft
                 .ok_or_else(|| invalid("provide at least one proposal"));

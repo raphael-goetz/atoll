@@ -4,17 +4,51 @@
 use std::collections::BTreeMap;
 
 use atoll_content::rich_text::{Template, normalize_locale};
-use atoll_store::{BlobId, WriteTx};
+use atoll_store::{BlobId, ReadTransaction, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ContentId, ErrorCode, NetworkId};
 use serde_json::Value;
 
 use crate::{
-    ContentKey, Draft, Kraken, Result,
-    builtin::{LocalePolicy, Localized, MESSAGE, Message, VERSION},
-    canonical_json,
+    ContentKey, Draft, DraftId, DraftStatus, Kraken, Result, RevisionMetadata, RevisionRef,
+    builtin::{BindingCatalog, LocalePolicy, Localized, MESSAGE, Message, VERSION},
+    canonical_json, draft, history,
     history::Attribution,
     operations::DraftBatch,
 };
+
+// Only a published, unedited import is owned by a part. Keys alone and
+// matching payloads are insufficient evidence of ownership.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Imports {
+    requested: BTreeMap<ContentKey, BlobId>,
+    owned: BTreeMap<ContentKey, RevisionRef>,
+    draft: Option<(DraftId, u64)>,
+}
+
+const IMPORTS: Table<NetworkId, Imports> = Table::new("kraken.part_texts", 1);
+
+pub(crate) fn published(
+    tx: &mut impl WriteTransaction,
+    network: NetworkId,
+    item: &Draft,
+    rows: &BTreeMap<ContentId, RevisionMetadata>,
+) -> Result<()> {
+    let Some(mut imports) = tx.get(IMPORTS, &network)?.map(|row| row.value) else {
+        return Ok(());
+    };
+    if imports.draft != Some((item.id, item.edit_version)) {
+        return Ok(());
+    }
+    imports.owned.retain(|_, pin| !rows.contains_key(&pin.id));
+    for row in rows.values() {
+        if !row.tombstone && imports.requested.get(&row.key) == Some(&row.digest) {
+            imports.owned.insert(row.key.clone(), row.reference());
+        }
+    }
+    imports.draft = None;
+    tx.put(IMPORTS, &network, &imports, None)?;
+    Ok(())
+}
 
 // Bound the provisional revision table and the translations the installer
 // holds at once. Large installations can stage independent parts separately.
@@ -128,61 +162,120 @@ impl PartTexts {
         Ok(Self { network, messages })
     }
 
-    /// Save a single audited development draft in the installer's transaction.
-    /// The caller checks the right to author content and supplies authenticated
-    /// attribution. A matching existing message needs no new revision. For
-    /// upgrades, supply the preceding checked texts so an edited translation
-    /// or a key already in use is never overwritten without review.
-    pub fn stage(
-        &self,
-        tx: &mut WriteTx,
-        cms: &Kraken,
-        who: Attribution,
-        previous: Option<&Self>,
-    ) -> Result<Option<Draft>> {
-        if cms.network != self.network || previous.is_some_and(|p| p.network != self.network) {
+    /// Replace the previous automatic import in the installer's transaction.
+    /// A person must still review and publish the resulting development draft.
+    /// Never discard an edited draft or retire an entry edited by the network.
+    pub fn stage(&self, tx: &mut WriteTx, cms: &Kraken, who: Attribution) -> Result<Option<Draft>> {
+        let n = self.network;
+        if cms.network != n {
             return Err(ApiError::new(
                 ErrorCode::Forbidden,
                 "Part texts belong to another network",
             ));
         }
-        if self.messages.is_empty() {
+        let mut imports = tx
+            .get(IMPORTS, &n)?
+            .map(|row| row.value)
+            .unwrap_or_default();
+        let wanted: BTreeMap<_, _> = self
+            .messages
+            .iter()
+            .map(|(key, (digest, _))| (key.clone(), *digest))
+            .collect();
+        if imports.requested == wanted {
             return Ok(None);
+        }
+
+        // A superseded proposal must not publish after disable or update.
+        // Leave any edits made by the network in the author's own draft.
+        if let Some((id, edit)) = imports.draft.take()
+            && let Some(item) = tx.get(draft::DRAFTS, &(n, id))?.map(|row| row.value)
+            && item.edit_version == edit
+            && !matches!(
+                item.status,
+                DraftStatus::Published(_) | DraftStatus::Discarded
+            )
+        {
+            let closed = draft::discard(&item, edit)?;
+            tx.put(draft::DRAFTS, &(n, id), &closed, None)?;
+            crate::distribution::rollout::forget(tx, n, &closed)?;
+            history::record(
+                tx,
+                n,
+                who.clone(),
+                "kraken.draft.discard",
+                &id,
+                &item,
+                &closed,
+            )?;
         }
         let batch = DraftBatch::load(tx, cms, None)?;
-        let schema = batch.schema(tx, MESSAGE, VERSION)?;
         let mut changes = BTreeMap::new();
-        for (key, (digest, payload)) in &self.messages {
-            let id = match batch.lookup(tx, key)? {
-                None => ContentId::generate(),
-                Some(row) => {
-                    let current =
-                        row.schema == MESSAGE && row.schema_version == VERSION && !row.tombstone;
-                    if current && row.digest == *digest {
-                        continue;
-                    }
-                    if !current
-                        || previous
-                            .and_then(|p| p.messages.get(key))
-                            .is_none_or(|(old, _)| *old != row.digest)
+        let mut retire = Vec::new();
+        for (key, pin) in &imports.owned {
+            if !self.messages.contains_key(key)
+                && let Some(row) = batch.lookup(tx, key)?
+                && row.reference() == *pin
+                && !row.tombstone
+            {
+                retire.push(row);
+            }
+        }
+        if !self.messages.is_empty() {
+            if tx
+                .get(crate::storage::SCHEMAS, &(n, MESSAGE.to_owned(), VERSION))?
+                .is_none()
+            {
+                let schema = BindingCatalog::default()
+                    .schemas()
+                    .into_iter()
+                    .find(|s| s.id == MESSAGE)
+                    .ok_or_else(|| invalid("Missing message schema"))?;
+                crate::install(tx, n, &[schema], true)?;
+            }
+            let schema = batch.schema(tx, MESSAGE, VERSION)?;
+            for (key, (digest, payload)) in &self.messages {
+                let id = match batch.lookup(tx, key)? {
+                    None => ContentId::generate(),
+                    Some(row)
+                        if row.schema == MESSAGE
+                            && !row.tombstone
+                            && row.schema_version == VERSION =>
                     {
+                        if row.digest == *digest {
+                            continue;
+                        }
+                        if imports.owned.get(key) != Some(&row.reference()) {
+                            if imports.requested.get(key) == Some(digest) {
+                                continue;
+                            }
+                            return Err(ApiError::new(
+                                ErrorCode::Conflict,
+                                format!("{key} has been edited. Review the network text first"),
+                            ));
+                        }
+                        row.id
+                    }
+                    Some(_) => {
                         return Err(ApiError::new(
                             ErrorCode::Conflict,
-                            format!(
-                                "{key} is already in use or has been edited. Review the network text first"
-                            ),
+                            format!("{key} is already in use"),
                         ));
                     }
-                    row.id
-                }
-            };
-            let row = batch.propose(tx, id, key.clone(), &schema, payload)?;
-            changes.insert(id, (row, payload.clone()));
+                };
+                let row = batch.propose(tx, id, key.clone(), &schema, payload)?;
+                changes.insert(id, (row, payload.clone()));
+            }
         }
-        if changes.is_empty() {
-            return Ok(None);
-        }
-        batch.save(tx, cms, who, changes).map(Some)
+        let draft = if changes.is_empty() && retire.is_empty() {
+            None
+        } else {
+            Some(batch.save_changes(tx, cms, who, changes, false, retire)?)
+        };
+        imports.requested = wanted;
+        imports.draft = draft.as_ref().map(|d| (d.id, d.edit_version));
+        tx.put(IMPORTS, &n, &imports, None)?;
+        Ok(draft)
     }
 }
 
@@ -190,7 +283,6 @@ impl PartTexts {
 mod tests {
     use std::{fs, path::Path};
 
-    use crate::builtin::BindingCatalog;
     use atoll_store::{Storage, Store};
     use atoll_types::AccountId;
 
@@ -214,7 +306,7 @@ mod tests {
             })?;
         let author = AccountId::generate();
         let stage = |cms: &Kraken| {
-            store.write(|tx| Ok(messages.stage(tx, cms, Attribution::account(author), None)?))
+            store.write(|tx| Ok(messages.stage(tx, cms, Attribution::account(author))?))
         };
         assert!(stage(&Kraken::new(store.clone(), NetworkId::generate())).is_err());
         let draft = stage(&cms)?.unwrap();
@@ -277,26 +369,27 @@ provide = [
         let cms = Kraken::new(store.clone(), network);
         cms.register_builtins(&BindingCatalog::default())?;
         let author = AccountId::generate();
-        let stage = |texts: &PartTexts, old: Option<&PartTexts>| {
-            store.write(|tx| Ok(texts.stage(tx, &cms, Attribution::account(author), old)?))
+        let stage = |texts: &PartTexts| {
+            store.write(|tx| Ok(texts.stage(tx, &cms, Attribution::account(author))?))
         };
-        let draft = stage(&first, None)?.unwrap();
+        let draft = stage(&first)?.unwrap();
         let proposal = cms.submit_draft(draft.id, draft.edit_version)?;
         cms.publish(draft.id, proposal.digest, author)?;
         let key = "test.greetings:hello".parse()?;
         let row = cms.get_by_key(&key, None)?.unwrap();
         assert_eq!(row.payload["text"]["translations"]["de-AT"], "Hallo <name>");
-        assert!(stage(&next, None).is_err());
-        assert!(
-            stage(&next, Some(&first))?
-                .unwrap()
-                .changes
-                .contains_key(&row.id)
-        );
+        assert!(stage(&next)?.unwrap().changes.contains_key(&row.id));
         let mut local = row.payload;
         local["text"]["translations"]["de-AT"] = "Willkommen <name>".into();
         cms.update(row.id, row.revision, VERSION, local)?;
-        assert!(stage(&next, Some(&first)).is_err());
+        let newest = prepare(r#"{"hello":"Guten Tag <name>"}"#)?;
+        assert!(stage(&newest).is_err());
+        let empty = PartTexts::prepare(network, [], |_, _| unreachable!())?;
+        assert!(stage(&empty)?.is_none());
+        assert_eq!(
+            cms.get_by_key(&key, None)?.unwrap().payload["text"]["translations"]["de-AT"],
+            "Willkommen <name>"
+        );
         Ok(())
     }
 }

@@ -26,6 +26,9 @@ use crate::{
     repository::Snapshot,
 };
 
+mod requests;
+pub use requests::ContentRequests;
+
 /// Follow the current release of one Kraken environment.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

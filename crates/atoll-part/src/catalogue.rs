@@ -30,25 +30,47 @@ pub enum HostKind {
     Capability,
 }
 
-/// Public contract of one name. A false schema means no such input or output.
+fn operation() -> HostKind {
+    HostKind::Operation
+}
+
+fn is_operation(kind: &HostKind) -> bool {
+    *kind == HostKind::Operation
+}
+
+fn initial_version() -> u32 {
+    1
+}
+
+fn is_initial(version: &u32) -> bool {
+    *version == initial_version()
+}
+
+/// Offline checking contract of one name. A false schema means no such input
+/// or output. Operation result schemas live in the registry and are omitted.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostItem {
     /// Place in the contract.
+    #[serde(default = "operation", skip_serializing_if = "is_operation")]
     pub kind: HostKind,
     /// Exact data or interface version.
+    #[serde(default = "initial_version", skip_serializing_if = "is_initial")]
     pub version: u32,
     /// Right the caller and part both need, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub right: Option<String>,
     /// Maximum effects for a callable operation.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub risk: Option<Risk>,
-    /// JSON Schema for input or a reference to a WIT interface.
+    /// Fields checked on calls and forms, or a reference to a WIT interface.
     pub input: Value,
-    /// JSON Schema for output, including event bodies and type values.
+    /// Event or action schema, content form fields, or null for operations.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
     pub output: Value,
 }
 
-/// The exact public catalogue distributed with this build, available offline.
+/// The public checking catalogue distributed with this build, available offline.
 /// The CLI generates it from the registry, built-in types and SDK contracts.
 pub fn catalogue() -> Result<&'static Catalogue, &'static str> {
     static DATA: OnceLock<Result<Catalogue, &'static str>> = OnceLock::new();

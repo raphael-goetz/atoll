@@ -364,6 +364,12 @@ pub(crate) fn append_proposed(
             "kraken.content.renamed"
         }
         Change::Deleted => {
+            if let Some(old) = &previous
+                && old.key != entry.key
+            {
+                tx.put(KEYS, &(network, entry.key.clone()), &id, Some(0))?;
+                tx.delete(KEYS, &(network, old.key.clone()), None)?;
+            }
             index::remove(tx, network, &schema, id)?;
             index::remove(tx, network, &namespace, id)?;
             "kraken.content.deleted"

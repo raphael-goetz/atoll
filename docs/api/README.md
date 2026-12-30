@@ -358,9 +358,18 @@ changes, removals and affected entries. Resolve any issues in `blocked`
 and plan again. The host checks the upload and active generation again on
 apply. It keeps earlier releases for readers that still use them.
 
+The switch installs the enabled parts' type versions and pack files in
+the same transaction. Review the **Content import** draft in development
+to publish new or updated translations. Switching off a part hides its
+types from new forms and removes its files from future pack builds.
+Unchanged imported translations are proposed for retirement. A translation
+edited by the network stays with the network.
+
 Use `part.disable` or `part.enable` with `id`. Removal requires
 `part.remove` with `id` and `data: "keep"` and a reviewer with
-`ops.production`. Removal never erases progress. To set a local recipe
+`ops.production`. Removal never erases progress. Before removing a type,
+retire its authored entries and publish releases without those entries
+in every environment that uses them. To set a local recipe
 choice, call `part.replace` with `id`, `recipe`, `step` and `with` (the
 inner recipe ID). Omit `with` to restore the folder's choice.
 

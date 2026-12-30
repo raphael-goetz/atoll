@@ -34,7 +34,7 @@ pub(super) fn changed() -> ApiError {
     )
 }
 
-pub(super) fn damaged() -> ApiError {
+pub(crate) fn damaged() -> ApiError {
     ApiError::new(
         ErrorCode::Unavailable,
         "A checked part file is missing or damaged. Restore it from a backup",
@@ -169,10 +169,23 @@ pub fn active(store: &Store, network: NetworkId) -> Result<ActiveSet, ApiError> 
         let checked = check(store, tx, network, &set, None, None)?;
         Ok((set, checked))
     })?;
+    assemble(store, &set, checked)
+}
+
+pub(super) fn assemble(
+    store: &Store,
+    set: &InstalledSet,
+    checked: Vec<Checked>,
+) -> Result<ActiveSet, ApiError> {
     let grants = set
         .parts
+        .iter()
+        .map(|(id, p)| (id.clone(), p.grants.clone()))
+        .collect();
+    // Updates check disabled folders too, but their exports stay inactive.
+    let checked = checked
         .into_iter()
-        .map(|(id, p)| (id, p.grants))
+        .filter(|p| set.parts.get(&p.lock.id).is_some_and(|part| part.enabled))
         .collect();
     let blobs = store
         .blobs()

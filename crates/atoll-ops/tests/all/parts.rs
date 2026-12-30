@@ -108,13 +108,13 @@ format = 1
 id = "test.{id}"
 version = "1.0.0"
 host = "^1"
-provide = [{{id="test.{id}_text",kind="texts",file="words.json"}}]
+provide = [{{id="test.{id}_text",kind="texts",file="en.json"}}]
 {extra}
 "#
     );
     BTreeMap::from([
         ("part.toml".into(), header.into_bytes()),
-        ("words.json".into(), br#"{"hello":"Hello"}"#.to_vec()),
+        ("en.json".into(), br#"{"hello":"Hello"}"#.to_vec()),
     ])
 }
 
@@ -163,6 +163,12 @@ async fn competing_plans_and_a_failed_audit_publish_only_one_whole_generation() 
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Unavailable);
     assert_eq!(n.generation(), 0);
+    assert!(
+        atoll_kraken::Kraken::new(n.store.clone(), n.network)
+            .schema(atoll_kraken::builtin::MESSAGE, 1)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(n.store.read(|tx| tx.outbox_tail()).unwrap(), before);
     assert!(n.store.read(|tx| tx.scan(parts::FILES)).unwrap().is_empty());
     let ((a, x), (b, y)) = (calls.remove(0), calls.remove(0));
@@ -181,7 +187,7 @@ async fn competing_plans_and_a_failed_audit_publish_only_one_whole_generation() 
     assert_eq!(set.generation(), 1);
     assert_eq!(set.parts().count(), 1);
     let part = set.part(winner["id"].as_str().unwrap()).unwrap();
-    assert_eq!(part.file("words.json").unwrap(), br#"{"hello":"Hello"}"#);
+    assert_eq!(part.file("en.json").unwrap(), br#"{"hello":"Hello"}"#);
     assert_eq!(n.store.read(|tx| tx.scan(parts::FILES)).unwrap().len(), 1);
 }
 
@@ -314,7 +320,7 @@ async fn beacon_quests_rebases_local_choices_by_id_and_refuses_a_lost_step() {
 
 #[tokio::test]
 async fn removal_checks_authored_heads_and_published_pins_after_retirement() {
-    use atoll_kraken::{DraftEdit, Kraken, Schema};
+    use atoll_kraken::{DraftEdit, Kraken};
     use atoll_types::AccountId;
     let n = Network::new();
     let folder = BTreeMap::from([
@@ -339,10 +345,8 @@ async fn removal_checks_authored_heads_and_published_pins_after_retirement() {
     let remove = "part.remove";
     let stale = n.plan(remove, &input).await;
 
-    // Model the content owner's installed family through Kraken's public API.
     let cms = Kraken::new(n.store.clone(), n.network);
-    cms.register_schema(Schema::new("demo.rule", 1, json!({"type":"object"})))
-        .unwrap();
+    assert!(cms.schema("demo.rule", 1).unwrap().is_some());
     let row = cms
         .create("hub:entry".parse().unwrap(), "demo.rule", 1, json!({}))
         .unwrap();
@@ -407,7 +411,7 @@ async fn abrupt_exit_during_an_update_recovers_the_last_committed_files() {
         let mut files = words("book", "");
         n.change("part.install", n.upload(&files)).await.unwrap();
         version(&mut files, "1.1.0");
-        files.insert("words.json".into(), br#"{"hello":"Welcome"}"#.to_vec());
+        files.insert("en.json".into(), br#"{"hello":"Welcome"}"#.to_vec());
         let input = json!({"id":"test.book","upload":n.upload(&files)["upload"]});
         let plan = n.plan("part.update", &input).await;
         let (mut ctx, call) = n.approve(&plan, input);
@@ -450,7 +454,7 @@ async fn abrupt_exit_during_an_update_recovers_the_last_committed_files() {
         assert_eq!(set.generation(), generation);
         let part = set.part("test.book").unwrap();
         assert_eq!(part.lock.version.to_string(), version);
-        let text: Value = serde_json::from_slice(&part.file("words.json").unwrap()).unwrap();
+        let text: Value = serde_json::from_slice(&part.file("en.json").unwrap()).unwrap();
         assert_eq!(text["hello"], greeting);
         assert_eq!(
             store.read(|tx| tx.scan(parts::FILES)).unwrap().len() as u64,
@@ -475,7 +479,7 @@ async fn backup_reopens_offline_and_refuses_a_missing_part_file() {
         created_at: Some(1_000),
     };
     let backup = n.store.backup(&repo, &options).unwrap();
-    let hash = BlobId::digest(&files["words.json"]).to_string();
+    let hash = BlobId::digest(&files["en.json"]).to_string();
     std::fs::remove_file(n.dir.path().join("blobs").join(&hash[..2]).join(&hash[2..])).unwrap();
     assert!(matches!(
         n.store.backup(&repo, &options),
@@ -489,7 +493,152 @@ async fn backup_reopens_offline_and_refuses_a_missing_part_file() {
     let set = active(&restored, n.network).unwrap();
     assert_eq!(set.generation(), 1);
     assert_eq!(
-        set.part("test.book").unwrap().file("words.json").unwrap(),
-        files["words.json"]
+        set.part("test.book").unwrap().file("en.json").unwrap(),
+        files["en.json"]
     );
+}
+
+include!("../support/reviewed_world.rs");
+
+#[tokio::test]
+async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{
+        DraftEdit, Kraken,
+        builtin::{BindingCatalog, MapImport, REWARD},
+        client::{Boundary, Cache, Client},
+        distribution::ServerMessage,
+        operations::{ListDrafts, Query},
+    };
+    use atoll_pack::parts::PartAssets;
+    use atoll_types::AccountId;
+    use std::sync::Arc;
+
+    let n = Network::new();
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
+    let mut files = atoll_part::read_folder(&folder).unwrap();
+    let id = "trail.beacon_quests";
+    let cms = Kraken::new(n.store.clone(), n.network).with_binding_permissions(["cms.write"]);
+    let assets = || n.store.read(|tx| PartAssets::active(tx, n.network));
+    assert!(cms.schema("trail.quest", 1)?.is_none());
+    n.change("part.install", n.upload(&files)).await?;
+    assert!(cms.schema("trail.quest", 1)?.is_some());
+    assert_eq!(assets()?.len(), 1);
+    let list: ListDrafts = serde_json::from_value(json!({"environment":"dev"}))?;
+    let import = || -> Result<_, Box<dyn std::error::Error>> {
+        let drafts = n.store.read(|tx| Ok(list.query(tx, &cms, None)?))?;
+        let drafts = serde_json::to_value(drafts.items)?;
+        let draft = drafts
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "Content import" && row["status"] == "editing")
+            .unwrap();
+        Ok(cms.draft(serde_json::from_value(draft["draft_id"].clone())?)?)
+    };
+    let imported = import()?;
+    assert_eq!(imported.changes.len(), 4);
+    let reviewer = AccountId::generate();
+    let candidate = cms.submit_draft(imported.id, imported.edit_version)?;
+    cms.publish(imported.id, candidate.digest, reviewer)?;
+    let key = "trail.beacon_quests:trail.accepted".parse()?;
+    assert!(cms.get_by_key(&key, None)?.is_some());
+
+    let catalog = BindingCatalog::default();
+    cms.register_builtins(&catalog)?;
+    let world = reviewed_world(&n.store, n.network);
+    let map = cms.import_map(
+        "reviewer",
+        world.candidate.map,
+        world.id,
+        MapImport::New("test:island".parse()?),
+    )?;
+    let fixture: Value = serde_json::from_slice(&files["tests/lighthouse.json"])?;
+    let reward = cms.create("test:reward".parse()?, REWARD, 1, fixture["reward"].clone())?;
+    let place = cms.create(
+        "test:place".parse()?,
+        "trail.place",
+        1,
+        json!({"map":map.id,"marker":"beacon"}),
+    )?;
+    let mut payload = fixture["quest"].clone();
+    payload["reward"] = json!(reward.id);
+    payload["steps"][0]["map"] = json!(map.id);
+    payload["steps"][1]["map"] = json!(map.id);
+    payload["steps"][1]["place"] = json!(place.id);
+    payload["steps"].as_array_mut().unwrap().reverse();
+    let quest = cms.create("test:trip".parse()?, "trail.quest", 1, payload)?;
+    let publish = |edits: &[DraftEdit]| {
+        let draft = cms.create_draft("dev", "Beacon", reviewer)?;
+        let draft = cms.save_draft(draft.id, draft.edit_version, edits)?;
+        let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+        cms.publish(draft.id, candidate.digest, reviewer)
+    };
+    let live = publish(&[DraftEdit::Pin(quest.reference())])?;
+    let config = n
+        .store
+        .blobs()
+        .put(b"[server]\n[content]\ntypes = ['trail.quest']")?;
+    let requests = atoll_control::ContentRequests::load(&n.store, config)?;
+    let compiler = requests.compiler()?;
+    let grant = requests.grant(&compiler, "one", &live);
+    let hello = grant.hello();
+    let snapshot = grant.pinned(&cms, &hello, live.release)?;
+    let mut server = Client::open(
+        Cache::open(n.dir.path().join("server"))?,
+        hello,
+        snapshot.cursor.projection,
+        Arc::new(compiler),
+    )
+    .await?;
+    server.receive(ServerMessage::Snapshot(snapshot)).await?;
+    server.activate(live.generation, 1, Boundary::NextMatch, &Default::default())?;
+    let view = server.view().unwrap();
+    let pins = view.pin(quest.reference(), "trail.quest")?;
+    assert_eq!(pins.target(quest.id, "/steps/0/place"), Some(&place));
+    assert_eq!(pins.target(place.id, "/map"), Some(&map));
+
+    version(&mut files, "1.1.0");
+    let mut definition: Value = serde_json::from_slice(&files["types/quest.json"])?;
+    definition["version"] = json!(2);
+    definition["migrations"] = json!({"1":"trail.add_region"});
+    definition["json_schema"]["properties"]["region"] = json!({"type":"string"});
+    definition["json_schema"]["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("region"));
+    files.insert("types/quest.json".into(), serde_json::to_vec(&definition)?);
+    let update = json!({"id":id,"upload":n.upload(&files)["upload"]});
+    n.change("part.update", update).await?;
+    assert!(cms.schema("trail.quest", 2)?.is_some());
+    let error = publish(&[DraftEdit::Pin(quest.reference())]).unwrap_err();
+    assert_eq!(error.details["migration"], "trail.add_region");
+    assert_eq!(cms.active_release("dev")?, Some(live));
+    let target = json!({"id":id});
+    n.change("part.disable", target.clone()).await?;
+    let retirement = import()?;
+    assert!(assets()?.is_empty());
+    assert_eq!(cms.get(quest.id, None)?.as_ref(), Some(&quest));
+    let remove = json!({"id":id,"data":"keep"});
+    assert!(n.change("part.remove", remove.clone()).await.is_err());
+    n.change("part.enable", target).await?;
+    assert_eq!(assets()?.len(), 1);
+    assert_eq!(
+        cms.draft(retirement.id)?.status,
+        atoll_kraken::DraftStatus::Discarded
+    );
+    // Only an explicit editorial decision can retire the author's work.
+    publish(&[DraftEdit::Remove(quest.id), DraftEdit::Remove(place.id)])?;
+    cms.delete(quest.id, quest.revision)?;
+    cms.delete(place.id, place.revision)?;
+    n.change("part.remove", remove).await?;
+    assert!(active(&n.store, n.network)?.part(id).is_none());
+    assert!(assets()?.is_empty());
+    let retirement = import()?;
+    let proposal = cms.submit_draft(retirement.id, retirement.edit_version)?;
+    cms.publish(retirement.id, proposal.digest, reviewer)?;
+    assert!(cms.get_by_key(&key, None)?.is_none());
+    assert_eq!(cms.get(quest.id, Some(quest.revision))?, Some(quest));
+    assert_eq!(cms.get(reward.id, None)?, Some(reward));
+    Ok(())
 }

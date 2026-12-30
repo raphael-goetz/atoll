@@ -14,10 +14,12 @@ lines. To check a part with dependencies, run
 `atoll part check wardrobe --with quests --with rewards`. Supply every
 dependency folder, in any order. Nothing is fetched.
 
-The [catalogue](catalogue.json) lists host names, kinds, versions, rights,
-risks and schemas. The command generates it from the operation registry,
-built-in content types and the public guest contracts. Review and save the
-new output when one of these changes. The checker uses the installed copy.
+The [catalogue](catalogue.json) has one line per public name, sorted by
+name. An omitted `kind` means `operation` and an omitted `version` means 1.
+It includes rights, risks, the fields checked for calls and forms, and
+the public guest contracts. For full validation rules and operation result
+schemas, use the operation registry. The offline checker uses the installed
+copy. Review changes and refresh it with `atoll part catalogue > crates/atoll-part/catalogue.json`.
 
 ## Author a folder
 
@@ -43,7 +45,7 @@ at the top level. Dependencies supply no authority.
 | `operation` | JSON with `version`, `summary`, the function it `uses`, `right`, `risk`, optional caller fact in `requires` and self-contained `input` and `output` schemas. |
 | `page` | [Page JSON Schema](schema/page.json). Bind named reads and actions to controls. Content and the standard loading, empty, stale and error messages are defaults. |
 | `recipe` | [Recipe JSON Schema](schema/recipe.json). Connect named ports of the same type. A recipe with `on` subscribes to an event. Omit it on an inner recipe. |
-| `texts` | JSON map of message IDs to text for one locale. |
+| `texts` | JSON map of message IDs to text for one locale. Name the file after the locale, such as `texts/en.json`. |
 | `pack` | An asset with a namespaced `target` relative to the pack's assets directory. |
 
 Keep examples and Rust tests beside the descriptions. They are locked like

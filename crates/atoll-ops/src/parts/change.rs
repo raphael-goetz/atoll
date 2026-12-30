@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_kraken::{
     Kraken,
+    history::{Attribution, Reason},
     operations::{Query, Search},
 };
 use atoll_store::{
@@ -21,8 +22,8 @@ use super::{
     view::{self, Target, missing},
 };
 use crate::{
-    Context, Impact, Mutation, Operation, Preview, RegistrationError, Registry, ReviewRules, Risk,
-    WriteServices,
+    Context, Impact, Mutation, Operation, PartContent, Preview, RegistrationError, Registry,
+    ReviewRules, Risk, WriteServices,
     mutation::VerifiedReview,
     uploads::{self, FileUploadId},
 };
@@ -219,6 +220,7 @@ struct Proposal {
     upload: Option<(FileUploadId, u64)>,
     pins: BTreeMap<String, BlobId>,
     _hold: Option<BlobHold>,
+    content: Option<PartContent>,
     changes: Changes,
     grant: bool,
     removed_types: Vec<String>,
@@ -358,6 +360,7 @@ impl Proposal {
             .ok_or(atoll_store::Error::Exhausted)?;
 
         let mut hold = None;
+        let mut providers = None;
         let files = incoming.map(|(_, files)| files);
         let stage = publish.then(|| files.clone()).flatten();
         if !grant || matches!(action, Action::Update(_)) {
@@ -410,6 +413,7 @@ impl Proposal {
                                 .push("Give the changed folder a new version".into());
                         }
                     }
+                    providers = Some(checked);
                 }
                 Err(error) if error.code == ErrorCode::InvalidInput => {
                     changes.blocked.push(error.message)
@@ -464,6 +468,12 @@ impl Proposal {
                 }
             }
         }
+        let content = if publish && changes.blocked.is_empty() {
+            let active = active::assemble(store, &next, providers.ok_or_else(damaged)?)?;
+            Some(PartContent::prepare(network, store.blobs(), &active)?)
+        } else {
+            None
+        };
         Ok(Self {
             network,
             expected,
@@ -473,6 +483,7 @@ impl Proposal {
             upload,
             pins,
             _hold: hold,
+            content,
             changes,
             grant,
             removed_types,
@@ -568,6 +579,20 @@ impl Proposal {
             }
             uploads::consume(tx, &ctx.principal, upload)?;
         }
+        let reviewer = ctx
+            .service::<VerifiedReview>()?
+            .reviewer
+            .parse()
+            .map_err(|_| changed())?;
+        let mut who = Attribution::account(reviewer);
+        who.correlation = Some(ctx.request_id);
+        who.reason = Reason::Plan(ctx.committing.as_ref().ok_or_else(changed)?.0);
+        who.approvals.insert(reviewer);
+        let cms = Kraken::new(ctx.service::<WriteServices>()?.store.clone(), self.network);
+        self.content
+            .as_ref()
+            .ok_or_else(changed)?
+            .install(tx, &cms, who)?;
         parts::save(tx, self.network, &next, self.expected)?;
         Ok(Switched {
             id: self.id.clone(),
@@ -595,7 +620,9 @@ impl Changes {
                 } else if current.is_some_and(|(_, new)| new != pin) {
                     self.changed.push(format!("{kind} {id}"));
                 }
-                if kind == "type" && (lost || current.is_some_and(|(_, new)| new != pin)) {
+                // A version upgrade keeps the family. Kraken checks every
+                // inherited pin against its migration before publication.
+                if kind == "type" && lost {
                     removed_types.push(id.clone());
                 }
                 if kind == "game" && lost {
