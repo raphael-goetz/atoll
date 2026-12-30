@@ -109,7 +109,7 @@ steps in Studio.
 | Send a player to another group with a click | Works with `atoll up`, including groups with a waiting room. |
 | Run an Atoll operation with a click | Works after an operator approved the operation, see [Operations](#operations). |
 | Give a kit with a click | Works. The kit's items are in the same release. A waiting time starts again with the server and does not follow the player to another server. |
-| Give a reward with a click | Refused until a stored grant exists that can be written only once, see [Not done yet](#not-done-yet). |
+| Give a reward with a click | Currency only, once per player and reward ID in the network. |
 | Show a menu to a player who declined the resource pack | Works. Icons show as the plain item with their name. |
 | Use a menu from a published release on a managed server | Works. The lobby follows the `dev` environment and loads each release published there, [live when it can](content-delivery.md#which-changes-are-live). Other groups follow an environment once an operator sets it. |
 
@@ -184,7 +184,8 @@ actions log at most one line per player in 10 seconds, with the number left out.
 | `transfer` | Moves the player to the group that the route names in the release's network settings |
 | `run_operation` | Runs an operation that an operator approved, see [Operations](#operations) |
 | `give_kit` | Puts all stacks of the kit into the inventory, or none |
-| `give_reward` | Refused with a log line that names the action |
+| `give_reward` | Credits a reviewed currency reward once in the network ledger |
+| `interact` | Delivers the selected entry and action to subscribed network recipes |
 
 A game event needs a running match with the viewer in it. That match must run
 the exact component of the release's game entry, and the entry must declare the
@@ -200,27 +201,27 @@ all of its actions.
 | Node | Covers |
 | --- | --- |
 | `atoll:menu.open` | Opening a menu with an item or the `open_menu` action. `menu.open` from an operator is not affected. |
-| `atoll:menu.emit` | The `emit_event` action |
+| `atoll:menu.emit` | The `emit_event` and `interact` actions |
 | `atoll:menu.transfer` | The `transfer` action |
 | `atoll:menu.operation` | The `run_operation` action |
-| `atoll:menu.kit` | The `give_kit` action |
+| `atoll:menu.kit` | The `give_kit` and `give_reward` actions |
 
 Writing a menu with any action except `give_reward` needs only `cms.write`,
-which the built-in developer and admin roles have. `give_reward` needs a grant
-no built-in role has, so a fresh installation refuses it when the menu is
-saved.
+which the built-in developer and admin roles have. `give_reward` also needs
+`rewards.settle`. At claim time the publisher must still have both
+`content.publish` and `rewards.settle`.
 
 A kit entry goes to the slot the kit names, or to the first free slot if that
 one is taken. Equipment is worn if the place is empty. With `cooldown_seconds`
 the same player waits that long before the next one. The server keeps the
 waiting time in memory, so it starts again after a restart and is separate on
 each server. It is one hour at most and only a brake against repeated clicks.
-`give_reward` is the planned way to give something once.
+The ledger keeps its record of a currency claim across server restarts.
 
 ### Clicks for the control plane
 
-A server has no connection to the control plane. For `transfer` and
-`run_operation` it writes one small file that names the player, their visit,
+A server has no connection to the control plane. For `transfer`,
+`run_operation`, `interact` and `give_reward` it writes one small file that names the player, their visit,
 the menu, the page and the slot. The node that runs the server hands it over with
 `node.live` (`crates/atoll-node/src/live.rs`) and deletes it after the answer.
 The control plane does not take the action from the server: it reads it from
@@ -237,9 +238,9 @@ the immutable release that the server's assignment names
   both when the node delivers the click and when work starts. A missing or
   older epoch expires the click, even after a return to the same process.
   A changed release or a control plane restart also expires it.
-- Clicks and their results are in memory only, for one minute after their end.
-  A control plane that restarts loses them. A click that was being carried out
-  is not repeated, and the player reads that it did not work.
+- The click queue keeps results in memory for one minute after completion.
+  A restart expires the visit. Committed part and reward receipts survive,
+  even if the player never received the reply.
 - If the control plane did not answer in the last 15 seconds, the server
   refuses the click at once.
 
@@ -519,9 +520,7 @@ because a release that is brought back must keep every entry's schema version:
 ### Not done yet
 
 - Player ranks. The `rank` binding has no source.
-- The `give_reward` action. Atoll stores match results and statistics per
-  player, but no reward that a player owns. What is missing is a stored grant
-  per player and claim that can be written only once, and its delivery.
+- Item, permission and cosmetic rewards. A mixed reward pays nothing.
 - Transfers from a menu on a standalone proxy without a control plane.
 - Custom items a player already holds keep their model without the pack. Only
   menus fall back to the plain material. Items are not handed out without the

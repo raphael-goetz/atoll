@@ -37,8 +37,8 @@ pub struct Kit {
     /// Shortest time in seconds before a menu gives the same player this kit
     /// again, up to one hour. Absent means no waiting time. This is a brake
     /// against repeated clicks only: it starts again with the server process
-    /// and does not follow the player to another server. To give something
-    /// once, wait for the `give_reward` action.
+    /// and does not follow the player to another server. Use `give_reward`
+    /// for a one-time currency claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 3600))]
     pub cooldown_seconds: Option<u32>,
@@ -189,7 +189,7 @@ impl Kit {
 }
 
 /// A reviewed description of rewards. The host checks eligibility, authority
-/// and idempotence separately when settling a match.
+/// and idempotence when settling a network delivery.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Reward {
@@ -212,7 +212,7 @@ pub enum RewardGrant {
         /// Optional block placed by this stack under the game's rules.
         places: Option<ContentId>,
     },
-    /// A named currency for later ledger integration.
+    /// A named currency in the network ledger.
     Currency {
         /// Game-local currency key.
         #[schemars(extend("maxLength" = 128))]
