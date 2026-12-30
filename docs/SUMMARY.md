@@ -82,7 +82,7 @@
 
 - [Overview](architecture/overview.md)
 - [Crate map](architecture/crate-map.md)
-- [Add an operation](architecture/operations.md)
+- [The operation registry](architecture/operations.md)
 - [Connect an agent](architecture/ai.md)
 - [Server distros](architecture/distros.md)
 - [Replica scaling](architecture/autoscaling.md)
