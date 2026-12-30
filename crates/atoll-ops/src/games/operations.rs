@@ -773,6 +773,20 @@ impl Mutation for Scaffold {
             }
         }
         let manifest = &staged.generated.manifest;
+        // A staff reviewer can read a pending plan without being able to read
+        // the source map. Bind the full manifest to the digest, but keep the
+        // named places, coordinates and bot route in the authorized receipt.
+        let mut summary = crate::encode(manifest)?;
+        let mut entry = crate::encode(&staged.generated.game)?;
+        if staged.world.selection().is_some() {
+            if let Some(fields) = summary.as_object_mut() {
+                fields.remove("guest");
+                fields.remove("scenario");
+            }
+            if let Some(fields) = entry.as_object_mut() {
+                fields.remove("map");
+            }
+        }
         Ok(Preview {
             observed: json!({
                 "manifest": hash(manifest)?,
@@ -798,10 +812,10 @@ impl Mutation for Scaffold {
                         .chain([content_key(&input.key, "map")?.to_string()])
                         .collect::<std::collections::BTreeSet<_>>(),
                     "manifest_digest": hash(manifest)?,
-                    "manifest": manifest,
+                    "manifest": summary,
                     // The manifest names the entry of the game only by its
                     // digest. This tells which of its fields change.
-                    "entry": staged.generated.game,
+                    "entry": entry,
                     "map_release": planned_release(
                         tx,
                         ctx,

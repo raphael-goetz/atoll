@@ -145,9 +145,15 @@ async fn changing_the_branch_or_its_policy_invalidates_a_plan_and_hides_the_map(
             .unwrap_err()
     };
     let plan = async || {
-        serde_json::from_value(f.call("game.scaffold", Mode::Plan, &game).await.unwrap()).unwrap()
+        serde_json::from_value::<Plan>(f.call("game.scaffold", Mode::Plan, &game).await.unwrap())
+            .unwrap()
     };
     let stale = plan().await;
+    let changes = &stale.impact.changes;
+    assert!(changes["manifest"]["guest"].is_null());
+    assert!(changes["manifest"]["scenario"].is_null());
+    assert!(changes["entry"]["map"].is_null());
+    assert_eq!(changes["manifest"]["world"], first["revision"]);
     rename_marker(&f, first.clone(), "The cellar").await;
     assert_eq!(apply(stale).await.code, ErrorCode::Conflict);
     let mut old = game.clone();
