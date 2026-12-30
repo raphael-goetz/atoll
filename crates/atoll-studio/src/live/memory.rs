@@ -117,6 +117,14 @@ impl Memory {
     pub(crate) fn clear(mut self) {
         self.0.write().forget(None);
     }
+
+    #[cfg(test)]
+    pub(crate) fn empty_or_dropped(self) -> bool {
+        match self.0.try_read() {
+            Ok(store) => store.answers.is_empty(),
+            Err(_) => true,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]

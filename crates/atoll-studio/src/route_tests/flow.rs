@@ -1,0 +1,281 @@
+//! A second visit must work before the host can answer another request.
+//! These tests deliberately inspect the synchronous render after a press.
+use super::*;
+use crate::workspace::Session;
+use atoll_types::{ApiError, ErrorCode, Scope};
+
+fn mount(client: Client, route: Route) -> VirtualDom {
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(route.to_string()));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client);
+    dom.rebuild_in_place();
+    dom
+}
+
+fn page(html: &str) -> &str {
+    html.split_once("<main ")
+        .unwrap()
+        .1
+        .split_once("</main>")
+        .unwrap()
+        .0
+}
+
+fn frame(dom: &mut VirtualDom) -> String {
+    dom.render_immediate(&mut NoOpMutations);
+    let html = dioxus::ssr::render(dom);
+    assert!(!html.contains("No connection."));
+    let nav = html
+        .split_once("aria-label=\"Primary\"")
+        .unwrap()
+        .1
+        .split_once("</nav>")
+        .unwrap()
+        .0;
+    assert_eq!(nav.matches("aria-current=\"page\"").count(), 1);
+    page(&html).to_owned()
+}
+
+fn visit(dom: &mut VirtualDom, route: &Route) -> String {
+    use dioxus_html::{
+        PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
+    };
+    set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let path = route.to_string();
+    let target = control(dom, dom.base_scope().root_node(), &path)
+        .unwrap_or_else(|| panic!("missing link to {path}"));
+    let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
+    dom.runtime().handle_event(
+        "click",
+        Event::new(Rc::new(data) as Rc<dyn Any>, true),
+        target,
+    );
+    frame(dom)
+}
+
+fn blue(body: &str, id: &str) {
+    let tag = body
+        .split('<')
+        .filter_map(|s| s.split_once('>'))
+        .map(|(tag, _)| tag)
+        .find(|tag| tag.contains(&format!("id=\"{id}\"")))
+        .unwrap_or_else(|| panic!("missing {id}"));
+    assert!(
+        tag.contains("data-variant=\"game\"") && !tag.contains("disabled"),
+        "{tag}"
+    );
+}
+
+async fn loaded(dom: &mut VirtualDom, label: &str) {
+    settle(dom, label, |html| {
+        html.contains("<main ")
+            && page(html).contains(label)
+            && !page(html).contains("ui-page-wait")
+            && !page(html).contains("ui-skeleton")
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn returning_to_each_place_and_a_game_draws_real_rows_in_the_first_render() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, host) = games::with_templates(&store).await;
+    let id = sample_network(&client, &store).await;
+    let scoped = client.clone().with_scope(Scope::Network(id));
+    change(
+        &scoped,
+        "map.create",
+        json!({"generator":"void","name":"Island"}),
+    )
+    .await;
+    change(
+        &scoped,
+        "game.scaffold",
+        json!({"template":"capture","key":"hill","name":"Hill","values":{}}),
+    )
+    .await;
+    let home = Route::overview(Some(id));
+    let games = Route::games(Some(id), None);
+    let game = Route::games(Some(id), Some("hill".into()));
+    let servers = Route::groups(Some(id));
+    let players = Route::players(Some(id));
+    let content = Route::kraken(Some(id));
+    let maps = Route::maps(Some(id));
+    let mut dom = mount(client, home.clone());
+    loaded(&mut dom, "Network overview").await;
+    let css = atoll_ui::stylesheet();
+    assert!(css.contains("ui-show-loading 100ms ease-out 300ms backwards"));
+    assert!(css.contains("ui-show-loading 0s 300ms backwards"));
+    for (route, action, label) in [
+        (&games, Some("game-new"), "Not open yet, needs a test"),
+        (&game, None, "No player rounds yet"),
+        (&servers, Some("add-servers"), "harbor"),
+        (
+            &players,
+            None,
+            "Players appear here after their first visit.",
+        ),
+        (&content, None, "k-shelf"),
+        (&maps, Some("new-map"), "Island"),
+    ] {
+        let cold = visit(&mut dom, route);
+        if let Some(id) = action {
+            blue(&cold, id);
+        }
+        assert!(!cold.contains("Loading content…"));
+        assert!(!cold.contains(">Published<"));
+        loaded(&mut dom, label).await;
+    }
+    for (route, action, label) in [
+        (&home, None, "Network overview"),
+        (&games, Some("game-new"), "Not open yet, needs a test"),
+        (&game, None, "No player rounds yet"),
+        (&servers, Some("add-servers"), "harbor"),
+        (
+            &players,
+            None,
+            "Players appear here after their first visit.",
+        ),
+        (&content, None, "k-shelf"),
+        (&maps, Some("new-map"), "Island"),
+    ] {
+        let body = visit(&mut dom, route);
+        assert!(body.contains(label), "missing {label} on {route}");
+        assert!(
+            !body.contains("ui-page-wait") && !body.contains("ui-skeleton"),
+            "wait on {route}"
+        );
+        if let Some(id) = action {
+            blue(&body, id);
+        }
+    }
+    let scope = workspace(&dom).0;
+    dom.in_scope(scope, || router().go_back());
+    assert!(frame(&mut dom).contains("k-shelf"));
+    // The title and tabs can use the remembered game, but the form cannot.
+    dom.in_scope(scope, || {
+        router().push(Route::game_tab(id, "hill", "rules"))
+    });
+    let opening = frame(&mut dom);
+    assert!(opening.contains("Hill") && !opening.contains("More rules"));
+    loaded(&mut dom, "More rules").await;
+    host.abort();
+}
+
+fn workspace(dom: &VirtualDom) -> (ScopeId, Session) {
+    fn find(dom: &VirtualDom, node: &VNode) -> Option<(ScopeId, Session)> {
+        node.dynamic_nodes
+            .iter()
+            .enumerate()
+            .find_map(|(i, child)| match child {
+                DynamicNode::Component(c) => {
+                    let scope = c.mounted_scope(i, node, dom)?;
+                    dom.runtime()
+                        .has_context::<Session>(scope.id())
+                        .map(|s| (scope.id(), s))
+                        .or_else(|| find(dom, scope.try_root_node()?))
+                }
+                DynamicNode::Fragment(children) => {
+                    children.iter().find_map(|child| find(dom, child))
+                }
+                _ => None,
+            })
+    }
+    find(dom, dom.base_scope().root_node()).unwrap()
+}
+
+#[tokio::test]
+async fn refused_display_reads_drop_the_row_and_an_editor_always_starts_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, host) = serve(&store, Limits::default()).await;
+    let id = sample_network(&client, &store).await;
+    let mut app = mount(client, Route::groups(Some(id)));
+    loaded(&mut app, "harbor").await;
+    let session = workspace(&app).1;
+    let query = session.query("group.list", json!({"network_id":id}));
+    fn probe() -> Element {
+        let session = use_context::<Session>();
+        let (rows, _) = live::reads::use_display(
+            move || session.query("group.list", json!({"network_id":session.network})),
+            || async { Err::<String, _>(ApiError::new(ErrorCode::Forbidden, "Access removed")) },
+        );
+        let (form, _) = live::use_check(|| std::future::pending::<Result<String, ApiError>>());
+        assert!(form.read().value.is_none());
+        rsx! { match &*rows.read() {
+            Some(Ok(name)) => rsx! { p { "{name}" } },
+            Some(Err(error)) => rsx! { p { "{error.message}" } },
+            None => rsx! { "Waiting" },
+        }}
+    }
+    query.run(async { Ok("harbor".to_owned()) }).await.unwrap();
+    let mut dom = VirtualDom::new(probe).with_root_context(session);
+    dom.rebuild_in_place();
+    assert!(dioxus::ssr::render(&dom).contains("harbor"));
+    let html = settle(&mut dom, "revoked access", |html| {
+        html.contains("Access removed")
+    })
+    .await;
+    assert!(!html.contains("harbor"));
+    assert!(query.last::<String>().value.is_none());
+    host.abort();
+}
+
+#[tokio::test]
+async fn switching_networks_and_signing_out_drop_the_entire_workspace_memory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, host) = serve(&store, Limits::default()).await;
+    let id = sample_network(&client, &store).await;
+    let other = change(
+        &client,
+        "network.create",
+        json!({"name":"reef","budget":{"cpu_millis":1000,"memory_mib":1024}}),
+    )
+    .await;
+    let other = serde_json::from_value(other["id"].clone()).unwrap();
+    let mut dom = mount(client, Route::groups(Some(id)));
+    loaded(&mut dom, "harbor").await;
+    let (scope, first) = workspace(&dom);
+    assert!(!first.memory.empty_or_dropped());
+    dom.in_scope(scope, || router().push(Route::maps(Some(other))));
+    loaded(&mut dom, "map-library-menu").await;
+    assert!(first.memory.empty_or_dropped());
+    let second = workspace(&dom).1;
+    assert_eq!(second.network, Some(other));
+    assert!(!second.memory.empty_or_dropped());
+    interact(&mut dom, "studio-account-trigger", None);
+    crate::machines::tests::press(&mut dom, "Sign out");
+    settle(&mut dom, "sign in", |html| {
+        html.contains("First time here?")
+    })
+    .await;
+    assert!(second.memory.empty_or_dropped());
+    host.abort();
+}
+
+#[tokio::test]
+async fn changing_pages_is_quiet_but_a_sustained_failure_still_shows_the_band() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, host) = serve(&store, Limits::default()).await;
+    let network = Some(sample_network(&client, &store).await);
+    let mut dom = mount(client, Route::groups(network));
+    loaded(&mut dom, "harbor").await;
+    visit(&mut dom, &Route::overview(network));
+    loaded(&mut dom, "Network overview").await;
+    let mut session = workspace(&dom).1;
+    let earlier = atoll_types::Timestamp::now()
+        .checked_sub(Duration::from_secs(8))
+        .unwrap();
+    session
+        .live
+        .write()
+        .unavailable(ErrorCode::Unavailable, earlier);
+    dom.render_immediate(&mut NoOpMutations);
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("No connection.") && html.contains("Trying again."));
+    host.abort();
+}

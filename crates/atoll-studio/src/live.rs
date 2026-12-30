@@ -149,9 +149,9 @@ impl Live {
         self.throttled = false;
     }
 
-    fn unavailable(&mut self, code: ErrorCode) {
+    pub(crate) fn unavailable(&mut self, code: ErrorCode, at: Timestamp) {
         self.api_ok = false;
-        self.unavailable.get_or_insert_with(Timestamp::now);
+        self.unavailable.get_or_insert(at);
         if code == ErrorCode::RateLimited {
             // Socket permits count against the same principal's HTTP limit.
             self.throttled = true;
@@ -425,7 +425,7 @@ pub(super) fn use_refresh(
                     }
                     let mut state = live.write();
                     state.latest.updated = heartbeat.peek().at.map(|at| at.to_string());
-                    state.unavailable(error.code);
+                    state.unavailable(error.code, Timestamp::now());
                 }
             }
             interval().await;
@@ -611,7 +611,8 @@ mod tests {
             );
             live.set(Live::discovered());
             assert_eq!(pending.now_or_never(), Some(true));
-            live.write().unavailable(ErrorCode::Unavailable);
+            live.write()
+                .unavailable(ErrorCode::Unavailable, Timestamp::now());
             assert_eq!(
                 wait_for_first(live, std::future::pending()).now_or_never(),
                 Some(false)
@@ -648,7 +649,7 @@ mod tests {
         let mut live = Live::default();
         live.refresh();
         let sample = live.latest.updated.clone();
-        live.unavailable(ErrorCode::RateLimited);
+        live.unavailable(ErrorCode::RateLimited, Timestamp::now());
         assert!(live.throttled);
         assert!(!live.updates_available());
         assert!(!live.connection(&[]).is_connected());
