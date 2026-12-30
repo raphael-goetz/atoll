@@ -294,7 +294,9 @@ fn BestLists(game_key: String, scores: Vec<Score>, refresh: Signal<u64>, full: b
         section { class:"games-section",
             h2 { "Personal bests" }
             ScoreChoice { choices,index,full,on_select:move |value| selected.set(value) }
-            Standings { key:"{stat}/{low}", game_key, stat:stat.clone(),low:*low,refresh }
+            for game_key in [game_key] {
+                Standings { key:"{game_key}/{stat}/{low}", game_key:game_key.clone(), stat:stat.clone(),low:*low,refresh }
+            }
         }
     }
 }
