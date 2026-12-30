@@ -1,3 +1,5 @@
+pub(crate) mod action;
+
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock, Mutex, PoisonError},
@@ -273,7 +275,7 @@ pub struct AuditEvent<'a> {
     /// Correlation and retry ID.
     pub request_id: OperationId,
     /// Stable dotted operation name.
-    pub operation: &'static str,
+    pub operation: &'a str,
     /// Risk classification at commit.
     pub risk: Risk,
     /// Reviewed plan.
@@ -404,7 +406,7 @@ impl WriteServices {
 
     pub(crate) fn access_row(
         ctx: &Context,
-        operation: &'static str,
+        operation: &str,
         risk: Risk,
         target: Option<String>,
         reason: Option<ErrorCode>,
@@ -762,7 +764,7 @@ pub(crate) fn inspect<O: Mutation>(
     Ok(preview)
 }
 
-fn plan_digest<O: Mutation>(
+fn plan_digest<O: action::Action>(
     request: &str,
     preview: &Preview,
     expires_at: Timestamp,
@@ -788,7 +790,12 @@ pub fn is_stale_plan(error: &ApiError) -> bool {
     error.code == ErrorCode::Conflict && error.message == STALE_PLAN
 }
 
-pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Input) -> Response {
+pub(super) fn run<O: action::Action>(
+    op: &O,
+    ctx: &Context,
+    call: Call,
+    input: O::Input,
+) -> Response {
     ctx.check_deadline()?;
     if (call.mode == Mode::Apply) != call.plan_id.is_some() {
         return Err(ApiError::new(
@@ -797,12 +804,13 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
         ));
     }
     let services = ctx.service::<WriteServices>()?;
+    let identity = op.identity();
     let request = fingerprint(
         (
-            O::NAME,
-            O::VERSION,
-            O::RISK,
-            O::CAPABILITY,
+            identity.name,
+            identity.version,
+            identity.risk,
+            identity.capability,
             &ctx.principal.id,
             &ctx.principal.scope,
             ctx.principal.kind(),
@@ -810,7 +818,7 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
             ctx.principal.generation(),
             ctx.principal.policy_revision(),
             O::HUMAN_CONFIRMATION,
-            O::normalized_input(&input, &call.input)?,
+            op.normalized_input(&input, &call.input)?,
         ),
         O::KEYED_FINGERPRINT,
     )?;
@@ -843,10 +851,13 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
     let preview = services.store.read(|snapshot| {
         // A preview can resolve protected inputs even when no review will
         // be stored. Check its secondary grants before calling the operation.
-        for grant in O::review_rules(ctx, &input, snapshot)?.related_grants {
+        for grant in op
+            .rules(ctx, &input, View::Snapshot(snapshot))?
+            .related_grants
+        {
             ctx.principal.authorize_related(&grant, None)?;
         }
-        Ok(inspect(op, ctx, &input, snapshot)?)
+        Ok(op.inspect(ctx, &input, View::Snapshot(snapshot))?)
     })?;
     if call.mode == Mode::DryRun {
         return encode(preview.impact);
@@ -877,13 +888,14 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
     };
     services.store.write(|tx| {
         ctx.check_deadline()?;
-        ctx.principal.authorize(O::CAPABILITY, Some(tx))?;
+        ctx.principal.authorize(identity.capability, Some(tx))?;
+        op.authorize(ctx, &input, tx)?;
         tx.put(PLANS, &plan.plan_id, &pending, Some(0))?;
         // A staff review contains a copy of the underlying proposal. Resolve
         // that proposal under its own grant instead of indexing the copy.
-        if !O::SENSITIVE_INPUT && !O::ONE_TIME_OUTPUT && O::NAME != "plan.approve" {
-            let rules = O::review_rules(ctx, &input, tx)?;
-            plans::remember::<O>(ctx, tx, &plan, rules)?;
+        if !O::SENSITIVE_INPUT && !O::ONE_TIME_OUTPUT && identity.name != "plan.approve" {
+            let rules = op.rules(ctx, &input, View::Writer(tx))?;
+            plans::remember(ctx, tx, &plan, rules, identity)?;
         }
         Ok(())
     })?;
@@ -895,7 +907,7 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
 }
 
 impl WriteServices {
-    fn apply<O: Mutation>(
+    fn apply<O: action::Action>(
         &self,
         op: &O,
         ctx: &Context,
@@ -903,6 +915,7 @@ impl WriteServices {
         plan_id: PlanId,
         request: String,
     ) -> Response {
+        let identity = op.identity();
         let key = (
             ctx.principal.id.clone(),
             ctx.principal.scope.clone(),
@@ -911,7 +924,8 @@ impl WriteServices {
         let (output, applied) = self.store
             .write(|tx| {
                 ctx.check_deadline()?;
-                ctx.principal.authorize(O::CAPABILITY, Some(tx))?;
+                ctx.principal.authorize(identity.capability, Some(tx))?;
+        op.authorize(ctx, &input, tx)?;
                 if let Some(receipt) = tx.get(RECEIPTS, &key)? {
                     if receipt.value.request == request && receipt.value.plan_id == plan_id {
                         check_token(ctx, receipt.value.approval.as_deref(), plan_id, &request)?;
@@ -939,7 +953,7 @@ impl WriteServices {
                     return Err(conflict().into());
                 }
                 check_token(ctx, pending.approval.as_deref(), plan_id, &request)?;
-                let preview = inspect(op, ctx, &input, tx)?;
+                let preview = op.inspect(ctx, &input, View::Writer(tx))?;
                 if pending.digest != plan_digest::<O>(&request, &preview, pending.expires_at)?
                     || pending.expires_at <= Timestamp::now()
                 {
@@ -950,13 +964,14 @@ impl WriteServices {
                     related_grants,
                     excluded_reviewers,
                     own_decision,
-                } = O::review_rules(ctx, &input, tx)?;
+                } = op.rules(ctx, &input, View::Writer(tx))?;
                 for grant in &related_grants {
                     ctx.principal.authorize_related(grant, Some(tx))?;
                 }
                 let approved_by = if ctx.approval.is_some() {
-                    let reviewer = check_approval::<O>(
+                    let reviewer = check_approval(
                         ctx,
+                        identity.capability,
                         tx,
                         plan_id,
                         &pending.digest,
@@ -973,7 +988,7 @@ impl WriteServices {
                         tx,
                         plan_id,
                         &pending.digest,
-                        O::CAPABILITY,
+                        identity.capability,
                         &preview.impact,
                     )?
                 };
@@ -1002,13 +1017,13 @@ impl WriteServices {
                     actor: &ctx.principal.id,
                     kind: ctx.principal.kind(),
                     delegation: ctx.principal.credential().map(|id| id.to_string()),
-                    target: O::audit_target(&output, &preview.impact),
+                    target: op.target(&output, &preview.impact),
                     approved_by: approved_by.as_deref(),
                     own_decision: approved_by.is_some() && own_decision == approved_by,
                     scope: &ctx.principal.scope,
                     request_id: ctx.request_id,
-                    operation: O::NAME,
-                    risk: O::RISK,
+                    operation: identity.name,
+                    risk: identity.risk,
                     plan_id,
                     digest: &pending.digest,
                     timestamp: Timestamp::now(),
@@ -1021,7 +1036,7 @@ impl WriteServices {
                 let mut private_event = None;
                 if !O::DOMAIN_EVENT_ONLY
                     && !matches!(
-                        O::NAME,
+                        identity.name,
                         crate::privacy::ERASE_JOB | crate::privacy::EXPORT_JOB
                     )
                 {
@@ -1031,7 +1046,7 @@ impl WriteServices {
                         Applied::TOPIC,
                         Applied {
                             id,
-                            operation: O::NAME.into(),
+                            operation: identity.name.into(),
                             scope: ctx.principal.scope.clone(),
                             subject: O::PRIVATE_EVENTS.then(String::new),
                             request_id: ctx.request_id,
@@ -1070,8 +1085,9 @@ impl WriteServices {
     }
 }
 
-fn check_approval<'a, O: Mutation>(
+fn check_approval<'a>(
     ctx: &'a Context,
+    capability: &str,
     tx: &WriteTx,
     plan_id: PlanId,
     digest: &str,
@@ -1095,7 +1111,7 @@ fn check_approval<'a, O: Mutation>(
     {
         return Err(denied());
     }
-    reviewer.authorize(O::CAPABILITY, Some(tx))?;
+    reviewer.authorize(capability, Some(tx))?;
     for grant in related_grants {
         reviewer.authorize_related(grant, Some(tx))?;
     }

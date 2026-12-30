@@ -407,11 +407,12 @@ pub(crate) fn erase_derived(
     Ok(())
 }
 
-pub(super) fn remember<O: Mutation>(
+pub(super) fn remember(
     ctx: &Context,
     tx: &mut WriteTx,
     plan: &Plan,
     rules: crate::ReviewRules,
+    identity: crate::mutation::action::Identity<'_>,
 ) -> Result<(), ApiError> {
     let crate::ReviewRules {
         related_grants,
@@ -443,13 +444,13 @@ pub(super) fn remember<O: Mutation>(
     let review = Review {
         owner: owner(&ctx.principal)?,
         subject: ctx.principal.id.clone(),
-        capability: O::CAPABILITY.into(),
-        private: O::PRIVATE_REVIEW,
+        capability: identity.capability.into(),
+        private: identity.private_review,
         related_grants,
         excluded_reviewers,
         view: View {
-            operation: O::NAME.into(),
-            risk: O::RISK,
+            operation: identity.name.into(),
+            risk: identity.risk,
             scope: ctx.principal.scope.clone(),
             requester: ctx.principal.kind(),
             approval: if plan.impact.approvals.is_empty() {
