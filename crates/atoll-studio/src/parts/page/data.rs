@@ -50,6 +50,8 @@ pub(super) fn text(value: &Value) -> String {
 #[derive(Clone, Default)]
 pub(super) struct Snapshot {
     pub sources: Sources,
+    pub redacted: BTreeSet<String>,
+    pub operation_forms: BTreeSet<String>,
     // If a dependency changed, the old reading belongs to a different
     // question. It must not survive even a temporary failure.
     inputs: BTreeMap<String, Value>,
@@ -141,6 +143,11 @@ impl Snapshot {
                 // Omission is meaningful for the first page of a read and
                 // for a latest revision. Never ignore a failed dependency.
                 Err(_) if !needed(name) && path.starts_with("selection.") => {}
+                Err(_)
+                    if !needed(name)
+                        && path.split_once('.').is_some_and(|(root, _)| {
+                            self.operation_forms.contains(root) && self.value(root).is_ok()
+                        }) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -148,6 +155,11 @@ impl Snapshot {
             if input.get(name).is_none() {
                 return Err(invalid(format!("Supply {name} for {}.", op.name)));
             }
+        }
+        if console::public_copy(&input, &op.input_schema) != input {
+            return Err(invalid(
+                "Use the dedicated settings page for private values.",
+            ));
         }
         Ok(input)
     }
@@ -227,11 +239,16 @@ impl Snapshot {
                 self.sources.clear();
                 return;
             }
-            self.record(
-                alias,
-                Some(input),
-                result.map(|value| console::public_copy(&value, &op.output_schema)),
-            );
+            let result = result.map(|value| {
+                let public = console::public_copy(&value, &op.output_schema);
+                if public == value {
+                    self.redacted.remove(alias);
+                } else {
+                    self.redacted.insert(alias.to_owned());
+                }
+                public
+            });
+            self.record(alias, Some(input), result);
         }
     }
 }

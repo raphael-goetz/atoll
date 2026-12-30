@@ -1,6 +1,8 @@
 //! One checked page and only its permitted reads. No markup, CSS, URLs,
 //! event handlers or confirmation text come from the description.
+mod controls;
 mod data;
+mod forms;
 mod table;
 
 use std::{
@@ -72,6 +74,7 @@ fn View(
 ) -> Element {
     let session = use_context::<Session>();
     let route = use_route::<Route>();
+    let nav = use_navigator();
     let document = use_hook(|| Description::parse(raw, &address).map(Rc::new));
     let Ok(document) = document else {
         return rsx! { PageHead { title:"Page unavailable" }
@@ -81,6 +84,9 @@ fn View(
     let catalog = use_hook(|| Rc::new(data::permitted(&session.catalog.peek(), &operations)));
     let mut report = use_signal(|| Snapshot::from_route(&route));
     let mut request = use_signal(|| None::<Request>);
+    let mut drafts = use_signal(forms::Drafts::new);
+    let mut options = use_signal(forms::Options::new);
+    let submitted = use_signal(BTreeSet::<String>::new);
     let mut saved = use_signal(|| false);
     let source = document.clone();
     let available = catalog.clone();
@@ -90,6 +96,7 @@ fn View(
         let available = available.clone();
         async move {
             next.refresh(&doc.page, &available, session).await;
+            options.set(forms::pickers(&doc, &available, &next, session).await);
             report.set(next);
         }
     });
@@ -97,22 +104,37 @@ fn View(
     let pending = request.read().is_some();
     let page = &document.page;
     let states = &page.states;
-    let snapshot = report.read();
+    let dirty = !drafts.read().is_empty();
+    crate::kraken::use_edits(dirty, false);
+    let mut snapshot = report.read().clone();
+    let loaded = snapshot.sources.len() > 2;
+    let prepared = forms::prepare(&document, &catalog, &mut snapshot, &drafts.read());
+    let picker_rows = options.read();
+    let current = route.clone();
     let view = ViewState {
         route: &route,
         page,
         catalog: &catalog,
         snapshot: &snapshot,
         request,
+        drafts,
+        submitted,
+        forms: &prepared,
+        options: &picker_rows,
         generation,
         disabled: stale || busy || pending || !session.connected(),
     };
     rsx! {
         PageHead { title:page.title.clone(), actions:rsx! {
+            if dirty {
+                Button { label:"Discard changes", variant:ButtonVariant::Quiet, disabled:pending,
+                    on_press:move |_| { drafts.write().clear(); saved.set(false); } }
+            }
             Button { label:"Refresh", variant:ButtonVariant::Quiet, disabled:busy || pending,
                 on_press:move |_| loading.restart() }
         } }
-        if saved() { p { role:"status", "Change applied." } }
+        if dirty { p { role:"status", "Unsaved changes" } }
+        else if saved() { p { role:"status", "Change applied." } }
         if let Some(at) = snapshot.stale() {
             p { role:"status", "Last updated " Ago { at:at.to_string() } ". "
                 {states.stale.as_deref().unwrap_or("Some results are out of date.")}
@@ -121,13 +143,46 @@ fn View(
         if busy {
             p { role:"status", aria_busy:"true", {states.loading.as_deref().unwrap_or("Loading this page…")} }
         }
-        if !busy || snapshot.sources.len() > 2 {
+        if !busy || loaded {
             div { class:"ui-stack", {view.blocks(&page.blocks)} }
         }
         if pending {
-            Review { request, on_saved:move |_| { saved.set(true); loading.restart(); } }
+            Review { request, on_saved:move |output:Value| {
+                drafts.write().retain(|id,_| !submitted.peek().contains(id));
+                saved.set(true);
+                if drafts.peek().is_empty()
+                    && let Some(next) = after_save(&current,&output) {
+                    nav.replace(next);
+                } else {
+                    loading.restart();
+                }
+            } }
         }
+        crate::kraken::LeavePrompt { pending, can_save:false, action:"Review changes",on_save:move |_|{} }
     }
+}
+
+/// Carry the server's edit version into the next review and reload. An
+/// arbitrary receipt cannot redirect the browser to another entry or draft.
+fn after_save(route: &Route, output: &Value) -> Option<Route> {
+    let mut next = route.clone();
+    let Route::PartPage {
+        draft: Some(id),
+        expected,
+        ..
+    } = &mut next
+    else {
+        return None;
+    };
+    if output["draft_id"].as_str()? != id.as_str() {
+        return None;
+    }
+    let version = output["edit_version"].as_u64()?;
+    if version <= expected.as_deref()?.parse::<u64>().ok()? {
+        return None;
+    }
+    *expected = Some(version.to_string());
+    Some(next)
 }
 
 struct ViewState<'a> {
@@ -136,6 +191,10 @@ struct ViewState<'a> {
     catalog: &'a Catalog,
     snapshot: &'a Snapshot,
     request: Signal<Option<Request>>,
+    drafts: Signal<forms::Drafts>,
+    submitted: Signal<BTreeSet<String>>,
+    forms: &'a forms::Prepared,
+    options: &'a forms::Options,
     generation: u64,
     disabled: bool,
 }
@@ -204,6 +263,19 @@ impl ViewState<'_> {
                     .get(&call.operation)
                     .ok_or_else(|| missing(&call.operation))?;
                 let input = self.snapshot.input(call, op)?;
+                let used = call
+                    .arguments
+                    .values()
+                    .filter_map(|path| path.split('.').next())
+                    .filter(|root| self.forms.contains_key(*root))
+                    .map(str::to_owned)
+                    .collect::<BTreeSet<_>>();
+                let empty_patch = call.arguments.values().any(|path| {
+                    path.strip_suffix(".changes").is_some_and(|id| {
+                        self.forms.contains_key(id) && !self.drafts.read().contains_key(id)
+                    })
+                });
+                let mut submitted = self.submitted;
                 let action = Request {
                     generation: self.generation,
                     operation: call.operation.clone(),
@@ -212,15 +284,37 @@ impl ViewState<'_> {
                 let mut request = self.request;
                 rsx! { Button { label:label.clone(), id:format!("part-action-{}", block.id),
                     variant:if *primary { ButtonVariant::Game } else { ButtonVariant::Secondary },
-                    disabled:self.disabled, on_press:move |_| {
-                        if request.peek().is_none() { request.set(Some(action.clone())); }
+                    disabled:self.disabled || empty_patch, on_press:move |_| {
+                        if request.peek().is_none() {
+                            submitted.set(used.clone());
+                            request.set(Some(action.clone()));
+                        }
                     }
                 } }
             }
-            Widget::Form { .. } | Widget::OperationForm { .. } | Widget::Preview { .. } => {
-                return Err(invalid("The form is unavailable."));
+            Widget::Form { .. } | Widget::OperationForm { .. } => {
+                self.form(&block.id, label, false)?
             }
+            Widget::Preview { form } => self.form(form, label, true)?,
         })
+    }
+
+    fn form(&self, id: &str, label: &str, preview: bool) -> Result<Element, ApiError> {
+        let form = self
+            .forms
+            .get(id)
+            .ok_or_else(|| invalid("This form is unavailable."))?
+            .as_ref()
+            .map_err(Clone::clone)?;
+        Ok(controls::Controls {
+            id,
+            form,
+            preview,
+            drafts: self.drafts,
+            options: self.options,
+            disabled: self.disabled || form.problem.is_some(),
+        }
+        .render(label))
     }
 }
 
@@ -252,6 +346,10 @@ mod tests {
                 catalog: &Catalog::new(),
                 snapshot: &snapshot,
                 request: use_signal(|| None),
+                drafts: use_signal(forms::Drafts::new),
+                submitted: use_signal(BTreeSet::new),
+                forms: &forms::Prepared::new(),
+                options: &forms::Options::new(),
                 generation: 1,
                 disabled: false,
             };
