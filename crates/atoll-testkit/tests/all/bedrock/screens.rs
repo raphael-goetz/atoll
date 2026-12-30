@@ -11,11 +11,20 @@ use atoll_types::{PlayerId, ReleaseId};
 use std::sync::Arc;
 
 async fn join(server: &RunningEngine, address: SocketAddr) -> Result<(Bot, bedrock::Bot)> {
+    join_with_terrain(server, address, false).await
+}
+
+async fn join_with_terrain(
+    server: &RunningEngine,
+    address: SocketAddr,
+    observe_chunks: bool,
+) -> Result<(Bot, bedrock::Bot)> {
     let (java, bed) = tokio::try_join!(
         async {
             Bot::connect(
                 server.local_addr(),
                 BotOptions {
+                    observe_chunks,
                     observe_sounds: true,
                     observe_effects: true,
                     connect_timeout: WAIT,

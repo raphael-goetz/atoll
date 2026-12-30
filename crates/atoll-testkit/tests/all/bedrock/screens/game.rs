@@ -48,7 +48,8 @@ async fn match_pair(
     for player in [left, right] {
         server.place_player(player, id)?;
     }
-    let (java, bed) = join(server, address).await?;
+    // The Java bot observes rain and thunder with the terrain stream.
+    let (java, bed) = join_with_terrain(server, address, true).await?;
     timeout(WAIT, async {
         loop {
             let (_, ready) = server
@@ -238,13 +239,30 @@ async fn storm(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     else {
         anyhow::bail!("missing Bedrock bolt")
     };
+    // This fixture sends presentations directly and has no guest driver.
+    // Advance the match clock at engine boundaries until the bolt expires.
+    timeout(WAIT, async {
+        while bed.state().entities.contains_key(&bolt) {
+            server
+                .commands()
+                .try_enqueue(move |ctx| {
+                    ctx.game_actions(id)?.tick(Some((1, 1)));
+                    Some(())
+                })?
+                .wait()
+                .await?
+                .1
+                .context("storm match closed")?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("Bedrock bolt expiry")??;
     java.wait_for(
         |e| matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&entity_id)),
         WAIT,
     )
     .await?;
-    bed.wait_until(|s| !s.entities.contains_key(&bolt), WAIT)
-        .await?;
     present(server, id, sky(Weather::Clear)).await?;
     java.wait_for(
         |e| {
