@@ -67,13 +67,14 @@ async fn chest_edits_keep_the_item_and_action_in_a_single_draft() {
     assert_eq!(menu["payload"]["opened_by"], json!([item["id"]]));
     let page = &menu["payload"]["pages"][0];
     assert_eq!(page["rows"], 3);
-    let mut expected = page["slots"][0].clone();
-    assert_eq!(expected["index"], 13);
-    assert_eq!(expected["label"]["packaged"], "Explore");
-    assert_eq!(expected["item"], item["id"]);
-    assert_eq!(expected["action"]["kind"], "transfer");
-    expected["index"] = json!(8);
-    assert_eq!(page["slots"][1], expected);
+    let original = page["slots"][0].clone();
+    assert_eq!(original["index"], 13);
+    assert_eq!(original["label"]["packaged"], "Explore");
+    assert_eq!(original["item"], item["id"]);
+    assert_eq!(original["action"]["kind"], "transfer");
+    let mut copied = original.clone();
+    copied["index"] = json!(8);
+    assert_eq!(page["slots"][1], copied);
 
     press_key(&mut dom, "kr-cell-8", Key::Delete);
     interact(&mut dom, "kr-add-page", None);
@@ -99,7 +100,7 @@ async fn chest_edits_keep_the_item_and_action_in_a_single_draft() {
     .await;
     let menu = desk.made("atoll.menu").await;
     assert_eq!(menu["payload"]["pages"][0]["title"]["packaged"], "Extras");
-    assert_eq!(menu["payload"]["pages"][1]["slots"][0], expected);
+    assert_eq!(menu["payload"]["pages"][1]["slots"][0], original);
     drop(dom);
     desk.publish().await;
     desk.server.abort();
