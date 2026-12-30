@@ -519,12 +519,20 @@ async fn on_arrival(owner: &Client, name: &str, input: Value) -> Result<Value> {
 #[tokio::test]
 #[ignore = "CL-047 samples the process tree after five idle minutes"]
 async fn idle_management_rss() -> Result<()> {
+    measure_idle_management(0).await
+}
+
+async fn measure_idle_management(part_count: usize) -> Result<()> {
     let data = tempfile::tempdir()?;
     let password = bootstrap(data.path(), true).await?;
     let (network, ready) = Network::start(data.path(), false).await?;
     let owner = ready.studio(&password).await?;
     ready.scale(&owner, 0).await?;
     ready.instance(&owner, "stopped").await?;
+    if part_count > 0 {
+        let scoped = owner.clone().with_scope(Scope::Network(ready.network_id));
+        parts::install_idle(&scoped, part_count).await?;
+    }
     drop(owner);
 
     let mut hardware = System::new().unwrap();
@@ -564,6 +572,12 @@ async fn idle_management_rss() -> Result<()> {
             pids.len(),
             bytes as f64 / 1048576.0
         );
+        if part_count > 0 {
+            ensure!(
+                bytes < 256 * 1024 * 1024,
+                "RSS exceeds the target with {part_count} idle parts"
+            );
+        }
     }
     let owner = ready.studio(&password).await?;
     ready.instance(&owner, "stopped").await?;

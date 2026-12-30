@@ -5,6 +5,43 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 
 use super::*;
 
+/// Exercise the regular folder upload, review and activation path. Wait for
+/// the committed list before starting the same idle interval as the baseline.
+pub(super) async fn install_idle(owner: &Client, count: usize) -> Result<()> {
+    for i in 0..count {
+        let manifest = format!(
+            r#"
+format = 1
+id = "idle.provider_{i}"
+version = "1.0.0"
+host = "^1"
+provide = [{{id="idle.words_{i}", kind="texts", file="en.json"}}]
+"#
+        );
+        let files = std::collections::BTreeMap::from([
+            ("part.toml".into(), manifest.into_bytes()),
+            ("en.json".into(), br#"{"hello":"Welcome"}"#.to_vec()),
+        ]);
+        let bytes = atoll_part::encode_folder(&files)?;
+        let receipt: Value = owner.upload("part", None, bytes).await?;
+        let installed = change(owner, "part.install", json!({"upload":receipt["upload"]})).await?;
+        ensure!(installed["enabled"] == true);
+    }
+    let list = owner.read::<Value>("part.list", &json!({})).await?.output;
+    ensure!(
+        list["items"]
+            .as_array()
+            .is_some_and(|items| items.len() == count)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "Installs a hundred parts and measures five idle minutes"]
+async fn hundred_idle_parts_stay_under_management_memory_limit() -> Result<()> {
+    measure_idle_management(100).await
+}
+
 struct Agent {
     request: reqwest::RequestBuilder,
     staff: Client,
