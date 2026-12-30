@@ -45,9 +45,10 @@ const OTHER: &str = "
     kraken.collected_releases kraken.consumer_index kraken.consumers
     kraken.draft_edits kraken.environments kraken.generations kraken.heads
     kraken.inventory kraken.inventory_count kraken.keys kraken.members
+    kraken.part_texts kraken.part_types
     kraken.proposals kraken.releases kraken.revisions kraken.schema_index
     kraken.schemas kraken.search_version
-    packs.archives packs.builds packs.index packs.scopes
+    packs.archives packs.builds packs.index packs.part_files packs.scopes
     mapgen.cache mapgen.observed mapgen.vanilla_clients
     ops.games ops.lobby_drafts ops.lobby_worlds ops.map_builds ops.map_preview_attempts ops.map_render_roots uploads.staged_worlds
     world.active_instances world.by_scope world.closing world.collection_epoch
@@ -174,6 +175,7 @@ const KINDS: &str = "
     atoll-proxy atoll-server crates docs game-guests src target release
     player-data.zip game.wasm test_game.wasm test_game_next.wasm legacy.wasm play.wasm examples completions
     upload offline .atoll-privacy privacy-nodes
+    beacon-quests lighthouse.json
     arena.json space.json new.toml unifont.hex
     picture.json cube.json base published capture.wasm skirmish.wasm parkour.wasm ring.wasm
     {number}.batch {batches}.batch {}.batch {id}.0 {id}.{} {name}.1 {name}.base
