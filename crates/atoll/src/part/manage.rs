@@ -157,7 +157,7 @@ async fn companions(remote: &remote::Remote, args: &ArgMatches) -> Result<Vec<St
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
-    for pair in sources.chunks_exact(2) {
+    for pair in sources.as_chunks::<2>().0 {
         handles.push(handle(&remote.fetch_part(pair[0], pair[1]).await?)?);
     }
     Ok(handles)
