@@ -316,7 +316,7 @@ impl State {
                 self.start_game(input)?;
                 Event::Position(self.position)
             }
-            12..=15 | 17..=19 | 27 | 29 | 31 | 32 | 39 | 40 | 63 | 111 | 158 | 161 => {
+            12..=15 | 17..=19 | 27 | 29 | 31 | 32 | 39 | 40 | 63 | 93 | 111 | 158 | 161 => {
                 return self.observe_actor(id, input);
             }
             25 => {

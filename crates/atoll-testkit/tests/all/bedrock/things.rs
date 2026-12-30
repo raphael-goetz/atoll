@@ -55,6 +55,91 @@ fn skin_png() -> Result<Vec<u8>> {
     Ok(png)
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn java_skin_reaches_a_tracking_phone_and_a_later_arrival() -> Result<()> {
+    scenario(player_skin).await
+}
+
+async fn player_skin(server: &RunningEngine, address: SocketAddr) -> Result<()> {
+    use atoll_testkit::bedrock;
+    let mut pair = Pair::join_with_locale(server, address, "en_US").await?;
+    let profile = pair.java.uuid();
+    let entity = pair.java.entity_id();
+    // The first player is already tracked when the Java skin finishes loading.
+    pair.bed
+        .wait_until(
+            |s| {
+                s.entities.get(&entity).is_some_and(|actor| {
+                    actor.profile == Some(profile) && actor.skin.is_some_and(|skin| !skin.colored)
+                })
+            },
+            WAIT,
+        )
+        .await
+        .context("Java placeholder before the download")?;
+    server.bedrock_test_java_skin(PlayerId(profile), &skin_png()?, true)?;
+    let wearing = |s: &bedrock::State| {
+        s.entities.get(&entity).is_some_and(|actor| {
+            actor.profile == Some(profile)
+                && actor.name == "West"
+                && actor
+                    .skin
+                    .is_some_and(|skin| skin.colored && skin.slim && skin.size == [64, 64])
+                && actor.skin.as_ref() == s.skins.get(&profile)
+        })
+    };
+    pair.bed
+        .wait_until(wearing, WAIT)
+        .await
+        .context("skin applied to the live Java player")?;
+    // A broken replacement must leave the cached appearance intact.
+    ensure!(
+        server
+            .bedrock_test_java_skin(PlayerId(profile), b"bad image", true)
+            .is_err()
+    );
+    // The next viewer must receive the cached skin in the list before AddPlayer.
+    let later = bedrock::Bot::connect(
+        address,
+        bedrock::BotOptions {
+            skin_color: Some([229, 128, 40]),
+            ..bedrock::BotOptions::named("North")
+        },
+    )
+    .await?;
+    later.wait_until(|s| s.health > 0., WAIT).await?;
+    server.run_console_command("tp North 2.5 70 0.5").await?;
+    later
+        .wait_until(wearing, WAIT)
+        .await
+        .context("skin in the arrival snapshot")?;
+    // Another phone supplies a wide classic skin at login. Its appearance
+    // must not change the slim Java profile or the identity seen on Java.
+    let north = later.uuid();
+    let actor = later.entity_id();
+    pair.bed
+        .wait_until(
+            |s| {
+                wearing(s)
+                    && s.entities.get(&actor).is_some_and(|other| {
+                        other.profile == Some(north)
+                            && other.skin.is_some_and(|skin| {
+                                skin.colored && !skin.slim && skin.size == [64, 64]
+                            })
+                    })
+            },
+            WAIT,
+        )
+        .await
+        .context("classic login skin on the second player")?;
+    pair.java.wait_for(
+        |e| matches!(e, BotEvent::EntitySpawned { uuid, entity_id, .. } if *uuid == north && *entity_id == actor),
+        WAIT,
+    ).await.context("same player identity on Java")?;
+    later.disconnect().await?;
+    pair.leave().await
+}
+
 struct Scene {
     pair: Pair,
     figures: Figures,

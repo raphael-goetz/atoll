@@ -80,6 +80,59 @@ needs a test name and a path so another contributor can repeat it.
   [`sharing_bans_needs_both_current_connections_and_never_uses_an_old_offer`](../../crates/atoll-auth/src/players/sessions.rs)
   checks that moving before consent invalidates the request.
 
+## Mixed player checks for content
+
+These tests read packets and server events. A phone is still needed to check
+how the client draws them.
+
+- **Open and use menus** — [`open_and_use_a_chest_without_moving_icons_or_replaying_a_page`
+  and `open_and_use_a_list_and_dismiss_only_the_current_form`](../../crates/atoll-testkit/tests/all/bedrock/screens/menus.rs)
+  compare Java slot clicks with Bedrock chest and form choices. They check
+  refreshes, retired choices and closing. [`the_current_grant_controls_both_a_chest_and_a_form`](../../crates/atoll-server/src/menus/tests/permissions.rs)
+  changes permissions while clicks are queued.
+
+- **Place and use furniture** — [`furniture_keeps_its_turn_cells_audience_and_clicks`](../../crates/atoll-testkit/tests/all/bedrock/things.rs)
+  checks both players using the same post. The Bedrock player then places a
+  post from inventory, both clients see its solid cell and the Java player
+  uses the new piece. The server checks its owner and the consumed item.
+
+- **See creatures move and play animations** — [`creature_moves_plays_clips_and_takes_side_and_top_hits`](../../crates/atoll-testkit/tests/all/bedrock/things.rs)
+  follows one guard's advance on Java and Bedrock. The phone bot checks
+  the turn and the attack, hurt and death clips on that guard. A sentry
+  without an attack clip gets a native swing.
+
+- **See figures and read signs** — [`figures_turn_and_take_the_same_dialogue_choice`
+  and `signs_bind_each_viewers_language_name_and_count`](../../crates/atoll-testkit/tests/all/bedrock/things.rs)
+  compare a guide facing each viewer, the same dialogue choice on both
+  clients and a clickable sign with each viewer's name, language and two
+  successive counts.
+
+- **Watch scenes with a moving camera** — [`camera_moves_and_returns_on_sneak_or_disconnect`](../../crates/atoll-testkit/tests/all/bedrock/screens/scenes.rs)
+  checks that the Java camera and the Bedrock free camera move to the same
+  world point. It checks the Bedrock timing, angles, title and fade, both
+  players skipping and cleanup after a mid-scene disconnect.
+
+- **Receive and apply a pack** — [`both_editions_receive_the_same_release_and_require_the_same_choice`,
+  `the_game_port_alone_delivers_the_published_bytes` and
+  `the_opening_world_registers_the_same_release_for_both_players`](../../crates/atoll-testkit/tests/all/proxy/bedrock/resources.rs)
+  check the offer, refusal, ZIP bytes, completed stack and active tables.
+  The bot uses game packets. The test fetches the web URL separately.
+  [`chat_shifted_title_and_menu_use_their_own_published_pictures`](../../crates/atoll-testkit/tests/all/bedrock/screens/pictures.rs)
+  checks use of that release's distinct glyphs and button image after login.
+
+- **See player skins in both directions** — **partial**.
+  [`java_skin_reaches_a_tracking_phone_and_a_later_arrival`](../../crates/atoll-testkit/tests/all/bedrock/things.rs)
+  supplies a synthetic Java skin after spawn. One phone observes a
+  [skin update](https://mojang.github.io/bedrock-protocol-docs/1.26.71/packets/player-skin-packet/),
+  the next sees the cached skin at spawn. The test also checks a classic
+  Bedrock skin between phones. Only 64 × 32 and 64 × 64 classic images
+  are accepted. Persona and premium skins keep the fallback.
+  **Missing** — Java sees the Bedrock player's identity with a default
+  appearance. A Bedrock image does not supply the [signed texture property](https://minecraft.wiki/w/Skin)
+  for a [Java player profile](../../vendor/pumpkin/crates/pumpkin-protocol/src/java/client/play/player_info_update.rs).
+  Atoll does not upload players' images to a signing service. The reverse
+  check needs a Java client receiving a matching signed texture.
+
 ## Connection plan
 
 The optional listener belongs to the proxy. The usual Bedrock port is 19132

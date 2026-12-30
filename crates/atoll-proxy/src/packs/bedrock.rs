@@ -24,6 +24,35 @@ use crate::{Backend, Proxy, ProxyError, bedrock::Client, placement::Target};
 
 static BEDROCK_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
+// Coalesce a release's reads without keeping its document, open archive or
+// decoded tables alive after the last visit. None caches a Java-only release.
+pub(super) struct Live<T>(tokio::sync::Mutex<Option<std::sync::Weak<T>>>);
+
+impl<T> Live<T> {
+    pub(super) fn new() -> Self {
+        Self(tokio::sync::Mutex::new(Some(std::sync::Weak::new())))
+    }
+
+    pub(super) async fn get_or_try_init<F>(
+        &self,
+        load: impl FnOnce() -> F,
+    ) -> Result<Option<Arc<T>>, ProxyError>
+    where
+        F: Future<Output = Result<Option<Arc<T>>, ProxyError>>,
+    {
+        let mut slot = self.0.lock().await;
+        let Some(previous) = slot.as_ref() else {
+            return Ok(None);
+        };
+        if let Some(active) = previous.upgrade() {
+            return Ok(Some(active));
+        }
+        let value = load().await?;
+        *slot = value.as_ref().map(Arc::downgrade);
+        Ok(value)
+    }
+}
+
 pub(crate) struct Companion {
     transfer: BedrockTransfer,
     pub(crate) pin: Pin,
@@ -86,18 +115,19 @@ impl Companion {
 }
 
 impl PackConfig {
-    async fn companion(
+    pub(super) async fn companion(
         self: &Arc<Self>,
         release: ReleaseId,
     ) -> Result<Option<Arc<Companion>>, ProxyError> {
-        let Some(entry) = self.published(release).await? else {
-            return Ok(None);
-        };
-        let companion = entry
+        let entry = self.entry(release);
+        entry
             .companion
             .get_or_try_init(|| async {
                 let config = self.clone();
                 read_pack(&BEDROCK_READS, move || {
+                    if config.publication(release)?.is_none() {
+                        return Ok(None);
+                    }
                     match config.host.bedrock_transfer(&config.scope, release, None) {
                         Ok(transfer) => {
                             let data = config
@@ -120,8 +150,7 @@ impl PackConfig {
                 })
                 .await
             })
-            .await?;
-        Ok(companion.clone())
+            .await
     }
 }
 

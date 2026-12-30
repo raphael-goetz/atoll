@@ -85,7 +85,7 @@ pub struct PackConfig {
 struct CatalogEntry {
     release: ReleaseId,
     published: OnceCell<Option<HostedRelease>>,
-    companion: OnceCell<Option<Arc<bedrock::Companion>>>,
+    companion: bedrock::Live<bedrock::Companion>,
 }
 
 impl PackConfig {
@@ -142,50 +142,38 @@ impl PackConfig {
             .map_err(|_| ProxyError::PackUnavailable)
     }
 
-    // None means that the release has no pack to offer.
-    async fn published(
-        self: &Arc<Self>,
-        release: ReleaseId,
-    ) -> Result<Option<Arc<CatalogEntry>>, ProxyError> {
-        let entry = {
-            let mut recent = self
-                .recent
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(entry) = recent.iter().find(|entry| entry.release == release) {
-                entry.clone()
-            } else {
-                let entry = Arc::new(CatalogEntry {
-                    release,
-                    published: OnceCell::new(),
-                    companion: OnceCell::new(),
-                });
-                if recent.len() >= 16 {
-                    recent.pop_front();
-                }
-                recent.push_back(entry.clone());
-                entry
+    fn entry(&self, release: ReleaseId) -> Arc<CatalogEntry> {
+        let mut recent = self
+            .recent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = recent.iter().find(|entry| entry.release == release) {
+            entry.clone()
+        } else {
+            let entry = Arc::new(CatalogEntry {
+                release,
+                published: OnceCell::new(),
+                companion: bedrock::Live::new(),
+            });
+            if recent.len() >= 16 {
+                recent.pop_front();
             }
-        };
-        let published = entry
-            .published
-            .get_or_try_init(|| async {
-                let config = self.clone();
-                read_pack(&CATALOG_READS, move || {
-                    let target = PackTarget::Java26_4_1;
-                    match config.host.get(&config.scope, release, target) {
-                        Err(HostError::NotFound)
-                            if config.packless.as_ref().is_some_and(|none| none(release)) =>
-                        {
-                            Ok(None)
-                        }
-                        result => result.map(Some).map_err(|_| ProxyError::PackUnavailable),
-                    }
-                })
-                .await
-            })
-            .await?;
-        Ok(published.is_some().then_some(entry))
+            recent.push_back(entry.clone());
+            entry
+        }
+    }
+
+    // Both editions check the same publication, each on its own worker
+    // budget. Neither waits for the other edition's in-flight lookup.
+    fn publication(&self, release: ReleaseId) -> Result<Option<HostedRelease>, ProxyError> {
+        match self.host.get(&self.scope, release, PackTarget::Java26_4_1) {
+            Err(HostError::NotFound)
+                if self.packless.as_ref().is_some_and(|none| none(release)) =>
+            {
+                Ok(None)
+            }
+            result => result.map(Some).map_err(|_| ProxyError::PackUnavailable),
+        }
     }
 
     async fn lookup(
@@ -193,13 +181,15 @@ impl PackConfig {
         release: ReleaseId,
         base: &PublicBaseUrl,
     ) -> Result<Option<Delivery>, ProxyError> {
-        Ok(self.published(release).await?.and_then(|entry| {
-            entry
-                .published
-                .get()?
-                .as_ref()
-                .map(|pack| pack.delivery(base))
-        }))
+        let entry = self.entry(release);
+        let published = entry
+            .published
+            .get_or_try_init(|| async {
+                let config = self.clone();
+                read_pack(&CATALOG_READS, move || config.publication(release)).await
+            })
+            .await?;
+        Ok(published.as_ref().map(|pack| pack.delivery(base)))
     }
 }
 
@@ -816,6 +806,62 @@ pub(super) async fn wake(viewer: &mut Option<Box<Viewer>>, attached: bool) -> Wa
 mod tests {
     use super::*;
     use atoll_store::Store;
+
+    #[tokio::test]
+    async fn only_active_visits_keep_a_companion_alive() -> anyhow::Result<()> {
+        let cache = bedrock::Live::new();
+        let first = cache
+            .get_or_try_init(|| async { Ok(Some(Arc::new(1))) })
+            .await?;
+        let first = first.ok_or(ProxyError::PackUnavailable)?;
+        let observed = Arc::downgrade(&first);
+        let second = cache
+            .get_or_try_init(|| async { Err(ProxyError::PackUnavailable) })
+            .await?;
+        drop(first);
+        assert!(observed.upgrade().is_some());
+        drop(second);
+        assert!(observed.upgrade().is_none());
+        let next = cache
+            .get_or_try_init(|| async { Ok(Some(Arc::new(2))) })
+            .await?;
+        assert_eq!(next.as_deref(), Some(&2));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stalled_bedrock_publication_does_not_hold_a_java_login() -> anyhow::Result<()> {
+        let data = tempfile::tempdir()?;
+        let host = PackHost::new(Store::open(data.path())?);
+        let base = PublicBaseUrl::default();
+        let mut settings = PackConfig::new(host, "test", base.clone());
+        let release = ReleaseId::generate();
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (finish, resume) = tokio::sync::oneshot::channel();
+        let first = Mutex::new(Some((entered, resume)));
+        settings.packless = Some(Arc::new(move |_| {
+            let barrier = first
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some((entered, resume)) = barrier {
+                let _ = entered.send(());
+                let _ = resume.blocking_recv();
+            }
+            true
+        }));
+        let config = Arc::new(settings);
+        let phone = config.clone();
+        let waiting = tokio::spawn(async move { phone.companion(release).await });
+        tokio::time::timeout(Duration::from_secs(5), started).await??;
+        // Even a Java request for the very same release must finish first.
+        let java =
+            tokio::time::timeout(Duration::from_secs(5), config.lookup(release, &base)).await;
+        let _ = finish.send(());
+        assert!(waiting.await??.is_none());
+        assert!(java??.is_none());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn cancelled_pack_read_holds_capacity_until_the_worker_exits() -> anyhow::Result<()> {

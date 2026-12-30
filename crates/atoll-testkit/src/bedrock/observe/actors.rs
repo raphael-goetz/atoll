@@ -30,7 +30,9 @@ pub struct Entity {
     pub invisible: bool,
     /// Mark variant selected for this viewer's attachables.
     pub mark: i32,
-    /// The skin in the list when this player spawned.
+    /// Player profile addressed by a skin update. Other actors have none.
+    pub profile: Option<uuid::Uuid>,
+    /// Last skin advertised for this player, including after spawn.
     pub skin: Option<SkinShape>,
     /// Latest motion in blocks per tick.
     pub velocity: [f32; 3],
@@ -68,6 +70,7 @@ impl State {
                         size,
                         invisible,
                         mark,
+                        profile: Some(uuid),
                         skin: self.skins.get(&uuid).copied(),
                         name,
                         position,
@@ -110,6 +113,7 @@ impl State {
                         size,
                         invisible,
                         mark,
+                        profile: None,
                         skin: None,
                         name,
                         position,
@@ -221,6 +225,21 @@ impl State {
                             self.players.insert(uuid, name);
                         }
                         _ => return Err(Error::Invalid("unknown player list action")),
+                    }
+                }
+                Event::Players
+            }
+            93 => {
+                let profile = input.uuid()?;
+                let skin = skin_shape(input)?;
+                input.bytes()?; // new skin name
+                input.bytes()?; // previous skin name
+                if let Some(listed) = self.skins.get_mut(&profile) {
+                    *listed = skin;
+                }
+                for actor in self.entities.values_mut() {
+                    if actor.profile == Some(profile) {
+                        actor.skin = Some(skin);
                     }
                 }
                 Event::Players

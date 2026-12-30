@@ -1305,6 +1305,38 @@ mod tests {
         assert_eq!(engine.online_players().len(), count);
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_caption_refresh_shares_a_count_but_keeps_each_viewers_name() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let engine = engine(dir.path()).await?;
+        let (menus, _events) = engine.install_menus();
+        let first = Bot::connect(engine.local_addr(), BotOptions::named("First")).await?;
+        online(&engine, 1).await;
+        let id = PlayerId(first.uuid());
+        {
+            let frame = menus.viewer_batch();
+            let header = frame(id)?;
+            assert_eq!(header.name, "First");
+            assert_eq!(header.server_online, 1);
+            // A join between rendering the list and the sidebar must not
+            // change this frame's count or leak the first viewer's name.
+            let next = Bot::connect(engine.local_addr(), BotOptions::named("Next")).await?;
+            online(&engine, 2).await;
+            let other = PlayerId(next.uuid());
+            let sidebar = frame(other)?;
+            assert_eq!(sidebar.name, "Next");
+            assert_eq!(sidebar.server_online, header.server_online);
+            assert_eq!(menus.viewer_batch()(id)?.server_online, 2);
+            next.disconnect().await?;
+            online(&engine, 1).await;
+            assert!(matches!(frame(other), Err(MenuError::Offline)));
+        }
+        first.disconnect().await?;
+        online(&engine, 0).await;
+        engine.shutdown().await?;
+        Ok(())
+    }
+
     // A managed server's snapshot has no registry artifact of its own; the
     // verified registry of the release's Java build supplies the icons.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

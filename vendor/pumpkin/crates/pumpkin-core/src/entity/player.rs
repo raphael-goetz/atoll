@@ -924,6 +924,19 @@ struct SkinMetadata {
     model: Option<String>,
 }
 
+// Only the texture identifier comes from the profile. Older profiles use
+// HTTP but the image request always uses HTTPS and never follows a redirect.
+fn texture_url(source: &str) -> Option<String> {
+    let hash = source
+        .strip_prefix("https://")
+        .or_else(|| source.strip_prefix("http://"))?
+        .strip_prefix("textures.minecraft.net/texture/")?;
+    if hash.is_empty() || hash.len() > 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("https://textures.minecraft.net/texture/{hash}"))
+}
+
 fn decode_skin_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -984,15 +997,29 @@ impl Player {
             .ok()?;
         let textures: TexturesProperty = serde_json::from_slice(&decoded).ok()?;
         let skin_texture = textures.textures.skin?;
-        let url = skin_texture.url;
+        let url = texture_url(&skin_texture.url)?;
         let is_slim = skin_texture
             .metadata
             .as_ref()
             .and_then(|m| m.model.as_deref())
             .is_some_and(|model| model == "slim");
 
-        let client = pumpkin_auth::client();
-        let bytes = client.get(&url).send().await.ok()?.bytes().await.ok()?;
+        let client = pumpkin_auth::client_builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .ok()?;
+        let mut response = client.get(&url).send().await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if bytes.len() + chunk.len() > 128 * 1024 {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
         Self::skin_from_png(&bytes, url, is_slim)
     }
 
@@ -1004,7 +1031,42 @@ impl Player {
         id: String,
         is_slim: bool,
     ) -> Option<pumpkin_protocol::bedrock::client::Skin> {
-        let (width, height, mut rgba) = decode_skin_png(bytes)?;
+        let (_, height, rgba) = decode_skin_png(bytes)?;
+        Self::classic_skin(height, rgba, id, is_slim)
+    }
+
+    // Both editions use an opaque base layer. Never relay client-supplied
+    // geometry, account fields, trust flags, scripts or marketplace content.
+    fn login_skin(&self) -> Option<pumpkin_protocol::bedrock::client::Skin> {
+        let data = self.as_bedrock()?.client_data()?;
+        if data.persona_skin
+            || data.premium_skin
+            || data.skin_image_width != 64
+            || !matches!(data.skin_image_height, 32 | 64)
+            || data.skin_data.len() > (64_usize * 64 * 4).div_ceil(3) * 4
+        {
+            return None;
+        }
+        let mut skin = Self::classic_skin(
+            data.skin_image_height as u32,
+            BASE64_STANDARD.decode(&data.skin_data).ok()?,
+            format!("pumpkin:{}", Uuid::new_v4()),
+            data.arm_size.eq_ignore_ascii_case("slim"),
+        )?;
+        skin.is_trusted = false;
+        Some(skin)
+    }
+
+    fn classic_skin(
+        height: u32,
+        mut rgba: Vec<u8>,
+        id: String,
+        is_slim: bool,
+    ) -> Option<pumpkin_protocol::bedrock::client::Skin> {
+        let width = 64;
+        if !matches!(height, 32 | 64) || rgba.len() != (width * height * 4) as usize {
+            return None;
+        }
 
         let opaque_mask = BASE64_STANDARD
             .decode(if height == 32 {
@@ -1020,6 +1082,7 @@ impl Player {
         }
 
         let mut skin = pumpkin_protocol::bedrock::client::Skin::steve();
+        skin.is_premium = false;
         skin.set_slim(is_slim);
         skin.image_width = width;
         skin.image_height = height;
@@ -1553,6 +1616,9 @@ impl Player {
 
     fn skin_for_bedrock(&self) -> pumpkin_protocol::bedrock::client::Skin {
         let skin = self.bedrock_skin.get_or_init(|| {
+            if let Some(skin) = self.login_skin() {
+                return Arc::new(ArcSwap::from_pointee(skin));
+            }
             let mut fallback = pumpkin_protocol::bedrock::client::Skin::steve();
             let id = format!("pumpkin:{}", self.gameprofile.id);
             if fallback.skin_id == "Standard_Custom" {
@@ -1561,21 +1627,63 @@ impl Player {
             }
             let skin = Arc::new(ArcSwap::from_pointee(fallback));
             let properties = self.gameprofile.properties.load_full();
-            if !properties.is_empty() {
-                let target = skin.clone();
+            if self.client.java().is_some() && !properties.is_empty() {
+                let server = self.world().server.clone();
+                let profile = self.gameprofile.id;
+                let connection = Arc::downgrade(&self.client);
                 drop(self.spawn_task(async move {
-                    if let Some(mut loaded) = Self::fetch_skin(&properties).await {
-                        if loaded.skin_id == "Standard_Custom" {
-                            loaded.skin_id.clone_from(&id);
-                            loaded.full_id = id;
-                        }
-                        target.store(Arc::new(loaded));
+                    if let Some(loaded) = Self::fetch_skin(&properties).await
+                        && let Some(server) = server.upgrade()
+                        && let Some(player) = server.get_player_by_uuid(profile)
+                        && let Some(client) = connection.upgrade()
+                        && Arc::ptr_eq(&client, &player.client)
+                    {
+                        player.update_bedrock_skin(loaded);
                     }
                 }));
             }
             skin
         });
         (**skin.load()).clone()
+    }
+
+    /// Keep late joiners and viewers already tracking this player in sync.
+    /// A skin update never adds a player to a list or respawns an actor.
+    pub fn update_bedrock_skin(&self, skin: pumpkin_protocol::bedrock::client::Skin) {
+        let cached = self
+            .bedrock_skin
+            .get_or_init(|| Arc::new(ArcSwap::from_pointee(skin.clone())));
+        cached.store(Arc::new(skin.clone()));
+        let Some(server) = self.world().server.upgrade() else {
+            return;
+        };
+        let uuid = self.gameprofile.id;
+        let packet = pumpkin_protocol::bedrock::client::CPlayerSkin { uuid, skin };
+        let mut bytes = Vec::new();
+        if crate::net::bedrock::BedrockClient::write_raw_packet(&packet, &mut bytes).is_err() {
+            return;
+        }
+        let payload = bytes::Bytes::from(bytes);
+        for viewer in server.audience_for(self) {
+            let Some(client) = viewer.client.bedrock() else {
+                continue;
+            };
+            client.try_enqueue_packet_data_filtering(
+                payload.clone(),
+                |_| {
+                    let visibility = self
+                        .tab_list_visibility
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    (self.tab_list_listed.load(Ordering::Relaxed)
+                        && !self.is_observing()
+                        && viewer.can_see_player(&uuid)
+                        && server.is_player_list_entry_current(self))
+                    .then_some(visibility)
+                },
+                |_| None,
+            );
+        }
     }
 
     /// Bedrock tab-list entry -> carries the skin, so it must precede `AddPlayer`.
@@ -12504,6 +12612,28 @@ mod tests {
         let java_block = 4.5f64;
         let bedrock_block = 5.0f64;
         assert!(bedrock_block > java_block);
+    }
+
+    #[test]
+    fn profile_looks_up_only_a_texture_id_and_rejects_bad_pixels() {
+        let url = "https://textures.minecraft.net/texture/0123abcd";
+        assert_eq!(super::texture_url(url).as_deref(), Some(url));
+        assert_eq!(
+            super::texture_url("http://textures.minecraft.net/texture/0123abcd").as_deref(),
+            Some(url)
+        );
+        for bad in [
+            "https://example.invalid/texture/1234",
+            "https://textures.minecraft.net/texture/",
+            "https://textures.minecraft.net/texture/1234/5678",
+        ] {
+            assert!(super::texture_url(bad).is_none());
+        }
+        for (height, count) in [(0, 0), (32, 8191), (64, 16385), (128, 32768)] {
+            assert!(
+                super::Player::classic_skin(height, vec![0; count], String::new(), false).is_none()
+            );
+        }
     }
 
     #[test]

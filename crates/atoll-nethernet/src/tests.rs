@@ -261,11 +261,17 @@ async fn switching_off_and_back_on_keeps_only_live_udp_routes() {
         assert_eq!(friend.read().await.as_ref(), b"\0joined");
         second.retire().await;
         assert_eq!(pool.peers.available_permits(), capacity - 2);
+        tokio::select! {
+            biased;
+            () = pool.wait_until_idle() => panic!("live players still need their routes"),
+            () = std::future::ready(()) => {}
+        }
         drop((peer, other));
         // This current-thread runtime has not polled either close task yet.
         assert_eq!(pool.peers.available_permits(), capacity - 2);
         closed.cancelled().await;
         other_closed.cancelled().await;
+        pool.wait_until_idle().await;
         assert_eq!(pool.peers.available_permits(), capacity);
         player.peer.close().await.unwrap();
         friend.peer.close().await.unwrap();

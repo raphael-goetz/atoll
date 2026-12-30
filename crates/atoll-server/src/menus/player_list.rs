@@ -2,7 +2,7 @@
 //! refresh task as menus. Each template keeps its own evaluation interval.
 use super::{Commands, Instant, Menus, PlayerId, State, Timestamp, Values, View, bindings, lock};
 use atoll_kraken::builtin::{CompiledSidebar, CompiledTabList};
-use atoll_pumpkin::Huds;
+use atoll_pumpkin::{Huds, MenuViewer};
 use std::time::Duration;
 
 #[derive(Default)]
@@ -56,13 +56,12 @@ impl Commands {
 impl State {
     fn caption_values(
         &self,
-        menus: &Menus,
+        mut viewer: MenuViewer,
         at: Timestamp,
         player: PlayerId,
-    ) -> Option<(String, Values)> {
-        let mut viewer = menus.viewer(player).ok()?;
+    ) -> (String, Values) {
         let locale = viewer.locale.take().unwrap_or_else(|| "en".into());
-        Some((locale, bindings(viewer, at, player, self)))
+        (locale, bindings(viewer, at, player, self))
     }
 
     pub(super) fn refresh_captions(&mut self, menus: &Menus) {
@@ -77,12 +76,15 @@ impl State {
         self.captions.arrivals = arrivals;
         let due = |deadline| joined || now >= deadline;
         let later = |ticks: u16| now + Duration::from_millis(u64::from(ticks) * 50);
+        // One lazy count across both surfaces, even on an arrival tick.
+        let viewer = menus.viewer_batch();
         if self.captions.list_due.is_some_and(due) {
             let at = Timestamp::now();
             let template = self.captions.list.as_ref();
             let result = huds.update_player_lists(|player| {
-                let (locale, values) = self.caption_values(menus, at, player)?;
-                let lines = template?.captions(&locale, &values).ok()?;
+                let template = template?;
+                let (locale, values) = self.caption_values(viewer(player).ok()?, at, player);
+                let lines = template.captions(&locale, &values).ok()?;
                 Some(lines.map(|text| text.component))
             });
             if let Err(error) = result {
@@ -94,8 +96,9 @@ impl State {
             let at = Timestamp::now();
             let template = self.captions.sidebar.as_ref();
             let result = huds.update_sidebars(|player| {
-                let (locale, values) = self.caption_values(menus, at, player)?;
-                let board = template?.render(&locale, &values).ok()??;
+                let template = template?;
+                let (locale, values) = self.caption_values(viewer(player).ok()?, at, player);
+                let board = template.render(&locale, &values).ok()??;
                 Some((
                     board.title.component,
                     board.lines.into_iter().map(|line| line.component).collect(),
