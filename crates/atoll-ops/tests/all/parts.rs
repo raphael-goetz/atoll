@@ -1928,6 +1928,36 @@ async fn pack_only_reviews_name_every_change_and_refuse_an_empty_release()
 }
 
 #[tokio::test]
+async fn a_new_message_cannot_take_a_retirement_key_during_planning()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let cms = atoll_kraken::Kraken::new(n.store.clone(), n.network);
+    let mut files = words("base", "");
+    n.change("part.install", n.upload(&files)).await?;
+    let draft = editing_import(&n.store, n.network)?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    cms.publish(draft.id, candidate.digest, draft.author)?;
+    let hello = cms.get_by_key(&"test.base:hello".parse()?, None)?.unwrap();
+    let key = format!("retired/{}", hello.id.to_string().to_ascii_lowercase());
+    version(&mut files, "1.1.0");
+    files.insert(
+        "en.json".into(),
+        serde_json::to_vec(&json!({(key.clone()):"Another"}))?,
+    );
+    let problem = n
+        .refused_plan(
+            "part.update",
+            json!({"id":"test.base","upload":n.upload(&files)["upload"]}),
+        )
+        .await;
+    assert_eq!(problem.code, ErrorCode::Conflict);
+    assert!(problem.message.contains(&key), "{problem:?}");
+    assert_eq!(n.generation(), 1);
+    assert_eq!(cms.get(hello.id, None)?, Some(hello));
+    Ok(())
+}
+
+#[tokio::test]
 async fn planning_checks_translations_pack_bytes_and_saved_schema_versions()
 -> Result<(), Box<dyn std::error::Error>> {
     let n = Network::new();

@@ -301,10 +301,28 @@ impl PartTexts {
         let mut retire = Vec::new();
         for (key, pin) in &imports.owned {
             if !self.messages.contains_key(key)
-                && let Some(row) = batch.lookup(tx, key)?
+                && let Some(mut row) = batch.lookup(tx, key)?
                 && row.reference() == *pin
                 && !row.tombstone
             {
+                // Free the original key for reinstallation. Reserve the tombstone
+                // key in the same pass for both the plan and the writer.
+                row.key = format!(
+                    "{}:retired/{}",
+                    row.key.namespace(),
+                    row.id.to_string().to_ascii_lowercase()
+                )
+                .parse()
+                .map_err(|_| invalid("Invalid retired message key"))?;
+                if self.messages.contains_key(&row.key) || batch.lookup(tx, &row.key)?.is_some() {
+                    return Err(ApiError::new(
+                        ErrorCode::Conflict,
+                        format!("Rename {} before retiring {key}.", row.key),
+                    ));
+                }
+                row.parent = Some(row.revision);
+                row.revision = crate::next_revision(row.revision)?;
+                row.tombstone = true;
                 retire.push(row);
             }
         }

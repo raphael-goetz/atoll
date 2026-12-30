@@ -312,19 +312,7 @@ impl DraftBatch {
         let mut rows = self.pending.clone();
         let crate::parts::Import { retire, files } = import;
         let retiring = !retire.is_empty();
-        for mut row in retire {
-            // A reinstalled part can use the original key again. Historical
-            // releases keep their exact IDs and keys, including after export.
-            row.key = format!(
-                "{}:retired/{}",
-                row.key.namespace(),
-                row.id.to_string().to_ascii_lowercase()
-            )
-            .parse()
-            .map_err(|_| invalid("Invalid retired message key"))?;
-            row.parent = Some(row.revision);
-            row.revision = next_revision(row.revision)?;
-            row.tombstone = true;
+        for row in retire {
             rows.insert(row.id, row);
         }
         let mut blobs = Vec::new();
