@@ -126,7 +126,7 @@ pub(super) fn clock(ctx: &Ctx, r: &Round) {
 
 pub(super) fn line(ctx: &Ctx, s: &Seat, r: &Round) {
     let now = ctx.tick();
-    if now < s.alert_until {
+    if now < s.alert_until || r.hunter.as_ref().is_some_and(|h| h.warned.contains(&s.id)) {
         return;
     }
     let text = if let Some(o) = s.opening {

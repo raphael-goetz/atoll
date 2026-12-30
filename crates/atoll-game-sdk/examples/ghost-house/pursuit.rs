@@ -171,6 +171,7 @@ pub(super) fn tick(ctx: &Ctx, r: &mut Round, manor: &Manor, gear: &Gear, people:
     if let Some(at) = at {
         solid = !ctx.line_clear(eye(at), eye(at)).unwrap_or(false);
         if solid {
+            hunter.warned.clear();
             if now.is_multiple_of(SECOND) {
                 check(ctx, ctx.sound(None, Sound::new(assets::RAP).at(eye(at))));
             }
@@ -183,13 +184,16 @@ pub(super) fn tick(ctx: &Ctx, r: &mut Round, manor: &Manor, gear: &Gear, people:
                     hit(ctx, hunter, s);
                     return;
                 }
-                for p in people
-                    .iter()
-                    .filter(|p| p.clear && distance2(at, p.pos) <= 1.5 * 1.5)
-                {
-                    if !hunter.warned.contains(&p.id)
-                        && ctx.action_bar(Some(p.id), "Strike now").is_ok()
-                    {
+                let in_reach = |p: &Person| p.clear && distance2(at, p.pos) <= 1.5 * 1.5;
+                hunter
+                    .warned
+                    .retain(|id| people.iter().any(|p| p.id == *id && in_reach(p)));
+                for p in people.iter().filter(|p| in_reach(p)) {
+                    if hunter.warned.contains(&p.id) {
+                        if now.is_multiple_of(SECOND) {
+                            check(ctx, ctx.action_bar(Some(p.id), "Strike now"));
+                        }
+                    } else if ctx.action_bar(Some(p.id), "Strike now").is_ok() {
                         hunter.warned.push(p.id);
                     }
                 }
