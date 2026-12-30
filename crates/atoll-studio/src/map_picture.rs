@@ -355,10 +355,14 @@ pub(crate) fn MapPicture(
     };
     #[cfg(not(target_arch = "wasm32"))]
     let permitted = true;
-    if !permitted
-        || map.parse::<crate::maps::Segment>().is_err()
+    if map.parse::<crate::maps::Segment>().is_err()
         || revision.parse::<crate::maps::Segment>().is_err()
     {
+        // An invalid address can never produce a preview. This is different
+        // from waiting for a valid picture or lacking permission to see it.
+        return fallback.unwrap_or_else(|| rsx! {});
+    }
+    if !permitted {
         return if explain {
             fallback.unwrap_or_else(|| rsx! {})
         } else {
