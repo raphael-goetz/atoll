@@ -56,6 +56,12 @@ impl BedrockClient {
                 }
 
                 for action in request.actions {
+                    if self.forwarded_entity_id().is_some()
+                        && !authoritative_move(player, &*screen_handler, &action)
+                    {
+                        result = 1;
+                        break;
+                    }
                     match action {
                         ItemStackRequestAction::CraftCreative {
                             creative_item_id,
@@ -124,8 +130,11 @@ impl BedrockClient {
                                 if dest_stack.is_empty() {
                                     dest_stack = source_stack.copy_with_count(count);
                                 } else if dest_stack.are_items_and_components_equal(&source_stack) {
-                                    dest_stack.item_count =
-                                        dest_stack.item_count.saturating_add(count);
+                                    if count > dest_stack.get_max_stack_size().saturating_sub(dest_stack.item_count) {
+                                        result = 1;
+                                        break;
+                                    }
+                                    dest_stack.item_count += count;
                                 } else {
                                     tracing::debug!(
                                         "Destination stack is not compatible with source stack"
@@ -881,7 +890,11 @@ impl BedrockClient {
         };
 
         // Send Bedrock specific responses and updates
+        let correct = responses.iter().any(|r| r.result != 0);
         self.try_enqueue_client_packet(&CItemStackResponse { responses });
+        if correct && self.forwarded_entity_id().is_some() {
+            player.sync_inventory_to_client();
+        }
 
         if inventory_updated {
             player.update_bedrock_shield_sneaking();
@@ -903,6 +916,54 @@ impl BedrockClient {
                 storage_item: NetworkItemStackDescriptor::default(),
             });
         }
+    }
+}
+
+/// Check the actual inventory slot, not the label supplied by the device.
+fn authoritative_move(
+    player: &Player,
+    screen: &dyn ScreenHandler,
+    action: &pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction,
+) -> bool {
+    use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction as A;
+    use pumpkin_inventory::Inventory;
+    let world = player.world();
+    let policy = world.player_policy.get();
+    let locks = policy.map_or(0, |p| p.locked_slots(player));
+    let inventory: Arc<dyn Inventory> = player.inventory.clone();
+    let server = world.server.upgrade();
+    let check = |slot: &ItemStackRequestSlotInfo, take: bool| {
+        let name = slot.container_name.container_name;
+        if !matches!(name, ContainerName::Inventory | ContainerName::HotBar
+            | ContainerName::CombinedHotBarAndInventory | ContainerName::Armor
+            | ContainerName::Offhand | ContainerName::Cursor)
+        {
+            return true;
+        }
+        if name != ContainerName::Cursor {
+            let Some(actual) = map_bedrock_container_slot(screen, name, slot.slot_id)
+                .and_then(|i| screen.get_behaviour().slots.get(i)) else { return false; };
+            if (take && !actual.can_take_items(player))
+                || (Arc::ptr_eq(&actual.get_inventory(), &inventory)
+                    && actual.get_index() <= 40 && locks & (1 << actual.get_index()) != 0)
+            {
+                return false;
+            }
+        }
+        let stack = get_slot_stack(screen, slot, None);
+        let id = if stack.is_empty() { 0 } else { stack.uid.get() };
+        id == slot.stack_id && server.as_ref().and_then(|s| s.item_hook.get())
+            .is_none_or(|hook| hook.allow_move(&stack))
+    };
+    match action {
+        A::Take { source, destination, .. } | A::Place { source, destination, .. } =>
+            check(source, true) && check(destination, false),
+        A::Swap { slot1, slot2 } => check(slot1, true) && check(slot2, true),
+        A::Drop { source, .. } => policy.is_none_or(|p| p.allow_drops()) && check(source, true),
+        A::Consume { source, .. } => check(source, true),
+        A::Destroy { source, .. } => player.gamemode.load() == GameMode::Creative && check(source, true),
+        A::CraftCreative { .. } => player.gamemode.load() == GameMode::Creative,
+        _ => true,
     }
 }
 
