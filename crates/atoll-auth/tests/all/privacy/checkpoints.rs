@@ -4,7 +4,7 @@
 use std::{fs, path::PathBuf};
 
 use atoll_ai::triage::{Assessment, Label, Uncertainty};
-use atoll_control::{Queued, admission::Authority};
+use atoll_control::{Queued, admission::Authority, settlement::ledger};
 use atoll_moderation::{
     appeals, cases,
     decisions::{self, Confirmation},
@@ -210,6 +210,7 @@ impl Records {
                 )?;
                 conversation(tx, f, now)?;
                 moderation(tx, f, now, &mut private)?;
+                part_balances(tx, f, now)?;
                 Ok(())
             })
             .unwrap();
@@ -289,6 +290,11 @@ impl Records {
         assert_eq!(sections["console"].as_array().unwrap().len(), 1);
         assert!(sections["console"][0]["accepted_at"].is_string());
         assert_eq!(sections["edits"][0]["state"], "done");
+        let money = sections["part_ledger"].as_array().unwrap();
+        assert_eq!(money.len(), 2);
+        assert!(money.iter().any(|row| row["balance"] == 10));
+        assert!(money.iter().any(|row| row["amount"] == 10));
+        assert!(money.iter().all(|row| row["currency"] == "test:tokens"));
         assert_eq!(sections["maps"][0]["activity"], "comment");
         assert_eq!(sections["assets"][0]["use"], "model");
         assert_eq!(sections["uploads"][0]["bytes"], 12);
@@ -314,6 +320,16 @@ impl Records {
             .read(|tx| {
                 assert!(!atoll_social::privacy::discover(tx, network, f.reference)?);
                 assert!(atoll_social::privacy::discover(tx, network, f.other)?);
+                assert!(!ledger::privacy::discover(
+                    tx,
+                    network,
+                    &f.reference.to_string()
+                )?);
+                assert!(ledger::privacy::discover(
+                    tx,
+                    network,
+                    &f.other.to_string()
+                )?);
                 assert!(
                     atoll_chat::privacy::notice(tx, network, f.reference)?.unwrap() > self.notice
                 );
@@ -372,6 +388,27 @@ impl Records {
         assert_eq!(saved["pieces"][0]["owner"], json!(uuid::Uuid::nil()));
         assert_eq!(saved["pieces"][1]["owner"], OTHER);
     }
+}
+
+fn part_balances(tx: &mut WriteTx, f: &Fixture, at: Timestamp) -> atoll_store::Result<()> {
+    let network = f.game.subject().network;
+    let ms = u64::try_from(at.into_jiff().as_millisecond()).unwrap();
+    for (reference, amount, enrolment) in [
+        (f.reference, 10, "hidden-enrolment"),
+        (f.other, 20, "hidden-other"),
+    ] {
+        let reward = serde_json::from_value(json!({
+            "grants": [{"kind":"currency", "currency":"test:tokens", "amount":amount}]
+        }))?;
+        ledger::Ledger::new(network, "test.part", 100, ms).pay(
+            tx,
+            enrolment,
+            "completion",
+            &reference.to_string(),
+            &reward,
+        )?;
+    }
+    Ok(())
 }
 
 fn conversation(tx: &mut WriteTx, f: &Fixture, at: Timestamp) -> atoll_store::Result<()> {
