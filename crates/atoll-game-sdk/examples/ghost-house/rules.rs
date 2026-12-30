@@ -117,6 +117,7 @@ pub(super) struct Seat {
     pub(super) last_safe: Vec3,
     pub(super) previous: Vec3,
     pub(super) swings: Option<u32>,
+    // Nonzero until a sample confirms the return teleport.
     pub(super) resume_at: u64,
     pub(super) hp: Vitality,
     pub(super) keys: usize,
@@ -154,6 +155,12 @@ impl Seat {
             self.opening = None;
             return false;
         };
+        if self.resume_at != 0 {
+            if super::manor::distance2(at, self.pos) > 0.25 {
+                return false;
+            }
+            self.resume_at = 0;
+        }
         self.pos = at;
         true
     }
@@ -309,7 +316,9 @@ impl Round {
         self.seats[i].id = id;
         self.seats[i].until = None;
         self.seats[i].pending_body = false;
-        self.seats[i].resume_at = now + 1;
+        // The next sample can still be the lobby, before the queued move.
+        self.seats[i].resume_at = now + 2;
+        self.seats[i].pos = self.seats[i].last_safe;
         self.seats[i].previous = self.seats[i].pos;
         self.seats[i].corrected_hit = None;
         self.seats[i].swings = None;

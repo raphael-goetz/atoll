@@ -1,5 +1,5 @@
 use crate::tests::{Game, begin_hunt, move_to, state, with_options};
-use atoll_game_sdk::{DownInfo, InputEvent, Vec3, play::Action};
+use atoll_game_sdk::{DownInfo, InputEvent, Player, Vec3, play::Action};
 
 const FLOOR: Vec3 = Vec3 {
     x: 8.5,
@@ -39,4 +39,28 @@ fn death_and_expired_reservations_leave_the_whole_pile_on_the_last_safe_floor() 
         assert_eq!(state(&g).seats[2].keys, 6);
         assert_eq!(state(&g).seats[1].dropped, 0);
     }
+}
+
+#[test]
+fn a_returning_player_cannot_collect_a_pile_from_the_arrival_sample() {
+    let mut g = with_options(3, &[]);
+    begin_hunt(&mut g);
+    let now = state(&g).since;
+    let lobby = state(&g).seats[1].pos;
+    down(&mut g, 1);
+    let seat = &state(&g).seats[2];
+    let (id, name, saved) = (seat.id, seat.name.clone(), seat.pos);
+    g.player_left(id);
+    g.player_joined(Player { id: 99, name });
+    move_to(&mut g, 2, lobby);
+    for tick in [now + 1, now + 2] {
+        g.tick(tick);
+        assert_eq!(state(&g).seats[1].dropped, 3);
+    }
+    assert!(g.mock().take().contains(&Action::Teleport(99, saved)));
+    move_to(&mut g, 2, saved);
+    g.tick(now + 3);
+    move_to(&mut g, 2, lobby);
+    g.tick(now + 4);
+    assert_eq!(state(&g).seats[2].keys, 6);
 }

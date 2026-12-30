@@ -294,9 +294,11 @@ pub(super) fn pickup(ctx: &Ctx, r: &mut Round, gear: &Gear) {
             continue;
         }
         let pos = r.seats[i].pos;
-        if let Some(j) = r.seats.iter().position(|s| {
-            s.active() && !s.ghost && ctx.tick() >= s.resume_at && distance2(s.pos, pos) <= 1.
-        }) {
+        if let Some(j) = r
+            .seats
+            .iter()
+            .position(|s| s.active() && !s.ghost && s.resume_at == 0 && distance2(s.pos, pos) <= 1.)
+        {
             let count = std::mem::take(&mut r.seats[i].dropped);
             let s = &mut r.seats[j];
             s.keys += count;
