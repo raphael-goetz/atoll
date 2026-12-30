@@ -84,6 +84,7 @@ impl State {
                     return Ok(None);
                 };
                 self.entities.remove(&id);
+                self.armor.remove(&id);
                 Event::Entity(id)
             }
             17 => Event::Pickup {
@@ -113,6 +114,17 @@ impl State {
                 } else {
                     return Ok(None);
                 }
+            }
+            32 => {
+                let id = runtime_id(input)?;
+                let armor = (0..5)
+                    .map(|_| Item::read(input))
+                    .collect::<Result<Vec<_>>>()?;
+                if !self.entities.contains_key(&id) {
+                    return Ok(None);
+                }
+                self.armor.insert(id, armor);
+                Event::Entity(id)
             }
             39 => {
                 let id = runtime_id(input)?;

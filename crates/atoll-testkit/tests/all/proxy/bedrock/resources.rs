@@ -6,7 +6,10 @@ use atoll_pack::{
     host::PackHost,
 };
 use atoll_proxy::packs::PackConfig;
-use atoll_types::ReleaseId;
+use atoll_pumpkin::items::{ItemActionKind, ItemEvent, ItemListener};
+use atoll_types::{PlayerId, ReleaseId};
+use atoll_wire::items::ItemPacket;
+use tokio::sync::mpsc;
 
 const JAVA: Target = Target::Java26_4_1;
 
@@ -31,7 +34,7 @@ fn content(store: &Store) -> Result<ContentSet> {
         "assets":{"demo:ghost.bbmodel":ghost,"demo:textures/item/blue.png":pixels,"demo:token.json":icon,"demo:base.json":base},
         "entries":[
             {"id":id(0)?,"key":"atoll:token","schema_version":1,"definition":{"kind":"item","data":{
-                "display_name":[{"text":"Token"}],"model":{"path":"demo:token.json","hash":icon},"material":"minecraft:paper"
+                "display_name":[{"text":"Token"}],"lore":[[{"text":"Lights the way."}]],"model":{"path":"demo:token.json","hash":icon},"material":"minecraft:paper"
             }}},
             {"id":id(1)?,"key":"atoll:light","schema_version":1,"definition":{"kind":"block","data":{
                 "model":{"path":"demo:base.json","hash":base},"carrier":"note_block","collision":"full","hardness":0.5,
@@ -268,6 +271,137 @@ async fn the_opening_world_registers_the_same_release_for_both_players() -> Resu
             }
         })
         .await?;
+        Ok(())
+    })
+    .await
+}
+
+struct Uses(mpsc::UnboundedSender<ItemEvent>);
+impl ItemListener for Uses {
+    fn on_item(&self, event: &ItemEvent) {
+        if event.action == ItemActionKind::Use {
+            let _ = self.0.send(event.clone());
+        }
+    }
+}
+
+async fn ready(engine: &RunningEngine, pair: &Pair) -> Result {
+    timeout(WAIT, async {
+        loop {
+            if let Some(gate) = engine.pack_gate(PlayerId(pair.player))
+                && gate.base_usable(gate.release)
+                && engine
+                    .pack_gate(PlayerId(pair.java.uuid()))
+                    .is_some_and(|java| java.base_usable(gate.release))
+            {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn moved_items_keep_their_identity_and_both_clients_use_the_same_item() -> Result {
+    mixed(true, true, async |mut visit| {
+        let pair = &mut visit.pair;
+        pair.together(visit.lobby).await?;
+        let engine = &visit.lobby.engine;
+        ready(engine, pair).await?;
+        let (sender, mut uses) = mpsc::unbounded_channel();
+        engine.subscribe_items(Arc::new(Uses(sender)));
+        let token = id(0)?;
+        let java = engine.give_item(pair.java.uuid(), token, 3).await?;
+        let bed = engine.give_item(pair.player, token, 3).await?;
+        assert_eq!(bed.stack, java.stack);
+        assert!(java.stack.component("minecraft:item_model").is_some());
+        pair.java
+            .wait_for(
+                |event| match event {
+                    BotEvent::Item(
+                        ItemPacket::Slot {
+                            stack: Some(stack), ..
+                        }
+                        | ItemPacket::Inventory {
+                            stack: Some(stack), ..
+                        },
+                    ) => stack == &java.stack,
+                    BotEvent::Item(ItemPacket::Content { slots, .. }) => {
+                        slots.iter().flatten().any(|s| s == &java.stack)
+                    }
+                    _ => false,
+                },
+                WAIT,
+            )
+            .await?;
+        pair.bed
+            .wait_until(
+                |s| {
+                    s.inventory()
+                        .first()
+                        .is_some_and(|i| s.item_name(i) == Some("atoll:token") && i.count == 3)
+                },
+                WAIT,
+            )
+            .await?;
+        let item = pair.bed.state().inventory()[0].clone();
+        assert!(
+            item.display_name
+                .as_deref()
+                .is_some_and(|n| n.contains("Token"))
+        );
+        assert!(
+            item.lore
+                .iter()
+                .any(|line| line.contains("Lights the way."))
+        );
+        assert!(item.net_id.is_some());
+        pair.bed
+            .move_stack(bedrock::Slot::Inventory(0), bedrock::Slot::Inventory(2), 2)
+            .await?;
+        pair.bed
+            .wait_until(
+                |s| {
+                    s.inventory().get(2).is_some_and(|moved| {
+                        moved.id == item.id && moved.count == 2 && s.inventory()[0].count == 1
+                    })
+                },
+                WAIT,
+            )
+            .await?;
+        let moved = engine.inventory(pair.player)?;
+        assert_eq!(
+            moved[&2].component("minecraft:custom_data"),
+            java.stack.component("minecraft:custom_data")
+        );
+        // Replay the old hand in a now-empty slot. A correction must arrive
+        // before any action can reach the game.
+        pair.bed.select_hotbar(1).await?;
+        let mut updates = pair.bed.events().resubscribe();
+        pair.bed.use_previous_hand(&item).await?;
+        timeout(WAIT, async {
+            while !matches!(updates.recv().await?, bedrock::Event::Inventory(0)) {}
+            Ok::<_, tokio::sync::broadcast::error::RecvError>(())
+        })
+        .await??;
+        assert!(uses.try_recv().is_err());
+        assert!(!engine.inventory(pair.player)?.contains_key(&1));
+        pair.bed.select_hotbar(2).await?;
+        pair.bed.use_item(0, 1).await?;
+        pair.java.use_item(0, 1).await?;
+        let mut players = std::collections::BTreeSet::new();
+        for _ in 0..2 {
+            let event = timeout(WAIT, uses.recv()).await?.context("no item use")?;
+            assert_eq!(event.item, token);
+            assert_eq!(event.refused, None);
+            players.insert(event.player);
+        }
+        assert_eq!(
+            players,
+            std::collections::BTreeSet::from([pair.player, pair.java.uuid()])
+        );
         Ok(())
     })
     .await

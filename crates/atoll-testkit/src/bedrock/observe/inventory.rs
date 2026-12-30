@@ -15,6 +15,10 @@ pub struct Item {
     pub net_id: Option<i32>,
     /// Runtime block state for placeable items.
     pub block_id: u32,
+    /// Display name supplied by the server, including Bedrock formatting.
+    pub display_name: Option<String>,
+    /// Additional text lines in display order.
+    pub lore: Vec<String>,
     /// Complete encoded descriptor, including optional user data.
     pub raw: Vec<u8>,
 }
@@ -27,7 +31,7 @@ impl Item {
         let aux = input.var()?;
         let net_id = input.bool()?.then(|| input.signed()).transpose()?;
         let block_id = input.var()?;
-        input.bytes()?;
+        let (display_name, lore) = display(input.bytes()?)?;
         let raw = start[..start.len() - input.remaining().len()].to_vec();
         Ok(Self {
             id,
@@ -35,9 +39,49 @@ impl Item {
             aux,
             net_id,
             block_id,
+            display_name,
+            lore,
             raw,
         })
     }
+}
+
+fn display(extra: &[u8]) -> Result<(Option<String>, Vec<String>)> {
+    let mut name = None;
+    let mut lore = Vec::new();
+    if let Some(bytes) = extra.strip_prefix(&[255, 255, 1, 10, 0]) {
+        let mut input = Reader::new(bytes);
+        loop {
+            let tag = input.byte()?;
+            if tag == 0 {
+                break;
+            }
+            if input.bytes()? != b"display" || tag != 10 {
+                skip_value(&mut input, tag, 1)?;
+                continue;
+            }
+            loop {
+                let field = input.byte()?;
+                if field == 0 {
+                    break;
+                }
+                match (field, input.bytes()?) {
+                    (8, b"Name") => name = Some(input.string()?),
+                    (9, b"Lore") => {
+                        let element = input.byte()?;
+                        for _ in 0..input.signed()? {
+                            if element != 8 || lore.len() >= 256 {
+                                return Err(Error::Invalid("invalid item lore"));
+                            }
+                            lore.push(input.string()?);
+                        }
+                    }
+                    _ => skip_value(&mut input, field, 2)?,
+                }
+            }
+        }
+    }
+    Ok((name, lore))
 }
 
 /// A shaped or shapeless entry in the server's recipe book.

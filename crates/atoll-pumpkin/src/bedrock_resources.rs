@@ -6,7 +6,16 @@ use atoll_wire::bedrock::{
 };
 use bytes::Bytes;
 use pumpkin_core::net::bedrock::{BedrockClient, BedrockResources};
-use pumpkin_protocol::bedrock::client::{BlockProperty, ItemData};
+use pumpkin_data::{
+    data_component_impl::{CustomDataImpl, CustomNameImpl, DamageImpl, LoreImpl},
+    item_stack::ItemStack,
+};
+use pumpkin_nbt::{Nbt, compound::NbtCompound, tag::NbtTag};
+use pumpkin_protocol::bedrock::{
+    client::{BlockProperty, ItemData},
+    network_item::ItemStackWrapper,
+};
+use pumpkin_util::translation::Locale;
 use std::{
     collections::HashMap,
     io,
@@ -19,6 +28,7 @@ struct Installed {
     _slot: Arc<Slot>,
     registry: Arc<Registry>,
     gate: Arc<crate::PackGate>,
+    locale: Locale,
 }
 
 fn slot(pin: Pin) -> io::Result<Arc<Slot>> {
@@ -77,11 +87,56 @@ pub(crate) async fn install(
             _slot: slot,
             registry,
             gate: Arc::new(gate),
+            locale: client
+                .client_data
+                .load()
+                .as_ref()
+                .as_ref()
+                .and_then(|data| data.language_code.parse().ok())
+                .unwrap_or(Locale::EnUs),
         }))
         .map_err(|_| io::ErrorKind::AlreadyExists.into())
 }
 
 impl BedrockResources for Installed {
+    fn item(&self, stack: &ItemStack) -> Option<ItemStackWrapper> {
+        // Only the engine stack carries Atoll identity. No contents of the
+        // private custom data compound are copied to the phone.
+        if stack.is_empty() {
+            return None;
+        }
+        stack.get_data_component::<CustomDataImpl>()?;
+        let key = crate::items::game_item_name(stack)?;
+        let id = self.registry.item(&key)?;
+        let mut display = NbtCompound::new();
+        if let Some(name) = stack.get_data_component::<CustomNameImpl>() {
+            display.put_string("Name", name.name.0.to_bedrock_legacy(self.locale));
+        }
+        if let Some(lore) = stack.get_data_component::<LoreImpl>() {
+            display.put_list(
+                "Lore",
+                lore.lines
+                    .iter()
+                    .map(|line| {
+                        NbtTag::String(line.0.to_bedrock_legacy(self.locale).into_boxed_str())
+                    })
+                    .collect(),
+            );
+        }
+        let mut tag = NbtCompound::new();
+        tag.put_compound("display", display);
+        if let Some(wear) = stack.get_data_component::<DamageImpl>() {
+            tag.put_int("Damage", wear.damage);
+        }
+        Some(ItemStackWrapper {
+            id,
+            stack_size: u16::from(stack.item_count),
+            net_id: Some(stack.uid),
+            nbt_data: Nbt::new(String::new(), tag),
+            ..Default::default()
+        })
+    }
+
     fn blocks(&self, entries: &mut Vec<BlockProperty>) {
         self.registry.blocks(entries);
     }
