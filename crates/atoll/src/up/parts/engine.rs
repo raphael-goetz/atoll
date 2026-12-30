@@ -1,0 +1,217 @@
+//! Preparation owns no writer. The read transaction remains open across
+//! nested calls so even keys selected by an earlier result are frozen.
+use atoll_auth::AuditLog;
+use atoll_control::settlement::{Answer, DeliveryRequest, PreparedDelivery, receipts};
+use atoll_ops::{
+    AuditSink, Context, PrincipalKind, Risk,
+    audit::{AuditMetadata, AuditRow, Outcome},
+};
+use atoll_part::{ActiveSet, Kind};
+use atoll_store::{Result, Storage, WriteTx};
+use atoll_types::{OperationId, Timestamp};
+use serde_json::{Value, json};
+
+use super::{
+    Access, Host, Reads, access, denied,
+    effects::{self, Effects},
+    guest_error, invalid,
+    reads::{self, Inputs},
+    recipe, unavailable,
+};
+
+struct Prepared {
+    context: Context,
+    access: Access,
+    request: DeliveryRequest,
+    reads: Reads,
+    effects: Effects,
+    output: Value,
+    read_only: bool,
+    replay: bool,
+}
+
+impl Prepared {
+    fn check(&self, tx: &WriteTx) -> Result<()> {
+        self.access.check(
+            &self.context,
+            tx,
+            self.request.network,
+            self.request.generation,
+        )
+    }
+
+    fn evaluate(&mut self, inputs: &Inputs<'_>, host: &Host) -> Result<Value> {
+        let active = inputs.active;
+        let request = inputs.request;
+        let (owner, item) = active.contribution(&request.consumer).ok_or_else(invalid)?;
+        let operation = owner.documents.operations.get(&item.id);
+        if let Some(op) = operation {
+            effects::validate(&op.input, &request.arguments)?;
+            if let Some(usage) = &op.requires {
+                let bound = reads::key(request, &request.arguments, &usage.key)?;
+                if self.reads.fact(
+                    inputs.tx,
+                    active,
+                    request.network,
+                    &usage.fact,
+                    &bound,
+                    None,
+                )? != true
+                {
+                    return Err(denied());
+                }
+            }
+        }
+        let mut budget = None;
+        let mut invoke = |uses: &str, args: Value| -> Result<Value> {
+            if uses == "atoll.notify" {
+                if request.subject.is_none() {
+                    return Err(denied());
+                }
+                self.effects
+                    .notify(owner, args["message"].as_str().ok_or_else(invalid)?)?;
+                return Ok(json!({}));
+            }
+            if active
+                .contribution(uses)
+                .is_some_and(|(_, item)| matches!(item.kind, Kind::Fact {}))
+            {
+                let value =
+                    self.reads
+                        .fact(inputs.tx, active, request.network, uses, &args, None)?;
+                return Ok(json!({"value":value}));
+            }
+            let (provider, service, _) = access::function(active, uses)?;
+            let (delivery, handles) = inputs.load(&mut self.reads, uses, &args)?;
+            let bytes = provider.file(&service.file).map_err(|_| unavailable())?;
+            let sandbox = host.sandbox()?;
+            let proposal = budget
+                .get_or_insert_with(|| sandbox.recipe())
+                .handle(&bytes, &delivery)
+                .map_err(guest_error)?;
+            self.effects
+                .accept(inputs, &self.reads, uses, &delivery, handles, proposal)
+        };
+        let args = request.arguments.clone();
+        if let Some(op) = operation {
+            let output = invoke(&op.uses, args)?;
+            effects::validate(&op.output, &output)?;
+            Ok(output)
+        } else {
+            recipe::run(active, &request.consumer, args, invoke)
+        }
+    }
+}
+
+impl Host {
+    pub(super) fn prepare_in(
+        &self,
+        active: &ActiveSet,
+        request: &DeliveryRequest,
+    ) -> Result<Box<dyn PreparedDelivery>> {
+        if request.network != self.network
+            || request.generation != active.generation()
+            || request.trigger.id.is_empty()
+            || request.trigger.id.len() > 256
+            || !request.arguments.is_object()
+        {
+            return Err(denied());
+        }
+        let (owner, item) = active.contribution(&request.consumer).ok_or_else(invalid)?;
+        let _permit = self.admit(&owner.manifest.id)?;
+        let read_only = owner
+            .documents
+            .operations
+            .get(&item.id)
+            .is_some_and(|op| op.risk == Risk::Read);
+        let mut plan = Prepared {
+            context: self.context.clone(),
+            access: Access::resolve(active, request)?,
+            request: request.clone(),
+            reads: Reads::default(),
+            effects: Effects::default(),
+            output: Value::Null,
+            read_only,
+            replay: false,
+        };
+        // Installer authority can change without a new parts generation.
+        // Check before disclosing private state and again at acceptance.
+        self.store.write(|tx| plan.check(tx))?;
+        self.store.read(|tx| {
+            if !read_only && let Some(answer) = receipts::replay(tx, request)? {
+                plan.output = answer.output;
+                plan.replay = true;
+            } else {
+                let inputs = Inputs {
+                    store: &self.store,
+                    tx,
+                    request,
+                    active,
+                };
+                plan.output = plan.evaluate(&inputs, self)?;
+            }
+            Ok(())
+        })?;
+        if read_only {
+            if !plan.effects.empty() {
+                return Err(denied());
+            }
+            self.store.write(|tx| {
+                plan.check(tx)?;
+                plan.reads.check(tx, self.network)
+            })?;
+        }
+        Ok(Box::new(plan))
+    }
+}
+
+impl PreparedDelivery for Prepared {
+    fn output(&self) -> &Value {
+        &self.output
+    }
+
+    fn commit(self: Box<Self>, tx: &mut WriteTx) -> Result<Answer> {
+        self.check(tx)?;
+        let request = &self.request;
+        if !self.read_only
+            && let Some(answer) = receipts::replay(tx, request)?
+        {
+            return Ok(answer);
+        }
+        if self.replay {
+            return Err(denied());
+        }
+        self.reads.check(tx, request.network)?;
+        if self.read_only {
+            return Ok(Answer {
+                output: self.output,
+                messages: vec![],
+                movements: vec![],
+            });
+        }
+        let now = Timestamp::now();
+        let answer = self
+            .effects
+            .apply(tx, request, &self.reads, now, self.output)?;
+        receipts::save(tx, request, &answer, now)?;
+        AuditLog.access(
+            tx,
+            AuditRow {
+                actor: "local".into(),
+                kind: PrincipalKind::Local,
+                delegation: None,
+                operation: "part.deliver".into(),
+                scope: format!("network:{}", request.network),
+                target: request.consumer.clone(),
+                request_id: OperationId::generate(),
+                timestamp: now,
+                outcome: Outcome::Success,
+                metadata: AuditMetadata {
+                    risk: Some(Risk::Write),
+                    ..Default::default()
+                },
+            },
+        )?;
+        Ok(answer)
+    }
+}
