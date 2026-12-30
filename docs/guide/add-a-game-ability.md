@@ -1,29 +1,19 @@
 # Give games a new ability
 
 You'll make the runner's stick in Chase report how much light a block emits.
+The stick will say `Lamp 15` for glowstone.
 
-**You need** an [Atoll checkout](first-change.md), [Rust with `wasm32-wasip2`](../../rust-toolchain.toml)
-and the [server build inputs](../../crates/atoll-server/README.md#build-inputs-and-offline-test).
-Work from the repository root. `ctx.emitted_light` is an example you'll add locally.
+**You need** [Rust and a copy of Atoll](first-change.md) with
+[`wasm32-wasip2`](../../rust-toolchain.toml) and the
+[server build inputs](../../crates/atoll-server/README.md#build-inputs-and-offline-test).
+Run commands from the repository root.
 
-## How a game talks to the server
+## Check the game SDK first
 
-The host runs one WebAssembly program, or component, per match. A Java plugin
-might call the engine directly. Here the game, called the guest, can only use
-the interface the host offers. It has no direct access to files or the network.
-
-| Where | What happens when a game reads a block |
-| --- | --- |
-| [`atoll-game-sdk/wit/game.wit`](../../crates/atoll-game-sdk/wit/game.wit) | The interface file (WIT) gives each call a name, inputs and a return type. |
-| [`atoll-game-sdk/src`](../../crates/atoll-game-sdk/src/lib.rs) | The Rust library for games (SDK) turns `ctx.block(pos)` into an interface call. |
-| [`atoll-game-host`](../../crates/atoll-game-host/src/state/play.rs) | The host checks permission, limits and coordinates. |
-| [`atoll-server`](../../crates/atoll-server/src/games.rs) | The server supplies a read-only view of this match's world. |
-| [`atoll-pumpkin`](../../crates/atoll-pumpkin/src/tick/matches.rs) | Only this crate reaches into the engine to read the loaded block. |
-
-## Is it there already?
-
-Search `game.wit` and the [SDK modules](../../crates/atoll-game-sdk/README.md#standard-library).
-A [capability](game-rules.md#what-the-game-can-ask-for) is permission to use a group of calls.
+The game (the **guest**) asks the **host** for data through
+[game.wit](../../crates/atoll-game-sdk/wit/game.wit). This file defines the
+calls games can make. Check the [SDK](../../crates/atoll-game-sdk/README.md#standard-library)
+and [permissions](game-rules.md#what-the-game-can-ask-for) before adding a call.
 
 | I want to… | Start in the SDK | Look for |
 | --- | --- | --- |
@@ -34,7 +24,7 @@ A [capability](game-rules.md#what-the-game-can-ask-for) is permission to use a g
 | Pick teams or score points | [`teams`](../../crates/atoll-game-sdk/src/teams.rs), [`objectives`](../../crates/atoll-game-sdk/src/objectives.rs) | Teams need no permission. Scores need `scores`. |
 
 **It worked if you found `block` in `interface world-view`.** It returns a state ID.
-Follow its path to read the light that state emits. Sunlight and nearby lights don't count.
+You'll read that state's own light level. Sunlight and nearby blocks don't count.
 
 ## Add a read without breaking old games
 
@@ -46,14 +36,13 @@ Follow its path to read the light that state emits. Sunlight and nearby lights d
    emitted-light: func(pos: block-pos) -> result<option<u8>, host-error>;
    ```
 
-   The SDK and host generate `emitted_light` from WIT. Skip this edit and the method
-   is missing from the trait (E0407). Skip step 2 and its implementation is missing (E0046).
+   The SDK and host generate Rust methods from WIT. A missing declaration
+   gives E0407. A missing implementation gives E0046.
 
-   Keep `atoll:game@0.1.0`. The [host](../../crates/atoll-game-host/src/lib.rs) checks imports for `0.1.x`.
-   You can add host calls. Never change or remove old calls or types, or require
-   new callbacks from old games. The SDK's `interactive-game` includes `game` and
-   adds the optional `events` export. Leave the [legacy WIT](../../crates/atoll-game-sdk/examples/legacy/game.wit) frozen.
-   Update the host before loading games that use the new call.
+   Keep `atoll:game@0.1.0`. The [host](../../crates/atoll-game-host/src/lib.rs)
+   accepts `0.1.x` imports. Keep existing calls and types intact, leave
+   [legacy WIT](../../crates/atoll-game-sdk/examples/legacy/game.wit) frozen
+   and never require new callbacks from old games. Update the host first.
 
 2. In [the host's play.rs](../../crates/atoll-game-host/src/state/play.rs), add this
    beside `block` in `impl world_view::Host for MatchState`. `Checked` returns a value or `HostError`.
@@ -67,17 +56,14 @@ Follow its path to read the light that state emits. Sunlight and nearby lights d
    }
    ```
 
-   The [host policy](../../crates/atoll-game-host/src/policy.rs) rejects builds that request or import forbidden groups.
-   Every game with `world-view` gets this read. Without that permission, `group`
-   returns `Denied` before `block_pos` can return `InvalidArgument`. For players,
-   check `self.member(player)?` like `motion`. The number the host gives a player
-   on join, called a handle, expires when they leave.
+   Every game with `world-view` gains this read. `group` checks permission
+   before coordinates and charges one unit. Expect `Denied` without access
+   and `InvalidArgument` for bad coordinates with access.
 
-   `group` charges one call and one `world-view` unit. One unit covers one loaded
-   block. The group allows 64 per callback (one call into the game) and 128 per
-   match tick. The default across groups is 256 calls per callback. Bound larger
-   jobs and charge up front. `free_way` caps distance at 32 blocks and charges
-   seven more units. The host also [limits memory and WebAssembly instructions](../architecture/game-host.md#budgets).
+   The limit is 64 units per callback and 128 per match tick. For larger
+   jobs, cap the work and [charge up front](../architecture/game-host.md#budgets)
+   as in `free_way`. For player calls, check membership with `self.member(player)?`
+   as in `motion`. A player's handle expires when they leave.
 
 3. Rust still can't find `emitted_light` on `WorldView` (E0599). In [atoll-types/src/play.rs](../../crates/atoll-types/src/play.rs),
    add it beside `block` in that trait. The [virtual world](../../crates/atoll/src/games/simulation/interaction.rs) uses this default.
@@ -106,9 +92,8 @@ Follow its path to read the light that state emits. Sunlight and nearby lights d
    }
    ```
 
-   Keep engine types here. If you need a change inside `vendor/pumpkin`,
-   [discuss it first](../adr/0002-pumpkin-integration.md). Give each agreed patch its own commit.
-   Log its ID, date, files, purpose and upstream status in [vendor/PATCHES.md](../../vendor/PATCHES.md).
+   Keep engine types here. For changes inside `vendor/pumpkin`, follow
+   [the patch rules](../../CONTRIBUTING.md#where-the-code-goes).
 
 **It worked if you can trace the read to `luminance`.** Stone gives `Some(0)`.
 An unloaded block gives `None`. Skipping the override makes even glowstone return `None`.
@@ -217,7 +202,8 @@ An unloaded block gives `None`. Skipping the override makes even glowstone retur
    ```
 
 2. In [tests/host.rs](../../crates/atoll-game-host/tests/host.rs), find `interactions_are_scoped_to_roster_grant_round_and_build`.
-   Add the message check after the stick click. This test runs the component without a world.
+   After the first stick click, add the message check below the existing
+   `let effects` line. This test runs Chase without a world.
 
    ```rust
    assert!(game.input(click.clone()));
@@ -232,8 +218,8 @@ An unloaded block gives `None`. Skipping the override makes even glowstone retur
    cargo test --locked -p atoll-game-host --lib --test host -- emitted_light interactions_are_scoped original_contract
    ```
 
-   Look for three passes. In `original_contract_runs_without_the_optional_input_export`,
-   [legacy](../../crates/atoll-game-sdk/examples/legacy.rs), built from the frozen WIT, must welcome a player and end a round.
+   Look for three passes. `original_contract_runs_without_the_optional_input_export`
+   checks that [an old game](../../crates/atoll-game-sdk/examples/legacy.rs) still runs.
 
 3. In [the server test](../../crates/atoll-server/tests/all/games.rs), find `chase_delivers_private_outlines_and_a_lethal_tag_without_respawn`.
    After the stone floor loop, replace the middle block before attaching Chase.
@@ -258,3 +244,7 @@ An unloaded block gives `None`. Skipping the override makes even glowstone retur
 
 **It worked if the runner receives `Lamp 15` in the local arena and the test passes.**
 If the new wait times out, check the coordinates, the server's view and the `Loaded` override.
+
+## Next
+
+[Add an operation](add-an-operation.md) that staff can use from Studio or a terminal.
