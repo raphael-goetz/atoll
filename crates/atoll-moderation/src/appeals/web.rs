@@ -268,8 +268,12 @@ impl Issuer {
         let first = ticket.value.filings == 0
             && appeals.is_empty()
             && tx.get(APPEALED, &(self.network, id))?.is_none();
+        // A hold can keep the first appeal longer than the second. Then the
+        // older answer is no longer the latest one.
         let last = appeals.pop().filter(|a| {
-            ticket.value.filings != 0 && a.via == Via::Code && a.settled_by_erasure.is_none()
+            ticket.value.filings == 1 + u8::from(a.second_web_appeal)
+                && a.via == Via::Code
+                && a.settled_by_erasure.is_none()
         });
         let invited = ticket.value.filings == 1
             && last

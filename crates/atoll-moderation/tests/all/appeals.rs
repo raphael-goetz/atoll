@@ -1199,6 +1199,35 @@ mod web {
     }
 
     #[test]
+    fn a_kept_first_answer_does_not_return_when_the_second_is_deleted() {
+        let net = Net::new();
+        let player = PlayerRef::generate();
+        let case = CaseId::generate();
+        let ban = net.sanction(player, SanctionKind::Ban, case);
+        let token = issue(&net, player, ban);
+        let first = file(&net, &token, "Please check", 1).unwrap();
+        decide(&net, case, first, Outcome::Uphold, true).unwrap();
+        let second = file(&net, &token, "Another detail", 2).unwrap();
+        decide(&net, case, second, Outcome::Uphold, false).unwrap();
+        assert!(status(&net, &token, net.now).unwrap().answer.is_some());
+        let removed = net
+            .store
+            .write(|tx| {
+                Ok(privacy::retain(tx, net.now, |(_, id)| {
+                    Ok(if id == first {
+                        privacy::Protection::Held
+                    } else {
+                        privacy::Protection::Ordinary
+                    })
+                })?)
+            })
+            .unwrap();
+        assert_eq!(removed, [(net.network, second)]);
+        let view = status(&net, &token, net.now).unwrap();
+        assert!(view.answer.is_none() && !view.pending && !view.can_file);
+    }
+
+    #[test]
     fn taking_back_an_ended_ban_does_not_revive_its_code() {
         let net = Net::new();
         let player = PlayerRef::generate();
