@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Manifest, Problem, Resolution,
+    bundle::{MAX_BYTES, MAX_ENTRIES},
     documents::validate,
     manifest::{self, FORMAT},
     path,
@@ -169,7 +170,40 @@ fn inspect(
     dependencies: &[&Draft],
     verified: Option<&[Checked]>,
 ) -> Result<Checked, Vec<Problem>> {
-    inspect_scan(scan(folder)?, dependencies, verified, None)
+    inspect_scan(scan(folder)?, dependencies, verified, None, &[])
+}
+
+/// Capture a terminal upload with the same no-follow and size checks as a
+/// local inspection. Validation against the network happens on the host.
+pub fn read_folder(folder: &Path) -> Result<BTreeMap<String, Vec<u8>>, Vec<Problem>> {
+    let (mut scan, complete) = scan(folder)?;
+    if !complete {
+        scan.errors.push(Problem::new(
+            ".",
+            1,
+            "Could not read all files in this folder",
+        ));
+    }
+    if !scan.errors.is_empty() {
+        return Err(scan.errors.finish());
+    }
+    Ok(scan.files)
+}
+
+/// Check bytes from an upload or the blob store. Operator choices are
+/// validated as extra bindings, independently of the signed-off file pins.
+pub fn check_files(
+    files: BTreeMap<String, Vec<u8>>,
+    checked: &[Checked],
+    choices: &[crate::Replacement],
+) -> Result<Checked, Vec<Problem>> {
+    crate::bundle::validate(&files).map_err(|e| vec![e])?;
+    let drafts = checked.iter().map(|p| &p.draft).collect::<Vec<_>>();
+    let scan = Scan {
+        files,
+        ..Scan::default()
+    };
+    inspect_scan((scan, true), &drafts, Some(checked), None, choices)
 }
 
 pub(super) fn capture(
@@ -178,7 +212,7 @@ pub(super) fn capture(
     blobs: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<Checked, Vec<Problem>> {
     let drafts = checked.iter().map(|p| &p.draft).collect::<Vec<_>>();
-    inspect_scan(scan(folder)?, &drafts, Some(checked), Some(blobs))
+    inspect_scan(scan(folder)?, &drafts, Some(checked), Some(blobs), &[])
 }
 
 fn scan(folder: &Path) -> Result<(Scan, bool), Vec<Problem>> {
@@ -199,6 +233,7 @@ fn inspect_scan(
     dependencies: &[&Draft],
     verified: Option<&[Checked]>,
     capture: Option<&mut BTreeMap<String, Vec<u8>>>,
+    choices: &[crate::Replacement],
 ) -> Result<Checked, Vec<Problem>> {
     // Apply the installation bound before traversing dependency documents.
     if dependencies.len() >= 256 {
@@ -238,9 +273,17 @@ fn inspect_scan(
             }
         },
     };
-    let Some(part) = manifest else {
+    let Some(mut part) = manifest else {
         return Err(errors.finish());
     };
+    if choices.len() + part.replace.len() > 64 {
+        return Err(vec![Problem::manifest(
+            1,
+            "Use at most 64 replacements per part",
+        )]);
+    }
+    part.replace
+        .extend(choices.iter().cloned().map(|choice| (1, choice)));
     let documents = validate::documents(
         &part,
         &files,
@@ -426,8 +469,6 @@ const FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::NONBLOCK);
 // Limit disk reads, retained bytes and directory fan-out for one check.
 // 32 MiB fits the asset upload ceiling. The lock allows 1 KiB per entry.
-const MAX_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_ENTRIES: usize = 1024;
 
 #[derive(Default)]
 struct Scan {

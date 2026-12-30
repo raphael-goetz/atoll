@@ -9,6 +9,8 @@
 mod active;
 #[cfg(unix)]
 pub use active::{ActivePart, ActiveSet};
+mod bundle;
+pub use bundle::{BUNDLE_LIMIT, decode_folder, encode_folder};
 mod catalogue;
 mod documents;
 #[cfg(unix)]
@@ -25,7 +27,9 @@ pub mod recipe;
 pub use catalogue::{Catalogue, HostItem, HostKind, catalogue};
 pub use documents::{Definition, Documents, Operation, PublicEvent, Risk};
 #[cfg(unix)]
-pub use folder::{Checked, Draft, Lock, Pin, check, check_draft, check_set, check_with};
+pub use folder::{
+    Checked, Draft, Lock, Pin, check, check_draft, check_files, check_set, check_with, read_folder,
+};
 pub use function::{Cutoff, Fact, FactUse, Function, Key, KeyKind, Read};
 pub use manifest::{Contribution, Dependency, Git, Kind, Manifest, Replacement, StandIn, parse};
 pub use resolve::{Resolution, resolve};
