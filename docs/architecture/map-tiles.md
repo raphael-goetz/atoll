@@ -109,7 +109,9 @@ The header is `ATMA`, little-endian u16 version 1 and a little-endian u16
 sprite count. Each entry has a 64-byte lowercase ASCII material ID, u16
 width and height in little-endian order and straight-alpha RGBA8 rows
 from the top. Entries are sorted by ID. Limits are 4,096 unique sprites,
-128 pixels per axis per sprite and 1,048,576 pixels in total. The browser
+128 pixels per axis per sprite and 1,048,576 pixels in total. Sprites that
+do not fit keep their average color in 3D. A note in the report explains
+the omission. Both card pictures still use the original textures. The browser
 checks the digest and framing before upload, selects individual texels up
 close and filters isolated mip levels at a distance. Picking uses the
 original alpha. The palette path needs no shared atlas.

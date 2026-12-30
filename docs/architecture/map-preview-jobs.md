@@ -15,7 +15,7 @@ The [preview handlers](../../crates/atoll-ops/src/previews.rs) register with
 | --- | --- | --- | --- |
 | `map.metadata` | `maps.read` | `map`, `branch` | Current revision and metadata |
 | `map.pictures.get` | `maps.pictures.manage` | Empty object | Installation source, required version, generation and any local file problem |
-| `map.pictures.configure` | `maps.pictures.manage` | `source`, optional `path`, `accept_minecraft_eula`, `expected_generation` | Plan and apply the installation choice |
+| `map.pictures.configure` | `maps.pictures.manage` | `source`, optional `path`, `accept_minecraft_eula`, `expected_generation`, `check_again` | Plan and apply the installation choice |
 | `map.render` | `maps.write` | `map`, `branch`, `revision` | A durable `job_id` on apply |
 | `job.get` | `jobs.read`, `maps.write` | `job_id` | Owner-visible progress, state, diagnostic and result reference |
 | `job.cancel` | `jobs.cancel`, `jobs.read`, `maps.write` | `job_id` | Owner-visible cancellation outcome on apply |
@@ -32,7 +32,10 @@ requests check current read rights even for a previously published build.
 1. Select the map ID from `map.list` and read the revision of the chosen
    branch. Plan and apply `map.render` with that exact revision. The preview
    reports the worker budget and warns when the offline palette is active.
-   A changed branch head or render policy invalidates publication.
+   A changed branch head or render policy invalidates publication. Editors
+   can also request a picture of an archived head or an older revision
+   still retained for that map. The worker checks membership again before
+   publication. The status field `can_render` reflects current edit access.
 2. Pass the receipt to `job.get`. Only a committed job reaches 100 percent.
    On success, remove the `blake3:` prefix from `result_ref` to obtain the
    `report` value for this build. Digests in operation inputs are 64 lowercase
@@ -65,8 +68,12 @@ A chunk with only some saved light data can pick up different lamp light dependi
 The installation setting is off by default. Only installation owners and
 administrators can read or change it. The [settings operations](../../crates/atoll-ops/src/previews/settings.rs)
 share the store used by job admission, worker recovery and publication.
-Each step reads the current generation. A different generation invalidates
-the checkpoint and hides older builds, including pinned reports.
+API and agent credentials cannot receive this grant. Changes require a
+direct staff session. Each step checks the game version and the generation
+of the source. A change invalidates checkpoints and private reports,
+including pinned ones. On opt-in, staff can still open the existing palette
+picture for the same revision. Its status includes `refresh` until the
+worker publishes the replacement and retires the palette report together.
 
 The trusted host can deserialize the following default
 [`RenderConfig`](../../crates/atoll-mapgen/src/lib.rs) and pass it to
@@ -91,7 +98,7 @@ these inputs to `map.pictures.configure`.
 | Setting | Behavior |
 | --- | --- |
 | `{"source":"disabled"}` | Restore palette previews. |
-| `{"source":"local"}` | Look under the launcher's versions folder on the host. An optional absolute `path` selects a specific JAR. Check its release ID and pin its digest. |
+| `{"source":"local"}` | Look under the launcher's versions folder on the host. An optional absolute `path` selects a specific JAR. Follow links, check the opened regular file (up to 96 MiB), validate the release, stone blockstate, model and PNG, then pin its digest. |
 | `{"source":"mojang","accept_minecraft_eula":true}` | Use only after the operator has explicitly accepted the Minecraft EULA. Fetch the pinned client over HTTPS through Mojang's version manifest and verify the release metadata and client SHA-1 before caching the archive privately. |
 
 Studio starts with an unchecked [Minecraft EULA](https://www.minecraft.net/eula)
@@ -135,9 +142,13 @@ previous preview readable within the same settings generation.
 After a source change, the installation worker queues current main branches
 first and then retained comparisons for active maps. It admits one automatic
 job at a time, skips revisions over 1,024 terrain chunks, and yields under
-tick pressure. Each revision has one automatic attempt per generation.
-Reapplying the same setting does not schedule another pass. A manual render
-can retry a failed attempt.
+tick pressure. Each revision gets one automatic attempt per game version
+and settings generation. Reapplying the same setting does not schedule
+another pass. **Check again** sends `check_again: true`, the current
+`source` and `expected_generation`. It rechecks a local file or reuses
+existing download consent. With the same source this advances the attempt
+number without invalidating good pictures or interrupting work. Archived
+maps and large revisions still need a manual render.
 
 When collecting the shared blob pool, include
 `atoll_ops::mark_render_roots(&store, tx, live)?` alongside the other

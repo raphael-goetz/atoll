@@ -56,7 +56,9 @@ either map without changing the other.
 **It worked if the new map appears by name in Maps.** Open it to look
 around. A picture may take longer. Atoll draws one at a time when the
 servers have room. If the main branch has more than 1,024 chunks of
-terrain (sections of the world), choose **Make a picture**.
+terrain (sections of the world), choose **Make a picture**. Editors can
+also make a picture for an archived map or remake one for an older
+version that Atoll has kept. This leaves the world unchanged.
 
 ![Map toolbar with Move, Markers, Compare, Cut, Comments and Fit](../../crates/atoll-site/pictures/studio-map.webp)
 
@@ -82,17 +84,25 @@ network, including map cards, comparisons and the 3D view.
    [Minecraft EULA](https://www.minecraft.net/eula) and tick the box if
    you agree. An API token or AI client cannot accept it for you.
 4. Choose **Review change** and confirm. Atoll redraws eligible pictures
-   one at a time in the background. For a larger map, choose **Make a
-   picture**. Choose **Show at night** in the 3D view to dim the sky.
+   one at a time in the background. When you turn on real blocks, each
+   card keeps its old colors until its new picture is ready. Choose
+   **Show at night** in the 3D view to dim the sky.
 
 Only signed-in staff with access to the whole map can open these pictures.
 Atoll leaves the textures out of world exports and resource packs. To stop
 sharing them, select **Off** and confirm. Old picture links stop working
 immediately. A picture someone already saved stays on their computer.
 
-Run `atoll ops call map.pictures.get` to check the source and required
-version. The matching change operation is `map.pictures.configure`. If
-the local file moves or changes, choose it again in Settings.
+If the Minecraft folder was missing, restore it and choose **Check again**
+in Settings. Atoll will retry failed automatic pictures and keep completed
+ones for the same client and game version. After an upgrade, the launcher
+search looks for the version shown in Settings. If you entered a path and
+the file moved or changed, choose the new file.
+
+With a signed-in staff session, `atoll ops call map.pictures.get` shows
+the source and required version. The change operation is
+`map.pictures.configure`. API keys and AI clients cannot receive the
+permission to manage this setting.
 
 ### Draw a private PNG
 
