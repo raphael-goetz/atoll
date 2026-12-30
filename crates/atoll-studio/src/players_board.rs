@@ -322,7 +322,11 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
                             })
                             .await
                     }
-                    None => request.await,
+                    None => {
+                        let answer = request.await;
+                        session.checked("player.list.filtered", &answer);
+                        answer
+                    }
                 };
                 if result
                     .as_ref()
