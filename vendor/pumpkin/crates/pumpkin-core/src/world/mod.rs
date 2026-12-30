@@ -4965,7 +4965,7 @@ impl World {
             return;
         };
 
-        let start_game = CStartGame {
+        let mut start_game = CStartGame {
             entity_id: VarLong(runtime_id as _),
             runtime_entity_id: VarULong(runtime_id),
             player_gamemode: player.gamemode.load().into(),
@@ -5024,6 +5024,9 @@ impl World {
                 owner_id: String::new(),
             },
         };
+        if let Some(resources) = client.resources.get() {
+            resources.blocks(&mut start_game.block_properties);
+        }
         client.send_packet(&CJigsawStructureData).await;
         client.send_packet(&CVoxelShapes).await;
         if let Ok(data) = client.serialize_packet(&start_game) {
@@ -5038,7 +5041,7 @@ impl World {
             client.send_game_packet(data).await;
         }
 
-        let item_registry = CItemRegistry {
+        let mut item_registry = CItemRegistry {
             items: BedrockItem::ALL_BEDROCK_ITEMS
                 .iter()
                 .map(|b| ItemData {
@@ -5054,7 +5057,13 @@ impl World {
                 })
                 .collect::<Vec<_>>(),
         };
+        if let Some(resources) = client.resources.get() {
+            resources.items(&mut item_registry.items);
+        }
         if let Ok(data) = client.serialize_packet(&item_registry) {
+            client.send_game_packet(data).await;
+        }
+        if let Some(data) = client.resources.get().and_then(|r| r.actor_identifiers()) {
             client.send_game_packet(data).await;
         }
 

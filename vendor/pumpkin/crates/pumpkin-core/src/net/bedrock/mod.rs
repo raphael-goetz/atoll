@@ -207,7 +207,16 @@ impl BedrockLink {
     }
 }
 
+/// Additional definitions for this player's negotiated resource pack.
+pub trait BedrockResources: Send + Sync {
+    fn blocks(&self, entries: &mut Vec<pumpkin_protocol::bedrock::client::BlockProperty>);
+    fn items(&self, entries: &mut Vec<pumpkin_protocol::bedrock::client::ItemData>);
+    fn actor_identifiers(&self) -> Option<Bytes>;
+}
+
 pub struct BedrockClient {
+    /// Set once before joining the world, absent on ordinary connections.
+    pub resources: std::sync::OnceLock<Arc<dyn BedrockResources>>,
     pub id: u64,
     /// Sub-client slot (`Main` for the primary player, `SubClient0..=2` for split-screen players).
     pub sub_client_id: SubClient,
@@ -299,6 +308,7 @@ impl BedrockClient {
         let rt_handle = tokio::runtime::Handle::current();
         Self {
             id,
+            resources: Default::default(),
             sub_client_id: SubClient::Main,
             parent: None,
             sub_clients: std::sync::Mutex::new(HashMap::new()),
@@ -366,6 +376,7 @@ impl BedrockClient {
         );
         Arc::new(Self {
             id,
+            resources: Default::default(),
             sub_client_id,
             parent: Some(Arc::downgrade(self)),
             sub_clients: std::sync::Mutex::new(HashMap::new()),
