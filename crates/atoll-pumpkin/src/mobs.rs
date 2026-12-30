@@ -694,7 +694,9 @@ impl Inner {
         spec.hitboxes.clone_from(&kind.hitboxes);
         let stats = &definition.stats;
         let health = row.health.min(stats.max_health);
-        let actor = self.actors.spawn_creature(spec, kind.caption(health))?;
+        let actor =
+            self.actors
+                .spawn_creature(spec, kind.caption(health), definition.body.height)?;
         self.animate(kind, actor, false);
         state.mobs.insert(
             MobId(row.id),

@@ -24,7 +24,7 @@ use pumpkin_protocol::{
 };
 use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 
-use super::{Actor, DisplayChange, Queue, Reaction, Step, TickPlan, ViewerId};
+use super::{Actor, Creature, DisplayChange, Queue, Reaction, Step, TickPlan, ViewerId};
 
 fn encode(packet: &impl BClientPacket) -> Option<Bytes> {
     let mut bytes = Vec::new();
@@ -65,18 +65,27 @@ struct Model {
 }
 
 impl Model {
-    fn spawn(&self, identifier: &str, boxes: &[Volume], name: Option<&str>) -> Option<Bytes> {
+    fn spawn(
+        &self,
+        identifier: &str,
+        boxes: &[Volume],
+        creature: Option<&Creature>,
+    ) -> Option<Bytes> {
         let (width, height) = bounds(self.at, boxes);
         let mut data = SyncedActorDataList::new();
         data.set_actor_flag(flag::NO_AI, true);
         data.set_actor_flag(flag::SILENT, true);
         data.set(key::WIDTH, Value::Float(width));
         data.set(key::HEIGHT, Value::Float(height));
-        if let Some(name) = name {
+        if let Some(creature) = creature {
+            if boxes.is_empty() {
+                // Lift the label without giving the model a clickable width.
+                data.set(key::HEIGHT, Value::Float(creature.height as f32));
+            }
             data.set_actor_flag(flag::SHOW_NAME, true);
             data.set_actor_flag(flag::ALWAYS_SHOW_NAME, true);
             data.set(key::ALWAYS_SHOW_NAME_TAG, Value::Byte(1));
-            data.set(key::NAME, Value::String(name.into()));
+            data.set(key::NAME, Value::String(creature.text.clone()));
         }
         self.add(identifier, data)
     }
@@ -208,6 +217,18 @@ pub(crate) fn prop(
     Some(packets)
 }
 
+impl Actor {
+    // A mob can have goals but no damage targets. In that case the
+    // display ID used for spawn must also receive all subsequent cues.
+    pub(super) fn bedrock_entity(&self) -> Option<i32> {
+        self.children
+            .as_ref()
+            .and_then(|c| c.entities.first())
+            .or_else(|| self.entities.values().next())
+            .map(|pair| pair.0)
+    }
+}
+
 pub(super) fn project(
     actor: &Actor,
     plan: &TickPlan,
@@ -217,12 +238,7 @@ pub(super) fn project(
     let Some((id, turn)) = actor.model else {
         return;
     };
-    let Some(&(entity, _)) = actor
-        .children
-        .as_ref()
-        .and_then(|c| c.entities.first())
-        .or_else(|| actor.entities.values().next())
-    else {
+    let Some(entity) = actor.bedrock_entity() else {
         return;
     };
     let model = Model {
@@ -252,11 +268,7 @@ pub(super) fn project(
                         .children
                         .as_ref()
                         .map_or(&[][..], |c| c.visible(*viewer));
-                    model.spawn(
-                        &definition.identifier,
-                        volumes,
-                        actor.creature.as_ref().map(|c| c.text.as_str()),
-                    )
+                    model.spawn(&definition.identifier, volumes, actor.creature.as_deref())
                 }
                 DisplayChange::Remove(_) => remove(entity),
                 DisplayChange::Update { .. } if step.tick <= actor.travel_until => {
