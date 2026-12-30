@@ -131,7 +131,7 @@ fn Report(from: String, to: Value, #[props(default)] check_only: bool) -> Elemen
             p { class: "ui-field-error", role: "alert", "{diagnostic(error)}" }
             Button { label: "Retry comparison", on_press: move |_| report.restart() }
         },
-        None => rsx! { p { role: "status", "Comparing snapshots…" } },
+        None => rsx! { p { class: "ui-loading", role: "status", "Comparing snapshots…" } },
     }
 }
 

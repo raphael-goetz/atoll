@@ -288,7 +288,7 @@ fn LocalePreview(draft: String, id: String, locale: String, samples: Signal<Valu
         }
     });
     if result.state().cloned() != UseResourceState::Ready {
-        return rsx! { p { role: "status", "Rendering preview…" } };
+        return rsx! { p { class: "ui-loading", role: "status", "Rendering preview…" } };
     }
     match &*result.read() {
         Some(Ok(preview)) => rendered(preview),

@@ -263,7 +263,9 @@ fn ChangeSummary(release: Deployment, manifest: Rc<Manifest>) -> Element {
             p { role: "alert", class: "ui-field-error", "{error.message}" }
             Button { label: "Retry changes", on_press: move |_| result.restart() }
         },
-        None => rsx! { p { role: "status", "Comparing with the previous version…" } },
+        None => {
+            rsx! { p { class: "ui-loading", role: "status", "Comparing with the previous version…" } }
+        }
     }
 }
 

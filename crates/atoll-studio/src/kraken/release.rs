@@ -327,7 +327,7 @@ fn Versions() -> Element {
                 p { class:"ui-field-error", role:"alert", "{error.message}" }
                 Button { label:"Try again", on_press:move |_|request.restart() }
             } else {
-                p { class: "ui-loading", role:"status", "Loading versions…" }
+                atoll_ui::page::Waiting { what: "versions" }
             }
         }
     }
@@ -406,7 +406,7 @@ fn DeliveryOptions(env: Environment, on_change: EventHandler<String>) -> Element
             p { role: "alert", class: "ui-field-error", "{error.message}" }
             Button { label: "Retry delivery settings", on_press: move |_| result.restart() }
         },
-        None => rsx! { p { role: "status", "Checking delivery settings…" } },
+        None => rsx! { p { class: "ui-loading", role: "status", "Checking delivery settings…" } },
     }
 }
 
@@ -438,7 +438,9 @@ pub(super) fn Publication(
                 Button { label: "Retry publication", on_press: move |_| result.restart() }
             };
         }
-        None => return rsx! { p { role: "status", "Checking who will receive this version…" } },
+        None => {
+            return rsx! { p { class: "ui-loading", role: "status", "Checking who will receive this version…" } };
+        }
     };
     let reserved = !current.halted && current.candidate.as_ref().is_some_and(|c| c != &candidate);
     let open = *requested && current.plan.is_none() && !current.halted && !current.lost(&draft);
