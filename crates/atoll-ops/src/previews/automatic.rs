@@ -158,11 +158,20 @@ fn candidate(store: &Store, skipped: &mut HashSet<BlobId>) -> Result<Option<Targ
             let generation = settings::policy(tx)?.generation;
             let mut heads = HashMap::new();
             let ready = |key: &Target| -> atoll_store::Result<bool> {
-                Ok(!skipped.contains(&key.2)
-                    && !(tx.get(ATTEMPTS, key)?.is_some() && attempted(tx, key, generation)?))
+                if skipped.contains(&key.2) {
+                    return Ok(false);
+                }
+                let Some(previous) = tx.get(ATTEMPTS, key)? else {
+                    return Ok(true);
+                };
+                // A manual render may still hold this target under the old
+                // setting. Give the next map a turn until that job releases it.
+                Ok(!attempted(tx, key, generation)? && !active(tx, previous.value)?)
             };
             MapStore::visit_main_heads(tx, |scope, map, revision| {
-                heads.insert((scope.clone(), map), revision);
+                if generation > 0 {
+                    heads.insert((scope.clone(), map), revision);
+                }
                 let key = (scope, map, revision);
                 if ready(&key)?
                     && (tx.get(BUILDS, &key)?.is_none() || !current(tx, &key, generation)?)

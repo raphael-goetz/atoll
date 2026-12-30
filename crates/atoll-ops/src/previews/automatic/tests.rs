@@ -281,18 +281,7 @@ async fn cap_includes_one_full_region_and_excludes_the_next_chunk() {
     );
 }
 
-#[tokio::test]
-async fn an_ordinary_job_overtakes_an_earlier_preview() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let registry = host();
-    world(&store, "other", 1);
-    registry
-        .queue_preview(&store, &mut HashSet::new())
-        .await
-        .unwrap()
-        .unwrap();
-    let key = world(&store, "local", 1);
+async fn manual(registry: &Registry, store: &Store, key: &Target) -> Context {
     let ctx = Context::new(Principal::new("builder", [Render::CAPABILITY]))
         .with_service(WriteServices::new(store.clone(), Audit));
     let input = serde_json::json!({"map": key.1, "revision": key.2, "branch": "main"});
@@ -321,6 +310,41 @@ async fn an_ordinary_job_overtakes_an_earlier_preview() {
         )
         .await
         .unwrap();
+    ctx
+}
+
+#[tokio::test]
+async fn refreshing_skips_a_map_still_held_by_a_manual_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = host();
+    let held = world(&store, "local", 1);
+    manual(&registry, &store, &held).await;
+    store
+        .write(|tx| {
+            settings::set_policy(tx, VanillaSource::Disabled, 1)?;
+            Ok(())
+        })
+        .unwrap();
+    let mut skipped = HashSet::new();
+    assert!(candidate(&store, &mut skipped).unwrap().is_none());
+    let free = world(&store, "other", 1);
+    assert_eq!(candidate(&store, &mut skipped).unwrap(), Some(free));
+}
+
+#[tokio::test]
+async fn an_ordinary_job_overtakes_an_earlier_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = host();
+    world(&store, "other", 1);
+    registry
+        .queue_preview(&store, &mut HashSet::new())
+        .await
+        .unwrap()
+        .unwrap();
+    let key = world(&store, "local", 1);
+    let ctx = manual(&registry, &store, &key).await;
     let mut foreground = false;
     registry
         .run_job_step(&store, |owner| {
