@@ -22,7 +22,9 @@ pub(super) fn command() -> Command {
         .about("Check a part offline or manage parts on a network")
         .subcommand_required(true)
         .subcommands(manage::commands())
-        .subcommand(Command::new("catalogue").about("Print this build's public names and schemas"))
+        .subcommand(
+            Command::new("catalogue").about("Print the public names and fields checked offline"),
+        )
         .subcommand(
             Command::new("check")
                 .about("Check a part folder offline without installing or running it")

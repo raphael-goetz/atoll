@@ -10,12 +10,51 @@ use serde_json::{Value, json};
 
 /// Canonical bytes for both the command and its checked-in snapshot.
 pub(super) fn render(registry: &Registry) -> Result<String> {
-    let mut document = serde_json::to_value(generate(registry)?)?;
-    // Keep identical bytes even when another crate enables preserve_order.
-    document.sort_all_objects();
-    let mut rendered = serde_json::to_string_pretty(&document)?;
-    rendered.push('\n');
+    let mut rendered = String::from("{\n");
+    for (index, (name, item)) in generate(registry)?.into_iter().enumerate() {
+        if index != 0 {
+            rendered.push_str(",\n");
+        }
+        let mut value = serde_json::to_value(item)?;
+        // Keep identical bytes even when another crate enables preserve_order.
+        value.sort_all_objects();
+        rendered.push_str("  ");
+        rendered.push_str(&serde_json::to_string(&name)?);
+        rendered.push_str(": ");
+        rendered.push_str(&serde_json::to_string(&value)?);
+    }
+    rendered.push_str("\n}\n");
     Ok(rendered)
+}
+
+// The offline checker follows local references and array items for forms,
+// checks required arguments, and checks the types and choices of constants.
+// Preserve field names even when they coincide with schema keywords.
+fn fields(schema: &Value) -> Value {
+    let Some(object) = schema.as_object() else {
+        return schema.clone();
+    };
+    let mut result = serde_json::Map::new();
+    for (key, value) in object {
+        let field = match key.as_str() {
+            "properties" | "$defs" => {
+                let Some(children) = value.as_object() else {
+                    continue;
+                };
+                Value::Object(
+                    children
+                        .iter()
+                        .map(|(name, child)| (name.clone(), fields(child)))
+                        .collect(),
+                )
+            }
+            "items" => fields(value),
+            "$ref" | "type" | "required" | "enum" => value.clone(),
+            _ => continue,
+        };
+        result.insert(key.clone(), field);
+    }
+    Value::Object(result)
 }
 
 fn generate(registry: &Registry) -> Result<Catalogue> {
@@ -44,8 +83,8 @@ fn generate(registry: &Registry) -> Result<Catalogue> {
                 version: operation.version,
                 right: Some(operation.capability.into()),
                 risk: Some(operation.risk),
-                input: operation.input_schema.clone(),
-                output: operation.output_schema.clone(),
+                input: fields(&operation.input_schema),
+                output: Value::Null,
             },
         )?;
     }
@@ -58,7 +97,7 @@ fn generate(registry: &Registry) -> Result<Catalogue> {
                 right: Some(content_read.into()),
                 risk: None,
                 input: Value::Bool(false),
-                output: definition.json_schema,
+                output: fields(&definition.json_schema),
             },
         )?;
     }
@@ -268,12 +307,15 @@ mod tests {
     #[test]
     fn public_catalogue_matches_registered_operations_and_builtin_types() {
         let registry = atoll_auth::registry().unwrap();
-        let saved = atoll_part::catalogue().unwrap();
-        let generated = generate(&registry).unwrap();
+        let rendered = render(&registry).unwrap();
+        let snapshot = include_str!("../../../atoll-part/catalogue.json");
         assert!(
-            *saved == generated,
+            rendered == snapshot,
             "The host contracts changed. Review the output of atoll part catalogue and update crates/atoll-part/catalogue.json"
         );
+        let saved = atoll_part::catalogue().unwrap();
+        assert_eq!(rendered.lines().count(), saved.len() + 2);
+        assert!(*saved == generate(&registry).unwrap());
         let get = &saved["kraken.entry.get"];
         assert_eq!(get.kind, HostKind::Operation);
         assert_eq!(get.risk, Some(Risk::Read));
@@ -295,6 +337,28 @@ mod tests {
         assert_eq!(confirmed.kind, HostKind::Event);
         assert_eq!(confirmed.right.as_deref(), Some("players.read"));
         assert_eq!(confirmed.output["additionalProperties"], false);
+    }
+
+    #[test]
+    fn form_fields_keep_local_references_and_arguments_named_like_annotations() {
+        let schema = json!({
+            "title": "Title",
+            "required":["description"],
+            "properties":{
+                "description":{"type":"string","enum":["first","last"]},
+                "title":{"type":"array","items":{"$ref":"#/$defs/Row"}}
+            },
+            "$defs":{"Row":{"properties":{"id":{"type":"string","description":"Permanent"}},"required":["id"]}}
+        });
+        let result = fields(&schema);
+        assert!(result.get("title").is_none());
+        assert_eq!(result["properties"], schema["properties"]);
+        assert_eq!(result["required"], schema["required"]);
+        assert_eq!(
+            result["$defs"]["Row"]["properties"]["id"],
+            json!({"type":"string"})
+        );
+        assert_eq!(result["$defs"]["Row"]["required"], json!(["id"]));
     }
 
     #[test]
