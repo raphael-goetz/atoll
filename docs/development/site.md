@@ -1,7 +1,9 @@
 # Publish the static site
 
 These steps package the landing page and the server guide in a folder and a
-ZIP file that you upload yourself. No command here uploads anything.
+ZIP file that you upload yourself. No command here uploads anything. GitHub can
+also [build and upload the pages](#let-github-build-and-upload-it) after every
+change. [Atoll's own page](https://raphael-goetz.github.io/atoll/) works that way.
 
 ## Before you start
 
@@ -74,7 +76,7 @@ that the host adds no visitor statistics. Switch them off if it does.
 The imprint and the privacy notice ask search engines to leave them out, and the
 sitemap does not list them. An address can still stay public after you remove it:
 
-- GitHub Pages keeps it in the history of the publishing branch.
+- GitHub Pages keeps it in the history of a publishing branch.
 - Other hosts may keep earlier uploads reachable under their own addresses until
   you delete them there.
 
@@ -113,6 +115,31 @@ serves a precompressed `.gz` copy, keep the original content type and send
 If your own domain runs through Cloudflare, switch off its Email Address
 Obfuscation. It hides email addresses behind a script that the site's policy
 blocks, so visitors could not read yours.
+
+## Let GitHub build and upload it
+
+The [site workflow](../../.github/workflows/site.yml) runs the command above on
+GitHub whenever `main` changes something the pages show. It needs no publishing
+branch, so your details stay out of the history. Do this once, in a terminal
+with the [GitHub command line](https://cli.github.com/) signed in.
+
+1. Fill in and check `site/publish.toml` as described above. For GitHub Pages,
+   `address` is `https://`, your account, `.github.io/` and the project name.
+2. In the repository, open **Settings → Pages** and choose **GitHub Actions** as
+   the source.
+3. Save your details as a secret and switch the workflow on:
+
+   ```sh
+   gh secret set SITE_DETAILS < site/publish.toml
+   gh variable set PUBLISH_SITE --body true
+   ```
+
+4. Under **Actions → Site**, choose **Run workflow**. The finished run links to
+   the page.
+
+To change your details, edit the file, save the secret again and run the workflow
+once more. To take the pages offline, use **Settings → Pages** and set
+`PUBLISH_SITE` to `false`.
 
 ## Check the live site
 

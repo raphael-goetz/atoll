@@ -1,0 +1,87 @@
+name: Site
+
+# Build the landing page and the guide with `cargo xtask site --publish` and put
+# them online with GitHub Pages. See docs/development/site.md for the setup.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - 'design/**'
+      - 'crates/atoll-site/**'
+      - 'crates/atoll-tide/**'
+      - 'crates/atoll-ui/**'
+      - 'crates/atoll-voyage/**'
+      - 'xtask/**'
+      - 'Cargo.lock'
+      - '.github/workflows/site.yml'
+  workflow_dispatch:
+
+# Each job names the rights it needs.
+permissions: {}
+
+# Never cut off an upload that has begun. The newest waiting run follows it.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Fixed Rust version for every job, see docs/development/ci.md. While this is set, rustup ignores
+  # rust-toolchain.toml, so the toolchain step below names its targets.
+  RUSTUP_TOOLCHAIN: "1.100.1"
+
+jobs:
+  build:
+    name: Build
+    # The repository variable switches publishing on, so a copy of the project
+    # does not try to put a page online.
+    if: vars.PUBLISH_SITE == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: site
+          # Keeps the wasm-bindgen binary that cargo xtask site installs.
+          cache-bin: true
+      - name: Fill in the operator's details
+        env:
+          SITE_DETAILS: ${{ secrets.SITE_DETAILS }}
+        run: |
+          if [ -z "$SITE_DETAILS" ]; then
+            echo "Save the content of site/publish.toml as the repository secret SITE_DETAILS first."
+            exit 1
+          fi
+          mkdir -p site
+          printf '%s\n' "$SITE_DETAILS" > site/publish.toml
+      - name: Build and check the pages
+        run: cargo xtask site --publish site/publish.toml
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: target/publish
+
+  deploy:
+    name: Put online
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

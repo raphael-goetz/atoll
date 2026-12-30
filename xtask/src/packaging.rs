@@ -637,7 +637,7 @@ fn release_workflow_publishes_only_for_version_tags() -> Result<()> {
 
 #[test]
 fn workflows_pin_actions_and_keep_pull_requests_read_only() -> Result<()> {
-    for file in ["ci", "docs", "bench", "release"] {
+    for file in ["ci", "docs", "bench", "release", "site"] {
         let path = format!(".github/workflows/{file}.yml");
         let workflow = yaml(&path)?;
         let mut uses = Vec::new();
