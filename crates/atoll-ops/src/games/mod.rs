@@ -12,6 +12,7 @@ mod lobby;
 mod open;
 mod operations;
 mod reload;
+mod saved_map;
 mod scenario;
 mod template;
 mod trial;
@@ -159,6 +160,8 @@ struct Servers {
 /// A published definition.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Published {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_map: Option<saved_map::Pin>,
     /// Digest of the published entries.
     definition: BlobId,
     release_id: ReleaseId,
@@ -216,11 +219,17 @@ struct Record {
     /// Set if an author pushed that build. The template's own otherwise.
     pushed: Option<Pushed>,
     draft: Option<DraftId>,
+    /// Origin of the saved world. The map below is always the game's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_map: Option<saved_map::Pin>,
     map: MapId,
     map_release: MapReleaseId,
     world: BlobId,
     /// Newest first.
     reports: Vec<Report>,
+    /// Keep access checks for reports and dev builds across map changes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    candidate_sources: BTreeMap<BlobId, saved_map::Pin>,
     /// Newest first.
     builds: Vec<Build>,
     servers: Option<Servers>,
@@ -235,6 +244,31 @@ struct Record {
 }
 
 impl Record {
+    fn source_for(&self, world: BlobId) -> Option<&saved_map::Pin> {
+        self.source_map
+            .iter()
+            .chain(self.published.iter().filter_map(|p| p.source_map.as_ref()))
+            .chain(self.candidate_sources.values())
+            .find(|pin| pin.revision == world)
+    }
+
+    fn authorize(&self, ctx: &Context, tx: &impl ReadTransaction) -> Result<(), ApiError> {
+        if let Some(pin) = &self.source_map {
+            pin.authorize(ctx, tx)?;
+            let p = &ctx.principal;
+            atoll_world::MapStore::new(ctx.service::<crate::WriteServices>()?.store.clone())
+                .authorize_map(
+                    tx,
+                    &p.scope,
+                    self.map,
+                    &p.id,
+                    atoll_world::MapAction::Read,
+                    self.world,
+                )?;
+        }
+        Ok(())
+    }
+
     /// The name of an open game. A draft can already have another one.
     fn opened_name(&self) -> &str {
         self.live_name.as_deref().unwrap_or(&self.name)
@@ -304,13 +338,29 @@ pub(super) fn retained_releases(
         .collect())
 }
 
-fn record(tx: &impl ReadTransaction, network: NetworkId, key: &str) -> Result<Record, ApiError> {
-    records(tx, network)?
+fn record(
+    ctx: &Context,
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    key: &str,
+) -> Result<Record, ApiError> {
+    let game = records(tx, network)?
         .remove(key)
-        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "No such game"))
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "No such game"))?;
+    game.authorize(ctx, tx)?;
+    Ok(game)
 }
 
-fn save(tx: &mut WriteTx, network: NetworkId, key: &str, record: Record) -> Result<(), ApiError> {
+fn save(
+    tx: &mut WriteTx,
+    network: NetworkId,
+    key: &str,
+    mut record: Record,
+) -> Result<(), ApiError> {
+    record.candidate_sources.retain(|digest, _| {
+        record.reports.iter().any(|r| r.digest == *digest)
+            || record.builds.iter().any(|b| b.candidate == *digest)
+    });
     let mut games = records(tx, network)?;
     games.insert(key.to_owned(), record);
     tx.put(GAMES, &network, &games, None)?;

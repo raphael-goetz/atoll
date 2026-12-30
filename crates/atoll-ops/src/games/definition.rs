@@ -284,7 +284,7 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
         },
         players: PlayerBounds {
             min: if template == Template::GhostHouse && values.numbers["house"] == 0 {
-                2
+                source.metadata.players.min.max(2)
             } else {
                 source.metadata.players.min
             },
@@ -492,6 +492,7 @@ fn collect_from(
 
 /// A game that passed every check of its definition.
 pub(super) struct Definition {
+    pub(super) source_map: Option<super::saved_map::Pin>,
     /// Optional resources of the game, including those brought by a template.
     pub(super) resources: BTreeMap<ContentId, BlobId>,
     /// Whether a Java pack carries anything for this game. A text needs none.
@@ -672,6 +673,7 @@ fn derive(
         Err(issue) => return Ok(Err(issue)),
     };
     Ok(Ok(Definition {
+        source_map: record.source_for(world).cloned(),
         trial_items,
         resources: game
             .dependencies
@@ -763,6 +765,7 @@ pub(crate) fn gate(
         {
             continue;
         }
+        record.authorize(ctx, tx)?;
         let runtime = super::lab(ctx)?.runtime();
         let named = |mut error: ApiError| {
             error.message = format!("{key}: {}", error.message);
@@ -770,6 +773,9 @@ pub(crate) fn gate(
         };
         let now = resolve(tx, store, cms, &record, &key, &rows, runtime)?
             .map_err(|issues| named(refuse(&issues)))?;
+        if let Some(pin) = &now.source_map {
+            pin.authorize(ctx, tx)?;
+        }
         evidence(&record, &now).map_err(named)?;
     }
     Ok(())
@@ -809,9 +815,13 @@ pub(crate) fn note_publication(
             })
             .filter(|report| report.releasable())
             .map(|report| report.digest);
+        let source_map = verified
+            .and_then(|digest| record.candidate_sources.get(&digest))
+            .cloned();
         record.published.insert(
             0,
             Published {
+                source_map,
                 definition,
                 release_id: release.release,
                 component,
