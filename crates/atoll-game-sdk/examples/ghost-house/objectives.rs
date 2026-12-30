@@ -455,7 +455,7 @@ mod tests {
                 Action::ActionBar(Some(id), text) if id == player => Some(text),
                 _ => None,
             })
-            .unwrap()
+            .unwrap_or_default()
     }
 
     #[test]
