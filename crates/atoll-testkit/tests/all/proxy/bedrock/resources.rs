@@ -35,14 +35,15 @@ fn content(store: &Store) -> Result<ContentSet> {
         .blobs()
         .put(br#"{"parent":"minecraft:block/cube_all"}"#)?;
     Ok(serde_json::from_value(json!({
-        "assets":{"demo:ghost.bbmodel":ghost,"demo:textures/item/blue.png":pixels,"demo:token.json":icon,"demo:base.json":base,"demo:tune.ogg":tune},
+        "assets":{"demo:ghost.bbmodel":ghost,"demo:textures/item/blue.png":pixels,
+            "demo:textures/block/blue.png":pixels,"demo:token.json":icon,"demo:base.json":base,"demo:tune.ogg":tune},
         "entries":[
             {"id":id(0)?,"key":"atoll:token","schema_version":1,"definition":{"kind":"item","data":{
                 "display_name":[{"text":"Token"}],"lore":[[{"text":"Lights the way."}]],"model":{"path":"demo:token.json","hash":icon},"material":"minecraft:paper"
             }}},
             {"id":id(1)?,"key":"atoll:light","schema_version":1,"definition":{"kind":"block","data":{
                 "model":{"path":"demo:base.json","hash":base},"carrier":"note_block","collision":"full","hardness":0.5,
-                "light":13,"textures":{"all":{"path":"demo:textures/item/blue.png","hash":pixels}},"item":id(0)?,
+                "light":13,"textures":{"all":{"path":"demo:textures/block/blue.png","hash":pixels}},"item":id(0)?,
                 "orientation":"facing","properties":{"facing":["east","north","south","west"]},
                 "variants":[{"when":{"facing":"north"}},{"when":{"facing":"east"},"rotation":{"y":90}},
                     {"when":{"facing":"south"},"rotation":{"y":180}},{"when":{"facing":"west"},"rotation":{"y":270}}]
