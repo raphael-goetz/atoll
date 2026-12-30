@@ -5,14 +5,20 @@
 //! The network adapter owns packet framing and conversion to binary tags.
 
 mod allocation;
+mod entities;
+mod hud;
 mod index;
+mod items;
+mod media;
+mod pack;
+mod validate;
 
+use entities::bake;
+pub use hud::{BedrockHud, BedrockLine};
 pub use index::{
     BedrockAllocations, BedrockEntry, BedrockIndex, BlockDefinition, EntityDefinition, Picture,
 };
-
-mod pack;
-mod validate;
+pub use items::block_state_token;
 
 use std::collections::BTreeMap;
 
@@ -95,11 +101,8 @@ pub(super) fn generate(
         warnings: BTreeMap::new(),
     };
     media::generate(&mut out, source)?;
+    items::generate(&mut out, source)?;
+    entities::generate(&mut out, source)?;
     hud::check(&mut out, source.content);
     out.finish(allocations)
 }
-
-mod hud;
-mod media;
-
-pub use hud::{BedrockHud, BedrockLine};

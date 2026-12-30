@@ -20,7 +20,7 @@ use super::{
 };
 use crate::assets::TexturePurpose;
 
-enum Sprite {
+pub(super) enum Sprite {
     Embedded(Vec<u8>),
     /// Equal files, each with its animation sidecar.
     External(Vec<(AssetRef, Option<AssetRef>)>),
@@ -137,7 +137,7 @@ impl Renderer<'_> {
             .or_else(|| self.binding(&format!("{namespace}:textures/{name}")))
     }
 
-    fn import_rig(
+    pub(super) fn import_rig(
         &self,
         source: &AssetRef,
         bindings: &BTreeMap<String, AssetRef>,
