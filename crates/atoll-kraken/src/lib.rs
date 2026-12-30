@@ -147,6 +147,8 @@ mod index;
 mod model;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod operations;
+#[cfg(unix)]
+pub mod part_texts;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod parts;
 #[cfg(not(target_arch = "wasm32"))]
