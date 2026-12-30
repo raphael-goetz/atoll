@@ -155,7 +155,14 @@ impl Proxy {
         });
         let verifier = keys.subscribe();
         let population = self.switches.clone();
-        let name = self.config.motd.clone();
+        let name = self
+            .config
+            .motd
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let content = self.content.clone();
         let max_players = self.config.max_players;
         let transport = Listener::bind_in(
             atoll_nethernet::Config {
@@ -171,13 +178,19 @@ impl Proxy {
                         None => None,
                     }
                 }),
-                status: Arc::new(move || Status {
-                    name: name.clone(),
-                    level: "Atoll".into(),
-                    players: population.confirmed_count(),
-                    max_players,
-                    version: login::VERSION.into(),
-                    protocol: login::PROTOCOL as u32,
+                status: Arc::new(move || {
+                    let players = population.confirmed_count();
+                    let published = content
+                        .as_ref()
+                        .and_then(|c| c.bedrock_name(players, max_players));
+                    Status {
+                        name: published.as_deref().unwrap_or(&name).to_owned(),
+                        level: "Atoll".into(),
+                        players,
+                        max_players,
+                        version: login::VERSION.into(),
+                        protocol: login::PROTOCOL as u32,
+                    }
                 }),
             },
             pool,
