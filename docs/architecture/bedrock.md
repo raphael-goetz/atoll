@@ -74,6 +74,14 @@ They cannot confirm how a device draws a frame or plays audio.
   include the lights coming on at three of four keys.
   [`bedrock_and_java_play_ghost_house_from_the_gate_to_the_result`](../../crates/atoll/tests/up/ghost_house.rs)
   also covers the public route into a generated manor.
+- **Watch as a spectator** —
+  [`both_editions_can_watch_a_runner_and_return_to_play`](../../crates/atoll-testkit/tests/all/bedrock/screens/game/spectator.rs)
+  swaps the roles in one match. Each spectator sees the runner move and
+  disappears from the runner's view. The Bedrock spectator can fly and read
+  match announcements. A hit, item use, transfer and drop leave the round
+  and kit unchanged. The same transfer works after returning to play.
+  [`spectators_can_still_choose_a_menu_action_without_taking_the_icon`](../../crates/atoll-testkit/tests/all/bedrock/screens/menus.rs)
+  checks that both spectators can use a game menu.
 
 ## Connection plan
 

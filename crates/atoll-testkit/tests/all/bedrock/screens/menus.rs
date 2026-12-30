@@ -144,6 +144,40 @@ async fn chest(server: &RunningEngine, address: SocketAddr) -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spectators_can_still_choose_a_menu_action_without_taking_the_icon() -> Result<()> {
+    scenario(async |server, address| {
+        let (menus, mut events) = server.install_menus();
+        let (mut java, bed) = join(server, address).await?;
+        server.run_console_command("gamemode spectator @a").await?;
+        java.wait_for(|e| matches!(e, BotEvent::GameMode(3)), WAIT)
+            .await?;
+        bed.wait_until(|s| s.gamemode == 6, WAIT).await?;
+
+        let (a, b) = (PlayerId(java.uuid()), PlayerId(bed.uuid()));
+        for viewer in [a, b] {
+            ensure!(menus.viewer(viewer)?.spectator);
+            menus.open(viewer, &shop(1))?;
+        }
+        java_click(&mut java, 8).await?;
+        let arrow = |s: &bedrock::State| s.containers.get(&u32::from(s.window?.id))?.get(8)?.net_id;
+        bed.wait_until(|s| arrow(s).is_some(), WAIT).await?;
+        let token = arrow(&bed.state()).context("missing arrow")?;
+        bed.click_seen(8, token).await?;
+        let mut pending = std::collections::BTreeSet::from([a, b]);
+        while !pending.is_empty() {
+            let event = timeout(WAIT, events.recv())
+                .await?
+                .context("spectator choice")?;
+            assert_eq!(event.kind, MenuEventKind::Action(42));
+            ensure!(pending.remove(&event.player), "duplicate choice");
+            ensure!(server.inventory(event.player.0)?.is_empty());
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_and_use_a_list_and_dismiss_only_the_current_form() -> Result<()> {
     scenario(forms).await
 }

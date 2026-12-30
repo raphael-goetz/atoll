@@ -32,6 +32,18 @@ impl BedrockClient {
 
     #[allow(clippy::too_many_lines, clippy::collapsible_if, clippy::unreachable)]
     pub fn handle_inventory_action(&self, player: &Arc<Player>, packet: SInventoryTransaction) {
+        // Keep the read-only block inspection below. Legacy inventory
+        // changes run before that handler and must not accompany the click.
+        if player.is_spectator()
+            && (!packet.actions.is_empty()
+                || !packet.legacy_set_item_slots.is_empty()
+                || !matches!(&packet.transaction_data, TransactionData::UseItem(data) if data.action_type.0 == 0))
+        {
+            if packet.legacy_request_id.0 != 0 {
+                self.reject_stack_requests(std::iter::once(packet.legacy_request_id));
+            }
+            return;
+        }
         // A host can also supply item definitions to a direct connection.
         // Its custom stacks need the same authoritative checks and use hooks.
         let mut packet = packet;
@@ -613,9 +625,6 @@ impl BedrockClient {
                 }
             }
             TransactionData::UseItemOnEntity(data) => {
-                if managed && player.gamemode.load() == GameMode::Spectator {
-                    return;
-                }
                 let action = match data.action_type.0 {
                     // Bedrock does not distinguish an entity hit position here. ItemInteract is
                     // therefore exposed as the general Interact action rather than InteractAt.
