@@ -39,8 +39,9 @@ fn content(store: &Store) -> Result<ContentSet> {
             {"id":id(1)?,"key":"atoll:light","schema_version":1,"definition":{"kind":"block","data":{
                 "model":{"path":"demo:base.json","hash":base},"carrier":"note_block","collision":"full","hardness":0.5,
                 "light":13,"textures":{"all":{"path":"demo:textures/item/blue.png","hash":pixels}},"item":id(0)?,
-                "properties":{"facing":["east","north"]},
-                "variants":[{"when":{"facing":"north"}},{"when":{"facing":"east"},"rotation":{"y":90}}]
+                "orientation":"facing","properties":{"facing":["east","north","south","west"]},
+                "variants":[{"when":{"facing":"north"}},{"when":{"facing":"east"},"rotation":{"y":90}},
+                    {"when":{"facing":"south"},"rotation":{"y":180}},{"when":{"facing":"west"},"rotation":{"y":270}}]
             }}},
             {"id":id(2)?,"key":"atoll:ghost","schema_version":1,"definition":{"kind":"rig","data":{
                 "model":{"path":"demo:ghost.bbmodel","hash":ghost}
@@ -57,11 +58,21 @@ struct Visit<'a> {
 }
 
 async fn mixed(required: bool, web: bool, check: impl AsyncFnOnce(Visit<'_>) -> Result) -> Result {
+    mixed_in(required, web, Distro::Lobby.settings(), check).await
+}
+
+async fn mixed_in(
+    required: bool,
+    web: bool,
+    settings: EngineConfig,
+    check: impl AsyncFnOnce(Visit<'_>) -> Result,
+) -> Result {
+    let writable = settings.lobby.is_none();
     let root = tempfile::tempdir()?;
     let store = Store::open(root.path().join("control"))?;
     let (node, first, second) = assignments(&store)?;
     let key = secret()?;
-    let mut lobby = Server::start(&root.path().join("lobby"), &key, first, 0).await?;
+    let mut lobby = Server::start_in(&root.path().join("lobby"), &key, first, 0, settings).await?;
     let mut game = Server::start(&root.path().join("game"), &key, second, 32).await?;
     game.backend.lobby = false;
     let release = ReleaseId::generate();
@@ -79,10 +90,21 @@ async fn mixed(required: bool, web: bool, check: impl AsyncFnOnce(Visit<'_>) -> 
     host.publish("test", release, JAVA)?;
     for server in [&mut lobby, &mut game] {
         server.backend.release = Some(release.to_string());
-        let (items, _) = pack.manifest.registries(&pack.registry)?;
+        let (items, blocks) = pack.manifest.registries(&pack.registry)?;
+        let items = Arc::new(items);
+        if writable && server.backend.lobby {
+            server.engine.install_blocks(atoll_pumpkin::BlockContent {
+                registry: Arc::new(blocks),
+                items: Arc::clone(&items),
+                states: atoll_pack::compiler::carrier_state,
+                release: Some(release),
+                direct_pack: false,
+                locale: "en".into(),
+            })?;
+        }
         server
             .engine
-            .install_item_release(Some(release), Arc::new(items), "en")
+            .install_item_release(Some(release), items, "en")
             .await?;
     }
     timeout(WAIT, report(&node, &store, [&lobby, &game])).await??;
@@ -402,6 +424,115 @@ async fn moved_items_keep_their_identity_and_both_clients_use_the_same_item() ->
             players,
             std::collections::BTreeSet::from([pair.player, pair.java.uuid()])
         );
+        Ok(())
+    })
+    .await
+}
+
+async fn java_block(bot: &mut Bot, at: [i32; 3], expected: u16) -> Result {
+    bot.wait_for(
+        |event| {
+            matches!(event, BotEvent::BlocksChanged { states, .. }
+                if states.contains(&(at, expected)))
+        },
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turning_and_mining_a_light_changes_one_cell_for_both_players() -> Result {
+    let settings = EngineConfig {
+        world: atoll_pumpkin::WorldKind::Flat,
+        ..Default::default()
+    };
+    mixed_in(true, true, settings, async |mut visit| {
+        let pair = &mut visit.pair;
+        let engine = &visit.lobby.engine;
+        ready(engine, pair).await?;
+        // A platform above the flat world and outside spawn protection.
+        let [x, _, z] = pair.java.position().map(|n| n.floor() as i32);
+        let x = x + 32;
+        let stand = [x, 99, z];
+        let base = [x, 99, z + 2];
+        let at = [x, 100, z + 2];
+        for [a, b, c] in [stand, base] {
+            engine
+                .load_chunk(a.div_euclid(16), c.div_euclid(16), true)
+                .await?;
+            engine
+                .run_console_command(&format!("setblock {a} {b} {c} minecraft:stone strict"))
+                .await?;
+        }
+        engine
+            .run_console_command(&format!(
+                "tp @a {} 100 {}",
+                f64::from(x) + 0.5,
+                f64::from(z) + 0.5
+            ))
+            .await?;
+        pair.java
+            .wait_for(
+                |event| matches!(event, BotEvent::PositionSync { position, .. } if position[1] == 100.),
+                WAIT,
+            )
+            .await?;
+        pair.bed
+            .wait_until(
+                |s| {
+                    (s.position[1] - 100.).abs() < 0.1
+                        && s.terrain.block(base) == Some(2_150_698_529)
+                },
+                WAIT,
+            )
+            .await?;
+        engine.give_item(pair.player, id(0)?, 2).await?;
+        for (yaw, direction, hash, count) in [
+            (0., "north", 3_332_230_907, 2),
+            (90., "east", 1_332_411_056, 1),
+        ] {
+            pair.bed
+                .wait_until(
+                    |s| {
+                        s.inventory().first().is_some_and(|i| {
+                            i.count == count && s.item_name(i) == Some("atoll:token")
+                        })
+                    },
+                    WAIT,
+                )
+                .await?;
+            pair.bed.look(yaw, 30.).await?;
+            pair.bed.use_item_on(base, 0).await?;
+            pair.bed
+                .wait_until(|s| s.terrain.block(at) == Some(hash), WAIT)
+                .await
+                .with_context(|| format!("Bedrock sees the {direction} light"))?;
+            let placed = engine.placed_blocks();
+            assert_eq!(placed.len(), 1);
+            assert_eq!(placed[0].position, at);
+            assert_eq!(placed[0].logical.properties["facing"], direction);
+            let carrier = engine.loaded_block_state(at).context("missing carrier")?;
+            assert_ne!(carrier, 0);
+            java_block(&mut pair.java, at, carrier).await?;
+            pair.bed.break_block(at, 0).await?;
+            // Let the server's mining clock, including slow ticks on CI,
+            // reach the authored bare-hand duration (0.5 * 30 ticks).
+            let start = engine.sample_runtime_metrics().await?.tick_count;
+            timeout(WAIT, async {
+                while engine.sample_runtime_metrics().await?.tick_count < start + 16 {
+                    sleep(Duration::from_millis(25)).await;
+                }
+                Ok::<_, atoll_pumpkin::EngineError>(())
+            })
+            .await??;
+            pair.bed.finish_break(at).await?;
+            pair.bed
+                .wait_until(|s| s.terrain.block(at) == Some(bedrock::Terrain::AIR), WAIT)
+                .await?;
+            java_block(&mut pair.java, at, 0).await?;
+            assert!(engine.placed_blocks().is_empty());
+        }
         Ok(())
     })
     .await

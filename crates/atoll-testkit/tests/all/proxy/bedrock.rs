@@ -98,6 +98,16 @@ struct Server {
 
 impl Server {
     async fn start(root: &Path, key: &str, a: Assignment, x: i32) -> Result<Self> {
+        Self::start_in(root, key, a, x, Distro::Lobby.settings()).await
+    }
+
+    async fn start_in(
+        root: &Path,
+        key: &str,
+        a: Assignment,
+        x: i32,
+        settings: EngineConfig,
+    ) -> Result<Self> {
         let config = forwarded_config(root, key, Ipv4Addr::LOCALHOST.into())?;
         let config = EngineConfig {
             data_dir: config.data_dir,
@@ -108,11 +118,11 @@ impl Server {
             april_fools: false,
             view_distance: 3,
             simulation_distance: 2,
-            lobby: Some(LobbyConfig {
+            lobby: settings.lobby.map(|_| LobbyConfig {
                 spawn: [x, 64, 0],
                 ..Default::default()
             }),
-            ..Distro::Lobby.settings()
+            ..settings
         };
         let refuse = Arc::new(AtomicBool::new(false));
         let lose_proof = Arc::new(AtomicBool::new(false));
@@ -264,6 +274,7 @@ impl Pair {
                 edge.addr,
                 BotOptions {
                     connect_timeout: WAIT,
+                    observe_blocks: true,
                     pack_responses: vec![vec![atoll_wire::packs::Status::Loaded]],
                     ..BotOptions::named("Walker")
                 }

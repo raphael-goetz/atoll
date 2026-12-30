@@ -115,6 +115,8 @@ struct Actor {
 pub struct Registry {
     items: BTreeMap<String, ItemData>,
     blocks: BTreeMap<String, BlockProperty>,
+    properties: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    placement: BTreeMap<String, u32>,
     actors: Option<Vec<u8>>,
 }
 
@@ -123,7 +125,11 @@ impl Registry {
     pub fn decode(data: &[u8]) -> io::Result<Self> {
         let index: Index = serde_json::from_slice(data).map_err(|_| invalid())?;
         let mut result = Self::default();
+        let mut placed = BTreeMap::new();
         for (id, components) in index.items {
+            if let Some(name) = components["minecraft:block_placer"]["block"].as_str() {
+                placed.insert(id.clone(), name.to_owned());
+            }
             let entry = index.entries.get(&id).ok_or_else(invalid)?;
             let number = i16::try_from(entry.number).map_err(|_| invalid())?;
             let component_data =
@@ -139,11 +145,17 @@ impl Registry {
                 },
             );
         }
+        let mut defaults = BTreeMap::new();
         for (id, block) in index.blocks {
             let entry = index.entries.get(&id).ok_or_else(invalid)?;
+            let mut initial = BTreeMap::new();
+            for (name, values) in &block.properties {
+                initial.insert(name.clone(), values.first().ok_or_else(invalid)?.clone());
+            }
+            defaults.insert(entry.name.clone(), state_id(&entry.name, &initial));
             let properties: Vec<_> = block
                 .properties
-                .into_iter()
+                .iter()
                 .map(|(name, values)| json!({"name":name,"enum":values}))
                 .collect();
             let definition = json!({
@@ -151,10 +163,16 @@ impl Registry {
                 "menu_category":{"category":"none","group":""},
                 "molangVersion": 10, "vanilla_block_data":{"block_id":entry.number}
             });
+            result.properties.insert(id.clone(), block.properties);
             result.blocks.insert(
                 id,
                 BlockProperty::new(entry.name.clone(), compound(&definition)?),
             );
+        }
+        for (item, block) in placed {
+            result
+                .placement
+                .insert(item, *defaults.get(&block).ok_or_else(invalid)?);
         }
         if !index.entities.is_empty() {
             let actors: Vec<_> = index
@@ -197,10 +215,55 @@ impl Registry {
     pub fn item(&self, id: &str) -> Option<i16> {
         self.items.get(id).map(|i| i.item_id)
     }
+    /// Default block state advertised on the stack of a placing item.
+    pub fn placement(&self, id: &str) -> Option<u32> {
+        self.placement.get(id).copied()
+    }
+
+    /// Reject unregistered states instead of telling a client to look up an
+    /// unknown palette entry. A compiler fallback may expose only the base.
+    pub fn state(&self, id: &str, values: &BTreeMap<String, String>) -> Option<u32> {
+        let name = self.block(id)?;
+        let properties = self.properties.get(id)?;
+        if properties.is_empty() {
+            return Some(state_id(name, &BTreeMap::new()));
+        }
+        (values.len() == properties.len()
+            && values.iter().all(|(key, value)| {
+                properties
+                    .get(key)
+                    .is_some_and(|domain| domain.contains(value))
+            }))
+        .then(|| state_id(name, values))
+    }
+
     /// Resolve a logical block to its registered identifier.
     pub fn block(&self, id: &str) -> Option<&str> {
         self.blocks.get(id).map(|b| b.name.as_str())
     }
+}
+
+// Bedrock hashes little-endian *disk* NBT, not network NBT. The empty
+// root name, sorted state keys and both compound terminators are significant.
+fn state_id(name: &str, states: &BTreeMap<String, String>) -> u32 {
+    fn string(out: &mut Vec<u8>, value: &str) {
+        out.extend((value.len() as u16).to_le_bytes());
+        out.extend(value.as_bytes());
+    }
+    let mut bytes = vec![10, 0, 0, 8];
+    string(&mut bytes, "name");
+    string(&mut bytes, name);
+    bytes.push(10);
+    string(&mut bytes, "states");
+    for (key, value) in states {
+        bytes.push(8);
+        string(&mut bytes, key);
+        string(&mut bytes, value);
+    }
+    bytes.extend([0, 0]);
+    bytes.into_iter().fold(2_166_136_261_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(16_777_619)
+    })
 }
 
 fn nbt(value: &Value) -> io::Result<Vec<u8>> {
@@ -235,6 +298,28 @@ fn tag(value: &Value) -> io::Result<NbtTag> {
 mod tests {
     use super::*;
     use crate::bedrock::link::TABLES;
+
+    #[test]
+    fn hashes_match_the_engine_and_distinguish_turns() {
+        use pumpkin_data::{Block, BlockState};
+        for (name, block) in [
+            ("minecraft:air", &Block::AIR),
+            ("minecraft:stone", &Block::STONE),
+        ] {
+            assert_eq!(
+                state_id(name, &BTreeMap::new()),
+                BlockState::to_be_network_id(block.default_state.id)
+            );
+        }
+        let facing = |direction: &str| {
+            state_id(
+                "atoll:light",
+                &BTreeMap::from([("atoll:facing".into(), direction.into())]),
+            )
+        };
+        assert_eq!(facing("east"), 1_332_411_056);
+        assert_eq!(facing("north"), 3_332_230_907);
+    }
 
     #[test]
     fn both_index_and_archive_affect_compatibility() -> io::Result<()> {

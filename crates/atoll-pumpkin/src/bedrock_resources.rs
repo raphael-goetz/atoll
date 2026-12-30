@@ -45,9 +45,21 @@ fn slot(pin: Pin) -> io::Result<Arc<Slot>> {
     Ok(slot)
 }
 
-pub(super) fn gate(client: &BedrockClient) -> Option<Arc<crate::PackGate>> {
+fn installed(client: &BedrockClient) -> Option<&Installed> {
     let resources: &dyn std::any::Any = client.resources.get()?.as_ref();
-    Some(resources.downcast_ref::<Installed>()?.gate.clone())
+    resources.downcast_ref::<Installed>()
+}
+
+pub(super) fn gate(client: &BedrockClient) -> Option<Arc<crate::PackGate>> {
+    Some(installed(client)?.gate.clone())
+}
+
+pub(super) fn registry(
+    client: &BedrockClient,
+    release: Option<atoll_types::ReleaseId>,
+) -> Option<&Registry> {
+    let installed = installed(client)?;
+    crate::packs::usable(&installed.gate, release?).then_some(&installed.registry)
 }
 
 pub(crate) async fn install(
@@ -132,6 +144,9 @@ impl BedrockResources for Installed {
             id,
             stack_size: u16::from(stack.item_count),
             net_id: Some(stack.uid),
+            block_runtime_id: pumpkin_protocol::codec::var_int::VarInt(
+                self.registry.placement(&key).unwrap_or_default() as i32,
+            ),
             nbt_data: Nbt::new(String::new(), tag),
             ..Default::default()
         })
