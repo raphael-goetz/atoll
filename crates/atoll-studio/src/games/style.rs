@@ -7,6 +7,9 @@ r#"
 .games-picture { display:block; position:relative; inline-size:100%; aspect-ratio:18/11; overflow:hidden }
 .ui-thing-picture .games-picture { block-size:100%; aspect-ratio:auto }
 .games-picture > :is(canvas,svg) { position:absolute; inset:0; inline-size:100%; block-size:100%; image-rendering:pixelated }
+@media (prefers-reduced-motion:no-preference) {
+  .games-picture[data-fade] > :is(canvas,svg) { animation:ui-show-loading var(--motion-base) var(--ease-standard) }
+}
 .games-picture:has(.games-note) { display:grid; aspect-ratio:auto; border:0 }
 .games-map-link { display:grid; gap:var(--space-2); justify-items:start }
 .games-map-link:hover .games-picture { border-color:var(--accent) }
@@ -17,6 +20,7 @@ r#"
 .games-wizard { gap:var(--space-6); overflow-wrap:anywhere }
 .games-wizard > p:first-child { color:var(--muted) }
 .games-choices { gap:.875rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr)) }
+.games-map-choices { max-inline-size:32rem }
 .games-split,.games-save,.games-bests li { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-3) }
 .games-split { justify-content:space-between }
 .games-section h2,.games-error h2 { font:400 1.75rem/1 var(--font-display); letter-spacing:normal }

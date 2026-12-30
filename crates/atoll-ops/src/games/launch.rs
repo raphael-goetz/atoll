@@ -18,7 +18,9 @@ use atoll_kraken::{
     operations::{GetRelease, Query as _},
 };
 use atoll_store::{ReadTransaction, Storage, WriteTx};
-use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, ReleaseId, Timestamp};
+use atoll_types::{
+    ApiError, ErrorCode, GroupId, NetworkId, ReleaseId, Timestamp, game::MAX_PLACES,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -33,9 +35,6 @@ use crate::{
     Context, Impact, Mutation, Operation, Preview, RegistrationError, Registry, Risk,
     WriteServices, control::boundary, kraken,
 };
-
-/// Most players of a managed waiting room.
-const MAX_PLACES: u32 = 16;
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -133,6 +132,9 @@ pub(super) fn publication<'a>(
         .or_else(|| known.published.iter().find(|p| p.definition == digest))
         .filter(|p| p.definition == digest)
         .ok_or_else(unpublished)?;
+    if let Some(pin) = &published.source_map {
+        pin.authorize(ctx, tx)?;
+    }
     Ok((published, rows))
 }
 
@@ -184,11 +186,12 @@ fn tested_release(
     let store = &ctx.service::<WriteServices>()?.store;
     let mut frozen = known.clone();
     frozen.component = published.component;
+    frozen.source_map.clone_from(&published.source_map);
     frozen.pushed.clone_from(&published.pushed);
     frozen.seed = known.published_seed(published).unwrap_or(known.seed);
     let game = definition::resolve(
         tx,
-        store,
+        ctx,
         &cms,
         &frozen,
         &input.key,
@@ -282,7 +285,7 @@ fn kept_players(
         if earlier.is_some_and(|earlier| room.capacity == earlier.max.min(MAX_PLACES)) {
             places
         } else {
-            room.capacity.min(places)
+            room.capacity.min(places).max(now.min)
         }
     });
     let capacity = custom.and_then(|r| r.capacity).unwrap_or(kept);
@@ -348,11 +351,37 @@ fn waiting_room(
             "friendly_fire": true, "prepare_seconds": 90, "round_seconds": 1800,
         }))?),
     };
+    update_matchmaking(&mut room, previous, game.candidate.seed)?;
+    Ok(room)
+}
+
+pub(super) fn development_room(
+    previous: &RoomPolicy,
+    players: PlayerBounds,
+    earlier: Option<PlayerBounds>,
+    seed: u64,
+) -> Result<RoomPolicy, ApiError> {
+    let mut room = previous.clone();
+    (room.minimum, room.capacity) = kept_players(None, players, Some(previous), earlier);
+    room.shorten_at = if previous.shorten_at == previous.capacity {
+        room.capacity
+    } else {
+        previous.shorten_at.clamp(room.minimum, room.capacity)
+    };
+    update_matchmaking(&mut room, Some(previous), seed)?;
+    Ok(room)
+}
+
+fn update_matchmaking(
+    room: &mut RoomPolicy,
+    previous: Option<&RoomPolicy>,
+    seed: u64,
+) -> Result<(), ApiError> {
     if let Some(old) = previous.and_then(|room| room.matchmaking.as_ref()) {
         let mut rules = old.clone();
-        rules.seed = game.candidate.seed;
+        rules.seed = seed;
         if rules.teams == 1 {
-            rules.team_size = capacity as u8;
+            rules.team_size = room.capacity as u8;
         }
         if rules != *old {
             rules.revision = old
@@ -364,8 +393,8 @@ fn waiting_room(
     }
     // A previous host may have supplied measurements. Check even when the
     // room is unchanged and no settings operation will run during apply.
-    MatchInputs::default().check(&room)?;
-    Ok(room)
+    MatchInputs::default().check(room)?;
+    Ok(())
 }
 
 /// Saved only on the context of this apply, after the registry rechecks
@@ -410,7 +439,7 @@ impl Mutation for Launch {
         ctx.principal.authorize("maps.release", None)?;
         let network_id = super::network(ctx)?;
         let scope = boundary(ctx)?;
-        let known = record(tx, network_id, &input.key)?;
+        let known = record(ctx, tx, network_id, &input.key)?;
         let (release, game, trial) = tested_release(ctx, tx, &known, input)?;
         deploy::authorize_map(ctx, tx, &game)?;
         deploy::check_secrets(&input.secrets, &game)?;
@@ -689,7 +718,7 @@ impl Mutation for Launch {
             .preview(tx, store, scope, time)?
             .commit(tx)?;
         }
-        let mut known = record(tx, network_id, &input.key)?;
+        let mut known = record(ctx, tx, network_id, &input.key)?;
         known.live = Some(Servers {
             template_id,
             group_id: group.id,
@@ -706,7 +735,7 @@ impl Mutation for Launch {
     }
 }
 
-fn room_change(
+pub(super) fn room_change(
     ctx: &Context,
     tx: &impl ReadTransaction,
     network_id: NetworkId,

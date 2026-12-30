@@ -12,6 +12,7 @@ mod lobby;
 mod open;
 mod operations;
 mod reload;
+mod saved_map;
 mod scenario;
 mod template;
 mod trial;
@@ -32,6 +33,7 @@ pub use definition::{BuildManifest, Candidate, ManifestEntry, TrialItems};
 pub(crate) use definition::{gate, note_publication};
 pub use open::{LaunchedGame, launched};
 pub use operations::starter;
+pub(crate) use saved_map::preview_places;
 pub use scenario::{
     Act, Check, Expect, Finding, GuestManifest, Moment, MomentKind, Part, Place, SUITE_VERSION,
     Scenario, Step, TEXT, TIMELINE, clip,
@@ -159,6 +161,8 @@ struct Servers {
 /// A published definition.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Published {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_map: Option<saved_map::Pin>,
     /// Digest of the published entries.
     definition: BlobId,
     release_id: ReleaseId,
@@ -204,6 +208,21 @@ fn dev_name(key: &str) -> String {
     format!("dev.{key}")
 }
 
+/// The authoring state at the start of a draft. Reports, deployments and
+/// releases live independently of edits and must survive a discard.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct BeforeDraft {
+    name: String,
+    values: Values,
+    seed: u64,
+    component: BlobId,
+    pushed: Option<Pushed>,
+    source_map: Option<saved_map::Pin>,
+    map: MapId,
+    map_release: MapReleaseId,
+    world: BlobId,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Record {
     name: String,
@@ -216,13 +235,24 @@ struct Record {
     /// Set if an author pushed that build. The template's own otherwise.
     pushed: Option<Pushed>,
     draft: Option<DraftId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before_draft: Option<BeforeDraft>,
+    /// Origin of the saved world. The map below is always the game's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_map: Option<saved_map::Pin>,
     map: MapId,
     map_release: MapReleaseId,
     world: BlobId,
     /// Newest first.
     reports: Vec<Report>,
+    /// Keep access checks for reports and dev builds across map changes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    candidate_sources: BTreeMap<String, saved_map::Pin>,
     /// Newest first.
     builds: Vec<Build>,
+    /// Roster and seed of each retained development revision.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    dev_rooms: BTreeMap<u64, deploy::DevRoom>,
     servers: Option<Servers>,
     #[serde(default)]
     live: Option<Servers>,
@@ -235,6 +265,76 @@ struct Record {
 }
 
 impl Record {
+    fn before_edit(&self) -> Option<BeforeDraft> {
+        if self.published.is_empty() || self.draft.is_some() {
+            return self.before_draft.clone();
+        }
+        Some(BeforeDraft {
+            name: self.name.clone(),
+            values: self.values.clone(),
+            seed: self.seed,
+            component: self.component,
+            pushed: self.pushed.clone(),
+            source_map: self.source_map.clone(),
+            map: self.map,
+            map_release: self.map_release,
+            world: self.world,
+        })
+    }
+
+    fn effective(mut self, cms: &atoll_kraken::Kraken) -> Result<Self, ApiError> {
+        use atoll_kraken::DraftStatus;
+        if let Some(id) = self.draft {
+            match cms.draft(id)?.status {
+                DraftStatus::Discarded => {
+                    if let Some(base) = self.before_draft.take() {
+                        self.name = base.name;
+                        self.values = base.values;
+                        self.seed = base.seed;
+                        self.component = base.component;
+                        self.pushed = base.pushed;
+                        self.source_map = base.source_map;
+                        self.map = base.map;
+                        self.map_release = base.map_release;
+                        self.world = base.world;
+                    }
+                    self.draft = None;
+                }
+                DraftStatus::Published(_) => {
+                    self.before_draft = None;
+                    self.draft = None;
+                }
+                _ => {}
+            }
+        }
+        Ok(self)
+    }
+
+    fn source_for(&self, world: BlobId) -> Option<&saved_map::Pin> {
+        self.source_map
+            .iter()
+            .chain(self.published.iter().filter_map(|p| p.source_map.as_ref()))
+            .chain(self.candidate_sources.values())
+            .find(|pin| pin.revision == world)
+    }
+
+    fn authorize(&self, ctx: &Context, tx: &impl ReadTransaction) -> Result<(), ApiError> {
+        if let Some(pin) = &self.source_map {
+            pin.authorize(ctx, tx)?;
+            let p = &ctx.principal;
+            atoll_world::MapStore::new(ctx.service::<crate::WriteServices>()?.store.clone())
+                .authorize_map(
+                    tx,
+                    &p.scope,
+                    self.map,
+                    &p.id,
+                    atoll_world::MapAction::Read,
+                    self.world,
+                )?;
+        }
+        Ok(())
+    }
+
     /// The name of an open game. A draft can already have another one.
     fn opened_name(&self) -> &str {
         self.live_name.as_deref().unwrap_or(&self.name)
@@ -304,13 +404,37 @@ pub(super) fn retained_releases(
         .collect())
 }
 
-fn record(tx: &impl ReadTransaction, network: NetworkId, key: &str) -> Result<Record, ApiError> {
-    records(tx, network)?
+fn record(
+    ctx: &Context,
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    key: &str,
+) -> Result<Record, ApiError> {
+    let game = records(tx, network)?
         .remove(key)
-        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "No such game"))
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "No such game"))?
+        .effective(&crate::kraken::service(ctx)?)?;
+    game.authorize(ctx, tx)?;
+    Ok(game)
 }
 
-fn save(tx: &mut WriteTx, network: NetworkId, key: &str, record: Record) -> Result<(), ApiError> {
+fn save(
+    tx: &mut WriteTx,
+    network: NetworkId,
+    key: &str,
+    mut record: Record,
+) -> Result<(), ApiError> {
+    if !record.candidate_sources.is_empty() {
+        let retained: BTreeSet<_> = record
+            .reports
+            .iter()
+            .map(|r| r.digest.to_string())
+            .chain(record.builds.iter().map(|b| b.candidate.to_string()))
+            .collect();
+        record
+            .candidate_sources
+            .retain(|digest, _| retained.contains(digest));
+    }
     let mut games = records(tx, network)?;
     games.insert(key.to_owned(), record);
     tx.put(GAMES, &network, &games, None)?;

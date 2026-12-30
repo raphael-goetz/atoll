@@ -15896,7 +15896,7 @@
                 "type": "string"
               },
               "scenario": {
-                "description": "Digest of the bots' steps.",
+                "description": "Digest of the bot script, including the world, rules and seed for a Ghost House template walk.",
                 "type": "string"
               },
               "seed": {
@@ -16118,6 +16118,10 @@
               "detail"
             ],
             "type": "object"
+          },
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "Marker": {
             "description": "A place on the map: where players stand, or a box of blocks.",
@@ -16384,7 +16388,7 @@
               },
               {
                 "const": "ghost-house",
-                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "description": "Turn keys to light the manor and fight the ghosts.",
                 "type": "string"
               }
             ]
@@ -16468,6 +16472,37 @@
               "kits",
               "rewards",
               "markers"
+            ],
+            "type": "object"
+          },
+          "View": {
+            "properties": {
+              "branch": {
+                "type": "string"
+              },
+              "map": {
+                "$ref": "#/components/schemas/game.get.Output/$defs/MapId"
+              },
+              "minimum": {
+                "description": "Minimum roster supported by the pinned revision.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "newer": {
+                "description": "The branch has moved since this version was selected.",
+                "type": "boolean"
+              },
+              "revision": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "map",
+              "branch",
+              "revision",
+              "minimum",
+              "newer"
             ],
             "type": "object"
           }
@@ -16612,6 +16647,17 @@
               "$ref": "#/components/schemas/game.get.Output/$defs/ServerView"
             },
             "type": "array"
+          },
+          "source_map": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.get.Output/$defs/View"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Saved branch and exact pinned revision, when using a creator's map."
           },
           "template": {
             "$ref": "#/components/schemas/game.get.Output/$defs/Template"
@@ -16851,7 +16897,7 @@
               },
               {
                 "const": "ghost-house",
-                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "description": "Turn keys to light the manor and fight the ghosts.",
                 "type": "string"
               }
             ]
@@ -17247,7 +17293,7 @@
                 "type": "string"
               },
               "scenario": {
-                "description": "Digest of the bots' steps.",
+                "description": "Digest of the bot script, including the world, rules and seed for a Ghost House template walk.",
                 "type": "string"
               },
               "seed": {
@@ -18067,6 +18113,43 @@
       },
       "game.scaffold.Input": {
         "$defs": {
+          "Built": {
+            "enum": [
+              "template"
+            ],
+            "type": "string"
+          },
+          "Choice": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "Use the last save on this branch.",
+                "properties": {
+                  "branch": {
+                    "type": "string"
+                  },
+                  "map": {
+                    "$ref": "#/components/schemas/game.scaffold.Input/$defs/MapId"
+                  },
+                  "revision": {
+                    "description": "Refuse a newer save than the one the creator saw.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "map",
+                  "branch"
+                ],
+                "type": "object"
+              },
+              {
+                "$ref": "#/components/schemas/game.scaffold.Input/$defs/Built"
+              }
+            ]
+          },
           "KitItem": {
             "additionalProperties": false,
             "description": "One stack of a kit.",
@@ -18096,6 +18179,10 @@
               "slot"
             ],
             "type": "object"
+          },
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "Marker": {
             "description": "A place on the map: where players stand, or a box of blocks.",
@@ -18183,7 +18270,7 @@
               },
               {
                 "const": "ghost-house",
-                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "description": "Turn keys to light the manor and fight the ghosts.",
                 "type": "string"
               }
             ]
@@ -18266,6 +18353,17 @@
             "maxLength": 32,
             "minLength": 1,
             "type": "string"
+          },
+          "map": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.scaffold.Input/$defs/Choice"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Choose a saved branch or \"template\". Omit to keep the current choice and revision."
           },
           "name": {
             "description": "Display name.",
@@ -18660,6 +18758,29 @@
             ],
             "type": "object"
           },
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Pin": {
+            "properties": {
+              "branch": {
+                "type": "string"
+              },
+              "map": {
+                "$ref": "#/components/schemas/game.scaffold.Output/$defs/MapId"
+              },
+              "revision": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "map",
+              "branch",
+              "revision"
+            ],
+            "type": "object"
+          },
           "Place": {
             "additionalProperties": false,
             "description": "A position taken from a setting of the game.",
@@ -18770,7 +18891,7 @@
               },
               {
                 "const": "ghost-house",
-                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "description": "Turn keys to light the manor and fight the ghosts.",
                 "type": "string"
               }
             ]
@@ -18829,6 +18950,17 @@
           "manifest_digest": {
             "description": "Digest of the manifest's JSON.",
             "type": "string"
+          },
+          "source_map": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.scaffold.Output/$defs/Pin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Saved source used for this game, even if the branch later moves."
           }
         },
         "required": [
@@ -19015,6 +19147,73 @@
               }
             ]
           },
+          "PlaceKind": {
+            "description": "Collection in a map description.",
+            "oneOf": [
+              {
+                "const": "spawn",
+                "description": "A player starting position.",
+                "type": "string"
+              },
+              {
+                "const": "objective",
+                "description": "A block with a game-specific purpose.",
+                "type": "string"
+              },
+              {
+                "const": "marker",
+                "description": "A named point.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlaceRequirement": {
+            "description": "A family of places with numbered names, such as `lamp_1`.",
+            "properties": {
+              "description": {
+                "description": "Where to put the place.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/game.template.list.Output/$defs/PlaceKind",
+                "description": "Collection to edit."
+              },
+              "label": {
+                "description": "Singular name for a builder.",
+                "type": "string"
+              },
+              "max": {
+                "description": "Most distinct places.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "min": {
+                "description": "Fewest distinct places.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "Prefix before the underscore and number. Also the objective kind.",
+                "type": "string"
+              },
+              "paired": {
+                "description": "An adjacent standing marker with the same name is also required.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "label",
+              "description",
+              "kind",
+              "min",
+              "max",
+              "paired"
+            ],
+            "type": "object"
+          },
           "Template": {
             "description": "A game that Atoll ships as a ready component with its source.",
             "oneOf": [
@@ -19035,7 +19234,7 @@
               },
               {
                 "const": "ghost-house",
-                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "description": "Turn keys to light the manor and fight the ghosts.",
                 "type": "string"
               }
             ]
@@ -19047,6 +19246,13 @@
                 "description": "Numbers with their bounds.",
                 "items": {
                   "$ref": "#/components/schemas/game.template.list.Output/$defs/Number"
+                },
+                "type": "array"
+              },
+              "places": {
+                "description": "Places a saved map needs. Empty when only the generated map is supported.",
+                "items": {
+                  "$ref": "#/components/schemas/game.template.list.Output/$defs/PlaceRequirement"
                 },
                 "type": "array"
               },
@@ -19076,6 +19282,7 @@
               "title",
               "summary",
               "teams",
+              "places",
               "numbers",
               "values"
             ],
@@ -57164,12 +57371,48 @@
           "MapId": {
             "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "Template": {
+            "description": "A game that Atoll ships as a ready component with its source.",
+            "oneOf": [
+              {
+                "const": "capture",
+                "description": "Two teams hold a hill to score points.",
+                "type": "string"
+              },
+              {
+                "const": "ring",
+                "description": "Two teams push each other out of a ring, best of several rounds.",
+                "type": "string"
+              },
+              {
+                "const": "parkour",
+                "description": "Players run a course with checkpoints against the clock.",
+                "type": "string"
+              },
+              {
+                "const": "ghost-house",
+                "description": "Turn keys to light the manor and fight the ghosts.",
+                "type": "string"
+              }
+            ]
           }
         },
         "additionalProperties": false,
         "properties": {
           "branch": {
             "type": "string"
+          },
+          "game": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/map.metadata.Input/$defs/Template"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Check places and standing room on this saved version. Requires copy access."
           },
           "map": {
             "$ref": "#/components/schemas/map.metadata.Input/$defs/MapId"
@@ -57869,6 +58112,12 @@
           }
         },
         "properties": {
+          "game_problem": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "metadata": {
             "$ref": "#/components/schemas/map.metadata.Output/$defs/MapMetadata"
           },
@@ -108388,7 +108637,7 @@
     },
     "/v1/operations/game.scaffold": {
       "post": {
-        "description": "Write the game, its map, kits, items and rewards to a Kraken draft and pin the template's ready component. Nothing is compiled and nothing reaches players. Repeat with the same key to change values. The plan lists every entry and the manifest, which is the same for the same input on every surface.",
+        "description": "Write a game and its dependencies to a Kraken draft. Choose a saved map branch to pin its current revision, omit map to keep the chosen revision, or pass \"template\" to return to the generated map. Nothing reaches players until launch.",
         "operationId": "game.scaffold",
         "parameters": [
           {

@@ -493,8 +493,9 @@ last generation that received it exits. Older backups can still contain it.
 ## Limits
 
 - Adding a template requires a new Atoll build.
-- Markers are numbers in the form. The map browser shows the map but does not
-  move them.
+- For generated maps, edit marker coordinates in the game form. For a
+  [saved Ghost House map](make-a-game.md#use-a-map-of-your-own), use
+  **Markers, spawns and regions** in Maps and select the new save in Rules.
 - Assets are not part of a project. Upload them in Studio.
 - Game test reports have no performance numbers. Use a development profile
   for timings on a live server.

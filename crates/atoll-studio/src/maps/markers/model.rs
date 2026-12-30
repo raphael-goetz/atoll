@@ -57,6 +57,15 @@ pub(super) struct Spawn {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub(super) struct Objective {
+    pub position: Position,
+    pub kind: String,
+    /// Keep ownership and game-specific fields when moving an objective.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Shape {
     Cuboid {
@@ -79,11 +88,20 @@ pub(super) struct Region {
     pub rules: BTreeMap<String, Value>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+pub(super) struct Players {
+    pub min: u32,
+    pub max: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Layers {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub players: Option<Players>,
     pub markers: BTreeMap<String, Marker>,
     pub spawns: BTreeMap<String, Spawn>,
+    pub objectives: BTreeMap<String, Objective>,
     pub regions: BTreeMap<String, Region>,
 }
 
@@ -91,6 +109,7 @@ pub(super) struct Layers {
 pub(super) enum Kind {
     Marker,
     Spawn,
+    Objective,
     Region,
 }
 
@@ -99,6 +118,7 @@ impl Kind {
         match self {
             Self::Marker => "marker",
             Self::Spawn => "spawn",
+            Self::Objective => "objective",
             Self::Region => "region",
         }
     }
@@ -107,6 +127,7 @@ impl Kind {
         match self {
             Self::Marker => "markers",
             Self::Spawn => "spawns",
+            Self::Objective => "objectives",
             Self::Region => "regions",
         }
     }
@@ -129,6 +150,10 @@ impl Layers {
                 .spawns
                 .get(id)
                 .is_some_and(|item| matches(&item.position, 1.)),
+            Kind::Objective => self
+                .objectives
+                .get(id)
+                .is_some_and(|item| matches(&item.position, 0.)),
             Kind::Region => self.regions.get(id).is_some_and(|region| {
                 if region.dimension != dimension {
                     return false;
@@ -153,6 +178,7 @@ impl Layers {
         let point = match kind {
             Kind::Marker => &self.markers.get(id)?.position,
             Kind::Spawn => &self.spawns.get(id)?.position,
+            Kind::Objective => &self.objectives.get(id)?.position,
             Kind::Region => {
                 let region = self.regions.get(id)?;
                 let Shape::Cuboid { bounds } = &region.shape else {
@@ -171,6 +197,7 @@ impl Layers {
         match kind {
             Kind::Marker => self.markers.contains_key(id),
             Kind::Spawn => self.spawns.contains_key(id),
+            Kind::Objective => self.objectives.contains_key(id),
             Kind::Region => self.regions.contains_key(id),
         }
     }
@@ -182,6 +209,9 @@ impl Layers {
             }
             Kind::Spawn => {
                 self.spawns.remove(id);
+            }
+            Kind::Objective => {
+                self.objectives.remove(id);
             }
             Kind::Region => {
                 self.regions.remove(id);
@@ -206,6 +236,11 @@ impl Layers {
                 draft.team = item.team.clone().unwrap_or_default();
                 draft.yaw = item.yaw.to_string();
                 draft.pitch = item.pitch.to_string();
+                &item.position
+            }
+            Kind::Objective => {
+                let item = self.objectives.get(id)?;
+                draft.title.clone_from(&item.kind);
                 &item.position
             }
             Kind::Region => {
@@ -264,6 +299,8 @@ pub(super) struct Draft {
     pub priority: String,
     pub manual: bool,
     pub confirmed: bool,
+    /// Side of a new objective where its matching floor marker will go.
+    pub stand: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -308,6 +345,7 @@ impl Draft {
             priority: "0".into(),
             manual: false,
             confirmed: false,
+            stand: None,
         };
         if let Some(block) = picked {
             draft.pick(block, false);
@@ -320,6 +358,7 @@ impl Draft {
         let point = match self.kind {
             Kind::Spawn => [x + 0.5, y + 1.0, z + 0.5],
             Kind::Marker => [x + 0.5, y + 0.5, z + 0.5],
+            Kind::Objective => [x, y, z],
             Kind::Region => [x, y, z],
         };
         if second {
@@ -392,6 +431,53 @@ impl Draft {
             ));
         }
         match self.kind {
+            Kind::Objective => {
+                if let Some(side) = &self.stand {
+                    if layers.markers.contains_key(&self.id) {
+                        return Err(Issue("id", "A marker already uses that name."));
+                    }
+                    let [dx, dz] = match side.as_str() {
+                        "north" => [0., -1.],
+                        "south" => [0., 1.],
+                        "east" => [1., 0.],
+                        "west" => [-1., 0.],
+                        _ => return Err(Issue("stand", "Choose where the player stands.")),
+                    };
+                    let [x, y, z] = xyz.map(f64::floor);
+                    let feet = [x + 0.5 + dx, y - 1., z + 0.5 + dz];
+                    if let Some(bounds) = &dimension.bounds
+                        && feet.iter().enumerate().any(|(i, n)| {
+                            !(bounds.min[i]..=bounds.max[i]).contains(&(n.floor() as i32))
+                        })
+                    {
+                        return Err(Issue("stand", "Choose a side inside the playable bounds."));
+                    }
+                    layers.markers.insert(
+                        self.id.clone(),
+                        Marker {
+                            label: format!("Stand at {}", self.id.replace('_', " ")),
+                            position: Position {
+                                dimension: self.dimension.clone(),
+                                xyz: feet,
+                            },
+                            public: false,
+                        },
+                    );
+                }
+                let extra = layers
+                    .objectives
+                    .get(&self.id)
+                    .map(|item| item.extra.clone())
+                    .unwrap_or_default();
+                layers.objectives.insert(
+                    self.id.clone(),
+                    Objective {
+                        position,
+                        kind: self.title.clone(),
+                        extra,
+                    },
+                );
+            }
             Kind::Marker => {
                 layers.markers.insert(
                     self.id.clone(),

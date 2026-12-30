@@ -268,7 +268,49 @@ struct Column<'a> {
     head: i32,
 }
 
+/// A saved world checked once for a game's plan or apply. The collection
+/// fence belongs to the store that verified the immutable graph.
+#[derive(Debug)]
+pub struct GameArena {
+    pub(crate) world: crate::Prepared,
+    pub(crate) runtime: BlobId,
+    pub(crate) size_bytes: u64,
+}
+
+impl GameArena {
+    /// Exact saved version that passed the checks.
+    pub fn revision(&self) -> BlobId {
+        self.world.id()
+    }
+}
+
 impl MapStore {
+    /// Check a game's terrain and vanilla contract before entering the writer.
+    /// The component is checked separately when it has been stored.
+    pub fn prepare_game_arena(
+        &self,
+        snapshot: &crate::ArenaSnapshot,
+        runtime: BlobId,
+    ) -> Result<GameArena> {
+        let revision = snapshot.revision;
+        if snapshot.epoch != self.epoch()? {
+            return Err(WorldError::Conflict);
+        }
+        self.check_gameplay(revision, None, &ValidationProfile::vanilla(runtime), true)?;
+        // A vanilla target has no external pack or registry. The delivery
+        // graph already contains exactly the objects counted by release_size.
+        self.verify_remaining(revision, snapshot.objects.keys().copied().collect())?;
+        Ok(GameArena {
+            world: self.prepared(revision, snapshot.epoch),
+            runtime,
+            size_bytes: snapshot
+                .objects
+                .values()
+                .map(|bytes| bytes.len() as u64)
+                .sum(),
+        })
+    }
+
     /// Run the publication checks against immutable inputs. A failure identifies
     /// a metadata field, dependency, region slot, chunk or exact unsafe block.
     pub fn validate_release(&self, revision: BlobId, profile: &ValidationProfile) -> Result<()> {
@@ -301,6 +343,23 @@ impl MapStore {
         profile: &ValidationProfile,
         releasing: bool,
     ) -> Result<()> {
+        let manifest = self.check_gameplay(revision, draft, profile, releasing)?;
+        if releasing {
+            self.check_arena_size(revision)?;
+            self.verify_objects(revision)?;
+        } else {
+            self.verify_snapshot(revision, &manifest)?;
+        }
+        Ok(())
+    }
+
+    fn check_gameplay(
+        &self,
+        revision: BlobId,
+        draft: Option<&MapMetadata>,
+        profile: &ValidationProfile,
+        releasing: bool,
+    ) -> Result<crate::Manifest> {
         if profile.suite_version != MAP_SUITE_VERSION
             && (releasing || profile.suite_version != "map-release-v1")
         {
@@ -388,13 +447,7 @@ impl MapStore {
                 column.check(dim, &chunk)?;
             }
         }
-        if releasing {
-            self.verify_objects(revision)?;
-            self.check_arena_size(revision)?;
-        } else {
-            self.verify_snapshot(revision, &manifest)?;
-        }
-        Ok(())
+        Ok(manifest)
     }
 }
 
@@ -447,6 +500,23 @@ impl Column<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether the block state below a standing marker gives a player a firm,
+/// dry surface. Include full beams and the weathered stone of the manor.
+pub fn standing_floor(state: &str) -> bool {
+    let (name, properties) = state.split_once('[').unwrap_or((state, ""));
+    !properties.contains("waterlogged=true")
+        && (safe_floor(name)
+            || matches!(
+                name,
+                "minecraft:mossy_stone_bricks"
+                    | "minecraft:cracked_stone_bricks"
+                    | "minecraft:deepslate_bricks"
+                    | "minecraft:polished_diorite"
+                    | "minecraft:redstone_lamp"
+            )
+            || (name.ends_with("_log") && crate::blocks::block(name).is_some()))
 }
 
 // Until the engine can supply collision shapes, fail closed for unrecognized
@@ -819,6 +889,99 @@ mod tests {
         let revision = maps.put(&manifest).unwrap();
         rejects(maps.validate_release(revision, &profile), "map");
         maps.validate_published(revision, &profile).unwrap();
+    }
+
+    #[test]
+    fn a_game_check_is_bound_to_the_world_runtime_and_collection_fence() {
+        let (_temp, maps) = maps();
+        let base = maps.stage_platform(&crate::manor::generate(1)).unwrap();
+        let profile = ValidationProfile::vanilla(maps.store.blobs().put(b"runtime").unwrap());
+        let prepare = |id| {
+            maps.prepare_game_arena(&maps.arena_snapshot(id).unwrap(), profile.runtime_digest)
+                .unwrap()
+        };
+        let checked = prepare(base.id());
+        let next = maps
+            .stage_metadata(base.id(), &maps.metadata(base.id()).unwrap())
+            .unwrap();
+        let wrong_world = prepare(next.id());
+        let other_runtime = maps.store.blobs().put(b"other runtime").unwrap();
+        let wrong_runtime = maps
+            .prepare_game_arena(&maps.arena_snapshot(base.id()).unwrap(), other_runtime)
+            .unwrap();
+        let (map, key) = maps
+            .store
+            .write(|tx| {
+                let map = maps.create(tx, "test", "House", None, &base)?.id;
+                maps.configure(tx, "test", "admin", map, None, &profile)?
+                    .commit(tx)?;
+                let key = maps
+                    .submit(tx, "test", "admin", map, "main", base.id())?
+                    .commit(tx)?
+                    .key();
+                Ok((map, key))
+            })
+            .unwrap();
+        let copy = crate::MapEdit::CloneMap {
+            map,
+            branch: "main".into(),
+            name: "Copy".into(),
+            category: None,
+        };
+        assert!(matches!(
+            copy.prepare_game_copy(&maps, "test", "admin", &wrong_world),
+            Err(WorldError::Conflict)
+        ));
+        let publish = |proof: &GameArena| {
+            maps.store.write(|tx| {
+                Ok(maps.publish_game(tx, "test", "admin", "reviewer", key, Some(proof))?)
+            })
+        };
+        assert!(publish(&wrong_world).is_err());
+        assert!(publish(&wrong_runtime).is_err());
+        maps.collect(std::time::Duration::from_secs(3600), |_, _| Ok(()))
+            .unwrap();
+        assert!(publish(&checked).is_err());
+        let release = publish(&prepare(base.id())).unwrap();
+        assert_eq!(
+            release.evidence.size_bytes,
+            maps.release_size(base.id()).unwrap()
+        );
+        assert_eq!(release.approvals[0].reviewer, "reviewer");
+    }
+
+    #[test]
+    fn a_recessed_lamp_supports_a_player_but_a_fluid_or_partial_block_does_not() {
+        for lit in ["true", "false"] {
+            assert!(standing_floor(&format!(
+                "minecraft:redstone_lamp[lit={lit}]"
+            )));
+        }
+        for state in [
+            "minecraft:water",
+            "minecraft:oak_slab[type=bottom]",
+            "minecraft:air",
+        ] {
+            assert!(!standing_floor(state));
+        }
+    }
+
+    #[test]
+    fn oversized_arenas_stop_before_touching_editor_history() {
+        let (_temp, maps) = maps();
+        let (base, profile) = arena(&maps);
+        let mut m = maps.manifest(base.id()).unwrap();
+        m.parents = vec![BlobId::digest(b"unavailable parent")];
+        let level = m.files["level.dat"];
+        for i in 0..crate::ARENA_MAP_OBJECTS {
+            m.files.insert(format!("data/extra{i}.dat"), level);
+        }
+        let revision = maps.put(&m).unwrap();
+        let error = maps.validate_release(revision, &profile).unwrap_err();
+        assert!(
+            matches!(error, WorldError::Invalid { reason, .. } if reason.contains("4,096")),
+            "{error}"
+        );
     }
 
     #[test]

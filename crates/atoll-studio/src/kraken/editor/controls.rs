@@ -9,7 +9,7 @@ pub(in crate::kraken) mod picker;
 pub(in crate::kraken) mod place;
 pub(super) mod text;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_types::ApiError;
 use atoll_ui::Choice;
@@ -238,12 +238,20 @@ pub(super) struct Face {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) struct Faces(pub Signal<BTreeMap<String, Face>>);
+pub(super) struct Faces(
+    pub Signal<BTreeMap<String, Face>>,
+    // Failed reads may use the key. An outstanding read has no name yet.
+    Signal<BTreeSet<String>>,
+);
 
 impl Faces {
+    pub(super) fn pending(self, id: &str) -> bool {
+        id.starts_with("cnt_") && !self.0.read().contains_key(id) && !self.1.read().contains(id)
+    }
+
     /// Read the entries that nobody read yet. One that cannot be read keeps
     /// the name that its key gives it.
-    pub(super) async fn load(self, cms: Cms, def: &Definition, draft: &str, ids: Vec<String>) {
+    pub(super) async fn load(mut self, cms: Cms, def: &Definition, draft: &str, ids: Vec<String>) {
         use futures_util::{StreamExt, stream};
         let mut known = self.0;
         let missing = ids
@@ -275,6 +283,8 @@ impl Faces {
                     payload,
                 };
                 known.write().insert(id, face);
+            } else {
+                self.1.write().insert(id);
             }
         }
     }
@@ -285,7 +295,7 @@ pub(super) fn use_shared(schema: &str, draft: &str) -> Atlas {
     let language = use_signal(String::new);
     use_context_provider(|| Language(language));
     let faces = use_signal(BTreeMap::new);
-    use_context_provider(|| Faces(faces));
+    use_context_provider(|| Faces(faces, Signal::new(BTreeSet::new())));
     let mut changes = use_signal(|| draft.to_owned());
     use_effect(use_reactive((&draft.to_owned(),), move |(draft,)| {
         if *changes.peek() != draft {

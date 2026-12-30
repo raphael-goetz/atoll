@@ -317,6 +317,20 @@ async fn chase_delivers_private_outlines_and_a_lethal_tag_without_respawn() -> R
             WAIT,
         )
         .await?;
+    // The guest's stick must be gone before the next kit arrives. Give
+    // the same slot a different stack to check that the lock went too.
+    let (_, (inventory, equipped)) = server
+        .commands()
+        .try_enqueue(move |ctx| {
+            (
+                ctx.match_inventory(id, a),
+                ctx.equip_in_match(id, a, &[(0, "minecraft:stone", 1)]),
+            )
+        })?
+        .wait()
+        .await?;
+    assert_eq!(inventory, Some(Vec::new()));
+    assert!(equipped);
     runner.quick_move(36).await?;
     tokio::time::timeout(WAIT, async {
         loop {
@@ -328,7 +342,7 @@ async fn chase_delivers_private_outlines_and_a_lethal_tag_without_respawn() -> R
             if inventory.is_some_and(|slots| {
                 slots
                     .iter()
-                    .any(|(slot, name, _)| *slot != 0 && name == "minecraft:stick")
+                    .any(|(slot, name, _)| *slot != 0 && name == "minecraft:stone")
             }) {
                 return Ok::<_, atoll_pumpkin::CommandError>(());
             }

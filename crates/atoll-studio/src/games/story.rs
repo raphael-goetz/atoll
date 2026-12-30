@@ -27,7 +27,7 @@ pub(super) fn failure(template: &str, level: &Level, author: bool) -> String {
             }
         }
         _ => match template {
-            "ghost-house" => "the bot to escape the house",
+            "ghost-house" => "the bot to turn the lights on and defeat the ghost",
             "capture" => "the red team to hold the hill and win",
             "ring" => "the red team to win the match",
             "parkour" => "the bot to finish the course",
@@ -90,19 +90,7 @@ fn stories(template: &str, tested: &Tested) -> Vec<String> {
         let duration = clock(ticks / 20);
         let story = match (template, winner) {
             ("ghost-house", "haunted") if !author => {
-                let keys = events
-                    .iter()
-                    .filter(|m| m.part == "objective" && m.kind == "message")
-                    .find_map(|m| {
-                        ["one", "two", "three", "four"]
-                            .into_iter()
-                            .find(|n| m.text.contains(&format!("Turn {n} key")))
-                    });
-                match keys {
-                    Some("one") => format!("The bot turned one key and escaped after {duration}."),
-                    Some(n) => format!("The bot turned {n} keys and escaped after {duration}."),
-                    None => format!("The bot escaped the house after {duration}."),
-                }
+                format!("The haunted won after {duration}.")
             }
             ("capture", "red" | "blue") if !author => {
                 format!("The {winner} team took the hill and won after {duration}.")
@@ -123,10 +111,8 @@ fn stories(template: &str, tested: &Tested) -> Vec<String> {
             .iter()
             .any(|m| m.part == "failure" && m.text.contains("The house wins"));
         let second = match (template, winner) {
-            ("ghost-house", "ghost") if house && !author => "Nobody moved and the house won".into(),
-            ("ghost-house", "ghost") if !author => {
-                "The ghost caught the bot in the second round".into()
-            }
+            ("ghost-house", "ghost") if house && !author => "The house won the second round".into(),
+            ("ghost-house", "ghost") if !author => "The ghost won the second round".into(),
             ("capture" | "ring", "nobody") if !author => {
                 "Neither team moved and the round ended in a draw".into()
             }
@@ -247,7 +233,7 @@ mod tests {
                 "problems":[]},
             "passed":passed,
             "timeline":[
-                {"part":"objective","kind":"message","tick":0,"text":"to Bot1: Turn three keys"},
+                {"part":"objective","kind":"screen","tick":720,"text":"The lights are on"},
                 {"part":"objective","kind":"transition","tick":1440,"text":"round ended, haunted won"},
                 {"part":"failure","kind":"screen","tick":2050,"text":"The house wins"},
                 {"part":"failure","kind":"transition","tick":2100,"text":"round ended, ghost won"}
@@ -258,25 +244,22 @@ mod tests {
     #[test]
     fn separate_rounds_have_their_own_winner_and_time() {
         let lines = stories("ghost-house", &story(true));
-        assert_eq!(
-            lines[0],
-            "The bot turned three keys and escaped after 1:12."
-        );
-        assert_eq!(lines[1], "Nobody moved and the house won, as expected.");
+        assert_eq!(lines[0], "The haunted won after 1:12.");
+        assert_eq!(lines[1], "The house won the second round, as expected.");
     }
 
     #[test]
     fn failure_leads_and_custom_tests_do_not_borrow_the_template_story() {
         let mut tested = story(false);
         let lines = stories("ghost-house", &tested);
-        assert!(lines[0].starts_with("Expected the bot to escape"));
+        assert!(lines[0].starts_with("Expected the bot to turn the lights on"));
         assert!(lines[0].contains("ghost won"));
         assert!(!lines.join(" ").contains("as expected"));
         tested.report.suite = "author".into();
         assert!(
             !stories("ghost-house", &tested)
                 .join(" ")
-                .contains("escaped")
+                .contains("turn the lights on")
         );
     }
 }

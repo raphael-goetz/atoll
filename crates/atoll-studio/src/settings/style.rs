@@ -8,7 +8,7 @@ html[data-motion=reduce] .ui *,html[data-motion=reduce] .ui *::before,html[data-
 .settings-index .ui-page-row { position:relative; padding-block:var(--space-4) }
 .settings-index .ui-page-link::after { content:""; position:absolute; inset:0 }
 .settings-index .ui-page-row:hover { background:var(--canvas-band) }
-.settings-index .ui-page-detail { margin-block-start:.25rem }
+.settings-index .ui-page-detail { margin-block-start:.25rem; min-block-size:1lh }
 .settings-body,.settings-block,.settings-person,.settings-fields,.studio-tern-settings { min-inline-size:0; align-items:stretch }
 .ui .settings-body { gap:var(--space-5) }
 .settings-body h2,.settings-body h3,.settings-fields legend { font:400 1.75rem/1.1 var(--font-display) }

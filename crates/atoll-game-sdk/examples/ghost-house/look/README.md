@@ -14,10 +14,33 @@ cargo xtask ghost-look --sheet target/ghost-sheet
 
 The first command rebuilds the art and entries using the checked-in Ogg files.
 The second also synthesizes the recordings and needs a C compiler for the
-bundled Vorbis libraries. The last writes enlarged PNGs, software model views
-and plots of the source audio. Time runs left to right in milliseconds.
+bundled Vorbis libraries. The last command writes software previews and plots
+of the source audio. Open `look.png` for the figure beside a 32-unit player,
+the equipment, the powers and the caught face. Compare the hotbar icons
+at actual size and at three times that size on light and dark backgrounds.
+`textures.png` shows each texture at ten times its size and at actual size.
+`ghost-night.png` estimates visibility at 3 and 20 blocks in the dark.
+`hands.png` shows the left and right grips in first person, then in third
+person. These are orthographic views with a square for the fist. Check the
+perspective and swing in a client.
+
+On the audio plots, time runs left to right in milliseconds.
 Below each waveform, higher frequencies are higher up (Hz). Bright bands are
 louder. The plots and model views need no encoder.
+
+## Editing the pixels
+
+The drawings in `xtask/src/ghost_look` use one character per pixel. A dot
+cuts through the surface. The other characters select colours from the
+palette, starting at `0` and continuing with `A` after `9`. Every texture
+is 16×16 with at most 16 colours, including transparency. Each face takes
+one pixel per model unit. Edit the box dimensions and the top left corner
+of its patch together. Run `cargo test -p xtask ghost_look` after rebuilding.
+
+The brass key stacks up to 64. The sickle and candlestick each have their
+own hand and inventory views. The flat icons use amber and coral for
+Sprint, Leap, Vanish and Smoke, and cyan and violet for Dash, Rush, Mist
+and Shriek.
 
 ## Use in a release
 
@@ -38,12 +61,15 @@ See `xtask/src/ghost_look/tests.rs` for the working import and pack build.
   `ctx.released_item` and locks slot 39.
 * For the house, show the same item as a public `Head` prop at eye height
   with scale 0.625. Show `ghost_house:eyes` at the same pose with full
-  brightness. The two cubes use the shroud atlas. Move both layers together
-  when changing the model. The figure follows the light of each room.
+  brightness. Each cube sits behind a one-pixel opening in a black socket.
+  Move both layers together when changing the model. Without the pack the
+  skull stands in for the figure and the eyes stay hidden. The cloth has
+  a dim glow in unlit rooms.
 * Use the assigned ID of font `ghost_house:face` in a title layer at (0, 0)
   with glyph `caught` and width 101. Show it once and clear the handle. Respect
-  the face setting. The stock title scale is fixed, so cropping varies by GUI
-  scale. The game calls `ctx.picture` with the HUD key `ghost_house:caught`.
+  the player's `/pictures off` choice. The title scale is fixed, so cropping
+  varies by GUI scale. The game calls `ctx.picture` with the HUD key
+  `ghost_house:caught`.
 * Play events by `ghost_house:sound/<name>`. Their English subtitles double
   as fallback translation keys. Repeat the hunt at normal pitch every 240
   ticks. The file wraps continuously. Server or packet delays can leave a gap.

@@ -424,6 +424,43 @@ async fn a_revoked_player_directory_does_not_return_after_an_offline_retry() {
 }
 
 #[tokio::test]
+async fn settings_keeps_all_five_rows_and_their_detail_lines_from_the_first_paint() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, host) = serve(&store, Limits::default()).await;
+    let id = sample_network(&client, &store).await;
+    let route = Route::Settings {
+        network: Some(id.to_string()),
+    };
+    let mut dom = mount(client, route.clone());
+    let complete = settle(&mut dom, "the settings summaries", |html| {
+        let Some((_, nav)) = html.split_once("class=\"settings-index\"") else {
+            return false;
+        };
+        let rows = nav.split_once("</nav>").unwrap().0;
+        assert_eq!(rows.matches("class=\"ui-page-row\"").count(), 5);
+        assert_eq!(rows.matches("class=\"ui-page-detail\"").count(), 5);
+        assert!(!rows.contains("Sign-ins and rights"));
+        rows.contains("Just you") && rows.contains("Tern is off")
+    })
+    .await;
+    visit(&mut dom, &Route::groups(Some(id)));
+    let first = visit(&mut dom, &route);
+    for label in [
+        "Just you",
+        "Tern is off",
+        "This installation",
+        "Developer console",
+    ] {
+        assert!(
+            page(&complete).contains(label) && first.contains(label),
+            "{label}"
+        );
+    }
+    host.abort();
+}
+
+#[tokio::test]
 async fn settings_marks_old_summaries_and_offers_a_retry_when_the_network_read_fails() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();

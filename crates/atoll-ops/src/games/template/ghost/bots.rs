@@ -2,11 +2,16 @@
 //! Plan the route once when making the suite. Both the simulation and the
 //! server then see the very same ordinary walk, use and attack steps.
 
-use std::collections::{HashMap, VecDeque, hash_map::Entry};
+#[cfg(test)]
+mod archive;
+mod terrain;
 
-use atoll_world::{Platform, manor};
+use std::collections::BTreeSet;
+use terrain::{Grid, Move};
 
-use super::{Settings, sites};
+use atoll_world::MapMetadata;
+
+use super::{Issue, Settings, sites};
 use crate::games::{Act, Expect, Place, Scenario, Step};
 
 // Reuse the guest's exact deterministic draw without pulling WIT bindings
@@ -14,11 +19,9 @@ use crate::games::{Act, Expect, Place, Scenario, Step};
 #[allow(dead_code, unreachable_pub)]
 #[path = "../../../../../atoll-game-sdk/src/rng.rs"]
 mod rng;
-#[path = "../../../../../atoll-game-sdk/examples/ghost-house/route.rs"]
-mod route;
+use super::route;
 
 type Tile = [i32; 3];
-type Terrain = HashMap<Tile, &'static str>;
 
 const HAUNTED: &str = "You are haunted";
 const GHOST: &str = "You are a ghost";
@@ -57,276 +60,204 @@ fn tile(point: [f64; 3]) -> Tile {
     point.map(|axis| axis.floor() as i32)
 }
 
-fn terrain(platform: &Platform) -> Terrain {
-    let mut terrain = Terrain::new();
-    for row in &platform.blocks {
-        for y in row.min[1]..=row.max[1] {
-            for z in row.min[2]..=row.max[2] {
-                for x in row.min[0]..=row.max[0] {
-                    terrain.insert([x, y, z], row.block);
-                }
-            }
-        }
-    }
-    terrain
-}
-
-// The estate has straight north/south flights. Chairs and roof trim can be
-// stairs too, but are never a flight between two walkable landings.
-fn stairs(block: &str) -> Option<i32> {
-    if !block.contains("_stairs[") || !block.contains("half=bottom") {
-        return None;
-    }
-    if block.contains("facing=south") {
-        Some(1)
-    } else if block.contains("facing=north") {
-        Some(-1)
-    } else {
-        None
+fn click(who: &str, at: Tile) -> Step {
+    Step {
+        told: Some(who.into()),
+        act: Act::UseBlock {
+            at: Place {
+                setting: "origin".into(),
+                offset: centre(at),
+            },
+        },
     }
 }
 
-fn next(terrain: &Terrain, [x, y, z]: Tile, [dx, dz]: [i32; 2]) -> Option<Tile> {
-    let block = |u, v, w| terrain.get(&[u, v, w]).copied().unwrap_or("");
-    let (mut u, mut v, mut w) = (x + dx, y, z + dz);
-    let front = block(u, v, w);
-    if front.contains("_door[") {
-        if !front.contains("open=true") || front.contains("facing=east") != (dx != 0) {
-            return None;
-        }
-        u += dx;
-        w += dz;
-    } else if stairs(front) == Some(dz) {
-        while stairs(block(u, v, w)) == Some(dz) {
-            v += 1;
-            w += dz;
-        }
-    } else if stairs(block(u, v - 1, w)) == Some(-dz) {
-        while stairs(block(u, v - 1, w)) == Some(-dz) {
-            v -= 1;
-            w += dz;
+fn follow(steps: &mut Vec<Step>, opened: &mut BTreeSet<Tile>, who: &str, path: Vec<Move>) {
+    for movement in path {
+        match movement {
+            Move::Walk(at) => steps.push(walk(who, at)),
+            Move::Open(at) if opened.insert(at) => {
+                steps.push(Step {
+                    told: Some(who.into()),
+                    act: Act::UseItem { slot: 7 },
+                });
+                steps.push(click(who, at));
+            }
+            Move::Open(_) => {}
         }
     }
-    let support = block(u, v - 1, w);
-    (!support.is_empty()
-        && !support.contains("_stairs[")
-        && block(u, v, w).is_empty()
-        && block(u, v + 1, w).is_empty())
-    .then_some([u, v, w])
 }
 
-/// Keep only bends and landings. The bot interpolates each straight walk.
-fn path(terrain: &Terrain, start: Tile, end: Tile) -> Option<Vec<Tile>> {
-    let mut queue = VecDeque::from([start]);
-    let mut came = HashMap::from([(start, start)]);
-    while let Some(p) = queue.pop_front() {
-        if p == end {
-            let mut steps = Vec::new();
-            let mut at = end;
-            let mut previous = None;
-            while at != start {
-                let from = came[&at];
-                let direction: Tile = std::array::from_fn(|i| (at[i] - from[i]).signum());
-                if previous != Some(direction) {
-                    steps.push(at);
-                }
-                previous = Some(direction);
-                at = from;
-            }
-            steps.reverse();
-            return Some(steps);
-        }
-        for dir in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
-            if let Some(q) = next(terrain, p, dir)
-                && let Entry::Vacant(slot) = came.entry(q)
-            {
-                slot.insert(p);
-                queue.push_back(q);
-            }
+fn length(start: Tile, route: &[Move]) -> f64 {
+    let mut at = centre(start);
+    let mut distance = 0.;
+    for step in route {
+        if let Move::Walk(p) = step {
+            distance += (p[0] - at[0]).hypot(p[1] - at[1]).hypot(p[2] - at[2]);
+            at = *p;
         }
     }
-    None
+    distance
 }
 
-fn script(
-    seed: u64,
-    carried: bool,
-    turns: usize,
-    colours: usize,
-    solo: bool,
-    open_ticks: u32,
-) -> Option<(Vec<Step>, Vec<Step>)> {
-    let platform = manor::generate(seed);
-    let map = &platform.metadata;
-    let terrain = terrain(&platform);
-    let stand = |name: &str| map.markers.get(name).map(|p| tile(p.position.xyz));
-    let haunted = stand("haunted_1")?;
-    let ghost = stand("ghost_1")?;
-    let exit = stand("exit_gate")?;
-    // Round one uses the SDK's seed for Ctx::rng(). The game draws one key
-    // and lock before assigning roles, regardless of who receives the key.
-    let mut rng = rng::Rng::new(seed.wrapping_mul(0x0100_0000_01B3).wrapping_add(1));
-    let mut keys = sites(map, "key");
-    let mut locks = sites(map, "lock");
-    let first = rng.below(keys.len() as u64) as usize;
-    keys.swap(0, first);
-    let first = rng.below(locks.len() as u64) as usize;
-    locks.swap(0, first);
-    rng.shuffle(&mut keys[1..]);
-    rng.shuffle(&mut locks[1..]);
-    let plates = locks
-        .iter()
-        .map(|id| map.objectives.get(*id).map(|p| tile(p.position.xyz)))
-        .collect::<Option<Vec<_>>>()?;
-    // A lone player can choose Locksmith and get into position while
-    // hiding. A group must wait for the public cue before using selectors.
-    let mut steps = if solo {
-        vec![hear(None, HAUNTED), use_item(3)]
-    } else {
-        vec![hear(None, "The hunt begins")]
-    };
-    let mut from = haunted;
-    let mut colour = 0;
-    let mut visited = 0;
-    for (turn, key) in keys.iter().take(turns).enumerate() {
-        let approach = stand(locks[colour])?;
-        let target = plates[colour];
-        if !carried {
-            let at = stand(key)?;
-            steps.extend(
-                path(&terrain, from, at)?
-                    .into_iter()
-                    .map(|p| walk(HAUNTED, centre(p))),
-            );
-            if solo && turn == 0 {
-                steps.push(hear(None, "The hunt begins"));
-            }
-            steps.push(hear(Some(HAUNTED), "Key nearby"));
-            let [x, y, z] = at;
-            steps.push(Step {
-                told: Some(HAUNTED.into()),
-                act: Act::UseBlock {
-                    at: Place {
-                        setting: "origin".into(),
-                        offset: centre([x, y - 1, z]),
-                    },
-                },
-            });
-            steps.push(hear(Some(HAUNTED), "Key found"));
-            from = at;
-        }
-        steps.extend(
-            path(&terrain, from, approach)?
-                .into_iter()
-                .map(|p| walk(HAUNTED, centre(p))),
-        );
-        // Face the plate even when the last corridor ran alongside the wall.
-        let mut back = centre(approach);
-        for axis in [0, 2] {
-            back[axis] -= 0.125 * f64::from(target[axis] - approach[axis]);
-        }
-        steps.push(walk(HAUNTED, back));
-        steps.push(walk(HAUNTED, centre(approach)));
-        if solo && carried && turn == 0 {
-            steps.push(hear(None, "The hunt begins"));
-        }
-        // In solo play a push between the final step and the next
-        // once-a-second hint can leave the plate outside the bot's aim.
-        // Try the key on arrival and wait for the actual opening below.
-        if !solo {
-            steps.push(hear(Some(HAUNTED), "Lock in reach"));
-        }
-        steps.push(use_item(8));
-        if solo {
-            // A touch breaks the turn. Step back to the same plate and
-            // retry once while the house is away. An already-spent key
-            // cannot turn the next plate from here.
-            steps.push(Step {
-                told: None,
-                act: Act::Wait {
-                    ticks: open_ticks + 4,
-                },
-            });
-            steps.push(walk(HAUNTED, back));
-            steps.push(walk(HAUNTED, centre(approach)));
-            steps.push(use_item(8));
-        }
-        if turn + 1 < turns {
-            steps.push(hear(Some(HAUNTED), "Lock open. Find"));
-            colour = route::next_colour(colour, &mut visited, colours, |i| {
-                (0..3)
-                    .map(|a| f64::from(plates[i][a] - target[a]).powi(2))
-                    .sum()
-            });
-        }
-        from = approach;
+fn wait(ticks: u32) -> Step {
+    Step {
+        told: None,
+        act: Act::Wait { ticks },
     }
-    steps.push(hear(None, "Lights on"));
-    steps.extend(
-        path(&terrain, from, exit)?
-            .into_iter()
-            .map(|p| walk(HAUNTED, centre(p))),
-    );
-    // The roll must name an escapee. A ghost leaving also gives
-    // the haunted a win, but would only report "Escaped · none".
-    steps.push(hear(None, "Escaped · Bot"));
+}
 
-    let mut failure = vec![hear(None, "The hunt begins")];
-    if solo {
-        // Stay in the open hall. Being caught and running out of time
-        // are both legitimate losses, but neither counts as an escape.
-        failure.push(hear(None, "The house wins"));
-        return Some((steps, failure));
-    }
-    failure.extend(
-        path(&terrain, ghost, haunted)?
-            .into_iter()
-            .map(|p| walk(GHOST, centre(p))),
-    );
-    // Virtual blows cost one health point. A swing at the attacker's own
-    // number is ignored, so either bot can win the role draw.
-    for _ in 0..20 {
+// Either bot can be drawn. An attack on oneself always skips the step.
+fn fight(steps: &mut Vec<Step>, who: &str, hits: usize) {
+    for _ in 0..hits {
+        steps.push(wait(14));
         for target in [1, 2] {
-            failure.push(Step {
-                told: Some(GHOST.into()),
+            steps.push(Step {
+                told: Some(who.into()),
                 act: Act::Hit { target },
             });
         }
     }
-    failure.push(hear(None, "The last heartbeat stopped"));
-    Some((steps, failure))
 }
 
-pub(in crate::games::template) fn scenario(settings: &Settings, seed: u64) -> Scenario {
-    let carried = settings.get("keys").is_none_or(|s| s != "hidden");
-    // A disconnected manor must fail scenario validation, never pass by
-    // skipping one of the round's objectives.
+fn unreachable(ids: &[&str]) -> Issue {
+    Issue::new(
+        "/map/markers",
+        format!("The bots cannot reach {}.", ids.join(", ")),
+    )
+}
+
+pub(in crate::games::template) fn on_map<S: AsRef<str>>(
+    settings: &Settings,
+    seed: u64,
+    map: &MapMetadata,
+    block: impl FnMut(Tile) -> Option<S>,
+) -> Result<Scenario, Issue> {
     let setting = |name: &str, fallback| {
         settings
             .get(name)
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(fallback)
     };
-    let solo = setting("house", 0) != 0;
-    let open_ticks = settings
-        .get("timing")
-        .and_then(|row| row.split_whitespace().nth(5))
-        .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(3)
-        .clamp(1, 10)
-        * 20;
-    let turns = route::turns(setting("turns", 1), 1, solo);
-    let required = (turns * setting("quota", 80)).div_ceil(100);
-    let (steps, failure) = script(
-        seed,
-        carried,
-        required,
-        setting("colours", 4).clamp(2, 4),
-        solo,
-        open_ticks,
-    )
-    .unwrap_or_default();
-    Scenario {
+    let solo = setting("house", 1) != 0;
+    let dealt = route::keys(setting("keys", 0), 1, sites(map, "lock").len());
+    let required = (dealt * setting("quota", 75).clamp(50, 100)).div_ceil(100);
+    let turn_ticks = setting("turn_seconds", 3).clamp(1, 10) as u32 * 20;
+    let health = setting("ghost_health", 16).clamp(20, 40);
+    let damage = setting("ghost_damage", 7).clamp(2, 20);
+    let start = |id: &str| {
+        map.spawns
+            .get(id)
+            .map(|p| tile(p.position.xyz))
+            .ok_or_else(|| unreachable(&[id]))
+    };
+    let haunted = start("haunted_1")?;
+    let ghost = start("ghost_1")?;
+    let locks = sites(map, "lock");
+    // Match Ctx::rng() in round one, including the draw on each floor.
+    let mut rng = rng::Rng::new(seed.wrapping_mul(0x0100_0000_01B3).wrapping_add(1));
+    let vault = |i: usize| tile(map.objectives[locks[i]].position.xyz);
+    let order = route::draw((0..locks.len()).map(|i| vault(i)[1]), |v| rng.shuffle(v));
+    let bounds = map
+        .dimensions
+        .get("minecraft:overworld")
+        .and_then(|d| d.bounds);
+    let mut grid = Grid::new(block).within(bounds);
+    let mut candidates = Vec::new();
+    for &i in order.iter().take(dealt) {
+        grid.solid(vault(i));
+        let id = locks[i];
+        let marker = map.markers.get(id).ok_or_else(|| unreachable(&[id]))?;
+        candidates.push((id, tile(marker.position.xyz), vault(i)));
+    }
+    let night = hear(None, "The night begins");
+    let mut steps = vec![if solo {
+        hear(None, HAUNTED)
+    } else {
+        night.clone()
+    }];
+    let mut from = haunted;
+    let mut opened = BTreeSet::new();
+    for turn in 0..required {
+        // The guest draws at most four vaults for this bot. Compare actual
+        // walks from this landing, skipping any disconnected sites.
+        let mut blocked = Vec::new();
+        let best = candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &(id, at, _))| {
+                let Some(path) = grid.path(from, at) else {
+                    blocked.push(id);
+                    return None;
+                };
+                Some((i, length(from, &path), path))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if candidates.len() - blocked.len() < required - turn {
+            return Err(unreachable(&blocked));
+        }
+        let (i, _, path) = best.ok_or_else(|| unreachable(&blocked))?;
+        let (id, approach, target) = candidates.remove(i);
+        follow(&mut steps, &mut opened, HAUNTED, path);
+        if solo && turn == 0 {
+            steps.push(night.clone());
+        }
+        // Select the key, then walk a short straight line facing the keyhole.
+        steps.push(use_item(8));
+        let feet = grid.feet(approach).ok_or_else(|| unreachable(&[id]))?;
+        let face = |distance: f64| {
+            let mut at = feet;
+            for axis in [0, 2] {
+                at[axis] += distance * f64::from(target[axis] - approach[axis]);
+            }
+            // Walk view follows the final displacement. A low keyhole
+            // needs a downward pitch even on an otherwise level walk.
+            at[1] += distance * (centre(target)[1] - feet[1] - 1.62).min(0.);
+            walk(HAUNTED, at)
+        };
+        let click = click(HAUNTED, target);
+        steps.extend([face(-0.125), face(0.), click.clone()]);
+        if solo && turn > 0 {
+            // Recover from a push during the turn. Walking towards the
+            // keyhole preserves aim if the first turn is still in progress.
+            // An open vault cannot take a second key.
+            steps.extend([wait(turn_ticks + 2), face(-0.125), face(0.), click]);
+        }
+        steps.push(hear(Some(HAUNTED), "Key turned"));
+        from = approach;
+    }
+    steps.push(hear(None, "The lights are on"));
+    let mut failure = vec![night];
+    if solo {
+        // Wait for contact on each new approach. A swing into empty space
+        // does not count towards bringing down the house.
+        for hit in 1..=3 {
+            steps.extend([hear(None, "Strike now"), use_item(1)]);
+            if hit < 3 {
+                steps.push(hear(None, &format!("Hit {hit} of 3")));
+            }
+        }
+        failure.push(hear(None, "The house wins"));
+    } else {
+        let meet = grid
+            .path(from, ghost)
+            .ok_or_else(|| unreachable(&["ghost_1"]))?;
+        follow(&mut steps, &mut opened, HAUNTED, meet);
+        steps.push(use_item(1));
+        fight(&mut steps, HAUNTED, health.div_ceil(6));
+        let chase = grid
+            .path(ghost, haunted)
+            .ok_or_else(|| unreachable(&["haunted_1"]))?;
+        follow(&mut failure, &mut BTreeSet::new(), GHOST, chase);
+        failure.push(Step {
+            told: Some(GHOST.into()),
+            act: Act::UseItem { slot: 0 },
+        });
+        fight(&mut failure, GHOST, 20_usize.div_ceil(damage));
+        failure.push(hear(None, "The ghosts win"));
+    }
+    steps.push(hear(None, "The haunted win"));
+    Ok(Scenario {
         players: if solo { 1 } else { 2 },
         steps,
         expect: Expect::Opponents {
@@ -334,50 +265,120 @@ pub(in crate::games::template) fn scenario(settings: &Settings, seed: u64) -> Sc
             opponent: "ghost".into(),
         },
         failure,
-    }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::games::definition::pinned_blocks;
+    use atoll_store::Store;
+    use atoll_world::{MapStore, manor};
 
     #[test]
-    fn seeded_routes_fit_the_script_limit_and_visit_a_hidden_key() {
+    fn only_reachable_drawn_vaults_count_towards_the_quota() {
+        let mut map = manor::generate(1).metadata;
+        map.dimensions
+            .get_mut("minecraft:overworld")
+            .unwrap()
+            .bounds = None;
+        map.spawns.get_mut("haunted_1").unwrap().position.xyz = [300.5, 64., 0.5];
+        map.objectives
+            .retain(|id, _| matches!(id.as_str(), "lock_1" | "lock_2" | "lock_3" | "lock_4"));
+        for i in 1..=4 {
+            let id = format!("lock_{i}");
+            let x = 300.5 + f64::from(i);
+            map.markers.get_mut(&id).unwrap().position.xyz = [x, 64., 0.5];
+            map.objectives.get_mut(&id).unwrap().position.xyz = [x, 65., 1.5];
+        }
+        let settings = Settings::from([("origin".into(), "0 0 0".into())]);
+        let plan = |end| {
+            on_map(&settings, 1, &map, |[x, y, z]| {
+                (y == 63 && z == 0 && (300..=end).contains(&x)).then_some("minecraft:stone")
+            })
+        };
+        let script = plan(303).unwrap();
+        let actual: BTreeSet<_> = script
+            .steps
+            .iter()
+            .filter_map(|s| match &s.act {
+                Act::UseBlock { at } => at.block(&settings),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            BTreeSet::from([[301, 65, 1], [302, 65, 1], [303, 65, 1]])
+        );
+        let issue = plan(302).unwrap_err();
+        assert!(issue.message.contains("lock_3") && issue.message.contains("lock_4"));
+        assert!(!issue.message.contains("lock_2"));
+    }
+
+    #[test]
+    fn seeded_walks_turn_distinct_vaults_then_defeat_the_hunter() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let maps = MapStore::new(store.clone());
         for seed in [0, 1, 2, 9, 17, 91, u64::MAX] {
-            for carried in [false, true] {
-                let (solo, idle) = script(seed, carried, 3, 4, true, 60).unwrap();
-                assert!(solo.len() <= 256, "seed {seed}: {} steps", solo.len());
-                assert_eq!(solo.first(), Some(&hear(None, HAUNTED)));
-                assert!(!solo.contains(&hear(Some(HAUNTED), "Lock in reach")));
-                let next = hear(Some(HAUNTED), "Lock open. Find");
-                assert_eq!(solo.iter().filter(|&s| s == &next).count(), 2);
-                assert!(solo.contains(&hear(None, "Lights on")));
-                assert_eq!(idle.last(), Some(&hear(None, "The house wins")));
-                assert_eq!(
-                    solo.iter()
-                        .filter(|s| s.act == Act::UseItem { slot: 8 })
-                        .count(),
-                    6
-                );
-                let (steps, failure) = script(seed, carried, 3, 4, false, 60).unwrap();
-                assert!(steps.len() <= 256 && failure.len() <= 256);
-                assert_eq!(
-                    steps.iter().any(|s| matches!(s.act, Act::UseBlock { .. })),
-                    !carried
-                );
-                assert_eq!(
-                    steps
-                        .iter()
-                        .filter(|s| s.act == Act::UseItem { slot: 8 })
-                        .count(),
-                    3
-                );
-                assert!(failure.iter().any(|s| matches!(s.act, Act::Hit { .. })));
-                assert_eq!(steps.last(), Some(&hear(None, "Escaped · Bot")));
-                assert_eq!(
-                    failure.last(),
-                    Some(&hear(None, "The last heartbeat stopped"))
-                );
+            let platform = manor::generate(seed);
+            let world = maps.stage_platform(&platform).unwrap();
+            let blocks = pinned_blocks(&store, world.id()).unwrap();
+            for (house, keys, quota, required) in [
+                ("0", "1", "75", 1),
+                ("1", "0", "75", 3),
+                ("2", "3", "50", 2),
+                ("0", "4", "100", 4),
+            ] {
+                let settings = Settings::from([
+                    ("origin".into(), "0 0 0".into()),
+                    ("house".into(), house.into()),
+                    ("keys".into(), keys.into()),
+                    ("quota".into(), quota.into()),
+                    ("ghost_health".into(), "40".into()),
+                    ("ghost_damage".into(), "2".into()),
+                ]);
+                let suite =
+                    on_map(&settings, seed, &platform.metadata, |at| blocks.get(&at)).unwrap();
+                suite.check(&settings).unwrap();
+                let steps = &suite.steps;
+                let lights = steps
+                    .iter()
+                    .position(|s| *s == hear(None, "The lights are on"))
+                    .unwrap();
+                let vaults = steps[..lights]
+                    .iter()
+                    .filter_map(|s| {
+                        let Act::UseBlock { at } = &s.act else {
+                            return None;
+                        };
+                        at.block(&settings)
+                    })
+                    .collect::<BTreeSet<_>>();
+                assert_eq!(vaults.len(), required);
+                assert_eq!(steps.last(), Some(&hear(None, "The haunted win")));
+                if house == "0" {
+                    assert!(
+                        steps[lights..]
+                            .iter()
+                            .any(|s| matches!(s.act, Act::Hit { .. }))
+                    );
+                    assert!(
+                        suite
+                            .failure
+                            .iter()
+                            .any(|s| matches!(s.act, Act::Hit { .. }))
+                    );
+                } else {
+                    assert_eq!(
+                        steps[lights..]
+                            .iter()
+                            .filter(|s| s.act == Act::UseItem { slot: 1 })
+                            .count(),
+                        3
+                    );
+                    assert_eq!(suite.failure.last(), Some(&hear(None, "The house wins")));
+                }
             }
         }
     }

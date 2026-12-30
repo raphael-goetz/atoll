@@ -26,7 +26,9 @@ use uuid::Uuid;
 
 use crate::{EngineError, MatchId, PackGate, RunningEngine, arena::Arena};
 pub(crate) use matches::view;
-pub use matches::{MatchPlayer, game_block_state, game_kit_item, game_passable};
+pub use matches::{
+    MatchPlayer, game_block_state, game_kit_item, game_passable, game_sight_through,
+};
 pub(crate) use observe::spawn_pose;
 use runtime::{RuntimeSampler, TickWindow};
 

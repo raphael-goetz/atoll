@@ -400,6 +400,7 @@ impl MapStore {
             let source = selection.revision;
             let metadata = self.metadata(source)?;
             crate::lobby_time(&metadata.fields)?;
+            crate::lobby_view_distance(&metadata.fields)?;
             metadata.check_lobby_starts(diameter)?;
             self.check_arena_delivery(source)?;
             let delivery = self.lobby_revision(source, tx.is_writer())?;
