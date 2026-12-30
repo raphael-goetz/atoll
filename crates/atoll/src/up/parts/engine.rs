@@ -1,6 +1,7 @@
 //! Preparation owns no writer. The read transaction remains open across
 //! nested calls so even keys selected by an earlier result are frozen.
 use atoll_auth::AuditLog;
+use atoll_control::settlement::ledger::Approval;
 use atoll_control::settlement::publication::History;
 use atoll_control::settlement::{Answer, DeliveryRequest, PreparedDelivery, receipts};
 use atoll_ops::{
@@ -181,6 +182,19 @@ impl PreparedDelivery for Prepared {
     }
 
     fn commit(self: Box<Self>, tx: &mut WriteTx) -> Result<Answer> {
+        self.accept(tx, None)
+    }
+
+    fn commit_confirmed(self: Box<Self>, tx: &mut WriteTx, approval: &Approval) -> Result<Answer> {
+        if self.read_only || !approval.belongs_to(self.request.network, &self.request.caller) {
+            return Err(denied());
+        }
+        self.accept(tx, Some(approval))
+    }
+}
+
+impl Prepared {
+    fn accept(self, tx: &mut WriteTx, approval: Option<&Approval>) -> Result<Answer> {
         self.check(tx)?;
         let request = &self.request;
         if !self.read_only
@@ -202,7 +216,7 @@ impl PreparedDelivery for Prepared {
         let now = Timestamp::now();
         let answer = self
             .effects
-            .apply(tx, request, &self.reads, now, self.output)?;
+            .apply(tx, request, &self.reads, now, self.output, approval)?;
         receipts::save(tx, request, &answer, now)?;
         AuditLog.access(
             tx,

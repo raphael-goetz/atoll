@@ -126,6 +126,11 @@ fn the_player_approves_one_specific_order_recipient_price_and_time_window() -> R
         )
     })?;
     let consent = Approval::confirmed(network, PART, "book", player, &to, 10, 5);
+    use crate::settlement::Caller;
+    assert!(consent.belongs_to(network, &Caller::Player(player)));
+    assert!(!consent.belongs_to(NetworkId::generate(), &Caller::Player(player)));
+    assert!(!consent.belongs_to(network, &Caller::Player(PlayerRef::generate())));
+    assert!(!consent.belongs_to(network, &Caller::Staff(player.to_string())));
     let spend =
         |part: &str, name: &str, now, recipient: &Account, amount, proof: Option<&Approval>| {
             store.write(|tx| {

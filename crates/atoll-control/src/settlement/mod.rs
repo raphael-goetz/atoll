@@ -127,6 +127,15 @@ pub trait PreparedDelivery: Send {
     /// Recheck authority, evidence and all reads before accepting effects.
     /// Propagate errors to abort the enclosing transaction.
     fn commit(self: Box<Self>, tx: &mut WriteTx) -> atoll_store::Result<Answer>;
+    /// Apply a player order with the separate confirmation obtained by the
+    /// trusted host. Reject an approval from another network or caller.
+    fn commit_confirmed(
+        self: Box<Self>,
+        _tx: &mut WriteTx,
+        _approval: &ledger::Approval,
+    ) -> atoll_store::Result<Answer> {
+        Err(unavailable().into())
+    }
 }
 
 /// Fail closed on hosts that have not attached a service worker.

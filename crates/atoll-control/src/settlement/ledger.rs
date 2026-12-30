@@ -132,6 +132,13 @@ impl Approval {
         }
     }
 
+    /// Check the authenticated caller separately from the account selected
+    /// by the proposal. A staff actor cannot reuse a player's confirmation.
+    pub fn belongs_to(&self, network: NetworkId, caller: &super::Caller) -> bool {
+        self.network == network
+            && matches!(caller, super::Caller::Player(id) if self.payer == Owner::Player(id.to_string()))
+    }
+
     fn allows(
         &self,
         ledger: &Ledger<'_>,

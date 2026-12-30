@@ -229,8 +229,14 @@ impl Effects {
         reads: &Reads,
         now: Timestamp,
         output: Value,
+        approval: Option<&ledger::Approval>,
     ) -> Result<Answer> {
         let network = request.network;
+        if approval.is_some() && !self.actions.iter().any(|(_, action)| {
+            matches!(action, Action::Transfer { from, .. } if matches!(from.owner, ledger::Owner::Player(_)))
+        }) {
+            return Err(denied());
+        }
         let ms = u64::try_from(now.into_jiff().as_millisecond()).map_err(|_| invalid())?;
         for edit in self.edits {
             edit.state.change(
@@ -254,14 +260,14 @@ impl Effects {
                     player,
                     reward,
                 } => movements.extend(ledger.pay(tx, enrolment, slot, player, reward)?),
-                // The operation adapter supplies no player confirmation yet.
-                // The ledger therefore only permits a record as the payer.
+                // A guest cannot grant itself permission to debit a player.
+                // Check the trusted order at the actual settlement time.
                 Action::Transfer {
                     name,
                     from,
                     to,
                     amount,
-                } => movements.push(ledger.transfer(tx, name, from, to, *amount, None)?),
+                } => movements.push(ledger.transfer(tx, name, from, to, *amount, approval)?),
                 Action::Reverse(r) => movements.push(ledger.reverse(tx, &r.name, &r.receipt)?),
                 Action::Wake(w) => clock::set(tx, network, part, &w.name, w.at, &w.body)?,
                 Action::Publish {
