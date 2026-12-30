@@ -103,6 +103,7 @@ pub fn mark_render_roots(
             let report: RenderReport = serde_json::from_slice(&store.blobs().get(id)?)?;
             live.extend([id, report.thumbnail]);
             live.extend(report.isometric);
+            live.extend(report.atlas);
             live.extend(report.tiles.into_iter().map(|tile| tile.blob));
         }
     }
@@ -408,7 +409,7 @@ async fn read<T: Send + 'static>(
         ctx.principal.kind() == crate::PrincipalKind::Staff && ctx.agent_surface().is_none();
     tokio::task::spawn_blocking(move || {
         let key = (scope, selection.map, selection.revision);
-        let builds = store.read(|tx| {
+        let (builds, real) = store.read(|tx| {
             let builds = tx.get(BUILDS, &key)?;
             if builds.is_none()
                 && (selection.report.is_some()
@@ -433,15 +434,15 @@ async fn read<T: Send + 'static>(
                 }
                 return Err(automatic::pending(tx, &key, &MapStore::new(store.clone()))?.into());
             }
-            if matches!(
+            let real = matches!(
                 policy.source,
                 Some(
                     VanillaSource::Local { .. }
                         | VanillaSource::Pinned { .. }
                         | VanillaSource::Mojang { .. }
                 )
-            ) && !staff
-            {
+            );
+            if real && !staff {
                 return Err(ApiError::new(
                     ErrorCode::Forbidden,
                     "Sign in as staff to open real block pictures",
@@ -449,7 +450,7 @@ async fn read<T: Send + 'static>(
                 .into());
             }
             match builds {
-                Some(builds) => Ok(builds.value),
+                Some(builds) => Ok((builds.value, real)),
                 None => Err(automatic::pending(tx, &key, &MapStore::new(store.clone()))?.into()),
             }
         })?;
@@ -462,6 +463,11 @@ async fn read<T: Send + 'static>(
         let data: RenderReport = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
         if data.revision != selection.revision {
             return Err(unavailable());
+        }
+        // A report carrying client pixels must also match the live opt-in.
+        // A host override, a digest or a report from another build cannot opt in.
+        if data.atlas.is_some() && (!real || !staff) {
+            return Err(missing());
         }
         consume(&store, Status { report, data })
     })
@@ -507,6 +513,23 @@ query!(
     ThumbnailInput,
     Artifact
 );
+query!(
+    Atlas,
+    "tiles.atlas",
+    "Read the private Minecraft sprites used by a map preview",
+    Selection,
+    Artifact
+);
+
+impl ReadOperation for Atlas {
+    async fn execute(&self, ctx: &Context, input: Selection) -> Result<Artifact, ApiError> {
+        read(ctx, input, |store, status| {
+            let atlas = status.data.atlas.ok_or_else(missing)?;
+            artifact(store, atlas, atlas, "application/octet-stream")
+        })
+        .await
+    }
+}
 
 impl ReadOperation for Inspect {
     async fn execute(&self, ctx: &Context, input: Selection) -> Result<Status, ApiError> {
@@ -580,6 +603,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_job(Render)?;
     registry.register_read(Inspect)?;
     registry.register_read(Fetch)?;
+    registry.register_read(Atlas)?;
     registry.register_read(Thumbnail)
 }
 
