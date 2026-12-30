@@ -80,6 +80,29 @@ fn offers(catalog: &[OperationDescriptor], name: &str) -> bool {
     catalog.iter().any(|op| op.name == name)
 }
 
+fn index_query(session: Session) -> crate::live::memory::Query {
+    session.query("installation access", json!({"summary":"settings"}))
+}
+
+// Home and Settings both discover installation rights. Remember only the
+// navigation they describe. A section always checks its own fresh catalog.
+pub(crate) async fn discover(
+    session: Session,
+    client: &Client,
+) -> Result<Vec<OperationDescriptor>, atoll_types::ApiError> {
+    let mut catalog = Vec::new();
+    index_query(session)
+        .run(async {
+            catalog = client.discover().await?;
+            Ok((
+                sections(session.network, false, &session.catalog.peek(), &catalog),
+                offers(&catalog, "account.list"),
+            ))
+        })
+        .await?;
+    Ok(catalog)
+}
+
 fn sections(
     network: Option<NetworkId>,
     several: bool,
@@ -239,7 +262,7 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
                 }
             }
             if let Some(part) = first(&[Section::Tern, Section::Integrations]) {
-                Row { title:"Connections", href:link(part), detail:(connections.0)().map(|r| r.unwrap_or_else(|_| "Connection status unavailable".into())) }
+                Row { title:"Connections", href:link(part), detail:(connections.0)().map(|r| r.unwrap_or_else(|_| "Connection status unavailable".into())).unwrap_or_default() }
                 {retry_summary("retry-connections", connections)}
             }
             if let Some(part) = first(&[Section::Networks, Section::About, Section::Retention]) {
@@ -270,7 +293,7 @@ fn TeamSummary(client: Signal<Client>, href: String) -> Element {
         },
     );
     rsx! {
-        Row { title:"Team", href, detail:(people.0)().and_then(Result::ok) }
+        Row { title:"Team", href, detail:(people.0)().and_then(Result::ok).unwrap_or_default() }
         {retry_summary("retry-team", people)}
     }
 }
@@ -300,7 +323,7 @@ pub(crate) fn Layout(
         {
             return Ok(());
         }
-        match client().discover().await {
+        match discover(session, &client()).await {
             Ok(items) => {
                 installation.set(items);
                 Ok(())
@@ -315,9 +338,37 @@ pub(crate) fn Layout(
     let permissions = access.read();
     let granted = catalog.read();
     let global = granted.as_slice();
-    let several = crate::networks::multiple(&session.networks.read());
+    let directory = session.networks.read();
+    let several = crate::networks::multiple(&directory);
     let local = session.catalog.read();
-    let allowed = sections(session.network, several, &local, global);
+    let pending = permissions.is_none() && session.network.is_some();
+    let remembered = use_hook(|| {
+        if section == Section::Index && pending {
+            index_query(session).last::<(Vec<Section>, bool)>().value
+        } else {
+            None
+        }
+    });
+    let remembered = remembered.filter(|_| section == Section::Index && pending);
+    let waiting = pending && section != Section::Joining && remembered.is_none();
+    let (allowed, accounts) = if let Some((mut links, accounts)) = remembered {
+        if several && !links.contains(&Section::Networks) {
+            links.push(Section::Networks);
+        }
+        (links, accounts)
+    } else {
+        (
+            sections(session.network, several, &local, global),
+            offers(global, "account.list"),
+        )
+    };
+    // Even without installation grants, a second visible network adds a row.
+    let waiting = waiting
+        || (section == Section::Index
+            && matches!(*directory, ReadState::Loading)
+            && !allowed
+                .iter()
+                .any(|s| matches!(s, Section::Networks | Section::About | Section::Retention)));
     let links = |section: Section| section.route(session.network).to_string();
     let (title, parts): (&str, &[Section]) = match section {
         Section::Tern | Section::Integrations => {
@@ -364,14 +415,13 @@ pub(crate) fn Layout(
                     {children}
                 } else if section == Section::Appearance {
                     Appearance {}
-                } else if permissions.is_none() && session.network.is_some() && section != Section::Joining
-                    && (section != Section::Index || allowed.is_empty()) {
+                } else if waiting {
                     Waiting { what:"Your settings" }
                 } else if matches!(permissions.as_ref(), Some(Err(_))) {
                     p { role:"alert", "Couldn’t check installation permissions." }
                     Button { label:"Try again", on_press:move |_|access.restart() }
                 } else if section == Section::Index {
-                    Index { client, accounts:offers(global,"account.list"), allowed }
+                    Index { client, accounts, allowed }
                 } else if section == Section::Networks && (allowed.contains(&section) || system || backups) {
                     if allowed.contains(&Section::Networks) {
                         h2 { "Networks" }
