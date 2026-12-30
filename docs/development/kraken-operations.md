@@ -187,7 +187,10 @@ The error names the migration declared for the old version when available.
 Kraken never rewrites entries on installation. Older releases keep their pins.
 Part texts from files such as `texts/en.json` enter a development draft
 as messages named `<part ID>:<message ID>`. Edited translations require
-review. Pack files keep the part ID and file digest in the release bindings.
+review. A switch supersedes an untouched import draft. If staff edited
+that draft, it stays available for review. A part can propose changes or
+retirement only for the exact message revisions it published. Pack files
+keep the part ID and file digest in the release bindings.
 
 ## Request types on a server
 
@@ -205,6 +208,11 @@ out of the snapshot. Each explicit type must have at least one entry.
 If a followed release fails this check, the group keeps its current
 release and reports the missing type. Use `required_entry` and `schema`
 together to require a particular ID.
+
+On a lobby that supports live updates, a change to a custom entry can
+go live if the server requested its type or reached it through a reference
+in the old or new release. Unrecognized changes require a replacement
+server. A change to an entry's schema version also requires replacement.
 
 ## Draft a translation
 
