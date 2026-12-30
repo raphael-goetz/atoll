@@ -5,6 +5,10 @@
 //! [`check`] also reads a folder and checks its files against a lock if present.
 //! Page and recipe descriptions are portable JSON with generated schemas.
 
+#[cfg(unix)]
+mod active;
+#[cfg(unix)]
+pub use active::{ActivePart, ActiveSet};
 mod catalogue;
 mod documents;
 #[cfg(unix)]

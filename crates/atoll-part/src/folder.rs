@@ -142,7 +142,7 @@ pub fn check_set(root: &Path, other: &[PathBuf]) -> Result<Checked, Vec<Problem>
     check_with(root, &checked)
 }
 
-fn read_header(dir: &Path) -> Result<Manifest, Vec<Problem>> {
+pub(super) fn read_header(dir: &Path) -> Result<Manifest, Vec<Problem>> {
     let read = || -> io::Result<String> {
         let folder = open_folder(dir)?;
         let file = File::from(openat(&folder, "part.toml", FLAGS, Mode::empty())?);
@@ -169,13 +169,19 @@ fn inspect(
     dependencies: &[&Draft],
     verified: Option<&[Checked]>,
 ) -> Result<Checked, Vec<Problem>> {
-    // Apply the installation bound before traversing dependency documents.
-    if dependencies.len() >= 256 {
-        return Err(vec![Problem::manifest(
-            1,
-            "Use at most 256 parts in one installation",
-        )]);
-    }
+    inspect_scan(scan(folder)?, dependencies, verified, None)
+}
+
+pub(super) fn capture(
+    folder: &Path,
+    checked: &[Checked],
+    blobs: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<Checked, Vec<Problem>> {
+    let drafts = checked.iter().map(|p| &p.draft).collect::<Vec<_>>();
+    inspect_scan(scan(folder)?, &drafts, Some(checked), Some(blobs))
+}
+
+fn scan(folder: &Path) -> Result<(Scan, bool), Vec<Problem>> {
     let mut scan = Scan::default();
     let dir = open_folder(folder).map_err(|_| {
         vec![Problem::new(
@@ -185,6 +191,22 @@ fn inspect(
         )]
     })?;
     let complete = scan.walk(&dir, "").is_ok();
+    Ok((scan, complete))
+}
+
+fn inspect_scan(
+    (mut scan, complete): (Scan, bool),
+    dependencies: &[&Draft],
+    verified: Option<&[Checked]>,
+    capture: Option<&mut BTreeMap<String, Vec<u8>>>,
+) -> Result<Checked, Vec<Problem>> {
+    // Apply the installation bound before traversing dependency documents.
+    if dependencies.len() >= 256 {
+        return Err(vec![Problem::manifest(
+            1,
+            "Use at most 256 parts in one installation",
+        )]);
+    }
     if !complete {
         scan.errors.push(Problem::new(
             ".",
@@ -287,6 +309,13 @@ fn inspect(
     manifests.push(&part);
     match for_parts(&manifests) {
         Ok(resolution) if errors.is_empty() => {
+            if let Some(blobs) = capture {
+                for (file, bytes) in files {
+                    if let Some(digest) = lock.files.get(&file) {
+                        blobs.insert(digest.clone(), bytes);
+                    }
+                }
+            }
             return Ok(Checked {
                 draft: Draft {
                     manifest: part,
