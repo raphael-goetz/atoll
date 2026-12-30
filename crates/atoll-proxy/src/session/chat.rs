@@ -41,18 +41,20 @@ impl Play<'_> {
             .await
     }
 
-    pub(super) async fn command_palette(&mut self, games: &[&str]) -> Result<(), ProxyError> {
-        use world::Arguments::{Choices, Empty, Optional, PlayerText, Text};
+    pub(super) async fn command_palette(&mut self) -> Result<(), ProxyError> {
+        use world::Arguments::{Choices, Empty, Optional, Party, PlayerText, Text};
 
         let Peer::Bedrock(client) = &self.client.link else {
             return Ok(());
         };
+        let games = self.games.suggestions();
+        let invitations = self.notices.invitations();
         let mut commands = Vec::new();
         if self.proxy.answers_players() {
             let play = if games.is_empty() {
                 Optional("game")
             } else {
-                Choices("game", games, None)
+                Choices("game", &games, None)
             };
             commands.extend([("lobby", Empty), ("hub", Empty), ("play", play)]);
         }
@@ -74,14 +76,13 @@ impl Play<'_> {
                 ),
                 (
                     "party",
-                    Choices(
-                        "action",
-                        &[
+                    Party {
+                        actions: &[
                             "list", "create", "leave", "disband", "invite", "kick", "transfer",
                             "mute", "unmute", "accept", "decline", "revoke", "chat",
                         ],
-                        Some("details"),
-                    ),
+                        invitations: &invitations,
+                    },
                 ),
                 (
                     "privacy",

@@ -62,6 +62,18 @@ pub(super) struct Desk {
 }
 
 impl Desk {
+    /// Keep the last list in the Bedrock palette when an invitation changes.
+    pub(super) fn suggestions(&self) -> Vec<&str> {
+        let Some((_, Some(open))) = &self.known else {
+            return Vec::new();
+        };
+        open.games
+            .iter()
+            .take(LISTED * 2)
+            .map(|game| game.key.as_str())
+            .collect()
+    }
+
     pub(super) fn allow(&mut self, now: Instant) -> bool {
         self.recent.retain(|at| now.duration_since(*at) < MINUTE);
         let allowed = self.recent.len() < COMMANDS;
@@ -615,13 +627,8 @@ impl Play<'_> {
         let german = self.german();
         let line = hint(&open, &mut self.games, german);
         if matches!(self.client.link, crate::transport::Peer::Bedrock(_)) {
-            let names: Vec<_> = open
-                .games
-                .iter()
-                .take(LISTED * 2)
-                .map(|game| game.key.as_str())
-                .collect();
-            self.command_palette(&names).await?;
+            self.games.known = Some((Instant::now(), Some(open)));
+            self.command_palette().await?;
         }
         self.client.link.line(&line).await
     }

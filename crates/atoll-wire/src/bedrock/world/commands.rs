@@ -15,7 +15,7 @@ use pumpkin_protocol::{
 
 use super::{encode, split};
 
-/// One command overload. A target lets Minecraft suggest visible players.
+/// Arguments for one command. A target lets Minecraft suggest visible players.
 #[derive(Clone, Copy)]
 pub enum Arguments<'a> {
     /// No arguments.
@@ -29,6 +29,13 @@ pub enum Arguments<'a> {
     /// Suggest a first argument without restricting it. The optional second
     /// argument can contain spaces, such as a party chat message.
     Choices(&'static str, &'a [&'a str], Option<&'static str>),
+    /// Include the recipient's pending invitations in the answer suggestions.
+    Party {
+        /// Actions available even without a pending offer.
+        actions: &'a [&'a str],
+        /// Exact IDs from this player's private inbox.
+        invitations: &'a [String],
+    },
 }
 
 /// The engine advertises other commands which the proxy cannot forward.
@@ -45,9 +52,19 @@ pub fn command_list(verbs: &[(&str, Arguments<'_>)]) -> io::Result<Vec<u8>> {
         options: 0,
     };
     let mut soft_enums = Vec::new();
+    let mut suggest = |label: &str, key: &str, options, optional| {
+        let index = soft_enums.len() as u32;
+        soft_enums.push(SoftEnumData {
+            enum_name: format!("atoll_{key}"),
+            enum_options: options,
+        });
+        param(label, ARG_FLAG_SOFT_ENUM | index, optional)
+    };
+    let strings = |values: &[&str]| values.iter().copied().map(String::from).collect::<Vec<_>>();
     let commands = verbs
         .iter()
         .map(|(name, arguments)| {
+            let mut overloads = Vec::new();
             let parameter_data = match *arguments {
                 Arguments::Empty => Vec::new(),
                 Arguments::Optional(arg) => vec![param(arg, ARG_TYPE_RAW_TEXT, true)],
@@ -57,18 +74,41 @@ pub fn command_list(verbs: &[(&str, Arguments<'_>)]) -> io::Result<Vec<u8>> {
                     param(arg, ARG_TYPE_RAW_TEXT, false),
                 ],
                 Arguments::Choices(arg, choices, tail) => {
-                    let index = soft_enums.len() as u32;
-                    soft_enums.push(SoftEnumData {
-                        enum_name: format!("atoll_{name}"),
-                        enum_options: choices.iter().copied().map(String::from).collect(),
-                    });
-                    let mut args = vec![param(arg, ARG_FLAG_SOFT_ENUM | index, true)];
+                    let mut args = vec![suggest(arg, name, strings(choices), true)];
                     if let Some(tail) = tail {
                         args.push(param(tail, ARG_TYPE_RAW_TEXT, true));
                     }
                     args
                 }
+                Arguments::Party {
+                    actions,
+                    invitations,
+                } => {
+                    if !invitations.is_empty() {
+                        // Keep the free-text overload for multi-word party chat.
+                        overloads.push(OverloadData {
+                            is_chaining: false,
+                            parameter_data: vec![
+                                suggest(
+                                    "action",
+                                    "party_reply",
+                                    strings(&["accept", "decline"]),
+                                    false,
+                                ),
+                                suggest("invitation", "invitation", invitations.to_vec(), false),
+                            ],
+                        });
+                    }
+                    vec![
+                        suggest("action", name, strings(actions), true),
+                        param("details", ARG_TYPE_RAW_TEXT, true),
+                    ]
+                }
             };
+            overloads.push(OverloadData {
+                is_chaining: false,
+                parameter_data,
+            });
             CommandData {
                 name: (*name).into(),
                 description: String::new(),
@@ -76,10 +116,7 @@ pub fn command_list(verbs: &[(&str, Arguments<'_>)]) -> io::Result<Vec<u8>> {
                 permission_level: CommandPermissionLevel::Any.into(),
                 alias_enum: -1,
                 command_data_chained_subcommand_indexes: Vec::new(),
-                overloads: vec![OverloadData {
-                    is_chaining: false,
-                    parameter_data,
-                }],
+                overloads,
             }
         })
         .collect();

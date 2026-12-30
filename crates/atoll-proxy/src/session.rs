@@ -1553,7 +1553,7 @@ impl Play<'_> {
             }
             server.assignment.seat.established();
         }
-        self.command_palette(&[]).await?;
+        self.command_palette().await?;
         self.at(Step::Playing);
         Ok(())
     }

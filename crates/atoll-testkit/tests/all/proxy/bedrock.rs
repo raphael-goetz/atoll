@@ -1,6 +1,8 @@
 //! Native Bedrock and Java clients share the same managed worlds, admission
 //! records and reservations. Only the node reporting the engines is simulated.
 
+#[path = "bedrock/party.rs"]
+mod party;
 #[path = "bedrock/rejoin.rs"]
 mod rejoin;
 #[path = "bedrock/resources.rs"]
