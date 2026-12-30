@@ -252,10 +252,12 @@ fn native_surfaces_keep_localized_text_and_segmented_bars_without_cursor_codes()
             "assets":{"demo:mark.png":hash},
             "entries":[
                 entry(1,"demo:font","font",json!({"glyphs":{"mark":picture}})),
+                entry(3,"demo:alternate","font",json!({"glyphs":{"mark":picture}})),
                 entry(2,"demo:line","hud",json!({"surface":surface,"duration_ticks":duration,
                     "elements":[{"x":30,"parts":[
                         {"kind":"text","packaged":"Air ","translations":{"de":"Luft "}},
-                        {"kind":"bar","filled":icon,"empty":icon,"segments":3,"value":2,"maximum":3}
+                        {"kind":"bar","filled":icon,"empty":icon,"segments":3,"value":2,"maximum":3},
+                        {"kind":"icon","glyph":{"font":id(3),"glyph":"mark"},"y":1}
                     ]}]
                 }))
             ]
@@ -281,11 +283,12 @@ fn native_surfaces_keep_localized_text_and_segmented_bars_without_cursor_codes()
         assert_eq!(
             line.text,
             format!(
-                "Luft {}",
+                "Luft {}{}",
                 index.pictures[&id(1)]["mark"]
                     .character
                     .to_string()
-                    .repeat(3)
+                    .repeat(3),
+                index.pictures[&id(3)]["mark"].character
             )
         );
     }
