@@ -82,6 +82,7 @@ struct Visit<'a> {
     reports: mpsc::UnboundedReceiver<PackEvent>,
     address: SocketAddr,
     pack: &'a CompiledPack,
+    base: Option<String>,
 }
 
 async fn mixed(required: bool, web: bool, check: impl AsyncFnOnce(Visit<'_>) -> Result) -> Result {
@@ -123,8 +124,30 @@ async fn mixed_in(
     timeout(WAIT, report(&node, &store, [&lobby, &game])).await??;
     let (mut publish, directory) =
         DirectoryPublisher::new(Snapshot::new(1, vec![lobby.backend.clone()])?);
-    let mut packs = if web {
-        PackConfig::new(host, "test", "https://packs.example".parse()?)
+    let listener = if web {
+        Some(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?)
+    } else {
+        None
+    };
+    let base = listener
+        .as_ref()
+        .map(TcpListener::local_addr)
+        .transpose()?
+        .map(|addr| format!("http://{addr}"));
+    let router = atoll_api::packs::router(host.clone(), Default::default());
+    let downloads = async move {
+        let Some(listener) = listener else {
+            return std::future::pending::<Result>().await;
+        };
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await?;
+        Err("pack host stopped early".into())
+    };
+    let mut packs = if let Some(base) = &base {
+        PackConfig::new(host, "test", base.parse()?)
     } else {
         PackConfig::game_port(host, "test")
     };
@@ -159,6 +182,7 @@ async fn mixed_in(
             seats: &seats,
             address,
             pack: &pack,
+            base,
         })
         .await
     };
@@ -171,6 +195,7 @@ async fn mixed_in(
     let result = tokio::select! {
         result = timeout(Duration::from_secs(120), run) => result.unwrap_or_else(|e| Err(e.into())),
         result = refresh => result,
+        result = downloads => result,
     };
     drop(edge);
     api.abort();
@@ -199,27 +224,30 @@ async fn both_editions_receive_the_same_release_and_require_the_same_choice() ->
                 .bedrock
                 .as_ref()
                 .context("missing companion")?;
+            let base = visit.base.as_deref().context("missing web host")?;
+            let url = format!("{base}/packs/{}.zip", meta.pack.blake3);
+            let zip = visit
+                .pack
+                .bedrock
+                .as_ref()
+                .context("missing ZIP")?
+                .zip
+                .as_slice();
             {
                 let state = pair.bed.state();
                 let packs = &state.packs;
                 assert_eq!(packs.required, required);
                 assert_eq!(packs.stack.len(), 1);
                 assert_eq!(packs.stack[0].uuid, meta.uuid);
-                assert_eq!(
-                    packs.stack[0].url,
-                    format!("https://packs.example/packs/{}.zip", meta.pack.blake3)
-                );
-                assert_eq!(
-                    packs.archives[&packs.stack[0].id()].as_ref(),
-                    visit
-                        .pack
-                        .bedrock
-                        .as_ref()
-                        .context("missing ZIP")?
-                        .zip
-                        .as_slice()
-                );
+                assert_eq!(packs.stack[0].url, url);
+                assert_eq!(packs.archives[&packs.stack[0].id()].as_ref(), zip);
             }
+            let served = reqwest::get(&url)
+                .await?
+                .error_for_status()?
+                .bytes()
+                .await?;
+            assert_eq!(served.as_ref(), zip);
             let refused = bedrock::Bot::connect(
                 visit.address,
                 bedrock::BotOptions {
