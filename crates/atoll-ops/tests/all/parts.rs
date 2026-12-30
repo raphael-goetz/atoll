@@ -122,6 +122,21 @@ impl AuditSink for Unavailable {
 }
 
 #[tokio::test]
+async fn git_staging_checks_the_hosts_pending_upload_limit_before_fetching() {
+    let n = Network::new();
+    let uploads = n.registry.uploads();
+    let mut limits = uploads.limits();
+    limits.pending_per_scope = 1;
+    uploads.configure(limits);
+    n.upload(&words("pending", ""));
+    let source = json!({"url":"https://example.invalid/repo", "commit":"a".repeat(40)});
+    let error = n.change("part.fetch", source).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(error.message.contains("unused uploads"));
+    assert_eq!(n.generation(), 0);
+}
+
+#[tokio::test]
 async fn competing_plans_and_a_failed_audit_publish_only_one_whole_generation() {
     let n = Network::new();
     let op = "part.install";

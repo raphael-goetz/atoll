@@ -83,7 +83,7 @@ impl Mutation for Fetch {
     const CHECK_BEFORE_PREPARE: bool = true;
 
     fn prepare(&self, ctx: &Context, input: &Repository) -> Result<Context, ApiError> {
-        crate::kraken::network(ctx)?;
+        network(ctx)?;
         let source = input.source()?;
         let staged = Fetched::stage(ctx, source.clone(), || {
             let files = git::fetch(&source, ctx.deadline)?;
@@ -98,7 +98,7 @@ impl Mutation for Fetch {
         input: &Repository,
         _: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let network = crate::kraken::network(ctx)?;
+        let network = network(ctx)?;
         let source = input.source()?;
         Ok(Preview {
             observed: json!(network),

@@ -4,7 +4,8 @@
 //! and a sweep collects their bytes without touching any other object.
 //!
 //! Who may upload follows the existing grants: `content.write` for assets and
-//! `maps.write` for worlds. Every record is bound to the caller's scope.
+//! `maps.write` for worlds, and `parts.manage` for part folders.
+//! Every record is bound to the caller's scope.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -981,7 +982,7 @@ impl Operation for Begin {
     type Output = UploadState;
     const NAME: &'static str = "upload.begin";
     const SUMMARY: &'static str = "Open a chunked upload for an asset, world or part";
-    const DESCRIPTION: &'static str = "Declare the exact size, then send chunks with upload.append and complete with upload.finish. Assets need content.write and a network scope, worlds need maps.write. By default an upload expires after an hour of inactivity or 24 hours after opening, whichever comes first.";
+    const DESCRIPTION: &'static str = "Declare the exact size, then send chunks with upload.append and complete with upload.finish. Assets need content.write, worlds need maps.write and part folders need parts.manage. Select a network for assets and parts. By default an upload expires after an hour of inactivity or 24 hours after opening, whichever comes first.";
     const CAPABILITY: &'static str = "content.read";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;

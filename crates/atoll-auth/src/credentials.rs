@@ -195,6 +195,7 @@ fn staff_grants(
             !grant.starts_with("players.")
                 && !grant.starts_with("privacy.")
                 && !grant.starts_with("insights.")
+                && !grant.starts_with("parts.")
         });
     }
     // Only an explicitly scoped node credential can exercise these.
@@ -334,7 +335,7 @@ impl Credential {
         }
         let mut grants = roles::grants(tx, &issuer.assignments, scope)?;
         if !matches!(scope, Some(Scope::Network(_))) {
-            grants.retain(|grant| !grant.starts_with("insights."));
+            grants.retain(|grant| !grant.starts_with("insights.") && !grant.starts_with("parts."));
         }
         // Player management is available only in an exact staff network scope.
         grants.retain(|grant| !grant.starts_with("players.") && !grant.starts_with("privacy."));

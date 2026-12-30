@@ -595,7 +595,9 @@ impl Registry {
             resolve(&entry.descriptor, &mut call.input)?;
             repeat = mutation::repeated_input(name, &call.input);
             let mut request = ctx.clone();
-            if name.starts_with("upload.") && request.service::<uploads::Uploads>().is_err() {
+            if (name.starts_with("upload.") || name == "part.fetch")
+                && request.service::<uploads::Uploads>().is_err()
+            {
                 request = request.with_service(self.uploads.clone());
             }
             if let Some(budget) = entry.budget {
@@ -728,7 +730,7 @@ fn scope_advice(error: ApiError, principal: &Principal, op: &Descriptor) -> ApiE
             "This operation covers the whole installation and is refused while a scope is selected. Repeat it without X-Atoll-Scope (CLI: without --scope). Your role also needs its capability.",
         )
     } else if !principal.scope.starts_with("network:")
-        && grant(&["players.", "privacy.", "insights."])
+        && grant(&["players.", "privacy.", "insights.", "parts."])
     {
         error.with_guidance(context::NETWORK_ADVICE)
     } else {

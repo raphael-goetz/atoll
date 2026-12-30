@@ -103,7 +103,7 @@ fn upload_route(part: bool) -> Value {
     json!({"post":{
         "operationId": if part { "appendUploadPart" } else { "uploadFile" },
         "summary": if part { "Append one raw part of up to 4 MiB to an open upload" } else { "Stream one file and return its upload handle, size and BLAKE3 digest" },
-        "x-capability": "content.write or maps.write by kind",
+        "x-capability": "content.write, maps.write or parts.manage by kind",
         "security": [{"bearer": []}, {"session": [], "csrf": []}],
         "parameters": params,
         "requestBody": {"required": true, "content": {"application/octet-stream": {}}},
