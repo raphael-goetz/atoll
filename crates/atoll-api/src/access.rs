@@ -517,7 +517,7 @@ pub(super) async fn guard(
         .is_some()
     {
         "private, no-cache, immutable"
-    } else if picture {
+    } else if picture && response.status().is_success() {
         "private, no-store"
     } else {
         "no-store"
