@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
+bedrock-test = []
 default = ["full"]
 full = ["construction", "mob-ai", "natural-spawning"]
 construction = ["worldgen", "world-write", "dynamic-light", "redstone", "block-ticks", "fluids"]

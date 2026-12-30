@@ -158,12 +158,14 @@ hyper-util = { version = "0.1.22", default-features = false }
 md5 = { version = "0.8.1", default-features = false }
 num-bigint = "0.4.8"
 p384 = { version = "0.14.0", default-features = false }
+p384 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
 rand = { version = "0.10.5", default-features = false, features = ["thread_rng"] }
 rsa = { version = "0.10.0", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
 rtc-ice = { version = "0.21.4", default-features = false }
 sha2 = { version = "0.11.3", default-features = false }
 tokio-util = { version = "0.7.20", default-features = false }
 webrtc = { version = "0.21.4", default-features = false }
+webrtc = "0.21.4"
 x25519-dalek = { version = "3.0.0", default-features = false }
 
 # Development automation (xtask).
