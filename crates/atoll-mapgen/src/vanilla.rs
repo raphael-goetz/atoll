@@ -110,9 +110,10 @@ struct CachedClient {
 }
 
 impl VanillaSource {
-    /// Check a local file on the renderer host. Never downloads anything.
-    pub fn check_local(path: &std::path::Path) -> Result<()> {
-        read_client(path).map(drop)
+    /// Validate and identify the same bytes, so a change at an existing path
+    /// can refresh the pictures. This never downloads or stores anything.
+    pub fn check_local(path: &std::path::Path) -> Result<BlobId> {
+        read_client(path).map(|bytes| BlobId::digest(&bytes))
     }
 
     /// Blocking worker only. Do not initialize a TLS runtime on a cache hit.
@@ -324,6 +325,10 @@ mod tests {
         ));
         let client = archive(GAME_VERSION);
         std::fs::write(&path, &client).unwrap();
+        assert_eq!(
+            VanillaSource::check_local(&path).unwrap(),
+            BlobId::digest(&client)
+        );
         assert_eq!(
             VanillaSource::Local { path }
                 .load_with(&store, offline)
