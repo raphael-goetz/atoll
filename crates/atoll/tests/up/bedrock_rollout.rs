@@ -3,12 +3,15 @@
 
 use super::*;
 
-async fn sessions(staff: &Client) -> Result<[Value; 2]> {
+// A confirmed move rotates the destination epoch. The player references
+// stay the same and neither bot can reconnect behind this test's back.
+async fn accounts(staff: &Client) -> Result<[PlayerRef; 2]> {
     let java = located(staff, "Observer").await?;
     let phone = located(staff, ".Visitor").await?;
-    let epochs = [java, phone].map(|row| row["session"]["epoch"].clone());
-    ensure!(epochs.iter().all(|epoch| !epoch.is_null()) && epochs[0] != epochs[1]);
-    Ok(epochs)
+    let players =
+        serde_json::from_value::<[PlayerRef; 2]>(json!([java["reference"], phone["reference"]]))?;
+    ensure!(players[0] != players[1]);
+    Ok(players)
 }
 
 // Admission alone does not prove that the clients have left the loading
@@ -82,7 +85,7 @@ async fn bedrock_and_java_stay_through_an_update_and_a_lobby_restart() -> Result
     let mut phone = Phone::connect(address, PhoneOptions::named("Visitor")).await?;
     let first = ready.instance(&staff, "allocated").await?;
     together(&ready, &staff, &first, &mut java, &mut phone, 0.5).await?;
-    let before = sessions(&staff).await?;
+    let before = accounts(&staff).await?;
 
     // A real publication with no new block or item numbering or client pack.
     change(&staff, "kraken.schema.install_builtins", json!({})).await?;
@@ -98,7 +101,7 @@ async fn bedrock_and_java_stay_through_an_update_and_a_lobby_restart() -> Result
     .await?;
     let updated = ready.serving_release(&staff, &release).await?;
     together(&ready, &staff, &updated, &mut java, &mut phone, 1.).await?;
-    assert_eq!(sessions(&staff).await?, before);
+    assert_eq!(accounts(&staff).await?, before);
 
     let mut scale = ready.group();
     scale["replicas"] = json!(0);
@@ -139,7 +142,7 @@ async fn bedrock_and_java_stay_through_an_update_and_a_lobby_restart() -> Result
         )
         .await?;
     together(&ready, &staff, &next, &mut java, &mut phone, -0.5).await?;
-    assert_eq!(sessions(&staff).await?, before);
+    assert_eq!(accounts(&staff).await?, before);
     phone.disconnect().await?;
     java.disconnect().await?;
     network.shutdown().await

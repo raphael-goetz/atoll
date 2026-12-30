@@ -68,7 +68,7 @@ needs a test name and a path so another contributor can repeat it.
 
 - Update and restart without losing players: [`bedrock_and_java_stay_through_an_update_and_a_lobby_restart`](../../crates/atoll/tests/up/bedrock_rollout.rs)
   publishes a compatible message release, stops the only lobby and brings it
-  back. Both sessions must keep their epochs, regain seats together and see
+  back. Both sockets must stay open, regain seats for the same accounts and see
   each other move. This covers game servers. Restarting the proxy
   itself closes its connections. Changed item or block tables require a rejoin.
 
