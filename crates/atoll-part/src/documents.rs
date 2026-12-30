@@ -96,3 +96,6 @@ impl Definition {
         Some(node)
     }
 }
+
+#[cfg(unix)]
+pub(crate) mod validate;
