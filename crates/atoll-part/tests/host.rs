@@ -96,6 +96,16 @@ provide=[
     ] {
         assert!(inspect(&invalid).is_err());
     }
+    let file = dir.path().join("show.json");
+    let schema = fs::read_to_string(&file).unwrap();
+    // A JSON Schema can require a property without giving it any shape.
+    for broken in [
+        schema.replace(r#""item":{"type":"string"}"#, ""),
+        schema.replace(r#"["item"]"#, r#"["item","missing"]"#),
+    ] {
+        fs::write(&file, broken).unwrap();
+        assert!(inspect(part).is_err());
+    }
 }
 
 #[test]

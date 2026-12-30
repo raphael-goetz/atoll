@@ -123,14 +123,20 @@ fn fits(schema: &Value, ports: &Ports, paged: bool) -> bool {
     };
     let required = schema["required"].as_array();
     schema["type"] == "object"
-        && fields
-            .keys()
-            .all(|k| ports.contains_key(k) || (paged && k == "cursor"))
+        && required.is_none_or(|keys| {
+            keys.iter()
+                .all(|k| k.as_str().is_some_and(|key| ports.contains_key(key)))
+        })
+        && fields.iter().all(|(k, field)| {
+            ports.contains_key(k) || (paged && k == "cursor" && field["type"] == "string")
+        })
         && ports.iter().all(|(port, ty)| {
             if !required.is_some_and(|names| names.iter().any(|name| name == port)) {
                 return false;
             }
-            let field = &fields[port];
+            let Some(field) = fields.get(port) else {
+                return false;
+            };
             let kind = &field["type"];
             let matches = |expected: &str| {
                 kind == expected
