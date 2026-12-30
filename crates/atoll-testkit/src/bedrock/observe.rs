@@ -113,6 +113,15 @@ pub enum Event {
     Spawned,
     /// The server ended the connection.
     Disconnected(String),
+    /// The server requested a new connection. Tests decide whether to follow it.
+    Transfer {
+        /// Public endpoint supplied by the server.
+        host: String,
+        /// Signalling and game port.
+        port: u16,
+        /// Whether the player must forget the current world.
+        reload_world: bool,
+    },
     /// A player or system message.
     Chat {
         /// Message or translation key with its substitution arguments.
@@ -260,6 +269,11 @@ impl State {
                 self.gamemode = input.signed()?;
                 Event::GameMode(self.gamemode)
             }
+            85 => Event::Transfer {
+                host: input.string()?,
+                port: input.u16()?,
+                reload_world: input.bool()?,
+            },
             100 => {
                 let form = Form {
                     id: input.var()?,

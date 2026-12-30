@@ -339,7 +339,7 @@ impl Proxy {
         tokio::pin!(refresh);
         let keys = async {
             if let Some(listener) = &bedrock {
-                listener.refresh_keys().await;
+                listener.maintain().await;
             }
             std::future::pending::<()>().await
         };
@@ -635,6 +635,13 @@ impl Proxy {
         let member = registration.member()?;
         self.seats.settled(member.player).await?;
         self.hosted.settled(member.player).await?;
+        if registration.bedrock.is_some()
+            && let Some(target) = self
+                .bedrock_return(profile, ip, &registration, host)
+                .await?
+        {
+            return Ok((registration, target));
+        }
         let grant = self
             .seats
             .request(
@@ -662,7 +669,8 @@ impl Proxy {
             ProxyError::Denied => "Access denied".into(),
             ProxyError::Refused(reason) => reason.clone(),
             ProxyError::Restricted(reason) => {
-                reason.disconnect_text(self.web_appeals.as_ref()).await
+                let text = reason.disconnect_text(self.web_appeals.as_ref());
+                text.await.into_owned()
             }
             ProxyError::Unverified => sanctions::UNVERIFIED.into(),
             _ => "Backend unavailable".into(),

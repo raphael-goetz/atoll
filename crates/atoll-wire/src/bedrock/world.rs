@@ -17,7 +17,7 @@ use pumpkin_protocol::{
             CCreakingPropertySchema, CInventoryContent, CItemRegistry, CJigsawStructureData,
             CLevelEvent, CMobEffect, CMovePlayer, CPlayerList, CRemoveActor, CRemoveObjective,
             CSetDifficulty, CSetDisplayObjective, CSetPlayerGameType, CSetSpawnPosition, CSetTime,
-            CSetTitle, CStartGame, CVoxelShapes, GameType, SpawnPositionType, TitleType,
+            CSetTitle, CStartGame, CTransfer, CVoxelShapes, GameType, SpawnPositionType, TitleType,
         },
         network_item::{ContainerName, FullContainerName, NetworkItemStackDescriptor},
         server::{PlayerActionType, SContainerClose, SPlayerAction},
@@ -233,6 +233,9 @@ impl World {
     pub fn observe(&mut self, packet: &[u8]) -> io::Result<()> {
         let (id, mut data) = split(packet)?;
         match id {
+            // Only the edge can choose a public destination. A game server
+            // must never redirect a client away from this listener.
+            CTransfer::PACKET_ID => return Err(invalid()),
             CStartGame::PACKET_ID => {
                 if self.spawn.is_some() {
                     return Err(invalid());

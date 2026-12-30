@@ -39,6 +39,7 @@ type Queued = (Bytes, OwnedSemaphorePermit);
 /// One direct Bedrock connection, independent of any game server.
 /// Dropping the last handle also releases the peer's shared UDP registration.
 pub struct Session {
+    advertised: SocketAddr,
     channels: Arc<Channels>,
     incoming: Mutex<mpsc::Receiver<Queued>>,
     writer: Mutex<()>,
@@ -63,6 +64,7 @@ struct Events {
 impl Session {
     pub(super) async fn negotiate(
         state: &State,
+        local: SocketAddr,
         description: String,
         peer_key: Option<Vec<u8>>,
     ) -> Result<(Self, String), OfferError> {
@@ -102,6 +104,13 @@ impl Session {
         .await
         .map_err(|_| OfferError::Unavailable)?;
         let session = Self {
+            advertised: SocketAddr::new(
+                state
+                    .config
+                    .external_ip
+                    .unwrap_or(local.ip().to_canonical()),
+                local.port(),
+            ),
             channels,
             incoming: Mutex::new(receiver),
             writer: Mutex::new(()),
@@ -144,6 +153,12 @@ impl Session {
     #[cfg(test)]
     pub(super) fn finished_for_test(&self) -> CancellationToken {
         self.finished.clone()
+    }
+
+    /// Return address for this listener. Use the actual interface of the
+    /// accepted connection on wildcard binds, or the configured public IP.
+    pub fn advertised_addr(&self) -> SocketAddr {
+        self.advertised
     }
 
     /// The uncompressed P-384 SEC1 key that signed the offer, if present.

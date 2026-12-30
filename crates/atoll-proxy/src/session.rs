@@ -371,7 +371,7 @@ impl<'a> Session<'a> {
     }
 
     async fn process(&mut self) -> Result<(), ProxyError> {
-        loop {
+        while !self.migrating {
             let retry = self.play.waiting.as_ref().and_then(|w| w.retry);
             let request = self
                 .play
@@ -461,6 +461,7 @@ impl<'a> Session<'a> {
                 result => result?,
             }
         }
+        Ok(())
     }
 
     async fn prepare_migration(
@@ -771,6 +772,12 @@ impl<'a> Session<'a> {
             return Ok(());
         }
         let proxy = self.play.proxy;
+        if target.needs_rejoin() {
+            if !self.rejoin(target, request).await? {
+                self.confirm();
+            }
+            return Ok(());
+        }
         self.play.abandon_held().await?;
         // This is the point of no return. Never resume the old play stream
         // after requesting a change of packet tables.
@@ -826,6 +833,42 @@ impl<'a> Session<'a> {
                 }
             }
         }
+    }
+
+    async fn rejoin(
+        &mut self,
+        target: Target<'a>,
+        request: Option<Request>,
+    ) -> Result<bool, ProxyError> {
+        let proxy = self.play.proxy;
+        // A follow authorization belongs to the old epoch. A draining
+        // listener cannot promise that a new connection will be accepted.
+        if proxy.switches.draining() || request.as_ref().is_some_and(|r| r.follow.is_some()) {
+            Self::report(request, Err(SwitchError::Unavailable));
+            return Ok(false);
+        }
+        let passport = self
+            .registration
+            .bedrock
+            .as_ref()
+            .ok_or(ProxyError::Backend)?;
+        let Some(pending) = passport.returning(
+            &target,
+            request.map(|r| r.reply),
+            proxy.config.max_connections,
+        ) else {
+            return Ok(false);
+        };
+        let Peer::Bedrock(client) = &mut self.play.client.link else {
+            return Err(ProxyError::Backend);
+        };
+        timeout(Duration::from_secs(2), client.rejoin())
+            .await
+            .map_err(|_| ProxyError::Timeout)??;
+        pending.sent();
+        self.play.departing();
+        self.migrating = true;
+        Ok(true)
     }
 
     async fn reject_move(
@@ -887,6 +930,11 @@ impl<'a> Session<'a> {
         self.registration
             .located_in(server.is_some_and(|server| server.assignment.backend.hosted));
         self.registration.confirm(destination);
+        if let Some(passport) = &self.registration.bedrock
+            && passport.arrived(destination)
+        {
+            self.play.proxy.metrics.switches.increment(1);
+        }
         self.play.located();
         self.play.greet();
     }
@@ -1041,6 +1089,12 @@ impl<'a> Session<'a> {
                     Err(error) => return Err(error),
                 }
             };
+            if target.needs_rejoin() {
+                if self.rejoin(target, None).await? {
+                    return Ok(());
+                }
+                continue;
+            }
             if self.play.client.link.playing() {
                 self.play.at(Step::Leaving);
                 self.play

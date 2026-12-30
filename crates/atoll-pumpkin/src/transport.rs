@@ -1,4 +1,6 @@
-//! Managed and in-process Java connections share the engine's login and shutdown.
+//! Managed Java and Bedrock connections use the same seat and arrival proof.
+
+mod bedrock;
 
 use std::{
     collections::BTreeMap,
@@ -30,11 +32,11 @@ use tokio::{
 use crate::{EngineError, RunningEngine};
 
 /// Authenticated offer on one socket. The callback runs only after a matching
-/// Velocity login and a world-load acknowledgement on this connection.
+/// player login and a world-load acknowledgement on this connection.
 pub struct ManagedArrival {
     /// Verified arena slot and its reset counter, if this offer names a match.
     pub slot: Option<(crate::MatchId, u64)>,
-    /// Expected Java identity.
+    /// Expected player identity.
     pub player: PlayerId,
     /// The epoch on the authenticated reservation, before the move.
     pub epoch: SessionEpoch,
@@ -47,7 +49,7 @@ pub struct ManagedArrival {
 }
 
 /// Authenticate the reservation preface with the runtime's forwarding key.
-/// The gate must leave the following Java handshake on the same socket.
+/// The gate must leave the following edition handshake on the same socket.
 pub type AdmissionGate = dyn for<'a> Fn(
         &'a mut TcpStream,
         &'a [u8],
@@ -58,11 +60,22 @@ pub type AdmissionGate = dyn for<'a> Fn(
 /// One managed socket per entry. A player can revisit the same process
 /// before its previous connection has finished disconnecting.
 #[derive(Default)]
-pub(super) struct Visits(Mutex<BTreeMap<u64, SessionEpoch>>);
+pub(super) struct Visits {
+    epochs: Mutex<BTreeMap<u64, SessionEpoch>>,
+    bedrock: bedrock::Entities,
+}
+
+fn connection_id(player: &Player) -> Option<u64> {
+    player
+        .client
+        .java()
+        .map(|java| java.id)
+        .or_else(|| player.client.bedrock().map(|bedrock| bedrock.id))
+}
 
 impl Visits {
     fn enter(&self, id: u64, epoch: SessionEpoch) -> Visit<'_> {
-        self.0
+        self.epochs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id, epoch);
@@ -70,8 +83,8 @@ impl Visits {
     }
 
     pub(super) fn arrival(&self, player: &Player) -> Option<SessionEpoch> {
-        let id = player.client.java()?.id;
-        self.0
+        let id = connection_id(player)?;
+        self.epochs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&id)
@@ -87,7 +100,7 @@ struct Visit<'a> {
 impl Drop for Visit<'_> {
     fn drop(&mut self) {
         self.visits
-            .0
+            .epochs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.id);
@@ -136,7 +149,30 @@ pub(super) async fn listen(
             let Ok(Ok(seat)) = timeout(Duration::from_secs(3), gate(&mut stream, key)).await else {
                 return;
             };
+            // Hold the preface permit until the private header is verified.
+            // Only a successful seat offer can reach this discriminator.
+            let Ok(Ok(incoming)) = timeout(
+                Duration::from_secs(3),
+                bedrock::Incoming::read(stream, key, &seat),
+            )
+            .await
+            else {
+                return;
+            };
             drop(permit);
+            let _entity = if let Some(entity) = incoming.entity() {
+                let Ok(Some(guard)) = timeout(
+                    Duration::from_secs(2),
+                    visits.bedrock.reserve(entity, seat.player),
+                )
+                .await
+                else {
+                    return;
+                };
+                Some(guard)
+            } else {
+                None
+            };
             let Some(limit) = seat.expires_at.duration_since(Timestamp::now()) else {
                 return;
             };
@@ -153,6 +189,15 @@ pub(super) async fn listen(
             };
             let id = ids.fetch_sub(1, Ordering::Release);
             let _visit = visits.enter(id, seat.epoch);
+            let stream = match incoming {
+                bedrock::Incoming::Java(stream) => stream,
+                bedrock::Incoming::Bedrock(accepted) => {
+                    accepted
+                        .serve(&engine, seat, id, placement.as_ref(), limit)
+                        .await;
+                    return;
+                }
+            };
             let pending = PendingConnection::new(
                 stream,
                 peer,
@@ -226,7 +271,7 @@ async fn confirm(
 ) -> io::Result<()> {
     loop {
         if let Some(player) = server.get_player_by_uuid(seat.player.0)
-            && player.client.java().is_some_and(|java| java.id == id)
+            && connection_id(&player) == Some(id)
             && !player.client.closed()
         {
             let observing = player.is_observing();

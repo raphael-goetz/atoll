@@ -462,6 +462,12 @@ impl Gate {
         }))
     }
 
+    pub(crate) fn action(&self) -> Check {
+        self.0
+            .as_ref()
+            .map_or(Check::Reconnect, |route| route.context.check.clone())
+    }
+
     pub(crate) async fn verify(&self) -> Result<(), ProxyError> {
         if let Some(route) = &self.0 {
             verify(&route.shared, &route.context).await?;

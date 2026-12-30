@@ -44,8 +44,8 @@ survive restarts, moves and backup restores. Without a trusted certificate
 the client may ask the player to trust that key. Public play requires Xbox
 sign-in. Unverified play is restricted to local development.
 
-The proxy owns the public connection for the entire visit. Only the game
-server changes. Each destination checks the same reservation, session epoch
+The proxy keeps the public connection open across compatible worlds.
+Each destination checks the same reservation, session epoch
 and server generation as a Java join. A refused move leaves the original
 server playable. If that server dies, the proxy tries eligible lobbies and
 then its own waiting room. The proxy must be able to keep a player there
@@ -89,7 +89,7 @@ skin), seat epoch, expiry and spectator role. Login tokens stay at the edge.
 | State | Where it lives and why |
 | --- | --- |
 | Player entity number | The proxy assigns a positive number in the upper half of the signed 32-bit range. Each destination must use that same number for both the unique ID and the runtime ID. The proxy checks the number in the opening world packet before leaving the old world. |
-| Block and item numbers | The header carries separate fingerprints of the built-in tables. A destination must match both. The client receives the registries once, so packets can pass unchanged. Custom tables and automatic rejoin after an index change are still pending. |
+| Block and item numbers | The first world supplies both tables. The proxy remembers their separate fingerprints and sends them to each destination. A matching pair lets packets pass unchanged. A change to either table requires a fresh connection. |
 | Dimension | The header gives the last dimension sent to the client, or none on first join. The proxy compares it with the destination spawn. A move within one dimension goes through an empty, different dimension and needs two acknowledgements from the player's own entity. |
 | Windows, forms, boss bars, sidebar and effects | The proxy tracks the IDs the client actually saw. It closes the old UI and removes effects before changing dimensions. These IDs belong to the old world and never go to the new server. |
 | Other actors and player list | The proxy removes tracked actors and list entries, resets time and weather and drops old input up to the dimension acknowledgement. The next world supplies its own actors and terrain. |
@@ -99,3 +99,38 @@ server. It supplies a small area of empty sky, exchanges live connection
 checks and uses the ordinary queue. The current pack offer is empty. The
 proxy handles its own commands and withholds ordinary chat until the
 Bedrock chat path can enforce the same rules as Java.
+
+## Joining a game server
+
+The managed listener verifies the signed seat and profile together. It
+reserves the player's entity number through the final save, so a quick
+return cannot read the previous visit's data too early. Pumpkin checks
+local admission before replying with its signed table fingerprints. A
+matching destination sends its opening world packet before the proxy
+leaves the old world. The seat becomes occupied only after the new server
+confirms that the player initialized. A timeout cannot confirm arrival.
+
+If either table differs, the destination stops before creating a player.
+The proxy asks the client to reload the world at the same public IP and
+port. It uses `external_ip` when configured, otherwise the address that
+accepted the connection. A game server cannot choose a redirect address.
+
+For 30 seconds the same listener remembers the intended server generation,
+role and original routing host for that account. The next sign-in consumes
+this route once. The proxy checks access again and requests a new seat.
+If the destination has gone away or filled up, ordinary login routing
+applies. A failed transfer does not report a successful move. Draining
+listeners and follow requests tied to the old session cannot start a reload.
+
+The fingerprints currently cover Pumpkin's built-in tables. A server that
+adds custom entries must include them in the fingerprints of the tables
+it sends. The pack compiler's custom index is not yet installed in the
+game server.
+
+## Checks
+
+The Engine job includes the [mixed proxy scenarios](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs)
+and the [table change scenario](../../crates/atoll-testkit/tests/all/proxy/bedrock/rejoin.rs).
+Use `cargo test -p atoll-testkit --test all proxy::bedrock` to run this group.
+Two embedded servers exercise ordinary moves. Two small signed peers
+simulate builds with different tables for the reload check.

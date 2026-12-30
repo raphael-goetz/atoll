@@ -2,11 +2,12 @@
 //! session, admission checks and seat lifetime belong to the common proxy.
 
 mod play;
+mod rejoin;
 
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
-    sync::{Arc, atomic::AtomicI32},
+    sync::{Arc, OnceLock, atomic::AtomicI32},
     time::Duration,
 };
 
@@ -60,6 +61,7 @@ pub struct BedrockListener {
     keys: watch::Sender<Option<XboxKeys>>,
     prefix: String,
     sign_ins: Arc<Semaphore>,
+    returns: Arc<rejoin::Returns>,
 }
 
 impl BedrockListener {
@@ -80,7 +82,11 @@ impl BedrockListener {
         self.transport.accept().await
     }
 
-    pub(super) async fn refresh_keys(&self) {
+    pub(super) async fn maintain(&self) {
+        tokio::join!(self.refresh_keys(), self.returns.expire());
+    }
+
+    async fn refresh_keys(&self) {
         if self.keys.borrow().is_none() {
             return;
         }
@@ -100,6 +106,7 @@ impl BedrockListener {
             keys: self.keys.borrow().clone(),
             prefix: self.prefix.clone(),
             sign_ins: self.sign_ins.clone(),
+            returns: self.returns.clone(),
         }
     }
 }
@@ -108,6 +115,7 @@ pub(super) struct Login {
     keys: Option<XboxKeys>,
     prefix: String,
     sign_ins: Arc<Semaphore>,
+    returns: Arc<rejoin::Returns>,
 }
 
 pub(super) struct Passport {
@@ -115,6 +123,9 @@ pub(super) struct Passport {
     address: SocketAddr,
     entity: i32,
     dimension: AtomicI32,
+    tables: OnceLock<atoll_wire::bedrock::link::Tables>,
+    returns: Arc<rejoin::Returns>,
+    receipt: std::sync::Mutex<Option<rejoin::Receipt>>,
 }
 
 impl Proxy {
@@ -163,6 +174,7 @@ impl Proxy {
             keys,
             prefix: config.username_prefix,
             sign_ins: Arc::new(Semaphore::new(8)),
+            returns: Arc::default(),
         })
     }
 
@@ -205,6 +217,9 @@ impl Proxy {
                 address,
                 entity: (rand::random::<i32>() & i32::MAX) | (1 << 30),
                 dimension: AtomicI32::new(-1),
+                tables: OnceLock::new(),
+                returns: login.returns,
+                receipt: Default::default(),
             });
             let mut client = Client::new(socket.clone(), passport.clone());
             client.packs().await?;
@@ -328,6 +343,9 @@ mod tests {
             address: java.local_addr()?,
             entity: 1 << 30,
             dimension: AtomicI32::new(-1),
+            tables: OnceLock::new(),
+            returns: Arc::default(),
+            receipt: Default::default(),
         });
         let deadline = watch::Sender::new(Instant::now() + edge.deadline());
         let mut host = String::new();

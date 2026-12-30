@@ -199,7 +199,9 @@ impl BedrockClient {
         Ok(PacketHandlerResult::ReadyToPlay(profile, new_config))
     }
 
-    async fn can_complete_login(
+    /// Apply the server's admission checks to an authenticated profile,
+    /// including when a trusted host has already completed public sign-in.
+    pub async fn can_complete_login(
         self: &Arc<Self>,
         profile: &GameProfile,
         server: &Arc<Server>,

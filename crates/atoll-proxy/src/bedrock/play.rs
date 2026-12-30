@@ -7,7 +7,7 @@ use std::{
 
 use atoll_routing::seats::{Claim, Role};
 use atoll_wire::bedrock::{
-    link::{Header, Link, TABLES},
+    link::{Header, Link, TABLES, Tables},
     login, world,
 };
 use tokio::{
@@ -25,7 +25,10 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) struct Game {
     link: Link<TcpStream>,
     opening: VecDeque<Vec<u8>>,
-    spawn: world::Spawn,
+    // Absent only for a signed request to start a fresh world. Such a target
+    // still goes through the normal live admission and move guard checks.
+    spawn: Option<world::Spawn>,
+    tables: Tables,
 }
 
 impl Game {
@@ -50,9 +53,18 @@ impl Game {
             spectator: claim.role == Role::Spectator,
             entity: passport.entity,
             dimension: (dimension >= 0).then_some(dimension),
-            tables: TABLES,
+            tables: passport.tables.get().copied().unwrap_or(TABLES),
         };
         let mut link = Link::connect(socket, secret, &header).await?;
+        let tables = link.receive_tables().await?;
+        if !header.compatible_with(tables) {
+            return Ok(Self {
+                link,
+                opening: VecDeque::new(),
+                spawn: None,
+                tables,
+            });
+        }
         let mut opening = VecDeque::new();
         let mut bytes = 0;
         loop {
@@ -70,10 +82,15 @@ impl Game {
                 return Ok(Self {
                     link,
                     opening,
-                    spawn,
+                    spawn: Some(spawn),
+                    tables,
                 });
             }
         }
+    }
+
+    pub(crate) fn needs_rejoin(&self) -> bool {
+        self.spawn.is_none()
     }
 
     pub(crate) async fn receive(&mut self) -> Result<Vec<u8>, ProxyError> {
@@ -151,6 +168,16 @@ impl Client {
             self.dismissed = true;
             dismiss(&self.socket, reason, true).await?;
         }
+        Ok(())
+    }
+
+    pub(crate) async fn rejoin(&mut self) -> Result<(), ProxyError> {
+        let endpoint = self.socket.advertised_addr();
+        let packet = world::transfer(&endpoint.ip().to_string(), endpoint.port())?;
+        self.send(&packet).await?;
+        self.dismissed = true;
+        // A fast client may close the old channel as soon as it sees Transfer.
+        // Session teardown keeps it alive briefly for a slower reader.
         Ok(())
     }
 
@@ -253,8 +280,9 @@ impl Client {
             Some(_) => return Err(ProxyError::Backend),
             None => return self.limbo(entity).await,
         };
+        let spawn = game.spawn.ok_or(ProxyError::Backend)?;
         if self.resumed {
-            self.switch(game.spawn).await?;
+            self.switch(spawn).await?;
             game.send(&world::request_radius(self.radius)?).await?;
         }
         // Only initialization may cross before the common arrival proof and
@@ -265,6 +293,9 @@ impl Client {
                 packet = game.receive() => {
                     let packet = packet?;
                     self.deliver(&packet).await?;
+                    if !self.resumed && self.playing() {
+                        self.passport.tables.get_or_init(|| game.tables);
+                    }
                     if world::spawned(&packet) {
                         if self.resumed {
                             return game.send(&world::initialize(entity)?).await;
@@ -292,6 +323,7 @@ impl Client {
             for packet in world::limbo(entity)? {
                 self.deliver(&packet).await?;
             }
+            self.passport.tables.get_or_init(|| TABLES);
             while world::radius(&self.receive().await?).is_none() {}
         }
         for packet in world::limbo_chunks()? {
@@ -318,7 +350,11 @@ mod tests {
 
     use super::*;
 
-    async fn destination(offset: Option<u64>) -> anyhow::Result<io::Result<Game>> {
+    async fn destination(
+        offset: Option<u64>,
+        dimension: i32,
+        tables: Tables,
+    ) -> io::Result<io::Result<Game>> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let socket = TcpStream::connect(listener.local_addr()?).await?;
         let (backend, _) = listener.accept().await?;
@@ -336,8 +372,11 @@ mod tests {
                 language: "en_US".into(),
             },
             address: listener.local_addr()?,
-            dimension: AtomicI32::new(1),
+            dimension: AtomicI32::new(dimension),
             entity: 1 << 30,
+            tables: TABLES.into(),
+            returns: Arc::default(),
+            receipt: Default::default(),
         };
         let claim = Claim {
             placement: None,
@@ -359,7 +398,8 @@ mod tests {
         let engine = async {
             let (mut link, header) = Link::accept(backend, &secret).await?;
             assert!(header.matches(player, claim.member.epoch, claim.expires_at, false));
-            assert_eq!(header.dimension, Some(1));
+            assert_eq!(header.dimension, (dimension >= 0).then_some(dimension));
+            link.send_tables(tables).await?;
             if let Some(offset) = offset {
                 for packet in world::limbo(header.entity as u64 + offset)? {
                     link.send(&packet).await?;
@@ -379,15 +419,25 @@ mod tests {
     #[tokio::test]
     async fn acceptance_requires_a_world_with_the_players_existing_entity_number()
     -> anyhow::Result<()> {
-        assert!(destination(None).await?.is_err());
-        assert!(destination(Some(1)).await?.is_err());
-        let mut game = destination(Some(0)).await??;
-        assert_eq!(game.spawn.entity, 1 << 30);
+        assert!(destination(None, 1, TABLES).await?.is_err());
+        assert!(destination(Some(1), 1, TABLES).await?.is_err());
+        let mut game = destination(Some(0), 1, TABLES).await??;
+        assert_eq!(game.spawn.expect("compatible destination").entity, 1 << 30);
         let mut replayed = world::World::default();
         while !game.opening.is_empty() {
             replayed.observe(&game.receive().await?)?;
         }
-        assert_eq!(replayed.spawn(), Some(game.spawn));
+        assert_eq!(replayed.spawn(), game.spawn);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_an_existing_world_needs_a_rejoin_for_new_tables() -> anyhow::Result<()> {
+        let next = Tables::new([1; 32], [2; 32]);
+        assert!(destination(None, 0, next).await??.needs_rejoin());
+        let fresh = destination(Some(0), -1, next).await??;
+        assert!(!fresh.needs_rejoin());
+        assert!(fresh.tables == next);
         Ok(())
     }
 }
