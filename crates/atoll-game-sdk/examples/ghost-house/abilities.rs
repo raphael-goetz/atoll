@@ -465,7 +465,9 @@ pub(super) fn tick(ctx: &Ctx, r: &mut Round) {
                 s.power.glide = None;
             }
         } else if let Some(velocity) = s.power.glide
-            && s.power.checked_at.is_some_and(|start| ctx.tick() > start + 1)
+            && s.power
+                .checked_at
+                .is_some_and(|start| ctx.tick() > start + 1)
         {
             check(ctx, ctx.push(s.id, velocity));
         }

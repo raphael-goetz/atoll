@@ -491,7 +491,14 @@ mod tests {
         turn(&mut g, 1, 0);
         g.tick(start + 5);
         assert!(line(&mut g, 1).starts_with("Turning"));
-        g.mock().look.insert(player, Vec3 { x: 1., y: 0., z: 0. });
+        g.mock().look.insert(
+            player,
+            Vec3 {
+                x: 1.,
+                y: 0.,
+                z: 0.,
+            },
+        );
         g.tick(start + 6);
         assert!(line(&mut g, 1).contains("Keep looking"));
         turn(&mut g, 1, 0);

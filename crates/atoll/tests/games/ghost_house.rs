@@ -117,7 +117,8 @@ fn a_dropped_vault_write_is_retried_until_the_world_confirms_it() {
     let catalog = Arc::new(Catalog::default());
     game.set_world(catalog.clone());
     let closed =
-        game_block_state("minecraft:vault[facing=north,ominous=true,vault_state=inactive]").unwrap();
+        game_block_state("minecraft:vault[facing=north,ominous=true,vault_state=inactive]")
+            .unwrap();
     let mut first = through(&mut game, 1);
     let sites = writes(&first, closed);
     assert_eq!(sites.len(), 4);
