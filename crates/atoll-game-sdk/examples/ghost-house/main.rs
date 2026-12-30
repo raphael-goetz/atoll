@@ -13,6 +13,7 @@ mod objectives;
 mod pursuit;
 mod route;
 mod rules;
+mod safety;
 mod screen;
 
 #[cfg(test)]
@@ -272,8 +273,12 @@ impl Game for House {
         // A turn costs look + a short ray. The house samples motion for
         // everyone else and spends up to 13 more units on sight.
         let mut spare = 64 - 3 * turns;
-        if r.hunter.is_some() && r.phase != Phase::Hiding && now < r.deadline {
+        let hunting = r.hunter.is_some() && r.phase != Phase::Hiding && now < r.deadline;
+        if hunting {
             spare = spare.saturating_sub(13 + 16 - turns + if r.lights { 16 } else { 0 });
+        }
+        safety::track(ctx, r, &mut spare);
+        if hunting {
             pursuit::tick(ctx, r, &self.manor, &self.gear, &mut self.signals);
         }
         let changed = r.phase == Phase::Night && objectives::progress(ctx, r);

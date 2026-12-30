@@ -7,6 +7,7 @@ fn point(x: f64) -> Vec3 {
 
 fn manor() -> Manor {
     Manor {
+        bounds: Default::default(),
         ghosts: vec![point(-14.), point(14.), point(28.)],
         haunted: vec![point(0.)],
         faces: vec![],

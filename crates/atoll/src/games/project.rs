@@ -44,6 +44,8 @@ const GHOST_SOURCES: &[(&str, &str)] = ghost_sources![
     "pursuit.rs",
     "route.rs",
     "rules.rs",
+    "safety.rs",
+    "safety/tests.rs",
     "screen.rs",
     "tests.rs",
     "tests/balance.rs",

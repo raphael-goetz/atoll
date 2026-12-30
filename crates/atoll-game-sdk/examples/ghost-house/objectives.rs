@@ -286,7 +286,7 @@ pub(super) fn hint(ctx: &Ctx, r: &Round, i: usize) {
     }
 }
 
-// Pick up a whole pile once. The seat that died keeps its last position,
+// Pick up a whole pile once. The seat that died keeps its last safe position,
 // so the ledger needs at most one pile per player, even after a chain of deaths.
 pub(super) fn pickup(ctx: &Ctx, r: &mut Round, gear: &Gear) {
     for i in 0..r.seats.len() {

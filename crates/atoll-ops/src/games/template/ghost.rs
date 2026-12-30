@@ -184,6 +184,15 @@ fn coordinates(id: &str, position: &Position) -> Result<[f64; 3], Issue> {
 }
 
 fn places(settings: &mut Settings, map: &MapMetadata) -> Result<(), Issue> {
+    if let Some(bounds) = map
+        .dimensions
+        .get("minecraft:overworld")
+        .and_then(|d| d.bounds)
+    {
+        let [x, y, z] = bounds.min;
+        let [x2, y2, z2] = bounds.max;
+        settings.insert("bounds".into(), format!("{x} {y} {z} {x2} {y2} {z2}"));
+    }
     let mut blocks = BTreeSet::new();
     for (group, kind, min, max) in [
         ("haunted", "spawn", 4, 16),
@@ -357,6 +366,21 @@ mod tests {
             check_rules(&saved, 16),
             Err(Issue::new("/settings/hunt_minutes", EARLIER))
         );
+    }
+
+    #[test]
+    fn the_estate_follows_the_playable_volume_of_the_pinned_map() {
+        let mut map = manor::generate(1).metadata;
+        map.dimensions
+            .get_mut("minecraft:overworld")
+            .unwrap()
+            .bounds = Some(atoll_world::MapBounds {
+            min: [-90, 2, -54],
+            max: [80, 105, 67],
+        });
+        let mut settings = Settings::new();
+        places(&mut settings, &map).unwrap();
+        assert_eq!(settings["bounds"], "-90 2 -54 80 105 67");
     }
 
     #[test]

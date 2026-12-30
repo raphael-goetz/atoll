@@ -114,10 +114,9 @@ pub(super) struct Seat {
     pub(super) kind: Option<Kind>,
     pub(super) power: Power,
     pub(super) pos: Vec3,
+    pub(super) last_safe: Vec3,
     pub(super) previous: Vec3,
     pub(super) swings: Option<u32>,
-    // On rejoin the current engine sample still shows the arrival tile.
-    // The teleport back to this seat applies at the next boundary.
     pub(super) resume_at: u64,
     pub(super) hp: Vitality,
     pub(super) keys: usize,
@@ -142,6 +141,9 @@ impl Seat {
         self.life = life;
         self.opening = None;
         self.dropped = std::mem::take(&mut self.keys);
+        if self.dropped > 0 {
+            self.pos = self.last_safe;
+        }
     }
 
     pub(super) fn sample_position(&mut self, ctx: &Ctx) -> bool {
@@ -156,8 +158,8 @@ impl Seat {
         true
     }
 }
-
 pub(super) struct Round {
+    pub(super) bounds: super::manor::Bounds,
     pub(super) seats: Vec<Seat>,
     pub(super) phase: Phase,
     pub(super) settings: Settings,
@@ -223,6 +225,7 @@ impl Round {
                     kind: None,
                     power: Power::default(),
                     pos,
+                    last_safe: pos,
                     previous: pos,
                     swings: None,
                     resume_at: 0,
@@ -247,6 +250,7 @@ impl Round {
         let now = ctx.tick();
         let hunter = house.then(|| super::house::Hunter::new(rng.next_u64(), now + settings.hide));
         Self {
+            bounds: manor.bounds,
             hunter,
             seats,
             phase: Phase::Hiding,
