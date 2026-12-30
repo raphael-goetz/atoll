@@ -5,7 +5,7 @@ use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
-use super::{Dependency, Game, GameDependency, GameResource, Problem, check_name, escape};
+use super::{Dependency, Game, GameDependency, Problem, check_name, escape};
 
 /// One declared setting. A missing default makes the override required.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -27,8 +27,8 @@ pub enum Setting {
     },
     /// Permanent content identity with a declared family.
     Reference {
-        /// Required schema.
-        target: GameResource,
+        /// Full target schema ID, such as `atoll.kit` or `league.prize`.
+        target: String,
         /// Value when omitted. Even a hidden default must resolve.
         default: Option<ContentId>,
     },
@@ -47,7 +47,7 @@ pub enum SettingInput {
 }
 
 /// One filled-in, validated setting supplied to the guest.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum SettingValue {
     /// A switch.
@@ -81,11 +81,12 @@ impl Setting {
                 Ok(SettingValue::Integer(v))
             }
             (Self::Reference { target, .. }, SettingInput::Reference(id)) => {
-                edges.push(target.edge(path.into(), id));
-                Ok(SettingValue::Reference(GameDependency {
+                let dependency = GameDependency {
                     id,
-                    kind: *target,
-                }))
+                    kind: target.clone(),
+                };
+                edges.push(dependency.edge(path.into()));
+                Ok(SettingValue::Reference(dependency))
             }
             _ => Err(Problem::new(path, "match the declared type and bounds")),
         }
@@ -127,7 +128,7 @@ impl Game {
                 }
                 Setting::Reference { target, .. } => {
                     let mut schema: Json = schema_for!(ContentId).into();
-                    schema["x-atoll-reference"] = json!(target.family());
+                    schema["x-atoll-reference"] = json!(target);
                     schema
                 }
             };
@@ -162,6 +163,14 @@ impl Game {
         for (key, declaration) in &self.settings_schema {
             let path = format!("/settings_schema/{}", escape(key));
             check_name(key, &path)?;
+            if let Setting::Reference { target, .. } = declaration
+                && !crate::schema::valid_id(target)
+            {
+                return Err(Problem::new(
+                    format!("{path}/target"),
+                    "name the target schema",
+                ));
+            }
             if let Setting::Integer { min, max, .. } = declaration
                 && min > max
             {

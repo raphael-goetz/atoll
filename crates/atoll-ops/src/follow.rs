@@ -629,9 +629,9 @@ mod tests {
                     "spawns": {"s1": {"purpose": "start", "team": null}}},
                 "initial_phase": "ready", "phases": {"ready": []}, "events": ["retry"],
                 "settings_schema": {},
-                "dependencies": [depends("item", item), depends("block", block),
-                    depends("font", font), depends("hud", hud), depends("kit", kit),
-                    depends("reward", reward), depends("mob", mob), depends("scene", scene)]}),
+                "dependencies": [depends(ITEM, item), depends(BLOCK, block),
+                    depends(FONT, font), depends(HUD, hud), depends(KIT, kit),
+                    depends(REWARD, reward), depends(MOB, mob), depends(SCENE, scene)]}),
         );
         let menu = add(
             MENU,
