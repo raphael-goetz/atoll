@@ -165,6 +165,7 @@ fn Server(
     let mut change = use_signal(|| None::<(Proposal, Option<GroupInfo>)>);
     let mut modal = use_signal(|| None::<Action>);
     let mut requested = use_signal(|| None::<Action>);
+    let mut restarted = use_signal(|| false);
     let snapshot = state.read();
     let permissions = Rights::for_session(&session);
     let restart = use_callback(move |()| modal.set(Some(Action::Restart)));
@@ -231,6 +232,8 @@ fn Server(
                 {
                     let request = shutdown(network, row, copy, matches!(intent, Action::Stop(..)));
                     change.set(Some((request, None)));
+                } else if current.error.is_none() {
+                    restarted.set(true);
                 }
             }
             Action::Rules => count.call(()),
@@ -249,8 +252,13 @@ fn Server(
     let selected = selection
         .copy
         .and_then(|id| row.replicas.iter().find(|r| r.base.id == id));
+    let notice = rsx! {
+        if restarted() {
+            p { role:"status", "This server restarted a moment ago. Look at it again before you stop it." }
+        }
+    };
     if selection.copy.is_some() && selected.is_none() {
-        return rsx! { MissingServer {} };
+        return rsx! { {notice} MissingServer {} };
     }
     let current = selection.tab();
     let editing = selection.tab.as_deref() == Some("settings");
@@ -258,10 +266,14 @@ fn Server(
     let close = overview.clone();
     let fresh = snapshot.error.is_none();
     let connected = verified() && fresh && session.connected();
-    let action = move |intent| requested.set(Some(intent));
+    let action = move |intent| {
+        restarted.set(false);
+        requested.set(Some(intent));
+    };
     rsx! {
         ServerHead { network, row: row.clone(), selection: selection.clone(), permissions,
             enabled: fresh, on_action: action }
+        {notice}
         if let Some(at)=snapshot.stale_since() {
             live::RefreshNotice {last_success:at,on_retry:move |_|refresh.restart()}
         }

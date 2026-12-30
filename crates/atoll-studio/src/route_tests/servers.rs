@@ -395,6 +395,52 @@ async fn ready_lobby(
 }
 
 #[tokio::test]
+async fn stopping_a_remembered_process_explains_why_its_replacement_was_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (owner, service, base, _) = serve_raw(&store, Limits::default()).await;
+    let placed = placed_lobby(&owner, &base, &store, false).await;
+    let network = placed.network;
+    let group = groups(&owner, network).await[0].id;
+    let path = Route::group(Some(network), group).to_string();
+    let mut dom = mount(owner.clone(), &path);
+    settle(&mut dom, "the first copy", |s| {
+        ready(s, "server-actions-trigger")
+    })
+    .await;
+    interact(&mut dom, &Route::groups(Some(network)).to_string(), None);
+    settle(&mut dom, "the server list", |s| s.contains(&path)).await;
+    placed
+        .report(&[
+            ("preparing", "node_acknowledged"),
+            ("starting", "node_acknowledged"),
+            ("failed", "startup_timeout"),
+        ])
+        .await;
+    change(
+        &owner,
+        "group.reconcile",
+        json!({"network_id":network,"group_id":group}),
+    )
+    .await;
+    let next = placed.assignments().await;
+    interact(&mut dom, &path, None);
+    interact(&mut dom, "server-actions-trigger", None);
+    assert!(dioxus::ssr::render(&dom).contains("Stop now"));
+    interact(&mut dom, "server-actions-menu-item-1", None);
+    let html = settle(&mut dom, "the changed process", |s| {
+        s.contains("This server restarted a moment ago.")
+    })
+    .await;
+    assert!(!html.contains("role=\"dialog\""));
+    assert_eq!(
+        placed.assignments().await["assignments"],
+        next["assignments"]
+    );
+    service.abort();
+}
+
+#[tokio::test]
 async fn a_queue_receipt_does_not_confirm_execution() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
