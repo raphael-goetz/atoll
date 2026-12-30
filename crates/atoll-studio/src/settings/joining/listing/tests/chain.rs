@@ -7,7 +7,9 @@ use std::sync::{
 use atoll_client::Client;
 use atoll_kraken::{
     Kraken,
-    distribution::{Acknowledgement, ClientMessage, ConsumerKind, Grant, Hub, Phase},
+    distribution::{
+        Acknowledgement, ClientMessage, ConsumerKind, Grant, Hub, Phase, ServerMessage,
+    },
 };
 use atoll_types::{ApiError, ErrorCode, OperationId, Scope};
 use axum::{
@@ -242,6 +244,11 @@ async fn the_chain_ends_when_the_proxy_shows_or_rejects_the_release() {
     let hub = Hub::new(Kraken::new(bench.store.clone(), bench.network), "dev", 4).unwrap();
     let grant =
         Grant::new("proxy.edge", ConsumerKind::Proxy, "dev").allow_schema("atoll.server_list");
+    // The proxy of a running network follows the content before a release.
+    // The chain soon gives up on a network without one.
+    let mut feed = hub.subscribe(grant.clone(), grant.hello()).await.unwrap();
+    let first = feed.next().await.unwrap();
+    assert!(matches!(first, ServerMessage::Snapshot(_)));
     for (generation, answer) in [
         (1, None),
         (
@@ -251,10 +258,8 @@ async fn the_chain_ends_when_the_proxy_shows_or_rejects_the_release() {
     ] {
         let order = order(&bench, &format!("Harbor {generation}")).await;
         let proxy = async {
-            while bench.now().await.generation < generation {
-                tokio::task::yield_now().await;
-            }
-            let mut feed = hub.subscribe(grant.clone(), grant.hello()).await.unwrap();
+            let release = feed.next().await.unwrap();
+            assert!(matches!(release, ServerMessage::Change(_)));
             let last = answer.clone().map_or(Phase::Activated, Phase::Rejected);
             for phase in [Phase::Downloaded, Phase::Staged, last] {
                 let ack = Acknowledgement::new("proxy.edge", generation, phase);
