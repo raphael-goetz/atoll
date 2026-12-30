@@ -1577,3 +1577,6 @@ async fn ghost_lobby_approval_covers_exactly_the_followers_in_the_plan() {
     assert!(blocked.error.message.contains("approval"));
     assert!(blocked.error.message.contains("group.content.set"));
 }
+
+#[path = "../bedrock_corpus.rs"]
+mod bedrock_corpus;

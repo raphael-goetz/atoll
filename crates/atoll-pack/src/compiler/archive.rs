@@ -45,7 +45,7 @@ pub struct Artifact {
 }
 
 impl Artifact {
-    fn new(bytes: &[u8]) -> Self {
+    pub(super) fn new(bytes: &[u8]) -> Self {
         Self {
             blake3: BlobId::digest(bytes),
             size: bytes.len() as u64,
@@ -95,6 +95,12 @@ pub struct LayerManifest {
 /// Server-side build record. Hashes of the ZIP live outside the ZIP.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PackManifest {
+    /// Companion resources and private index for a dual-edition build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bedrock: Option<super::bedrock::BedrockManifest>,
+    /// Keep reservations if a Bedrock-only capacity limit prevented a download.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bedrock_omission: Option<super::bedrock::BedrockOmission>,
     /// Selected profile, capabilities and budgets.
     pub target: TargetProfile,
     /// Version of the pack generator.
@@ -146,6 +152,8 @@ pub struct PackManifest {
 /// Complete, unpublished artifacts for a single target.
 #[derive(Debug, PartialEq)]
 pub struct CompiledPack {
+    /// Companion artifact built from the same frozen inputs by [super::compile_release].
+    pub bedrock: Option<super::bedrock::BedrockPack>,
     /// Resource pack ready for storage.
     pub zip: Vec<u8>,
     /// Additional ZIPs ordered as in [`PackManifest::layers`].
@@ -218,7 +226,7 @@ struct Registry {
     fallbacks: Vec<VanillaFallback>,
 }
 
-fn encode(value: &impl Serialize) -> Result<Vec<u8>, Diagnostic> {
+pub(crate) fn encode(value: &impl Serialize) -> Result<Vec<u8>, Diagnostic> {
     canonical_json(&serde_json::to_value(value).map_err(packaging)?)
 }
 
@@ -387,6 +395,8 @@ pub(super) fn package(
     };
     let registry = encode(&data)?;
     let manifest = PackManifest {
+        bedrock: None,
+        bedrock_omission: None,
         target: data.target,
         compiler_version: data.compiler_version,
         compiler_revision: data.compiler_revision,
@@ -408,6 +418,7 @@ pub(super) fn package(
         fallbacks: data.fallbacks,
     };
     Ok(CompiledPack {
+        bedrock: None,
         zip,
         layer_zips,
         registry,
@@ -452,7 +463,7 @@ fn unplaced(renderer: &Renderer<'_>) -> Result<Vec<Diagnostic>, Diagnostic> {
         .collect())
 }
 
-fn write_zip(files: Files) -> Result<(Vec<u8>, BTreeMap<String, Artifact>), Diagnostic> {
+pub(super) fn write_zip(files: Files) -> Result<(Vec<u8>, BTreeMap<String, Artifact>), Diagnostic> {
     let options = SimpleFileOptions::DEFAULT
         .system(System::Unix)
         .unix_permissions(0o644)
@@ -478,7 +489,19 @@ impl CompiledPack {
     /// Validate every ZIP and its binding to the registry before staging.
     pub fn verify(&self) -> Result<(), Diagnostic> {
         self.manifest
-            .verify_all(&self.zips().collect::<Vec<_>>(), &self.registry)
+            .verify_all(&self.zips().collect::<Vec<_>>(), &self.registry)?;
+        if self.manifest.bedrock_omission.is_some() && self.manifest.bedrock.is_some() {
+            return Err(integrity("/bedrock"));
+        }
+        match (&self.bedrock, &self.manifest.bedrock) {
+            (None, None) => Ok(()),
+            (Some(pack), Some(meta)) if meta.source_revision == self.manifest.source_revision => {
+                let data: Registry =
+                    serde_json::from_slice(&self.registry).map_err(|_| integrity("/registry"))?;
+                pack.verify(meta, &data.content)
+            }
+            _ => Err(integrity("/bedrock")),
+        }
     }
 }
 
@@ -526,7 +549,10 @@ impl PackManifest {
                 .values()
                 .try_fold(budget, |remaining, file| remaining.checked_sub(file.size))
                 .ok_or_else(|| integrity("/files"))?;
-            verify_members(zip, files)?;
+            if !files.contains_key("pack.mcmeta") {
+                return Err(integrity("/files"));
+            }
+            verify_members(zip, files, |_, _| {})?;
         }
         self.registries(registry).map(|_| ())
     }
@@ -812,10 +838,14 @@ pub fn release_sound_registry(registry: &[u8]) -> Result<Option<SoundRegistry>, 
     }
 }
 
-fn verify_members(zip: &[u8], files: &BTreeMap<String, Artifact>) -> Result<(), Diagnostic> {
+pub(super) fn verify_members(
+    zip: &[u8],
+    files: &BTreeMap<String, Artifact>,
+    mut accept: impl FnMut(&str, &mut Vec<u8>),
+) -> Result<(), Diagnostic> {
     let invalid = |_| integrity("/files");
     let mut archive = ZipArchive::new(Cursor::new(zip)).map_err(invalid)?;
-    if archive.len() != files.len() || !files.contains_key("pack.mcmeta") {
+    if archive.len() != files.len() {
         return Err(integrity("/files"));
     }
     let mut bytes = Vec::new();
@@ -831,6 +861,7 @@ fn verify_members(zip: &[u8], files: &BTreeMap<String, Artifact>) -> Result<(), 
         if Artifact::new(&bytes) != *expected {
             return Err(integrity("/files"));
         }
+        accept(name, &mut bytes);
     }
     Ok(())
 }

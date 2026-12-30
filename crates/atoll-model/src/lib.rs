@@ -30,6 +30,7 @@
 
 pub mod animation;
 mod bake;
+pub mod bedrock;
 mod geometry;
 mod hierarchy;
 mod input;

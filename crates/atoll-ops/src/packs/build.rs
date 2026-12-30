@@ -12,12 +12,15 @@ use std::{
 use atoll_content::{AssetHash, ContentId, Key};
 use atoll_kraken::{
     Kraken, ProposedRelease, ReleaseKind, RevisionMetadata,
-    builtin::in_pack,
+    builtin::{FONT, MENU, in_pack},
     library_file,
     operations::{DiffTarget, PackSnapshot},
 };
 use atoll_pack::{
-    compiler::{AssetSource, CompileOptions, CompiledPack, PackLayer, PackManifest, compile},
+    compiler::{
+        AssetSource, CompileOptions, CompiledPack, PackLayer, PackManifest, compile,
+        compile_release,
+    },
     host::PreparedBuild,
 };
 use atoll_store::{BlobError, BlobId, BlobStore, Storage, Store};
@@ -317,9 +320,44 @@ fn check(site: &Site, source: DiffTarget, target: Target) -> Result<CheckResult,
         playable: target == pinned(),
     };
     let staged = source.staged.as_ref().map(|(info, _)| info);
-    let (summary, diagnostics) = if let Some(info) = staged.or(source.reusable.as_ref()) {
+    let (summary, mut diagnostics) = if let Some(info) = staged.or(source.reusable.as_ref()) {
         let m = manifest(&site.store, info.manifest)?;
-        (Some(summary(&m, source.parent.as_ref())), vec![])
+        // Inspect the saved differences, even after rollback. A replacement
+        // file in today's library must never change an earlier finding.
+        let mut diagnostics = Vec::new();
+        if let Some(meta) = &m.bedrock {
+            for (i, id) in m.content_revisions.keys().enumerate() {
+                if let Some(messages) = meta.warnings.get(id) {
+                    for message in messages {
+                        diagnostics.push(issue(
+                            &source.snapshot,
+                            Some(*id),
+                            format!("/entries/{i}/definition/data"),
+                            message.clone(),
+                        ));
+                    }
+                }
+            }
+        } else if let Some(omission) = &m.bedrock_omission {
+            let warning = &omission.warning;
+            let entry = entry_index(&warning.path)
+                .and_then(|i| m.content_revisions.keys().nth(i))
+                .copied();
+            diagnostics.push(issue(
+                &source.snapshot,
+                entry,
+                warning.path.clone(),
+                warning.message.clone(),
+            ));
+        } else if target == pinned() {
+            diagnostics.push(issue(
+                &source.snapshot,
+                None,
+                "/bedrock".into(),
+                "This older release has only a Java pack.".into(),
+            ));
+        }
+        (Some(summary(&m, source.parent.as_ref())), diagnostics)
     } else {
         let Compiled { pack, issues, .. } = compile_inputs(site, &source, target)?;
         (
@@ -327,6 +365,29 @@ fn check(site: &Site, source: DiffTarget, target: Target) -> Result<CheckResult,
             issues,
         )
     };
+    // Menus are server-side entries. A menu-only edit can reuse an earlier
+    // pack, so read its references from this snapshot even for pinned builds.
+    if target == pinned() {
+        for menu in source
+            .snapshot
+            .entries
+            .values()
+            .filter(|row| row.schema == MENU)
+        {
+            if let Some(edge) = menu
+                .dependencies
+                .iter()
+                .find(|edge| edge.schema == FONT && edge.path.ends_with("/background/font"))
+            {
+                diagnostics.push(issue(
+                    &source.snapshot,
+                    Some(menu.id),
+                    edge.path.clone(),
+                    "Bedrock shows the menu without its custom background.".into(),
+                ));
+            }
+        }
+    }
     Ok(CheckResult {
         profile,
         edit_version: source.snapshot.edit_version,
@@ -379,7 +440,7 @@ impl Site {
     }
 }
 
-/// Build and publish the Java pack of a release that a server group follows.
+/// Build and publish the packs of a release that a server group follows.
 /// The release has passed Kraken's review, and players cannot join a server
 /// that runs it before its pack is public. An existing build is kept, and a
 /// restored release gets the one its content had before. Each
@@ -794,6 +855,14 @@ fn asset_hash(digest: BlobId) -> Result<AssetHash, ApiError> {
     digest.to_string().parse().map_err(|_| unavailable())
 }
 
+fn entry_index(path: &str) -> Option<usize> {
+    path.strip_prefix("/entries/")?
+        .split('/')
+        .next()?
+        .parse()
+        .ok()
+}
+
 fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compiled, ApiError> {
     #[cfg(test)]
     tests::asked().insert(site.scope.clone());
@@ -877,22 +946,31 @@ fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compil
     };
     let mut options = CompileOptions::new(target);
     options.previous = inputs.reserved.as_ref().map(|m| &m.allocations);
-    let (pack, findings) = match compile(&content, &assets, options) {
+    let result = if target == pinned() {
+        let empty = Default::default();
+        let previous = inputs
+            .reserved
+            .as_ref()
+            .and_then(PackManifest::bedrock_allocations);
+        compile_release(&content, &assets, options, previous.unwrap_or(&empty))
+    } else {
+        compile(&content, &assets, options)
+    };
+    let (pack, findings) = match result {
         Ok(mut pack) => {
             let issues = std::mem::take(&mut pack.warnings);
             (Some(pack), issues)
         }
         Err(e) => (None, e.diagnostics),
     };
+    // Keep the rejection payload bounded. A successful check reports every
+    // affected entry, including ones beyond the first page of the library.
+    let limit = if pack.is_some() { findings.len() } else { 32 };
     let issues = findings
         .into_iter()
-        .take(32)
+        .take(limit)
         .map(|finding| {
-            let entry = finding
-                .path
-                .strip_prefix("/entries/")
-                .and_then(|p| p.split('/').next())
-                .and_then(|s| s.parse::<usize>().ok())
+            let entry = entry_index(&finding.path)
                 .and_then(|i| content.entries.get(i))
                 .map(|e| e.id);
             let mut message = finding.message;
@@ -1769,6 +1847,64 @@ mod tests {
     }
 
     #[test]
+    fn bedrock_menu_warnings_follow_the_current_menu_even_when_the_pack_is_reused() {
+        let f = Fixture::new();
+        f.cms.install_missing_builtins(&Default::default()).unwrap();
+        let png = STANDARD.decode(RED).unwrap();
+        let path = "demo:textures/coin.png";
+        let hash = crate::assets::bind(&f.store, &f.scope(), path, &png);
+        let item = f.item("coin");
+        let font = f
+            .cms
+            .create(
+                "demo:panel".parse().unwrap(),
+                FONT,
+                1,
+                json!({
+                    "glyphs":{"paper":{"kind":"bitmap","source":{"path":path,"hash":hash},
+                        "height":8,"ascent":8}}
+                }),
+            )
+            .unwrap();
+        let first = f.release(&[
+            DraftEdit::Pin(item.reference()),
+            DraftEdit::Pin(font.reference()),
+        ]);
+        let original = f.follow(first);
+        let text = json!({"translations":{"en":"Shop"},"packaged":"Shop"});
+        let menu = f
+            .cms
+            .create(
+                "demo:shop".parse().unwrap(),
+                MENU,
+                2,
+                json!({
+                    "locales":{"network_default":"en","required":["en"]},
+                    "pages":[{"title":text,"rows":1,"background":{"font":font.id,"glyph":"paper"},
+                        "slots":[{"item":item.id,"index":0,"label":text}]}]
+                }),
+            )
+            .unwrap();
+        let second = f.release(&[DraftEdit::Pin(menu.reference())]);
+        assert_eq!(f.follow(second).manifest, original.manifest);
+        let site = Site {
+            store: f.store.clone(),
+            cms: f.cms.clone(),
+            scope: f.scope(),
+        };
+        for (release, expected) in [(first, false), (second, true)] {
+            let report = check(&site, DiffTarget::Release(release), pinned()).unwrap();
+            assert!(report.pinned && report.summary.is_some());
+            assert_eq!(
+                report.diagnostics.iter().any(|d| d.entry == Some(menu.id)
+                    && d.path == "/pages/0/background/font"
+                    && d.message.contains("Bedrock")),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn a_restored_release_gets_the_pack_it_had() {
         let f = Fixture::new();
         let bind = |png: &str| {
@@ -1810,6 +1946,18 @@ mod tests {
         let row = f.item("ticket");
         let next = f.follow(f.release(&[DraftEdit::Pin(row.reference())]));
         assert_ne!(next.packs, a.packs);
+        // A rollback restores the original connection table, but it must
+        // not release the intervening gem's number to the new ticket.
+        let index = |release| host.bedrock_index(&f.scope(), release).unwrap();
+        let original = index(first);
+        assert_eq!(index(restored), original);
+        let prior = index(second);
+        let current = index(next.release);
+        for (id, coin) in original.entries {
+            assert_eq!(current.entries[&id], coin);
+        }
+        let ticket = current.entries[&row.id].number;
+        assert!(prior.entries.values().all(|entry| entry.number != ticket));
     }
 
     #[test]

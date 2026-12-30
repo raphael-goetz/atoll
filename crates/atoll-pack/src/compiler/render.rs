@@ -71,6 +71,36 @@ pub(super) fn file(resource: &str, folder: &str, suffix: &str) -> String {
     format!("assets/{namespace}/{folder}/{name}{suffix}")
 }
 
+/// Apply the same collision and expansion limits to each client archive.
+pub(super) fn put(
+    files: &mut Files,
+    size: &mut u64,
+    profile: &TargetProfile,
+    name: String,
+    bytes: Vec<u8>,
+    path: &str,
+) -> Result<(), Diagnostic> {
+    if let Some(prior) = files.get(&name) {
+        if prior != &bytes {
+            return Err(Diagnostic::error(
+                DiagnosticCode::OutputConflict,
+                path,
+                format!("Multiple resources generate {name}"),
+            ));
+        }
+        return Ok(());
+    }
+    *size += bytes.len() as u64;
+    if *size > profile.max_bytes
+        || files.len() >= profile.max_files
+        || name.len() > u16::MAX as usize
+    {
+        return Err(limit(path));
+    }
+    files.insert(name, bytes);
+    Ok(())
+}
+
 impl<'a> Renderer<'a> {
     pub(super) fn new(
         content: &'a ContentSet,
@@ -146,25 +176,14 @@ impl<'a> Renderer<'a> {
         bytes: Vec<u8>,
         path: &str,
     ) -> Result<(), Diagnostic> {
-        if let Some(prior) = self.files.get(&name) {
-            if prior != &bytes {
-                return Err(Diagnostic::error(
-                    DiagnosticCode::OutputConflict,
-                    path,
-                    format!("Multiple resources generate {name}"),
-                ));
-            }
-            return Ok(());
-        }
-        self.size += bytes.len() as u64;
-        if self.size > self.profile.max_bytes
-            || self.files.len() >= self.profile.max_files
-            || name.len() > u16::MAX as usize
-        {
-            return Err(limit(path));
-        }
-        self.files.insert(name, bytes);
-        Ok(())
+        put(
+            &mut self.files,
+            &mut self.size,
+            self.profile,
+            name,
+            bytes,
+            path,
+        )
     }
 
     pub(super) fn json(
