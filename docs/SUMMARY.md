@@ -59,6 +59,17 @@
 - [Fix common problems](guide/troubleshooting.md)
 - [Check the release notes](guide/release-notes.md)
 
+# Change Atoll
+
+- [Find your way around the code](guide/code-tour.md)
+- [Make your first change](guide/first-change.md)
+- [Test a change](guide/test-a-change.md)
+- [Add a game template](guide/add-a-template.md)
+- [Give games a new ability](guide/add-a-game-ability.md)
+- [Add an operation](guide/add-an-operation.md)
+- [Add a page to Studio](guide/add-a-studio-page.md)
+- [Add a content type](guide/add-a-content-type.md)
+
 # Project
 
 - [Vision](vision.md)
