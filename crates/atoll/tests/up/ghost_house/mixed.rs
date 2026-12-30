@@ -27,6 +27,9 @@ async fn phone_at_gate(address: SocketAddr) -> Result<Phone> {
             |s| {
                 s.camera.is_none()
                     && !s.packs.archives.is_empty()
+                    && s.sounds
+                        .iter()
+                        .any(|e| e.name == "ambient.soulsand_valley.loop")
                     && s.entities
                         .values()
                         .any(|e| e.name.contains("The caretaker"))
@@ -35,7 +38,7 @@ async fn phone_at_gate(address: SocketAddr) -> Result<Phone> {
             WAIT,
         )
         .await
-        .context("Bedrock forecourt landing, companion and signs")?;
+        .context("Bedrock forecourt landing, companion, wind and signs")?;
     let caretaker = phone
         .state()
         .entities

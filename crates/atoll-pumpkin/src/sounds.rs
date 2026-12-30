@@ -157,6 +157,8 @@ fn send(player: &Player, packet: &impl ClientPacket) {
 // take precedence, and a stop must resolve exactly as the original play.
 fn bedrock_vanilla(path: &str) -> &str {
     match path {
+        "ambient.soul_sand_valley.loop" => "ambient.soulsand_valley.loop",
+        "entity.parrot.imitate.phantom" => "mob.imitate.phantom",
         "block.sculk_shrieker.shriek" => "shriek.sculk_shrieker",
         "entity.warden.heartbeat" => "mob.warden.heartbeat",
         "entity.enderman.scream" => "mob.endermen.scream",
@@ -169,6 +171,8 @@ fn bedrock_vanilla(path: &str) -> &str {
         "block.wood.step" => "step.wood",
         "block.note_block.chime" => "note.chime",
         "block.note_block.hat" => "note.hat",
+        "block.note_block.pling" => "note.pling",
+        "block.note_block.bell" => "note.bell",
         "entity.item.pickup" => "random.pop",
         "block.iron_door.open" => "open.iron_door",
         _ => path,
