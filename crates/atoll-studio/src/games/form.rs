@@ -1,8 +1,11 @@
 //! The form of a template. It edits the JSON of `game.scaffold` in place: a
 //! field holds the text a person typed until the input is built.
 
-use super::duration::{self, Unit};
-use atoll_types::ApiError;
+use super::{
+    duration::{self, Unit},
+    source::{Revision, Selection},
+};
+use atoll_types::{ApiError, game::PlaceRequirement};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -21,6 +24,8 @@ pub(super) struct Template {
     pub(super) title: String,
     pub(super) summary: String,
     pub(super) numbers: Vec<Number>,
+    #[serde(default)]
+    pub(super) places: Vec<PlaceRequirement>,
     pub(super) values: Value,
 }
 
@@ -170,6 +175,8 @@ pub(super) struct Form {
     pub(super) key: String,
     pub(super) name: String,
     pub(super) seed: String,
+    pub(super) saved_map: Option<Revision>,
+    pub(super) map: Selection,
     pub(super) values: Value,
 }
 
@@ -189,6 +196,8 @@ impl Form {
             key: String::new(),
             name: template.map(|t| t.title.clone()).unwrap_or_default(),
             seed: "1".into(),
+            saved_map: None,
+            map: Selection::Template,
             values: template.map(|t| t.values.clone()).unwrap_or_default(),
         }
     }
@@ -199,12 +208,17 @@ impl Form {
             key: key.into(),
             name: name.into(),
             seed: seed.to_string(),
+            saved_map: None,
+            map: Selection::Template,
             values,
         }
     }
 
     pub(super) fn identity_problems(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
+        if let Selection::Pick(message) = &self.map {
+            problems.push(Problem::new("/map", message));
+        }
         if self.name.trim().is_empty()
             || self.name.trim().len() > 64
             || self.name.chars().any(char::is_control)
@@ -573,13 +587,21 @@ impl Form {
         let mut problems = self.identity_problems();
         parse(&mut values, "/values", &mut problems);
         if problems.is_empty() {
-            Ok(json!({
+            let mut input = json!({
                 "template": self.template,
                 "key": self.key.trim(),
                 "name": self.name.trim(),
                 "seed": self.seed.trim().parse::<u64>().ok(),
                 "values": values,
-            }))
+            });
+            match &self.map {
+                Selection::Template if self.saved_map.is_some() => input["map"] = json!("template"),
+                Selection::Saved(pin) if Some(pin) != self.saved_map.as_ref() => {
+                    input["map"] = json!(pin);
+                }
+                _ => {}
+            }
+            Ok(input)
         } else {
             Err(problems)
         }

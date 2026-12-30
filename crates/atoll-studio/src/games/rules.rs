@@ -13,6 +13,7 @@ use super::{
     form::{self, Field, Form, Kind, Problem, Section, Template},
     model::Game,
     new::{LIGHT_HINT, light_choices},
+    source::{ChooseMap, Pick, Selection},
 };
 use crate::{maps, workspace::Session};
 
@@ -508,6 +509,22 @@ pub(super) fn Rules(
             for message in loose {
                 p { role:"alert", class:"games-error", "{message}" }
             }
+            if writable {
+                ChooseMap { template:template.clone(), selected:current.form.map.clone(), source:latest.source_map.clone(),
+                    on_change:move |(choice,_,players):Pick| {
+                        marks.edited("/map");
+                        let mut draft = edit.write();
+                        if let (Selection::Saved(_),Some(range)) = (&choice,players) {
+                            let places = form::places(&draft.form.values);
+                            if places > u64::from(range.max) {
+                                draft.form.set_places(range.max);
+                            } else if places < u64::from(range.min) {
+                                draft.form.set_places(range.min);
+                            }
+                        }
+                        draft.form.map = choice;
+                    } }
+            }
             Sections { edit, template:template.clone(), more:false, writable, marks, latest:latest.clone() }
             for show_more in [show_more] {
               Details { key:"{show_more}", label:"More rules", open:show_more,
@@ -517,7 +534,9 @@ pub(super) fn Rules(
                         Setting { field_id:"game-seed", changed:current.form.seed!=saved.seed,
                             custom:current.form.seed!="1",writable,on_reset:move |_| edit.write().form.seed="1".into(),
                             TextField { id:"game-seed", label:"Seed", value:current.form.seed.clone(), read_only:!writable,
-                                hint:if current.form.template=="ghost-house" { "Default is 1. The seed determines the house and where players start." } else { "Default is 1. Changing it can redraw the map." },error:marks.error("/seed"),
+                                hint:if matches!(&current.form.map,Selection::Saved(_)) { "Default is 1. This changes the test seed and keeps your map." }
+                                    else if current.form.template=="ghost-house" { "Default is 1. The seed determines the house and where players start." }
+                                    else { "Default is 1. Changing it can redraw the map." },error:marks.error("/seed"),
                                 on_validate:move |_| marks.left("/seed"),
                                 on_edit:move |value| { marks.edited("/seed"); edit.write().form.seed=value; } }
                         }

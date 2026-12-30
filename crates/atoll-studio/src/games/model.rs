@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use super::{
     form::{Form, Problem, Template},
+    source::{Selection, Source},
     versions::History,
 };
 
@@ -59,6 +60,7 @@ pub(super) struct Game {
     pub template: String,
     pub values: Value,
     pub seed: u64,
+    pub source_map: Option<Source>,
     pub entries: Vec<Entry>,
     pub component: String,
     pub pushed: bool,
@@ -155,13 +157,18 @@ pub(super) struct Counts {
 
 impl Game {
     pub(super) fn form(&self) -> Form {
-        Form::saved(
+        let mut form = Form::saved(
             &self.template,
             &self.key,
             &self.name,
             self.seed,
             self.values.clone(),
-        )
+        );
+        if let Some(source) = &self.source_map {
+            form.saved_map = Some(source.pin.clone());
+            form.map = Selection::Saved(source.pin.clone());
+        }
+        form
     }
 
     pub(super) fn template<'a>(&self, templates: &'a [Template]) -> Option<&'a Template> {
