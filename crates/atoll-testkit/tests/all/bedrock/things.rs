@@ -4,7 +4,7 @@ use std::{io::Write, net::SocketAddr, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use atoll_content::{
-    SoundPlacement,
+    ContentSet, ItemRegistry, SoundPlacement,
     rich_text::{Template, Value, Values},
 };
 use atoll_model::{
@@ -414,11 +414,16 @@ fn index(
     pair: &Pair,
     id: ContentId,
     definition: serde_json::Value,
+    item: Option<ContentId>,
 ) -> Result<()> {
-    let index = serde_json::to_vec(&json!({
+    let mut index = json!({
         "entries": {}, "blocks": {}, "items": {}, "entities": {(id.to_string()):definition}
-    }))?;
-    server.bedrock_test_index(PlayerId(pair.bed.uuid()), &index)?;
+    });
+    if let Some(item) = item {
+        index["entries"][item.to_string()] = json!({"name":"atoll:post_item", "number":12142});
+        index["items"][item.to_string()] = json!({"minecraft:max_stack_size":64});
+    }
+    server.bedrock_test_index(PlayerId(pair.bed.uuid()), &serde_json::to_vec(&index)?)?;
     Ok(())
 }
 
@@ -430,10 +435,18 @@ async fn furniture_keeps_its_turn_cells_audience_and_clicks() -> Result<()> {
 async fn furniture(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     let mut pair = Pair::join_with_locale(server, address, "en_US").await?;
     let id = ContentId::generate();
+    let item = ContentId::generate();
+    let content: ContentSet = serde_json::from_value(json!({"entries": [
+        {"id":item,"key":"test:post","schema_version":1,"definition":{"kind":"item",
+            "data":{"material":"minecraft:paper","display_name":[{"text":"Post"}]}}}
+    ]}))?;
+    let registry = ItemRegistry::compile(&content, &Default::default())
+        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+    server.install_items(Arc::new(registry), "en").await?;
     let piece = Uuid::new_v4();
     let at = [0.5, 70., 2.5];
     let kind = FurnitureDefinition {
-        item: ContentId::generate(),
+        item,
         revision: 1,
         permission: None,
         shape: serde_json::from_value(json!({
@@ -488,6 +501,7 @@ async fn furniture(server: &RunningEngine, address: SocketAddr) -> Result<()> {
         &pair,
         id,
         json!({"identifier":"atoll:post","runtime_id":10301}),
+        Some(item),
     )?;
     pair.bed
         .wait_until(
@@ -553,5 +567,49 @@ async fn furniture(server: &RunningEngine, address: SocketAddr) -> Result<()> {
         .await?;
     ensure!(!leaked && !pair.bed.state().entities.contains_key(&west_id));
     ensure!(actors.remove(east) && actors.remove(west));
+    // Place a fresh piece with the Bedrock player's release item. The test
+    // platform is in spawn protection, so grant build rights for placement.
+    server.run_console_command("op East").await?;
+    server.run_console_command("gamemode survival East").await?;
+    server.give_item(pair.bed.uuid(), item, 1).await?;
+    pair.bed
+        .wait_until(
+            |s| {
+                s.gamemode == 0
+                    && s.inventory()
+                        .get(usize::from(s.selected))
+                        .is_some_and(|stack| stack.id == 12142 && stack.count == 1)
+            },
+            WAIT,
+        )
+        .await
+        .context("held furniture")?;
+    pair.bed.look(0., 39.).await?;
+    pair.bed
+        .click_block([1, 69, 2], 1, [0.5, 1., 0.5], false)
+        .await?;
+    pair.block([1, 70, 2], "barrier").await?;
+    pair.bed
+        .wait_until(
+            |s| {
+                s.inventory()
+                    .get(usize::from(s.selected))
+                    .is_some_and(|stack| stack.count == 0)
+                    && s.entities
+                        .values()
+                        .any(|e| e.kind == "atoll:post" && near(e.position, [1.5, 70., 2.5]))
+            },
+            WAIT,
+        )
+        .await
+        .context("placed post and consumed the item")?;
+    let placed = server.placed_furniture();
+    ensure!(placed.len() == 1 && placed[0].owner == pair.bed.uuid() && placed[0].definition == id);
+    let actor = *actors.list().first().context("placed actor")?;
+    pair.java.look(-45., 0.).await?;
+    pair.java
+        .interact(actors.hitbox_entities(actor)?[0])
+        .await?;
+    ensure!(timeout(WAIT, uses.recv()).await? == Some((placed[0].id, PlayerId(pair.java.uuid()))));
     pair.leave().await
 }
