@@ -184,6 +184,11 @@ impl Proxy {
         let mut admitted = Vec::with_capacity(view.backends().len());
         let mut denial = None;
         for b in view.backends() {
+            // Only a managed listener accepts the signed Bedrock stream.
+            // Do not spend a seat or a fallback attempt on a Java-only entry.
+            if registration.bedrock.is_some() && !b.includes_local {
+                continue;
+            }
             // Another process may host it. A shared authority knows no seats.
             if b.hosted && self.seats.network.is_some() {
                 continue;

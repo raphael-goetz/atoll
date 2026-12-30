@@ -304,6 +304,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bedrock_waits_without_dialing_a_java_only_lobby() -> anyhow::Result<()> {
+        let java = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let backend = crate::Backend::ready("java", 1, java.local_addr()?, 5);
+        let mut edge = proxy(false).await?;
+        edge.directory = Arc::new(StaticDirectory::new(vec![backend])?);
+        let profile = Profile {
+            id: uuid::Uuid::new_v4(),
+            name: ".Visitor".into(),
+            properties: Vec::new(),
+        };
+        let passport = Arc::new(Passport {
+            identity: login::Identity {
+                player: atoll_types::PlayerId(profile.id),
+                name: profile.name.clone(),
+                xuid: 0,
+                verified: false,
+                language: "en_US".into(),
+                device: 1,
+                client_data: "{}".into(),
+                server_address: "lobby.example".into(),
+            },
+            address: java.local_addr()?,
+            entity: 1 << 30,
+            dimension: AtomicI32::new(-1),
+        });
+        let deadline = watch::Sender::new(Instant::now() + edge.deadline());
+        let mut host = String::new();
+        let login = edge.admit_player(
+            &profile,
+            Ipv4Addr::LOCALHOST.into(),
+            &mut host,
+            &deadline,
+            Entry::Bedrock(passport),
+        );
+        tokio::select! {
+            biased;
+            _ = java.accept() => anyhow::bail!("reserved a Java-only backend"),
+            result = login => {
+                let (_registration, (target, success)) = result?;
+                assert!(target.server.is_none());
+                assert!(success.is_empty());
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn listener_keeps_the_authentication_policy_of_its_owner() -> anyhow::Result<()> {
         let home = tempfile::tempdir()?;
         let offline = proxy(false).await?;
