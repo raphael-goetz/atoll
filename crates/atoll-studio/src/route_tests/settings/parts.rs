@@ -59,9 +59,8 @@ async fn beacon_quests_folder_needs_review_for_install_update_switch_and_removal
     let network = sample_network(&owner, &store).await;
     let client = owner.clone().with_scope(Scope::Network(network));
     let list = format!("/settings/parts?network={network}");
-    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&format!(
-        "{list}&part=add"
-    )));
+    let history: Rc<dyn History> =
+        Rc::new(MemoryHistory::with_initial_path(format!("{list}&part=add")));
     let mut dom = VirtualDom::new(App)
         .with_root_context(history.clone())
         .with_root_context(owner.clone());
