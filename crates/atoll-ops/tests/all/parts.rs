@@ -692,78 +692,191 @@ async fn removal_checks_authored_heads_and_published_pins_after_retirement() {
     assert_eq!(n.generation(), 3);
 }
 
-/// Bypass Drop at a known point in the real switch, then reopen the same
-/// store. The old release must be usable without any source or upload.
+fn book() -> Files {
+    BTreeMap::from([
+        (
+            "part.toml".into(),
+            br#"
+format = 1
+id = "test.book"
+version = "1.0.0"
+host = "^1"
+provide = [
+  {kind="type", id="test.chapter", file="chapter.json"},
+  {kind="texts", id="test.pages", file="en.json"},
+  {kind="pack", id="test.caption", file="label.json", target="test/lang/en_us.json"}
+]
+"#
+            .to_vec(),
+        ),
+        (
+            "chapter.json".into(),
+            br#"{"version":1,"json_schema":{"type":"object"}}"#.to_vec(),
+        ),
+        (
+            "en.json".into(),
+            br#"{"hello":"Hello","bye":"Bye"}"#.to_vec(),
+        ),
+        ("label.json".into(), br#"{"test.caption":"Book"}"#.to_vec()),
+    ])
+}
+
+/// Bypass Drop after all writes in the real switch, or just after commit.
+/// The recovered generation must agree with the files, draft and active type.
 #[tokio::test]
 async fn abrupt_exit_during_an_update_recovers_the_last_committed_files() {
+    use atoll_pack::parts::PartAssets;
     use std::process::{self, Command};
     const CHILD: &str = "ATOLL_TEST_PART_SWITCH";
     const INTERRUPTED: i32 = 62;
 
-    struct StopAtAudit;
+    struct StopAtAudit(String);
     impl AuditSink for StopAtAudit {
         fn record(&self, tx: &mut WriteTx, event: &AuditEvent<'_>) -> Result<(), ApiError> {
-            assert_eq!(event.operation, "part.update");
-            assert_eq!(tx.scan(parts::SETS)?[0].1.value.generation, 2);
-            assert_eq!(tx.scan(parts::FILES)?.len(), 2);
+            assert_eq!(event.operation, self.0);
+            let rows = tx.scan(parts::SETS)?;
+            let set = &rows[0].1.value;
+            assert_eq!(
+                set.generation,
+                if event.operation == "part.enable" {
+                    3
+                } else {
+                    2
+                }
+            );
+            let enabled = matches!(event.operation, "part.enable" | "part.update");
+            assert_eq!(
+                set.parts.contains_key("test.book"),
+                event.operation != "part.remove"
+            );
+            assert_eq!(
+                set.parts.get("test.book").is_some_and(|p| p.enabled),
+                enabled
+            );
+            assert_eq!(
+                PartAssets::active(tx, rows[0].0)?.len(),
+                usize::from(enabled)
+            );
+            assert_eq!(
+                tx.scan(parts::FILES)?.len(),
+                if event.operation == "part.update" {
+                    2
+                } else {
+                    1
+                }
+            );
             process::exit(INTERRUPTED)
         }
     }
 
-    if let Some(phase) = std::env::var_os(CHILD) {
+    if let Ok(case) = std::env::var(CHILD) {
+        let (op, phase) = case.split_once('/').unwrap();
         let n = Network::open(tempfile::tempdir_in(".").unwrap());
-        let mut files = words("book", "");
+        let mut files = book();
         n.change("part.install", n.upload(&files)).await.unwrap();
-        version(&mut files, "1.1.0");
-        files.insert("en.json".into(), br#"{"hello":"Welcome"}"#.to_vec());
-        let input = json!({"id":"test.book","upload":n.upload(&files)["upload"]});
-        let plan = n.plan("part.update", &input).await;
+        let mut input = json!({"id":"test.book"});
+        match op {
+            "part.enable" => {
+                n.change("part.disable", input.clone()).await.unwrap();
+            }
+            "part.remove" => input["data"] = "keep".into(),
+            "part.update" => {
+                version(&mut files, "1.1.0");
+                files.insert("en.json".into(), br#"{"hello":"Welcome"}"#.to_vec());
+                files.insert(
+                    "label.json".into(),
+                    br#"{"test.caption":"New book"}"#.to_vec(),
+                );
+                input["upload"] = n.upload(&files)["upload"].clone();
+            }
+            "part.disable" => {}
+            _ => panic!("unknown switch"),
+        }
+        let plan = n.plan(op, &input).await;
         let (mut ctx, call) = n.approve(&plan, input);
         if phase == "switch" {
-            ctx = ctx.with_service(WriteServices::new(n.store.clone(), StopAtAudit));
+            ctx = ctx.with_service(WriteServices::new(
+                n.store.clone(),
+                StopAtAudit(op.to_owned()),
+            ));
         }
-        n.registry
-            .dispatch(&ctx, "part.update", call)
-            .await
-            .unwrap();
+        n.registry.dispatch(&ctx, op, call).await.unwrap();
         assert_eq!(phase, "committed");
         process::exit(INTERRUPTED)
     }
 
-    for (phase, generation, version, greeting) in [
-        ("switch", 1, "1.0.0", "Hello"),
-        ("committed", 2, "1.1.0", "Welcome"),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let process = Command::new(std::env::current_exe().unwrap())
-            .current_dir(dir.path())
-            .args([
-                "--exact",
-                "parts::abrupt_exit_during_an_update_recovers_the_last_committed_files",
-            ])
-            .env(CHILD, phase)
-            .output()
-            .unwrap();
-        assert_eq!(process.status.code(), Some(INTERRUPTED), "{process:?}");
-        let data = std::fs::read_dir(dir.path())
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        let store = Store::open(data).unwrap();
-        let rows = store.read(|tx| tx.scan(parts::SETS)).unwrap();
-        assert_eq!(rows.len(), 1);
-        let set = active(&store, rows[0].0).unwrap();
-        assert_eq!(set.generation(), generation);
-        let part = set.part("test.book").unwrap();
-        assert_eq!(part.lock.version.to_string(), version);
-        let text: Value = serde_json::from_slice(&part.file("en.json").unwrap()).unwrap();
-        assert_eq!(text["hello"], greeting);
-        assert_eq!(
-            store.read(|tx| tx.scan(parts::FILES)).unwrap().len() as u64,
-            generation
-        );
+    for op in ["part.update", "part.disable", "part.enable", "part.remove"] {
+        for phase in ["switch", "committed"] {
+            let dir = tempfile::tempdir().unwrap();
+            let process = Command::new(std::env::current_exe().unwrap())
+                .current_dir(dir.path())
+                .args([
+                    "--exact",
+                    "parts::abrupt_exit_during_an_update_recovers_the_last_committed_files",
+                ])
+                .env(CHILD, format!("{op}/{phase}"))
+                .output()
+                .unwrap();
+            assert_eq!(
+                process.status.code(),
+                Some(INTERRUPTED),
+                "{op}/{phase}: {process:?}"
+            );
+            let data = std::fs::read_dir(dir.path())
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            let store = Store::open(data).unwrap();
+            let rows = store.read(|tx| tx.scan(parts::SETS)).unwrap();
+            assert_eq!(rows.len(), 1);
+            let network = rows[0].0;
+            let set = active(&store, network).unwrap();
+            let committed = phase == "committed";
+            let updated = committed && op == "part.update";
+            let enabled = if committed {
+                matches!(op, "part.enable" | "part.update")
+            } else {
+                op != "part.enable"
+            };
+            assert_eq!(
+                set.generation(),
+                1 + u64::from(op == "part.enable") + u64::from(committed)
+            );
+            assert_eq!(
+                rows[0].1.value.parts.contains_key("test.book"),
+                !(committed && op == "part.remove")
+            );
+            assert_eq!(set.part("test.book").is_some(), enabled);
+            let assets = store.read(|tx| PartAssets::active(tx, network)).unwrap();
+            assert_eq!(assets.len(), usize::from(enabled));
+            assert_eq!(
+                store.read(|tx| tx.scan(parts::FILES)).unwrap().len(),
+                1 + usize::from(updated)
+            );
+            let cms = atoll_kraken::Kraken::new(store.clone(), network);
+            let drafts = open_imports(&store, network).unwrap();
+            assert_eq!(drafts.len(), usize::from(enabled));
+            if let Some(part) = set.part("test.book") {
+                assert_eq!(
+                    part.lock.version.to_string(),
+                    if updated { "1.1.0" } else { "1.0.0" }
+                );
+                let text: Value = serde_json::from_slice(&part.file("en.json").unwrap()).unwrap();
+                assert_eq!(text["hello"], if updated { "Welcome" } else { "Hello" });
+                assert_eq!(
+                    assets["part/test.book/test/lang/en_us.json"],
+                    BlobId::digest(&part.file("label.json").unwrap())
+                );
+                assert_eq!(drafts[0].changes.len(), if updated { 1 } else { 2 });
+            }
+            assert_eq!(
+                cms.create("hub:chapter".parse().unwrap(), "test.chapter", 1, json!({}))
+                    .is_ok(),
+                enabled
+            );
+        }
     }
 }
 
@@ -1041,6 +1154,15 @@ fn editing_import(
     store: &Store,
     network: NetworkId,
 ) -> Result<atoll_kraken::Draft, Box<dyn std::error::Error>> {
+    let mut imports = open_imports(store, network)?;
+    assert_eq!(imports.len(), 1);
+    Ok(imports.remove(0))
+}
+
+fn open_imports(
+    store: &Store,
+    network: NetworkId,
+) -> Result<Vec<atoll_kraken::Draft>, Box<dyn std::error::Error>> {
     use atoll_kraken::{
         Kraken,
         operations::{ListDrafts, Query},
@@ -1049,14 +1171,14 @@ fn editing_import(
     let list: ListDrafts = serde_json::from_value(json!({"environment":"dev"}))?;
     let drafts = store.read(|tx| Ok(list.query(tx, &cms, None)?.items))?;
     let drafts = serde_json::to_value(drafts)?;
-    let mut editing = drafts
+    let editing = drafts
         .as_array()
         .unwrap()
         .iter()
         .filter(|row| row["name"] == "Content import" && row["status"] == "editing");
-    let row = editing.next().unwrap();
-    assert!(editing.next().is_none());
-    Ok(cms.draft(serde_json::from_value(row["draft_id"].clone())?)?)
+    editing
+        .map(|row| Ok(cms.draft(serde_json::from_value(row["draft_id"].clone())?)?))
+        .collect()
 }
 
 #[tokio::test]
