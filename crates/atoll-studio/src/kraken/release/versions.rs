@@ -189,7 +189,7 @@ fn Version(
                 .await?;
             let key = evidence_key(&mut raw);
             let manifest: Manifest = decode(raw)?;
-            if manifest.deployment() != release || manifest.environment != cms.env {
+            if manifest.deployment() != release || manifest.environment != cms.environment() {
                 return Err(ApiError::new(
                     ErrorCode::Conflict,
                     "This version changed. Refresh before continuing.",

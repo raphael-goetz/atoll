@@ -71,7 +71,7 @@ pub(in crate::kraken) async fn load(cms: Cms) -> Result<Vec<Game>, ApiError> {
         .buffer_unordered(2);
     let mut games = Vec::new();
     while let Some(details) = reads.next().await {
-        if let Some(game) = details?.open(cms.env) {
+        if let Some(game) = details?.open(&cms.env.read()) {
             games.push(game);
         }
     }

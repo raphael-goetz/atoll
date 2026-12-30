@@ -159,7 +159,7 @@ pub(super) fn Review(draft: String) -> Element {
         round += 1;
         listing.restart();
     };
-    let env = environment_label(cms.env);
+    let env = environment_label(&cms.env.read());
     let result = board.read();
     let refreshing = listing.state().cloned() != UseResourceState::Ready || result.error.is_some();
     let (rows, review, checked) = match (&result.value, &result.error) {
@@ -190,7 +190,7 @@ pub(super) fn Review(draft: String) -> Element {
         .map(|row| text(row, "name"))
         .unwrap_or_default();
     let published = chosen.is_some_and(|r| r["status"]["published"].is_string());
-    let summary = if cms.envs.len() == 1 || draft.is_empty() {
+    let summary = if cms.envs.read().len() == 1 || draft.is_empty() {
         subject.to_owned()
     } else if subject.is_empty() {
         env

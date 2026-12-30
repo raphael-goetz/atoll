@@ -486,11 +486,22 @@ async fn switching_networks_and_signing_out_drop_the_entire_workspace_memory() {
     let other = serde_json::from_value(other["id"].clone()).unwrap();
     let mut dom = mount(client, Route::groups(Some(id)));
     loaded(&mut dom, "harbor").await;
+    visit(&mut dom, &Route::kraken(Some(id)));
+    loaded(&mut dom, "k-shelf").await;
     let (scope, first) = workspace(&dom);
+    let places = first
+        .query("kraken.environment.list", json!({}))
+        .last::<Rc<[String]>>()
+        .value
+        .unwrap();
+    assert!(places.iter().any(|name| name == "dev"));
+    let names = Rc::downgrade(&places);
+    drop(places);
     assert!(!first.memory.empty_or_dropped());
     dom.in_scope(scope, || router().push(Route::maps(Some(other))));
     loaded(&mut dom, "map-library-menu").await;
     assert!(first.memory.empty_or_dropped());
+    assert!(names.upgrade().is_none());
     let second = workspace(&dom).1;
     assert_eq!(second.network, Some(other));
     assert!(!second.memory.empty_or_dropped());

@@ -171,9 +171,9 @@ pub(super) fn Preferences(
     ];
     rsx! {
         div {class:"k-grid",
-            if cms.envs.len() > 1 {
+            if cms.envs.read().len() > 1 {
                 Select { id:"kraken-environment",label:"View content in", value:cms.environment(),
-                    options:cms.envs.iter().map(|e|Choice::new(*e,environment_label(e))).collect(),
+                    options:cms.places(),
                     on_select:move |name| cms.go_in(name,View::Explorer) }
             }
             if !data.entries.is_empty() {

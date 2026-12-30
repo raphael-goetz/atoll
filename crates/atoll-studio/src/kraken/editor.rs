@@ -1523,7 +1523,7 @@ fn Editor(doc: Document, history: bool) -> Element {
                     if !show_key { CopyField { label:"Key", value:saved.key.clone(), compact:true } }
                     if !new { CopyField { label:"Content ID", value:id.clone(), compact:true } }
                     p { "{family} · Type version {version}" }
-                    p { {super::environment_label(cms.env)} }
+                    p { {super::environment_label(&cms.env.read())} }
                     if let Some(head) = saved.head { p { "Version {head}" } }
                     if !draft.is_empty() {
                         CopyField { label:"Draft ID", value:draft.clone(), compact:true }

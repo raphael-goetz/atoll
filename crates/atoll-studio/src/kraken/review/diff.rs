@@ -166,9 +166,12 @@ fn Initial(changes: Vec<Value>, #[props(default)] check_only: bool) -> Element {
 async fn histories(cms: Cms) -> Result<Vec<Choice>, atoll_types::ApiError> {
     let current = cms.environment();
     let mut choices = Vec::new();
-    for environment in std::iter::once(current.as_str())
-        .chain(cms.envs.iter().copied().filter(|name| *name != current))
-    {
+    for environment in std::iter::once(current.as_str()).chain(
+        (cms.envs)()
+            .iter()
+            .map(String::as_str)
+            .filter(|name| *name != current),
+    ) {
         let rows = cms
             .pages("release.history", json!({"environment":environment}))
             .await?;

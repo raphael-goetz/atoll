@@ -109,7 +109,7 @@ fn library_read(cms: Cms, game_names: bool) -> Query {
     cms.session.query(
         "kraken.environment.get",
         json!({
-            "environment":cms.env, "places":cms.envs, "games":game_names
+            "environment":cms.environment(), "places":&*(cms.envs)(), "games":game_names
         }),
     )
 }
@@ -122,7 +122,7 @@ fn portrait_read(cms: Cms, row: &Entry) -> Query {
     };
     cms.session.query(
         operation,
-        json!({"environment":cms.env,"portrait":row.portrait()}),
+        json!({"environment":cms.environment(),"portrait":row.portrait()}),
     )
 }
 
@@ -475,7 +475,8 @@ fn Library(
             }
         })
     };
-    let status = (cms.env != "dev").then(|| rsx! { {environment_label(cms.env)} });
+    let status =
+        (cms.environment() != "dev").then(|| rsx! { {environment_label(&cms.env.read())} });
     let publish = View::Review {
         draft: String::new(),
     }
