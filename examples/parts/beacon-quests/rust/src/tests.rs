@@ -1,6 +1,8 @@
 use super::*;
 use atoll_game_sdk::service::{Caller, Definition, Evidence};
 
+mod host;
+
 fn fixture() -> Value {
     read(include_str!("../../tests/lighthouse.json")).unwrap()
 }
