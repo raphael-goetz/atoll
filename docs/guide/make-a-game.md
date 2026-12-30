@@ -24,7 +24,7 @@ These three cards show how many people can play. Parkour starts with one, Captur
 | **Parkour** | Run through the checkpoints in the shortest time. |
 | **Capture** | Hold the hill until your team reaches the points target. |
 | **Ring** | Push the other team out of the ring and win the most rounds. |
-| **Ghost House** | Escape a haunted manor alone or with friends, or play the ghost. See the [example in development](ghost-house.md). |
+| **Ghost House** | Turn keys to light the manor and fight the ghosts, or hunt the haunted. See the [example in development](ghost-house.md). |
 
 ## Name it and test it
 

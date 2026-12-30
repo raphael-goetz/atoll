@@ -359,6 +359,9 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
     let (main_rules, _) = html.split_once("More rules").unwrap();
     assert!(main_rules.contains("How long") && !html.contains("id=\"game-name\""));
     assert!(html.contains("Atoll decides") && !html.contains("Ghosts (0 picks"));
+    assert!(html.contains("Keys per haunted player") && html.contains("Darkness"));
+    assert!(html.contains("game-values-numbers-night_minutes"));
+    assert!(!html.contains("Where keys start"));
     interact(
         &mut editor,
         "game-values-numbers-hide_seconds",
@@ -366,7 +369,7 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
     );
     let changed = dioxus::ssr::render(&editor);
     assert_control_references(&changed);
-    assert!(changed.contains("Unsaved changes") && changed.contains("Default is 45 s"));
+    assert!(changed.contains("Unsaved changes") && changed.contains("Default is 20 s"));
     assert!(!changed.contains("id=\"game-test\""));
     interact(
         &mut editor,

@@ -63,16 +63,17 @@ fn rare(field: &Field) -> bool {
             | "rounds"
             | "runs"
             | "hide_seconds"
-            | "hunt_minutes"
-            | "escape_seconds"
+            | "night_minutes"
+            | "lights_seconds"
+            | "turn_seconds"
             | "ghosts"
             | "house"
             | "keys"
-            | "turns"
-            | "colours"
             | "quota"
-            | "weapon"
-            | "base_health"
+            | "darkness"
+            | "ghost_damage"
+            | "ghost_health"
+            | "rest_percent"
     )
 }
 
@@ -93,17 +94,15 @@ fn parts(form: &Form, template: &Template, more: bool) -> Vec<Section> {
 fn options(path: &str) -> Option<(&'static str, &'static [&'static str])> {
     match path.strip_prefix("/values/numbers/")? {
         "ghosts" => Some(("Ghosts", &["Atoll decides", "1", "2", "3"])),
-        "turns" => Some((
-            "Turns per haunted player",
+        "keys" => Some((
+            "Keys per haunted player",
             &["Atoll decides", "1", "2", "3", "4"],
         )),
         "house" => Some((
             "When the house hunts",
             &["Never", "Only when playing alone", "Always"],
         )),
-        "keys" => Some(("Where keys start", &["Hidden", "Carried"])),
-        "weapon" => Some(("Ghost weapon", &["Sword", "Axe", "Scythe"])),
-        "face" => Some(("Show a face when caught", &["No", "Yes"])),
+        "darkness" => Some(("Darkness", &["Off", "On"])),
         _ => None,
     }
 }
@@ -147,7 +146,7 @@ fn choice_hint(field: &Field, default: &str, choices: &[&str]) -> String {
         ("/values/numbers/ghosts", "0") => {
             "By default, Atoll picks one ghost per eight players.".into()
         }
-        ("/values/numbers/turns", "0") => {
+        ("/values/numbers/keys", "0") => {
             "By default, Atoll chooses based on the group size.".into()
         }
         _ => default

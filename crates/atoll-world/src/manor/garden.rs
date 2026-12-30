@@ -55,8 +55,7 @@ fn perimeter(b: &mut Build) {
         }
     }
 
-    // The escape zone ends against the iron portcullis. Keep the last
-    // row closed so a runner cannot continue straight into the void.
+    // The iron portcullis closes the road at the edge of the world.
     b.fill([-1, 64, 39], [1, 66, 39], EW);
     b.fill([-2, 67, 39], [2, 67, 39], STONE);
     b.fill([-1, 68, 39], [1, 68, 39], COPPER);

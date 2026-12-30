@@ -128,9 +128,8 @@ Use `/pictures off` to skip [automatic scenes](publish-scene.md)
 on this server.
 
 Right-click the caretaker. Choose **Open the gate** to join the waiting
-room. With two or more players, you have eight seconds to
-[choose a side](ghost-house.md#haunt-or-be-haunted) or leave it to the draw.
-Solo players and groups facing only the house skip this choice. The sign
+room. After the draw, right-click one of four [kits](ghost-house.md#kits).
+If you play alone, the house hunts you. The sign
 counts players in the game group. A dash means the count is unavailable.
 After the round, you return to the road.
 

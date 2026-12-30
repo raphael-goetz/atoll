@@ -45,7 +45,7 @@ pub enum Template {
     Ring,
     /// Players run a course with checkpoints against the clock.
     Parkour,
-    /// Escape a haunted manor before the ghosts catch everyone.
+    /// Turn keys to light the manor and fight the ghosts.
     #[serde(rename = "ghost-house")]
     GhostHouse,
 }
@@ -308,7 +308,7 @@ impl Template {
         let (title, summary) = match self {
             Self::GhostHouse => (
                 "Ghost House",
-                "Turn the coloured keys and escape. Alone, the house hunts you. With friends, one of you can be the ghost.",
+                "Turn keys to light the manor and fight the ghosts. Play alone against the house or let friends hunt you.",
             ),
             Self::Capture => (
                 "Capture",
@@ -457,6 +457,14 @@ impl Template {
 
     /// Fill in the template's own values and check every field.
     pub fn resolve(self, input: &Values) -> Result<Values, Vec<Issue>> {
+        // The first edition used the same field `keys` for a different rule.
+        // Never reinterpret a saved form as a new game.
+        if self == Self::GhostHouse && input.numbers.contains_key("hunt_minutes") {
+            return Err(vec![Issue::new(
+                "/values/numbers/hunt_minutes",
+                ghost::EARLIER,
+            )]);
+        }
         let info = self.info();
         let mut values = info.values;
         values.dynamic_light = input.dynamic_light.or(values.dynamic_light);
@@ -556,9 +564,9 @@ impl Template {
         let graph: &[(&str, &[&str])] = match self {
             Self::GhostHouse => &[
                 ("waiting", &["hiding"]),
-                ("hiding", &["hunt", "end"]),
-                ("hunt", &["escape", "end"]),
-                ("escape", &["end"]),
+                ("hiding", &["night", "end"]),
+                ("night", &["lights", "end"]),
+                ("lights", &["end"]),
                 ("end", &[]),
             ],
             Self::Capture => &[
@@ -1324,4 +1332,22 @@ pub(super) fn kit_spec(
         ));
     }
     Ok(spec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn earlier_ghost_house_numbers_load_but_cannot_replace_the_rules() {
+        let saved: Values = serde_json::from_value(serde_json::json!({
+            "players": 16,
+            "numbers": {"hunt_minutes": 6, "arrows": 2, "keys": 1, "quota": 80}
+        }))
+        .unwrap();
+        let issues = Template::GhostHouse.resolve(&saved).unwrap_err();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].message, ghost::EARLIER);
+        assert_eq!(saved.numbers["keys"], 1);
+    }
 }

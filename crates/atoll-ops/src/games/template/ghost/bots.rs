@@ -148,182 +148,145 @@ fn path(terrain: &Terrain, start: Tile, end: Tile) -> Option<Vec<Tile>> {
     None
 }
 
+fn wait(ticks: u32) -> Step {
+    Step {
+        told: None,
+        act: Act::Wait { ticks },
+    }
+}
+
+// Either bot can be drawn. An attack on oneself always skips the step.
+fn fight(steps: &mut Vec<Step>, who: &str, hits: usize) {
+    for _ in 0..hits {
+        steps.push(wait(14));
+        for target in [1, 2] {
+            steps.push(Step {
+                told: Some(who.into()),
+                act: Act::Hit { target },
+            });
+        }
+    }
+}
+
 fn script(
     seed: u64,
-    carried: bool,
-    turns: usize,
-    colours: usize,
     solo: bool,
-    open_ticks: u32,
+    dealt: usize,
+    required: usize,
+    turn_ticks: u32,
+    health: usize,
+    damage: usize,
 ) -> Option<(Vec<Step>, Vec<Step>)> {
     let platform = manor::generate(seed);
     let map = &platform.metadata;
     let terrain = terrain(&platform);
-    let stand = |name: &str| map.markers.get(name).map(|p| tile(p.position.xyz));
-    let haunted = stand("haunted_1")?;
-    let ghost = stand("ghost_1")?;
-    let exit = stand("exit_gate")?;
-    // Round one uses the SDK's seed for Ctx::rng(). The game draws one key
-    // and lock before assigning roles, regardless of who receives the key.
+    let haunted = tile(map.spawns.get("haunted_1")?.position.xyz);
+    let ghost = tile(map.spawns.get("ghost_1")?.position.xyz);
+    let locks = sites(map, "lock");
+    // Match Ctx::rng() in round one, then plan the walk from the cellar
+    // upwards. The haunted can reach the first vault while the doors close.
     let mut rng = rng::Rng::new(seed.wrapping_mul(0x0100_0000_01B3).wrapping_add(1));
-    let mut keys = sites(map, "key");
-    let mut locks = sites(map, "lock");
-    let first = rng.below(keys.len() as u64) as usize;
-    keys.swap(0, first);
-    let first = rng.below(locks.len() as u64) as usize;
-    locks.swap(0, first);
-    rng.shuffle(&mut keys[1..]);
-    rng.shuffle(&mut locks[1..]);
-    let plates = locks
-        .iter()
-        .map(|id| map.objectives.get(*id).map(|p| tile(p.position.xyz)))
-        .collect::<Option<Vec<_>>>()?;
-    // A lone player can choose Locksmith and get into position while
-    // hiding. A group must wait for the public cue before using selectors.
-    let mut steps = if solo {
-        vec![hear(None, HAUNTED), use_item(3)]
+    let block = |i: usize| tile(map.objectives[locks[i]].position.xyz);
+    let mut order = route::draw((0..locks.len()).map(|i| block(i)[1]), |v| rng.shuffle(v));
+    order.truncate(dealt);
+    order.sort_by_key(|&i| block(i)[1]);
+    let night = hear(None, "The night begins");
+    let mut steps = vec![if solo {
+        hear(None, HAUNTED)
     } else {
-        vec![hear(None, "The hunt begins")]
-    };
+        night.clone()
+    }];
     let mut from = haunted;
-    let mut colour = 0;
-    let mut visited = 0;
-    for (turn, key) in keys.iter().take(turns).enumerate() {
-        let approach = stand(locks[colour])?;
-        let target = plates[colour];
-        if !carried {
-            let at = stand(key)?;
-            steps.extend(
-                path(&terrain, from, at)?
-                    .into_iter()
-                    .map(|p| walk(HAUNTED, centre(p))),
-            );
-            if solo && turn == 0 {
-                steps.push(hear(None, "The hunt begins"));
-            }
-            steps.push(hear(Some(HAUNTED), "Key nearby"));
-            let [x, y, z] = at;
-            steps.push(Step {
-                told: Some(HAUNTED.into()),
-                act: Act::UseBlock {
-                    at: Place {
-                        setting: "origin".into(),
-                        offset: centre([x, y - 1, z]),
-                    },
-                },
-            });
-            steps.push(hear(Some(HAUNTED), "Key found"));
-            from = at;
-        }
+    for (turn, &i) in order.get(..required)?.iter().enumerate() {
+        let approach = tile(map.markers.get(locks[i])?.position.xyz);
+        let target = block(i);
         steps.extend(
             path(&terrain, from, approach)?
                 .into_iter()
                 .map(|p| walk(HAUNTED, centre(p))),
         );
-        // Face the plate even when the last corridor ran alongside the wall.
-        let mut back = centre(approach);
-        for axis in [0, 2] {
-            back[axis] -= 0.125 * f64::from(target[axis] - approach[axis]);
+        if solo && turn == 0 {
+            steps.push(night.clone());
         }
-        steps.push(walk(HAUNTED, back));
-        steps.push(walk(HAUNTED, centre(approach)));
-        if solo && carried && turn == 0 {
-            steps.push(hear(None, "The hunt begins"));
-        }
-        // In solo play a push between the final step and the next
-        // once-a-second hint can leave the plate outside the bot's aim.
-        // Try the key on arrival and wait for the actual opening below.
-        if !solo {
-            steps.push(hear(Some(HAUNTED), "Lock in reach"));
-        }
+        // Select the key, then walk a short straight line facing the keyhole.
         steps.push(use_item(8));
-        if solo {
-            // A touch breaks the turn. Step back to the same plate and
-            // retry once while the house is away. An already-spent key
-            // cannot turn the next plate from here.
-            steps.push(Step {
-                told: None,
-                act: Act::Wait {
-                    ticks: open_ticks + 4,
+        let face = |distance: f64| {
+            let mut at = centre(approach);
+            for axis in [0, 2] {
+                at[axis] += distance * f64::from(target[axis] - approach[axis]);
+            }
+            walk(HAUNTED, at)
+        };
+        let click = Step {
+            told: Some(HAUNTED.into()),
+            act: Act::UseBlock {
+                at: Place {
+                    setting: "origin".into(),
+                    offset: centre(target),
                 },
-            });
-            steps.push(walk(HAUNTED, back));
-            steps.push(walk(HAUNTED, centre(approach)));
-            steps.push(use_item(8));
+            },
+        };
+        steps.extend([face(-0.125), face(0.), click.clone()]);
+        if solo && turn > 0 {
+            // Recover from a push during the turn. Walking towards the
+            // keyhole preserves aim if the first turn is still in progress.
+            // An open vault cannot take a second key.
+            steps.extend([wait(turn_ticks + 2), face(0.), face(0.125), click]);
         }
-        if turn + 1 < turns {
-            steps.push(hear(Some(HAUNTED), "Lock open. Find"));
-            colour = route::next_colour(colour, &mut visited, colours, |i| {
-                (0..3)
-                    .map(|a| f64::from(plates[i][a] - target[a]).powi(2))
-                    .sum()
-            });
-        }
+        steps.push(hear(Some(HAUNTED), "Key turned"));
         from = approach;
     }
-    steps.push(hear(None, "Lights on"));
-    steps.extend(
-        path(&terrain, from, exit)?
-            .into_iter()
-            .map(|p| walk(HAUNTED, centre(p))),
-    );
-    // The roll must name an escapee. A ghost leaving also gives
-    // the haunted a win, but would only report "Escaped · none".
-    steps.push(hear(None, "Escaped · Bot"));
-
-    let mut failure = vec![hear(None, "The hunt begins")];
+    steps.push(hear(None, "The lights are on"));
+    let mut failure = vec![night];
     if solo {
-        // Stay in the open hall. Being caught and running out of time
-        // are both legitimate losses, but neither counts as an escape.
-        failure.push(hear(None, "The house wins"));
-        return Some((steps, failure));
-    }
-    failure.extend(
-        path(&terrain, ghost, haunted)?
-            .into_iter()
-            .map(|p| walk(GHOST, centre(p))),
-    );
-    // Virtual blows cost one health point. A swing at the attacker's own
-    // number is ignored, so either bot can win the role draw.
-    for _ in 0..20 {
-        for target in [1, 2] {
-            failure.push(Step {
-                told: Some(GHOST.into()),
-                act: Act::Hit { target },
-            });
+        // Wait for contact on each new approach. A swing into empty space
+        // does not count towards bringing down the house.
+        for hit in 1..=3 {
+            steps.extend([hear(None, "Strike now"), use_item(1)]);
+            if hit < 3 {
+                steps.push(hear(None, &format!("Hit {hit} of 3")));
+            }
         }
+        failure.push(hear(None, "The house wins"));
+    } else {
+        steps.push(use_item(1));
+        steps.extend(
+            path(&terrain, from, ghost)?
+                .into_iter()
+                .map(|p| walk(HAUNTED, centre(p))),
+        );
+        fight(&mut steps, HAUNTED, health.div_ceil(6));
+        failure.extend(
+            path(&terrain, ghost, haunted)?
+                .into_iter()
+                .map(|p| walk(GHOST, centre(p))),
+        );
+        fight(&mut failure, GHOST, 20_usize.div_ceil(damage));
+        failure.push(hear(None, "The ghosts win"));
     }
-    failure.push(hear(None, "The last heartbeat stopped"));
+    steps.push(hear(None, "The haunted win"));
     Some((steps, failure))
 }
 
 pub(in crate::games::template) fn scenario(settings: &Settings, seed: u64) -> Scenario {
-    let carried = settings.get("keys").is_none_or(|s| s != "hidden");
-    // A disconnected manor must fail scenario validation, never pass by
-    // skipping one of the round's objectives.
     let setting = |name: &str, fallback| {
         settings
             .get(name)
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(fallback)
     };
-    let solo = setting("house", 0) != 0;
-    let open_ticks = settings
-        .get("timing")
-        .and_then(|row| row.split_whitespace().nth(5))
-        .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(3)
-        .clamp(1, 10)
-        * 20;
-    let turns = route::turns(setting("turns", 1), 1, solo);
-    let required = (turns * setting("quota", 80)).div_ceil(100);
+    let solo = setting("house", 1) != 0;
+    let dealt = route::keys(setting("keys", 0), 1);
+    let required = (dealt * setting("quota", 75).clamp(50, 100)).div_ceil(100);
+    // A disconnected manor must fail validation with an empty route.
     let (steps, failure) = script(
         seed,
-        carried,
-        required,
-        setting("colours", 4).clamp(2, 4),
         solo,
-        open_ticks,
+        dealt,
+        required,
+        setting("turn_seconds", 3).clamp(1, 10) as u32 * 20,
+        setting("ghost_health", 16).clamp(20, 40),
+        setting("ghost_damage", 7).clamp(2, 20),
     )
     .unwrap_or_default();
     Scenario {
@@ -340,44 +303,65 @@ pub(in crate::games::template) fn scenario(settings: &Settings, seed: u64) -> Sc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
-    fn seeded_routes_fit_the_script_limit_and_visit_a_hidden_key() {
+    fn seeded_walks_turn_distinct_vaults_then_defeat_the_hunter() {
         for seed in [0, 1, 2, 9, 17, 91, u64::MAX] {
-            for carried in [false, true] {
-                let (solo, idle) = script(seed, carried, 3, 4, true, 60).unwrap();
-                assert!(solo.len() <= 256, "seed {seed}: {} steps", solo.len());
-                assert_eq!(solo.first(), Some(&hear(None, HAUNTED)));
-                assert!(!solo.contains(&hear(Some(HAUNTED), "Lock in reach")));
-                let next = hear(Some(HAUNTED), "Lock open. Find");
-                assert_eq!(solo.iter().filter(|&s| s == &next).count(), 2);
-                assert!(solo.contains(&hear(None, "Lights on")));
-                assert_eq!(idle.last(), Some(&hear(None, "The house wins")));
-                assert_eq!(
-                    solo.iter()
-                        .filter(|s| s.act == Act::UseItem { slot: 8 })
-                        .count(),
-                    6
-                );
-                let (steps, failure) = script(seed, carried, 3, 4, false, 60).unwrap();
-                assert!(steps.len() <= 256 && failure.len() <= 256);
-                assert_eq!(
-                    steps.iter().any(|s| matches!(s.act, Act::UseBlock { .. })),
-                    !carried
-                );
-                assert_eq!(
-                    steps
-                        .iter()
-                        .filter(|s| s.act == Act::UseItem { slot: 8 })
-                        .count(),
-                    3
-                );
-                assert!(failure.iter().any(|s| matches!(s.act, Act::Hit { .. })));
-                assert_eq!(steps.last(), Some(&hear(None, "Escaped · Bot")));
-                assert_eq!(
-                    failure.last(),
-                    Some(&hear(None, "The last heartbeat stopped"))
-                );
+            for (house, keys, quota, required) in [
+                ("0", "1", "75", 1),
+                ("1", "0", "75", 3),
+                ("2", "3", "50", 2),
+                ("0", "4", "100", 4),
+            ] {
+                let settings = Settings::from([
+                    ("origin".into(), "0 0 0".into()),
+                    ("house".into(), house.into()),
+                    ("keys".into(), keys.into()),
+                    ("quota".into(), quota.into()),
+                    ("ghost_health".into(), "40".into()),
+                    ("ghost_damage".into(), "2".into()),
+                ]);
+                let suite = scenario(&settings, seed);
+                suite.check(&settings).unwrap();
+                let steps = &suite.steps;
+                let lights = steps
+                    .iter()
+                    .position(|s| *s == hear(None, "The lights are on"))
+                    .unwrap();
+                let vaults = steps[..lights]
+                    .iter()
+                    .filter_map(|s| {
+                        let Act::UseBlock { at } = &s.act else {
+                            return None;
+                        };
+                        at.block(&settings)
+                    })
+                    .collect::<BTreeSet<_>>();
+                assert_eq!(vaults.len(), required);
+                assert_eq!(steps.last(), Some(&hear(None, "The haunted win")));
+                if house == "0" {
+                    assert!(
+                        steps[lights..]
+                            .iter()
+                            .any(|s| matches!(s.act, Act::Hit { .. }))
+                    );
+                    assert!(
+                        suite
+                            .failure
+                            .iter()
+                            .any(|s| matches!(s.act, Act::Hit { .. }))
+                    );
+                } else {
+                    assert_eq!(
+                        steps[lights..]
+                            .iter()
+                            .filter(|s| s.act == Act::UseItem { slot: 1 })
+                            .count(),
+                        3
+                    );
+                    assert_eq!(suite.failure.last(), Some(&hear(None, "The house wins")));
+                }
             }
         }
     }

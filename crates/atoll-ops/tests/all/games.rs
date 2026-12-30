@@ -568,31 +568,38 @@ async fn every_template_makes_a_definition_without_problems() {
     assert!(house.dynamic_light);
     assert!(trials[..3].iter().all(|trial| !trial.dynamic_light));
     let settings = &house.manifest.settings;
-    assert_eq!(settings["timing"], "45 6 120 10 15 3 30 20 8");
-    assert_eq!(settings["ranges"], "24 7 12 10 8 30 50");
-    assert_eq!(settings["scoreboard"], "keys locks escapes kills deaths");
-    assert_eq!(settings["house"], "1");
-    assert_eq!(settings["turns"], "0");
-    assert_eq!(settings["house_motion"], "24 39 46 50 10 20 3");
-    assert_eq!(settings["house_senses"], "16 8 24 12 4 8 45");
-    assert_eq!(settings["house_touch"], "10 8 7 2 12 15 24 12 10 5");
+    let fields = Template::GhostHouse.info().numbers;
+    assert_eq!(fields.len(), 12);
+    for (name, min, max, default) in [
+        ("ghosts", 0, 3, 0),
+        ("keys", 0, 4, 0),
+        ("quota", 50, 100, 75),
+        ("hide_seconds", 10, 60, 20),
+        ("night_minutes", 3, 20, 8),
+        ("lights_seconds", 60, 300, 120),
+        ("turn_seconds", 1, 10, 3),
+        ("ghost_damage", 2, 20, 7),
+        ("ghost_health", 4, 40, 16),
+        ("darkness", 0, 1, 1),
+        ("house", 0, 2, 1),
+        ("rest_percent", 50, 200, 100),
+    ] {
+        let field = fields.iter().find(|f| f.name == name).unwrap();
+        assert_eq!((field.min, field.max, field.default), (min, max, default));
+        assert_eq!(settings[name], default.to_string());
+    }
     assert_eq!(house.scenario.players, 1);
-    assert_eq!(settings["keys"], "carried");
-    assert_eq!(settings["weapon"], "sword");
-    assert_eq!(settings["face"], "true");
-    assert!(settings["kit.ghost"].contains("minecraft:iron_sword*1@0"));
-    assert!(settings["kit.escape"].contains("minecraft:arrow*2@3"));
+    assert_eq!(settings["kit.ghost"], "e1=minecraft:iron_hoe*1@0");
+    assert_eq!(settings["kit.haunted"], "e1=minecraft:iron_sword*1@1");
     assert!(settings.len() <= 64 && settings.values().all(|v| v.len() <= 1024));
     for (name, minimum) in [
         ("ghost", 10),
         ("haunted", 16),
-        ("lock", 16),
-        ("key", 24),
-        ("exit", 2),
+        ("lock", 32),
         ("lamp", 1),
         ("door", 1),
         ("candle", 1),
-        ("sound", 1),
+        ("sound_outside", 1),
         ("sound_upstairs", 1),
         ("sound_cellar", 1),
     ] {
@@ -612,15 +619,22 @@ async fn every_template_makes_a_definition_without_problems() {
 async fn ghost_house_settings_drive_the_map_kits_and_bot_route() {
     let f = Fixture::new().await;
     let input = |values: Value| json!({"template":"ghost-house", "key":"manor", "name":"Manor", "seed":17, "values":values});
-    let error = f.call("game.scaffold", Mode::DryRun, &input(json!({
-        "players":1, "numbers":{"house":0,"whisper_min_seconds":70,"whisper_max_seconds":65,"quota":49,"wish_seconds":21}
-    }))).await.unwrap_err();
+    let error = f
+        .call(
+            "game.scaffold",
+            Mode::DryRun,
+            &input(json!({
+                "players":1, "numbers":{"house":0,"keys":5,"quota":49,"ghost_health":3}
+            })),
+        )
+        .await
+        .unwrap_err();
     let paths = error.details["field_paths"].as_array().unwrap();
     for path in [
         "/values/players",
         "/values/numbers/quota",
-        "/values/numbers/wish_seconds",
-        "/values/numbers/whisper_max_seconds",
+        "/values/numbers/keys",
+        "/values/numbers/ghost_health",
     ] {
         assert!(paths.contains(&json!(path)), "{error:?}");
     }
@@ -628,46 +642,38 @@ async fn ghost_house_settings_drive_the_map_kits_and_bot_route() {
         .change(
             "game.scaffold",
             input(json!({
-                "players":1,"dynamic_light":false,"numbers":{"arrows":0,"weapon":2,"face":0,"keys":0,"hunt_minutes":3,"wish_seconds":0}
+                "players":1,"dynamic_light":false,"numbers":{"keys":3,"quota":50,"night_minutes":3,"darkness":0}
             })),
         )
         .await;
     let manifest = &written["manifest"];
     let settings = &manifest["guest"]["settings"];
-    assert_eq!(settings["keys"], "hidden");
+    assert_eq!(settings["keys"], "3");
     assert_eq!(manifest["scenario"]["players"], 1);
     assert_eq!(
         f.read("game.get", json!({"key":"manor"})).await["values"]["dynamic_light"],
         false
     );
-    assert_eq!(settings["weapon"], "scythe");
-    assert_eq!(settings["face"], "false");
-    assert_eq!(settings["timing"], "45 3 120 10 15 3 30 20 0");
-    assert!(
-        settings["kit.ghost"]
-            .as_str()
-            .unwrap()
-            .contains("minecraft:iron_hoe*1@0")
-    );
-    assert!(
-        !settings["kit.escape"]
-            .as_str()
-            .unwrap()
-            .contains("minecraft:arrow")
-    );
+    assert_eq!(settings["darkness"], "0");
+    assert_eq!(settings["night_minutes"], "3");
     let steps = manifest["scenario"]["steps"].as_array().unwrap();
-    let pickups = steps.iter().filter(|s| s["act"]["do"] == "use_block");
-    assert_eq!(pickups.count(), 3);
-    let plates = settings["lock"].as_str().unwrap();
+    // Retries at the same vault do not count as another turn.
+    let vaults = steps
+        .iter()
+        .filter(|s| s["act"]["do"] == "use_block")
+        .map(|s| s["act"]["at"].to_string())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(vaults.len(), 2);
+    let locks = settings["lock"].as_str().unwrap();
     assert!(
-        plates
+        locks
             .split(';')
-            .all(|plate| matches!(plate.split_whitespace().nth(3), Some("N" | "E" | "S" | "W")))
+            .all(|lock| matches!(lock.split_whitespace().nth(3), Some("N" | "E" | "S" | "W")))
     );
-    assert!(plates.split(';').any(|plate| plate == "-4 65 16 N"));
+    assert!(locks.split(';').any(|lock| lock == "-4 65 16 N"));
     let map = f.read("game.get", json!({"key":"manor"})).await;
     assert_eq!(map["problems"], json!([]));
-    assert_eq!(map["values"]["numbers"]["wish_seconds"], 0);
+    assert_eq!(map["values"]["numbers"]["quota"], 50);
 }
 
 #[tokio::test]

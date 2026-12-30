@@ -666,7 +666,7 @@ mod tests {
             "numbers":[
                 {"group":"count","name":"target","label":"Points to win","min":1,"max":10},
                 {"group":"phase","name":"countdown","label":"Countdown","min":20,"max":1200},
-                {"group":"strength","name":"weapon","label":"Weapon","min":0,"max":2}
+                {"group":"strength","name":"darkness","label":"Darkness","min":0,"max":1}
             ],
             "values":{"players":null}
         }))
@@ -675,7 +675,7 @@ mod tests {
 
     fn entry(target: u64, red: u64) -> Value {
         json!({
-            "settings":{"target":target,"countdown":200,"weapon":0},
+            "settings":{"target":target,"countdown":200,"darkness":0},
             "players":{"min":2,"max":8},
             "teams":{"red":{"min":1,"max":red},"blue":{"min":1,"max":4}}
         })
@@ -697,7 +697,7 @@ mod tests {
         assert!(!one.places());
         let mut new = entry(5, 6);
         new["settings"]["countdown"] = json!(400);
-        new["settings"]["weapon"] = json!(1);
+        new["settings"]["darkness"] = json!(1);
         let all = compare(&new);
         assert!(all.places());
         assert_eq!(
@@ -706,7 +706,7 @@ mod tests {
                 "Places on the red team: 4 → 6",
                 "Countdown: 10 s → 20 s",
                 "Points to win: 2 → 5",
-                "Ghost weapon: Sword → Axe",
+                "Darkness: Off → On",
             ]
         );
     }
@@ -776,7 +776,7 @@ mod tests {
     #[test]
     fn only_entries_changed_by_hand_are_named() {
         let mut game = game();
-        game.values["numbers"] = json!({"target":3,"countdown":200,"weapon":0});
+        game.values["numbers"] = json!({"target":3,"countdown":200,"darkness":0});
         let saved = game.form();
         let mut plan = json!({
             "entry":entry(3, 4),

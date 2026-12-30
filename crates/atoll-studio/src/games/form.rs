@@ -248,8 +248,9 @@ impl Form {
     pub(super) fn longest(&self) -> Option<String> {
         let number = |name: &str| self.number(&format!("/values/numbers/{name}")).as_u64();
         let seconds = number("hide_seconds")?
-            .checked_add(number("hunt_minutes")?.checked_mul(60)?)?
-            .checked_add(number("escape_seconds")?)?;
+            .checked_add(number("night_minutes")?.checked_mul(60)?)?
+            .checked_add(number("lights_seconds")?)?
+            .checked_add(10)?; // Results
         let minutes = seconds.div_ceil(60);
         Some(format!("A round takes at most about {minutes} minutes."))
     }
@@ -663,11 +664,11 @@ mod tests {
         let template: Template = serde_json::from_value(json!({
             "template":"ghost-house", "title":"Ghost House", "summary":"",
             "numbers":[
-                {"group":"strength","name":"health","label":"Health","min":2,"max":20},
-                {"group":"duration","name":"hide_seconds","label":"Hiding (seconds)","min":20,"max":120},
-                {"group":"count","name":"arrows","label":"Arrows","min":0,"max":5}
+                {"group":"strength","name":"ghost_health","label":"Ghost health","min":4,"max":40},
+                {"group":"duration","name":"hide_seconds","label":"Hiding (seconds)","min":10,"max":60},
+                {"group":"count","name":"keys","label":"Keys","min":0,"max":4}
             ],
-            "values":{"players":16, "numbers":{"health":8,"hide_seconds":45,"arrows":2}}
+            "values":{"players":16, "numbers":{"ghost_health":16,"hide_seconds":20,"keys":0}}
         })).unwrap();
         let mut form = Form::new(Some(&template));
         let sections = form.sections(Some(&template));
@@ -676,8 +677,8 @@ mod tests {
         form.key = "house".into();
         assert_eq!(sections[0].fields[0].path, "/values/players");
         let duration = &sections[1].fields[0];
-        assert_eq!(duration.value, "45 s");
-        assert_eq!(duration.hint.as_deref(), Some("20 s to 2 min"));
+        assert_eq!(duration.value, "20 s");
+        assert_eq!(duration.hint.as_deref(), Some("10 s to 1 min"));
         form.set(&duration.path, "1 min 0 s".into());
         assert_eq!(
             form.input().unwrap()["values"]["numbers"]["hide_seconds"],
@@ -689,12 +690,12 @@ mod tests {
     fn the_phases_of_a_round_add_up() {
         let mut form = form();
         assert_eq!(form.longest(), None);
-        form.values["numbers"] = json!({"hide_seconds":45,"hunt_minutes":6,"escape_seconds":120});
+        form.values["numbers"] = json!({"hide_seconds":20,"night_minutes":8,"lights_seconds":120});
         let about = |minutes| Some(format!("A round takes at most about {minutes} minutes."));
-        assert_eq!(form.longest(), about(9));
-        form.set("/values/numbers/hunt_minutes", "10 min".into());
+        assert_eq!(form.longest(), about(11));
+        form.set("/values/numbers/night_minutes", "10 min".into());
         assert_eq!(form.longest(), about(13));
-        form.set("/values/numbers/hunt_minutes", "ten".into());
+        form.set("/values/numbers/night_minutes", "ten".into());
         assert_eq!(form.longest(), None);
     }
 

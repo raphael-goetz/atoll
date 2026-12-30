@@ -1,11 +1,9 @@
 //! Map-local names remain stable even when furniture and doorways move.
 //! A marker is always a free standing position. The objective of the same
-//! name is the hand-height lock plate, light source or first lower door leaf.
+//! name is the hand-height vault site, light source or first lower door leaf.
 
 use super::{Build, MAX, MIN, Point, State};
-use crate::{
-    MapBounds, Marker, Objective, PlayerLimits, Position, ProtectedRegion, RegionShape, Spawn,
-};
+use crate::{MapBounds, Marker, Objective, PlayerLimits, Position, Spawn};
 
 const OVERWORLD: &str = "minecraft:overworld";
 
@@ -70,24 +68,6 @@ impl Build {
             self.mark(id, p);
         }
     }
-
-    fn exit(&mut self, name: &str, y: i32, z: i32) {
-        self.mark(name.into(), [0, y, z]);
-        self.metadata.regions.insert(
-            name.into(),
-            ProtectedRegion {
-                dimension: OVERWORLD.into(),
-                shape: RegionShape::Cuboid {
-                    bounds: MapBounds {
-                        min: [-1, y, z],
-                        max: [1, y + 1, z + 1],
-                    },
-                },
-                priority: 0,
-                rules: Default::default(),
-            },
-        );
-    }
 }
 
 pub(super) fn place(b: &mut Build) {
@@ -96,12 +76,6 @@ pub(super) fn place(b: &mut Build) {
         world.bounds = Some(MapBounds { min: MIN, max: MAX });
     }
 
-    // Spare hall starts keep a full roster clear of the attic when a round
-    // has just one ghost and more than twelve haunted players.
-    b.spawn("arrival".into(), [0, 64, 13]);
-    b.spawn("arrival_2".into(), [0, 64, 11]);
-    b.spawn("arrival_3".into(), [0, 64, 15]);
-    b.spawn("arrival_4".into(), [0, 64, 12]);
     // The first three starts belong to human ghosts. The outer sites let
     // the house return at a safe distance from players in the central hall.
     b.points(
@@ -127,9 +101,8 @@ pub(super) fn place(b: &mut Build) {
             haunted.push([x, 64, z]);
         }
     }
+    haunted.extend([13, 11, 15, 12].map(|z| [0, 64, z]));
     b.points("haunted", &haunted);
-    b.exit("exit_gate", 64, 37);
-    b.exit("exit_tunnel", 60, -25);
     b.mark("risk_bath".into(), [-17, 70, -3]);
     b.mark("risk_vault".into(), [13, 60, -10]);
     b.points(
@@ -160,53 +133,16 @@ pub(super) fn place(b: &mut Build) {
         .collect();
     b.metadata.paths.insert("lobby_camera".into(), flight);
 
-    b.points(
-        "key",
-        &[
-            [-17, 60, -11],
-            [-12, 60, 1],
-            [-6, 60, 13],
-            [15, 60, -9],
-            [20, 60, 2],
-            [6, 60, -2],
-            [0, 60, -18],
-            [-18, 64, 6],
-            [-11, 64, 13],
-            [-15, 64, -10],
-            [-20, 64, -2],
-            [-3, 64, -9],
-            [20, 64, -8],
-            [14, 64, -3],
-            [17, 64, 13],
-            [11, 64, 5],
-            [-20, 70, 12],
-            [-12, 70, 6],
-            [-16, 70, -3],
-            [-10, 70, -12],
-            [3, 70, 13],
-            [10, 70, -8],
-            [20, 70, -13],
-            [17, 70, 5],
-            [11, 70, 14],
-            [-18, 74, -9],
-            [-7, 74, 8],
-            [4, 74, -11],
-            [17, 74, 6],
-            [20, 64, -27],
-            [-22, 64, -29],
-            [-32, 64, 0],
-            [14, 64, 32],
-        ],
-    );
-
-    // Hand-height brass escutcheons. Each candidate has an unobstructed
-    // adjacent tile on the correct side of the panel.
+    // Eight sites per floor. Only the round reveals which ones hold vaults.
     for ([x, y, z], [dx, dz]) in [
         ([-21, 60, -3], [-1, 0]),
         ([-5, 60, 3], [1, 0]),
         ([5, 60, 4], [-1, 0]),
         ([15, 60, -8], [0, 1]),
         ([21, 60, 13], [1, 0]),
+        ([2, 60, 11], [0, -1]),
+        ([7, 60, 12], [0, -1]),
+        ([19, 60, -13], [0, -1]),
         ([-8, 64, -6], [1, 0]),
         ([-15, 64, -1], [0, 1]),
         ([-8, 64, 4], [1, 0]),
@@ -221,11 +157,17 @@ pub(super) fn place(b: &mut Build) {
         ([8, 70, 6], [-1, 0]),
         ([8, 70, -5], [-1, 0]),
         ([14, 70, -1], [0, 1]),
+        ([18, 70, 11], [0, -1]),
+        ([-19, 70, -14], [0, -1]),
         ([15, 74, 1], [1, 0]),
         ([-21, 74, 6], [-1, 0]),
+        ([-12, 74, -10], [0, -1]),
+        ([-21, 74, -9], [-1, 0]),
+        ([21, 74, 8], [1, 0]),
+        ([-14, 74, 3], [0, -1]),
+        ([-4, 74, -3], [0, 1]),
+        ([8, 74, 3], [0, -1]),
     ] {
-        let plate = [x + dx, y + 1, z + dz];
-        b.set(plate, "minecraft:waxed_chiseled_copper");
-        b.fixture("lock", [x, y, z], plate);
+        b.fixture("lock", [x, y, z], [x + dx, y + 1, z + dz]);
     }
 }

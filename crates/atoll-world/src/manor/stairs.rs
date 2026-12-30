@@ -1,4 +1,4 @@
-//! The wide front flight, service stairs, two attic stairs and a garden escape.
+//! The wide front flight, service stairs, two attic stairs and a garden stair.
 //! Each stair faces uphill. There is a full-block landing at either end.
 
 use super::{AIR, Build};

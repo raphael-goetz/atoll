@@ -18,8 +18,8 @@ Run `cargo run -p atoll-world --example manor -- 26` from the workspace root.
 The example prints the revision and its size and writes six PNGs under
 `target/manor/26/`. The elevation looks north from the drive. The other
 views show the grounds and four floors with north at the top. On the plans,
-yellow marks a key, orange a lock, blue a hiding place, red a single-exit
-room and green an escape. The colors are a diagram of the blocks and markers.
+orange marks a possible vault, blue a hiding place and red a room with only
+one way out. The colors are a diagram of the blocks and markers.
 
 The 45 × 33 house sits in an 80 × 80 enclosure. Feet are at Y 60 in the
 cellar, 64 in the garden and hall, 70 in the gallery and 74 in the attic.
@@ -27,9 +27,8 @@ The marker IDs are local to the revision. Numbered IDs start at 1.
 
 | IDs | How to use them |
 | --- | --- |
-| `ghost_*`, `haunted_*` | Ghosts start at `ghost_1` to `ghost_3` in the attic. The house can also appear at `ghost_4` to `ghost_10` outside. The last four are in separate corners of the grounds. Twelve haunted starts and four spawns (`arrival`, `arrival_2`, `arrival_3`, `arrival_4`) fit 16 players in the hall. |
-| `key_*`, `lock_*` | Choose from 33 key spots and 21 lock plates. Each plate is next to its marker, one block above foot level. |
-| `exit_gate`, `exit_tunnel` | Check the matching cuboid region during escape. The gate zone is inside the bars so a runner cannot leave the map. |
+| `ghost_*`, `haunted_*` | Ghosts start at `ghost_1` to `ghost_3` in the attic. The house can also appear at `ghost_4` to `ghost_10` outside. The last four are in separate corners of the grounds. The hall has 16 haunted starts. |
+| `lock_*` | Each floor has eight possible vaults. The objective marks the block next to the standing position, one block above foot level. |
 | `door_*`, `candle_*`, `lantern_*`, `lamp_*` | Look up the objective with the same ID to change the fixture. The redstone lamps start unlit. |
 | `sound_upstairs_*`, `sound_cellar_*`, `sound_outside_*` | Sound origins by area. |
 | `lobby_camera_*` | The markers are ground references. Follow the six elevated points of the `lobby_camera` path in order to descend from the gate to the porch. |
