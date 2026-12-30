@@ -35,7 +35,7 @@ r#"
   .map-tools:has(#map-lighting) .ui-btn { min-inline-size:var(--ui-target) }
 }
 @container map-scene (width < 30rem) {
-  .map-tools:has(#map-lighting) { overflow-x:auto }
+  .map-tools:has(#map-lighting) { position:absolute; overflow-x:auto }
   .map-tools:has(#map-lighting) .ui-btn-text { position:absolute; inset:0; opacity:0 }
   .map-tools:has(#map-lighting) .ui-icon { display:block }
 }
