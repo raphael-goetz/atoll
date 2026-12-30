@@ -56,8 +56,7 @@ pub enum Action {
         /// Permanent kit identity.
         kit: ContentId,
     },
-    /// Request a predefined reward. Refused until Atoll stores a grant per
-    /// player that can be written only once.
+    /// Claim a released currency reward once per player on the network.
     GiveReward {
         /// Permanent reward identity.
         reward: ContentId,
@@ -164,9 +163,8 @@ pub struct ActionCatalog {
     unlisted: Option<String>,
 }
 
-/// The kinds a server dispatches need only the editing capability, which the
-/// built-in developer and admin roles hold. Rewards need a capability that no
-/// built-in role grants, so a fresh installation refuses them at authoring.
+/// A reward can create money. Binding one needs the settlement grant as well
+/// as the right to edit the menu.
 impl Default for ActionCatalog {
     fn default() -> Self {
         use DestinationKind::*;
@@ -176,7 +174,7 @@ impl Default for ActionCatalog {
                 (EmitEvent, "cms.write"),
                 (Interact, "cms.write"),
                 (GiveKit, "cms.write"),
-                (GiveReward, "rewards.give"),
+                (GiveReward, "rewards.settle"),
                 (Transfer, "cms.write"),
             ]
             .map(|(kind, permission)| {

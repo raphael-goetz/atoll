@@ -199,3 +199,144 @@ async fn a_slot_and_a_figure_use_their_release_and_recheck_the_original_visit() 
     host.login(1, server);
     assert!(host.store.write(|tx| Ok(calls[0].recheck(tx)?)).is_err());
 }
+
+#[tokio::test]
+async fn a_menu_reward_uses_the_released_amount_once_and_needs_live_approval() {
+    use crate::accounts::ACCOUNTS;
+    use atoll_control::settlement::{
+        ledger::{Account, Owner, balance},
+        receipts,
+    };
+    use atoll_kraken::builtin::REWARD;
+
+    let mut host = Host::new().await;
+    let cms = Kraken::new(host.store.clone(), host.network)
+        .with_binding_permissions(["cms.write", "rewards.settle"]);
+    cms.register_builtins(&BindingCatalog::default()).unwrap();
+    let currency = |amount| json!({"kind":"currency","currency":"hub:tokens","amount":amount});
+    let reward = cms
+        .create(
+            "hub:welcome".parse().unwrap(),
+            REWARD,
+            1,
+            json!({"grants":[currency(10)]}),
+        )
+        .unwrap();
+    let mixed = cms
+        .create(
+            "hub:mixed".parse().unwrap(),
+            REWARD,
+            1,
+            json!({"grants":[currency(20), {"kind":"cosmetic","cosmetic":"hub:hat"}]}),
+        )
+        .unwrap();
+    let icon = cms
+        .create(
+            "hub:coin".parse().unwrap(),
+            ITEM,
+            1,
+            json!({"display_name":[{"text":"Coin"}],"material":"minecraft:gold_nugget"}),
+        )
+        .unwrap();
+    let text = json!({"translations":{},"packaged":"Claim"});
+    let button = |index, reward| {
+        json!({
+            "index":index,"item":icon.id,"label":text,
+            "action":{"kind":"give_reward","reward":reward}
+        })
+    };
+    let menu = cms
+        .create(
+            "hub:menu".parse().unwrap(),
+            MENU,
+            INTERACTION_VERSION,
+            json!({
+                "locales":{"network_default":"en","required":[]},
+                "pages":[{"title":text,"rows":1,"slots":[
+                    button(0,reward.id),button(1,reward.id),button(2,mixed.id)
+                ]}]
+            }),
+        )
+        .unwrap();
+    let (server, generation, node) = host
+        .publish_clicks(&cms, &[&menu, &icon, &reward, &mixed])
+        .await;
+    cms.update(reward.id, 1, 1, json!({"grants":[currency(100)]}))
+        .unwrap();
+    let click = |sequence, slot, session: &PlayerSession| MenuClick {
+        arrival: session.transferred_from(),
+        release: host.release,
+        instance_id: server,
+        generation,
+        sequence,
+        player: session.subject().player,
+        menu: menu.id,
+        page: 0,
+        slot,
+        at: Timestamp::now(),
+    };
+    let wallet = |session: &PlayerSession| {
+        let subject = session.subject();
+        host.store
+            .read(|tx| {
+                let reference = tx.get(PROFILES, &subject)?.unwrap().value.reference;
+                let account = Account {
+                    owner: Owner::Player(reference.to_string()),
+                    currency: "hub:tokens".into(),
+                };
+                let amount = balance(tx, host.network, &account)?.amount;
+                Ok((amount, receipts::discover(tx, host.network, reference)?))
+            })
+            .unwrap()
+    };
+    let key = |sequence| (server, generation, sequence);
+    let (_, first) = host.login(1, server);
+    let claim = click(1, 0, &first);
+    host.send_clicks(&node, vec![claim.clone()]);
+    assert_eq!(host.run(key(1)).await, Done);
+    assert_eq!(wallet(&first), (10, true));
+
+    // Lose the answer in memory. The durable answer is still returned and
+    // neither the audit event nor the balance is written a second time.
+    let tail = || host.store.read(|tx| tx.outbox_tail()).unwrap();
+    let before = tail();
+    host.auth.clicks.lock().remove(&key(1));
+    host.send_clicks(&node, vec![claim]);
+    assert_eq!(host.run(key(1)).await, Done);
+    assert_eq!(tail(), before);
+    host.send_clicks(&node, vec![click(2, 1, &first), click(3, 2, &first)]);
+    assert_eq!(host.run(key(3)).await, NotApproved);
+    assert!(matches!(
+        host.state(key(2)),
+        State::Ended(ClickOutcome::Failed)
+    ));
+    assert_eq!(wallet(&first), (10, true));
+
+    // A different player can claim the same reward. Removing the publisher's
+    // role after the click arrived must still stop the pending settlement.
+    let (_, second) = host.login(2, server);
+    host.send_clicks(&node, vec![click(4, 0, &second)]);
+    let publisher = host.owner.principal.id.parse().unwrap();
+    let assignments = host
+        .store
+        .write(|tx| {
+            let mut row = tx.get(ACCOUNTS, &publisher)?.unwrap();
+            let assignments = std::mem::take(&mut row.value.assignments);
+            tx.put(ACCOUNTS, &publisher, &row.value, Some(row.version))?;
+            Ok(assignments)
+        })
+        .unwrap();
+    assert_eq!(host.run(key(4)).await, NotApproved);
+    assert_eq!(wallet(&second), (0, false));
+    host.store
+        .write(|tx| {
+            let mut row = tx.get(ACCOUNTS, &publisher)?.unwrap();
+            row.value.assignments = assignments;
+            tx.put(ACCOUNTS, &publisher, &row.value, Some(row.version))?;
+            Ok(())
+        })
+        .unwrap();
+    host.send_clicks(&node, vec![click(5, 0, &second)]);
+    assert_eq!(host.run(key(5)).await, Done);
+    assert_eq!(wallet(&second), (10, true));
+}

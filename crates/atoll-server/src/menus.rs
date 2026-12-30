@@ -692,7 +692,9 @@ impl State {
                 return Ok(Some(Signal::Kit { player, kit }));
             }
             Action::GiveReward { .. } => {
-                bail!("give_reward refused: rewards are not available")
+                // Use the same game permission as a kit. The network host
+                // re-reads the reward and checks its publisher before paying.
+                self.ask(menus, player, source, KIT_PERMISSION)?;
             }
         }
         Ok(None)

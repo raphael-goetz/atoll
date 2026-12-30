@@ -15,6 +15,7 @@
 //! this process started is refused, so a restart cannot run one twice.
 
 mod parts;
+mod rewards;
 mod signs;
 
 use std::{
@@ -463,7 +464,7 @@ fn action(
             operation,
             values: parameters,
         }),
-        Some(action @ Action::Interact { .. }) => {
+        Some(action @ (Action::Interact { .. } | Action::GiveReward { .. })) => {
             parts::binding(cms, &manifest, click, visit, action)?
         }
         _ => None,

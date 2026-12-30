@@ -81,7 +81,7 @@ pub(super) fn service(ctx: &Context) -> Result<Kraken, ApiError> {
     let mut cms = Kraken::new(store.clone(), network)
         // Validation is a read, so it cannot assume the author's editing right.
         .with_binding_permissions(
-            [EDIT]
+            [EDIT, "rewards.settle"]
                 .into_iter()
                 .filter(|grant| ctx.principal.allows(grant)),
         );

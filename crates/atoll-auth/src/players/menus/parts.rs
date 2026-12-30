@@ -13,7 +13,7 @@ use atoll_control::{
 };
 use atoll_kraken::{
     Kraken, ReleaseManifest,
-    builtin::{Action, HOLOGRAM, MAP, NPC},
+    builtin::{Action, HOLOGRAM, MAP, NPC, REWARD},
 };
 use atoll_ops::control::NODE_ASSIGNMENTS;
 use atoll_store::{ReadTransaction, View, WriteTx};
@@ -22,7 +22,7 @@ use serde_json::json;
 
 use super::{
     Authenticator, LIVE, PROFILES, Presence, Subject, Task, Visit, forbidden, on_visit,
-    released_entry,
+    released_entry, rewards::Claim,
 };
 
 #[derive(Clone, Debug)]
@@ -30,6 +30,7 @@ pub(super) struct Binding {
     visit: Visit,
     pins: Pins,
     event: Trigger,
+    claim: Option<Arc<Claim>>,
 }
 
 pub(super) fn binding(
@@ -39,19 +40,31 @@ pub(super) fn binding(
     visit: Visit,
     action: Action,
 ) -> Result<Option<Task>, ApiError> {
-    let Action::Interact {
-        family,
-        entry,
-        action,
-        place,
-    } = action
-    else {
-        return Ok(None);
-    };
     let release = manifest.release;
     if click.release != Some(release) {
         return Ok(None);
     }
+    let (family, entry, action, place, claim) = match action {
+        Action::Interact {
+            family,
+            entry,
+            action,
+            place,
+        } => (family, entry, action, place, None),
+        Action::GiveReward { reward } => {
+            let Some(claim) = Claim::load(cms, manifest, reward)? else {
+                return Ok(None);
+            };
+            (
+                REWARD.into(),
+                reward,
+                "give_reward".into(),
+                None,
+                Some(Arc::new(claim)),
+            )
+        }
+        _ => return Ok(None),
+    };
     let Some(root) = manifest
         .content
         .get(&entry)
@@ -115,6 +128,7 @@ pub(super) fn binding(
             family,
         },
         event,
+        claim,
     }))))
 }
 
@@ -172,21 +186,25 @@ impl Binding {
         click: MenuClick,
         parts: Option<&dyn Interactions>,
     ) -> Result<ClickOutcome, ApiError> {
-        let Some(parts) = parts else {
-            return Ok(ClickOutcome::Unavailable);
-        };
         let Presence::Here(player, _) = auth.presence(network, &click)? else {
             return Ok(ClickOutcome::Expired);
         };
         let release = self.pins.release;
-        parts.handle(&Interaction {
+        let interaction = Interaction {
             network,
             event: self.event,
             player,
             recipient: click.player,
             pins: self.pins,
             check: Arc::new(move |tx| self.visit.recheck(tx, network, release, &click, player)),
-        })?;
+        };
+        if let Some(claim) = self.claim {
+            return claim.settle(&auth.store, interaction);
+        }
+        let Some(parts) = parts else {
+            return Ok(ClickOutcome::Unavailable);
+        };
+        parts.handle(&interaction)?;
         Ok(ClickOutcome::Done)
     }
 }
