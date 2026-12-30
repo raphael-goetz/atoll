@@ -15,6 +15,7 @@ testing = []
 atoll-types.workspace = true
 blake3.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 uuid.workspace = true
@@ -24,7 +25,6 @@ wasmtime-wasi.workspace = true
 [dev-dependencies]
 # Enables the fixture builder for this crate's own integration tests.
 atoll-game-host = { path = ".", features = ["testing"] }
-serde_json.workspace = true
 
 [lints]
 workspace = true
