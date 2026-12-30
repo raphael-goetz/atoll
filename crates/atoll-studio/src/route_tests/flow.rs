@@ -194,49 +194,33 @@ fn workspace(dom: &VirtualDom) -> (ScopeId, Session) {
 async fn chat_and_inbox_wait_for_authorization_on_every_visit() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
-    let (client, host) = serve(&store, Limits::default()).await;
-    let id = sample_network(&client, &store).await;
+    let (client, id, _, host) = crate::staff::tests::player_pages(&store).await;
     let network = Some(id);
-    let ticket = store
-        .write(|tx| {
-            use atoll_moderation::support;
-            Ok(support::send(
-                tx,
-                id,
-                atoll_types::players::PlayerRef::generate(),
-                OperationId::generate(),
-                "Private request",
-                support::Via::Game,
-                atoll_types::Timestamp::now(),
-            )?
-            .ticket)
-        })
-        .unwrap();
     let chat = Route::chat(network);
     let inbox = Route::Support {
         network: Some(id.to_string()),
         case: None,
     };
     let mut dom = mount(client, chat.clone());
-    let empty = "Public messages appear here when players write in the game.";
-    loaded(&mut dom, empty).await;
+    let message = "See you on the pier";
+    loaded(&mut dom, message).await;
     visit(&mut dom, &inbox);
-    loaded(&mut dom, "Private request").await;
+    loaded(&mut dom, "My boat is gone").await;
     let first = visit(&mut dom, &chat);
-    assert!(first.contains("ui-page-wait") && !first.contains(empty));
-    loaded(&mut dom, empty).await;
+    assert!(first.contains("ui-page-wait") && !first.contains(message));
+    loaded(&mut dom, message).await;
     let first = visit(&mut dom, &inbox);
     assert!(first.contains("ui-page-wait"));
-    assert!(!first.contains("Private request") && !first.contains(&format!("open-{ticket}")));
-    loaded(&mut dom, "Private request").await;
+    assert!(!first.contains("My boat is gone") && !first.contains("Check the pier"));
+    loaded(&mut dom, "My boat is gone").await;
     let home = Route::overview(network);
     visit(&mut dom, &home);
-    loaded(&mut dom, "Private request").await;
+    loaded(&mut dom, "My boat is gone").await;
     visit(&mut dom, &Route::groups(network));
     loaded(&mut dom, "harbor").await;
     let first = visit(&mut dom, &home);
-    assert!(!first.contains("Private request") && !first.contains(&ticket.to_string()));
-    loaded(&mut dom, "Private request").await;
+    assert!(!first.contains("My boat is gone") && !first.contains("Check the pier"));
+    loaded(&mut dom, "My boat is gone").await;
     host.abort();
 }
 
