@@ -635,10 +635,20 @@ async fn bedrock_and_java_land_after_the_same_fall() -> Result<()> {
         let BotEvent::Player(PlayerPacket::Health { health, .. }) = health else {
             unreachable!()
         };
-        pair.bed
-            .wait_until(|s| s.health == health, WAIT)
+        let bed = pair
+            .bed
+            .wait_for(|e| matches!(e, bedrock::Event::Health(h) if *h < 20.), WAIT)
             .await
             .context("Bedrock fall damage")?;
+        ensure!(
+            health == 16.,
+            "expected four damage on Java, got {}",
+            20. - health
+        );
+        ensure!(
+            bed == bedrock::Event::Health(health),
+            "first health after the fall was {health} on Java and {bed:?} on Bedrock"
+        );
         pair.leave().await
     })
     .await
