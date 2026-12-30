@@ -177,7 +177,13 @@ impl State {
                         self.titles.subtitle.clear();
                     }
                     1 => self.titles = Titles::default(),
-                    2 | 6 => self.titles.title = text,
+                    2 | 6 => {
+                        self.titles.title.clone_from(&text);
+                        return Ok(Some(Event::Title {
+                            text,
+                            times: self.titles.times,
+                        }));
+                    }
                     3 | 7 => self.titles.subtitle = text,
                     4 | 8 => self.titles.actionbar = text,
                     5 => {

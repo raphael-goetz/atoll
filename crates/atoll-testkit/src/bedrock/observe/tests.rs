@@ -189,6 +189,29 @@ fn sidebar_removal_is_scoped_and_form_json_is_preserved() -> Result<()> {
 }
 
 #[test]
+fn only_a_new_main_title_reports_the_caught_picture() -> Result<()> {
+    let mut state = State::default();
+    let mut times = Vec::new();
+    times.signed(5);
+    times.string("");
+    for ticks in [0, 16, 0] {
+        times.signed(ticks);
+    }
+    receive(&mut state, 88, &times)?;
+    for action in [2, 3, 4, 2, 6] {
+        let mut packet = Vec::new();
+        packet.signed(action);
+        packet.string("\u{e200}");
+        let event = receive(&mut state, 88, &packet)?;
+        assert_eq!(
+            matches!(event, Some(Event::Title { text, times: Some([0, 16, 0]) }) if text == "\u{e200}"),
+            matches!(action, 2 | 6)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn changing_a_bar_does_not_replace_its_other_fields_or_touch_titles() -> Result<()> {
     let mut state = State::default();
     for (action, text) in [(2, "Round two"), (3, "Ready"), (4, "Go")] {
