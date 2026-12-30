@@ -3,7 +3,7 @@
 //! server then see the very same ordinary walk, use and attack steps.
 
 #[cfg(test)]
-mod archive;
+mod archive_tests;
 mod terrain;
 
 use std::collections::BTreeSet;
