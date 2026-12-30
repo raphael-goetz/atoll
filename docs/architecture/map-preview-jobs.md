@@ -57,6 +57,9 @@ in the requested map, revision and scope. Client pictures and atlases use
 Immutable detail tiles use private caching with revalidation. A URL alone
 cannot open a picture.
 
+On a low-memory graphics card, atlas allocation can still fail after Studio selects a graphics backend.
+A chunk with only some saved light data can pick up different lamp light depending on which neighbours need lighting rebuilt.
+
 ## Host configuration
 
 The installation setting is off by default. Only installation owners and
@@ -108,6 +111,7 @@ rendering proceeds under the configured budget. The default 512 MiB limit
 applies to renderer admission and allocations, separate from the rest of the
 control process. An exhausted render budget fails the job with
 `rate_limited`.
+A manual render observes the host pressure signal but skips the automatic worker’s occupied-server tick check.
 
 ## Checkpoints, cancellation and retention
 
@@ -119,6 +123,7 @@ can also save a new checkpoint before a full percentage point has elapsed.
 The private checkpoint holds an immutable object reference, progress and a
 configuration fingerprint. The [one-hour staging deadline](../../crates/atoll-ops/src/jobs/mod.rs)
 continues to run while work is deferred.
+The worker checks elapsed time between tiles, so a complex tile or final atlas can exceed the lease.
 
 Plan and apply `job.cancel` to discard pending work. A step already executing
 may finish computing, but its stale lease cannot publish. Cancellation after
@@ -143,6 +148,8 @@ an older object reused by a pending build. The callback retains every
 published report, its tiles, private atlas and both thumbnails, including
 earlier builds of the same revision in the current generation. A successful
 refresh releases superseded roots unless another map still uses them.
+Switching off blocks access immediately, but old private files can remain in storage and backups until replacement or cleanup.
+Replacing a generation scans all builds and rewrites the shared root list while holding the store writer.
 For each map, the maintenance run keeps the pictures of
 every revision that is still named somewhere and of the 20 newest earlier
 ones, and forgets the rest. The next sweep of the pool reclaims their bytes. Abandoned checkpoints and unreferenced artifacts can be reclaimed
