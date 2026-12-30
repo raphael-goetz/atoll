@@ -314,7 +314,7 @@ struct Inventory {
 
 impl Inventory {
     async fn load(cms: Cms) -> Result<Self, ApiError> {
-        let target = json!({"environment":cms.env});
+        let target = json!({"environment":cms.environment()});
         let env = cms.read("environment.get", target.clone()).await?;
         let generation = decode(env["generation"].clone())?;
         let live: BTreeMap<String, Pin> = if let Some(release) = env["active"].as_str() {
@@ -484,7 +484,8 @@ impl Catalog {
         }
         // A promotion reuses pins and does not create revisions of its own.
         // Attribute a pin only to an exact published edit.
-        for source in cms.envs.iter().copied().filter(|&e| e != cms.env) {
+        let current = cms.environment();
+        for source in (cms.envs)().iter().filter(|e| **e != current) {
             if live
                 .values()
                 .all(|p| authors.contains_key(&(p.id.clone(), p.revision)))

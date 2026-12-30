@@ -278,7 +278,7 @@ pub(crate) fn SwitchingGallery() -> Element {
                         options: vec![Choice::new("grid", "Grid"), Choice::new("list", "List"),
                             Choice { disabled: true, ..Choice::new("3d", "3D") }], on_select: |_| {} }
                     if state == "hover" {
-                        p { class: "ui-caption", role: "status", "Loading maps…" }
+                        p { class: "ui-caption ui-loading", role: "status", "Loading maps…" }
                     } else if state == "focus" {
                         p { class: "ui-caption", "No maps in this view." }
                     } else if state == "active" {

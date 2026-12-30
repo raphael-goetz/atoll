@@ -146,24 +146,24 @@ async fn load(client: &Client, game: &Game) -> Result<History, ApiError> {
     Ok(history(game, &drafts, &releases))
 }
 
-pub(super) fn use_history(
-    game: &Game,
-    changed: Signal<u64>,
-) -> Resource<Result<History, ApiError>> {
+pub(super) fn use_history(game: &Game, changed: Signal<u64>) -> crate::live::reads::Read<History> {
     let session = use_context::<Session>();
     let permitted = use_memo(move || {
         allowed(session, "kraken.draft.list") && allowed(session, "kraken.release.history")
     });
-    let mut keep = super::refresh::use_last("the version history");
-    use_resource(use_reactive((game,), move |(game,)| async move {
-        changed();
-        if permitted() {
-            let result = load(&(session.client)(), &game).await;
-            keep("history", result)
-        } else {
-            keep("hidden", Ok(History::default()))
-        }
-    }))
+    let input = json!({"environment":"dev", "key":game.key,"draft_id":game.draft_id,"release_id":game.release_id});
+    super::refresh::use_display(
+        "the version history",
+        move || session.query("kraken.release.history", input.clone()),
+        use_reactive((game,), move |(game,)| async move {
+            changed();
+            if permitted() {
+                load(&(session.client)(), &game).await
+            } else {
+                Ok(History::default())
+            }
+        }),
+    )
 }
 
 #[component]
@@ -194,12 +194,14 @@ pub(super) fn Versions(
     game: Game,
     mut history: Resource<Result<History, ApiError>>,
     ready_since: Option<Timestamp>,
+    fresh: bool,
 ) -> Element {
     let session = use_context::<Session>();
     let actions = use_context::<Actions>();
     let live = game.live.as_ref().and_then(|d| d.release_id.as_ref());
     let serving = game.development.as_ref().map(|d| d.revision);
     let known = history.read();
+    let disabled = !fresh || actions.busy();
     rsx! {
         div { class:"games-sections",
             section { class:"games-section",
@@ -207,6 +209,9 @@ pub(super) fn Versions(
                 p { class:"games-note", "Made from “{template_name(&game.template)}”"
                     if let Some(Ok(h)) = &*known {
                         if let Some(at)=&h.made { " " Ago { at:at.clone() } }
+                    }
+                    if !fresh && history.pending() {
+                        span { role:"status", " · Checking…" }
                     }
                     if let Some(at) = ready_since { " · Server ready " Ago { at:at.to_string() } }
                 }
@@ -231,7 +236,7 @@ pub(super) fn Versions(
                                 if allowed(session,"game.launch") && Some(&version.id) != game.release_id.as_ref()
                                     && (Some(&version.id) != live || game.host().is_none()) {
                                     Button { label:"Go back to this version",
-                                        disabled:actions.busy(), on_press:{
+                                        disabled, on_press:{
                                             let release = version.id.clone();
                                             move |_| actions.start.call(Change::Launch { release:Some(release.clone()), minimum:None })
                                         } }
@@ -245,7 +250,7 @@ pub(super) fn Versions(
                 div { class:"games-split",
                     h2 { "Your private copy" }
                     if allowed(session,"game.deploy") {
-                        Button { id:"game-deploy", label:"Try it yourself", disabled:actions.busy(),
+                        Button { id:"game-deploy", label:"Try it yourself", disabled,
                             on_press:move |_| actions.start.call(Change::Deploy) }
                     }
                 }
@@ -267,7 +272,7 @@ pub(super) fn Versions(
                             }
                         }
                         if allowed(session,"game.rollback") && serving.is_some() && Some(build.revision)!=serving {
-                            Button { label:"Use this build", disabled:actions.busy(), variant:ButtonVariant::Secondary,
+                            Button { label:"Use this build", disabled, variant:ButtonVariant::Secondary,
                                 on_press:{ let revision=build.revision; move |_| actions.start.call(Change::Rollback(revision)) } }
                         }
                     }

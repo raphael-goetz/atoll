@@ -565,16 +565,20 @@ pub(super) fn use_changes(key: String) -> Actions {
         error.set(None);
         notice.set(None);
         problems.set(vec![]);
-        if !allowed(session, change.operation()) || !session.connected() {
-            error.set(Some(conflict(
-                "Reconnect and check that you have permission to make this change.",
-            )));
-            return;
-        }
         pending.set(Some("Checking"));
         let key = key.clone();
         let name = name.peek().clone();
         spawn(async move {
+            if !session.ready_to_change().await
+                || !allowed(session, change.operation())
+                || *stale.peek()
+            {
+                pending.set(None);
+                error.set(Some(conflict(
+                    "Reconnect and check that you have permission to make this change.",
+                )));
+                return;
+            }
             let planned = prepare(session, &key, name, change.clone()).await;
             pending.set(None);
             match planned {

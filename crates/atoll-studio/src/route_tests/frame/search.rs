@@ -52,6 +52,88 @@ async fn a_name_opens_the_panel_from_everywhere() {
 }
 
 #[tokio::test]
+async fn search_checks_beyond_the_first_500_before_offering_an_online_player() {
+    use atoll_auth::players::Subject;
+    use atoll_types::{
+        InstanceId, Scope,
+        players::{Destination, PlayerRef, Profile},
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let auth = Authenticator::new(store.clone());
+    let destination = Destination {
+        proxy: InstanceId::generate(),
+        backend: InstanceId::generate(),
+        world: "beach".into(),
+    };
+    // The two waves straddle the directory limit. Even a search for
+    // "Reef" is capped, but "ReefWave" should find both.
+    let names = (0..499)
+        .map(|i| format!("Reef{i:03}"))
+        .chain(["ReefWaveEast", "ReefWaveWest", "Zenith"].map(String::from));
+    for (i, name) in names.enumerate() {
+        auth.player_login(
+            Subject {
+                network,
+                player: format!("00000000-0000-4000-8000-{i:012}").parse().unwrap(),
+            },
+            Profile { name, skin: None },
+            destination.clone(),
+        )
+        .unwrap();
+    }
+    let target = owner
+        .clone()
+        .with_scope(Scope::Network(network))
+        .read::<PlayerRef>("player.lookup", &json!({"name":"Zenith"}))
+        .await
+        .unwrap()
+        .output;
+    let (mut dom, history) = mount(&owner, &format!("/groups?network={network}")).await;
+    search(&mut dom, "reef").await;
+    let html = settle(&mut dom, "more matches than fit", |html| {
+        html.contains("More players may match") && html.contains("Players, ReefWaveEast, Online")
+    })
+    .await;
+    assert!(!html.contains("earlier-players"));
+    interact(&mut dom, "ui-commands-search", Some("ReefWav"));
+    let checking = dioxus::ssr::render(&dom);
+    assert!(
+        !checking.contains("Players, ReefWaveEast, Online")
+            || checking.contains("Players, ReefWaveWest, Online")
+    );
+    let html = settle(&mut dom, "both matches", |html| {
+        html.contains("Players, ReefWaveEast, Online")
+            && html.contains("Players, ReefWaveWest, Online")
+    })
+    .await;
+    assert!(!html.contains("More players may match"));
+    interact(&mut dom, "ui-commands-search", Some("Missing"));
+    settle(&mut dom, "a complete miss", |html| {
+        html.contains("Look for “Missing” among earlier players")
+    })
+    .await;
+    interact(&mut dom, "ui-commands-search", Some("Zen"));
+    assert!(!dioxus::ssr::render(&dom).contains("earlier-players"));
+    let html = settle(&mut dom, "the last name", |html| {
+        html.contains("Players, Zenith, Online")
+    })
+    .await;
+    assert!(!html.contains("earlier-players") && !html.contains("ReefWave"));
+    interact(&mut dom, "ui-commands-option-online-0", None);
+    settle(&mut dom, "the selected player", |html| {
+        html.contains("class=\"players-profile\"")
+    })
+    .await;
+    let address = history.current_route();
+    assert!(address.contains(&target.to_string()) && !address.contains("Zen"));
+    server.abort();
+}
+
+#[tokio::test]
 async fn an_earlier_player_and_the_player_actions_lead_to_the_search_on_players() {
     use atoll_auth::players::Subject;
     use atoll_types::{

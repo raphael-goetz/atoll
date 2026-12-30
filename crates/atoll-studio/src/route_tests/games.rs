@@ -201,18 +201,6 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
         json!([])
     );
     press(&mut dom, "Make the game");
-    // A page that was just opened refuses every change until it is connected.
-    // It says so and keeps what was typed, so a person presses again.
-    for _ in 0..80 {
-        if !dioxus::ssr::render(&dom).contains("Reconnect and check") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        while dom.wait_for_work().now_or_never().is_some() {
-            dom.render_immediate(&mut NoOpMutations);
-        }
-        press(&mut dom, "Make the game");
-    }
     // Applying a scaffold stages a world and validates its entries before
     // the separate test can be admitted. Allow for a slow two-core host.
     let result = timeout(Duration::from_secs(60), async {

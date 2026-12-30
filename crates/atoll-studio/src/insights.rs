@@ -160,7 +160,7 @@ pub(super) fn failure(error: &ApiError) -> &'static str {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Group {
     id: GroupId,
     name: String,
@@ -231,32 +231,58 @@ fn Dashboard(
         mut period,
         mut group,
     } = use_context::<Filters>();
-    let mut directory_data = use_signal(Kept::<Vec<Group>>::default);
-    let mut directory = use_resource(move || async move {
-        if activity && names {
-            let result = directory(session, network, game_names).await;
-            if let Err(error) = &result
-                && error.code == ErrorCode::Unauthorized
-            {
-                session.expired.call(());
+    let (directory_data, mut directory) = crate::live::use_listing(
+        session.query(
+            "group.list",
+            json!({"network_id":network,"games":game_names,"names":names}),
+        ),
+        move || async move {
+            if activity && names {
+                directory(session, network, game_names).await
+            } else {
+                Ok(vec![])
             }
-            directory_data.write().update(result);
-        }
+        },
+    );
+    let mut activity_data = use_signal(|| {
+        activity.then(|| {
+            let key = (period.peek().range, *group.peek());
+            (
+                key,
+                session
+                    .query(ACTIVITY, json!({"range":key.0,"group":key.1}))
+                    .last(),
+            )
+        })
     });
-    let mut activity_data = use_signal(|| None);
     let mut counts = use_resource(move || async move {
         if activity {
             let key = (period().range, group());
-            let result =
-                query::<Activity>(session, ACTIVITY, json!({"range":key.0, "group":key.1})).await;
+            let input = json!({"range":key.0, "group":key.1});
+            let result = session
+                .query(ACTIVITY, input.clone())
+                .run(query::<Activity>(session, ACTIVITY, input))
+                .await;
             update(&mut activity_data.write(), key, result);
         }
     });
-    let mut oversight_data = use_signal(|| None);
+    let mut oversight_data = use_signal(|| {
+        oversight.then(|| {
+            let range = period.peek().range;
+            (
+                range,
+                session.query(OVERSIGHT, json!({"range":range})).last(),
+            )
+        })
+    });
     let mut review = use_resource(move || async move {
         if oversight {
             let range = period().range;
-            let result = query::<OversightReport>(session, OVERSIGHT, json!({"range":range})).await;
+            let input = json!({"range":range});
+            let result = session
+                .query(OVERSIGHT, input.clone())
+                .run(query::<OversightReport>(session, OVERSIGHT, input))
+                .await;
             update(&mut oversight_data.write(), range, result);
         }
     });

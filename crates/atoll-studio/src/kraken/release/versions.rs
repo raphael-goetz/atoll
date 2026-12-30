@@ -189,7 +189,7 @@ fn Version(
                 .await?;
             let key = evidence_key(&mut raw);
             let manifest: Manifest = decode(raw)?;
-            if manifest.deployment() != release || manifest.environment != cms.env {
+            if manifest.deployment() != release || manifest.environment != cms.environment() {
                 return Err(ApiError::new(
                     ErrorCode::Conflict,
                     "This version changed. Refresh before continuing.",
@@ -207,7 +207,7 @@ fn Version(
                 Button { label: "Retry this version", on_press: move |_| result.restart() }
             };
         }
-        None => return rsx! { p { role: "status", "Loading version…" } },
+        None => return rsx! { p { class: "ui-loading", role: "status", "Loading version…" } },
     };
     let logs = evidence.read();
     let attribution = logs.by_manifest.get(key);
@@ -263,7 +263,9 @@ fn ChangeSummary(release: Deployment, manifest: Rc<Manifest>) -> Element {
             p { role: "alert", class: "ui-field-error", "{error.message}" }
             Button { label: "Retry changes", on_press: move |_| result.restart() }
         },
-        None => rsx! { p { role: "status", "Comparing with the previous version…" } },
+        None => {
+            rsx! { p { class: "ui-loading", role: "status", "Comparing with the previous version…" } }
+        }
     }
 }
 

@@ -68,6 +68,7 @@ impl Report {
 }
 
 pub(super) async fn refresh(
+    memory: crate::live::memory::Memory,
     client: &Client,
     access: &Access,
     mut facts: Signal<Facts>,
@@ -102,6 +103,7 @@ pub(super) async fn refresh(
             }
             Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
             Err(error) if error.code == ErrorCode::Forbidden => {
+                memory.refused("moderation.case.list");
                 facts.write().report_details.clear();
                 record(facts, "report details", true);
                 return Ok(());
@@ -171,6 +173,9 @@ pub(super) async fn refresh(
         details.insert(row.id, report.summary(names.get(&key).cloned().flatten()));
     }
     facts.write().report_details = details;
+    if complete {
+        memory.restored("moderation.case.list");
+    }
     record(facts, "report details", complete);
     Ok(())
 }

@@ -136,6 +136,20 @@ fn team_state(active: usize) -> String {
     }
 }
 
+fn retry_summary<T: 'static>(
+    id: &'static str,
+    (mut reading, since): crate::live::reads::Read<T>,
+) -> Element {
+    rsx! {
+        if since().is_some() {
+            div { class:"ui-row",
+                kept::RefreshNotice { since }
+                Button { id, label:"Try again", on_press:move |_| reading.restart() }
+            }
+        }
+    }
+}
+
 #[component]
 fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Element {
     let session = use_context::<Session>();
@@ -151,58 +165,51 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
             && offers(&grants, "discord.get");
         (network.is_some() && tern, network.is_some() && discord)
     });
-    let people = use_resource(use_reactive((&accounts,), move |(accounts,)| async move {
-        if !accounts {
-            return None;
-        }
-        crate::live::wait_until_visible().await;
-        let people = read::<Vec<Value>>(&client(), "account.list", &json!({}))
-            .await
-            .ok()?;
-        Some(team_state(
-            people.iter().filter(|p| p["state"] == "active").count(),
-        ))
-    }));
-    let connections = use_resource(move || async move {
-        let mut lines = Vec::new();
-        let (tern, discord) = connections_access();
-        crate::live::wait_until_visible().await;
-        if tern {
-            lines.push(
-                match read::<Value>(&local(), "assistant.status", &json!({})).await {
-                    Ok(status) if status["provider"].is_object() => "Tern is on",
-                    Ok(_) => "Tern is off",
-                    Err(_) => "Tern status unavailable",
-                },
-            );
-        }
-        if discord {
+    let connections = crate::live::reads::use_display(
+        move || session.query("assistant.status", json!({"summary":connections_access()})),
+        move || async move {
+            let mut lines = Vec::new();
+            let (tern, discord) = connections_access();
             crate::live::wait_until_visible().await;
-            lines.push(
-                match read::<Value>(&local(), "discord.get", &json!({})).await {
-                    Ok(status) if status["public_key"].is_string() => "Discord is connected",
-                    Ok(_) => "Discord is not connected",
-                    Err(_) => "Discord status unavailable",
-                },
-            );
-        }
-        if lines.is_empty() {
-            "Network connections".into()
-        } else {
-            lines.join(", ")
-        }
-    });
-    let who = use_resource(move || async move {
-        if network.is_none() || !offers(&session.catalog.read(), "network.access.get") {
-            return None;
-        }
-        crate::live::wait_until_visible().await;
-        let view =
-            read::<atoll_types::access::AccessView>(&local(), "network.access.get", &json!({}))
-                .await
-                .ok()?;
-        Some(joining::words(&view, atoll_types::Timestamp::now()))
-    });
+            if tern {
+                lines.push(
+                    match read::<Value>(&local(), "assistant.status", &json!({})).await {
+                        Ok(status) if status["provider"].is_object() => "Tern is on",
+                        Ok(_) => "Tern is off",
+                        Err(error) => return Err(error),
+                    },
+                );
+            }
+            if discord {
+                crate::live::wait_until_visible().await;
+                lines.push(
+                    match read::<Value>(&local(), "discord.get", &json!({})).await {
+                        Ok(status) if status["public_key"].is_string() => "Discord is connected",
+                        Ok(_) => "Discord is not connected",
+                        Err(error) => return Err(error),
+                    },
+                );
+            }
+            Ok(if lines.is_empty() {
+                "Network connections".into()
+            } else {
+                lines.join(", ")
+            })
+        },
+    );
+    let who = crate::live::reads::use_display(
+        move || session.query("network.access.get", json!({"summary":true})),
+        move || async move {
+            if network.is_none() || !offers(&session.catalog.read(), "network.access.get") {
+                return Ok(None);
+            }
+            crate::live::wait_until_visible().await;
+            let view =
+                read::<atoll_types::access::AccessView>(&local(), "network.access.get", &json!({}))
+                    .await?;
+            Ok(Some(joining::words(&view, atoll_types::Timestamp::now())))
+        },
+    );
     let link = |section: Section| section.route(network).to_string();
     let place = session
         .live
@@ -212,7 +219,7 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
         .filter(|join| join.friends.is_some())
         .map(|join| (join.open, joining::state(join)));
     // While nobody else reaches this computer, that comes before who may join.
-    let joining = match (place, who.read().clone().flatten()) {
+    let joining = match (place, (who.0)().and_then(Result::ok).flatten()) {
         (Some((false, place)), _) | (Some((true, place)), None) => place.to_owned(),
         (_, Some(who)) => who,
         (None, None) => "Who can join".into(),
@@ -233,16 +240,21 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
         nav { class:"settings-index", aria_label:"Settings",
             if allowed.contains(&Section::Joining) {
                 Row { title:"Joining", href:link(Section::Joining), detail:joining }
+                {retry_summary("retry-joining", who)}
             }
             if allowed.contains(&Section::Team) {
-                Row { title:"Team", href:link(Section::Team),
-                    detail:people.read().clone().flatten().filter(|_|accounts).unwrap_or_else(|| "Sign-ins and rights".into()) }
+                if accounts {
+                    TeamSummary { client, href:link(Section::Team) }
+                } else {
+                    Row { title:"Team", href:link(Section::Team), detail:"Sign-ins and rights" }
+                }
             }
             if allowed.contains(&Section::Parts) {
                 Row { title:"Parts", href:link(Section::Parts), detail:"What this network uses" }
             }
             if let Some(part) = first(&[Section::Tern, Section::Integrations]) {
-                Row { title:"Connections", href:link(part), detail:connections.read().clone() }
+                Row { title:"Connections", href:link(part), detail:(connections.0)().map(|r| r.unwrap_or_else(|_| "Connection status unavailable".into())) }
+                {retry_summary("retry-connections", connections)}
             }
             if let Some(part) = first(&[Section::Networks, Section::About, Section::Retention]) {
                 Row { title:"This installation", href:link(part), detail:networks }
@@ -255,6 +267,25 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
                 p { "Your account has no settings to manage here. You can change the look of Studio in the account menu." }
             }
         }
+    }
+}
+
+#[component]
+fn TeamSummary(client: Signal<Client>, href: String) -> Element {
+    let session = use_context::<Session>();
+    let people = crate::live::reads::use_display(
+        move || session.query("account.list", json!({"summary":true})),
+        move || async move {
+            crate::live::wait_until_visible().await;
+            let people = read::<Vec<Value>>(&client(), "account.list", &json!({})).await?;
+            Ok(team_state(
+                people.iter().filter(|p| p["state"] == "active").count(),
+            ))
+        },
+    );
+    rsx! {
+        Row { title:"Team", href, detail:(people.0)().and_then(Result::ok) }
+        {retry_summary("retry-team", people)}
     }
 }
 
@@ -359,7 +390,8 @@ pub(crate) fn Layout(
                     {children}
                 } else if section == Section::Appearance {
                     Appearance {}
-                } else if permissions.is_none() {
+                } else if permissions.is_none() && session.network.is_some() && section != Section::Joining
+                    && (section != Section::Index || allowed.is_empty()) {
                     Waiting { what:"Your settings" }
                 } else if matches!(permissions.as_ref(), Some(Err(_))) {
                     p { role:"alert", "Couldn’t check installation permissions." }
