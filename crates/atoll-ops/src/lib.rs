@@ -64,6 +64,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 pub use context::{Authority, Context, Principal, PrincipalKind};
+#[cfg(unix)]
+pub use kraken::PartContent;
 pub use mutation::{
     Applied, AuditEvent, AuditSink, Mutation, Preview, RecentReads, ReviewRules, WriteServices,
     is_stale_plan,

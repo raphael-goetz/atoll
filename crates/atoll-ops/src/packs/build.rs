@@ -1283,22 +1283,38 @@ mod tests {
     #[test]
     fn a_parts_texts_and_pack_survive_removal_in_the_release_that_used_them()
     -> Result<(), Box<dyn std::error::Error>> {
-        use atoll_kraken::{builtin::BindingCatalog, history::Attribution, part_texts::PartTexts};
+        use crate::PartContent;
+        use atoll_kraken::{builtin::BindingCatalog, history::Attribution};
         let f = Fixture::new();
         f.cms.install_missing_builtins(&BindingCatalog::default())?;
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples/parts/beacon-quests");
         let part = atoll_part::check(&folder).unwrap();
         let read = |_: &str, file: &str| Ok(std::fs::read(folder.join(file)).unwrap());
-        let assets = PartAssets::stage(f.network, f.store.blobs(), [&part], read)?;
-        let messages = PartTexts::prepare(f.network, [&part], read)?;
+        let content = PartContent::prepare(
+            f.network,
+            f.store.blobs(),
+            [(&part.manifest, &part.documents, &part.lock)],
+            read,
+        )?;
         let author = AccountId::generate();
+        let aborted: atoll_store::Result<()> = f.store.write(|tx| {
+            content.install(tx, &f.cms, Attribution::account(author), None)?;
+            Err(ApiError::new(ErrorCode::Conflict, "The installation changed").into())
+        });
+        assert!(aborted.is_err());
+        assert!(f.cms.schema("trail.quest", 1)?.is_none());
+        assert!(
+            f.store
+                .read(|tx| PartAssets::active(tx, f.network))?
+                .is_empty()
+        );
         let draft = f.store.write(|tx| {
-            assets.install(tx)?;
-            Ok(messages
-                .stage(tx, &f.cms, Attribution::account(author), None)?
+            Ok(content
+                .install(tx, &f.cms, Attribution::account(author), None)?
                 .unwrap())
         })?;
+        assert!(f.cms.schema("trail.quest", 1)?.is_some());
         let site = Site::of(&f.ctx)?;
         let preview = check(&site, DiffTarget::Draft(draft.id), pinned())?;
         assert!(preview.summary.is_some() && preview.diagnostics.is_empty());
@@ -1312,8 +1328,9 @@ mod tests {
         assert!(f.cms.retained_blobs()?.contains(&original));
 
         // The first actual build happens *after* the installer removed this part.
-        let empty = PartAssets::stage(f.network, f.store.blobs(), [], read)?;
-        f.store.write(|tx| empty.install(tx))?;
+        let empty = PartContent::prepare(f.network, f.store.blobs(), [], read)?;
+        f.store
+            .write(|tx| Ok(empty.install(tx, &f.cms, Attribution::account(author), None)?))?;
         let second = f.publish(f.cms.create_draft("dev", "Remove pack files", author)?);
         assert!(!crate::follow::needs_pack(&f.store, f.network, second)?);
         let built = manifest(&f.store, f.follow(first).manifest)?;

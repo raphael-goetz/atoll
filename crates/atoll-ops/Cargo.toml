@@ -14,6 +14,7 @@ atoll-content.workspace = true
 atoll-control.workspace = true
 atoll-import.workspace = true
 atoll-pack.workspace = true
+atoll-part.workspace = true
 atoll-kraken = { workspace = true, features = ["client"] }
 atoll-moderation.workspace = true
 atoll-mapgen.workspace = true
@@ -43,7 +44,6 @@ uuid.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-atoll-part.workspace = true
 atoll-ai = { workspace = true, features = ["fake"] }
 atoll-kraken.workspace = true
 atoll-auth.workspace = true

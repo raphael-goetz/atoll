@@ -39,14 +39,14 @@ impl PartTexts {
     /// packaged fallback and placeholder signature.
     pub fn prepare<'a>(
         network: NetworkId,
-        checked: impl IntoIterator<Item = &'a atoll_part::Checked>,
+        checked: impl IntoIterator<Item = (&'a atoll_part::Manifest, &'a atoll_part::Lock)>,
         mut read: impl FnMut(&str, &str) -> Result<Vec<u8>>,
     ) -> Result<Self> {
         let mut texts: BTreeMap<ContentKey, BTreeMap<String, String>> = BTreeMap::new();
         let mut remaining = MAX_INPUT_BYTES;
-        for part in checked {
-            let origin = &part.manifest.id;
-            for (_, item) in &part.manifest.provide {
+        for (manifest, lock) in checked {
+            let origin = &manifest.id;
+            for (_, item) in &manifest.provide {
                 if !matches!(item.kind, atoll_part::Kind::Texts {}) {
                     continue;
                 }
@@ -62,7 +62,7 @@ impl PartTexts {
                         ))
                     })?;
                 let bytes = read(origin, file)?;
-                if part.lock.files.get(file) != Some(&BlobId::digest(&bytes).to_string()) {
+                if lock.files.get(file) != Some(&BlobId::digest(&bytes).to_string()) {
                     return Err(invalid(format!(
                         "{origin} changed {file}. Check the part again"
                     )));
@@ -206,11 +206,12 @@ mod tests {
         let network = NetworkId::generate();
         let cms = Kraken::new(store.clone(), network);
         cms.register_builtins(&BindingCatalog::default())?;
-        let messages = PartTexts::prepare(network, [&part], |origin, path| {
-            assert_eq!(origin, part.manifest.id);
-            assert_eq!(path, "texts/en.json");
-            Ok(fs::read(root.join(path)).unwrap())
-        })?;
+        let messages =
+            PartTexts::prepare(network, [(&part.manifest, &part.lock)], |origin, path| {
+                assert_eq!(origin, part.manifest.id);
+                assert_eq!(path, "texts/en.json");
+                Ok(fs::read(root.join(path)).unwrap())
+            })?;
         let author = AccountId::generate();
         let stage = |cms: &Kraken| {
             store.write(|tx| Ok(messages.stage(tx, cms, Attribution::account(author), None)?))
@@ -232,7 +233,12 @@ mod tests {
                 .starts_with("Quest accepted")
         );
         assert!(stage(&cms)?.is_none());
-        assert!(PartTexts::prepare(network, [&part], |_, _| Ok(b"{}".to_vec())).is_err());
+        assert!(
+            PartTexts::prepare(network, [(&part.manifest, &part.lock)], |_, _| Ok(
+                b"{}".to_vec()
+            ))
+            .is_err()
+        );
         Ok(())
     }
 
@@ -259,7 +265,7 @@ provide = [
             fs::write(root.join("en.json"), br#"{"hello":"Hello <name>"}"#).unwrap();
             fs::write(root.join("de_at.json"), de).unwrap();
             let part = atoll_part::check(root).unwrap();
-            PartTexts::prepare(network, [&part], |_, file| {
+            PartTexts::prepare(network, [(&part.manifest, &part.lock)], |_, file| {
                 Ok(fs::read(root.join(file)).unwrap())
             })
         };

@@ -50,7 +50,7 @@ impl PartAssets {
     pub fn stage<'a>(
         network: NetworkId,
         blobs: &BlobStore,
-        checked: impl IntoIterator<Item = &'a atoll_part::Checked>,
+        checked: impl IntoIterator<Item = (&'a atoll_part::Manifest, &'a atoll_part::Lock)>,
         mut read: impl FnMut(&str, &str) -> Result<Vec<u8>, ApiError>,
     ) -> Result<Self, ApiError> {
         use crate::assets::{AssetPipeline, DeclaredKind, Limits, TexturePurpose, json};
@@ -58,9 +58,9 @@ impl PartAssets {
         let mut files = Files::new();
         let mut owners = BTreeMap::new();
         let limits = Limits::default();
-        for part in checked {
-            let origin = &part.manifest.id;
-            for (_, item) in &part.manifest.provide {
+        for (manifest, lock) in checked {
+            let origin = &manifest.id;
+            for (_, item) in &manifest.provide {
                 let atoll_part::Kind::Pack { target } = &item.kind else {
                     continue;
                 };
@@ -72,7 +72,7 @@ impl PartAssets {
                 }
                 let bytes = read(origin, &item.file)?;
                 let digest = BlobId::digest(&bytes);
-                if part.lock.files.get(&item.file) != Some(&digest.to_string()) {
+                if lock.files.get(&item.file) != Some(&digest.to_string()) {
                     return Err(invalid(format!(
                         "{origin} changed {}. Check the part again",
                         item.file
@@ -205,7 +205,7 @@ mod tests {
             assert_eq!(path, "pack/en_us.json");
             Ok(fs::read(root.join(path)).unwrap())
         };
-        let staged = PartAssets::stage(network, blobs, [&part], read)?;
+        let staged = PartAssets::stage(network, blobs, [(&part.manifest, &part.lock)], read)?;
         let aborted: atoll_store::Result<()> = store.write(|tx| {
             staged.install(tx)?;
             Err(invalid("Cancel installation").into())
@@ -239,8 +239,15 @@ mod tests {
         let path = "assets/trail/lang/en_us.json";
         assert!(pack.manifest.files.contains_key(path));
         assert_eq!(layer.files.len(), 1);
-        assert!(PartAssets::stage(network, blobs, [&part, &part], read).is_err());
-        assert!(PartAssets::stage(network, blobs, [&part], |_, _| Ok(b"{}".to_vec())).is_err());
+        assert!(
+            PartAssets::stage(network, blobs, [(&part.manifest, &part.lock); 2], read).is_err()
+        );
+        assert!(
+            PartAssets::stage(network, blobs, [(&part.manifest, &part.lock)], |_, _| Ok(
+                b"{}".to_vec()
+            ))
+            .is_err()
+        );
         let missing = BTreeMap::from([(name.to_owned(), BlobId::digest(b"absent"))]);
         assert_eq!(
             overlay(blobs, target, &missing).unwrap_err().code,
