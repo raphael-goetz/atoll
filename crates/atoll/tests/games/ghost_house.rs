@@ -143,14 +143,29 @@ fn eight_last_second_hides_and_the_light_fit_a_single_delivery_batch() {
     host.activate(guest, &ghost_guest::bytes().unwrap())
         .unwrap();
     let mut game = host.create_match(1, 1, &name).unwrap();
-    let players = roster(&mut game, 16);
+    roster(&mut game, 16);
     let catalog = release();
     game.set_world(catalog.clone());
-    through(&mut game, 20);
+    // On tick 419 every fourth seat gets a progress bar if turning.
+    // Choose alternating seats in the drawn order so that sample is
+    // quiet and the eight global hides really spend all 1,024 units.
+    let players: Vec<_> = through(&mut game, 20)
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::Teleport { player, .. } => Some(player),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(players.len(), 16);
+    for &player in players.iter().skip(1).step_by(2) {
+        game.set_position(player, [0.5, 64., -20.5]);
+    }
     let catalog = &catalog;
     let vanish = |slot| {
-        players[8..]
+        players
             .iter()
+            .skip(1)
+            .step_by(2)
             .map(move |&player| MatchInput::ItemUsed {
                 player,
                 item: catalog.0["ghost_house:vanish"].clone(),
@@ -159,7 +174,7 @@ fn eight_last_second_hides_and_the_light_fit_a_single_delivery_batch() {
     };
     assert_eq!(game.inputs(vanish(2)).len(), 8);
     through(&mut game, 400);
-    for (x, &player) in players[..8].iter().enumerate() {
+    for (x, &player) in players.iter().step_by(2).enumerate() {
         game.set_position(player, [x as f64 + 0.5, 64., 0.5]);
         assert!(game.input(MatchInput::BlockUsed {
             player,
