@@ -21,7 +21,7 @@ blake3.workspace = true
 bytes.workspace = true
 flate2.workspace = true
 md5.workspace = true
-p384.workspace = true
+p384 = { workspace = true, features = ["ecdsa", "pkcs8", "std"] }
 rand.workspace = true
 reqwest.workspace = true
 serde.workspace = true
@@ -31,7 +31,7 @@ tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 uuid = { workspace = true, features = ["v4"] }
-webrtc.workspace = true
+webrtc = { workspace = true, features = ["runtime-tokio", "crypto-ring"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["thread", "time"] }
