@@ -5,6 +5,7 @@
 //! [`check`] also reads a folder and checks its files against a lock if present.
 //! Page and recipe descriptions are portable JSON with generated schemas.
 
+mod catalogue;
 mod documents;
 #[cfg(unix)]
 mod folder;
@@ -14,6 +15,7 @@ mod resolve;
 pub mod page;
 pub mod recipe;
 
+pub use catalogue::{Catalogue, HostItem, HostKind, catalogue};
 pub use documents::{Definition, Documents, Operation, PublicEvent, Risk};
 #[cfg(unix)]
 pub use folder::{Checked, Lock, Pin, check, check_with};

@@ -1,5 +1,7 @@
 //! Local authoring check. Reading the caller's folder is not a host operation.
 
+mod catalogue;
+
 use std::{
     collections::BTreeSet,
     io::{self, Write},
@@ -16,6 +18,7 @@ pub(super) fn command() -> Command {
     Command::new("part")
         .about("Work with parts on this machine")
         .subcommand_required(true)
+        .subcommand(Command::new("catalogue").about("Print this build's public names and schemas"))
         .subcommand(
             Command::new("check")
                 .about("Check a part folder offline without installing or running it")
@@ -32,6 +35,12 @@ pub(super) fn run(
     json: bool,
     registry: &atoll_ops::Registry,
 ) -> anyhow::Result<ExitCode> {
+    if args.subcommand_matches("catalogue").is_some() {
+        io::stdout()
+            .lock()
+            .write_all(catalogue::render(registry)?.as_bytes())?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let args = args
         .subcommand_matches("check")
         .context("Choose part check")?;

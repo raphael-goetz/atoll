@@ -23,6 +23,7 @@ atoll-control.workspace = true
 atoll-game-host.workspace = true
 atoll-mcp.workspace = true
 atoll-moderation.workspace = true
+atoll-kraken.workspace = true
 atoll-node.workspace = true
 atoll-observe.workspace = true
 atoll-ops.workspace = true
@@ -60,7 +61,6 @@ zeroize.workspace = true
 
 [dev-dependencies]
 atoll-game-host = { workspace = true, features = ["testing"] }
-atoll-kraken.workspace = true
 rcgen = { workspace = true, features = ["pem", "ring"] }
 reqwest.workspace = true
 png.workspace = true
