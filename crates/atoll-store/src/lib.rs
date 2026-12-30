@@ -36,6 +36,7 @@ mod error;
 pub mod insights;
 mod migrations;
 mod outbox;
+pub mod parts;
 
 use std::{marker::PhantomData, ops::ControlFlow};
 
